@@ -16,13 +16,14 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -841,7 +842,12 @@ class MobilePlacesServerPopoverUiTest {
             )
 
             // Scrolling the 4-row Recently used viewport reveals the 10th entry and allows clicking it.
-            onNodeWithText("External Link 10").performScrollTo().assertIsDisplayed().performClick()
+            // The popover surface installs a merging tap-sink (`raftFloatingContentClickTarget`), so
+            // target the unmerged inner scroll container explicitly instead of `performScrollTo()`.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.RECENTLY_USED_LIST, useUnmergedTree = true)
+                .performScrollToNode(hasText("External Link 10"))
+            waitForIdle()
+            onNodeWithText("External Link 10").assertIsDisplayed().performClick()
             waitForIdle()
             assertEquals(listOf("link:https://example.test/link-10"), pickedRecent.map { it.placeKey })
             assertFalse(state.open)
