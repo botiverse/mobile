@@ -1,5 +1,6 @@
 package build.raft.app.data
 
+import build.raft.app.network.MultipartFile
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
