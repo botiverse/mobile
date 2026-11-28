@@ -1,6 +1,7 @@
 package build.raft.app
 
 import androidx.compose.foundation.layout.Arrangement
+import build.raft.app.thread.ArtifactMetaPlace
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -67,6 +68,7 @@ internal object HomeSearchArtifactsTags {
     const val Retry = "search-artifacts-retry"
     const val More = "search-artifacts-more"
     const val Archived = "search-app-hit-archived"
+    const val Place = "search-app-hit-place"
 }
 
 /** One surface's store (the page or the wide panel): [limit] per page, null for the server's default. */
@@ -216,8 +218,11 @@ private fun HomeSearchArtifactsMore(state: SearchArtifactsState, onLoadMore: () 
 }
 
 /**
- * web `ArtifactSearchHit`: the kind's tile, the title with the words marked (an old `.md` / `.html`
- * dropped, as the home page shows it), then "#place · author · 3d".
+ * web `ArtifactSearchHit` (slock #17371): the kind's tile (the row's leading icon, as the places and
+ * people around it: no type chip in the title), the title with the words marked (an old `.md` /
+ * `.html` dropped, as the home page shows it), then where it lives ([ArtifactHomeInline]): a hit is
+ * "the one I mean" by its title and where it lives, not by who wrote it or when (raft-design
+ * `artifact-in-lists.md`). A deleted conversation's home has no name: no second line.
  */
 @Composable
 internal fun HomeSearchArtifactHitRow(
@@ -229,12 +234,7 @@ internal fun HomeSearchArtifactHitRow(
 ) {
     val colors = RaftTheme.colors
     val row = hit.row
-    val line =
-        listOf(
-            artifactsHomePlaceWords(row, context.serverName),
-            artifactsHomeActorName(row.author, stringResource(Res.string.artifacts_dashboard_author_unknown)),
-            raftRelativeTimestampLabel(row.summary.updatedAt, context.timeContext),
-        ).filter { it.isNotBlank() }.joinToString(" · ")
+    val place = ArtifactMetaPlace(row.summary.home, row.fromAnotherServer, context.serverName).takeIf { it.shown }
     // web ArtifactSearchHit: its home conversation is archived (`home.conversation.archived`).
     val homeArchived = (row.summary.home as? ArtifactHome.Conversation)?.archived == true
     RaftSearchResultRow(
@@ -259,9 +259,21 @@ internal fun HomeSearchArtifactHitRow(
                 RaftLucideIcon(row.summary.kind.lucideIcon(), Modifier.size(RaftIconTileSize.Sm.icon), color = raftArgbHex(colors.foregroundMuted))
             }
         },
-        description = {
-            RaftText(line, style = RaftTheme.typography.callout, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        },
+        description =
+            if (place != null) {
+                {
+                    ArtifactHomeInline(
+                        home = place.home,
+                        fromAnotherServer = place.fromAnotherServer,
+                        serverName = place.serverName,
+                        modifier = Modifier.testTag(HomeSearchArtifactsTags.Place),
+                        style = RaftTheme.typography.callout,
+                        color = colors.foregroundMuted,
+                    )
+                }
+            } else {
+                null
+            },
     ) {
         RaftSearchHitText(
             text = artifactsHomeShownTitle(row.summary.title),

@@ -176,7 +176,6 @@ internal object ArtifactsHomeTags {
     const val TileTitle = "artifacts-tile-title"
     const val TileMeta = "artifacts-tile-meta"
     const val ListMeta = "artifacts-list-meta"
-    const val ListTime = "artifacts-list-time"
     const val ListBadges = "artifacts-list-badges"
     const val More = "artifacts-all-more"
     const val View = "artifacts-dashboard-view"
@@ -188,7 +187,6 @@ internal object ArtifactsHomeTags {
     const val DateGroupHeading = "artifacts-date-group-heading"
     const val SettledStrip = "artifacts-settled-strip"
     const val SettledStripAction = "artifacts-settled-strip-action"
-    const val PublicBadge = "artifacts-public-badge"
     const val UnfollowedTag = "artifact-unfollowed-tag"
     const val MentionedPill = "artifact-card-mentioned"
     const val NewVersionPill = "artifact-card-new-version"
@@ -1179,36 +1177,9 @@ internal fun artifactsHomeOpenLabel(row: ArtifactsHomeRow, readerId: String?, se
 }
 
 @Composable
-internal fun ArtifactsHomeAuthorLine(actor: ArtifactsHomeActor, readerId: String?, modifier: Modifier = Modifier) {
-    val (name, behalf) = artifactsHomeAuthorText(actor, readerId)
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        RaftAppAvatar(
-            // web ArtifactActorAvatar: an agent's face (else the robot); a person's picture (else,
-            // when it fails, the placeholder); a person without one, their initial.
-            kind =
-                when {
-                    actor.type == "agent" -> RaftAvatarKind.Agent
-                    actor.avatarUrl.isNullOrBlank() -> RaftAvatarKind.Labeled
-                    else -> RaftAvatarKind.Human
-                },
-            avatarWireValue = actor.avatarUrl,
-            label = name,
-            avatarSize = 16.dp,
-        )
-        RaftText(
-            if (behalf != null) "$name $behalf" else name,
-            style = RaftTheme.typography.footnote,
-            color = RaftTheme.colors.foreground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
 private fun artifactsHomeFacts(row: ArtifactsHomeRow): List<String> =
+    // No version: the home page opens the latest, which says nothing about its version (raft-design artifact-in-lists.md).
     listOfNotNull(
-        stringResource(Res.string.artifacts_card_version, row.summary.version),
         row.summary.commentCount.takeIf { it > 0 }?.let {
             if (it == 1) stringResource(Res.string.artifacts_card_comments_one) else stringResource(Res.string.artifacts_card_comments_many, it)
         },

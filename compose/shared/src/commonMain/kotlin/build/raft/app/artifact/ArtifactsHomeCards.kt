@@ -34,6 +34,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.input.pointer.PointerEvent
@@ -42,6 +43,7 @@ import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -51,6 +53,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -74,6 +77,10 @@ import build.raft.app.markdown.lucideIcon
 import build.raft.app.model.civilDateFromEpochDay
 import build.raft.app.model.floorMod
 import build.raft.app.resources.*
+import build.raft.app.thread.ArtifactMetaLine
+import build.raft.app.thread.ArtifactMetaPlace
+import build.raft.app.thread.ArtifactTypeMark
+import build.raft.app.thread.artifactCardTitleStyle
 import build.raft.app.thread.ArtifactSettledTag
 import build.raft.app.thread.artifactCardLongPressPointer
 import build.raft.app.thread.artifactCardOpensContextMenuForPointer
@@ -287,14 +294,15 @@ internal fun ArtifactSettledStrip(
 }
 
 /**
- * Compact grid tile (web `ArtifactTile`, slock #16137, #16357, #16418, #16751):
- * - 16:10 cover with overlays: top-right Unfollowed (under Relevant to me) + Settled + Public
- *   (only when `home == Public`), bottom-left Mentions you / Updated pills, bottom-right combined
- *   comment badge. The top-right group is passed to [cover] as its `corner`: over a screenshot or
+ * Compact grid tile (web `ArtifactTile`, slock #16137, #16357, #16418, #16751, #17371):
+ * - 16:10 cover with overlays: top-right Unfollowed (under Relevant to me) + Settled, bottom-left
+ *   Mentions you / Updated pills, bottom-right combined comment badge (public is said once, by the
+ *   meta line's place, raft-design `artifact-in-lists.md`). The top-right group is passed to [cover] as its `corner`: over a screenshot or
  *   placeholder it sits overlaid at top-right (`6.dp` inset); on a Markdown excerpt the first lines
  *   wrap around it at the exact same position.
- * - Below cover: 2-line bold title (no version badge, no standalone time line) +
- *   single meta line `Avatar + Author · [Home icon] Home`.
+ * - Below cover: the type and the 2-line title ([ArtifactsHomeTitleLine]), then the one meta line
+ *   ([ArtifactMetaLine]): the author and where it lives; no time (the date group says it), no
+ *   version (the home page lists the latest), no count (the cover's badge says it).
  * - Settled tiles under All and unfollowed tiles under Relevant to me are visually dimmed
  *   (grayscale image + `opacityDimmed`).
  * - The tile open in the wide split viewer shows the selected cell fill and strong hairline border.
@@ -327,7 +335,7 @@ internal fun ArtifactsHomeTile(
     val borderColor = if (current) colors.lineStrong else colors.lineHairline
     var menuAnchor by remember { mutableStateOf<IntOffset?>(null) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
-    val hasTopRight = unfollowed || row.summary.settled != null || row.summary.home == ArtifactHome.Public
+    val hasTopRight = unfollowed || row.summary.settled != null
     val hasBottomLeft = row.news.mentioned || row.news.newerVersion
     val hasBottomRight = row.summary.commentCount > 0 || row.news.newComments > 0
     val corner: (@Composable () -> Unit)? =
@@ -340,7 +348,6 @@ internal fun ArtifactsHomeTile(
                 ) {
                     if (unfollowed) ArtifactUnfollowedBadge(onCover = true)
                     row.summary.settled?.let { ArtifactCoverSettledBadge(it, readerId) }
-                    if (row.summary.home == ArtifactHome.Public) ArtifactPublicBadge(onCover = true)
                 }
             }
         } else {
@@ -414,27 +421,20 @@ internal fun ArtifactsHomeTile(
                     .then(if (fillHeight) Modifier.weight(1f) else Modifier)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                RaftText(
-                    artifactsHomeShownTitle(row.summary.title),
-                    modifier = Modifier.fillMaxWidth().testTag(ArtifactsHomeTags.TileTitle),
-                    style = RaftTheme.typography.subhead.copy(fontWeight = FontWeight.Bold),
-                    color = colors.foreground,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                // web `ArtifactTitleLine`: the type, then the title (2 lines), as every Artifact card says it.
+                ArtifactsHomeTitleLine(row, maxLines = 2, modifier = Modifier.testTag(ArtifactsHomeTags.TileTitle))
                 Spacer(Modifier.height(6.dp))
                 if (fillHeight) {
                     Spacer(Modifier.weight(1f))
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth().testTag(ArtifactsHomeTags.TileMeta),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    ArtifactsHomeAuthorLine(row.author, readerId, Modifier.weight(1f, fill = false))
-                    RaftText("·", style = RaftTheme.typography.footnote, color = colors.foregroundHint, maxLines = 1)
-                    ArtifactHomeInline(row, serverName, Modifier.weight(1f))
-                }
+                // web `ArtifactMetaLine location time={false} comments={false} version={false}`: the author and
+                // where it lives (the home page mixes places); no time (the date group says it), no version
+                // (the home page lists the latest), no count (the cover's badge says it with what is new).
+                ArtifactMetaLine(
+                    author = artifactsHomeAuthorWords(row.author, readerId),
+                    place = ArtifactMetaPlace(row.summary.home, row.fromAnotherServer, serverName),
+                    modifier = Modifier.testTag(ArtifactsHomeTags.TileMeta),
+                )
             }
         }
         if (menuAnchor != null) {
@@ -461,10 +461,11 @@ internal fun ArtifactsHomeTile(
  * - Built on [RaftListRow] (`variant = Entry`, `divider = false`, full-row hit target, 16dp edge,
  *   `selected = current` when open in the wide split viewer).
  * - 76dp 16:10 thumbnail (cover image, scaled excerpt, or kind glyph placeholder).
- * - Single-line bold title + single meta line `Avatar + Author · [Home icon] Home · Relative time`.
+ * - The type ([ArtifactTypeMark]) and the one-line title, then the one meta line ([ArtifactMetaLine],
+ *   web slock #17371): the author, where it lives and when (changed, or opened when sorted so); no
+ *   version (the home page lists the latest).
  * - Badges: Unfollowed (under Relevant to me), Mentions you / Updated, combined comment badge,
- *   Settled, Public (only on public home) — trailing on wide containers, wrapped under the meta
- *   line on narrower containers.
+ *   Settled — trailing on wide containers, wrapped under the meta line on narrower containers.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -495,8 +496,7 @@ internal fun ArtifactsHomeListRow(
             row.news.newerVersion ||
             row.summary.commentCount > 0 ||
             row.news.newComments > 0 ||
-            row.summary.settled != null ||
-            row.summary.home == ArtifactHome.Public
+            row.summary.settled != null
     var menuAnchor by remember { mutableStateOf<IntOffset?>(null) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
 
@@ -514,7 +514,6 @@ internal fun ArtifactsHomeListRow(
                 onCover = false,
             )
             row.summary.settled?.let { ArtifactSettledTag(it, readerId) }
-            if (row.summary.home == ArtifactHome.Public) ArtifactPublicBadge(onCover = false)
         }
     }
 
@@ -542,27 +541,22 @@ internal fun ArtifactsHomeListRow(
             menuOpen = menuAnchor != null,
             text = RaftListRowText.Member,
             leading = { thumbnail(row, dimmed) },
+            // web `ArtifactTitleLine`: the type before the one-line title.
+            titleLeading = {
+                val lineHeight = with(LocalDensity.current) { RaftTheme.typography.subhead.lineHeight.toDp() }
+                ArtifactTypeMark(row.summary.kind.badge, lineHeight)
+            },
             subtitleContent = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().testTag(ArtifactsHomeTags.ListMeta),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        ArtifactsHomeAuthorLine(row.author, readerId, Modifier.weight(1f, fill = false))
-                        RaftText("·", style = RaftTheme.typography.footnote, color = colors.foregroundHint, maxLines = 1)
-                        ArtifactHomeInline(row, serverName, Modifier.weight(1f, fill = false))
-                        if (time.isNotBlank()) {
-                            RaftText("·", style = RaftTheme.typography.footnote, color = colors.foregroundHint, maxLines = 1)
-                            RaftText(
-                                time,
-                                modifier = Modifier.testTag(ArtifactsHomeTags.ListTime),
-                                style = RaftTheme.typography.monoMeta,
-                                color = colors.foregroundHint,
-                                maxLines = 1,
-                            )
-                        }
-                    }
+                    // web `ArtifactMetaLine location time comments={false} version={false}`: the author, where it
+                    // lives (the home page mixes places) and when (changed, or opened when sorted so); no
+                    // version (the home page lists the latest); the count is the badge with what is new.
+                    ArtifactMetaLine(
+                        author = artifactsHomeAuthorWords(row.author, readerId),
+                        place = ArtifactMetaPlace(row.summary.home, row.fromAnotherServer, serverName),
+                        time = time.takeIf { it.isNotBlank() },
+                        modifier = Modifier.testTag(ArtifactsHomeTags.ListMeta),
+                    )
                     if (!wide && hasBadges) badgesContent()
                 }
             },
@@ -587,6 +581,35 @@ internal fun ArtifactsHomeListRow(
     }
 }
 
+/** web `artifactAuthorText` as one run of words: "You", "Ottie for you", "Kirby". */
+@Composable
+internal fun artifactsHomeAuthorWords(actor: ArtifactsHomeActor, readerId: String?): String {
+    val (name, behalf) = artifactsHomeAuthorText(actor, readerId)
+    return if (behalf != null) "$name $behalf" else name
+}
+
+/**
+ * A home tile's title line (web `ArtifactTitleLine` with `ARTIFACT_TITLE_CLASS`, slock #17371): the
+ * type ([ArtifactTypeMark]: "MD", "HTML", or the Artifact icon) on the title's first line, 8dp
+ * before the title in the card's title type, up to [maxLines] lines.
+ */
+@Composable
+internal fun ArtifactsHomeTitleLine(row: ArtifactsHomeRow, maxLines: Int, modifier: Modifier = Modifier) {
+    val style = artifactCardTitleStyle()
+    val lineHeight = with(LocalDensity.current) { style.lineHeight.toDp() }
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+        ArtifactTypeMark(row.summary.kind.badge, lineHeight)
+        RaftText(
+            artifactsHomeShownTitle(row.summary.title),
+            modifier = Modifier.weight(1f),
+            style = style,
+            color = RaftTheme.colors.foreground,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 /** Pink accent pills for unread mentions and newer versions (comment counts live in [ArtifactCombinedCommentBadge]). */
 @Composable
 internal fun ArtifactNewsPills(news: ArtifactsHomeNews) {
@@ -603,41 +626,6 @@ internal fun ArtifactNewsPills(news: ArtifactsHomeNews) {
             variant = RaftBadgeVariant.Accent,
             modifier = Modifier.testTag(ArtifactsHomeTags.NewVersionPill),
         )
-    }
-}
-
-/**
- * Public-link badge shown ONLY when `home == ArtifactHome.Public` (web `ArtifactPublicBadge`,
- * slock #16137). [onCover] backs the soft warning tint with opaque `layerCard` for dark-mode legibility.
- */
-@Composable
-internal fun ArtifactPublicBadge(onCover: Boolean = false) {
-    val colors = RaftTheme.colors
-    val shape = RoundedCornerShape(RaftRadius.Chip)
-    val badge: @Composable () -> Unit = {
-        Row(
-            modifier =
-                Modifier
-                    .background(colors.warningSoft, shape)
-                    .border(RaftStroke.Hairline, colors.warningMuted, shape)
-                    .padding(horizontal = 6.dp, vertical = 3.dp)
-                    .testTag(ArtifactsHomeTags.PublicBadge),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RaftLucideIcon(RaftLucideIconName.Globe, Modifier.size(12.dp), color = raftArgbHex(colors.warningStrong))
-            RaftText(
-                stringResource(Res.string.artifacts_dashboard_public_badge),
-                style = RaftTheme.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.warningStrong,
-                maxLines = 1,
-            )
-        }
-    }
-    if (onCover) {
-        Box(Modifier.background(colors.layerCard, shape)) { badge() }
-    } else {
-        badge()
     }
 }
 
@@ -731,15 +719,21 @@ internal fun ArtifactCombinedCommentBadge(
     }
 }
 
-/** Inline `[Home icon] Home name` segment for compact tile and list row meta lines (web `ArtifactHomeInline`). */
+/**
+ * Where an Artifact lives (web `ArtifactHomeInline`, slock #17371; info kind 6 of raft-design
+ * `products/raft-chat/artifact-in-lists.md`): its home's icon and name, `[#] growth`, `[lock] design`,
+ * `[globe] Anyone with the link`, the icon 12dp in the words' ink. Drawn only in lists that mix places
+ * (the Artifacts home page's meta line, [ArtifactMetaLine], and a search hit's line).
+ */
 @Composable
 internal fun ArtifactHomeInline(
-    row: ArtifactsHomeRow,
+    home: ArtifactHome,
+    fromAnotherServer: Boolean,
     serverName: String?,
     modifier: Modifier = Modifier,
+    style: TextStyle = RaftTheme.typography.caption,
+    color: Color = RaftTheme.colors.foregroundMuted,
 ) {
-    val colors = RaftTheme.colors
-    val home = row.summary.home
     val icon =
         when (home) {
             ArtifactHome.Server -> RaftLucideIconName.Users
@@ -755,7 +749,7 @@ internal fun ArtifactHomeInline(
         when (home) {
             ArtifactHome.Server -> artifactsHomeScopeLabel(ArtifactsHomeScope.Server, serverName)
             ArtifactHome.Public ->
-                if (row.fromAnotherServer) {
+                if (fromAnotherServer) {
                     stringResource(Res.string.artifacts_dashboard_public_from_another_server)
                 } else {
                     stringResource(Res.string.artifacts_scope_public)
@@ -768,11 +762,11 @@ internal fun ArtifactHomeInline(
                 }
         }
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        RaftLucideIcon(icon, Modifier.size(12.dp), color = raftArgbHex(colors.foregroundHint))
+        RaftLucideIcon(icon, Modifier.size(12.dp), color = raftArgbHex(color))
         RaftText(
             text,
-            style = RaftTheme.typography.footnote,
-            color = colors.foregroundMuted,
+            style = style,
+            color = color,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

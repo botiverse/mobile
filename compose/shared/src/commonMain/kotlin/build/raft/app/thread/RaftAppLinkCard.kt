@@ -17,6 +17,9 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.RaftCardTree
 import build.raft.app.RaftCardTreeContext
 import build.raft.app.artifactHomeConversationLabel
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
+import build.raft.app.raftRelativeTimestampLabel
+import build.raft.app.withoutLeadingTitle
 import build.raft.app.data.AppLinkResult
 import build.raft.app.data.ArtifactHome
 import build.raft.app.data.ArtifactSummary
@@ -151,11 +154,16 @@ internal fun raftAppLinkCardOpenButton(
 
 /**
  * An Artifact link's item card (web `ArtifactLinkPreview.tsx` in core's `ObjectLinkChip` hover
- * card): the title; the details row (the file type, the version, where it lives), then the
- * description or the start of its text, two lines; the footer names the app alone ("Artifacts"),
- * no domain: the link is Raft's own. Not drawn yet: the web's fact line ("6 pages") and "updated by".
- * An item card (raft-design #939): the title up to 2 lines, [buttons] at the card's end
- * ([RaftPreviewCardItemActions]).
+ * card, slock #17371): the title; the details row (the file type, then the version only when the
+ * link is to an older one, "v3 · latest v5": [artifactCardVersionBehind]); who updated it and when;
+ * then the description or the start of its text without a leading title heading, two lines. Not
+ * where it lives, as the card under a message doesn't say it, and nothing new-for-you (raft-design
+ * `artifact-in-lists.md`). The footer names the app alone ("Artifacts"), no domain: the link is
+ * Raft's own. Not drawn yet: the web's fact line ("6 pages"). An item card (raft-design #939): the
+ * title up to 2 lines, [buttons] at the card's end ([RaftPreviewCardItemActions]).
+ *
+ * Nothing in the app opens it today: a tap on an Artifact chip opens the Artifact (#5208); kept in
+ * step with the web for when a pointer hover card comes.
  */
 @Composable
 internal fun RaftArtifactLinkCardView(
@@ -163,27 +171,29 @@ internal fun RaftArtifactLinkCardView(
     modifier: Modifier = Modifier,
     buttons: List<RaftPreviewCardButton> = emptyList(),
 ) {
-    val home =
-        when (val where = summary.home) {
-            is ArtifactHome.Conversation ->
-                if (where.dm) {
-                    where.name.takeIf { it.isNotBlank() }?.let { stringResource(Res.string.artifacts_home_dm, it) }
-                } else {
-                    artifactHomeConversationLabel(where)
-                }
-            ArtifactHome.Server -> stringResource(Res.string.artifacts_scope_server)
-            ArtifactHome.Public -> stringResource(Res.string.artifacts_scope_public)
-        }
     // PreviewCardMeta (web ArtifactLinkPreview): no state chip, the details on one line apart by "·".
     val details =
-        listOfNotNull(summary.kind.badge, stringResource(Res.string.artifacts_card_version, summary.version), home)
-            .map { RaftPreviewCardDetail.Text(it) }
+        listOfNotNull(
+            summary.kind.badge,
+            artifactCardVersionBehind(summary)?.let { (version, latest) -> stringResource(Res.string.artifacts_card_version_behind, version, latest) },
+        ).map { RaftPreviewCardDetail.Text(it) }
+    val time = summary.updatedAt?.takeIf { parseRaftTimestampEpochMillisOrNull(it) != null }?.let { raftRelativeTimestampLabel(it, clampFuture = true) }?.takeIf { it.isNotBlank() }
+    val author = summary.authorName.takeIf { it.isNotBlank() }
+    val updated =
+        when {
+            author != null && time != null -> stringResource(Res.string.artifacts_card_updated_by, author, time)
+            else -> author
+        }
+    val description = artifactLinkCardDescription(summary)
     RaftPopoverSurface(modifier = modifier, width = null, contentPadding = PaddingValues(0.dp)) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
             RaftPreviewCardBody {
                 RaftPreviewCardItemTitle(summary.title)
                 RaftPreviewCardMeta(details)
-                summary.description?.let {
+                updated?.let {
+                    RaftText(text = it, style = RaftTheme.typography.monoMeta, color = RaftTheme.colors.foregroundMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                description?.let {
                     RaftText(
                         text = it,
                         style = RaftTheme.typography.footnote,
@@ -197,6 +207,19 @@ internal fun RaftArtifactLinkCardView(
         }
         RaftAppLinkCardFooter(appName = stringResource(Res.string.artifacts_app_name), domain = "")
     }
+}
+
+/**
+ * What an Artifact link's card says under its details (web `ArtifactLinkPreview` `description`): its
+ * own description, else the start of its text without a leading title heading ([withoutLeadingTitle]:
+ * the title is just above); null when nothing is left.
+ */
+internal fun artifactLinkCardDescription(summary: ArtifactSummary): String? {
+    val excerpt = summary.excerpt
+    if (summary.descriptionIsExcerpt && excerpt != null) {
+        return excerpt.withoutLeadingTitle(summary.title)?.text?.trim()?.takeIf { it.isNotEmpty() }
+    }
+    return summary.description?.takeIf { it.isNotBlank() }
 }
 
 /**

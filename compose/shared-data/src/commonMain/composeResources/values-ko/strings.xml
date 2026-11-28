@@ -5017,7 +5017,6 @@
     <string name="action_card_question_asker_has_questions_one">%1$s 님의 질문 %2$d개</string>
     <string name="action_card_question_asker_has_questions_other">%1$s 님의 질문 %2$d개</string>
     <string name="artifacts_app_name">Artifacts</string>
-    <string name="artifacts_card_version">v%1$d</string>
     <string name="artifacts_card_version_behind">v%1$d · 최신 v%2$d</string>
     <string name="artifacts_card_latest_is">최신 버전은 v%1$d</string>
     <string name="artifacts_card_updated_by">%1$s · %2$s 업데이트</string>
@@ -5594,7 +5593,6 @@
     <string name="artifacts_dashboard_group_last_week">지난주</string>
     <string name="artifacts_dashboard_group_earlier">이전</string>
     <string name="artifacts_dashboard_group_weekday_date">%2$s (%1$s)</string>
-    <string name="artifacts_dashboard_public_badge">공개</string>
     <string name="artifacts_dashboard_comment_badge_new">%1$d · 새 %2$d</string>
     <string name="artifacts_dashboard_comment_badge_new_label">%1$s(%2$s)</string>
     <string name="settings_search_placeholder">설정 검색</string>

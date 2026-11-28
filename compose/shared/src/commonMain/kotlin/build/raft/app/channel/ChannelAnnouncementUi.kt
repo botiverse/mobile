@@ -417,13 +417,17 @@ internal data class ChannelAnnouncementChoice(
     val kind: ArtifactKind = ArtifactKind.Markdown,
 )
 
-/** One of the channel's Artifacts as the pin picker lists it (web `AnnouncementPicker`): `v3 · <date>`. */
+/**
+ * One of the channel's Artifacts as the pin picker lists it (web `AnnouncementPicker`, slock
+ * #17371): its kind's icon, its title, and when it changed. No version: a pin shows the latest,
+ * which says nothing about its version (raft-design `artifact-in-lists.md`).
+ */
 @Composable
 internal fun channelAnnouncementChoice(artifact: ConversationArtifact): ChannelAnnouncementChoice =
     ChannelAnnouncementChoice(
         artifactId = artifact.summary.id,
         title = artifact.summary.title,
-        meta = stringResource(Res.string.artifacts_card_version, artifact.summary.latestVersion) + " · " + raftRelativeTimestampLabel(artifact.updatedAt),
+        meta = raftRelativeTimestampLabel(artifact.updatedAt),
         kind = artifact.summary.kind,
     )
 
