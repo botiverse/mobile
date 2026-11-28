@@ -21,8 +21,11 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
-/** Maximum number of recently opened Artifact / Raft App entries kept per account × server. */
-const val MOBILE_RECENTLY_USED_MAX_ENTRIES: Int = 4
+/** Maximum number of recently opened Artifact / Raft App / Link entries kept per account × server. */
+const val MOBILE_RECENTLY_USED_MAX_ENTRIES: Int = 10
+
+/** Maximum number of recently used rows shown without vertical scrolling in the phone Server Tab Popover. */
+const val MOBILE_RECENTLY_USED_VISIBLE_ROWS: Int = 4
 
 /** Lists every persisted recently-used scope written to [SharedPreferenceStore]. */
 internal const val MOBILE_RECENTLY_USED_INDEX_KEY: String = "mobileRecentlyUsed:v1:index"
@@ -30,8 +33,176 @@ internal const val MOBILE_RECENTLY_USED_INDEX_KEY: String = "mobileRecentlyUsed:
 private const val MOBILE_RECENTLY_USED_VERSION: Int = 1
 private const val MOBILE_RECENTLY_USED_MAX_SERVERS: Int = 64
 private const val MOBILE_RECENTLY_USED_ARTIFACT_PLACE_PREFIX: String = "artifact:"
+private const val MOBILE_RECENTLY_USED_LINK_PLACE_PREFIX: String = "link:"
+private const val MOBILE_RECENTLY_USED_LINK_MAX_URL_LENGTH: Int = 8192
+private const val MOBILE_RECENTLY_USED_LINK_TITLE_MAX_PATH_LENGTH: Int = 36
 private val MOBILE_RECENTLY_USED_PT_UUID_REGEX =
     Regex("^[pP][tT]_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+private data class ParsedMobileRecentlyUsedLinkUrl(
+    val scheme: String,
+    val host: String,
+    val port: Int?,
+    val rawPath: String,
+    val query: String?,
+    val fragment: String?,
+) {
+    val origin: String
+        get() = if (port == null) "$scheme://$host" else "$scheme://$host:$port"
+
+    val normalizedPath: String
+        get() =
+            when {
+                rawPath.isEmpty() || rawPath == "/" -> if (query == null) "" else "/"
+                else -> rawPath
+            }
+
+    val canonicalUrl: String
+        get() =
+            buildString {
+                append(origin)
+                append(normalizedPath)
+                if (query != null) append('?').append(query)
+                if (fragment != null) append('#').append(fragment)
+            }
+
+    val canonicalKey: String
+        get() =
+            buildString {
+                append(origin)
+                append(normalizedPath)
+                if (query != null) append('?').append(query)
+            }
+}
+
+private fun parseMobileRecentlyUsedLinkUrl(raw: String): ParsedMobileRecentlyUsedLinkUrl? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.length > MOBILE_RECENTLY_USED_LINK_MAX_URL_LENGTH) return null
+    if (trimmed.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7f || it == '\\' }) return null
+    val schemeEnd = trimmed.indexOf("://")
+    if (schemeEnd <= 0) return null
+    val scheme = trimmed.substring(0, schemeEnd).lowercase()
+    if (scheme != "http" && scheme != "https") return null
+
+    var rest = trimmed.substring(schemeEnd + 3)
+    val fragment =
+        if ('#' in rest) {
+            rest.substringAfter('#').also { rest = rest.substringBefore('#') }
+        } else {
+            null
+        }
+    val query =
+        if ('?' in rest) {
+            rest.substringAfter('?').also { rest = rest.substringBefore('?') }
+        } else {
+            null
+        }
+    val pathStart = rest.indexOf('/')
+    val authority = if (pathStart < 0) rest else rest.substring(0, pathStart)
+    val rawPath = if (pathStart < 0) "" else rest.substring(pathStart)
+    if (authority.isEmpty() || '@' in authority) return null
+
+    val host: String
+    val portText: String?
+    if (authority.startsWith('[')) {
+        val close = authority.indexOf(']')
+        if (close <= 1) return null
+        val literal = authority.substring(1, close)
+        val literalIsValid =
+            ':' in literal &&
+                literal.all { char ->
+                    char == ':' || char == '.' || char.isDigit() || char.lowercaseChar() in 'a'..'f'
+                }
+        if (!literalIsValid) return null
+        host = "[${literal.lowercase()}]"
+        val remainder = authority.substring(close + 1)
+        portText =
+            when {
+                remainder.isEmpty() -> null
+                remainder.startsWith(':') -> remainder.substring(1)
+                else -> return null
+            }
+    } else {
+        if ('[' in authority || ']' in authority) return null
+        if (authority.count { it == ':' } > 1) return null
+        val colonIndex = authority.indexOf(':')
+        val rawHost = if (colonIndex < 0) authority else authority.substring(0, colonIndex)
+        portText = if (colonIndex < 0) null else authority.substring(colonIndex + 1)
+        val lowerHost = rawHost.lowercase()
+        if (
+            lowerHost.isEmpty() ||
+            lowerHost.startsWith('.') ||
+            ".." in lowerHost ||
+            lowerHost.all { it == '.' }
+        ) {
+            return null
+        }
+        host = lowerHost
+    }
+
+    val parsedPort =
+        if (portText == null) {
+            null
+        } else {
+            if (portText.isEmpty() || !portText.all(Char::isDigit)) return null
+            portText.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+        }
+    val defaultPort = if (scheme == "https") 443 else 80
+    val normalizedPort = parsedPort?.takeUnless { it == defaultPort }
+    return ParsedMobileRecentlyUsedLinkUrl(
+        scheme = scheme,
+        host = host,
+        port = normalizedPort,
+        rawPath = rawPath,
+        query = query,
+        fragment = fragment,
+    )
+}
+
+/**
+ * Canonicalizes an external `http`/`https` link URL for [MobileRecentlyUsedStore]: accepts only
+ * valid `http://` or `https://` URLs with a non-empty host (rejecting `javascript:`, `data:`,
+ * `file:`, `mailto:`, `raft:`, credentials, and malformed URLs), lowercases scheme and host, drops
+ * default ports, strips trailing `/` on a bare origin path, and preserves path, query, and fragment.
+ */
+internal fun normalizeMobileRecentlyUsedLinkUrl(raw: String): String? =
+    parseMobileRecentlyUsedLinkUrl(raw)?.canonicalUrl
+
+/**
+ * Canonical dedupe key for an external link in [MobileRecentlyUsedStore]: lowercased scheme + host,
+ * non-default port, stripped trailing `/` on bare origin, preserved path & query, fragment stripped.
+ */
+internal fun normalizeMobileRecentlyUsedLinkKey(url: String): String =
+    parseMobileRecentlyUsedLinkUrl(url)?.canonicalKey ?: url.trim()
+
+/**
+ * Fallback display title for a [MobileRecentlyUsedEntry.Link] when no explicit title was provided:
+ * host without leading `www.` (plus non-default port if any), followed by a shortened non-root path
+ * (e.g. `github.com/botiverse/mobile` or `docs.raft.build`).
+ */
+internal fun defaultMobileRecentlyUsedLinkTitle(url: String): String {
+    val parsed = parseMobileRecentlyUsedLinkUrl(url) ?: return url.trim()
+    val cleanHost =
+        if (parsed.host.startsWith("www.") && parsed.host.indexOf('.', startIndex = 4) > 0) {
+            parsed.host.removePrefix("www.")
+        } else {
+            parsed.host
+        }
+    val hostWithPort = if (parsed.port == null) cleanHost else "$cleanHost:${parsed.port}"
+    val trimmedPath = parsed.rawPath.trimEnd('/')
+    if (trimmedPath.isEmpty()) return hostWithPort
+    val displayPath =
+        if (trimmedPath.length > MOBILE_RECENTLY_USED_LINK_TITLE_MAX_PATH_LENGTH) {
+            trimmedPath.take(MOBILE_RECENTLY_USED_LINK_TITLE_MAX_PATH_LENGTH - 1).trimEnd('/') + "…"
+        } else {
+            trimmedPath
+        }
+    return "$hostWithPort$displayPath"
+}
+
+/** Default `<scheme>://<host>[:port]/favicon.ico` URL for a valid `http`/`https` link, or null. */
+internal fun defaultMobileRecentlyUsedFaviconUrl(url: String): String? =
+    parseMobileRecentlyUsedLinkUrl(url)?.let { "${it.origin}/favicon.ico" }
 
 /**
  * Canonicalizes an Artifact ID for [MobileRecentlyUsedStore]: strips whitespace and any
@@ -77,11 +248,11 @@ data class MobileRecentlyUsedScope(
 )
 
 /**
- * One recently opened Artifact or installed Raft App recorded by [MobileRecentlyUsedStore] for the
- * mobile Server Tab Popover (`#proj-mobile:#329`).
+ * One recently opened Artifact, installed Raft App, or external link recorded by
+ * [MobileRecentlyUsedStore] for the mobile Server Tab Popover (`#proj-mobile:#329`, `#proj-mobile:#443`).
  */
 sealed interface MobileRecentlyUsedEntry {
-    /** Canonical dedupe & tab-bar exclusion key (`artifact:<canonicalId>` or `app:<lowercase-clientId>`). */
+    /** Canonical dedupe & tab-bar exclusion key (`artifact:<canonicalId>`, `app:<lowercase-clientId>`, or `link:<canonicalKey>`). */
     val placeKey: String
 
     /** Human-readable title displayed in the Recently used section. */
@@ -105,6 +276,15 @@ sealed interface MobileRecentlyUsedEntry {
             get() = "$RaftRailAppPlacePrefix${normalizeMobileRecentlyUsedAppClientId(clientId) ?: clientId.trim().lowercase()}"
         override val title: String get() = name
     }
+
+    data class Link(
+        val url: String,
+        override val title: String,
+        val faviconUrl: String? = null,
+    ) : MobileRecentlyUsedEntry {
+        override val placeKey: String
+            get() = "$MOBILE_RECENTLY_USED_LINK_PLACE_PREFIX${normalizeMobileRecentlyUsedLinkKey(url)}"
+    }
 }
 
 internal fun encodeMobileRecentlyUsedEntries(entries: List<MobileRecentlyUsedEntry>): String =
@@ -127,6 +307,13 @@ internal fun encodeMobileRecentlyUsedEntries(entries: List<MobileRecentlyUsedEnt
                                 put("name", entry.name)
                                 entry.iconUrl?.let { put("iconUrl", it) }
                                 put("homepageUrl", entry.homepageUrl)
+                            }
+                        is MobileRecentlyUsedEntry.Link ->
+                            buildJsonObject {
+                                put("kind", "link")
+                                put("url", entry.url)
+                                put("title", entry.title)
+                                entry.faviconUrl?.let { put("faviconUrl", it) }
                             }
                     },
                 )
@@ -168,6 +355,18 @@ internal fun decodeMobileRecentlyUsedEntries(
                         homepageUrl = homepageUrl,
                     )
                 }
+                "link" -> {
+                    val url = obj.jsonString("url")?.let(::normalizeMobileRecentlyUsedLinkUrl) ?: continue
+                    val title =
+                        obj.jsonString("title")?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: defaultMobileRecentlyUsedLinkTitle(url)
+                    val faviconUrl = obj.jsonString("faviconUrl")?.let(::normalizeMobileRecentlyUsedLinkUrl)
+                    MobileRecentlyUsedEntry.Link(
+                        url = url,
+                        title = title,
+                        faviconUrl = faviconUrl,
+                    )
+                }
                 else -> continue
             }
         if (seenKeys.add(entry.placeKey)) {
@@ -182,9 +381,10 @@ private fun JsonObject.jsonString(name: String): String? =
 
 /**
  * Pure-Kotlin per-account × per-server recently-used store for mobile navigation (`#proj-mobile:#329`):
- * records up to [MOBILE_RECENTLY_USED_MAX_ENTRIES] (4) most-recently-opened Artifact and Raft App
- * entries, deduplicating by kind + id, moving re-opened items to the front, filtering out any place
- * key currently on the tab bar, and persisting across restarts when backed by [SharedPreferenceStore].
+ * records up to [MOBILE_RECENTLY_USED_MAX_ENTRIES] (10) most-recently-opened Artifact, Raft App,
+ * and external Link entries, deduplicating by kind + canonical key, moving re-opened items to the
+ * front, filtering out any place key currently on the tab bar, and persisting across restarts when
+ * backed by [SharedPreferenceStore].
  */
 class MobileRecentlyUsedStore(
     private val maxEntries: Int = MOBILE_RECENTLY_USED_MAX_ENTRIES,
@@ -240,6 +440,41 @@ class MobileRecentlyUsedStore(
                 homepageUrl = normalizedHomepageUrl,
             ),
         )
+    }
+
+    fun recordLink(
+        accountId: String?,
+        serverId: String?,
+        url: String,
+        title: String? = null,
+        faviconUrl: String? = null,
+    ) {
+        val scope = scopeOrNull(accountId, serverId) ?: return
+        val normalizedUrl = normalizeMobileRecentlyUsedLinkUrl(url) ?: return
+        val explicitTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+        val explicitFaviconUrl = faviconUrl?.let(::normalizeMobileRecentlyUsedLinkUrl)
+        val targetPlaceKey = "$MOBILE_RECENTLY_USED_LINK_PLACE_PREFIX${normalizeMobileRecentlyUsedLinkKey(normalizedUrl)}"
+        val limit = maxEntries.coerceAtLeast(1)
+        synchronized(lock) {
+            val existing = ensureLoadedLocked(scope)
+            val previous = existing.firstOrNull { it is MobileRecentlyUsedEntry.Link && it.placeKey == targetPlaceKey } as? MobileRecentlyUsedEntry.Link
+            val entry =
+                MobileRecentlyUsedEntry.Link(
+                    url = normalizedUrl,
+                    title = explicitTitle ?: previous?.title ?: defaultMobileRecentlyUsedLinkTitle(normalizedUrl),
+                    faviconUrl = explicitFaviconUrl ?: previous?.faviconUrl,
+                )
+            val updated = (listOf(entry) + existing.filterNot { sameEntry(it, entry) }).take(limit)
+            mutableState.value = mutableState.value + (scope to updated)
+            storage?.let { store ->
+                runCatching {
+                    store.write(
+                        mobileRecentlyUsedStorageKey(scope.accountId, scope.serverId),
+                        encodeMobileRecentlyUsedEntries(updated),
+                    )
+                }
+            }
+        }
     }
 
     /**
@@ -361,6 +596,7 @@ class MobileRecentlyUsedStore(
         when {
             a is MobileRecentlyUsedEntry.Artifact && b is MobileRecentlyUsedEntry.Artifact -> a.placeKey == b.placeKey
             a is MobileRecentlyUsedEntry.App && b is MobileRecentlyUsedEntry.App -> a.placeKey == b.placeKey
+            a is MobileRecentlyUsedEntry.Link && b is MobileRecentlyUsedEntry.Link -> a.placeKey == b.placeKey
             else -> false
         }
 
@@ -377,6 +613,10 @@ class MobileRecentlyUsedStore(
                 normalizeMobileRecentlyUsedAppClientId(trimmed)?.let { "$RaftRailAppPlacePrefix$it" } ?: trimmed.lowercase()
             trimmed.startsWith(MOBILE_RECENTLY_USED_ARTIFACT_PLACE_PREFIX, ignoreCase = true) ->
                 normalizeMobileRecentlyUsedArtifactId(trimmed)?.let { "$MOBILE_RECENTLY_USED_ARTIFACT_PLACE_PREFIX$it" } ?: trimmed
+            trimmed.startsWith(MOBILE_RECENTLY_USED_LINK_PLACE_PREFIX, ignoreCase = true) -> {
+                val rawUrl = trimmed.substring(MOBILE_RECENTLY_USED_LINK_PLACE_PREFIX.length).trim()
+                "$MOBILE_RECENTLY_USED_LINK_PLACE_PREFIX${normalizeMobileRecentlyUsedLinkKey(rawUrl)}"
+            }
             else -> trimmed
         }
     }
