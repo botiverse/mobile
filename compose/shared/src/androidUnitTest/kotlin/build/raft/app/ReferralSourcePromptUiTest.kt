@@ -77,7 +77,7 @@ class ReferralSourcePromptUiTest {
         onNodeWithTag(ReferralSourcePromptTags.Close).performClick()
 
         runOnIdle {
-            assertEquals(listOf(ReferralSourceOption.Other to "Meetup"), submitted)
+            assertEquals(listOf<Pair<ReferralSourceOption, String?>>(ReferralSourceOption.Other to "Meetup"), submitted)
             assertEquals(1, skipped)
             assertEquals(1, dismissed)
         }
