@@ -271,6 +271,9 @@ class VoiceDictationSessionMetricsTest {
         assertFalse("error_code" in attrs)
         assertFalse("client_scheme" in attrs)
 
+        val accelAttrs = voiceDictationSessionTraceAttrs(fullSummary.copy(streamUrlSource = VoiceStreamUrlSource.Accel))
+        assertEquals("accel", accelAttrs["stream_url_source"]?.jsonPrimitive?.content)
+
         // Error stop attaches error_code (defaulting to "failed" when null), clamps negatives, omits nulls.
         val errorSummary =
             VoiceDictationSessionSummary(

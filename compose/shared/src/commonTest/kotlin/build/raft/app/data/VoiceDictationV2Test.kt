@@ -1830,6 +1830,37 @@ class VoiceDictationV2Test {
         val directJson =
             enrichedJson.replace("\"raft_edge\"", "\"direct\"")
         assertEquals(VoiceStreamUrlSource.Direct, assertNotNull(parseVoiceDictationV2Permit(directJson)).streamUrlSource)
+
+        // Accel route & validated fallbackUrl (slock#17414 / #wg-live:#26); unsafe fallbackUrl fails soft to null.
+        val accelJson =
+            """
+            {
+              "permit": "hv2.k1.payload.sig",
+              "url": "wss://live-accel.holt.botiverse.build/v1/stream",
+              "fallbackUrl": "wss://api.raft.build/live/v1/stream",
+              "expiresAt": "2026-11-28T18:00:00.000Z",
+              "maxDurationSeconds": 600,
+              "quota": {
+                "usedSeconds": 0,
+                "limitSeconds": 7200,
+                "remainingSeconds": 7200,
+                "resetsAt": "2026-11-29T00:00:00.000Z"
+              },
+              "sessionId": "jti_accel_1",
+              "traceId": "$upperTraceId",
+              "streamUrlSource": "accel"
+            }
+            """.trimIndent()
+        val accel = assertNotNull(parseVoiceDictationV2Permit(accelJson))
+        assertEquals(VoiceStreamUrlSource.Accel, accel.streamUrlSource)
+        assertEquals("wss://api.raft.build/live/v1/stream", accel.fallbackUrl)
+        assertNull(legacy.fallbackUrl)
+
+        val unsafeFallbackJson =
+            accelJson.replace("wss://api.raft.build/live/v1/stream", "http://evil.example/v1/stream")
+        val unsafeFallback = assertNotNull(parseVoiceDictationV2Permit(unsafeFallbackJson))
+        assertEquals(VoiceStreamUrlSource.Accel, unsafeFallback.streamUrlSource)
+        assertNull(unsafeFallback.fallbackUrl)
     }
 
     @Test
