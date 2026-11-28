@@ -2709,6 +2709,115 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     }
 
     /**
+     * Confirmed self avatar edit (`PUT /api/auth/me/avatar-recipe` or `POST /api/auth/me/avatar`):
+     * updates the signed-in person's avatar across loaded rosters, profile caches, and channel member slices.
+     */
+    @RaftCoreInternalApi suspend fun updateHumanAvatar(userId: MemberId, avatarUrl: String?): Boolean {
+        val userKey = userId.value.normalizedServerMembersId() ?: return false
+        val nextAvatar = AvatarReference.fromWireValue(avatarUrl)
+        val nextAvatarWireValue = nextAvatar?.wireValue
+        fun MemberProfile.isPerson(): Boolean = kind == MemberKind.Human && id.value.trim() == userKey
+        fun MemberProfile.patched(): MemberProfile = copy(avatar = nextAvatar)
+        val trackedServerKeys =
+            _state.value.entriesByServerId.keys +
+                _state.value.profileCacheByServerId.keys +
+                _state.value.channelMemberSlices.keys.map { it.serverId } +
+                _state.value.memberSuggestionSlices.keys.map { it.serverId }
+        trackedServerKeys.forEach { serverKey ->
+            processOwner(ServerId(serverKey))?.let { owner ->
+                processCore.invalidate(owner, reason = "human_avatar_updated")
+            }
+        }
+        val durableEpoch = durableStore?.epoch
+        var changed = false
+        val persistedEntries = mutableListOf<Pair<SharedServerChannelMembersOwnerBinding, MemberSnapshot>>()
+        mutex.withLock {
+            val current = _state.value
+            val updatedPersonByServer = linkedMapOf<String, MemberProfile>()
+            val nextEntries =
+                current.entriesByServerId.mapValues { (serverKey, entry) ->
+                    if (entry.members.none { it.isPerson() && it.avatar != nextAvatar }) {
+                        entry
+                    } else {
+                        val nextMembers = entry.members.map { member -> if (member.isPerson()) member.patched() else member }
+                        nextMembers.firstOrNull { it.isPerson() }?.let { updatedPersonByServer[serverKey] = it }
+                        val binding = currentDirectoryOwnerBinding(ServerId(serverKey))
+                        if (binding != null && entry.matches(binding) && entry.status == SharedServerMembersLoadStatus.Loaded) {
+                            entry.server?.let { server ->
+                                persistedEntries += binding to MemberSnapshot(server = server, members = nextMembers)
+                            }
+                        }
+                        entry.copy(members = nextMembers)
+                    }
+                }
+            val nextCaches =
+                current.profileCacheByServerId.mapValues { (serverKey, cache) ->
+                    val existing = cache[userKey]
+                    if (existing != null && existing.isPerson() && existing.avatar != nextAvatar) {
+                        val patched = existing.patched()
+                        if (serverKey !in updatedPersonByServer) updatedPersonByServer[serverKey] = patched
+                        cache + (userKey to patched)
+                    } else {
+                        cache
+                    }
+                }
+            val nextSlices =
+                current.channelMemberSlices.mapValues { (scope, slice) ->
+                    if (slice.members.none { it.isPerson() && it.avatar != nextAvatar }) {
+                        slice
+                    } else {
+                        val nextMembers = slice.members.map { member -> if (member.isPerson()) member.patched() else member }
+                        nextMembers.firstOrNull { it.isPerson() }?.let { person ->
+                            if (scope.serverId !in updatedPersonByServer) updatedPersonByServer[scope.serverId] = person
+                        }
+                        slice.copy(members = nextMembers)
+                    }
+                }
+            val nextSuggestionSlices =
+                current.memberSuggestionSlices.mapValues { (_, slice) ->
+                    if (slice.suggestions.none { it.kind == MemberKind.Human && it.memberId?.trim() == userKey && it.avatarWireValue != nextAvatarWireValue }) {
+                        slice
+                    } else {
+                        slice.copy(
+                            suggestions =
+                                slice.suggestions.map { suggestion ->
+                                    if (suggestion.kind == MemberKind.Human && suggestion.memberId?.trim() == userKey) {
+                                        suggestion.copy(avatarWireValue = nextAvatarWireValue)
+                                    } else {
+                                        suggestion
+                                    }
+                                }
+                        )
+                    }
+                }
+            if (nextEntries == current.entriesByServerId &&
+                nextCaches == current.profileCacheByServerId &&
+                nextSlices == current.channelMemberSlices &&
+                nextSuggestionSlices == current.memberSuggestionSlices
+            ) {
+                return@withLock
+            }
+            changed = true
+            _state.value =
+                current.copy(
+                    entriesByServerId = nextEntries,
+                    profileCacheByServerId = nextCaches,
+                    channelMemberSlices = nextSlices,
+                    memberSuggestionSlices = nextSuggestionSlices,
+                )
+            updatedPersonByServer.forEach { (serverKey, person) ->
+                recordDurableAvatarRefs(serverKey, listOf(person), authoritativeAbsence = true)
+            }
+        }
+        if (durableEpoch != null) {
+            persistedEntries.forEach { (binding, snapshot) ->
+                durableStore?.write(binding.durableKey(), snapshot, durableEpoch)
+            }
+        }
+        return changed
+    }
+
+    /**
      * Incremental sync (`GET /api/sync/changes`), socket RE-connect or foreground return: agent
      * online state is not in the change log, so only `/agents` is read again (Ray / Tenny 10-27);
      * humans, machines and lists come from the pull. The fetched agents replace the loaded roster's

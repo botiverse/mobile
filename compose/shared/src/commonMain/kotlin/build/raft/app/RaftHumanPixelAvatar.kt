@@ -1,6 +1,7 @@
 package build.raft.app
 
 import build.raft.app.thread.key
+import kotlin.random.Random
 
 /**
  * A person's built pixel avatar: port of raft-shared `humanAvatar.ts` (packages/shared/src, the
@@ -114,6 +115,45 @@ internal val DefaultRaftHumanPixelAvatarRecipe =
         head = "cap",
         face = "none",
     )
+
+/** The recipe with [field] set to [id]; an unknown option id leaves the recipe unchanged. */
+internal fun RaftHumanPixelAvatarRecipe.withOption(
+    field: RaftHumanPixelAvatarField,
+    id: String,
+): RaftHumanPixelAvatarRecipe {
+    if (id !in field.optionIds) return this
+    return when (field) {
+        RaftHumanPixelAvatarField.Background -> copy(background = id)
+        RaftHumanPixelAvatarField.Skin -> copy(skin = id)
+        RaftHumanPixelAvatarField.Hair -> copy(hair = id)
+        RaftHumanPixelAvatarField.HairColor -> copy(hairColor = id)
+        RaftHumanPixelAvatarField.Expression -> copy(expression = id)
+        RaftHumanPixelAvatarField.Head -> copy(head = id)
+        RaftHumanPixelAvatarField.Face -> copy(face = id)
+    }
+}
+
+/**
+ * A random look (port of slock `randomHumanAvatarRecipe`): half wear something on the head,
+ * about 30% glasses, so most faces show.
+ */
+internal fun randomRaftHumanPixelAvatarRecipe(
+    nextDouble: () -> Double = Random.Default::nextDouble,
+): RaftHumanPixelAvatarRecipe {
+    fun pickFrom(ids: List<String>): String =
+        ids[(nextDouble() * ids.size).toInt().coerceIn(0, ids.lastIndex)]
+    val headOptions = RaftHumanPixelAvatarField.Head.optionIds.filter { it != "none" }
+    val faceOptions = RaftHumanPixelAvatarField.Face.optionIds.filter { it != "none" }
+    return RaftHumanPixelAvatarRecipe(
+        background = pickFrom(RaftHumanPixelAvatarField.Background.optionIds),
+        skin = pickFrom(RaftHumanPixelAvatarField.Skin.optionIds),
+        hair = pickFrom(RaftHumanPixelAvatarField.Hair.optionIds),
+        hairColor = pickFrom(RaftHumanPixelAvatarField.HairColor.optionIds),
+        expression = pickFrom(RaftHumanPixelAvatarField.Expression.optionIds),
+        head = if (nextDouble() < 0.5) pickFrom(headOptions) else "none",
+        face = if (nextDouble() < 0.3) pickFrom(faceOptions) else "none",
+    )
+}
 
 /** The stored value. [auto] marks one the Server picked. */
 internal fun serializeRaftHumanPixelAvatarRecipe(recipe: RaftHumanPixelAvatarRecipe, auto: Boolean = false): String =

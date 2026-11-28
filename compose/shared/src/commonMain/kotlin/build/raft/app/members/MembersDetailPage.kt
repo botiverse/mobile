@@ -251,7 +251,7 @@ private fun rememberMemberDetailRouteProvider(
                 warningLogger = { message -> bridge.log("member_detail_channel_repository $message") }
             )
         }
-    val settingsRepository: build.raft.app.data.SettingsServerManagementRepository =
+    val settingsRepository =
         remember(networkClient, authStore) {
             build.raft.app.data.RealSettingsRepository(
                 sessionStore = authStore,
@@ -359,6 +359,7 @@ private fun rememberMemberDetailRouteProvider(
             memberRepository = memberRepository,
             channelRepository = channelRepository,
             settingsRepository = settingsRepository,
+            accountSettingsRepository = settingsRepository,
             agentIssueReportRepository = agentIssueReportRepository,
             agentDetailStore = agentDetailStore,
             selectedServerStore = selectedServerStore,
@@ -1712,6 +1713,24 @@ internal fun MemberDetailPageContent(
                 }
             }
             is MemberDetailRouteState.Human -> {
+                val humanServerId = current.server.id
+                LaunchedEffect(provider.serverFeatureFlags, humanServerId) {
+                    val flags = provider.serverFeatureFlags ?: return@LaunchedEffect
+                    if (!flags.snapshotFor(humanServerId).resolved) {
+                        runCatchingPreservingCancellation { flags.prefetch(humanServerId) }
+                    }
+                }
+                val canEditOwnHumanAvatar =
+                    remember(
+                        current.member.id,
+                        current.currentUserId,
+                        provider.serverFeatureFlags,
+                        humanServerId,
+                        serverFeatureFlagRevision,
+                    ) {
+                        membersHumanIsSelf(current.member, current.currentUserId) &&
+                            provider.serverFeatureFlags?.isHumanAvatarBuilderEnabled(humanServerId) == true
+                    }
                 val serverMembers = serverMembersState.entryFor(current.server.id)?.members.orEmpty()
                 val ownerCount = serverMembers.count {
                     it.kind == MemberKind.Human &&
@@ -1934,7 +1953,36 @@ internal fun MemberDetailPageContent(
                                         state
                                     }
                                 } ?: routeState
-                        }
+                        },
+                        onUploadOwnAvatar =
+                            if (canEditOwnHumanAvatar) {
+                                { provider.uploadOwnHumanAvatar(current.server.id, current.member.id) }
+                            } else {
+                                null
+                            },
+                        onSaveOwnAvatarRecipe =
+                            if (canEditOwnHumanAvatar) {
+                                { recipe ->
+                                    provider.saveOwnHumanAvatarRecipe(
+                                        serverId = current.server.id,
+                                        memberId = current.member.id,
+                                        request = build.raft.app.settings.run { recipe.toSaveRequest(current.server.id.value) },
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        onApplyOwnAvatar = { savedAvatarUrl ->
+                            val nextAvatar = build.raft.app.model.AvatarReference.fromWireValue(savedAvatarUrl)
+                            routeState =
+                                (routeState as? MemberDetailRouteState.Human)?.let { state ->
+                                    if (state.member.id == current.member.id) {
+                                        state.copy(member = state.member.copy(avatar = nextAvatar))
+                                    } else {
+                                        state
+                                    }
+                                } ?: routeState
+                        },
                     ),
                     agentCallbacks = MembersAgentDetailCallbacks(
                         onUpdateAgentProfile = null,

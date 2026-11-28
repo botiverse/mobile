@@ -411,6 +411,16 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
  */
 @RaftCoreInternalApi const val PRO_SEAT_ADD_FEATURE_FLAG_KEY: String = "pro_seat_add"
 
+/**
+ * Human pixel avatar builder (botiverse/slock `packages/shared/src/featureFlags.ts`
+ * `HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY`, web `serverFeatureFlags.ts` `humanAvatarBuilder`):
+ * per server, default OFF (unresolved or missing evaluates false; non-last-known). When ON,
+ * Settings › Account and your own profile offer "Build an avatar" beside "Upload a photo" and
+ * save recipes via `PUT /api/auth/me/avatar-recipe`. Rendering existing `pixel-human:v1:...`
+ * avatars is never gated.
+ */
+@RaftCoreInternalApi const val HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY: String = "human_avatar_builder_v0"
+
 /** Effective Early access policy across a signed-in account's joined servers. */
 data class RaftEarlyAccessFlagPolicy(
     val visible: Boolean = false,
@@ -504,6 +514,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY,
     // Pro seat add, non-owner seat requests, and seat-join-blocked notices (botiverse/slock #11507 #11576, default OFF).
     PRO_SEAT_ADD_FEATURE_FLAG_KEY,
+    // Human pixel avatar builder (botiverse/slock HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY, default OFF).
+    HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY,
     // Minimum supported build (RaftMinBuildGate): the threshold is the flag's variant.
     MOBILE_MIN_BUILD_ANDROID_V1_FEATURE_FLAG_KEY,
     MOBILE_MIN_BUILD_IOS_V1_FEATURE_FLAG_KEY,
@@ -933,6 +945,13 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isProSeatAddEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, PRO_SEAT_ADD_FEATURE_FLAG_KEY)
+
+    /**
+     * Human pixel avatar builder gate (botiverse/slock `HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY`):
+     * per server, default OFF (unresolved or missing evaluates false; non-last-known).
+     */
+    @RaftCoreInternalApi fun isHumanAvatarBuilderEnabled(serverId: ServerId?): Boolean =
+        serverId != null && isEnabled(serverId, HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY)
 
     /**
      * Resolves the account-wide Early access policy across [serverIds] (`#proj-mobile:e48030bc`,

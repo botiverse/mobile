@@ -218,7 +218,10 @@ internal class MembersHumanRoleInputs(
     val humanAccessMode: MemberDetailAccessMode = MemberDetailAccessMode.LocalFull,
     val onUpdateHumanRole: (suspend (String, MembersHumanServerRole) -> DataResult<SettingsServerActionResult>)? = null,
     val onUpdateHumanDescription: (suspend (String?) -> DataResult<AccountDescriptionUpdateResult>)? = null,
-    val onApplyHumanDescription: ((String?) -> Unit)? = null
+    val onApplyHumanDescription: ((String?) -> Unit)? = null,
+    val onUploadOwnAvatar: (suspend () -> DataResult<build.raft.app.data.AccountSettingsSnapshot>)? = null,
+    val onSaveOwnAvatarRecipe: (suspend (build.raft.app.RaftHumanPixelAvatarRecipe) -> DataResult<build.raft.app.data.AccountSettingsSnapshot>)? = null,
+    val onApplyOwnAvatar: ((String?) -> Unit)? = null,
 )
 
 internal class MembersAgentDetailCallbacks(
@@ -1802,6 +1805,9 @@ internal fun MembersDetailContent(
                             onUpdateRole = onUpdateHumanRole,
                             onUpdateDescription = humanRole.onUpdateHumanDescription,
                             onApplyDescription = humanRole.onApplyHumanDescription,
+                            onUploadOwnAvatar = humanRole.onUploadOwnAvatar,
+                            onSaveOwnAvatarRecipe = humanRole.onSaveOwnAvatarRecipe,
+                            onApplyOwnAvatar = humanRole.onApplyOwnAvatar,
                             onRemoveMember = onRemoveMember?.takeIf {
                                 member.membershipStatus != "removed"
                             },
