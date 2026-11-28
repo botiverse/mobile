@@ -7195,6 +7195,7 @@
     <string name="thread_voice_dictation_error_connection_lost">音声入力の接続が切断されました。変換済みのテキストは保持されています。もう一度お試しください。</string>
     <string name="thread_voice_dictation_error_failed">音声入力を開始できませんでした。もう一度お試しください。</string>
     <string name="thread_voice_dictation_feedback_prompt">音声入力の精度はいかがでしたか？</string>
+    <string name="thread_voice_dictation_feedback_good">良かった</string>
     <string name="thread_voice_dictation_feedback_report">問題を報告</string>
     <string name="thread_voice_dictation_feedback_title">音声入力の問題を報告</string>
     <string name="thread_voice_dictation_feedback_note_placeholder">詳細（任意・300 文字まで）</string>

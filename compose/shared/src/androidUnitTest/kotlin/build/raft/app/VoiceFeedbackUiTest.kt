@@ -4,7 +4,9 @@ package build.raft.app
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -12,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -46,6 +49,7 @@ import build.raft.app.data.AgentVoiceCallState
 import build.raft.app.data.AgentVoiceCallee
 import build.raft.app.data.AppLocale
 import build.raft.app.data.HomeNetworkResponse
+import build.raft.app.data.InMemoryVoiceDictationFeedbackThrottleStore
 import build.raft.app.data.RaftAndroidSqlDatabaseContext
 import build.raft.app.data.RaftFeatureFlagsApi
 import build.raft.app.data.RaftPrivacyMode
@@ -56,11 +60,15 @@ import build.raft.app.data.StoredAuthServer
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.StoredAuthUser
 import build.raft.app.data.VOICE_DICTATION_DEFAULT_SUBMIT_FINAL_WAIT_MS
+import build.raft.app.data.VOICE_DICTATION_FEEDBACK_AUTO_DISMISS_MS
+import build.raft.app.data.VOICE_DICTATION_FEEDBACK_HARD_COOLDOWN_MS
+import build.raft.app.data.VOICE_DICTATION_FEEDBACK_THANKS_DISMISS_MS
 import build.raft.app.data.VOICE_DICTATION_V1_FEATURE_FLAG_KEY
 import build.raft.app.data.VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY
 import build.raft.app.data.VoiceDictationAudioStartResult
 import build.raft.app.data.VoiceDictationFeedbackRequest
 import build.raft.app.data.VoiceDictationFeedbackTarget
+import build.raft.app.data.VoiceDictationFeedbackThrottle
 import build.raft.app.data.VoiceDictationOutcomeReport
 import build.raft.app.data.VoiceDictationSessionMode
 import build.raft.app.data.VoiceDictationV2Controller
@@ -81,13 +89,15 @@ import build.raft.app.data.VoiceFeedbackSubmitOutcome
 import build.raft.app.data.VoiceFeedbackTag
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.model.ServerId
-import build.raft.app.resources.StringDesc
+import build.raft.app.resources.*
 import build.raft.app.shell.RaftHorizontalSafeArea
 import build.raft.app.thread.LocalThreadVoiceDictationHost
 import build.raft.app.thread.ThreadVoiceDictationButtonTestTag
+import build.raft.app.thread.ThreadVoiceDictationFeedbackCancelTestTag
 import build.raft.app.thread.ThreadVoiceDictationFeedbackConsentTestTag
 import build.raft.app.thread.ThreadVoiceDictationFeedbackDismissTestTag
 import build.raft.app.thread.ThreadVoiceDictationFeedbackErrorTestTag
+import build.raft.app.thread.ThreadVoiceDictationFeedbackGoodTestTag
 import build.raft.app.thread.ThreadVoiceDictationFeedbackNoteTestTag
 import build.raft.app.thread.ThreadVoiceDictationFeedbackOpenTestTag
 import build.raft.app.thread.ThreadVoiceDictationFeedbackSavedTestTag
@@ -97,6 +107,7 @@ import build.raft.app.thread.ThreadVoiceDictationHost
 import build.raft.app.thread.canShowVoiceDictationFeedbackStrip
 import build.raft.app.thread.rememberComposerVoiceDictationHost
 import build.raft.app.thread.threadVoiceDictationFeedbackTagTestTag
+import kotlin.math.abs
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -234,7 +245,7 @@ class VoiceFeedbackUiTest {
                     .isNotEmpty()
             }
 
-            // Complete a dictation session while flag is OFF and privacy is Off -> strip stays hidden.
+            // Complete a dictation session while flag is OFF and privacy is Off -> hidden while reviewing draft AND after send.
             runOnIdle { RaftTelemetryPrivacy.publish(RaftPrivacyMode.Off) }
             onNodeWithContentDescription("Voice dictation").performClick()
             waitForIdle()
@@ -243,6 +254,13 @@ class VoiceFeedbackUiTest {
             connection.emitFrame(VoiceDictationV2ServerFrame.Done)
             waitForIdle()
 
+            // Never expose the prompt while the user is still reviewing/editing the draft.
+            assertNull(assertNotNull(controllerRef).state.value.recentFeedbackTarget)
+            onNodeWithTag(ThreadVoiceDictationFeedbackStripTestTag, useUnmergedTree = true).assertDoesNotExist()
+
+            // Send the dictated message -> target becomes eligible, but strip stays hidden while flag is OFF.
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
             assertNotNull(assertNotNull(controllerRef).state.value.recentFeedbackTarget)
             onNodeWithTag(ThreadVoiceDictationFeedbackStripTestTag, useUnmergedTree = true).assertDoesNotExist()
 
@@ -259,11 +277,13 @@ class VoiceFeedbackUiTest {
             waitForIdle()
             onNodeWithTag(ThreadVoiceDictationFeedbackStripTestTag, useUnmergedTree = true).assertDoesNotExist()
 
-            // Privacy resolves Off + flag ON -> strip appears and can be dismissed cleanly.
+            // Privacy resolves Off + flag ON -> floating pill appears with 👍 Good + 👎 Report issue and can be dismissed.
             runOnIdle { RaftTelemetryPrivacy.publish(RaftPrivacyMode.Off) }
             waitForIdle()
             onNodeWithTag(ThreadVoiceDictationFeedbackStripTestTag, useUnmergedTree = true).assertIsDisplayed()
             onNodeWithText("How was voice dictation?").assertIsDisplayed()
+            onNodeWithTag(ThreadVoiceDictationFeedbackGoodTestTag, useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithText("Helpful").assertIsDisplayed()
             onNodeWithText("Report issue").assertIsDisplayed()
 
             onNodeWithTag(ThreadVoiceDictationFeedbackDismissTestTag, useUnmergedTree = true).performClick()
@@ -280,10 +300,13 @@ class VoiceFeedbackUiTest {
             val secondConnection = FakeStreamConnection()
             var permitIndex = 0
             var connectIndex = 0
+            var fakeNowMs = 1_000_000L
             val submitted = mutableListOf<Pair<String, VoiceDictationFeedbackRequest>>()
 
             setContent {
                 val scope = rememberCoroutineScope()
+                var commandNonce by remember { mutableStateOf(0) }
+                var clearCommand by remember { mutableStateOf<ThreadComposerEditorCommand?>(null) }
                 val controller =
                     remember {
                         VoiceDictationV2Controller(
@@ -301,6 +324,12 @@ class VoiceFeedbackUiTest {
                                 },
                             scope = scope,
                             audioRecorderProvider = { FakeRecorder() },
+                            nowMillis = { fakeNowMs },
+                            feedbackThrottle =
+                                VoiceDictationFeedbackThrottle(
+                                    store = InMemoryVoiceDictationFeedbackThrottleStore(),
+                                    nowMillis = { fakeNowMs },
+                                ),
                         )
                     }
                 val host =
@@ -325,8 +354,23 @@ class VoiceFeedbackUiTest {
                     CompositionLocalProvider(LocalThreadVoiceDictationHost provides host) {
                         ThreadComposerContent(
                             surface = ThreadComposerSurface(channelId = "chan-fb-submit"),
-                            state = ThreadComposerUiState(instanceId = "voice-fb-submit", enabled = true),
+                            state =
+                                ThreadComposerUiState(
+                                    instanceId = "voice-fb-submit",
+                                    enabled = true,
+                                    editorCommand = clearCommand,
+                                ),
                             onEvent = { _, _, _, _ -> },
+                            onSendRequest = { request ->
+                                commandNonce += 1
+                                clearCommand =
+                                    ThreadComposerEditorCommand(
+                                        id = commandNonce,
+                                        kind = ThreadComposerEditorCommandKind.Clear,
+                                        expectedText = request.value.text,
+                                    )
+                                ThreadComposerSendAdmission.Started
+                            },
                             contentPaddingTop = 0.dp,
                             contentPaddingBottom = 0.dp,
                             attachmentPreviewEnabled = false,
@@ -335,13 +379,17 @@ class VoiceFeedbackUiTest {
                 }
             }
 
-            // Session 1: consent defaults unchecked -> sample MUST be omitted.
+            // Session 1: stays hidden while reviewing draft, shows on Send, consent defaults unchecked -> sample omitted.
             onNodeWithContentDescription("Voice dictation").performClick()
             waitForIdle()
             firstConnection.emitFrame(VoiceDictationV2ServerFrame.Ready)
             firstConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "open rafted", stableLen = 11, refined = false))
             firstConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Open rafted.", stableLen = 12, refined = true))
             firstConnection.emitFrame(VoiceDictationV2ServerFrame.Done)
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationFeedbackStripTestTag, useUnmergedTree = true).assertDoesNotExist()
+
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
             waitForIdle()
 
             onNodeWithTag(ThreadVoiceDictationFeedbackOpenTestTag, useUnmergedTree = true).assertIsDisplayed().performClick()
@@ -371,14 +419,22 @@ class VoiceFeedbackUiTest {
                     ),
                 submitted[0],
             )
+            // "Thanks for the feedback." auto-dismisses after 1,500 ms.
+            mainClock.advanceTimeBy(VOICE_DICTATION_FEEDBACK_THANKS_DISMISS_MS + 32L)
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationFeedbackStripTestTag, useUnmergedTree = true).assertDoesNotExist()
 
-            // Session 2: consent resets unchecked per session; checking it includes sample with consent = true.
+            // Advance past 15-min hard cooldown.
+            // Session 2: consent resets unchecked per session; checking it includes sample with consent = true + sent text.
+            fakeNowMs += VOICE_DICTATION_FEEDBACK_HARD_COOLDOWN_MS
             onNodeWithContentDescription("Voice dictation").performClick()
             waitForIdle()
             secondConnection.emitFrame(VoiceDictationV2ServerFrame.Ready)
             secondConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "second raw", stableLen = 10, refined = false))
             secondConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Second refined.", stableLen = 15, refined = true))
             secondConnection.emitFrame(VoiceDictationV2ServerFrame.Done)
+            waitForIdle()
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
             waitForIdle()
 
             onNodeWithTag(ThreadVoiceDictationFeedbackOpenTestTag, useUnmergedTree = true).assertIsDisplayed().performClick()
@@ -404,7 +460,7 @@ class VoiceFeedbackUiTest {
                                 consent = true,
                                 raw = "second raw",
                                 refined = "Second refined.",
-                                sent = null,
+                                sent = "Second refined.",
                             ),
                     ),
                 submitted[1],
@@ -473,6 +529,8 @@ class VoiceFeedbackUiTest {
             connection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "retry me", stableLen = 8, refined = true))
             connection.emitFrame(VoiceDictationV2ServerFrame.Done)
             waitForIdle()
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
 
             onNodeWithTag(ThreadVoiceDictationFeedbackOpenTestTag, useUnmergedTree = true).performClick()
             waitForIdle()
@@ -498,11 +556,349 @@ class VoiceFeedbackUiTest {
             waitForIdle()
             onNodeWithText("Couldn't send feedback. Try again.").assertIsDisplayed()
 
-            // Retry succeeds
+            // Retry succeeds -> shows Thanks and auto-dismisses after 1,500 ms.
             onNodeWithTag(ThreadVoiceDictationFeedbackSubmitTestTag, useUnmergedTree = true).performClick()
             waitForIdle()
             onNodeWithTag(ThreadVoiceDictationFeedbackSavedTestTag, useUnmergedTree = true).assertIsDisplayed()
+            mainClock.advanceTimeBy(VOICE_DICTATION_FEEDBACK_THANKS_DISMISS_MS + 32L)
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationFeedbackStripTestTag, useUnmergedTree = true).assertDoesNotExist()
         }
+
+    @Test
+    fun postDictationGoodButtonSubmitsOneTapHandlesRefusalAutoDismissesAfter1500msAndStartsHardCooldown() =
+        runRobolectricComposeUiTest {
+            RaftTelemetryPrivacy.publish(RaftPrivacyMode.Off)
+            val firstConnection = FakeStreamConnection()
+            val secondConnection = FakeStreamConnection()
+            var permitIndex = 0
+            var connectIndex = 0
+            var fakeNowMs = 2_000_000L
+            val submitted = mutableListOf<Pair<String, VoiceDictationFeedbackRequest>>()
+            val outcomes =
+                ArrayDeque<VoiceFeedbackSubmitOutcome>(
+                    listOf(
+                        VoiceFeedbackSubmitOutcome.Refused(VoiceFeedbackSubmitFailure.Unavailable()),
+                        VoiceFeedbackSubmitOutcome.Submitted,
+                    ),
+                )
+
+            setContent {
+                val scope = rememberCoroutineScope()
+                var commandNonce by remember { mutableStateOf(0) }
+                var clearCommand by remember { mutableStateOf<ThreadComposerEditorCommand?>(null) }
+                val controller =
+                    remember {
+                        VoiceDictationV2Controller(
+                            permitApi =
+                                FakePermitApi {
+                                    val sessionId = if (permitIndex == 0) "jti_good_1" else "jti_good_2"
+                                    permitIndex += 1
+                                    samplePermit(sessionId = sessionId)
+                                },
+                            streamConnector =
+                                FakeStreamConnector {
+                                    val next = if (connectIndex == 0) firstConnection else secondConnection
+                                    connectIndex += 1
+                                    next
+                                },
+                            scope = scope,
+                            audioRecorderProvider = { FakeRecorder() },
+                            nowMillis = { fakeNowMs },
+                            feedbackThrottle =
+                                VoiceDictationFeedbackThrottle(
+                                    store = InMemoryVoiceDictationFeedbackThrottleStore(),
+                                    nowMillis = { fakeNowMs },
+                                ),
+                        )
+                    }
+                val host =
+                    remember(controller) {
+                        ThreadVoiceDictationHost(
+                            flagEnabled = true,
+                            viewerIsGuest = false,
+                            recorderAvailable = true,
+                            serverId = "srv-1",
+                            channelId = "550e8400-e29b-41d4-a716-446655440000",
+                            threadId = null,
+                            languageHint = "en",
+                            controller = controller,
+                            sampleFeedbackEnabled = true,
+                            onSubmitFeedback = { serverId, request ->
+                                submitted += serverId to request
+                                outcomes.removeFirst()
+                            },
+                        )
+                    }
+                RaftDesignSystemTheme {
+                    CompositionLocalProvider(LocalThreadVoiceDictationHost provides host) {
+                        ThreadComposerContent(
+                            surface = ThreadComposerSurface(channelId = "chan-fb-good"),
+                            state =
+                                ThreadComposerUiState(
+                                    instanceId = "voice-fb-good",
+                                    enabled = true,
+                                    editorCommand = clearCommand,
+                                ),
+                            onEvent = { _, _, _, _ -> },
+                            onSendRequest = { request ->
+                                commandNonce += 1
+                                clearCommand =
+                                    ThreadComposerEditorCommand(
+                                        id = commandNonce,
+                                        kind = ThreadComposerEditorCommandKind.Clear,
+                                        expectedText = request.value.text,
+                                    )
+                                ThreadComposerSendAdmission.Started
+                            },
+                            contentPaddingTop = 0.dp,
+                            contentPaddingBottom = 0.dp,
+                            attachmentPreviewEnabled = false,
+                        )
+                    }
+                }
+            }
+
+            onNodeWithContentDescription("Voice dictation").performClick()
+            waitForIdle()
+            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Ready)
+            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Great dictation", stableLen = 15, refined = true))
+            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Done)
+            waitForIdle()
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
+
+            // First tap 👍 Good refuses -> shows inline error without losing target and cancels 10 s auto-dismiss.
+            onNodeWithTag(ThreadVoiceDictationFeedbackGoodTestTag, useUnmergedTree = true).assertIsDisplayed().performClick()
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationFeedbackErrorTestTag, useUnmergedTree = true).assertIsDisplayed()
+            mainClock.advanceTimeBy(VOICE_DICTATION_FEEDBACK_AUTO_DISMISS_MS + 32L)
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationFeedbackStripTestTag, useUnmergedTree = true).assertIsDisplayed()
+
+            // Retry 👍 Good succeeds -> submits rating = Good with no tags/note/sample, shows Thanks, auto-dismisses after 1.5 s.
+            onNodeWithTag(ThreadVoiceDictationFeedbackGoodTestTag, useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(
+                "srv-1" to
+                    VoiceDictationFeedbackRequest(
+                        sessionId = "jti_good_1",
+                        rating = VoiceFeedbackRating.Good,
+                    ),
+                submitted.last(),
+            )
+            onNodeWithTag(ThreadVoiceDictationFeedbackSavedTestTag, useUnmergedTree = true).assertIsDisplayed()
+            mainClock.advanceTimeBy(VOICE_DICTATION_FEEDBACK_THANKS_DISMISS_MS + 32L)
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationFeedbackStripTestTag, useUnmergedTree = true).assertDoesNotExist()
+
+            // Subsequent send within 15-min hard cooldown stays suppressed even with heavy edits.
+            fakeNowMs += 60_000L
+            onNodeWithContentDescription("Voice dictation").performClick()
+            waitForIdle()
+            secondConnection.emitFrame(VoiceDictationV2ServerFrame.Ready)
+            secondConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Another draft", stableLen = 13, refined = true))
+            secondConnection.emitFrame(VoiceDictationV2ServerFrame.Done)
+            waitForIdle()
+            onNode(hasSetTextAction()).performTextInput(" completely rewritten")
+            waitForIdle()
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationFeedbackStripTestTag, useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun postDictationOverlayFloatsAboveComposerWithZeroLayoutShiftAndAutoDismissesAfter10s() =
+        runRobolectricComposeUiTest {
+            RaftTelemetryPrivacy.publish(RaftPrivacyMode.Off)
+            val firstConnection = FakeStreamConnection()
+            val secondConnection = FakeStreamConnection()
+            var permitIndex = 0
+            var connectIndex = 0
+            var fakeNowMs = 3_000_000L
+
+            setContent {
+                val scope = rememberCoroutineScope()
+                var commandNonce by remember { mutableStateOf(0) }
+                var clearCommand by remember { mutableStateOf<ThreadComposerEditorCommand?>(null) }
+                val controller =
+                    remember {
+                        VoiceDictationV2Controller(
+                            permitApi =
+                                FakePermitApi {
+                                    val sessionId = if (permitIndex == 0) "jti_float_1" else "jti_float_2"
+                                    permitIndex += 1
+                                    samplePermit(sessionId = sessionId)
+                                },
+                            streamConnector =
+                                FakeStreamConnector {
+                                    val next = if (connectIndex == 0) firstConnection else secondConnection
+                                    connectIndex += 1
+                                    next
+                                },
+                            scope = scope,
+                            audioRecorderProvider = { FakeRecorder() },
+                            nowMillis = { fakeNowMs },
+                            feedbackThrottle =
+                                VoiceDictationFeedbackThrottle(
+                                    store = InMemoryVoiceDictationFeedbackThrottleStore(),
+                                    nowMillis = { fakeNowMs },
+                                ),
+                        )
+                    }
+                val host =
+                    remember(controller) {
+                        ThreadVoiceDictationHost(
+                            flagEnabled = true,
+                            viewerIsGuest = false,
+                            recorderAvailable = true,
+                            serverId = "srv-1",
+                            channelId = "550e8400-e29b-41d4-a716-446655440000",
+                            threadId = null,
+                            languageHint = "en",
+                            controller = controller,
+                            sampleFeedbackEnabled = true,
+                            onSubmitFeedback = { _, _ -> VoiceFeedbackSubmitOutcome.Submitted },
+                        )
+                    }
+                RaftDesignSystemTheme {
+                    CompositionLocalProvider(LocalThreadVoiceDictationHost provides host) {
+                        Column(Modifier.fillMaxSize()) {
+                            Spacer(Modifier.weight(1f).fillMaxWidth().testTag("feedback-message-list-spacer"))
+                            ThreadComposerContent(
+                                surface = ThreadComposerSurface(channelId = "chan-fb-float"),
+                                state =
+                                    ThreadComposerUiState(
+                                        instanceId = "voice-fb-float",
+                                        enabled = true,
+                                        editorCommand = clearCommand,
+                                    ),
+                                onEvent = { _, _, _, _ -> },
+                                onSendRequest = { request ->
+                                    commandNonce += 1
+                                    clearCommand =
+                                        ThreadComposerEditorCommand(
+                                            id = commandNonce,
+                                            kind = ThreadComposerEditorCommandKind.Clear,
+                                            expectedText = request.value.text,
+                                        )
+                                    ThreadComposerSendAdmission.Started
+                                },
+                                contentPaddingTop = 0.dp,
+                                contentPaddingBottom = 0.dp,
+                                attachmentPreviewEnabled = false,
+                            )
+                        }
+                    }
+                }
+            }
+
+            waitForIdle()
+            val listHeightBefore = onNodeWithTag("feedback-message-list-spacer").fetchSemanticsNode().size.height
+            val composerTopBefore =
+                onNodeWithTag(ThreadComposerCardTestTag, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
+
+            // Dictate -> Done -> Send -> floating pill appears ABOVE composer with 0 px layout shift.
+            onNodeWithContentDescription("Voice dictation").performClick()
+            waitForIdle()
+            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Ready)
+            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Zero layout shift", stableLen = 17, refined = true))
+            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Done)
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationFeedbackStripTestTag, useUnmergedTree = true).assertDoesNotExist()
+
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationFeedbackStripTestTag, useUnmergedTree = true).assertIsDisplayed()
+
+            val listHeightCollapsed = onNodeWithTag("feedback-message-list-spacer").fetchSemanticsNode().size.height
+            val composerNodeCollapsed = onNodeWithTag(ThreadComposerCardTestTag, useUnmergedTree = true).fetchSemanticsNode()
+            val overlayNodeCollapsed =
+                onNodeWithTag(ThreadVoiceDictationFeedbackStripTestTag, useUnmergedTree = true).fetchSemanticsNode()
+            assertEquals(listHeightBefore, listHeightCollapsed, "collapsed feedback pill must not shift message list")
+            assertTrue(abs(composerNodeCollapsed.positionInRoot.y - composerTopBefore) <= 1f)
+            assertTrue(
+                overlayNodeCollapsed.positionOnScreen.y + overlayNodeCollapsed.size.height <=
+                    composerNodeCollapsed.positionOnScreen.y + 1f,
+                "floating feedback pill must sit above the composer card",
+            )
+
+            // Expand issue form -> still 0 px layout shift and cancels 10 s auto-dismiss timer.
+            onNodeWithTag(ThreadVoiceDictationFeedbackOpenTestTag, useUnmergedTree = true).performClick()
+            waitForIdle()
+            val listHeightExpanded = onNodeWithTag("feedback-message-list-spacer").fetchSemanticsNode().size.height
+            val composerTopExpanded =
+                onNodeWithTag(ThreadComposerCardTestTag, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
+            assertEquals(listHeightBefore, listHeightExpanded, "expanded feedback card must not shift message list")
+            assertTrue(abs(composerTopExpanded - composerTopBefore) <= 1f)
+
+            mainClock.advanceTimeBy(VOICE_DICTATION_FEEDBACK_AUTO_DISMISS_MS + 32L)
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationFeedbackSubmitTestTag, useUnmergedTree = true).assertIsDisplayed()
+
+            // Cancel collapses back to pill; leaving it untouched for 10 s auto-dismisses and enters soft window.
+            onNodeWithTag(ThreadVoiceDictationFeedbackCancelTestTag, useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationFeedbackGoodTestTag, useUnmergedTree = true).assertIsDisplayed()
+            mainClock.advanceTimeBy(VOICE_DICTATION_FEEDBACK_AUTO_DISMISS_MS + 32L)
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationFeedbackStripTestTag, useUnmergedTree = true).assertDoesNotExist()
+
+            // Subsequent clean send inside soft window is suppressed.
+            fakeNowMs += 20_000L
+            onNodeWithContentDescription("Voice dictation").performClick()
+            waitForIdle()
+            secondConnection.emitFrame(VoiceDictationV2ServerFrame.Ready)
+            secondConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Clean follow up", stableLen = 15, refined = true))
+            secondConnection.emitFrame(VoiceDictationV2ServerFrame.Done)
+            waitForIdle()
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
+            onNodeWithTag(ThreadVoiceDictationFeedbackStripTestTag, useUnmergedTree = true).assertDoesNotExist()
+        }
+
+    @Test
+    fun allEightLocalesResolvePostDictationFeedbackStringsCleanly() {
+        val allLocales =
+            listOf(
+                AppLocale.English,
+                AppLocale.SimplifiedChinese,
+                AppLocale.TraditionalChinese,
+                AppLocale.Japanese,
+                AppLocale.Korean,
+                AppLocale.Spanish,
+                AppLocale.BrazilianPortuguese,
+                AppLocale.Russian,
+            )
+        val keys =
+            listOf(
+                Res.string.thread_voice_dictation_feedback_prompt,
+                Res.string.thread_voice_dictation_feedback_good,
+                Res.string.thread_voice_dictation_feedback_report,
+                Res.string.thread_voice_dictation_feedback_title,
+                Res.string.thread_voice_dictation_feedback_note_placeholder,
+                Res.string.thread_voice_dictation_feedback_consent,
+                Res.string.thread_voice_dictation_feedback_submit,
+                Res.string.thread_voice_dictation_feedback_submitting,
+                Res.string.thread_voice_dictation_feedback_cancel,
+                Res.string.thread_voice_dictation_feedback_thanks,
+                Res.string.thread_voice_dictation_feedback_failed,
+                Res.string.thread_voice_dictation_feedback_dismiss,
+                Res.string.thread_voice_dictation_feedback_tag_wrong_word,
+                Res.string.thread_voice_dictation_feedback_tag_bad_refine,
+                Res.string.thread_voice_dictation_feedback_tag_too_slow,
+                Res.string.thread_voice_dictation_feedback_tag_cut_off,
+                Res.string.thread_voice_dictation_feedback_tag_other,
+            )
+        for (locale in allLocales) {
+            StringDesc.localeType = locale.stringDescLocaleType
+            for (res in keys) {
+                val resolved = res.desc().resolve()
+                assertTrue(resolved.isNotBlank(), "blank feedback string in ${locale.languageTag}")
+                assertFalse('%' in resolved, "unexpected format placeholder in ${locale.languageTag}: $resolved")
+            }
+        }
+    }
 
     @Test
     fun composerSendReportsSubmittedTextAndEmitsImplicitEditMetrics() =

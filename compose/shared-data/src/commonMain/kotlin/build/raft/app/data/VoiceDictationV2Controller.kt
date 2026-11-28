@@ -511,6 +511,11 @@ class VoiceDictationV2Controller(
     private val privacyModeProvider: () -> RaftPrivacyMode = { RaftTelemetryPrivacy.state.value },
     private val clientPlatformProvider: () -> VoiceFeedbackClientPlatform = ::currentVoiceFeedbackClientPlatform,
     private val onSessionTelemetry: ((serverId: String, summary: VoiceDictationSessionSummary) -> Unit)? = null,
+    private val feedbackThrottle: VoiceDictationFeedbackThrottle =
+        VoiceDictationFeedbackThrottle(
+            store = InMemoryVoiceDictationFeedbackThrottleStore(),
+            nowMillis = nowMillis,
+        ),
     private val onDiagnosticLog: (tag: String, message: String) -> Unit = { tag, message ->
         raftLogInfo(tag, message)
     },
@@ -696,6 +701,7 @@ class VoiceDictationV2Controller(
     private var backgroundSession: Session? = null
     private var pendingSubmitWait: CompletableDeferred<Boolean>? = null
     private var pendingRecorderCleanupJob: Job? = null
+    private var pendingReRecordSignal: Boolean = false
 
     private val outcomeTracker =
         VoiceDictationOutcomeTracker(
@@ -802,7 +808,12 @@ class VoiceDictationV2Controller(
             )
 
         val now = nowMillis()
-        outcomeTracker.onStartNewSession(now)
+        val abandonedCandidate = outcomeTracker.onStartNewSession(now)
+        if (abandonedCandidate?.reRecorded == true) {
+            synchronized(stateLock) {
+                pendingReRecordSignal = true
+            }
+        }
         val previousCleanup =
             abortAllSessionsLocked(
                 resetState = false,
@@ -1390,22 +1401,24 @@ class VoiceDictationV2Controller(
 
     /**
      * Records that the user submitted [sentText] in the composer, emitting numeric-only implicit
-     * edit metrics (when `RAFT_PRIVACY_MODE` is off) and returning the updated feedback target.
+     * edit metrics (when `RAFT_PRIVACY_MODE` is off) and evaluating [feedbackThrottle] to expose
+     * [VoiceDictationV2State.recentFeedbackTarget] only when permitted.
      */
     fun reportComposerSubmitted(sentText: String): VoiceDictationFeedbackTarget? {
-        val updatedTarget = outcomeTracker.reportSubmitted(sentText) ?: return null
-        synchronized(stateLock) {
-            stateFlow.value = stateFlow.value.copy(recentFeedbackTarget = updatedTarget)
-        }
-        return updatedTarget
+        val candidate = outcomeTracker.reportSubmitted(sentText) ?: return null
+        return evaluateFeedbackPromptCandidate(candidate)
     }
 
-    /** Flushes any pending post-dictation outcome as abandoned (`reRecorded = false`) when the composer is cleared. */
+    /**
+     * Flushes any pending post-dictation outcome as abandoned (`reRecorded = false`) when the
+     * composer is cleared and evaluates [feedbackThrottle] for showing the post-dictation prompt.
+     */
     fun onComposerCleared() {
-        outcomeTracker.flushAbandoned(reRecorded = false)
+        val candidate = outcomeTracker.flushAbandoned(reRecorded = false) ?: return
+        evaluateFeedbackPromptCandidate(candidate)
     }
 
-    /** Clears the in-memory [VoiceDictationV2State.recentFeedbackTarget] (e.g. after dismissal or submission). */
+    /** Clears the in-memory [VoiceDictationV2State.recentFeedbackTarget] without altering cooldown state. */
     fun clearRecentFeedbackTarget() {
         synchronized(stateLock) {
             if (stateFlow.value.recentFeedbackTarget != null) {
@@ -1414,9 +1427,46 @@ class VoiceDictationV2Controller(
         }
     }
 
-    /** Alias for [clearRecentFeedbackTarget], matching web `dismissFeedbackTarget()`. */
+    /** Manual ✕ dismissal: records a 15-minute hard cooldown and clears [VoiceDictationV2State.recentFeedbackTarget]. */
     fun dismissFeedbackTarget() {
+        feedbackThrottle.recordManualDismiss(nowMillis())
         clearRecentFeedbackTarget()
+    }
+
+    /** Untouched 10 s auto-dismiss: enters the soft cooldown window (3 dictations or 5 minutes) and clears target. */
+    fun autoDismissFeedbackTarget() {
+        feedbackThrottle.recordAutoDismiss(nowMillis())
+        clearRecentFeedbackTarget()
+    }
+
+    /** Records a successful 👍/👎 feedback submission (starts 15-minute hard cooldown while Thanks stays briefly visible). */
+    fun recordFeedbackSubmitted() {
+        feedbackThrottle.recordSubmitted(nowMillis())
+    }
+
+    private fun evaluateFeedbackPromptCandidate(
+        candidate: VoiceDictationFeedbackPromptCandidate,
+    ): VoiceDictationFeedbackTarget? {
+        val effectiveReRecorded =
+            synchronized(stateLock) {
+                val inherited = pendingReRecordSignal
+                pendingReRecordSignal = false
+                candidate.reRecorded || inherited
+            }
+        val shouldShow =
+            feedbackThrottle.shouldShowForOutcome(
+                editRatio = candidate.editRatio,
+                abandoned = candidate.abandoned,
+                reRecorded = effectiveReRecorded,
+                nowMs = nowMillis(),
+            )
+        val exposed = if (shouldShow) candidate.target else null
+        synchronized(stateLock) {
+            if (stateFlow.value.recentFeedbackTarget != exposed) {
+                stateFlow.value = stateFlow.value.copy(recentFeedbackTarget = exposed)
+            }
+        }
+        return exposed
     }
 
     /**
@@ -1431,6 +1481,9 @@ class VoiceDictationV2Controller(
             if (discardProvisional) VoiceDictationStopReason.Esc else VoiceDictationStopReason.Reset,
     ) {
         outcomeTracker.clear()
+        synchronized(stateLock) {
+            pendingReRecordSignal = false
+        }
         var discardCallback: Pair<(VoiceDictationComposerUpdate) -> Unit, VoiceDictationComposerUpdate>? = null
         abortAllSessionsLocked(
             resetState = true,
@@ -1489,7 +1542,10 @@ class VoiceDictationV2Controller(
             resolveSubmitWait(target = null, proceed = true)
         }
         if (!hasLiveSession && currentComposerText != null) {
-            outcomeTracker.onComposerTextChanged(currentComposerText)
+            val candidate = outcomeTracker.onComposerTextChanged(currentComposerText)
+            if (candidate != null) {
+                evaluateFeedbackPromptCandidate(candidate)
+            }
         }
     }
 
@@ -1544,6 +1600,9 @@ class VoiceDictationV2Controller(
             }
         if (ownerChanged) {
             outcomeTracker.clear()
+            synchronized(stateLock) {
+                pendingReRecordSignal = false
+            }
         }
         if (shouldAbort) {
             abortAllSessionsLocked(
@@ -1825,12 +1884,9 @@ class VoiceDictationV2Controller(
                 Triple(collectHelperJobsLocked(session), session.runJob, session.connection != null)
             }
         emitSessionTelemetrySafely(session.owner.serverId, summary, timing)
-        val feedbackTarget = captureSessionOutcome(session, sentBeforeRefineDone = false)
-        if (feedbackTarget != null) {
-            synchronized(stateLock) {
-                stateFlow.value = stateFlow.value.copy(recentFeedbackTarget = feedbackTarget)
-            }
-        }
+        // Store pending outcome for submit/clear/re-record tracking without exposing the feedback
+        // prompt while the user is still reviewing or editing the dictated draft.
+        captureSessionOutcome(session, sentBeforeRefineDone = false)
         val (helperJobs, runJob, hasConnection) = termination
         session.liveAudioChannel.close()
         helperJobs.forEach { it.cancel() }

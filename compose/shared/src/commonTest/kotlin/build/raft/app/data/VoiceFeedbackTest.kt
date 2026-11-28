@@ -600,7 +600,10 @@ class VoiceFeedbackTest {
         assertNull(t1.sent)
 
         val submitted1 = assertNotNull(tracker.reportSubmitted("Ship it."))
-        assertEquals("Ship it.", submitted1.sent)
+        assertEquals("Ship it.", submitted1.target.sent)
+        assertEquals(0.0, submitted1.editRatio)
+        assertFalse(submitted1.abandoned)
+        assertFalse(submitted1.reRecorded)
         assertEquals(1, reports.size)
         assertEquals(true, reports.last().clientMetrics.sentAsIs)
         assertEquals(0, reports.last().clientMetrics.editDistance)
@@ -623,7 +626,11 @@ class VoiceFeedbackTest {
             )
         assertNull(t2)
         assertTrue(tracker.hasPendingOutcome())
-        tracker.reportSubmitted("hello Raft")
+        val submitted2 = assertNotNull(tracker.reportSubmitted("hello Raft"))
+        assertEquals("hello Raft", submitted2.target.sent)
+        assertTrue((submitted2.editRatio ?: 0.0) > VOICE_DICTATION_FEEDBACK_EARLY_EDIT_RATIO_THRESHOLD)
+        assertFalse(submitted2.abandoned)
+        assertFalse(submitted2.reRecorded)
         assertEquals(2, reports.size)
         assertEquals(false, reports.last().clientMetrics.sentAsIs)
         assertEquals(true, reports.last().clientMetrics.sentBeforeRefineDone)
@@ -639,9 +646,14 @@ class VoiceFeedbackTest {
                 startedAtMs = nowMs,
             ),
         )
-        tracker.onComposerTextChanged("still editing")
+        assertNull(tracker.onComposerTextChanged("still editing"))
         assertEquals(2, reports.size)
-        tracker.onComposerTextChanged("   ")
+        val abandoned3 = assertNotNull(tracker.onComposerTextChanged("   "))
+        assertEquals("jti_3", abandoned3.target.sessionId)
+        assertNull(abandoned3.target.sent)
+        assertNull(abandoned3.editRatio)
+        assertTrue(abandoned3.abandoned)
+        assertFalse(abandoned3.reRecorded)
         assertEquals(3, reports.size)
         assertEquals(true, reports.last().clientMetrics.abandoned)
         assertEquals(false, reports.last().clientMetrics.reRecorded)
@@ -659,7 +671,11 @@ class VoiceFeedbackTest {
             ),
         )
         nowMs += VOICE_DICTATION_RE_RECORD_WINDOW_MS
-        tracker.onStartNewSession(nowMs)
+        val abandoned4 = assertNotNull(tracker.onStartNewSession(nowMs))
+        assertEquals("jti_4", abandoned4.target.sessionId)
+        assertNull(abandoned4.editRatio)
+        assertTrue(abandoned4.abandoned)
+        assertTrue(abandoned4.reRecorded)
         assertEquals(4, reports.size)
         assertEquals(true, reports.last().clientMetrics.abandoned)
         assertEquals(true, reports.last().clientMetrics.reRecorded)
@@ -675,7 +691,10 @@ class VoiceFeedbackTest {
             ),
         )
         nowMs += VOICE_DICTATION_RE_RECORD_WINDOW_MS + 1L
-        tracker.onStartNewSession(nowMs)
+        val abandoned5 = assertNotNull(tracker.onStartNewSession(nowMs))
+        assertEquals("jti_5", abandoned5.target.sessionId)
+        assertTrue(abandoned5.abandoned)
+        assertFalse(abandoned5.reRecorded)
         assertEquals(5, reports.size)
         assertEquals(true, reports.last().clientMetrics.abandoned)
         assertEquals(false, reports.last().clientMetrics.reRecorded)
@@ -710,6 +729,203 @@ class VoiceFeedbackTest {
             tracker.reportSubmitted("private speech")
             assertEquals(5, reports.size, "outcome must be dropped under privacyMode=$blockedMode")
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. VoiceDictationFeedbackThrottle (cooldown, sampling, persistence & skew)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun feedbackThrottleFirstShowAndHardCooldownOnSubmitAndManualDismissIgnoreAllEarlySignals() {
+        var nowMs = 1_000_000L
+        val store = InMemoryVoiceDictationFeedbackThrottleStore()
+        val throttle = VoiceDictationFeedbackThrottle(store = store, nowMillis = { nowMs })
+
+        // First-ever dictation is eligible immediately.
+        assertTrue(throttle.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = false))
+
+        // 👍/👎 submit -> 15-minute hard cooldown; NEVER overridden by editRatio, abandoned, or reRecorded.
+        throttle.recordSubmitted()
+        assertEquals(nowMs + VOICE_DICTATION_FEEDBACK_HARD_COOLDOWN_MS, throttle.snapshot().hardCooldownUntilMs)
+
+        nowMs += 60_000L
+        assertFalse(throttle.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = false))
+        assertFalse(throttle.shouldShowForOutcome(editRatio = 0.95, abandoned = false, reRecorded = false))
+        assertFalse(throttle.shouldShowForOutcome(editRatio = null, abandoned = true, reRecorded = false))
+        assertFalse(throttle.shouldShowForOutcome(editRatio = null, abandoned = true, reRecorded = true))
+
+        // 1 ms before 15 min -> still blocked.
+        nowMs = 1_000_000L + VOICE_DICTATION_FEEDBACK_HARD_COOLDOWN_MS - 1L
+        assertFalse(throttle.shouldShowForOutcome(editRatio = 1.0, abandoned = true, reRecorded = true))
+
+        // Exact 15 min boundary -> allowed again.
+        nowMs = 1_000_000L + VOICE_DICTATION_FEEDBACK_HARD_COOLDOWN_MS
+        assertTrue(throttle.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = false))
+        assertEquals(0L, throttle.snapshot().hardCooldownUntilMs)
+
+        // Manual ✕ dismiss -> 15-minute hard cooldown; NEVER overridden by editRatio, abandoned, or reRecorded.
+        val dismissAt = nowMs
+        throttle.recordManualDismiss()
+        nowMs = dismissAt + VOICE_DICTATION_FEEDBACK_HARD_COOLDOWN_MS - 1L
+        assertFalse(throttle.shouldShowForOutcome(editRatio = 0.8, abandoned = false, reRecorded = false))
+        assertFalse(throttle.shouldShowForOutcome(editRatio = null, abandoned = true, reRecorded = true))
+
+        nowMs = dismissAt + VOICE_DICTATION_FEEDBACK_HARD_COOLDOWN_MS
+        assertTrue(throttle.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = false))
+    }
+
+    @Test
+    fun feedbackThrottleAutoDismissEntersSoftWindowWaiting3DictationsOr5Minutes() {
+        var nowMs = 2_000_000L
+        val throttle =
+            VoiceDictationFeedbackThrottle(
+                store = InMemoryVoiceDictationFeedbackThrottleStore(),
+                nowMillis = { nowMs },
+            )
+
+        // 10 s untouched auto-dismiss -> soft window (3 completed dictations OR 5 minutes).
+        throttle.recordAutoDismiss()
+        assertEquals(nowMs + VOICE_DICTATION_FEEDBACK_SOFT_COOLDOWN_MS, throttle.snapshot().softCooldownUntilMs)
+        assertEquals(0, throttle.snapshot().completedSinceAutoDismiss)
+        assertFalse(throttle.snapshot().earlyTriggerUsedInWindow)
+
+        // Clean dictations #1 and #2 inside 5 min are suppressed (including boundary editRatio == 0.15).
+        nowMs += 30_000L
+        assertFalse(throttle.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = false))
+        assertEquals(1, throttle.snapshot().completedSinceAutoDismiss)
+
+        nowMs += 30_000L
+        assertFalse(
+            throttle.shouldShowForOutcome(
+                editRatio = VOICE_DICTATION_FEEDBACK_EARLY_EDIT_RATIO_THRESHOLD,
+                abandoned = false,
+                reRecorded = false,
+            ),
+        )
+        assertEquals(2, throttle.snapshot().completedSinceAutoDismiss)
+
+        // 3rd completed dictation satisfies VOICE_DICTATION_FEEDBACK_SOFT_SKIP_DICTATIONS -> allowed & clears soft window.
+        nowMs += 30_000L
+        assertTrue(throttle.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = false))
+        assertEquals(0L, throttle.snapshot().softCooldownUntilMs)
+        assertEquals(0, throttle.snapshot().completedSinceAutoDismiss)
+
+        // Time-based expiry: after auto-dismiss, waiting 5 minutes allows showing even with 0 intermediate dictations.
+        val secondAutoDismissAt = nowMs
+        throttle.recordAutoDismiss()
+        nowMs = secondAutoDismissAt + VOICE_DICTATION_FEEDBACK_SOFT_COOLDOWN_MS - 1L
+        assertFalse(throttle.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = false))
+
+        nowMs = secondAutoDismissAt + VOICE_DICTATION_FEEDBACK_SOFT_COOLDOWN_MS
+        assertTrue(throttle.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = false))
+        assertEquals(0L, throttle.snapshot().softCooldownUntilMs)
+    }
+
+    @Test
+    fun feedbackThrottleSoftWindowEarlyTriggerFiresAtMostOnceForHighEditRatioAbandonedOrReRecorded() {
+        var nowMs = 3_000_000L
+        val throttle =
+            VoiceDictationFeedbackThrottle(
+                store = InMemoryVoiceDictationFeedbackThrottleStore(),
+                nowMillis = { nowMs },
+            )
+
+        // Case A: editRatio > 0.15 triggers early ONCE, consecutive edits do not spam (even if auto-dismissed).
+        throttle.recordAutoDismiss()
+        nowMs += 10_000L
+        assertTrue(throttle.shouldShowForOutcome(editRatio = 0.16, abandoned = false, reRecorded = false))
+        assertTrue(throttle.snapshot().earlyTriggerUsedInWindow)
+
+        // Auto-dismissing that early-triggered prompt keeps earlyTriggerUsedInWindow = true in the active window.
+        nowMs += VOICE_DICTATION_FEEDBACK_AUTO_DISMISS_MS
+        throttle.recordAutoDismiss()
+        assertTrue(throttle.snapshot().earlyTriggerUsedInWindow)
+
+        nowMs += 10_000L
+        assertFalse(throttle.shouldShowForOutcome(editRatio = 0.9, abandoned = false, reRecorded = false))
+        nowMs += 10_000L
+        assertFalse(throttle.shouldShowForOutcome(editRatio = null, abandoned = true, reRecorded = true))
+        // 3rd dictation completes the soft window and opens a fresh window.
+        nowMs += 10_000L
+        assertTrue(throttle.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = false))
+        assertFalse(throttle.snapshot().earlyTriggerUsedInWindow)
+
+        // Case B: abandoned = true triggers early ONCE per soft window.
+        throttle.recordAutoDismiss()
+        nowMs += 10_000L
+        assertTrue(throttle.shouldShowForOutcome(editRatio = null, abandoned = true, reRecorded = false))
+        nowMs += 10_000L
+        assertFalse(throttle.shouldShowForOutcome(editRatio = null, abandoned = true, reRecorded = false))
+
+        // Case C: reRecorded = true triggers early ONCE per soft window (after soft window expires).
+        nowMs += VOICE_DICTATION_FEEDBACK_SOFT_COOLDOWN_MS
+        assertTrue(throttle.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = false))
+        throttle.recordAutoDismiss()
+        nowMs += 10_000L
+        assertTrue(throttle.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = true))
+        nowMs += 10_000L
+        assertFalse(throttle.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = true))
+    }
+
+    @Test
+    fun feedbackThrottlePersistsAcrossChannelSwitchesIsolatesAccountsClearsOnSignOutAndHandlesClockSkew() {
+        val kv = InMemoryRaftKeyValueStore()
+        var nowMs = 5_000_000L
+
+        val throttleChannelA =
+            VoiceDictationFeedbackThrottle(
+                store = KeyValueVoiceDictationFeedbackThrottleStore(store = kv, accountId = "user-a"),
+                nowMillis = { nowMs },
+            )
+        throttleChannelA.recordManualDismiss()
+
+        // New throttle instance (e.g. after switching channels or restarting the app) reads persisted hard cooldown.
+        val throttleChannelB =
+            VoiceDictationFeedbackThrottle(
+                store = KeyValueVoiceDictationFeedbackThrottleStore(store = kv, accountId = "user-a"),
+                nowMillis = { nowMs },
+            )
+        nowMs += 60_000L
+        assertFalse(throttleChannelB.shouldShowForOutcome(editRatio = 0.9, abandoned = true, reRecorded = true))
+
+        // Separate account on the same device is isolated and unaffected.
+        val throttleUserB =
+            VoiceDictationFeedbackThrottle(
+                store = KeyValueVoiceDictationFeedbackThrottleStore(store = kv, accountId = "user-b"),
+                nowMillis = { nowMs },
+            )
+        assertTrue(throttleUserB.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = false))
+
+        // Small backward NTP drift (-5 s) keeps hard cooldown intact; large backward jump (-2 h) recovers cleanly.
+        val smallBackward = 5_000_000L - 5_000L
+        assertFalse(
+            throttleChannelB.shouldShowForOutcome(
+                editRatio = 0.0,
+                abandoned = false,
+                reRecorded = false,
+                nowMs = smallBackward,
+            ),
+        )
+        val largeBackwardJump = 5_000_000L - 2 * 60 * 60 * 1_000L
+        assertTrue(
+            throttleChannelB.shouldShowForOutcome(
+                editRatio = 0.0,
+                abandoned = false,
+                reRecorded = false,
+                nowMs = largeBackwardJump,
+            ),
+        )
+
+        // Sign-out clears the account's persisted throttle entry cleanly.
+        throttleChannelA.recordSubmitted(nowMs = nowMs)
+        assertFalse(throttleChannelB.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = false))
+        clearVoiceDictationFeedbackThrottle(accountId = "user-a", store = kv)
+        assertTrue(throttleChannelB.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = false))
+
+        // Corrupted persisted JSON fails open to default state without throwing.
+        kv.putString("voice:dictation:feedback_throttle:v1:user-a", "{not-json")
+        assertEquals(VoiceDictationFeedbackThrottleState(), throttleChannelB.snapshot())
+        assertTrue(throttleChannelB.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = false))
     }
 
     private class FakeFeedbackNetworkClient : RaftNetworkClient {

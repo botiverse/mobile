@@ -11,6 +11,7 @@ import build.raft.app.thread.LocalThreadVoiceDictationHost
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.ThreadComposerQuoteCountBadge
 import build.raft.app.thread.ThreadTaskComposerPlaceholder
+import build.raft.app.thread.ThreadVoiceDictationFeedbackOverlaySlot
 import build.raft.app.thread.ThreadVoiceDictationHost
 import build.raft.app.thread.ThreadVoiceDictationNoticeSlot
 import build.raft.app.thread.ThreadVoiceDictationToolbarButton
@@ -4420,12 +4421,24 @@ private fun ThreadComposerContentLeafBody(
                 }
                 // Web MessageInput `frameEdge`: drawn on the frame's top edge, after the frame (the
                 // assistant's otter). Neither this box nor its parents clip, so it reaches up over the list.
-                val stackedAbove = with(LocalDensity.current) { contentAboveFrameHeight.toDp() }
+                val stackedAbove = with(density) { contentAboveFrameHeight.toDp() }
                 frameEdge?.invoke(
                     hasReplyTextForSend || state.pendingAttachments.isNotEmpty(),
                     focused,
                     // The stack and its 6dp gap to the frame.
                     if (contentAboveFrame) stackedAbove + 6.dp else 0.dp,
+                )
+                val stackedAbovePx =
+                    if (contentAboveFrame) {
+                        contentAboveFrameHeight + with(density) { 6.dp.roundToPx() }
+                    } else {
+                        0
+                    }
+                ThreadVoiceDictationFeedbackOverlaySlot(
+                    host = voiceDictationHost,
+                    composerEditable = composerEnabled,
+                    composerWidthPx = composerCardSize.width,
+                    stackedAbovePx = stackedAbovePx,
                 )
             }
         }

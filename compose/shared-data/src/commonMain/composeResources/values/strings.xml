@@ -7196,6 +7196,7 @@
     <string name="thread_voice_dictation_error_connection_lost">The dictation connection dropped. Already transcribed text was kept — try again.</string>
     <string name="thread_voice_dictation_error_failed">Voice dictation couldn't start. Try again.</string>
     <string name="thread_voice_dictation_feedback_prompt">How was voice dictation?</string>
+    <string name="thread_voice_dictation_feedback_good">Helpful</string>
     <string name="thread_voice_dictation_feedback_report">Report issue</string>
     <string name="thread_voice_dictation_feedback_title">Report dictation issue</string>
     <string name="thread_voice_dictation_feedback_note_placeholder">Optional details (up to 300 characters)</string>
