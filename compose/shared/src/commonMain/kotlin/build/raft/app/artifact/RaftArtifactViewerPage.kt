@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -81,7 +82,10 @@ import build.raft.app.thread.openTarget
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.theme.RaftTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 internal const val RAFT_ARTIFACT_VIEWER_PAGE = "compose_artifact_viewer"
@@ -538,7 +542,7 @@ internal fun RaftArtifactViewerPrewarmRuntime(
     hostHead: Int? = null,
     desktopModeOverride: Boolean? = null,
     keptDocumentPresent: (String) -> Boolean = { key -> raftWebViewKeptDocument(key) != null },
-    hasKeptArtifactPresent: (String) -> Boolean = { prefix -> raftWebViewKeepAliveHasPrefix("$prefix|artifact=") },
+    evictEldestParkedArtifact: (String) -> String? = ::raftWebViewKeepAliveEvictEldestWithPrefixIfFull,
     prewarmEffect: @Composable (RaftWebViewConfig?) -> Unit = { config -> RaftWebViewPrewarmEffect(config) },
 ) {
     if (!enabled) return
@@ -563,8 +567,11 @@ internal fun RaftArtifactViewerPrewarmRuntime(
     val snapshot = rememberSettingsWebViewAuthSnapshot(authStore, processAuthEvents)
     val controller = rememberRaftWebViewController()
     val binding = rememberSettingsWebViewHostAuthBinding(snapshot, controller)
-    var settled by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
+    val viewerClosedGeneration by RaftArtifactViewerPrewarmSignal.viewerClosedGeneration.collectAsState()
+    // Settles again each time a viewer closes, so a warm slot used by that open is booted anew
+    // after the page settles, never while a viewer is opening.
+    var settled by remember(viewerClosedGeneration) { mutableStateOf(false) }
+    LaunchedEffect(viewerClosedGeneration) {
         kotlinx.coroutines.delay(RAFT_ARTIFACT_VIEWER_PREWARM_DELAY_MS)
         settled = true
     }
@@ -578,9 +585,14 @@ internal fun RaftArtifactViewerPrewarmRuntime(
             val session = snapshot.session
             if (!settled || scope == null || session == null || session.user.id.trim() != scope.accountId) {
                 null
-            } else if (keptDocumentPresent(scope.keepAliveKey) || hasKeptArtifactPresent(scope.keepAliveKey)) {
-                // Skip prewarm when a warm slot OR any real parked Artifact already exists for
-                // this scope so prewarm never steals a multi-slot LRU slot or evicts a live Artifact.
+            } else if (
+                !raftArtifactViewerPrepareWarmSlot(
+                    scope = scope,
+                    keptDocumentPresent = keptDocumentPresent,
+                    evictEldestParkedArtifact = evictEldestParkedArtifact,
+                    onParkedArtifactEvicted = { slotKey -> RaftArtifactViewerMemory.cache.forgetSlotMetadataOnly(scope, slotKey) },
+                )
+            ) {
                 null
             } else {
                 RaftArtifactViewerMemory.cache.markKeptWarm(scope, session.accessToken, conversation, head, langTag, slotKey = scope.keepAliveKey)
@@ -597,6 +609,41 @@ internal fun RaftArtifactViewerPrewarmRuntime(
             }
         }
     prewarmEffect(config)
+}
+
+/**
+ * Whether a warm viewer WebView (`raft-app-warm`) should be booted for [scope] now, making room
+ * for it first. Parked Artifacts no longer block it (#proj-mobile:#441: once one was parked, every
+ * new Artifact opened cold, ~600-850 ms instead of ~370 ms):
+ * - Never a second warm slot: false while one is kept under [RaftArtifactViewerScope.keepAliveKey].
+ * - The warm slot counts inside the keep-alive cap: when the pool is full, the least-recently
+ *   parked Artifact of this scope is evicted ([evictEldestParkedArtifact]) and its slot memory
+ *   forgotten ([onParkedArtifactEvicted]). The Artifact on screen is never a candidate: its
+ *   WebView is out of the pool while shown.
+ */
+internal fun raftArtifactViewerPrepareWarmSlot(
+    scope: RaftArtifactViewerScope,
+    keptDocumentPresent: (String) -> Boolean,
+    evictEldestParkedArtifact: (prefix: String) -> String?,
+    onParkedArtifactEvicted: (slotKey: String) -> Unit,
+): Boolean {
+    if (keptDocumentPresent(scope.keepAliveKey)) return false
+    evictEldestParkedArtifact(scope.artifactKeepAlivePrefix)?.let(onParkedArtifactEvicted)
+    return true
+}
+
+/**
+ * Counts Artifact viewer closes in this process. A prewarm on the page under the viewer settles
+ * again on each one ([RAFT_ARTIFACT_VIEWER_PREWARM_DELAY_MS] later), so the warm slot an open
+ * promoted to its Artifact is replaced for the next new Artifact.
+ */
+internal object RaftArtifactViewerPrewarmSignal {
+    private val closes = MutableStateFlow(0)
+    val viewerClosedGeneration: StateFlow<Int> = closes
+
+    fun noteViewerClosed() {
+        closes.update { it + 1 }
+    }
 }
 
 /**
@@ -1641,6 +1688,7 @@ private fun RaftArtifactViewerWebBody(
     DisposableEffect(Unit) {
         onDispose {
             raftLogInfo(RAFT_ARTIFACT_VIEWER_DIAGNOSTICS_TAG, "artifact_viewer_closed $latestState")
+            RaftArtifactViewerPrewarmSignal.noteViewerClosed()
             // Keep-alive parks this page's WebView right as it leaves composition: align cache metadata with
             // the document actually parked under [currentActiveSlotKey], and never leave an un-embedded or
             // stale-scope document parked in keep-alive.

@@ -41,6 +41,14 @@ internal expect fun raftWebViewKeepAliveDrop(key: String)
 internal expect fun raftWebViewKeepAliveHasPrefix(prefix: String): Boolean
 
 /**
+ * Makes room for a prewarm in a full multi-slot keep-alive pool: evicts the least-recently parked
+ * WebView whose key starts with [prefix] (never one on screen: a shown page's WebView is not
+ * parked). Returns the evicted key, or null (pool not full, nothing matched, or no keep-alive:
+ * iOS and desktop do nothing).
+ */
+internal expect fun raftWebViewKeepAliveEvictEldestWithPrefixIfFull(prefix: String): String?
+
+/**
  * Atomically re-keys a healthy parked WebView from [fromKey] to [toKey] without destroying or
  * reloading it (used to promote a prewarm slot to a concrete per-artifact slot).
  */

@@ -384,6 +384,29 @@ object WebContainerAndroidKeepAlive {
     }
 
     /**
+     * When the pool is full, evicts the least-recently parked container whose key starts with
+     * [prefix] (same [isolationScope] and [isDarkTheme]) so a prewarm can be parked without pushing
+     * out another surface's entry. Returns the evicted key, or `null`.
+     */
+    fun evictEldestWithPrefixIfFull(
+        prefix: String,
+        isolationScope: WebIsolationScope = WebIsolationScope.Default,
+        isDarkTheme: Boolean = false,
+    ): String? {
+        if (Looper.myLooper() != Looper.getMainLooper()) return null
+        val trimmed = prefix.trim()
+        if (trimmed.isEmpty() || isolationScope is WebIsolationScope.Ephemeral) return null
+        val evicted =
+            pool.evictEldestMatchingIfFull { key ->
+                key.isolationScope == isolationScope &&
+                    key.isDarkTheme == isDarkTheme &&
+                    key.keepAliveKey.startsWith(trimmed)
+            } ?: return null
+        pruneInactivePrewarmTimeouts()
+        return evicted.keepAliveKey
+    }
+
+    /**
      * Atomically re-keys a healthy parked container from [fromKey] to [toKey] (for example promoting
      * a shared prewarm slot to a concrete per-artifact slot without destroying or reloading it).
      */
