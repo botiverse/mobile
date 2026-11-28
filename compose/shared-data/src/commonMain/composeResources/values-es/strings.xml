@@ -7430,6 +7430,15 @@
     <string name="home_sidebar_selection_leave_confirm_other">Salir de %1$d canales</string>
     <string name="home_sidebar_selection_left_one">Saliste de 1 canal</string>
     <string name="home_sidebar_selection_left_other">Saliste de %1$d canales</string>
+    <string name="settings_server_avatar_upload_failed">No se pudo subir el avatar del servidor</string>
+    <string name="settings_common_uploading_avatar">Subiendo avatar…</string>
+    <string name="settings_orphaned_joint_channels_title">Canales conjuntos huérfanos</string>
+    <string name="settings_orphaned_joint_channels_description">Canales externos aún conectados a %1$s en los que nadie de este servidor es miembro. Desconéctalos para liberar el límite de conexiones de tu servidor.</string>
+    <string name="settings_orphaned_joint_channels_channel_name">#%1$s</string>
+    <string name="settings_orphaned_joint_channels_metadata">Conectado con %1$s · Nadie de este servidor está aquí</string>
+    <string name="settings_orphaned_joint_channels_metadata_no_servers">Nadie de este servidor está aquí</string>
+    <string name="settings_orphaned_joint_channels_disconnect_label">Desconectar #%1$s</string>
+    <string name="settings_orphaned_joint_channels_failed_disconnect">No se pudo desconectar este canal. Inténtalo de nuevo.</string>
     <string name="thread_attachment_diff_preview">Vista previa de cambios</string>
     <string name="thread_attachment_meta_patch">Parche</string>
     <string name="thread_attachment_diff_files_one">%1$d archivo</string>

@@ -160,7 +160,8 @@ internal fun SettingsLoadStateCard(
 private fun SettingsServerSectionHeader(
     iconName: RaftLucideIconName,
     title: String,
-    loading: Boolean
+    loading: Boolean,
+    count: Int? = null,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -173,6 +174,13 @@ private fun SettingsServerSectionHeader(
             RaftLucideIcon(iconName, modifier = Modifier.size(16.dp), color = RaftColor.TextBlackArgb)
         }
         Text(title, style = RaftType.SectionLabel.copy(color = RaftColor.TextMutedGray), color = RaftColor.TextMutedGray)
+        if (count != null && count >= 0) {
+            RaftText(
+                text = count.toString(),
+                style = RaftTheme.typography.monoMeta,
+                color = RaftTheme.colors.foregroundHint,
+            )
+        }
     }
 }
 
@@ -206,13 +214,14 @@ internal fun SettingsFormSection(
     iconName: RaftLucideIconName,
     title: String,
     loading: Boolean = false,
+    count: Int? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        SettingsServerSectionHeader(iconName = iconName, title = title, loading = loading)
+        SettingsServerSectionHeader(iconName = iconName, title = title, loading = loading, count = count)
         content()
     }
 }

@@ -37,7 +37,9 @@ import build.raft.app.data.ArchivedChannel
 import build.raft.app.data.RaftNetworkClient
 import build.raft.app.data.ServerAppearanceRepository
 import build.raft.app.data.RaftAuthSessionStore
+import build.raft.app.data.SERVER_ACTION_AVATAR_UPLOAD
 import build.raft.app.data.SERVER_ACTION_PROFILE_SAVE
+import build.raft.app.data.SharedHomeIntent
 import build.raft.app.data.SERVER_ACTION_DELETE
 import build.raft.app.data.SERVER_ACTION_LEAVE
 import build.raft.app.data.MemberRemovalImpactRepository
@@ -357,6 +359,9 @@ internal fun SettingsNativeDetailScreen() {
         appearanceAssistantSource = appearanceAssistantSource,
         earlyAccessVisible = earlyAccessPolicy.visible,
         earlyAccessChannel = earlyAccessPolicy.channel,
+        onSyncHomeSessionServers = {
+            sharedStores.sharedHomeStore(environment.storeScope)?.dispatch(SharedHomeIntent.SyncSessionServers)
+        },
     )
     }
     }
@@ -480,6 +485,8 @@ internal fun SettingsNativeDetailPageContent(
     earlyAccessVisible: Boolean = false,
     /** Server-driven Early access target channel (`variant` on early-access flags, fallback `beta`). */
     earlyAccessChannel: String = DEFAULT_MOBILE_EARLY_ACCESS_CHANNEL,
+    /** Propagates updated server metadata (avatar/name) from stored auth session to Home switcher & titlebar. */
+    onSyncHomeSessionServers: () -> Unit = {},
     onLogout: () -> Unit
 ) {
     val diagnosticsSnapshot =
@@ -787,6 +794,18 @@ internal fun SettingsNativeDetailPageContent(
                         onBack()
                     }
                 }
+                val serverProfileMutated =
+                    settingsState.actionState?.let { state ->
+                        !state.inProgress &&
+                            state.errorCode == null &&
+                            state.emptyReason == null &&
+                            (state.action == SERVER_ACTION_AVATAR_UPLOAD || state.action == SERVER_ACTION_PROFILE_SAVE)
+                    } == true
+                LaunchedEffect(serverProfileMutated, currentServerSnapshot?.profile?.avatarUrl, currentServerSnapshot?.profile?.name) {
+                    if (serverProfileMutated) {
+                        onSyncHomeSessionServers()
+                    }
+                }
                 val publicAccess =
                     rememberSettingsServerPublicAccessBinding(
                         repository = serverPublicVisibilityRepository,
@@ -795,6 +814,31 @@ internal fun SettingsNativeDetailPageContent(
                         authDataSource = authDataSource,
                         webBaseUrl = webBaseUrl,
                         onCopyUrl = { url -> settingsCapabilities.bridgeCopyToClipboard(url) }
+                    )
+                val archive =
+                    rememberSettingsServerArchive(
+                        networkClient,
+                        currentServer?.id?.value,
+                        currentServer?.role,
+                        onOpenChannel = onOpenArchivedChannel,
+                        onOpenAgent = { onOpenArchivedAgent(it, false) },
+                        onOpenAgentWorkspace = { onOpenArchivedAgent(it, true) },
+                    )
+                val orphanedJointChannels =
+                    rememberSettingsOrphanedJointChannels(
+                        networkClient = networkClient,
+                        serverId = currentServer?.id?.value,
+                        serverName = currentServerSnapshot?.profile?.name?.takeIf { it.isNotBlank() } ?: currentServer?.name.orEmpty(),
+                        role = currentServer?.role,
+                        onToast = settingsCapabilities::bridgeToast,
+                        onChannelDisconnected = {
+                            archive?.dispatch(
+                                build.raft.app.data.SharedServerArchiveIntent.Load(
+                                    currentServer?.id?.value,
+                                    build.raft.app.data.serverRoleCanArchiveChannels(currentServer?.role),
+                                )
+                            )
+                        },
                     )
                 SharedSettingsServerContent(
                     payload = settingsState.server.toServerPayload(
@@ -811,15 +855,8 @@ internal fun SettingsNativeDetailPageContent(
                     actionState = settingsState.actionState,
                     bottomContentPadding = bottomContentPadding,
                     publicAccess = publicAccess,
-                    archive =
-                        rememberSettingsServerArchive(
-                            networkClient,
-                            currentServer?.id?.value,
-                            currentServer?.role,
-                            onOpenChannel = onOpenArchivedChannel,
-                            onOpenAgent = { onOpenArchivedAgent(it, false) },
-                            onOpenAgentWorkspace = { onOpenArchivedAgent(it, true) },
-                        ),
+                    archive = archive,
+                    orphanedJointChannels = orphanedJointChannels,
                     leaveImpact =
                         memberRemovalImpactRepository?.let { repository ->
                             SettingsServerLeaveImpactBinding(
@@ -835,6 +872,8 @@ internal fun SettingsNativeDetailPageContent(
                             itemId?.trim()?.takeIf { it.isNotBlank() }?.let {
                                 onSettingsIntent(SharedSettingsIntent.UpdateServerProfile(SettingsServerProfileUpdateRequest(name = it)))
                             }
+                        SERVER_ACTION_AVATAR_UPLOAD ->
+                            onSettingsIntent(SharedSettingsIntent.RequestServerAvatarUpload)
                         // Leave server's dialog confirmed (web DangerZoneSection `handleLeave`).
                         SERVER_ACTION_LEAVE -> onSettingsIntent(SharedSettingsIntent.LeaveServer)
                         // Delete Server's dialog confirmed with the typed slug (web DeleteServerConfirmDialog).

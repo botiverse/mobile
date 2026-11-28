@@ -24,6 +24,8 @@ import build.raft.designsystem.components.RaftIconTileSize
 import build.raft.designsystem.components.RaftListRowGroup
 import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.RaftSkeleton
+import build.raft.designsystem.components.RaftSpinner
+import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftStroke
@@ -47,6 +49,8 @@ import build.raft.app.data.isMemberHasComputerRefusalCode
 import build.raft.designsystem.components.RaftDialog
 import androidx.compose.ui.platform.testTag
 import org.jetbrains.compose.resources.StringResource
+import build.raft.app.data.PROFILE_AVATAR_TOO_LARGE_CODE
+import build.raft.app.data.SERVER_ACTION_AVATAR_UPLOAD
 import build.raft.app.data.SERVER_ACTION_CONFIRM
 import build.raft.app.data.SERVER_ACTION_DELETE
 import build.raft.app.data.SERVER_ACTION_LEAVE
@@ -77,9 +81,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -182,6 +190,8 @@ internal fun SharedSettingsServerContent(
     leaveImpact: SettingsServerLeaveImpactBinding? = null,
     /** Archived channels and agents (web ArchivedChannelsSection / ArchivedAgentsSection); null on surfaces without a network. */
     archive: SettingsServerArchiveUi? = null,
+    /** Orphaned joint channels (web OrphanedJointChannelsSection); null on surfaces without a network. */
+    orphanedJointChannels: SettingsOrphanedJointChannelsUi? = null,
     onAction: (String, String?) -> Unit
 ) {
     val visualFullHeight = settingsVisualFullHeightEnabled()
@@ -201,6 +211,7 @@ internal fun SharedSettingsServerContent(
                     role = serverRole,
                     actionState = actionState,
                     onNameChange = onProfileNameChange,
+                    onUploadAvatar = { onAction(SERVER_ACTION_AVATAR_UPLOAD, null) },
                     onSubmit = { onAction(SERVER_ACTION_PROFILE_SAVE, profileName.trim()) }
                 )
             }
@@ -218,9 +229,12 @@ internal fun SharedSettingsServerContent(
                 }
             }
         }
-        // Web ServerTabContent: Archived channels, then Archived agents, before the Danger zone.
+        // Web ServerTabContent: Archived channels, Orphaned joint channels, then Archived agents, before the Danger zone.
         if (archive != null && archive.channelsVisible) {
             item(key = SettingsArchivedChannelsSectionTag) { SettingsArchivedChannelsSection(archive) }
+        }
+        if (orphanedJointChannels != null && orphanedJointChannels.visible) {
+            item(key = SettingsOrphanedJointChannelsSectionTag) { SettingsOrphanedJointChannelsSection(orphanedJointChannels) }
         }
         if (archive != null && archive.agentsVisible) {
             item(key = SettingsArchivedAgentsSectionTag) { SettingsArchivedAgentsSection(archive) }
@@ -251,6 +265,9 @@ internal fun SharedSettingsServerContent(
     }
 }
 
+internal const val SETTINGS_SERVER_PROFILE_AVATAR_UPLOAD_TAG = "server-profile-avatar-upload"
+internal const val SETTINGS_SERVER_PROFILE_AVATAR_ERROR_TAG = "server-profile-avatar-error"
+
 @Composable
 private fun SettingsServerProfileFormCard(
     profile: build.raft.app.data.SettingsServerProfileSnapshot?,
@@ -260,12 +277,34 @@ private fun SettingsServerProfileFormCard(
     role: String,
     actionState: build.raft.app.data.SharedSettingsActionState?,
     onNameChange: (String) -> Unit,
+    onUploadAvatar: () -> Unit,
     onSubmit: () -> Unit
 ) {
     val currentName = profile?.name ?: fallbackName
     val currentSlug = profile?.slug?.takeIf { it.isNotBlank() } ?: fallbackSlug
     val canSave = profile?.canSave == true
     val busy = actionState?.action == SERVER_ACTION_PROFILE_SAVE && actionState.inProgress
+    val avatarBusy = actionState?.action == SERVER_ACTION_AVATAR_UPLOAD && actionState.inProgress
+    val avatarError =
+        if (
+            actionState?.action == SERVER_ACTION_AVATAR_UPLOAD &&
+            !actionState.inProgress &&
+            actionState.emptyReason == null &&
+            actionState.hasUserFacingError()
+        ) {
+            val isTooLarge =
+                actionState.errorCode == PROFILE_AVATAR_TOO_LARGE_CODE ||
+                    actionState.screenError?.serverCode == PROFILE_AVATAR_TOO_LARGE_CODE
+            when {
+                isTooLarge -> stringResource(Res.string.member_avatar_too_large)
+                else ->
+                    actionState.screenError?.serverMessage?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: actionState.permissionBlocker?.serverMessage?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: stringResource(Res.string.settings_server_avatar_upload_failed)
+            }
+        } else {
+            null
+        }
     val trimmedName = draftName.trim()
     val dirty = trimmedName.isNotBlank() && trimmedName != currentName
     val enabled = canSave && dirty && !busy
@@ -276,8 +315,25 @@ private fun SettingsServerProfileFormCard(
         SettingsProfileIdentityCard(
             title = currentName,
             subtitle = currentSlug.takeIf { it.isNotBlank() }?.let { "/$it" }.orEmpty(),
-            avatar = { SettingsServerProfileAvatar(name = currentName, serverId = profile?.serverId, avatarUrl = profile?.avatarUrl) }
+            avatar = {
+                SettingsServerProfileAvatar(
+                    name = currentName,
+                    serverId = profile?.serverId,
+                    avatarUrl = profile?.avatarUrl,
+                    canEdit = canSave,
+                    busy = avatarBusy,
+                    onUploadAvatar = onUploadAvatar,
+                )
+            }
         ) {
+            avatarError?.let { message ->
+                RaftText(
+                    text = message,
+                    style = RaftTheme.typography.caption,
+                    color = RaftTheme.colors.dangerStrong,
+                    modifier = Modifier.testTag(SETTINGS_SERVER_PROFILE_AVATAR_ERROR_TAG),
+                )
+            }
             RaftField(
                 label = stringResource(Res.string.settings_server_label_name),
                 modifier = Modifier.fillMaxWidth().settingsSearchAnchor("server-name"),
@@ -321,32 +377,79 @@ private fun SettingsServerProfileFormCard(
 
 /**
  * Web `AvatarSlot context="profile-tile" type="server"`: raft-ui's lg (51dp) server avatar, the
- * uploaded image or the name's initial in `brand` on `sticker-ink`.
+ * uploaded image or the name's initial in `brand` on `sticker-ink`. Owners and admins can tap to
+ * upload a new image (web `ProfileSection` `AvatarEditVeil`).
  */
 @Composable
-private fun SettingsServerProfileAvatar(name: String, serverId: String?, avatarUrl: String?) {
+private fun SettingsServerProfileAvatar(
+    name: String,
+    serverId: String?,
+    avatarUrl: String?,
+    canEdit: Boolean = false,
+    busy: Boolean = false,
+    onUploadAvatar: () -> Unit = {},
+) {
     val initial = name.trim().take(1).uppercase().ifBlank { "S" }
     val source = avatarUrl?.takeIf { it.isNotBlank() }
     val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
-    RaftAvatar(
-        type = RaftAvatarType.Server,
-        size = RaftAvatarSize.Lg,
-        initials = initial,
-        image =
-            source?.let { url ->
-                @Composable {
-                    RaftAvatarHttpImage(
-                        source = url,
-                        modifier = Modifier.fillMaxSize(),
-                        cacheSubject = cleanServerId?.let { id -> RaftAvatarCacheSubject.Server(id) },
-                        cacheServerId = cleanServerId,
-                        serverDiagnosticsId = cleanServerId,
-                        fallback = { SettingsServerProfileAvatarInitial(initial) },
-                        placeholder = {}
-                    )
+    val avatar = @Composable {
+        RaftAvatar(
+            type = RaftAvatarType.Server,
+            size = RaftAvatarSize.Lg,
+            initials = initial,
+            image =
+                source?.let { url ->
+                    @Composable {
+                        RaftAvatarHttpImage(
+                            source = url,
+                            modifier = Modifier.fillMaxSize(),
+                            cacheSubject = cleanServerId?.let { id -> RaftAvatarCacheSubject.Server(id) },
+                            cacheServerId = cleanServerId,
+                            serverDiagnosticsId = cleanServerId,
+                            fallback = { SettingsServerProfileAvatarInitial(initial) },
+                            placeholder = {}
+                        )
+                    }
                 }
+        )
+    }
+    if (!canEdit) {
+        avatar()
+        return
+    }
+    val actionLabel = stringResource(Res.string.member_action_choose_avatar)
+    val uploadingLabel = stringResource(Res.string.settings_common_uploading_avatar)
+    Box(
+        modifier =
+            Modifier
+                // raft-ui Avatar lg (web AvatarSlot "profile-tile"): 51dp.
+                .size(51.dp)
+                .testTag(SETTINGS_SERVER_PROFILE_AVATAR_UPLOAD_TAG)
+                .semantics { contentDescription = if (busy) uploadingLabel else actionLabel }
+                // raw-click: an avatar face; the busy veil draws over it, where raftClickable's
+                // overlay would sit behind the opaque avatar.
+                .clickable(
+                    enabled = !busy,
+                    onClickLabel = actionLabel,
+                    role = Role.Button,
+                    onClick = onUploadAvatar,
+                ),
+        contentAlignment = Alignment.Center,
+    ) {
+        avatar()
+        if (busy) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(30.dp)
+                        .background(RaftTheme.colors.layerCard, RaftTheme.shapes.control)
+                        .border(RaftStroke.Hairline, RaftTheme.colors.lineHairline, RaftTheme.shapes.control),
+                contentAlignment = Alignment.Center,
+            ) {
+                RaftSpinner(size = RaftSpinnerSize.Md)
             }
-    )
+        }
+    }
 }
 
 @Composable
