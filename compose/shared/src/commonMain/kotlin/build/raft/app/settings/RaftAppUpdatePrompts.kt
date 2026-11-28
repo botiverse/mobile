@@ -323,6 +323,7 @@ internal fun AppShellUpdatePromptHost(
     onCompleteRestart: (SharedSettingsUpdateCheckSnapshot) -> Unit,
     onSnoozed: () -> Unit,
     onOpenReleaseNotes: ((versionCode: String) -> Unit)? = null,
+    onPromptShownChanged: (Boolean) -> Unit = {},
     coordinator: RaftAppUpdateCoordinator = RaftAppUpdates.coordinator,
     minBuildGateDecision: RaftMinBuildGateDecision? = null,
 ) {
@@ -344,6 +345,13 @@ internal fun AppShellUpdatePromptHost(
     val pageActive = LocalRaftPageActive.current
 
     var presentedPrompt by remember { mutableStateOf<PresentedStrongUpdatePrompt?>(null) }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onPromptShownChanged(false) }
+    }
+    LaunchedEffect(presentedPrompt != null) {
+        onPromptShownChanged(presentedPrompt != null)
+    }
 
     RaftDismissOnPageCover { presentedPrompt = null }
 

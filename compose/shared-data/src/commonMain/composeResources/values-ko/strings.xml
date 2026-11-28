@@ -7446,6 +7446,21 @@
     <string name="thread_attachment_diff_hunks_one">변경 %1$d건</string>
     <string name="thread_attachment_diff_hunks_other">변경 %1$d건</string>
     <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
+    <string name="referral_prompt_title">Raft를 어떻게 알게 되었나요?</string>
+    <string name="referral_prompt_save_failed">답변을 저장하지 못했어요. 다시 시도해 주세요.</string>
+    <string name="referral_prompt_saving">저장 중…</string>
+    <string name="referral_prompt_group_a11y">Raft를 어디서 알게 되었나요?</string>
+    <string name="referral_prompt_other_placeholder">Raft를 어디서 알게 되었나요?</string>
+    <string name="referral_prompt_option_twitter_x">Twitter / X</string>
+    <string name="referral_prompt_option_linkedin">LinkedIn</string>
+    <string name="referral_prompt_option_friend_colleague">친구 또는 동료</string>
+    <string name="referral_prompt_option_search">검색</string>
+    <string name="referral_prompt_option_hn_reddit">Hacker News / Reddit</string>
+    <string name="referral_prompt_option_podcast_blog_newsletter">팟캐스트·블로그·뉴스레터</string>
+    <string name="referral_prompt_option_other">기타</string>
+    <string name="referral_prompt_skip">건너뛰기</string>
+    <string name="referral_prompt_submit">제출</string>
+    <string name="referral_prompt_not_now">나중에</string>
 
     <!-- Human pixel avatar builder (human_avatar_builder_v0) -->
     <string name="avatar_edit_trigger">아바타 변경</string>

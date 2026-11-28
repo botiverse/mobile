@@ -7447,6 +7447,21 @@
     <string name="thread_attachment_diff_hunks_one">%1$d 处变更</string>
     <string name="thread_attachment_diff_hunks_other">%1$d 处变更</string>
     <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
+    <string name="referral_prompt_title">你是怎么了解到 Raft 的？</string>
+    <string name="referral_prompt_save_failed">无法保存你的回答。请重试。</string>
+    <string name="referral_prompt_saving">保存中…</string>
+    <string name="referral_prompt_group_a11y">你是从哪里了解到我们的？</string>
+    <string name="referral_prompt_other_placeholder">你是从哪里了解到我们的？</string>
+    <string name="referral_prompt_option_twitter_x">Twitter / X</string>
+    <string name="referral_prompt_option_linkedin">LinkedIn</string>
+    <string name="referral_prompt_option_friend_colleague">朋友或同事</string>
+    <string name="referral_prompt_option_search">搜索</string>
+    <string name="referral_prompt_option_hn_reddit">Hacker News / Reddit</string>
+    <string name="referral_prompt_option_podcast_blog_newsletter">播客、博客或邮件订阅</string>
+    <string name="referral_prompt_option_other">其他</string>
+    <string name="referral_prompt_skip">跳过</string>
+    <string name="referral_prompt_submit">提交</string>
+    <string name="referral_prompt_not_now">暂不</string>
 
     <!-- Human pixel avatar builder (human_avatar_builder_v0) -->
     <string name="avatar_edit_trigger">更换头像</string>

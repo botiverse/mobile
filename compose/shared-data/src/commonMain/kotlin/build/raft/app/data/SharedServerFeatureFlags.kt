@@ -412,6 +412,11 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
 @RaftCoreInternalApi const val PRO_SEAT_ADD_FEATURE_FLAG_KEY: String = "pro_seat_add"
 
 /**
+ * Post-onboarding "How did you hear about Raft?" non-modal prompt for new accounts
+ * (botiverse/slock `referral_source_prompt_v0`): per server, default OFF (unresolved or
+ * missing evaluates false; non-last-known).
+ */
+@RaftCoreInternalApi const val REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY: String = "referral_source_prompt_v0"
  * Human pixel avatar builder (botiverse/slock `packages/shared/src/featureFlags.ts`
  * `HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY`, web `serverFeatureFlags.ts` `humanAvatarBuilder`):
  * per server, default OFF (unresolved or missing evaluates false; non-last-known). When ON,
@@ -514,6 +519,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY,
     // Pro seat add, non-owner seat requests, and seat-join-blocked notices (botiverse/slock #11507 #11576, default OFF).
     PRO_SEAT_ADD_FEATURE_FLAG_KEY,
+    // Post-onboarding "How did you hear about Raft?" prompt (botiverse/slock referral_source_prompt_v0, default OFF).
+    REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY,
     // Human pixel avatar builder (botiverse/slock HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY, default OFF).
     HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY,
     // Minimum supported build (RaftMinBuildGate): the threshold is the flag's variant.
@@ -947,6 +954,11 @@ class SharedServerFeatureFlags(
         isEnabled(serverId, PRO_SEAT_ADD_FEATURE_FLAG_KEY)
 
     /**
+     * Post-onboarding referral source prompt (botiverse/slock `referral_source_prompt_v0`):
+     * per server, default OFF (unresolved or missing evaluates false; non-last-known).
+     */
+    @RaftCoreInternalApi fun isReferralSourcePromptEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY)
      * Human pixel avatar builder gate (botiverse/slock `HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY`):
      * per server, default OFF (unresolved or missing evaluates false; non-last-known).
      */

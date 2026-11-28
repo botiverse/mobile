@@ -7446,6 +7446,21 @@
     <string name="thread_attachment_diff_hunks_one">%1$d фрагмент</string>
     <string name="thread_attachment_diff_hunks_other">%1$d фрагментов</string>
     <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
+    <string name="referral_prompt_title">Как вы узнали о Raft?</string>
+    <string name="referral_prompt_save_failed">Не удалось сохранить ответы. Попробуйте ещё раз.</string>
+    <string name="referral_prompt_saving">Сохранение…</string>
+    <string name="referral_prompt_group_a11y">Откуда вы о нас узнали?</string>
+    <string name="referral_prompt_other_placeholder">Откуда вы о нас узнали?</string>
+    <string name="referral_prompt_option_twitter_x">Twitter / X</string>
+    <string name="referral_prompt_option_linkedin">LinkedIn</string>
+    <string name="referral_prompt_option_friend_colleague">Друзья или коллеги</string>
+    <string name="referral_prompt_option_search">Поиск</string>
+    <string name="referral_prompt_option_hn_reddit">Hacker News / Reddit</string>
+    <string name="referral_prompt_option_podcast_blog_newsletter">Подкаст, блог или рассылка</string>
+    <string name="referral_prompt_option_other">Другое</string>
+    <string name="referral_prompt_skip">Пропустить</string>
+    <string name="referral_prompt_submit">Отправить</string>
+    <string name="referral_prompt_not_now">Не сейчас</string>
 
     <!-- Human pixel avatar builder (human_avatar_builder_v0) -->
     <string name="avatar_edit_trigger">Сменить аватар</string>
