@@ -42,6 +42,7 @@ import build.raft.app.data.AgentDmSummary
 import build.raft.app.data.AgentReminderSummary
 import build.raft.app.data.AgentSkillGroup
 import build.raft.app.data.AgentSkillPathGroup
+import build.raft.app.data.AgentSkillsState
 import build.raft.app.data.AgentSkillSummary
 import build.raft.app.data.DataResult
 import build.raft.app.data.SharedAgentDetailStore
@@ -66,6 +67,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.expand
@@ -147,8 +149,16 @@ import build.raft.designsystem.components.RaftEmptyStateDefaults
  * is its icon + label + "(n)" row (`mb-2`) over its path groups (`stack-y-4`); a path group is the
  * InlineCode path + "(n)" (`mb-2`) over one card of one-line skill rows split by hairlines.
  */
+internal const val MEMBERS_AGENT_SKILLS_ERROR_TAG = "members-agent-skills-error"
+internal const val MEMBERS_AGENT_SKILLS_STALE_TAG = "members-agent-skills-stale"
+internal const val MEMBERS_AGENT_SKILLS_RETRY_TAG = "members-agent-skills-retry"
+
 @Composable
-internal fun MembersAgentSkillsSection(detail: AgentDetailSnapshot?) {
+internal fun MembersAgentSkillsSection(
+    detail: AgentDetailSnapshot?,
+    skillsRetrying: Boolean = false,
+    onRetrySkills: (() -> Unit)? = null,
+) {
     // Raft Agent Voice settings come right before AssistantOwnerSection and Skills (web AgentDetailPanel).
     if (detail != null && detail.summary?.deletedAt.isNullOrBlank() && detail.summary?.managedByAppInstallId.isNullOrBlank()) {
         MembersAgentVoiceSectionHost(detail.agentId)
@@ -156,42 +166,146 @@ internal fun MembersAgentSkillsSection(detail: AgentDetailSnapshot?) {
     // The owner's assistant settings come before Skills (web `AssistantOwnerSection`), emitted here
     // rather than in [MembersAgentProfileTab], whose body is shape-sensitive.
     if (detail != null && detail.summary?.deletedAt.isNullOrBlank()) MembersAgentAssistantOwnerSection(detail.agentId)
-    val groups = detail?.skills?.groups.orEmpty()
+    val skillsSnapshot = detail?.skills
+    val skillsState = skillsSnapshot?.state ?: AgentSkillsState.Ok
+    val groups =
+        skillsSnapshot
+            ?.groups
+            .orEmpty()
+            .filter { group -> group.paths.sumOf { it.skills.size } > 0 }
     val totalSkills = groups.sumOf { group -> group.paths.sumOf { path -> path.skills.size } }
+    val colors = RaftTheme.colors
     Column(modifier = Modifier.fillMaxWidth()) {
         MembersProfileFullBleedDivider()
-        Row(
-            modifier = Modifier.padding(top = MembersProfileSectionPaddingY),
-            horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            MembersDetailSectionTitle(stringResource(Res.string.member_section_skills))
-            // SectionHeader count: `ml-2 font-mono text-mono-meta font-normal text-foreground-hint`.
-            RaftText(
-                text = totalSkills.toString(),
-                style = RaftTheme.typography.monoMeta,
-                color = RaftTheme.colors.foregroundHint
-            )
-        }
-        if (totalSkills > 0) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(top = MembersProfileEyebrowGap),
-                verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Md)
-            ) {
-                groups.forEach { group ->
-                    MembersAgentSkillSubSection(group)
+        when {
+            skillsRetrying -> {
+                Row(
+                    modifier = Modifier.padding(top = MembersProfileSectionPaddingY),
+                    horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MembersDetailSectionTitle(stringResource(Res.string.member_section_skills))
+                }
+                RaftText(
+                    text = stringResource(Res.string.member_skills_loading),
+                    style = RaftTheme.typography.callout,
+                    color = colors.foregroundHint,
+                    modifier = Modifier.padding(top = MembersProfileEyebrowGap),
+                )
+            }
+            skillsState == AgentSkillsState.LoadFailed || skillsState == AgentSkillsState.Unavailable -> {
+                Row(
+                    modifier = Modifier.padding(top = MembersProfileSectionPaddingY),
+                    horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MembersDetailSectionTitle(stringResource(Res.string.member_section_skills))
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(top = MembersProfileEyebrowGap),
+                    verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
+                ) {
+                    RaftText(
+                        text =
+                            if (skillsState == AgentSkillsState.Unavailable) {
+                                stringResource(Res.string.member_skills_unavailable)
+                            } else {
+                                stringResource(Res.string.member_skills_load_failed)
+                            },
+                        style = RaftTheme.typography.callout,
+                        color = colors.warningStrong,
+                        modifier = Modifier.testTag(MEMBERS_AGENT_SKILLS_ERROR_TAG),
+                    )
+                    if (onRetrySkills != null) {
+                        RaftButton(
+                            text = stringResource(Res.string.member_skills_retry),
+                            onClick = onRetrySkills,
+                            variant = RaftButtonVariant.Default,
+                            size = RaftButtonSize.Md,
+                            leadingIcon = {
+                                RaftContentLucideIcon(
+                                    name = RaftLucideIconName.RefreshCw,
+                                    size = 14.dp,
+                                )
+                            },
+                            modifier = Modifier.testTag(MEMBERS_AGENT_SKILLS_RETRY_TAG),
+                        )
+                    }
+                }
+            }
+            else -> {
+                Row(
+                    modifier = Modifier.padding(top = MembersProfileSectionPaddingY),
+                    horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MembersDetailSectionTitle(stringResource(Res.string.member_section_skills))
+                    // SectionHeader count: `ml-2 font-mono text-mono-meta font-normal text-foreground-hint`.
+                    RaftText(
+                        text = totalSkills.toString(),
+                        style = RaftTheme.typography.monoMeta,
+                        color = colors.foregroundHint,
+                    )
+                }
+                if (skillsState == AgentSkillsState.Stale) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = MembersProfileEyebrowGap)
+                                .testTag(MEMBERS_AGENT_SKILLS_STALE_TAG),
+                        horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .width(2.dp)
+                                    .height(20.dp)
+                                    .background(colors.lineHairline)
+                        )
+                        RaftText(
+                            text = stringResource(Res.string.member_skills_stale),
+                            style = RaftTheme.typography.caption,
+                            color = colors.foregroundMuted,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (onRetrySkills != null) {
+                            RaftButton(
+                                text = stringResource(Res.string.member_skills_retry),
+                                onClick = onRetrySkills,
+                                variant = RaftButtonVariant.Ghost,
+                                size = RaftButtonSize.Md,
+                                modifier = Modifier.testTag(MEMBERS_AGENT_SKILLS_RETRY_TAG),
+                            )
+                        }
+                    }
+                }
+                if (totalSkills > 0) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(top = MembersProfileEyebrowGap),
+                        verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Md),
+                    ) {
+                        groups.forEach { group ->
+                            MembersAgentSkillSubSection(group)
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+private fun AgentSkillGroup.isBuiltinGroup(): Boolean = title.equals("builtin", ignoreCase = true)
+
 private fun AgentSkillGroup.isWorkspaceGroup(): Boolean = title.equals("workspace", ignoreCase = true)
 
 @Composable
 private fun MembersAgentSkillSubSection(group: AgentSkillGroup) {
+    val builtin = group.isBuiltinGroup()
     val workspace = group.isWorkspaceGroup()
     val count = group.paths.sumOf { path -> path.skills.size }
+    if (count == 0) return
     Column(modifier = Modifier.fillMaxWidth()) {
         // `mb-2 flex items-center gap-1.5`: icon 14 ink-2, footnote semibold ink-2, mono "(n)" ink-3.
         Row(
@@ -200,12 +314,17 @@ private fun MembersAgentSkillSubSection(group: AgentSkillGroup) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             RaftLucideIcon(
-                name = if (workspace) RaftLucideIconName.FolderOpen else RaftLucideIconName.Globe,
+                name = when {
+                    builtin -> RaftLucideIconName.Package
+                    workspace -> RaftLucideIconName.FolderOpen
+                    else -> RaftLucideIconName.Globe
+                },
                 modifier = Modifier.size(14.dp),
                 color = raftArgbHex(RaftTheme.colors.foregroundMuted)
             )
             RaftText(
                 text = when {
+                    builtin -> stringResource(Res.string.member_skills_builtin)
                     workspace -> stringResource(Res.string.member_skills_workspace)
                     group.title.equals("global", ignoreCase = true) -> stringResource(Res.string.member_skills_global)
                     else -> group.title
@@ -219,24 +338,12 @@ private fun MembersAgentSkillSubSection(group: AgentSkillGroup) {
                 color = RaftTheme.colors.foregroundHint
             )
         }
-        if (count == 0) {
-            RaftText(
-                text = if (workspace) {
-                    stringResource(Res.string.member_state_no_workspace_skills)
-                } else {
-                    stringResource(Res.string.member_state_no_global_skills)
-                },
-                style = RaftTheme.typography.caption,
-                color = RaftTheme.colors.foregroundHint
-            )
-        } else {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Md)
-            ) {
-                group.paths.filter { it.skills.isNotEmpty() }.forEach { pathGroup ->
-                    MembersAgentSkillPathGroup(pathGroup)
-                }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Md)
+        ) {
+            group.paths.filter { it.skills.isNotEmpty() }.forEach { pathGroup ->
+                MembersAgentSkillPathGroup(pathGroup)
             }
         }
     }
@@ -247,28 +354,30 @@ private fun MembersAgentSkillPathGroup(pathGroup: AgentSkillPathGroup) {
     val colors = RaftTheme.colors
     Column(modifier = Modifier.fillMaxWidth()) {
         // `mb-2 flex min-w-0 items-center gap-2`: the InlineCode path (`rounded-sticker px-1 py-px
-        // bg-fill-muted`, mono-meta ink-3) and its mono "(n)".
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = RaftAppSpacing.Sm),
-            horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            RaftText(
-                text = pathGroup.path,
-                style = RaftTheme.typography.monoMeta,
-                color = colors.foregroundHint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .background(colors.fillMuted, RoundedCornerShape(RaftRadius.Sticker))
-                    .padding(horizontal = 4.dp, vertical = 1.dp)
-            )
-            RaftText(
-                text = "(${pathGroup.skills.size})",
-                style = RaftTheme.typography.monoMeta,
-                color = colors.foregroundHint
-            )
+        // bg-fill-muted`, mono-meta ink-3) and its mono "(n)". Omitted when path is blank (e.g. Built-in skills).
+        if (pathGroup.path.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = RaftAppSpacing.Sm),
+                horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RaftText(
+                    text = pathGroup.path,
+                    style = RaftTheme.typography.monoMeta,
+                    color = colors.foregroundHint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .background(colors.fillMuted, RoundedCornerShape(RaftRadius.Sticker))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                )
+                RaftText(
+                    text = "(${pathGroup.skills.size})",
+                    style = RaftTheme.typography.monoMeta,
+                    color = colors.foregroundHint
+                )
+            }
         }
         // raft-ui Card as a `ul` with `rule-y rule-line-hairline`: hairlines between the rows.
         Column(modifier = Modifier.fillMaxWidth().membersRaftCard()) {

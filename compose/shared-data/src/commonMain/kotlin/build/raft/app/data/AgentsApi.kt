@@ -673,6 +673,29 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
             diagnosticsLogger = diagnosticsLogger
         ) { AgentSkillsSummary(globalCount = it.global.size, workspaceCount = it.workspace.size) }
 
+    suspend fun agentSkillsSnapshot(agentId: MemberId): DataResult<AgentSkillsSnapshot> {
+        val response = transport.agentSkills(agentId)
+        if (!response.isSuccessful) {
+            return DataResult.Error(
+                ScreenError(
+                    code = "agent_skills_load_failed",
+                    traceId = response.traceId,
+                )
+            )
+        }
+        val parsed = response.bodyText?.let { parseSharedAgentSkillsSnapshot(it, agentId) }
+        return if (parsed != null) {
+            DataResult.Content(parsed)
+        } else {
+            DataResult.Error(
+                ScreenError(
+                    code = "agent_skills_contract_mismatch",
+                    traceId = response.traceId,
+                )
+            )
+        }
+    }
+
     /**
      * React AgentDetailPanel parity (`fetchExternalAgentStatus`). Non-external
      * agents answer 400 and callers without `editAgents`/creator authority

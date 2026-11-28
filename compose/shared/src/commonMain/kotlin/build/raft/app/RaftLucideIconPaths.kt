@@ -103,6 +103,15 @@ internal object RaftLucideIconPaths {
                         RaftLucidePathSpec("M17 7v10H7"),
                     ),
                 )
+            RaftLucideIconName.ArrowDownToLine ->
+                RaftLucideIconSpec(
+                    "arrow-down-to-line",
+                    listOf(
+                        RaftLucidePathSpec("M12 17V3"),
+                        RaftLucidePathSpec("m6 11 6 6 6-6"),
+                        RaftLucidePathSpec("M19 21H5"),
+                    ),
+                )
             RaftLucideIconName.ArrowDownUp ->
                 RaftLucideIconSpec(
                     "arrow-down-up",
@@ -173,6 +182,15 @@ internal object RaftLucideIconPaths {
                     listOf(
                         RaftLucidePathSpec("M7 7h10v10"),
                         RaftLucidePathSpec("M7 17 17 7"),
+                    ),
+                )
+            RaftLucideIconName.ArrowUpToLine ->
+                RaftLucideIconSpec(
+                    "arrow-up-to-line",
+                    listOf(
+                        RaftLucidePathSpec("M5 3h14"),
+                        RaftLucidePathSpec("m18 13-6-6-6 6"),
+                        RaftLucidePathSpec("M12 7v14"),
                     ),
                 )
             RaftLucideIconName.AtSign ->
@@ -1777,6 +1795,18 @@ internal object RaftLucideIconPaths {
                         RaftLucidePathSpec("M13 19h8"),
                         RaftLucidePathSpec("m3 17 2 2 4-4"),
                         RaftLucidePathSpec("M 4.0 4.0 H 8.0 A 1.0 1.0 0 0 1 9.0 5.0 V 9.0 A 1.0 1.0 0 0 1 8.0 10.0 H 4.0 A 1.0 1.0 0 0 1 3.0 9.0 V 5.0 A 1.0 1.0 0 0 1 4.0 4.0 Z"),
+                    ),
+                )
+            RaftLucideIconName.LocateFixed ->
+                RaftLucideIconSpec(
+                    "locate-fixed",
+                    listOf(
+                        RaftLucidePathSpec("M 2.0 12.0 L 5.0 12.0"),
+                        RaftLucidePathSpec("M 19.0 12.0 L 22.0 12.0"),
+                        RaftLucidePathSpec("M 12.0 2.0 L 12.0 5.0"),
+                        RaftLucidePathSpec("M 12.0 19.0 L 12.0 22.0"),
+                        RaftLucidePathSpec("M 5.0 12.0 A 7.0 7.0 0 1 0 19.0 12.0 A 7.0 7.0 0 1 0 5.0 12.0 Z"),
+                        RaftLucidePathSpec("M 9.0 12.0 A 3.0 3.0 0 1 0 15.0 12.0 A 3.0 3.0 0 1 0 9.0 12.0 Z"),
                     ),
                 )
             RaftLucideIconName.Lock ->

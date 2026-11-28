@@ -1385,9 +1385,17 @@ data class AgentWorkspaceFilePreviewSnapshot(
     val preview: RaftWorkspaceFilePreview
 )
 
+enum class AgentSkillsState {
+    Ok,
+    Stale,
+    Unavailable,
+    LoadFailed,
+}
+
 data class AgentSkillsSnapshot(
     val agentId: MemberId,
-    val groups: List<AgentSkillGroup> = emptyList()
+    val groups: List<AgentSkillGroup> = emptyList(),
+    val state: AgentSkillsState = AgentSkillsState.Ok,
 )
 
 data class AgentAppLoginSnapshot(

@@ -225,6 +225,9 @@ import kotlinx.coroutines.flow.update
     /** The Apps tab's own re-read after a revoke (`GET /integrations/agents/:agentId`): it replaces the list, only the list. */
     data class SetAgentAppLogins(val agentId: MemberId, val appLogins: AgentAppLoginSnapshot) : SharedAgentDetailIntent
 
+    /** In-place skills re-read after Retry (`GET /agents/:id/skills`): replaces only the skills snapshot. */
+    data class SetAgentSkills(val agentId: MemberId, val skills: AgentSkillsSnapshot) : SharedAgentDetailIntent
+
     /** That re-read failed: the list keeps what it shows, with [error] over it. */
     data class SetAgentAppLoginsRefreshFailed(val agentId: MemberId, val error: ScreenError) : SharedAgentDetailIntent
 
@@ -465,6 +468,8 @@ import kotlinx.coroutines.flow.update
                 }
             is SharedAgentDetailIntent.SetAgentAppLogins ->
                 current.withAgentAppLogins(intent.agentId) { intent.appLogins }
+            is SharedAgentDetailIntent.SetAgentSkills ->
+                current.withAgentSkills(intent.agentId) { intent.skills }
             is SharedAgentDetailIntent.SetAgentAppLoginsRefreshFailed ->
                 current.withAgentAppLogins(intent.agentId) { it.copy(refreshError = intent.error) }
             is SharedAgentDetailIntent.ApplyAgentActivityUpdate ->
@@ -716,6 +721,15 @@ private fun SharedAgentDetailState.withAgentAppLogins(
     return if (next == shown.appLogins) this else copy(detail = shown.copy(appLogins = next))
 }
 
+private fun SharedAgentDetailState.withAgentSkills(
+    agentId: MemberId,
+    change: (AgentSkillsSnapshot) -> AgentSkillsSnapshot
+): SharedAgentDetailState {
+    val shown = detail?.takeIf { this.agentId == agentId && it.agentId == agentId } ?: return this
+    val next = change(shown.skills)
+    return if (next == shown.skills) this else copy(detail = shown.copy(skills = next))
+}
+
 private fun SharedAgentDetailState.acceptsDetailResult(
     owner: SharedAgentDetailOwner?,
     profileGeneration: Long
@@ -870,7 +884,12 @@ private fun AgentDetailSnapshot.withExistingAgentDetailSections(
         channels = channels.ifEmpty { existing.channels },
         reminders = reminders.ifEmpty { existing.reminders },
         activity = activity.ifEmpty { existing.activity },
-        skills = skills.takeUnless { it.groups.isEmpty() } ?: existing.skills,
+        skills =
+            skills
+                .takeUnless {
+                    it.groups.isEmpty() && it.state == AgentSkillsState.Ok
+                }
+                ?: existing.skills,
         appLogins =
             appLogins
                 .takeUnless {

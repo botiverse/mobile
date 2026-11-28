@@ -7374,4 +7374,12 @@
     <string name="artifacts_attachment_saving_named">Guardando %1$s como Artifact…</string>
     <string name="artifacts_attachment_failed_named">%1$s: %2$s</string>
     <string name="artifacts_attachment_retry">Reintentar</string>
+    <string name="member_skills_builtin">Integradas</string>
+    <string name="member_skills_loading">Cargando habilidades…</string>
+    <string name="member_skills_load_failed">No se pudieron cargar las habilidades</string>
+    <string name="member_skills_unavailable">No se pudieron cargar a tiempo las habilidades de esta computadora. Inténtalo de nuevo más tarde.</string>
+    <string name="member_skills_stale">Esta computadora no respondió a tiempo, así que esta lista de habilidades puede estar desactualizada.</string>
+    <string name="member_skills_retry">Reintentar</string>
+    <string name="markdown_mermaid_copied_source">Código fuente de Mermaid copiado</string>
+    <string name="markdown_mermaid_download_source">Descargar código fuente</string>
 </resources>

@@ -7375,4 +7375,12 @@
     <string name="artifacts_attachment_saving_named">正在把 %1$s 存为 Artifact…</string>
     <string name="artifacts_attachment_failed_named">%1$s：%2$s</string>
     <string name="artifacts_attachment_retry">重试</string>
+    <string name="member_skills_builtin">内置</string>
+    <string name="member_skills_loading">正在加载技能…</string>
+    <string name="member_skills_load_failed">加载技能失败</string>
+    <string name="member_skills_unavailable">未能及时从此 Computer 加载技能，请稍后再试。</string>
+    <string name="member_skills_stale">此 Computer 未能及时响应，技能列表可能不是最新的。</string>
+    <string name="member_skills_retry">重试</string>
+    <string name="markdown_mermaid_copied_source">已复制 Mermaid 源码</string>
+    <string name="markdown_mermaid_download_source">下载源码</string>
 </resources>

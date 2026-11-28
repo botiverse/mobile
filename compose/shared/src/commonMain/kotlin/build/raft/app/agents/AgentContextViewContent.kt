@@ -1,5 +1,6 @@
 package build.raft.app
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -15,10 +16,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -93,6 +99,9 @@ internal const val AGENT_CONTEXT_SECTION_TOOLS_TAG = "agent-context-section-tool
 internal const val AGENT_CONTEXT_SECTION_MESSAGES_TAG = "agent-context-section-messages"
 internal const val AGENT_CONTEXT_SEARCH_FIELD_TAG = "agent-context-search-field"
 internal const val AGENT_CONTEXT_VIEWED_BY_TAG = "agent-context-viewed-by"
+internal const val AGENT_CONTEXT_JUMP_TRIGGER_TAG = "agent-context-jump-trigger"
+internal const val AGENT_CONTEXT_JUMP_TOP_TAG = "agent-context-jump-top"
+internal const val AGENT_CONTEXT_JUMP_END_TAG = "agent-context-jump-end"
 internal const val AGENT_CONTEXT_TRIGGER_ROW_TAG = "agent-context-trigger-row"
 
 private const val CONTEXT_TEXT_FOLD_THRESHOLD_LINES = 14
@@ -145,7 +154,7 @@ private fun agentContextCountString(count: Int, oneRes: org.jetbrains.compose.re
  * Facts summary (`RaftDescriptionList`), collapsible System prompt & Tools sections, and the
  * filterable/searchable Messages section of a loaded [AgentContextView].
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun AgentContextViewBodySections(
     context: AgentContextView,
@@ -154,6 +163,8 @@ internal fun AgentContextViewBodySections(
     timeContext: RaftTimeContext?,
     onCopyText: (String) -> Unit,
     onCopyCallId: (String) -> Unit,
+    onJumpToTop: () -> Unit = {},
+    onJumpToEnd: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val (systemChars, toolsChars, messageChars) = remember(context) { agentContextViewSectionCharCounts(context) }
@@ -167,6 +178,8 @@ internal fun AgentContextViewBodySections(
     var searchQuery by remember(context.messageId) { mutableStateOf("") }
     var activeMatchCursor by remember(context.messageId, activeFilter, searchQuery) { mutableStateOf(0) }
     var highlightedMessageIndex by remember(context.messageId) { mutableStateOf<Int?>(context.trigger?.messageIndex) }
+    var scrollToMessageIndex by remember(context.messageId) { mutableStateOf<Int?>(null) }
+    var scrollRequestNonce by remember(context.messageId) { mutableIntStateOf(0) }
 
     val visibleRows = rowsByFilter[activeFilter].orEmpty()
     val matchingRowIndices =
@@ -282,14 +295,24 @@ internal fun AgentContextViewBodySections(
                         if (matchingRowIndices.isNotEmpty()) {
                             val next = if (safeMatchCursor == 0) matchingRowIndices.lastIndex else safeMatchCursor - 1
                             activeMatchCursor = next
-                            highlightedMessageIndex = visibleRows.getOrNull(matchingRowIndices[next])?.messageIndex
+                            val targetMsgIndex = visibleRows.getOrNull(matchingRowIndices[next])?.messageIndex
+                            highlightedMessageIndex = targetMsgIndex
+                            if (targetMsgIndex != null) {
+                                scrollToMessageIndex = targetMsgIndex
+                                scrollRequestNonce += 1
+                            }
                         }
                     },
                     onNextMatch = {
                         if (matchingRowIndices.isNotEmpty()) {
                             val next = (safeMatchCursor + 1) % matchingRowIndices.size
                             activeMatchCursor = next
-                            highlightedMessageIndex = visibleRows.getOrNull(matchingRowIndices[next])?.messageIndex
+                            val targetMsgIndex = visibleRows.getOrNull(matchingRowIndices[next])?.messageIndex
+                            highlightedMessageIndex = targetMsgIndex
+                            if (targetMsgIndex != null) {
+                                scrollToMessageIndex = targetMsgIndex
+                                scrollRequestNonce += 1
+                            }
                         }
                     },
                     hasTrigger = context.trigger != null,
@@ -299,7 +322,11 @@ internal fun AgentContextViewBodySections(
                             activeFilter = AgentContextViewMessageFilter.All
                         }
                         highlightedMessageIndex = triggerMsg
+                        scrollToMessageIndex = triggerMsg
+                        scrollRequestNonce += 1
                     },
+                    onJumpToTop = onJumpToTop,
+                    onJumpToEnd = onJumpToEnd,
                 )
                 if (visibleRows.isEmpty()) {
                     RaftText(
@@ -311,19 +338,29 @@ internal fun AgentContextViewBodySections(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         visibleRows.forEachIndexed { rowIndex, row ->
-                            val isActiveMatch = activeMatchRowIndex == rowIndex
-                            val isMatch = searchQuery.isNotBlank() && rowIndex in matchingRowIndices
-                            AgentContextMessageRowCard(
-                                context = context,
-                                row = row,
-                                toolPairs = toolPairs,
-                                agentName = agentName,
-                                timeContext = timeContext,
-                                isActiveMatch = isActiveMatch || highlightedMessageIndex == row.messageIndex,
-                                isSearchMatch = isMatch,
-                                onCopyText = onCopyText,
-                                onCopyCallId = onCopyCallId,
-                            )
+                            key(row.messageIndex) {
+                                val isActiveMatch = activeMatchRowIndex == rowIndex
+                                val isMatch = searchQuery.isNotBlank() && rowIndex in matchingRowIndices
+                                val rowBringIntoView = remember(row.messageIndex) { BringIntoViewRequester() }
+                                LaunchedEffect(scrollRequestNonce, scrollToMessageIndex, row.messageIndex) {
+                                    if (scrollRequestNonce > 0 && scrollToMessageIndex == row.messageIndex) {
+                                        rowBringIntoView.bringIntoView()
+                                    }
+                                }
+                                Box(modifier = Modifier.fillMaxWidth().bringIntoViewRequester(rowBringIntoView)) {
+                                    AgentContextMessageRowCard(
+                                        context = context,
+                                        row = row,
+                                        toolPairs = toolPairs,
+                                        agentName = agentName,
+                                        timeContext = timeContext,
+                                        isActiveMatch = isActiveMatch || highlightedMessageIndex == row.messageIndex,
+                                        isSearchMatch = isMatch,
+                                        onCopyText = onCopyText,
+                                        onCopyCallId = onCopyCallId,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -674,6 +711,8 @@ private fun AgentContextMessagesToolbar(
     onNextMatch: () -> Unit,
     hasTrigger: Boolean,
     onJumpToTrigger: () -> Unit,
+    onJumpToTop: () -> Unit,
+    onJumpToEnd: () -> Unit,
 ) {
     val colors = RaftTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -700,14 +739,38 @@ private fun AgentContextMessagesToolbar(
                     )
                 }
             }
-            if (hasTrigger) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (hasTrigger) {
+                    RaftIconButton(
+                        onClick = onJumpToTrigger,
+                        tooltip = stringResource(Res.string.agent_context_view_jump_trigger),
+                        variant = RaftButtonVariant.Ghost,
+                        size = RaftIconButtonSize.Sm,
+                        modifier = Modifier.testTag(AGENT_CONTEXT_JUMP_TRIGGER_TAG),
+                    ) {
+                        RaftSlotIcon(RaftLucideIconName.LocateFixed)
+                    }
+                }
                 RaftIconButton(
-                    onClick = onJumpToTrigger,
-                    tooltip = stringResource(Res.string.agent_context_view_jump_trigger),
-                    variant = RaftButtonVariant.Default,
-                    size = RaftIconButtonSize.Md,
+                    onClick = onJumpToTop,
+                    tooltip = stringResource(Res.string.agent_context_view_jump_top),
+                    variant = RaftButtonVariant.Ghost,
+                    size = RaftIconButtonSize.Sm,
+                    modifier = Modifier.testTag(AGENT_CONTEXT_JUMP_TOP_TAG),
                 ) {
-                    RaftSlotIcon(RaftLucideIconName.Send)
+                    RaftSlotIcon(RaftLucideIconName.ArrowUpToLine)
+                }
+                RaftIconButton(
+                    onClick = onJumpToEnd,
+                    tooltip = stringResource(Res.string.agent_context_view_jump_end),
+                    variant = RaftButtonVariant.Ghost,
+                    size = RaftIconButtonSize.Sm,
+                    modifier = Modifier.testTag(AGENT_CONTEXT_JUMP_END_TAG),
+                ) {
+                    RaftSlotIcon(RaftLucideIconName.ArrowDownToLine)
                 }
             }
         }

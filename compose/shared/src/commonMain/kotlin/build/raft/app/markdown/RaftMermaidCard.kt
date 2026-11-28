@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.Modal
@@ -49,7 +50,11 @@ import build.raft.app.base.Utils
 import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.Pager
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.currentAttachmentOwnerLease
+import build.raft.app.data.RaftShellStoreScope
+import build.raft.app.network.AttachmentDownloadLocalBytes
 import build.raft.app.shell.raftBottomSafeAreaPadding
+import build.raft.app.shell.raftShellStoreScope
 import build.raft.app.shell.raftWindowTopSafeAreaPadding
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftIconButton
@@ -63,6 +68,24 @@ import build.raft.designsystem.tokens.RaftStroke
 import kotlinx.coroutines.delay
 
 internal enum class RaftMermaidView { Diagram, Code }
+
+internal const val RAFT_MERMAID_COPY_BUTTON_TAG = "raft-mermaid-copy"
+internal const val RAFT_MERMAID_DOWNLOAD_SOURCE_TAG = "raft-mermaid-download-source"
+
+/**
+ * Deterministic filename matching web `mermaidDownload.ts` (`mermaid-<fnv1a8>.<ext>`).
+ * Uses UTF-16 code units with FNV-1a 32-bit (`0x811c9dc5`, prime `0x01000193`) so filenames match web 1:1.
+ */
+internal fun raftMermaidDiagramFilename(content: String, extension: String): String {
+    var hash = 0x811c9dc5u
+    for (ch in content) {
+        hash = hash xor ch.code.toUInt()
+        hash *= 0x01000193u
+    }
+    val hex = hash.toString(16).padStart(8, '0')
+    val cleanExt = extension.trim().trimStart('.').ifEmpty { "mmd" }
+    return "mermaid-$hex.$cleanExt"
+}
 
 /**
  * Draws the diagram into a viewport (see [RaftMermaidViewport]): at `fitScale` dp per scene unit at
@@ -94,6 +117,10 @@ internal fun RaftMermaidCard(
 ) {
     val pager = LocalActivity.current.getPager() as Pager
     val bridge = remember { Utils.bridgeModule(pager.pagerId) }
+    val downloadScope = rememberCoroutineScope()
+    val storeScope = remember(pager.pagerId) { pager.pageData.params.raftShellStoreScope(RaftShellStoreScope.Legacy.shellInstanceId) }
+    val downloadSavedLabel = stringResource(Res.string.file_preview_download_saved)
+    val downloadFailedLabel = stringResource(Res.string.file_preview_download_failed)
     var view by remember(code) { mutableStateOf(RaftMermaidView.Diagram) }
     val zoom = remember(code) { RaftMermaidViewportState() }
     var fullscreen by remember(code) { mutableStateOf(false) }
@@ -153,10 +180,50 @@ internal fun RaftMermaidCard(
                     }
                     RaftMermaidToolbarButton(
                         icon = if (copied) RaftLucideIconName.Check else RaftLucideIconName.Copy,
-                        tooltip = stringResource(Res.string.markdown_mermaid_copy_source),
+                        tooltip =
+                            stringResource(
+                                if (copied) {
+                                    Res.string.markdown_mermaid_copied_source
+                                } else {
+                                    Res.string.markdown_mermaid_copy_source
+                                }
+                            ),
+                        modifier = Modifier.testTag(RAFT_MERMAID_COPY_BUTTON_TAG),
                         onClick = {
                             bridge.copyToPasteboard(code)
                             copied = true
+                        }
+                    )
+                    RaftMermaidToolbarButton(
+                        icon = RaftLucideIconName.Download,
+                        tooltip = stringResource(Res.string.markdown_mermaid_download_source),
+                        modifier = Modifier.testTag(RAFT_MERMAID_DOWNLOAD_SOURCE_TAG),
+                        onClick = {
+                            val owner = currentAttachmentOwnerLease(storeScope)
+                            if (owner == null) {
+                                bridge.errorToast(downloadFailedLabel)
+                            } else {
+                                val fileName = raftMermaidDiagramFilename(code, "mmd")
+                                val mimeType = "text/plain;charset=utf-8"
+                                val token = "${fileName.removeSuffix(".mmd")}-${kotlin.random.Random.nextLong()}"
+                                val bytes = code.encodeToByteArray()
+                                downloadScope.launch {
+                                    val result =
+                                        bridge.saveAttachment(
+                                            url = "${AttachmentDownloadLocalBytes.SCHEME}://download/$token",
+                                            attachmentId = token,
+                                            fileName = fileName,
+                                            owner = owner,
+                                            mimeType = mimeType,
+                                            localBytes = AttachmentDownloadLocalBytes.Source(bytes, fileName, mimeType),
+                                        )
+                                    when (result?.optString("status").orEmpty()) {
+                                        "saved" -> bridge.briefToast(downloadSavedLabel)
+                                        "cancelled" -> Unit
+                                        else -> bridge.errorToast(downloadFailedLabel)
+                                    }
+                                }
+                            }
                         }
                     )
                     if (view == RaftMermaidView.Diagram) {
@@ -317,6 +384,7 @@ private fun RaftMermaidToolbarButton(
     icon: RaftLucideIconName,
     tooltip: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
     size: RaftIconButtonSize = RaftIconButtonSize.Md
 ) {
@@ -325,7 +393,8 @@ private fun RaftMermaidToolbarButton(
         tooltip = tooltip,
         variant = RaftButtonVariant.Ghost,
         size = size,
-        enabled = enabled
+        enabled = enabled,
+        modifier = modifier,
     ) {
         RaftContentLucideIcon(icon, size = raftMermaidToolbarGlyph(size))
     }

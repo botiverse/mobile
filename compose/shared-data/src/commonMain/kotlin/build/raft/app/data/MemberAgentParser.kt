@@ -861,6 +861,8 @@ private fun parseWireAgentReadiness(element: JsonElement?): AgentReadiness? {
 private data class WireAgentSkillsResponse(
     val global: List<WireSkillInfo> = emptyList(),
     val workspace: List<WireSkillInfo> = emptyList(),
+    val builtin: List<WireSkillInfo> = emptyList(),
+    val state: String? = null,
 )
 
 @Serializable
@@ -877,17 +879,23 @@ fun parseSharedAgentSkillsSnapshot(
     agentId: MemberId,
 ): AgentSkillsSnapshot? = runCatching {
     val decoded = memberAgentJson.decodeFromString(WireAgentSkillsResponse.serializer(), bodyText)
-    // Web AgentSkills: with any skill at all both sub-sections show (an empty one says so);
-    // with none, the section is its header alone.
-    val hasSkills = decoded.global.isNotEmpty() || decoded.workspace.isNotEmpty()
+    val state =
+        when (decoded.state?.trim()?.lowercase()) {
+            "stale" -> AgentSkillsState.Stale
+            "unavailable" -> AgentSkillsState.Unavailable
+            else -> AgentSkillsState.Ok
+        }
+    // Web `skillSections.ts`: builtin -> global -> workspace, omitting empty sections.
+    val groups =
+        listOfNotNull(
+            decoded.builtin.takeIf { it.isNotEmpty() }?.toSkillGroup("Builtin"),
+            decoded.global.takeIf { it.isNotEmpty() }?.toSkillGroup("Global"),
+            decoded.workspace.takeIf { it.isNotEmpty() }?.toSkillGroup("Workspace"),
+        )
     AgentSkillsSnapshot(
         agentId = agentId,
-        groups =
-            if (hasSkills) {
-                listOf(decoded.global.toSkillGroup("Global"), decoded.workspace.toSkillGroup("Workspace"))
-            } else {
-                emptyList()
-            },
+        groups = groups,
+        state = state,
     )
 }.getOrNull()
 
@@ -895,8 +903,8 @@ private fun List<WireSkillInfo>.toSkillGroup(title: String): AgentSkillGroup =
     AgentSkillGroup(
         title = title,
         count = size,
-        // Web `groupByPath`: `skill.sourcePath || "unknown"`.
-        paths = groupBy { it.sourcePath?.takeIf { path -> path.isNotBlank() } ?: "unknown" }
+        // Web `groupByPath`: `skill.sourcePath || ""` — empty path hides the path chip row.
+        paths = groupBy { it.sourcePath?.takeIf { path -> path.isNotBlank() } ?: "" }
             .map { (path, skills) ->
                 AgentSkillPathGroup(
                     path = path,

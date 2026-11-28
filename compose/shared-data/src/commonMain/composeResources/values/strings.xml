@@ -7376,4 +7376,12 @@
     <string name="artifacts_attachment_saving_named">Saving %1$s as Artifact…</string>
     <string name="artifacts_attachment_failed_named">%1$s: %2$s</string>
     <string name="artifacts_attachment_retry">Retry</string>
+    <string name="member_skills_builtin">Built-in</string>
+    <string name="member_skills_loading">Loading skills…</string>
+    <string name="member_skills_load_failed">Failed to load skills</string>
+    <string name="member_skills_unavailable">Could not load skills from this Computer in time. Try again later.</string>
+    <string name="member_skills_stale">This Computer did not answer in time, so this skill list may be out of date.</string>
+    <string name="member_skills_retry">Retry</string>
+    <string name="markdown_mermaid_copied_source">Copied Mermaid source</string>
+    <string name="markdown_mermaid_download_source">Download source</string>
 </resources>

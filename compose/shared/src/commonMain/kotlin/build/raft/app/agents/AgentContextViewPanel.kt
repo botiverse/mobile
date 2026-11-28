@@ -28,7 +28,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -100,6 +102,7 @@ import build.raft.designsystem.tokens.RaftStroke
 
 internal const val AGENT_CONTEXT_PANEL_ROOT_TAG = "agent-context-panel-root"
 internal const val AGENT_CONTEXT_PANEL_RETRY_TAG = "agent-context-panel-retry"
+internal const val AGENT_CONTEXT_PANEL_OPEN_COMPUTER_TAG = "agent-context-panel-open-computer"
 internal const val AGENT_CONTEXT_PANEL_COPY_RAW_TAG = "agent-context-panel-copy-raw"
 internal const val AGENT_CONTEXT_PANEL_VERIFIED_TAG = "agent-context-panel-verified"
 internal const val AGENT_CONTEXT_PANEL_EXCERPT_TAG = "agent-context-panel-excerpt"
@@ -128,6 +131,8 @@ internal fun AgentContextViewOverlay(
     request: AgentContextViewRequest,
     repository: AgentContextViewRepository,
     onDismiss: () -> Unit,
+    onOpenComputer: ((computerId: String) -> Unit)? = null,
+    canOpenComputer: (computerId: String) -> Boolean = { true },
     timeContext: RaftTimeContext? = null,
 ) {
     val serverId = remember(request.serverId) { request.serverId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId) }
@@ -244,6 +249,8 @@ internal fun AgentContextViewOverlay(
                         timeContext = timeContext,
                         onClose = onDismiss,
                         onRetry = { retryNonce += 1 },
+                        onOpenComputer = onOpenComputer,
+                        canOpenComputer = canOpenComputer,
                         onCopyRaw = { rawJson ->
                             val copied = runCatching { copyAction(rawJson) }.isSuccess
                             toastHost?.show(
@@ -277,6 +284,8 @@ internal fun AgentContextViewOverlay(
                     timeContext = timeContext,
                     onClose = onDismiss,
                     onRetry = { retryNonce += 1 },
+                    onOpenComputer = onOpenComputer,
+                    canOpenComputer = canOpenComputer,
                     onCopyRaw = { rawJson ->
                         val copied = runCatching { copyAction(rawJson) }.isSuccess
                         toastHost?.show(
@@ -313,6 +322,8 @@ internal fun AgentContextViewPanelSurface(
     onCopyText: (String) -> Unit,
     onCopyCallId: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenComputer: ((computerId: String) -> Unit)? = null,
+    canOpenComputer: (computerId: String) -> Boolean = { true },
     timeContext: RaftTimeContext? = null,
 ) {
     val colors = RaftTheme.colors
@@ -410,12 +421,14 @@ internal fun AgentContextViewPanelSurface(
                 }
             }
 
+            val scrollState = rememberScrollState()
+            val scrollScope = rememberCoroutineScope()
             Column(
                 modifier =
                     Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(scrollState)
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -434,6 +447,8 @@ internal fun AgentContextViewPanelSurface(
                             agentName = request.agentName,
                             retrying = retrying,
                             onRetry = onRetry,
+                            onOpenComputer = onOpenComputer,
+                            canOpenComputer = canOpenComputer,
                         )
                     }
                     is AgentContextViewBodyState.Empty -> {
@@ -447,6 +462,8 @@ internal fun AgentContextViewPanelSurface(
                             timeContext = timeContext,
                             onCopyText = onCopyText,
                             onCopyCallId = onCopyCallId,
+                            onJumpToTop = { scrollScope.launch { scrollState.animateScrollTo(0) } },
+                            onJumpToEnd = { scrollScope.launch { scrollState.animateScrollTo(scrollState.maxValue) } },
                         )
                     }
                 }
@@ -655,7 +672,12 @@ private fun AgentContextFailureBanner(
     agentName: String,
     retrying: Boolean,
     onRetry: () -> Unit,
+    onOpenComputer: ((computerId: String) -> Unit)? = null,
+    canOpenComputer: (computerId: String) -> Boolean = { true },
 ) {
+    val computerId =
+        failedAnswer?.computer?.id?.takeIf { it.isNotBlank() }
+            ?: status?.computer?.id?.takeIf { it.isNotBlank() }
     val computerName =
         failedAnswer?.computer?.name?.takeIf { it.isNotBlank() }
             ?: status?.computer?.name?.takeIf { it.isNotBlank() }
@@ -718,19 +740,34 @@ private fun AgentContextFailureBanner(
         status = RaftBannerStatus.Warning,
         size = RaftBannerSize.Md,
         action =
-            if (state.retry) {
-                {
-                    RaftButton(
-                        text = stringResource(Res.string.agent_context_view_retry),
-                        onClick = onRetry,
-                        variant = RaftButtonVariant.Default,
-                        size = RaftButtonSize.Md,
-                        loading = retrying,
-                        modifier = Modifier.testTag(AGENT_CONTEXT_PANEL_RETRY_TAG),
-                    )
+            when {
+                state.retry -> {
+                    {
+                        RaftButton(
+                            text = stringResource(Res.string.agent_context_view_retry),
+                            onClick = onRetry,
+                            variant = RaftButtonVariant.Default,
+                            size = RaftButtonSize.Md,
+                            loading = retrying,
+                            modifier = Modifier.testTag(AGENT_CONTEXT_PANEL_RETRY_TAG),
+                        )
+                    }
                 }
-            } else {
-                null
+                state.reason == AgentContextViewBannerReason.NewerSessionFormat &&
+                    computerId != null &&
+                    onOpenComputer != null &&
+                    canOpenComputer(computerId) -> {
+                    {
+                        RaftButton(
+                            text = stringResource(Res.string.agent_status_open_computer),
+                            onClick = { onOpenComputer(computerId) },
+                            variant = RaftButtonVariant.Default,
+                            size = RaftButtonSize.Md,
+                            modifier = Modifier.testTag(AGENT_CONTEXT_PANEL_OPEN_COMPUTER_TAG),
+                        )
+                    }
+                }
+                else -> null
             },
         content =
             if (!state.traceId.isNullOrBlank()) {

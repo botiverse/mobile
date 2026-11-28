@@ -925,7 +925,12 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
                         channels = channels.contentOrNull()?.channels.orEmpty(),
                         reminders = reminders.contentOrNull()?.reminders.orEmpty(),
                         activity = activity.contentOrNull()?.activity.orEmpty(),
-                        skills = skills.contentOrNull() ?: AgentSkillsSnapshot(agentId = agentId),
+                        skills =
+                            when (skills) {
+                                is DataResult.Content -> skills.data
+                                is DataResult.Error -> AgentSkillsSnapshot(agentId = agentId, state = AgentSkillsState.LoadFailed)
+                                else -> AgentSkillsSnapshot(agentId = agentId)
+                            },
                         appLogins = appLogins,
                         externalStatus = externalStatus
                     )

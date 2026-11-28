@@ -6,6 +6,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
@@ -39,11 +40,16 @@ import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedHomeState
 import build.raft.app.data.SharedServerMembersEntry
 import build.raft.app.data.ThreadAttachmentCommentItem
+import build.raft.app.data.selectComputerServerSlice
+import build.raft.app.members.MembersAgentComputerKnownState
+import build.raft.app.members.membersAgentComputerKnownState
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ServerId
+import build.raft.app.openSettingsComputerPage
 import build.raft.app.settings.openRaftUpgradeDialog
 import build.raft.app.settings.openSettingsBillingPage
 import build.raft.app.openSettingsComputersPage
+import build.raft.app.settingsComputerRouteIdentity
 import build.raft.app.raftLocalizedShortDateTime
 import build.raft.app.rememberCreatedAgent
 import build.raft.app.resources.*
@@ -198,6 +204,34 @@ internal fun ThreadRouteDialogs(
                 .trim()
                 .removePrefix("#")
                 .takeIf { it.isNotBlank() && payload.surfaceKind != RaftThreadSurfaceKind.DirectMessage }
+        val computersState = computersStore?.state?.collectAsState()?.value
+        val homeContent = sharedHomeState.content as? SharedHomeContentState.Content
+        val isGuest = homeContent?.session.threadViewerIsGuest(currentServerId)
+        val canViewMachines = !currentServerId.isNullOrBlank() && !isGuest
+        val computerSlice = computersState?.selectComputerServerSlice(currentServerId)
+        val onOpenContextComputer: ((String) -> Unit)? =
+            if (canViewMachines) {
+                { computerId ->
+                    settingsComputerRouteIdentity(currentServerId, computerId)?.let { target ->
+                        viewContextMessage = null
+                        pager.openSettingsComputerPage(storeScope, target)
+                    }
+                }
+            } else {
+                null
+            }
+        val canOpenContextComputer: (String) -> Boolean = { computerId ->
+            if (computerSlice == null) {
+                true
+            } else {
+                membersAgentComputerKnownState(
+                    machineId = computerId,
+                    machines = computerSlice.machines,
+                    loadStatus = computerSlice.status,
+                    hasSnapshot = computerSlice.hasSnapshot,
+                ) != MembersAgentComputerKnownState.Absent
+            }
+        }
         key(message.id) {
             AgentContextViewOverlay(
                 request =
@@ -214,6 +248,8 @@ internal fun ThreadRouteDialogs(
                     ),
                 repository = repository,
                 onDismiss = { viewContextMessage = null },
+                onOpenComputer = onOpenContextComputer,
+                canOpenComputer = canOpenContextComputer,
             )
         }
     }
