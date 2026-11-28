@@ -593,6 +593,8 @@ class ArtifactsHomeTileCornerUiTest {
                                         id = "pt_cjk",
                                         title = "中文摘要",
                                         home = ArtifactHome.Public,
+                                        // Its corner is Settled: a public tile has no Public pill any more.
+                                        settled = settledInfo,
                                         excerpt = cjkExcerpt,
                                     ),
                                 readerId = "u1",
@@ -613,13 +615,14 @@ class ArtifactsHomeTileCornerUiTest {
             }
         }
         waitForIdle()
-        onAllNodesWithTag(ArtifactsHomeTags.TileExcerptCorner, useUnmergedTree = true).assertCountEquals(2)
-        onAllNodesWithTag(ArtifactSettledTagTestTag, useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithTag(ArtifactsHomeTags.TileExcerptCorner, useUnmergedTree = true).assertCountEquals(1)
+        onAllNodesWithTag(ArtifactSettledTagTestTag, useUnmergedTree = true).assertCountEquals(1)
 
-        // Toggle Settled dynamically on the rich-block tile -> corner widens without crashing or losing tags.
+        // Toggle Settled dynamically on the rich-block tile -> a corner appears without crashing or losing tags.
         showSettled = true
         waitForIdle()
-        onAllNodesWithTag(ArtifactSettledTagTestTag, useUnmergedTree = true).assertCountEquals(1)
+        onAllNodesWithTag(ArtifactsHomeTags.TileExcerptCorner, useUnmergedTree = true).assertCountEquals(2)
+        onAllNodesWithTag(ArtifactSettledTagTestTag, useUnmergedTree = true).assertCountEquals(2)
 
         // Switch to RTL -> corner moves to physical left of the cover (`6.dp` from cover.left).
         layoutDir = LayoutDirection.Rtl

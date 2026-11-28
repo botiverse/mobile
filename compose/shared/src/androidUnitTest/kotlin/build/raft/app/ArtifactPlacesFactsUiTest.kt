@@ -105,6 +105,7 @@ class ArtifactPlacesFactsUiTest {
         authorName = "Kirby",
         updatedAt = "2026-11-18T07:00:00.000Z",
         commentCount = 2,
+        excerpt = excerpt,
     )
 
     private fun hit(home: ArtifactHome) =
