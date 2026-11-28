@@ -7400,4 +7400,11 @@
     <string name="markdown_mermaid_download_png">下载 PNG</string>
     <string name="markdown_mermaid_download_svg">下载 SVG</string>
     <string name="markdown_mermaid_png_create_error">无法创建 PNG 文件。</string>
+    <string name="thread_attachment_diff_preview">差异预览</string>
+    <string name="thread_attachment_meta_patch">补丁</string>
+    <string name="thread_attachment_diff_files_one">%1$d 个文件</string>
+    <string name="thread_attachment_diff_files_other">%1$d 个文件</string>
+    <string name="thread_attachment_diff_hunks_one">%1$d 处变更</string>
+    <string name="thread_attachment_diff_hunks_other">%1$d 处变更</string>
+    <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
 </resources>

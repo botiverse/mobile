@@ -578,6 +578,10 @@ internal fun rememberThreadProvidedValues(
             LocalThreadInlineAudioPreviewHost provides threadRouteAttachmentActions.inlineAudioPreviewHost(),
             LocalThreadInlineImageFallbackHost provides threadRouteAttachmentActions.inlineImageFallbackHost(),
             LocalThreadAttachmentDownloadHost provides attachmentDownloadHost,
+            build.raft.app.files.LocalThreadAttachmentDiffSummaryHost provides
+                remember(sharedStores, storeScope, currentSession?.user?.id) {
+                    build.raft.app.files.RaftThreadAttachmentDiffSummaryHost(sharedStores.networkClient(storeScope))
+                },
             LocalRaftMessagePermalinkLabelResolver provides messagePermalinkLabelResolver,
             LocalRaftMarkdownTaskStatuses provides markdownTaskStatuses,
             LocalRaftMarkdownTaskRefStatuses provides markdownTaskRefStatuses,

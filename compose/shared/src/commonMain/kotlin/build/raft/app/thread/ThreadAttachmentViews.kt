@@ -436,11 +436,33 @@ private fun ThreadAttachmentChip(
     val centerEntry = centerEntryFlow?.collectAsState(initial = null)?.value
     val effectiveOpenState = effectiveThreadAttachmentOpenState(openState, centerEntry)
     val isOpening = effectiveOpenState.threadAttachmentIsOpening()
-    val metaLabel =
+    val isDiffAttachment =
+        remember(attachment.name, attachment.mimeType) {
+            build.raft.app.files.isDiffPatchAttachment(attachment.name, attachment.mimeType)
+        }
+    val baseMetaLabel =
         attachment.threadAttachmentCardMetaLabel(
             htmlPreviewLabel = stringResource(Res.string.file_preview_html),
-            fileLabel = stringResource(Res.string.thread_attachment_meta_file)
+            fileLabel =
+                stringResource(
+                    if (isDiffAttachment) Res.string.thread_attachment_meta_patch else Res.string.thread_attachment_meta_file
+                )
         )
+    val diffLookup =
+        build.raft.app.files.rememberThreadAttachmentDiffSummary(
+            attachmentId = attachment.id,
+            name = attachment.name,
+            mimeType = attachment.mimeType,
+            enabled = !pending,
+        )
+    val metaLabel =
+        when (diffLookup) {
+            is build.raft.app.files.RaftDiffSummaryLookup.Stats ->
+                build.raft.app.files.localizedDiffPatchStatsMeta(diffLookup.diff)
+            build.raft.app.files.RaftDiffSummaryLookup.Loading ->
+                stringResource(Res.string.thread_attachment_diff_preview)
+            build.raft.app.files.RaftDiffSummaryLookup.None -> baseMetaLabel
+        }
     val centerLabel =
         raftThreadAttachmentCardDownloadLabel(
             entry = centerEntry,
@@ -477,7 +499,10 @@ private fun ThreadAttachmentChip(
         title = attachment.name,
         typeBadge = if (badge != null) ({ ThreadFileTypeBadge(label = badge, inline = true) }) else null,
         meta = statusLabel ?: metaLabel,
-        metaSize = attachment.displaySizeLabel().takeIf { statusLabel == null },
+        metaSize =
+            attachment
+                .displaySizeLabel()
+                .takeIf { statusLabel == null && diffLookup !is build.raft.app.files.RaftDiffSummaryLookup.Stats },
         commentCount = if (statusLabel == null) attachment.threadAttachmentCardCommentCount() else 0,
         loading = isOpening || centerEntry?.status == RaftDownloadStatus.Downloading,
         failed = centerLabel == null && effectiveOpenState.threadAttachmentOpenFailed(),

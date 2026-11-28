@@ -7399,4 +7399,11 @@
     <string name="markdown_mermaid_download_png">下載 PNG</string>
     <string name="markdown_mermaid_download_svg">下載 SVG</string>
     <string name="markdown_mermaid_png_create_error">無法建立 PNG 檔案。</string>
+    <string name="thread_attachment_diff_preview">差異預覽</string>
+    <string name="thread_attachment_meta_patch">修補檔</string>
+    <string name="thread_attachment_diff_files_one">%1$d 個檔案</string>
+    <string name="thread_attachment_diff_files_other">%1$d 個檔案</string>
+    <string name="thread_attachment_diff_hunks_one">%1$d 處變更</string>
+    <string name="thread_attachment_diff_hunks_other">%1$d 處變更</string>
+    <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
 </resources>

@@ -7399,4 +7399,11 @@
     <string name="markdown_mermaid_download_png">PNG 다운로드</string>
     <string name="markdown_mermaid_download_svg">SVG 다운로드</string>
     <string name="markdown_mermaid_png_create_error">PNG 파일을 만들지 못했어요.</string>
+    <string name="thread_attachment_diff_preview">차이 미리보기</string>
+    <string name="thread_attachment_meta_patch">패치</string>
+    <string name="thread_attachment_diff_files_one">파일 %1$d개</string>
+    <string name="thread_attachment_diff_files_other">파일 %1$d개</string>
+    <string name="thread_attachment_diff_hunks_one">변경 %1$d건</string>
+    <string name="thread_attachment_diff_hunks_other">변경 %1$d건</string>
+    <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
 </resources>
