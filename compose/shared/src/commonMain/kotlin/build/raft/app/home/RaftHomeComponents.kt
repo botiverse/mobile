@@ -74,7 +74,10 @@ import build.raft.app.data.RaftSidebarAction
 import build.raft.app.data.RaftSidebarActionSurface
 import build.raft.app.data.RaftSidebarJoinedChannelsOnlyDefault
 import build.raft.app.components.RaftIconSpinner
+import build.raft.designsystem.components.LocalRaftToastHostState
 import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftCheckbox
+import build.raft.designsystem.components.RaftSelectionToolbarDefaults
 import build.raft.designsystem.components.RaftTopBarDefaults
 import build.raft.designsystem.components.raftCopyable
 import build.raft.designsystem.components.rememberRaftSkeletonDelayPassed
@@ -150,6 +153,11 @@ import build.raft.app.data.RealChannelRepository
 import build.raft.app.data.SettingsServerSidebarCustomSection
 import build.raft.app.data.SettingsServerSidebarPinnedItem
 import build.raft.app.data.SettingsServerSidebarSectionPlacement
+import build.raft.app.data.SidebarBulkMoveEntry
+import build.raft.app.data.SidebarBulkMoveTarget
+import build.raft.app.data.SidebarBulkMoveUndoEntry
+import build.raft.app.data.newSidebarSectionId
+import build.raft.app.data.resolveCanonicalSidebarPinnedItems
 import build.raft.app.data.SIDEBAR_SECTION_ITEM_KIND_AGENT
 import build.raft.app.data.SIDEBAR_SECTION_ITEM_KIND_CHANNEL
 import build.raft.app.data.normalizeSidebarCustomSections
@@ -785,6 +793,8 @@ data class RaftHomeShellLabels(
     val noJoinedChannels: String = "No joined channels",
     val pinnedSectionEmpty: String = "Long-press a channel or DM to pin it",
     val newSectionMenu: String = "New section",
+    val selectSeveral: String = "Select several",
+    val selectConversations: String = "Select conversations",
     val renameSection: String = "Edit section",
     val deleteSection: String = "Delete section",
     val newSectionTitle: String = "New section",
@@ -842,6 +852,8 @@ data class RaftHomeShellLabels(
             noJoinedChannels = stringResource(Res.string.home_channels_empty_joined_only),
             pinnedSectionEmpty = stringResource(Res.string.home_section_pinned_empty),
             newSectionMenu = stringResource(Res.string.home_section_new_menu),
+            selectSeveral = stringResource(Res.string.home_sidebar_selection_select_several),
+            selectConversations = stringResource(Res.string.home_sidebar_selection_select_conversations),
             renameSection = stringResource(Res.string.home_section_rename),
             deleteSection = stringResource(Res.string.home_section_delete),
             newSectionTitle = stringResource(Res.string.home_section_new_title),
@@ -1876,6 +1888,9 @@ internal class RaftStructuralHomeShellCallbacks(
     val onSidebarSectionDelete: (sectionId: String) -> Unit = {},
     /** [sectionId] null returns the conversation to its default section. */
     val onMoveConversationToSection: (conversationId: String, sectionId: String?) -> Unit = { _, _ -> },
+    val onBulkMoveSidebarItems: (entries: List<SidebarBulkMoveEntry>, target: SidebarBulkMoveTarget) -> Unit = { _, _ -> },
+    val onUndoBulkMoveSidebarItems: (undo: List<SidebarBulkMoveUndoEntry>, removeEmptySectionId: String?, serverId: String?) -> Unit = { _, _, _ -> },
+    val onBulkLeaveChannels: (channelIds: List<String>) -> Unit = {},
     val onChannelClick: (String) -> Unit = {},
     val onPinnedMemberClick: (MemberDetailIdentity) -> Unit = {},
     val onChannelLongPress: (String, RaftPopoverAnchor) -> Unit = { _, _ -> },
@@ -2010,6 +2025,9 @@ internal fun RaftStructuralHomeShell(
     onSidebarSectionRename: (sectionId: String, name: String, emoji: String?) -> Unit = { _, _, _ -> },
     onSidebarSectionDelete: (sectionId: String) -> Unit = {},
     onMoveConversationToSection: (conversationId: String, sectionId: String?) -> Unit = { _, _ -> },
+    onBulkMoveSidebarItems: (entries: List<SidebarBulkMoveEntry>, target: SidebarBulkMoveTarget) -> Unit = { _, _ -> },
+    onUndoBulkMoveSidebarItems: (undo: List<SidebarBulkMoveUndoEntry>, removeEmptySectionId: String?, serverId: String?) -> Unit = { _, _, _ -> },
+    onBulkLeaveChannels: (channelIds: List<String>) -> Unit = {},
     onChannelClick: (String) -> Unit = {},
     onPinnedMemberClick: (MemberDetailIdentity) -> Unit = {},
     onChannelLongPress: (String, RaftPopoverAnchor) -> Unit = { _, _ -> },
@@ -2141,6 +2159,9 @@ internal fun RaftStructuralHomeShell(
                 onSidebarSectionRename = onSidebarSectionRename,
                 onSidebarSectionDelete = onSidebarSectionDelete,
                 onMoveConversationToSection = onMoveConversationToSection,
+                onBulkMoveSidebarItems = onBulkMoveSidebarItems,
+                onUndoBulkMoveSidebarItems = onUndoBulkMoveSidebarItems,
+                onBulkLeaveChannels = onBulkLeaveChannels,
                 onChannelClick = onChannelClick,
                 onPinnedMemberClick = onPinnedMemberClick,
                 onChannelLongPress = onChannelLongPress,
@@ -2269,6 +2290,9 @@ private fun RaftStructuralHomeShellContent(
     val onSidebarSectionRename = callbacks.onSidebarSectionRename
     val onSidebarSectionDelete = callbacks.onSidebarSectionDelete
     val onMoveConversationToSection = callbacks.onMoveConversationToSection
+    val onBulkMoveSidebarItems = callbacks.onBulkMoveSidebarItems
+    val onUndoBulkMoveSidebarItems = callbacks.onUndoBulkMoveSidebarItems
+    val onBulkLeaveChannels = callbacks.onBulkLeaveChannels
     val onChannelClick = callbacks.onChannelClick
     val onPinnedMemberClick = callbacks.onPinnedMemberClick
     val onChannelLongPress = callbacks.onChannelLongPress
@@ -2542,6 +2566,94 @@ private fun RaftStructuralHomeShellContent(
                 hideEmptySections = hideEmptySections
             )
         }
+    // Parity #16b: sidebar multi-select state (server-scoped, dismissed on Back or server switch).
+    var multiSelection by remember(currentServerId) { mutableStateOf(HomeSidebarSelectionState.Off) }
+    val activeMultiSelection = multiSelection.forServer(currentServerId)
+    val selectionMode = activeMultiSelection.active
+    val toastHost = LocalRaftToastHostState.current
+    val undoLabel = stringResource(Res.string.common_undo)
+    val pinnedSelectableKeys = remember(displayedPinned) { displayedPinned.mapNotNull { it.conversation?.id } }
+    val jointSelectableKeys = remember(displayedJointChannels) { displayedJointChannels.map { it.id } }
+    val channelSelectableKeys = remember(displayedChannels) { displayedChannels.map { it.id } }
+    val dmSelectableKeys = remember(directMessageSectionRows) { directMessageSectionRows.map { it.id } }
+    val selectionSections =
+        remember(
+            displayedSidebarSections,
+            pinnedSelectableKeys,
+            jointSelectableKeys,
+            channelSelectableKeys,
+            dmSelectableKeys,
+            pinnedExpanded,
+            jointChannelsExpanded,
+            channelsExpanded,
+            directMessagesExpanded,
+            collapsedCustomSectionIds,
+        ) {
+            displayedSidebarSections.map { section ->
+                when (section) {
+                    RaftHomeSidebarSection.Pinned ->
+                        HomeSidebarSelectionSection(rows = pinnedSelectableKeys, collapsed = !pinnedExpanded)
+                    RaftHomeSidebarSection.JointChannels ->
+                        HomeSidebarSelectionSection(rows = jointSelectableKeys, collapsed = !jointChannelsExpanded)
+                    RaftHomeSidebarSection.Channels ->
+                        HomeSidebarSelectionSection(rows = channelSelectableKeys, collapsed = !channelsExpanded)
+                    RaftHomeSidebarSection.DirectMessages ->
+                        HomeSidebarSelectionSection(rows = dmSelectableKeys, collapsed = !directMessagesExpanded)
+                    is RaftHomeSidebarSection.Custom ->
+                        HomeSidebarSelectionSection(
+                            rows = section.rows.items.map { it.id },
+                            collapsed = section.rows.section.id in collapsedCustomSectionIds,
+                        )
+                }
+            }
+        }
+    val conversationById =
+        remember(channels, directMessages, agentLounges) {
+            buildMap {
+                channels.forEach { put(it.id, it) }
+                directMessages.forEach { put(it.id, it) }
+                agentLounges.forEach { put(it.id, it) }
+            }
+        }
+    val selectedHomeRows =
+        remember(activeMultiSelection.keys, selectionSections, conversationById, pinnedShownConversationIds) {
+            if (!activeMultiSelection.active || activeMultiSelection.keys.isEmpty()) {
+                emptyList()
+            } else {
+                orderedHomeSidebarSelection(activeMultiSelection.keys, selectionSections)
+                    .distinct()
+                    .mapNotNull { id ->
+                        val conversation = conversationById[id] ?: return@mapNotNull null
+                        HomeSidebarSelectedRowEntry(
+                            key = id,
+                            conversation = conversation,
+                            bulkEntry = toSidebarBulkMoveEntry(conversation),
+                            pinned = id in pinnedShownConversationIds,
+                            hasUnread =
+                                conversation.unreadCount > 0 ||
+                                    conversation.markedUnread ||
+                                    conversation.mentioned ||
+                                    conversation.followedThreadUnreadCount > 0,
+                            canLeave = canBulkLeaveHomeChannel(conversation),
+                        )
+                    }
+            }
+        }
+    val canonicalPinnedItems =
+        remember(pinnedItems, pinnedChannelIds, pinnedAgentIds, pinnedOrder) {
+            resolveCanonicalSidebarPinnedItems(
+                pinned = pinnedItems,
+                pinnedChannelIds = pinnedChannelIds,
+                pinnedAgentIds = pinnedAgentIds,
+                pinnedOrder = pinnedOrder,
+            )
+        }
+    val toggleRowSelection: (String) -> Unit = { id ->
+        multiSelection = activeMultiSelection.toggleKey(id)
+    }
+    RaftBackHandler(enabled = selectionMode && data.active, label = "home_sidebar_selection") {
+        multiSelection = HomeSidebarSelectionState.Off
+    }
     val pinnedSectionHasUnread = remember(displayedPinned) { displayedPinned.any { it.conversation?.homeConversationBadgeProjection()?.hasUnread == true } }
     val channelSectionHasUnread = remember(displayedChannels) { displayedChannels.any { it.homeConversationBadgeProjection().hasUnread } }
     val jointChannelSectionHasUnread = remember(displayedJointChannels) { displayedJointChannels.any { it.homeConversationBadgeProjection().hasUnread } }
@@ -2726,12 +2838,14 @@ private fun RaftStructuralHomeShellContent(
     // Only a bar that floats over the list (the native host bar) needs its band reserved at the
     // list's end. The Compose edge bar sits in its own band below the list, so reserving it too
     // left that band again as blank space under the last row.
+    val selectionBarExtraBottomPadding =
+        if (selectionMode) RaftSelectionToolbarDefaults.Height + RaftSelectionToolbarDefaults.BottomOffset else 0.dp
     val effectiveBottomContentPadding =
-        if (bottomBarOverlaysContent) {
+        (if (bottomBarOverlaysContent) {
             bottomContentPadding.max(raftAppBottomTabBarContentInset(bottomSafeArea))
         } else {
             bottomContentPadding
-        }
+        }) + selectionBarExtraBottomPadding
     // iPhone Duo (raft-design #859): beside the system's side column the bell is Home's page
     // action in the column, and the head is the server switcher line on paper.
     val sideColumnPosture = LocalRaftSideColumnPosture.current
@@ -3100,6 +3214,19 @@ private fun RaftStructuralHomeShellContent(
                                                     } else {
                                                         null
                                                     },
+                                                selectionMode = selectionMode,
+                                                sectionSelection =
+                                                    if (selectionMode && pinnedSelectableKeys.isNotEmpty()) {
+                                                        homeSidebarSectionSelection(activeMultiSelection.keys, pinnedSelectableKeys)
+                                                    } else {
+                                                        null
+                                                    },
+                                                selectedCountInSection =
+                                                    if (selectionMode) pinnedSelectableKeys.count { it in activeMultiSelection.keys } else 0,
+                                                sectionSelectionTag = HomeSidebarSelectionTags.sectionCheckbox("system:pinned"),
+                                                onToggleSectionSelection = {
+                                                    multiSelection = activeMultiSelection.toggleSection(pinnedSelectableKeys)
+                                                },
                                                 modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding)
                                             )
                                         }
@@ -3166,10 +3293,17 @@ private fun RaftStructuralHomeShellContent(
                                                         interactionIdentity = homeSidebarInteractionIdentity("pinned", pinnedRow.key),
                                                         cacheServerId = currentServerId,
                                                         memberAvatarResolver = memberAvatarResolver,
-                                                        selected = pinnedSelected,
+                                                        selected = !selectionMode && pinnedSelected,
                                                         menuOpen = pinnedMenuOpen,
-                                                        onClick = if (sidebarInteractionsEnabled) ({ onChannelClickWithDismiss(pinned.id) }) else null,
-                                                        onLongPress = if (sidebarInteractionsEnabled) handleLongPress else null,
+                                                        onClick =
+                                                            if (sidebarInteractionsEnabled) {
+                                                                if (selectionMode) ({ toggleRowSelection(pinned.id) }) else ({ onChannelClickWithDismiss(pinned.id) })
+                                                            } else {
+                                                                null
+                                                            },
+                                                        onLongPress = if (sidebarInteractionsEnabled && !selectionMode) handleLongPress else null,
+                                                        selectionChecked = if (selectionMode) (pinned.id in activeMultiSelection.keys) else null,
+                                                        selectionRowKey = pinned.id,
                                                         modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding)
                                                     )
                                                 } else if (isDirectMessage) {
@@ -3195,37 +3329,45 @@ private fun RaftStructuralHomeShellContent(
                                                         loungeSideUnread = pinned?.loungeSideUnread,
                                                         markedUnread = pinned?.markedUnread == true,
                                                         mentioned = pinned?.mentioned == true,
-                                                        selected = pinnedSelected,
+                                                        selected = !selectionMode && pinnedSelected,
                                                         menuOpen = pinnedMenuOpen,
                                                         onClick =
                                                             if (sidebarInteractionsEnabled) {
-                                                                {
-                                                                    when (val target = pinnedRow.clickTarget()) {
-                                                                        is RaftHomePinnedClickTarget.Conversation -> {
-                                                                            diagnosticsLogger(
-                                                                                "shared_home_pinned_click serverId=$currentServerId " +
-                                                                                    "key=${pinnedRow.key} target=conversation " +
-                                                                                    "conversationId=${target.conversationId}"
-                                                                            )
-                                                                            onChannelClickWithDismiss(target.conversationId)
+                                                                if (selectionMode && pinned != null) {
+                                                                    { toggleRowSelection(pinned.id) }
+                                                                } else if (selectionMode) {
+                                                                    null
+                                                                } else {
+                                                                    {
+                                                                        when (val target = pinnedRow.clickTarget()) {
+                                                                            is RaftHomePinnedClickTarget.Conversation -> {
+                                                                                diagnosticsLogger(
+                                                                                    "shared_home_pinned_click serverId=$currentServerId " +
+                                                                                        "key=${pinnedRow.key} target=conversation " +
+                                                                                        "conversationId=${target.conversationId}"
+                                                                                )
+                                                                                onChannelClickWithDismiss(target.conversationId)
+                                                                            }
+                                                                            is RaftHomePinnedClickTarget.Member -> {
+                                                                                diagnosticsLogger(
+                                                                                    "shared_home_pinned_click serverId=$currentServerId " +
+                                                                                        "key=${pinnedRow.key} target=member " +
+                                                                                        "memberId=${target.identity.memberId.value} " +
+                                                                                        "memberKind=${target.identity.kind.memberKindWireValue()}"
+                                                                                )
+                                                                                dismissNotificationCenterForFocusLoss()
+                                                                                onPinnedMemberClick(target.identity)
+                                                                            }
+                                                                            null -> Unit
                                                                         }
-                                                                        is RaftHomePinnedClickTarget.Member -> {
-                                                                            diagnosticsLogger(
-                                                                                "shared_home_pinned_click serverId=$currentServerId " +
-                                                                                    "key=${pinnedRow.key} target=member " +
-                                                                                    "memberId=${target.identity.memberId.value} " +
-                                                                                    "memberKind=${target.identity.kind.memberKindWireValue()}"
-                                                                            )
-                                                                            dismissNotificationCenterForFocusLoss()
-                                                                            onPinnedMemberClick(target.identity)
-                                                                        }
-                                                                        null -> Unit
                                                                     }
                                                                 }
                                                             } else {
                                                                 null
                                                             },
-                                                        onLongPress = if (sidebarInteractionsEnabled && pinnedRow.supportsLongPress()) handleLongPress else null
+                                                        onLongPress = if (sidebarInteractionsEnabled && !selectionMode && pinnedRow.supportsLongPress()) handleLongPress else null,
+                                                        selectionChecked = if (selectionMode && pinned != null) (pinned.id in activeMultiSelection.keys) else null,
+                                                        selectionRowKey = pinned?.id ?: pinnedRow.key,
                                                     )
                                                 } else if (pinned != null) {
                                                     HomeSidebarChannelRow(
@@ -3240,10 +3382,17 @@ private fun RaftStructuralHomeShellContent(
                                                         mentioned = pinned.mentioned,
                                                         followedThreadUnreadCount = pinned.followedThreadUnreadCount,
                                                         interactionIdentity = homeSidebarInteractionIdentity("pinned", pinnedRow.key),
-                                                        selected = pinnedSelected,
+                                                        selected = !selectionMode && pinnedSelected,
                                                         menuOpen = pinnedMenuOpen,
-                                                        onClick = if (sidebarInteractionsEnabled) ({ onChannelClickWithDismiss(pinned.id) }) else null,
-                                                        onLongPress = if (sidebarInteractionsEnabled) handleLongPress else null,
+                                                        onClick =
+                                                            if (sidebarInteractionsEnabled) {
+                                                                if (selectionMode) ({ toggleRowSelection(pinned.id) }) else ({ onChannelClickWithDismiss(pinned.id) })
+                                                            } else {
+                                                                null
+                                                            },
+                                                        onLongPress = if (sidebarInteractionsEnabled && !selectionMode) handleLongPress else null,
+                                                        selectionChecked = if (selectionMode) (pinned.id in activeMultiSelection.keys) else null,
+                                                        selectionRowKey = pinned.id,
                                                         modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding)
                                                     )
                                                 }
@@ -3312,6 +3461,19 @@ private fun RaftStructuralHomeShellContent(
                                                     } else {
                                                         null
                                                     },
+                                                selectionMode = selectionMode,
+                                                sectionSelection =
+                                                    if (selectionMode && jointSelectableKeys.isNotEmpty()) {
+                                                        homeSidebarSectionSelection(activeMultiSelection.keys, jointSelectableKeys)
+                                                    } else {
+                                                        null
+                                                    },
+                                                selectedCountInSection =
+                                                    if (selectionMode) jointSelectableKeys.count { it in activeMultiSelection.keys } else 0,
+                                                sectionSelectionTag = HomeSidebarSelectionTags.sectionCheckbox("system:joint"),
+                                                onToggleSectionSelection = {
+                                                    multiSelection = activeMultiSelection.toggleSection(jointSelectableKeys)
+                                                },
                                                 modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding)
                                             )
                                         }
@@ -3332,10 +3494,15 @@ private fun RaftStructuralHomeShellContent(
                                                     mentioned = channel.mentioned,
                                                     followedThreadUnreadCount = channel.followedThreadUnreadCount,
                                                     interactionIdentity = homeSidebarInteractionIdentity("joint", channel.id),
-                                                    selected = jointSelected,
+                                                    selected = !selectionMode && jointSelected,
                                                     menuOpen = activePinMenuConversationId == channel.id && activeMenuSection == RaftHomeSortSection.JointChannels,
-                                                    onClick = if (sidebarInteractionsEnabled) ({ onChannelClickWithDismiss(channel.id) }) else null,
-                                                    onLongPress = if (sidebarInteractionsEnabled) ({ anchor ->
+                                                    onClick =
+                                                        if (sidebarInteractionsEnabled) {
+                                                            if (selectionMode) ({ toggleRowSelection(channel.id) }) else ({ onChannelClickWithDismiss(channel.id) })
+                                                        } else {
+                                                            null
+                                                        },
+                                                    onLongPress = if (sidebarInteractionsEnabled && !selectionMode) ({ anchor ->
                                                         RaftProductEvents.sidebarActionSelected(
                                                             RaftSidebarAction.OpenMenu,
                                                             RaftSidebarActionSurface.RowMenu,
@@ -3346,6 +3513,8 @@ private fun RaftStructuralHomeShellContent(
                                                         activeMenuSection = RaftHomeSortSection.JointChannels
                                                         pinMenuAnchor = anchor
                                                     }) else null,
+                                                    selectionChecked = if (selectionMode) (channel.id in activeMultiSelection.keys) else null,
+                                                    selectionRowKey = channel.id,
                                                     modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding)
                                                 )
                                             }
@@ -3408,6 +3577,19 @@ private fun RaftStructuralHomeShellContent(
                                                     } else {
                                                         null
                                                     },
+                                                selectionMode = selectionMode,
+                                                sectionSelection =
+                                                    if (selectionMode && channelSelectableKeys.isNotEmpty()) {
+                                                        homeSidebarSectionSelection(activeMultiSelection.keys, channelSelectableKeys)
+                                                    } else {
+                                                        null
+                                                    },
+                                                selectedCountInSection =
+                                                    if (selectionMode) channelSelectableKeys.count { it in activeMultiSelection.keys } else 0,
+                                                sectionSelectionTag = HomeSidebarSelectionTags.sectionCheckbox("system:channels"),
+                                                onToggleSectionSelection = {
+                                                    multiSelection = activeMultiSelection.toggleSection(channelSelectableKeys)
+                                                },
                                                 modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding)
                                             )
                                         }
@@ -3437,10 +3619,15 @@ private fun RaftStructuralHomeShellContent(
                                                     mentioned = channel.mentioned,
                                                     followedThreadUnreadCount = channel.followedThreadUnreadCount,
                                                     interactionIdentity = homeSidebarInteractionIdentity("channel", channel.id),
-                                                    selected = channelSelected,
+                                                    selected = !selectionMode && channelSelected,
                                                     menuOpen = activePinMenuConversationId == channel.id && activeMenuSection == RaftHomeSortSection.Channels,
-                                                    onClick = if (sidebarInteractionsEnabled) ({ onChannelClickWithDismiss(channel.id) }) else null,
-                                                    onLongPress = if (sidebarInteractionsEnabled) ({ anchor ->
+                                                    onClick =
+                                                        if (sidebarInteractionsEnabled) {
+                                                            if (selectionMode) ({ toggleRowSelection(channel.id) }) else ({ onChannelClickWithDismiss(channel.id) })
+                                                        } else {
+                                                            null
+                                                        },
+                                                    onLongPress = if (sidebarInteractionsEnabled && !selectionMode) ({ anchor ->
                                                         RaftProductEvents.sidebarActionSelected(
                                                             RaftSidebarAction.OpenMenu,
                                                             RaftSidebarActionSurface.RowMenu,
@@ -3451,6 +3638,8 @@ private fun RaftStructuralHomeShellContent(
                                                         activeMenuSection = RaftHomeSortSection.Channels
                                                         pinMenuAnchor = anchor
                                                     }) else null,
+                                                    selectionChecked = if (selectionMode) (channel.id in activeMultiSelection.keys) else null,
+                                                    selectionRowKey = channel.id,
                                                     modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding)
                                                 )
                                             }
@@ -3509,6 +3698,19 @@ private fun RaftStructuralHomeShellContent(
                                                     } else {
                                                         null
                                                     },
+                                                selectionMode = selectionMode,
+                                                sectionSelection =
+                                                    if (selectionMode && dmSelectableKeys.isNotEmpty()) {
+                                                        homeSidebarSectionSelection(activeMultiSelection.keys, dmSelectableKeys)
+                                                    } else {
+                                                        null
+                                                    },
+                                                selectedCountInSection =
+                                                    if (selectionMode) dmSelectableKeys.count { it in activeMultiSelection.keys } else 0,
+                                                sectionSelectionTag = HomeSidebarSelectionTags.sectionCheckbox("system:dms"),
+                                                onToggleSectionSelection = {
+                                                    multiSelection = activeMultiSelection.toggleSection(dmSelectableKeys)
+                                                },
                                                 modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding)
                                             )
                                         }
@@ -3529,10 +3731,15 @@ private fun RaftStructuralHomeShellContent(
                                                         interactionIdentity = homeSidebarInteractionIdentity("lounge", dm.id),
                                                         cacheServerId = currentServerId,
                                                         memberAvatarResolver = memberAvatarResolver,
-                                                        selected = dmSelected,
+                                                        selected = !selectionMode && dmSelected,
                                                         menuOpen = activePinMenuConversationId == dm.id && activeMenuSection == RaftHomeSortSection.DirectMessages,
-                                                        onClick = if (sidebarInteractionsEnabled) ({ onChannelClickWithDismiss(dm.id) }) else null,
-                                                        onLongPress = if (sidebarInteractionsEnabled) ({ anchor ->
+                                                        onClick =
+                                                            if (sidebarInteractionsEnabled) {
+                                                                if (selectionMode) ({ toggleRowSelection(dm.id) }) else ({ onChannelClickWithDismiss(dm.id) })
+                                                            } else {
+                                                                null
+                                                            },
+                                                        onLongPress = if (sidebarInteractionsEnabled && !selectionMode) ({ anchor ->
                                                             RaftProductEvents.sidebarActionSelected(
                                                                 RaftSidebarAction.OpenMenu,
                                                                 RaftSidebarActionSurface.RowMenu,
@@ -3543,6 +3750,8 @@ private fun RaftStructuralHomeShellContent(
                                                             activeMenuSection = RaftHomeSortSection.DirectMessages
                                                             pinMenuAnchor = anchor
                                                         }) else null,
+                                                        selectionChecked = if (selectionMode) (dm.id in activeMultiSelection.keys) else null,
+                                                        selectionRowKey = dm.id,
                                                         modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding)
                                                     )
                                                 } else {
@@ -3564,10 +3773,15 @@ private fun RaftStructuralHomeShellContent(
                                                     loungeSideUnread = dm.loungeSideUnread,
                                                     markedUnread = dm.markedUnread,
                                                     mentioned = dm.mentioned,
-                                                    selected = dmSelected,
+                                                    selected = !selectionMode && dmSelected,
                                                     menuOpen = activePinMenuConversationId == dm.id && activeMenuSection == RaftHomeSortSection.DirectMessages,
-                                                    onClick = if (sidebarInteractionsEnabled) ({ onChannelClickWithDismiss(dm.id) }) else null,
-                                                    onLongPress = if (sidebarInteractionsEnabled) ({ anchor ->
+                                                    onClick =
+                                                        if (sidebarInteractionsEnabled) {
+                                                            if (selectionMode) ({ toggleRowSelection(dm.id) }) else ({ onChannelClickWithDismiss(dm.id) })
+                                                        } else {
+                                                            null
+                                                        },
+                                                    onLongPress = if (sidebarInteractionsEnabled && !selectionMode) ({ anchor ->
                                                         RaftProductEvents.sidebarActionSelected(
                                                             RaftSidebarAction.OpenMenu,
                                                             RaftSidebarActionSurface.RowMenu,
@@ -3577,7 +3791,9 @@ private fun RaftStructuralHomeShellContent(
                                                         activePinMenuConversationId = dm.id
                                                         activeMenuSection = RaftHomeSortSection.DirectMessages
                                                         pinMenuAnchor = anchor
-                                                    }) else null
+                                                    }) else null,
+                                                    selectionChecked = if (selectionMode) (dm.id in activeMultiSelection.keys) else null,
+                                                    selectionRowKey = dm.id,
                                                 )
                                                 }
                                             }
@@ -3597,6 +3813,7 @@ private fun RaftStructuralHomeShellContent(
                                         val sectionRows = sidebarSection.rows
                                         val customSection = sectionRows.section
                                         val customSectionExpanded = customSection.id !in collapsedCustomSectionIds
+                                        val customSectionKeys = sectionRows.items.map { it.id }
                                         item(key = "custom-section-header:$currentServerId:${customSection.id}") {
                                             HomeSidebarSectionHeader(
                                                 title = customSection.name,
@@ -3633,6 +3850,19 @@ private fun RaftStructuralHomeShellContent(
                                                     } else {
                                                         null
                                                     },
+                                                selectionMode = selectionMode,
+                                                sectionSelection =
+                                                    if (selectionMode && customSectionKeys.isNotEmpty()) {
+                                                        homeSidebarSectionSelection(activeMultiSelection.keys, customSectionKeys)
+                                                    } else {
+                                                        null
+                                                    },
+                                                selectedCountInSection =
+                                                    if (selectionMode) customSectionKeys.count { it in activeMultiSelection.keys } else 0,
+                                                sectionSelectionTag = HomeSidebarSelectionTags.sectionCheckbox(customSection.id),
+                                                onToggleSectionSelection = {
+                                                    multiSelection = activeMultiSelection.toggleSection(customSectionKeys)
+                                                },
                                                 modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding)
                                             )
                                         }
@@ -3681,10 +3911,17 @@ private fun RaftStructuralHomeShellContent(
                                                         loungeSideUnread = item.loungeSideUnread,
                                                         markedUnread = item.markedUnread,
                                                         mentioned = item.mentioned,
-                                                        selected = customSelected,
+                                                        selected = !selectionMode && customSelected,
                                                         menuOpen = customMenuOpen,
-                                                        onClick = if (sidebarInteractionsEnabled) ({ onChannelClickWithDismiss(item.id) }) else null,
-                                                        onLongPress = if (sidebarInteractionsEnabled) customLongPress else null
+                                                        onClick =
+                                                            if (sidebarInteractionsEnabled) {
+                                                                if (selectionMode) ({ toggleRowSelection(item.id) }) else ({ onChannelClickWithDismiss(item.id) })
+                                                            } else {
+                                                                null
+                                                            },
+                                                        onLongPress = if (sidebarInteractionsEnabled && !selectionMode) customLongPress else null,
+                                                        selectionChecked = if (selectionMode) (item.id in activeMultiSelection.keys) else null,
+                                                        selectionRowKey = item.id,
                                                     )
                                                 } else {
                                                     HomeSidebarChannelRow(
@@ -3699,10 +3936,17 @@ private fun RaftStructuralHomeShellContent(
                                                         mentioned = item.mentioned,
                                                         followedThreadUnreadCount = item.followedThreadUnreadCount,
                                                         interactionIdentity = homeSidebarInteractionIdentity("custom", customRowKey),
-                                                        selected = customSelected,
+                                                        selected = !selectionMode && customSelected,
                                                         menuOpen = customMenuOpen,
-                                                        onClick = if (sidebarInteractionsEnabled) ({ onChannelClickWithDismiss(item.id) }) else null,
-                                                        onLongPress = if (sidebarInteractionsEnabled) customLongPress else null,
+                                                        onClick =
+                                                            if (sidebarInteractionsEnabled) {
+                                                                if (selectionMode) ({ toggleRowSelection(item.id) }) else ({ onChannelClickWithDismiss(item.id) })
+                                                            } else {
+                                                                null
+                                                            },
+                                                        onLongPress = if (sidebarInteractionsEnabled && !selectionMode) customLongPress else null,
+                                                        selectionChecked = if (selectionMode) (item.id in activeMultiSelection.keys) else null,
+                                                        selectionRowKey = item.id,
                                                         modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding)
                                                     )
                                                 }
@@ -3874,6 +4118,13 @@ private fun RaftStructuralHomeShellContent(
             }
             activeSystemSectionMenu?.let { section ->
                 val resolvedAnchor = systemSectionMenuAnchor ?: return@let
+                val sectionHasSelectableRows =
+                    when (section) {
+                        RaftHomeSortSection.Pinned -> pinnedSelectableKeys.isNotEmpty()
+                        RaftHomeSortSection.JointChannels -> jointSelectableKeys.isNotEmpty()
+                        RaftHomeSortSection.Channels -> channelSelectableKeys.isNotEmpty()
+                        RaftHomeSortSection.DirectMessages -> dmSelectableKeys.isNotEmpty()
+                    }
                 RaftBaseMenuOverlay(
                     anchor = resolvedAnchor,
                     items =
@@ -3886,6 +4137,7 @@ private fun RaftStructuralHomeShellContent(
                             canCreateExternalChannel = section == RaftHomeSortSection.JointChannels && onCreateJointChannelClick != null,
                             showJoinedChannelsOnlyOption = section == RaftHomeSortSection.Channels,
                             joinedChannelsOnly = joinedChannelsOnly,
+                            showSelectConversations = sectionHasSelectableRows,
                         ),
                     selectedId = "",
                     onDismiss = { activeSystemSectionMenu = null },
@@ -3898,6 +4150,8 @@ private fun RaftStructuralHomeShellContent(
                                 selectSystemSectionSortMode(section, RaftSidebarSortMode.fromWireValue(actionId.removePrefix("sort:")))
                             actionId == "toggle-joined-only" -> onJoinedChannelsOnlyChange(!joinedChannelsOnly)
                             actionId == "toggle-hide-empty" -> onHideEmptySectionsChange(!hideEmptySections)
+                            actionId == "select-conversations" ->
+                                multiSelection = startHomeSidebarSelection(currentServerId)
                             actionId == "create" ->
                                 sectionDialogTarget =
                                     RaftHomeSectionDialogTarget.Create(insertBeforeSectionId = section.sidebarSectionOrderId())
@@ -4089,13 +4343,19 @@ private fun RaftStructuralHomeShellContent(
             if (activeSectionMenuSection != null) {
                 val resolvedSectionAnchor = sectionMenuAnchor
                 if (resolvedSectionAnchor != null) {
+                    val customSectionHasRows =
+                        displayedCustomSections
+                            .firstOrNull { it.section.id == activeSectionMenuSection.id }
+                            ?.items
+                            ?.isNotEmpty() == true
                     RaftBaseMenuOverlay(
                         anchor = resolvedSectionAnchor,
                         items =
                             raftHomeSectionMenuItems(
                                 labels = labels,
                                 sortMode = RaftSidebarSortMode.fromWireValue(activeSectionMenuSection.sortMode),
-                                hideEmptySections = hideEmptySections
+                                hideEmptySections = hideEmptySections,
+                                showSelectConversations = customSectionHasRows,
                             ),
                         selectedId = "",
                         onDismiss = { activeSectionMenuId = null },
@@ -4111,6 +4371,8 @@ private fun RaftStructuralHomeShellContent(
                                         RaftSidebarSortMode.fromWireValue(actionId.removePrefix("sort:"))
                                     )
                                 actionId == "toggle-hide-empty" -> onHideEmptySectionsChange(!hideEmptySections)
+                                actionId == "select-conversations" ->
+                                    multiSelection = startHomeSidebarSelection(currentServerId)
                                 actionId == "rename" ->
                                     sectionDialogTarget = RaftHomeSectionDialogTarget.Edit(sectionId)
                                 actionId == "create" ->
@@ -4149,7 +4411,7 @@ private fun RaftStructuralHomeShellContent(
                         )
                     RaftBaseMenuOverlay(
                         anchor = resolvedMoveAnchor,
-                        items = raftHomeMoveToSectionMenuItems(movePlacement, labels),
+                        items = raftHomeMoveToSectionMenuItems(movePlacement, labels, showSelectSeveral = true),
                         selectedId = "",
                         onDismiss = { moveToSectionConversationId = null },
                         onSelect = { actionId ->
@@ -4162,7 +4424,9 @@ private fun RaftStructuralHomeShellContent(
                                     )
                                 }
                             }
-                            if (actionId == "create") {
+                            if (actionId == "select-several") {
+                                multiSelection = startHomeSidebarSelection(currentServerId, key = moveToSectionTarget)
+                            } else if (actionId == "create") {
                                 // Web: New section goes before the section the row is shown in.
                                 sectionDialogTarget =
                                     RaftHomeSectionDialogTarget.Create(
@@ -4206,14 +4470,69 @@ private fun RaftStructuralHomeShellContent(
                             if (editingSection != null) {
                                 onSidebarSectionRename(editingSection.id, name, emoji)
                             } else if (target is RaftHomeSectionDialogTarget.Create) {
+                                val createdSectionId =
+                                    if (target.fromBulkSelection) {
+                                        newSidebarSectionId()
+                                    } else {
+                                        null
+                                    }
                                 onSidebarSectionCreate(
                                     RaftHomeSectionCreateRequest(
                                         name = name,
                                         emoji = emoji,
                                         moveConversationId = target.moveConversationId,
-                                        insertBeforeSectionId = target.insertBeforeSectionId
+                                        moveConversationIds = target.moveConversationIds,
+                                        insertBeforeSectionId = target.insertBeforeSectionId,
+                                        newSectionId = createdSectionId,
                                     )
                                 )
+                                if (target.fromBulkSelection) {
+                                    val movedCount = target.moveConversationIds.size
+                                    val skippedCount = target.bulkSkippedCount
+                                    val sectionDisplayName =
+                                        listOfNotNull(emoji?.trim()?.takeIf { it.isNotEmpty() }, name.trim())
+                                            .joinToString(" ")
+                                    val allSkipped = movedCount == 0 && skippedCount > 0
+                                    val toastMessage =
+                                        when {
+                                            allSkipped ->
+                                                Res.string.home_sidebar_selection_moved_all_skipped
+                                                    .format(listOf(sectionDisplayName))
+                                                    .resolve()
+                                            movedCount == 1 && skippedCount > 0 ->
+                                                Res.string.home_sidebar_selection_moved_one_skipped
+                                                    .format(listOf(sectionDisplayName, skippedCount))
+                                                    .resolve()
+                                            movedCount == 1 ->
+                                                Res.string.home_sidebar_selection_moved_one
+                                                    .format(listOf(sectionDisplayName))
+                                                    .resolve()
+                                            skippedCount > 0 ->
+                                                Res.string.home_sidebar_selection_moved_other_skipped
+                                                    .format(listOf(movedCount, sectionDisplayName, skippedCount))
+                                                    .resolve()
+                                            else ->
+                                                Res.string.home_sidebar_selection_moved_other
+                                                    .format(listOf(movedCount, sectionDisplayName))
+                                                    .resolve()
+                                        }
+                                    val undoServerId = currentServerId.takeIf { it.isNotBlank() }
+                                    if (movedCount > 0) {
+                                        toastHost?.show(
+                                            title = toastMessage,
+                                            actionLabel = undoLabel,
+                                            onAction = {
+                                                onUndoBulkMoveSidebarItems(target.bulkUndo, createdSectionId, undoServerId)
+                                            },
+                                        )
+                                    } else {
+                                        toastHost?.show(
+                                            title = toastMessage,
+                                            intent = if (allSkipped) build.raft.designsystem.components.RaftToastIntent.Error else null,
+                                        )
+                                    }
+                                    multiSelection = HomeSidebarSelectionState.Off
+                                }
                             }
                             sectionDialogTarget = null
                         }
@@ -4318,6 +4637,55 @@ private fun RaftStructuralHomeShellContent(
                 servers = servers,
                 modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),
                 bottomSafeArea = bottomSafeArea
+            )
+        }
+        if (selectionMode) {
+            val selectionDockBottomSafeArea =
+                if (bottomBarOverlaysContent) {
+                    raftAppBottomTabBarContentInset(bottomSafeArea)
+                } else {
+                    bottomSafeArea
+                }
+            HomeSidebarSelectionBar(
+                serverId = currentServerId,
+                selectedRows = selectedHomeRows,
+                customSections = customSections,
+                sectionOrder = sectionOrder,
+                sectionPlacements = sectionPlacements,
+                pinnedItems = canonicalPinnedItems,
+                labels = labels,
+                bottomSafeArea = selectionDockBottomSafeArea,
+                onBulkMoveSidebarItems = onBulkMoveSidebarItems,
+                onUndoBulkMoveSidebarItems = onUndoBulkMoveSidebarItems,
+                onCreateSectionForSelection = { rows, currentBulkState ->
+                    val movableRows = rows.filter { it.bulkEntry.item != null }
+                    val skippedCount = (rows.size - movableRows.size).coerceAtLeast(0)
+                    val previewResult =
+                        build.raft.app.data.sidebarBulkMoveUpdate(
+                            state = currentBulkState,
+                            entries = movableRows.map { it.bulkEntry },
+                            target = SidebarBulkMoveTarget.Custom("__pending_new_section__"),
+                        )
+                    sectionDialogTarget =
+                        RaftHomeSectionDialogTarget.Create(
+                            moveConversationIds = movableRows.map { it.conversation.id },
+                            bulkUndo = previewResult.undo,
+                            bulkSkippedCount = skippedCount,
+                            fromBulkSelection = true,
+                        )
+                },
+                onMarkSelectedRead = { ids ->
+                    ids.forEach { conversationId ->
+                        if (onMarkConversationReadAll != null) {
+                            onMarkConversationReadAll.invoke(conversationId)
+                        } else {
+                            onReadToggle(conversationId, false)
+                        }
+                    }
+                },
+                onBulkLeaveChannels = onBulkLeaveChannels,
+                onClear = { multiSelection = HomeSidebarSelectionState.Off },
+                modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
     }
@@ -4668,6 +5036,8 @@ internal fun HomeSidebarAgentLoungeRow(
     modifier: Modifier = Modifier,
     menuOpen: Boolean = false,
     onLongPress: ((RaftPopoverAnchor) -> Unit)? = null,
+    selectionChecked: Boolean? = null,
+    selectionRowKey: String = lounge.id,
 ) {
     val agentId = lounge.agentLounge?.agentId ?: lounge.presenceMemberId
     val agentName = lounge.agentLounge?.agentName.orEmpty()
@@ -4682,55 +5052,68 @@ internal fun HomeSidebarAgentLoungeRow(
     val mentionDescription = if (lounge.mentioned) stringResource(Res.string.activity_list_mentioned_you) else null
     val markedUnreadDescription = if (badge.markedUnreadDot) stringResource(Res.string.home_sidebar_marked_unread) else null
     val unreadLabel = badge.label
-    RaftSidebarItem(
-        title = title,
-        modifier = modifier.then(longClick.anchorModifier).testTag(AgentLoungeTestTags.SidebarRow),
-        onClick = onClick,
-        selected = selected,
-        tone = homeConversationRowTone(muted = lounge.activityMuted, joined = true, selected = selected, loudUnread = badge.hasUnread),
-        onLongClick = longClick.onLongClick,
-        onLongClickLabel = longClick.onLongClick?.let { stringResource(Res.string.home_sidebar_row_menu_action) },
-        menuOpen = menuOpen,
-        titleTrailing =
-            if (mutedIcon != null) {
-                { HomeSidebarLucideIcon(mutedIcon, HomeSidebarMetaIconSize) }
-            } else {
-                null
+    val renderItem: @Composable (Modifier) -> Unit = { itemModifier ->
+        RaftSidebarItem(
+            title = title,
+            modifier = itemModifier.then(longClick.anchorModifier).testTag(AgentLoungeTestTags.SidebarRow),
+            onClick = onClick,
+            selected = selected,
+            tone = homeConversationRowTone(muted = lounge.activityMuted, joined = true, selected = selected, loudUnread = badge.hasUnread),
+            onLongClick = longClick.onLongClick,
+            onLongClickLabel = longClick.onLongClick?.let { stringResource(Res.string.home_sidebar_row_menu_action) },
+            menuOpen = menuOpen,
+            titleTrailing =
+                if (mutedIcon != null) {
+                    { HomeSidebarLucideIcon(mutedIcon, HomeSidebarMetaIconSize) }
+                } else {
+                    null
+                },
+            variant = RaftSidebarItemVariant.Peer,
+            leading = {
+                RaftLoungeAvatar(
+                    agentId = agentId,
+                    avatarWireValue = avatar,
+                    label = agentName.ifBlank { lounge.avatarLabel },
+                    cacheServerId = cacheServerId,
+                    avatarSize = ChannelAvatarSize,
+                )
             },
-        variant = RaftSidebarItemVariant.Peer,
-        leading = {
-            RaftLoungeAvatar(
-                agentId = agentId,
-                avatarWireValue = avatar,
-                label = agentName.ifBlank { lounge.avatarLabel },
-                cacheServerId = cacheServerId,
-                avatarSize = ChannelAvatarSize,
-            )
-        },
-        trailing =
-            if (lounge.mentioned || unreadLabel != null || badge.markedUnreadDot) {
-                {
-                    if (lounge.mentioned) {
-                        RaftMentionMarker(
-                            modifier = Modifier.testTag(AgentLoungeTestTags.SidebarMention),
-                            contentDescription = mentionDescription,
-                        )
-                    }
-                    if (unreadLabel != null) {
-                        Box(Modifier.testTag(AgentLoungeTestTags.SidebarUnread)) {
-                            when (badge.tone) {
-                                HomeSidebarBadgeTone.Loud -> RaftSidebarItemMarks(unreadCount = lounge.unreadCount, countDescription = null)
-                                HomeSidebarBadgeTone.Quiet -> RaftSidebarItemMeta(unreadLabel)
-                            }
+            trailing =
+                if (lounge.mentioned || unreadLabel != null || badge.markedUnreadDot) {
+                    {
+                        if (lounge.mentioned) {
+                            RaftMentionMarker(
+                                modifier = Modifier.testTag(AgentLoungeTestTags.SidebarMention),
+                                contentDescription = mentionDescription,
+                            )
                         }
-                    } else if (badge.markedUnreadDot) {
-                        RaftQuietUnreadDot(contentDescription = markedUnreadDescription)
+                        if (unreadLabel != null) {
+                            Box(Modifier.testTag(AgentLoungeTestTags.SidebarUnread)) {
+                                when (badge.tone) {
+                                    HomeSidebarBadgeTone.Loud -> RaftSidebarItemMarks(unreadCount = lounge.unreadCount, countDescription = null)
+                                    HomeSidebarBadgeTone.Quiet -> RaftSidebarItemMeta(unreadLabel)
+                                }
+                            }
+                        } else if (badge.markedUnreadDot) {
+                            RaftQuietUnreadDot(contentDescription = markedUnreadDescription)
+                        }
                     }
-                }
-            } else {
-                null
-            },
-    )
+                } else {
+                    null
+                },
+        )
+    }
+    if (selectionChecked != null) {
+        HomeSidebarSelectableRowWrapper(
+            rowKey = selectionRowKey,
+            checked = selectionChecked,
+            onToggle = { onClick?.invoke() },
+            modifier = modifier,
+            content = renderItem,
+        )
+    } else {
+        renderItem(modifier)
+    }
 }
 
 /** The Notifications target of a Home row: its channel level, its mute as the picker's third choice. */
@@ -4891,6 +5274,7 @@ internal fun raftHomeSectionMenuItems(
     canCreateExternalChannel: Boolean = false,
     showJoinedChannelsOnlyOption: Boolean = false,
     joinedChannelsOnly: Boolean = false,
+    showSelectConversations: Boolean = false,
 ): List<RaftBaseMenuItem> =
     buildList {
         RaftSidebarSortMode.entries.forEachIndexed { index, mode ->
@@ -4947,6 +5331,16 @@ internal fun raftHomeSectionMenuItems(
                 )
             )
         }
+        if (showSelectConversations) {
+            add(
+                RaftBaseMenuItem(
+                    id = "select-conversations",
+                    label = labels.selectConversations,
+                    icon = RaftLucideIconName.ListChecks,
+                    dividerBefore = true,
+                )
+            )
+        }
         if (custom) {
             add(RaftBaseMenuItem(id = "rename", label = labels.renameSection, icon = RaftLucideIconName.Pencil, dividerBefore = true))
         }
@@ -4969,11 +5363,12 @@ internal fun raftHomeSectionMenuItems(
  * conversation's home section (Channels, External or Direct Messages) first, then Pinned
  * and the custom sections, the one the row is shown in checked (bold); then New section. There
  * is no "Remove from section": the home row moves it back (and unpins it). Item ids: `home`,
- * `pinned`, `section:<id>`, `create`.
+ * `pinned`, `section:<id>`, `create`, and optionally `select-several`.
  */
 internal fun raftHomeMoveToSectionMenuItems(
     placement: ChannelSectionPlacement,
     labels: RaftHomeShellLabels = RaftHomeShellLabels(),
+    showSelectSeveral: Boolean = false,
 ): List<RaftBaseMenuItem> =
     buildList {
         val current = placement.current
@@ -5010,6 +5405,9 @@ internal fun raftHomeMoveToSectionMenuItems(
             )
         }
         add(RaftBaseMenuItem(id = "create", label = labels.newSectionMenu, icon = RaftLucideIconName.FolderPlus, dividerBefore = true))
+        if (showSelectSeveral) {
+            add(RaftBaseMenuItem(id = "select-several", label = labels.selectSeveral, icon = RaftLucideIconName.ListChecks, dividerBefore = true))
+        }
     }
 
 /** The section a [raftHomeMoveToSectionMenuItems] id picks; null for `create` or an unknown id. */
@@ -5027,8 +5425,12 @@ data class RaftHomeSectionCreateRequest(
     val emoji: String?,
     /** The row whose Move to Section > New Section… opened the dialog; it moves into the new section. */
     val moveConversationId: String? = null,
+    /** Selected rows moved into the newly created section from the sidebar selection toolbar. */
+    val moveConversationIds: List<String> = emptyList(),
     /** sectionOrder id of the section whose header menu opened the dialog; the new section goes before it. */
-    val insertBeforeSectionId: String? = null
+    val insertBeforeSectionId: String? = null,
+    /** Pre-generated section id so Undo can remove the section if it is still empty. */
+    val newSectionId: String? = null,
 )
 
 /**
@@ -5049,7 +5451,11 @@ private fun HomeSidebarSectionEmptyHint(text: String, modifier: Modifier = Modif
 private sealed interface RaftHomeSectionDialogTarget {
     data class Create(
         val moveConversationId: String? = null,
-        val insertBeforeSectionId: String? = null
+        val moveConversationIds: List<String> = emptyList(),
+        val bulkUndo: List<SidebarBulkMoveUndoEntry> = emptyList(),
+        val bulkSkippedCount: Int = 0,
+        val insertBeforeSectionId: String? = null,
+        val fromBulkSelection: Boolean = false,
     ) : RaftHomeSectionDialogTarget
 
     data class Edit(val sectionId: String) : RaftHomeSectionDialogTarget
@@ -8330,7 +8736,9 @@ private fun HomeSidebarChannelRow(
     interactionIdentity: String = "channel:$symbol:$name",
     menuOpen: Boolean = false,
     onClick: (() -> Unit)? = null,
-    onLongPress: ((RaftPopoverAnchor) -> Unit)? = null
+    onLongPress: ((RaftPopoverAnchor) -> Unit)? = null,
+    selectionChecked: Boolean? = null,
+    selectionRowKey: String = interactionIdentity,
 ) {
     val marks =
         homeChannelRowMarks(
@@ -8391,49 +8799,62 @@ private fun HomeSidebarChannelRow(
         }
     val tone = homeConversationRowTone(muted = muted, joined = joined, selected = selected, loudUnread = marks.unreadTone)
     val longClick = rememberHomeSidebarLongClick(interactionIdentity, onLongPress)
-    val rowModifier = modifier.then(longClick.anchorModifier)
     val title = remember(name) { homeSidebarUserContentName(name) }
     val longClickLabel = longClick.onLongClick?.let { stringResource(Res.string.home_sidebar_row_menu_action) }
-    traceMarkdownSection(RaftHomeTraceNames.CHANNEL_ROW_RENDER, name.length) {
-        if (symbol == "#" || symbol == "lock") {
-            RaftSidebarChannelItem(
-                name = title,
-                modifier = rowModifier,
-                onClick = onClick,
-                selected = selected,
-                tone = tone,
-                isPrivate = symbol == "lock",
-                unreadCount = loudCount,
-                threadCount = loudThreadCount,
-                trailing = trailing,
-                onLongClick = longClick.onLongClick,
-                onLongClickLabel = longClickLabel,
-                menuOpen = menuOpen,
-                titleTrailing = titleTrailing
-            )
-        } else {
-            RaftSidebarItem(
-                title = title,
-                modifier = rowModifier,
-                onClick = onClick,
-                selected = selected,
-                tone = tone,
-                onLongClick = longClick.onLongClick,
-                onLongClickLabel = longClickLabel,
-                menuOpen = menuOpen,
-                titleTrailing = titleTrailing,
-                leading = { HomeSidebarChannelGlyph(symbol) },
-                trailing =
-                    if (trailing != null || marks.loud) {
-                        {
-                            trailing?.invoke(this)
-                            RaftSidebarItemMarks(unreadCount = loudCount, threadCount = loudThreadCount, countDescription = null)
+    val renderItem: @Composable (Modifier) -> Unit = { itemModifier ->
+        val rowModifier = itemModifier.then(longClick.anchorModifier)
+        traceMarkdownSection(RaftHomeTraceNames.CHANNEL_ROW_RENDER, name.length) {
+            if (symbol == "#" || symbol == "lock") {
+                RaftSidebarChannelItem(
+                    name = title,
+                    modifier = rowModifier,
+                    onClick = onClick,
+                    selected = selected,
+                    tone = tone,
+                    isPrivate = symbol == "lock",
+                    unreadCount = loudCount,
+                    threadCount = loudThreadCount,
+                    trailing = trailing,
+                    onLongClick = longClick.onLongClick,
+                    onLongClickLabel = longClickLabel,
+                    menuOpen = menuOpen,
+                    titleTrailing = titleTrailing
+                )
+            } else {
+                RaftSidebarItem(
+                    title = title,
+                    modifier = rowModifier,
+                    onClick = onClick,
+                    selected = selected,
+                    tone = tone,
+                    onLongClick = longClick.onLongClick,
+                    onLongClickLabel = longClickLabel,
+                    menuOpen = menuOpen,
+                    titleTrailing = titleTrailing,
+                    leading = { HomeSidebarChannelGlyph(symbol) },
+                    trailing =
+                        if (trailing != null || marks.loud) {
+                            {
+                                trailing?.invoke(this)
+                                RaftSidebarItemMarks(unreadCount = loudCount, threadCount = loudThreadCount, countDescription = null)
+                            }
+                        } else {
+                            null
                         }
-                    } else {
-                        null
-                    }
-            )
+                )
+            }
         }
+    }
+    if (selectionChecked != null) {
+        HomeSidebarSelectableRowWrapper(
+            rowKey = selectionRowKey,
+            checked = selectionChecked,
+            onToggle = { onClick?.invoke() },
+            modifier = modifier,
+            content = renderItem,
+        )
+    } else {
+        renderItem(modifier)
     }
 }
 
@@ -8480,13 +8901,57 @@ private fun HomeSidebarSectionHeader(
     addEnabled: Boolean = true,
     menuOpen: Boolean = false,
     sortMenuOpen: Boolean = false,
-    onLongPress: ((RaftPopoverAnchor) -> Unit)? = null
+    onLongPress: ((RaftPopoverAnchor) -> Unit)? = null,
+    selectionMode: Boolean = false,
+    sectionSelection: HomeSidebarSectionSelection? = null,
+    selectedCountInSection: Int = 0,
+    sectionSelectionTag: String? = null,
+    onToggleSectionSelection: (() -> Unit)? = null,
 ) {
-    val hasSort = sortLabel != null && onSortClick != null
-    val hasAdd = addLabel != null && onAddClick != null
-    val longClick = rememberHomeSidebarLongClick("section-header:$longPressIdentity", onLongPress)
+    val showSelectionCheckbox = selectionMode && sectionSelection != null && onToggleSectionSelection != null
+    val hasSort = !selectionMode && sortLabel != null && onSortClick != null
+    val hasAdd = !selectionMode && addLabel != null && onAddClick != null
+    val longClick = rememberHomeSidebarLongClick("section-header:$longPressIdentity", if (selectionMode) null else onLongPress)
+    val displayTitle =
+        if (selectionMode && !expanded && selectedCountInSection > 0) {
+            "$title ${stringResource(Res.string.home_sidebar_selection_section_selected, selectedCountInSection)}"
+        } else {
+            title
+        }
+    val selectSectionA11y =
+        if (showSelectionCheckbox) {
+            stringResource(Res.string.home_sidebar_selection_select_all_in_section, title)
+        } else {
+            null
+        }
+    val headerIcon: (@Composable () -> Unit)? =
+        if (showSelectionCheckbox || emoji != null) {
+            {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (showSelectionCheckbox) {
+                        RaftCheckbox(
+                            checked = sectionSelection == HomeSidebarSectionSelection.All,
+                            indeterminate = sectionSelection == HomeSidebarSectionSelection.Some,
+                            onCheckedChange = { onToggleSectionSelection?.invoke() },
+                            modifier =
+                                Modifier
+                                    .then(sectionSelectionTag?.let { Modifier.testTag(it) } ?: Modifier)
+                                    .semantics { selectSectionA11y?.let { contentDescription = it } },
+                        )
+                    }
+                    if (emoji != null) {
+                        RaftText(emoji, style = RaftTheme.typography.footnote, maxLines = 1)
+                    }
+                }
+            }
+        } else {
+            null
+        }
     RaftSidebarSectionHeader(
-        title = title,
+        title = displayTitle,
         expanded = expanded,
         onExpandedChange = onExpandedChange,
         modifier = modifier.then(longClick.anchorModifier),
@@ -8495,7 +8960,7 @@ private fun HomeSidebarSectionHeader(
         menuOpen = menuOpen,
         count = count,
         attention = attention,
-        icon = emoji?.let { glyph -> @Composable { RaftText(glyph, style = RaftTheme.typography.footnote, maxLines = 1) } },
+        icon = headerIcon,
         actions =
             if (hasSort || hasAdd) {
                 {
@@ -8948,7 +9413,9 @@ internal fun HomeSidebarDirectMessageRow(
     interactionIdentity: String = "dm:${memberId.orEmpty()}:$name",
     menuOpen: Boolean = false,
     onClick: (() -> Unit)? = null,
-    onLongPress: ((RaftPopoverAnchor) -> Unit)? = null
+    onLongPress: ((RaftPopoverAnchor) -> Unit)? = null,
+    selectionChecked: Boolean? = null,
+    selectionRowKey: String = interactionIdentity,
 ) {
     val isAgent = peerType?.equals("agent", ignoreCase = true) == true
     val badge =
@@ -8999,81 +9466,94 @@ internal fun HomeSidebarDirectMessageRow(
     val showMemberDescriptions = RaftDisplayPreferenceRuntime.observeShowSenderDescription()
     val longClick = rememberHomeSidebarLongClick(interactionIdentity, onLongPress)
     val title = remember(name) { homeSidebarUserContentName(name) }
-    traceMarkdownSection(RaftHomeTraceNames.DIRECT_MESSAGE_ROW_RENDER, name.length) {
-        RaftSidebarItem(
-            title = title,
-            modifier = modifier.then(longClick.anchorModifier),
-            onClick = onClick,
-            selected = selected,
-            tone = homeConversationRowTone(muted = muted, joined = true, selected = selected, loudUnread = badge.hasUnread || mentioned),
-            subtitle = homeSidebarDirectMessageSubtitle(description = description, showMemberDescriptions = showMemberDescriptions),
-            onLongClick = longClick.onLongClick,
-            onLongClickLabel = longClick.onLongClick?.let { stringResource(Res.string.home_sidebar_row_menu_action) },
-            menuOpen = menuOpen,
-            titleTrailing =
-                if (appBot != null || mutedIcon != null) {
-                    {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (appBot != null) RaftAppBotBadge(identity = appBot, botName = title.text)
-                            mutedIcon?.let { icon -> HomeSidebarLucideIcon(icon, HomeSidebarMetaIconSize) }
-                        }
-                    }
-                } else {
-                    null
-                },
-            variant = RaftSidebarItemVariant.Peer,
-            leading = {
-                DirectMessageAvatar(
-                    agentMemberId = agentMemberId,
-                    agentStatusResolver = agentStatusResolver,
-                    avatarWireValue = avatarWireValue,
-                    avatarLabel = name.ifBlank { avatarLabel },
-                    cacheSubject = raftMemberAvatarCacheSubject(peerType.homeDmPeerMemberKindOrNull(), memberId),
-                    cacheServerId = cacheServerId,
-                    kind = if (isAgent) RaftAvatarKind.Agent else RaftAvatarKind.Human,
-                    avatarPending = avatarPending,
-                )
-            },
-            trailing =
-                if (trailingSlots.isNotEmpty()) {
-                    {
-                        trailingSlots.forEach { slot ->
-                            when (slot) {
-                                RaftHomeDmTrailingSlot.Mention ->
-                                    RaftMentionMarker(
-                                        modifier = Modifier.testTag(AgentLoungeTestTags.SidebarMention),
-                                        contentDescription = mentionDescription,
-                                    )
-                                RaftHomeDmTrailingSlot.UnreadBadge ->
-                                    if (agentUnreadDisplay != null) {
-                                        HomeSidebarAgentUnreadBadges(display = agentUnreadDisplay)
-                                    } else {
-                                        when (badge.tone) {
-                                            HomeSidebarBadgeTone.Loud -> RaftSidebarItemMarks(unreadCount = unreadCount, countDescription = null)
-                                            HomeSidebarBadgeTone.Quiet -> RaftSidebarItemMeta(badge.label.orEmpty())
-                                        }
-                                    }
-                                RaftHomeDmTrailingSlot.MarkedUnreadDot ->
-                                    RaftQuietUnreadDot(contentDescription = markedUnreadDescription)
-                                RaftHomeDmTrailingSlot.Draft -> HomeSidebarLucideIcon(RaftLucideIconName.Pencil, HomeSidebarMetaIconSize)
-                                RaftHomeDmTrailingSlot.AgentMeta ->
-                                    DirectMessageAgentMeta(
-                                        agentMemberId = agentMemberId,
-                                        agentStatusResolver = agentStatusResolver,
-                                        selected = selected,
-                                        agentName = name.ifBlank { avatarLabel },
-                                        modifier = Modifier.weight(1f, fill = false).raftHomeDmTrailingColumnCap()
-                                    )
+    val renderItem: @Composable (Modifier) -> Unit = { itemModifier ->
+        traceMarkdownSection(RaftHomeTraceNames.DIRECT_MESSAGE_ROW_RENDER, name.length) {
+            RaftSidebarItem(
+                title = title,
+                modifier = itemModifier.then(longClick.anchorModifier),
+                onClick = onClick,
+                selected = selected,
+                tone = homeConversationRowTone(muted = muted, joined = true, selected = selected, loudUnread = badge.hasUnread || mentioned),
+                subtitle = homeSidebarDirectMessageSubtitle(description = description, showMemberDescriptions = showMemberDescriptions),
+                onLongClick = longClick.onLongClick,
+                onLongClickLabel = longClick.onLongClick?.let { stringResource(Res.string.home_sidebar_row_menu_action) },
+                menuOpen = menuOpen,
+                titleTrailing =
+                    if (appBot != null || mutedIcon != null) {
+                        {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (appBot != null) RaftAppBotBadge(identity = appBot, botName = title.text)
+                                mutedIcon?.let { icon -> HomeSidebarLucideIcon(icon, HomeSidebarMetaIconSize) }
                             }
                         }
+                    } else {
+                        null
+                    },
+                variant = RaftSidebarItemVariant.Peer,
+                leading = {
+                    DirectMessageAvatar(
+                        agentMemberId = agentMemberId,
+                        agentStatusResolver = agentStatusResolver,
+                        avatarWireValue = avatarWireValue,
+                        avatarLabel = name.ifBlank { avatarLabel },
+                        cacheSubject = raftMemberAvatarCacheSubject(peerType.homeDmPeerMemberKindOrNull(), memberId),
+                        cacheServerId = cacheServerId,
+                        kind = if (isAgent) RaftAvatarKind.Agent else RaftAvatarKind.Human,
+                        avatarPending = avatarPending,
+                    )
+                },
+                trailing =
+                    if (trailingSlots.isNotEmpty()) {
+                        {
+                            trailingSlots.forEach { slot ->
+                                when (slot) {
+                                    RaftHomeDmTrailingSlot.Mention ->
+                                        RaftMentionMarker(
+                                            modifier = Modifier.testTag(AgentLoungeTestTags.SidebarMention),
+                                            contentDescription = mentionDescription,
+                                        )
+                                    RaftHomeDmTrailingSlot.UnreadBadge ->
+                                        if (agentUnreadDisplay != null) {
+                                            HomeSidebarAgentUnreadBadges(display = agentUnreadDisplay)
+                                        } else {
+                                            when (badge.tone) {
+                                                HomeSidebarBadgeTone.Loud -> RaftSidebarItemMarks(unreadCount = unreadCount, countDescription = null)
+                                                HomeSidebarBadgeTone.Quiet -> RaftSidebarItemMeta(badge.label.orEmpty())
+                                            }
+                                        }
+                                    RaftHomeDmTrailingSlot.MarkedUnreadDot ->
+                                        RaftQuietUnreadDot(contentDescription = markedUnreadDescription)
+                                    RaftHomeDmTrailingSlot.Draft -> HomeSidebarLucideIcon(RaftLucideIconName.Pencil, HomeSidebarMetaIconSize)
+                                    RaftHomeDmTrailingSlot.AgentMeta ->
+                                        DirectMessageAgentMeta(
+                                            agentMemberId = agentMemberId,
+                                            agentStatusResolver = agentStatusResolver,
+                                            selected = selected,
+                                            agentName = name.ifBlank { avatarLabel },
+                                            modifier = Modifier.weight(1f, fill = false).raftHomeDmTrailingColumnCap()
+                                        )
+                                }
+                            }
+                        }
+                    } else {
+                        null
                     }
-                } else {
-                    null
-                }
+            )
+        }
+    }
+    if (selectionChecked != null) {
+        HomeSidebarSelectableRowWrapper(
+            rowKey = selectionRowKey,
+            checked = selectionChecked,
+            onToggle = { onClick?.invoke() },
+            modifier = modifier,
+            content = renderItem,
         )
+    } else {
+        renderItem(modifier)
     }
 }
 
