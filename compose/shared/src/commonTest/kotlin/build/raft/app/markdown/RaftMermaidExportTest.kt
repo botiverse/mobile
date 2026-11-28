@@ -89,7 +89,7 @@ class RaftMermaidExportTest {
                         ),
                         DrawPolygon(
                             points = listOf(ScenePoint(200.0, 20.0), ScenePoint(240.0, 40.0), ScenePoint(200.0, 60.0)),
-                            fill = null,
+                            fill = SceneColor("#fde68a"),
                             gradient =
                                 SceneLinearGradient(
                                     from = ScenePoint(200.0, 20.0),
