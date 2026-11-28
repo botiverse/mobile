@@ -317,6 +317,49 @@ class WebParityPolishBundle130UiTest {
         SlackBridgeReadFloor.resetForTest()
     }
 
+    @Test
+    fun slackBridgePickerShowsPrivacyLabelsMembershipHintAndInvalidPairReason() = runRobolectricComposeUiTest {
+        var selected by mutableStateOf<String?>("C1")
+        val slackState =
+            ChannelSlackBridgeState(
+                options =
+                    listOf(
+                        ChannelSlackBridgeOption("C1", "general", membershipRequired = false, pairedElsewhere = false, privacyClass = "public"),
+                        ChannelSlackBridgeOption("C2", "secret", membershipRequired = false, pairedElsewhere = false, privacyClass = "private"),
+                    ),
+                pairedSlackChannelId = "C1",
+                invalidReason = build.raft.app.data.SlackBridgePairInvalidReason.NotMember,
+            )
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                ChannelSlackBridgePicker(
+                    state = slackState,
+                    selected = selected,
+                    enabled = true,
+                    onSelect = { selected = it },
+                    label = "Slack",
+                )
+            }
+        }
+        waitForIdle()
+        onNodeWithText("#general — public in Slack").assertIsDisplayed()
+        onNodeWithTag(CHANNEL_SLACK_PAIR_INVALID_TAG).assertIsDisplayed()
+        onNodeWithText(
+            "No longer valid. Invite the Raft app to the selected Slack channel, then refresh and try again."
+        ).assertIsDisplayed()
+        onNodeWithText(
+            "Can't find a Slack channel? In Slack, open the channel, click its name, and add the Raft app under Agents & apps or Integrations. Private channels appear only if both the Raft app and the Slack account that connected Raft have joined."
+        ).assertIsDisplayed()
+
+        // Selecting a different channel clears the invalid-pair error and shows its private label.
+        onNodeWithTag(CHANNEL_SLACK_TRIGGER_TAG).performClick()
+        waitForIdle()
+        onNodeWithText("#secret — private in Slack").assertIsDisplayed().performClick()
+        waitForIdle()
+        assertEquals("C2", selected)
+        onAllNodesWithTag(CHANNEL_SLACK_PAIR_INVALID_TAG).assertCountEquals(0)
+    }
+
     // --- #16350: Leave channel action renders with DoorOpen -------------------------------------
 
     @Test

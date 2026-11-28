@@ -60,6 +60,7 @@ import kotlinx.serialization.json.Json
     val raftChannelId: String,
     val slackChannelId: String,
     val bindingEpoch: Long? = null,
+    val invalidReason: String? = null,
 )
 
 @Serializable
@@ -100,6 +101,26 @@ private val slackBridgeJson = Json {
     encodeDefaults = true
 }
 
+/** Server-reported reason why an existing Slack channel pair is no longer valid (`slackBridgeProvisioning.ts`). */
+enum class SlackBridgePairInvalidReason {
+    PrivacyMismatch,
+    NotMember,
+    ChannelUnavailable,
+    ProviderUnavailable,
+    ;
+
+    companion object {
+        fun fromWire(value: String?): SlackBridgePairInvalidReason? =
+            when (value?.trim()?.lowercase()) {
+                "privacy_mismatch" -> PrivacyMismatch
+                "not_member" -> NotMember
+                "channel_unavailable" -> ChannelUnavailable
+                "provider_unavailable" -> ProviderUnavailable
+                else -> null
+            }
+    }
+}
+
 /** One Slack channel the Raft channel could pair with. */
 data class ChannelSlackBridgeOption(
     val slackChannelId: String,
@@ -108,6 +129,8 @@ data class ChannelSlackBridgeOption(
     val membershipRequired: Boolean,
     /** Web `alreadyPairedOption`: another Raft channel holds it. */
     val pairedElsewhere: Boolean,
+    /** Normalized Slack privacy class (`"public"`, `"private"`, or null when unspecified). */
+    val privacyClass: String? = null,
 )
 
 /** The channel's Slack Bridge pick (web `SlackBridgeEditor`): offered only at the `health` stage. */
@@ -115,33 +138,36 @@ data class ChannelSlackBridgeState(
     val options: List<ChannelSlackBridgeOption>,
     /** The Slack channel paired with this Raft channel now; null when not connected. */
     val pairedSlackChannelId: String?,
+    /** Non-null when the server marks the existing pair invalid (web `pairNoLongerValid`). */
+    val invalidReason: SlackBridgePairInvalidReason? = null,
 )
 
 /**
- * Web `ChannelSlackBridgeField` options: Slack channels of the channel's visibility (or of no
- * stated privacy), each marked when it needs the Raft app invited or is paired elsewhere.
+ * Web `ChannelSlackBridgeField` options: all observed Slack channels (cross-visibility pairing is
+ * allowed; each option displays its Slack privacy class), marked when it needs the Raft app
+ * invited or is paired elsewhere, plus any server-reported `invalidReason` on the current pair.
  */
 @RaftCoreInternalApi fun SlackBridgeSnapshotWire.toChannelSlackBridgeState(
     raftChannelId: String,
-    visibility: String,
+    visibility: String = "",
 ): ChannelSlackBridgeState? {
     if (stage != SLACK_BRIDGE_STAGE_HEALTH) return null
     val pairedBySlackId = channelPairs.associate { it.slackChannelId to it.raftChannelId }
-    val current = channelPairs.firstOrNull { it.raftChannelId == raftChannelId }?.slackChannelId
+    val currentPair = channelPairs.firstOrNull { it.raftChannelId == raftChannelId }
     return ChannelSlackBridgeState(
         options =
-            slackChannels
-                .filter { it.privacyClass == null || it.privacyClass == visibility }
-                .map { channel ->
-                    val pairedRaft = pairedBySlackId[channel.id]
-                    ChannelSlackBridgeOption(
-                        slackChannelId = channel.id,
-                        name = channel.name,
-                        membershipRequired = channel.isMember != true,
-                        pairedElsewhere = pairedRaft != null && pairedRaft != raftChannelId,
-                    )
-                },
-        pairedSlackChannelId = current,
+            slackChannels.map { channel ->
+                val pairedRaft = pairedBySlackId[channel.id]
+                ChannelSlackBridgeOption(
+                    slackChannelId = channel.id,
+                    name = channel.name,
+                    membershipRequired = channel.isMember != true,
+                    pairedElsewhere = pairedRaft != null && pairedRaft != raftChannelId,
+                    privacyClass = channel.privacyClass?.trim()?.lowercase()?.takeIf { it == "public" || it == "private" },
+                )
+            },
+        pairedSlackChannelId = currentPair?.slackChannelId,
+        invalidReason = SlackBridgePairInvalidReason.fromWire(currentPair?.invalidReason),
     )
 }
 

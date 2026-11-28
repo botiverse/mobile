@@ -6984,6 +6984,14 @@
     <string name="settings_computers_workspaces_scan_failed">No se pudieron leer los espacios de trabajo de esta computadora.</string>
     <string name="channel_settings_slack_reading_channels">Leyendo los canales de Slack…</string>
     <string name="channel_settings_slack_channels_read_failed">No se pudieron leer los canales de Slack.</string>
+    <string name="channel_settings_slack_channel_private">#%1$s: privado en Slack</string>
+    <string name="channel_settings_slack_channel_public">#%1$s: público en Slack</string>
+    <string name="channel_settings_slack_pair_no_longer_valid">Ya no es válida. %1$s</string>
+    <string name="channel_settings_slack_failure_privacy_mismatch">Vincula un canal público de Raft con un canal público de Slack, o un canal privado con uno privado.</string>
+    <string name="channel_settings_slack_failure_not_member">Invita a la app de Raft al canal de Slack seleccionado y luego actualiza e inténtalo de nuevo.</string>
+    <string name="channel_settings_slack_failure_channel_unavailable">Un canal seleccionado ya no está disponible. Actualiza la lista de canales y vuelve a elegir.</string>
+    <string name="channel_settings_slack_failure_provider_unavailable">No se pudo cargar la lista de canales de Slack. Vuelve a actualizar en unos momentos.</string>
+    <string name="channel_settings_slack_membership_hint">¿No encuentras un canal de Slack? Abre el canal en Slack, haz clic en su nombre y agrega la app de Raft en “Agents &amp; apps” o “Integrations”. Los canales privados solo aparecen si tanto la app de Raft como la cuenta de Slack que conectó Raft son miembros.</string>
     <string name="app_update_remind_later">Recordármelo más tarde</string>
     <string name="app_update_restart_to_update">Reiniciar para actualizar</string>
     <string name="app_update_top_bar_tooltip_update">Actualizar Raft a %1$s</string>

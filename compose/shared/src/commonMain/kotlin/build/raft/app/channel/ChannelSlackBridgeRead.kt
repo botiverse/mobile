@@ -28,6 +28,7 @@ import build.raft.app.data.ChannelSlackBridgeOption
 import build.raft.app.data.ChannelSlackBridgeState
 import build.raft.app.data.RaftProcessForegroundGate
 import build.raft.app.data.SLACK_BRIDGE_CHECK_TIMEOUT_MILLIS
+import build.raft.app.data.SlackBridgePairInvalidReason
 import build.raft.app.data.SlackBridgeReadFloor
 import build.raft.designsystem.components.RaftBanner
 import build.raft.designsystem.components.RaftBannerSize
@@ -55,6 +56,22 @@ internal const val CHANNEL_SLACK_TRIGGER_TAG = "channel-slack-bridge-trigger"
 internal const val CHANNEL_SLACK_READING_TAG = "channel-slack-bridge-reading"
 internal const val CHANNEL_SLACK_READ_FAILED_TAG = "channel-slack-bridge-read-failed"
 internal const val CHANNEL_SLACK_READ_RETRY_TAG = "channel-slack-bridge-read-retry"
+internal const val CHANNEL_SLACK_PAIR_INVALID_TAG = "channel-slack-bridge-pair-invalid"
+
+@Composable
+internal fun SlackBridgePairInvalidReason.localizedMessage(): String =
+    stringResource(
+        when (this) {
+            SlackBridgePairInvalidReason.PrivacyMismatch -> Res.string.channel_settings_slack_failure_privacy_mismatch
+            SlackBridgePairInvalidReason.NotMember -> Res.string.channel_settings_slack_failure_not_member
+            SlackBridgePairInvalidReason.ChannelUnavailable -> Res.string.channel_settings_slack_failure_channel_unavailable
+            SlackBridgePairInvalidReason.ProviderUnavailable -> Res.string.channel_settings_slack_failure_provider_unavailable
+        }
+    )
+
+@Composable
+internal fun SlackBridgePairInvalidReason.localizedPairNoLongerValid(): String =
+    stringResource(Res.string.channel_settings_slack_pair_no_longer_valid, localizedMessage())
 
 /** Outcome of one Slack channel list read (`#587 site 11`, slock `#16506`). */
 internal enum class ChannelSlackBridgeReadOutcome {
@@ -280,11 +297,15 @@ internal fun ChannelSlackBridgePicker(
                 option.membershipRequired -> stringResource(Res.string.channel_settings_slack_membership_required, option.name)
                 option.pairedElsewhere && option.slackChannelId != selected ->
                     stringResource(Res.string.channel_settings_slack_already_paired, option.name)
+                option.privacyClass == "private" -> stringResource(Res.string.channel_settings_slack_channel_private, option.name)
+                option.privacyClass == "public" -> stringResource(Res.string.channel_settings_slack_channel_public, option.name)
                 else -> stringResource(Res.string.channel_settings_slack_channel, option.name)
             }
         }
     val selectedOption = options.firstOrNull { it?.slackChannelId == selected }
     val selectedLabel = selectedOption?.let { labels[it] } ?: notConnected
+    val activeInvalidReason =
+        state.invalidReason.takeIf { state.pairedSlackChannelId != null && selected == state.pairedSlackChannelId }
     var expanded by remember { mutableStateOf(false) }
     var triggerWidthPx by remember { mutableStateOf(0) }
     val density = LocalDensity.current
@@ -307,7 +328,7 @@ internal fun ChannelSlackBridgePicker(
                         .testTag(CHANNEL_SLACK_TRIGGER_TAG)
                         .onSizeChanged { triggerWidthPx = it.width },
                 enabled = enabled,
-                invalid = failed,
+                invalid = failed || activeInvalidReason != null,
                 label = label,
                 expanded = expanded,
                 onCollapse = { setExpanded(false) },
@@ -353,6 +374,19 @@ internal fun ChannelSlackBridgePicker(
                 }
             }
         }
+        if (activeInvalidReason != null) {
+            RaftText(
+                text = activeInvalidReason.localizedPairNoLongerValid(),
+                style = RaftTheme.typography.caption,
+                color = RaftTheme.colors.dangerStrong,
+                modifier = Modifier.testTag(CHANNEL_SLACK_PAIR_INVALID_TAG),
+            )
+        }
+        RaftText(
+            text = stringResource(Res.string.channel_settings_slack_membership_hint),
+            style = RaftTheme.typography.caption,
+            color = RaftTheme.colors.foregroundHint,
+        )
         if (failed) {
             RaftBanner(
                 description = stringResource(Res.string.channel_settings_slack_channels_read_failed),

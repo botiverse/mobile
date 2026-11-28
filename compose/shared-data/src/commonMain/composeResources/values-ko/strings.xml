@@ -6984,6 +6984,14 @@
     <string name="settings_computers_workspaces_scan_failed">이 컴퓨터의 워크스페이스를 읽지 못했어요.</string>
     <string name="channel_settings_slack_reading_channels">Slack 채널을 읽는 중…</string>
     <string name="channel_settings_slack_channels_read_failed">Slack 채널을 읽지 못했어요.</string>
+    <string name="channel_settings_slack_channel_private">#%1$s — Slack 비공개 채널</string>
+    <string name="channel_settings_slack_channel_public">#%1$s — Slack 공개 채널</string>
+    <string name="channel_settings_slack_pair_no_longer_valid">더 이상 유효하지 않아요. %1$s</string>
+    <string name="channel_settings_slack_failure_privacy_mismatch">공개 Raft 채널은 공개 Slack 채널과, 비공개 채널은 비공개 채널과 연결하세요.</string>
+    <string name="channel_settings_slack_failure_not_member">선택한 Slack 채널에 Raft 앱을 초대한 다음 새로 고치고 다시 시도하세요.</string>
+    <string name="channel_settings_slack_failure_channel_unavailable">선택한 채널을 더 이상 사용할 수 없어요. 채널 목록을 새로 고치고 다시 선택하세요.</string>
+    <string name="channel_settings_slack_failure_provider_unavailable">Slack 채널 목록을 불러오지 못했어요. 잠시 후 다시 새로 고치세요.</string>
+    <string name="channel_settings_slack_membership_hint">Slack 채널을 찾을 수 없나요? Slack에서 채널을 열고 채널 이름을 클릭한 다음 ‘Agents &amp; apps’ 또는 ‘Integrations’에서 Raft 앱을 추가하세요. 비공개 채널은 Raft 앱과 Raft를 연결한 Slack 계정이 모두 참여해야 표시돼요.</string>
     <string name="app_update_remind_later">24시간 후 다시 알림</string>
     <string name="app_update_restart_to_update">다시 시작하여 업데이트</string>
     <string name="app_update_top_bar_tooltip_update">Raft를 %1$s 버전으로 업데이트</string>

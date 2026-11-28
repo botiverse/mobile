@@ -41,14 +41,32 @@ class SlackBridgeChannelPairingApiTest {
     private val flagOn = """{"evaluations":[{"key":"slack_bridge_v0","enabled":true}]}"""
 
     @Test
-    fun healthSnapshotOffersSameVisibilityChannelsWithTheirMarks() {
-        val snapshot = parseSlackBridgeProvisioning(provisioning(pairs = """{"raftChannelId":"raft-2","slackChannelId":"C2","bindingEpoch":4}"""))!!
+    fun healthSnapshotOffersAllObservedChannelsWithPrivacyClassMarksAndInvalidReason() {
+        val snapshot =
+            parseSlackBridgeProvisioning(
+                provisioning(
+                    pairs =
+                        """{"raftChannelId":"raft-1","slackChannelId":"C1","bindingEpoch":3,"invalidReason":"not_member"},""" +
+                            """{"raftChannelId":"raft-2","slackChannelId":"C2","bindingEpoch":4}"""
+                )
+            )!!
         val state = snapshot.toChannelSlackBridgeState("raft-1", visibility = "public")!!
 
-        assertEquals(listOf("C1", "C2", "C4"), state.options.map { it.slackChannelId })
+        // Cross-visibility pairing is allowed: all observed public and private Slack channels appear.
+        assertEquals(listOf("C1", "C2", "C3", "C4"), state.options.map { it.slackChannelId })
+        assertEquals("public", state.options.single { it.slackChannelId == "C1" }.privacyClass)
+        assertEquals("private", state.options.single { it.slackChannelId == "C3" }.privacyClass)
         assertEquals(true, state.options.single { it.slackChannelId == "C2" }.pairedElsewhere)
         assertEquals(true, state.options.single { it.slackChannelId == "C4" }.membershipRequired)
-        assertNull(state.pairedSlackChannelId)
+        assertEquals("C1", state.pairedSlackChannelId)
+        assertEquals(SlackBridgePairInvalidReason.NotMember, state.invalidReason)
+
+        assertEquals(SlackBridgePairInvalidReason.PrivacyMismatch, SlackBridgePairInvalidReason.fromWire("privacy_mismatch"))
+        assertEquals(SlackBridgePairInvalidReason.ChannelUnavailable, SlackBridgePairInvalidReason.fromWire("channel_unavailable"))
+        assertEquals(SlackBridgePairInvalidReason.ProviderUnavailable, SlackBridgePairInvalidReason.fromWire("provider_unavailable"))
+        assertNull(SlackBridgePairInvalidReason.fromWire("unknown_code"))
+        assertNull(SlackBridgePairInvalidReason.fromWire(null))
+
         assertNull(parseSlackBridgeProvisioning(provisioning(stage = "channels"))!!.toChannelSlackBridgeState("raft-1", "public"))
     }
 
