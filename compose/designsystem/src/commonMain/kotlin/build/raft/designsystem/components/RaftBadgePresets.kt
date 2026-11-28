@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
+import build.raft.designsystem.tokens.RaftStroke
 import build.raft.designsystem.tokens.RaftUiPalette
 
 // The labels built from Badge and Status (raft-design Badge, Status > Agent state chips /
@@ -105,7 +106,7 @@ fun RaftUnreadCount(
             modifier
                 .raftSlot("sidebar-item-count")
                 .then(if (contentDescription != null) Modifier.clearAndSetSemantics { this.contentDescription = contentDescription } else Modifier)
-                .raftDieCutEdge(look.outerRing, look.radius)
+                .raftDieCutEdge(look.outerRing, look.radius, RaftStroke.StickerLabel)
                 .height(look.height)
                 .widthIn(min = look.minWidth)
                 .background(look.fill, shape)
@@ -133,7 +134,7 @@ fun RaftUnreadCount(
 
 /**
  * The @ marker: someone mentioned the person. A 20dp `you` sticker holding a 13dp
- * `at-sign`, with the ink edge and the die-cut edge (raft-ui `SidebarItemIndicator`,
+ * `at-sign`, with the 1dp ink edge ([RaftStroke.StickerLabel]) and the die-cut edge (raft-ui `SidebarItemIndicator`,
  * `bg-you`: addressed to you). It replaces the unread count and never holds a number.
  */
 @Composable
@@ -146,7 +147,7 @@ fun RaftMentionMarker(
         modifier
             .raftSlot("sidebar-item-indicator")
             .size(20.dp)
-            .raftSticker(look, RaftRadius.Sticker, colors = RaftTheme.colors)
+            .raftSticker(look, RaftRadius.Sticker, colors = RaftTheme.colors, edgeWidth = RaftStroke.StickerLabel)
             .imageSemantics(contentDescription),
         contentAlignment = Alignment.Center,
     ) {

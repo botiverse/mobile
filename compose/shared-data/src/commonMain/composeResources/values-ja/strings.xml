@@ -7431,4 +7431,11 @@
     <string name="home_sidebar_selection_leave_confirm_other">%1$d 件のチャンネルから退出</string>
     <string name="home_sidebar_selection_left_one">1 件のチャンネルから退出しました</string>
     <string name="home_sidebar_selection_left_other">%1$d 件のチャンネルから退出しました</string>
+    <string name="thread_attachment_diff_preview">差分プレビュー</string>
+    <string name="thread_attachment_meta_patch">パッチ</string>
+    <string name="thread_attachment_diff_files_one">%1$d 件のファイル</string>
+    <string name="thread_attachment_diff_files_other">%1$d 件のファイル</string>
+    <string name="thread_attachment_diff_hunks_one">%1$d 箇所の変更</string>
+    <string name="thread_attachment_diff_hunks_other">%1$d 箇所の変更</string>
+    <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
 </resources>

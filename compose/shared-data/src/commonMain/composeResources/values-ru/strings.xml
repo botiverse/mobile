@@ -7430,4 +7430,11 @@
     <string name="home_sidebar_selection_leave_confirm_other">Покинуть %1$d</string>
     <string name="home_sidebar_selection_left_one">Вы покинули 1 канал</string>
     <string name="home_sidebar_selection_left_other">Вы покинули каналы (%1$d)</string>
+    <string name="thread_attachment_diff_preview">Предпросмотр diff</string>
+    <string name="thread_attachment_meta_patch">Патч</string>
+    <string name="thread_attachment_diff_files_one">%1$d файл</string>
+    <string name="thread_attachment_diff_files_other">%1$d файлов</string>
+    <string name="thread_attachment_diff_hunks_one">%1$d фрагмент</string>
+    <string name="thread_attachment_diff_hunks_other">%1$d фрагментов</string>
+    <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
 </resources>

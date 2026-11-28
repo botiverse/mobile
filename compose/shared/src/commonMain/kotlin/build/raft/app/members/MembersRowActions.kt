@@ -299,16 +299,7 @@ internal fun MembersRowMenu(
             },
         )
         if (isAgent) {
-            if (membersRowCanEditAgent(member, actions)) {
-                RaftMenuItem(
-                    text = stringResource(Res.string.members_menu_edit_agent),
-                    leadingIcon = { MembersMenuIcon(RaftLucideIconName.Pencil) },
-                    onClick = {
-                        onDismiss()
-                        actions.editAgent(member)
-                    },
-                )
-            }
+            val canEdit = membersRowCanEditAgent(member, actions)
             val status = rememberRaftAgentStatusIndicatorState(agentStatusResolver, member.id.value)?.status
             val controls =
                 membersRowAgentControls(
@@ -319,7 +310,18 @@ internal fun MembersRowMenu(
                     online = membersRowAgentOnline(status ?: member.agentStatus),
                     computerOffline = membersRowComputerOffline(member, machines),
                 )
-            if (controls.any) RaftMenuSeparator()
+            // Web MemberMenuTrigger: separator sits between Direct message and Edit agent / lifecycle controls.
+            if (canEdit || controls.any) RaftMenuSeparator()
+            if (canEdit) {
+                RaftMenuItem(
+                    text = stringResource(Res.string.members_menu_edit_agent),
+                    leadingIcon = { MembersMenuIcon(RaftLucideIconName.Pencil) },
+                    onClick = {
+                        onDismiss()
+                        actions.editAgent(member)
+                    },
+                )
+            }
             if (controls.start || controls.stop) {
                 val scope = rememberCoroutineScope()
                 val errorStrings = localizedErrorPresentationStrings()

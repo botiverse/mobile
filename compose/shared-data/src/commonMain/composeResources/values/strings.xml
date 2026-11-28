@@ -7432,4 +7432,11 @@
     <string name="home_sidebar_selection_leave_confirm_other">Leave %1$d channels</string>
     <string name="home_sidebar_selection_left_one">Left 1 channel</string>
     <string name="home_sidebar_selection_left_other">Left %1$d channels</string>
+    <string name="thread_attachment_diff_preview">Diff preview</string>
+    <string name="thread_attachment_meta_patch">Patch</string>
+    <string name="thread_attachment_diff_files_one">%1$d file</string>
+    <string name="thread_attachment_diff_files_other">%1$d files</string>
+    <string name="thread_attachment_diff_hunks_one">%1$d hunk</string>
+    <string name="thread_attachment_diff_hunks_other">%1$d hunks</string>
+    <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
 </resources>

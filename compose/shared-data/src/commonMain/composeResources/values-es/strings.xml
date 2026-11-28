@@ -7430,4 +7430,11 @@
     <string name="home_sidebar_selection_leave_confirm_other">Salir de %1$d canales</string>
     <string name="home_sidebar_selection_left_one">Saliste de 1 canal</string>
     <string name="home_sidebar_selection_left_other">Saliste de %1$d canales</string>
+    <string name="thread_attachment_diff_preview">Vista previa de cambios</string>
+    <string name="thread_attachment_meta_patch">Parche</string>
+    <string name="thread_attachment_diff_files_one">%1$d archivo</string>
+    <string name="thread_attachment_diff_files_other">%1$d archivos</string>
+    <string name="thread_attachment_diff_hunks_one">%1$d bloque</string>
+    <string name="thread_attachment_diff_hunks_other">%1$d bloques</string>
+    <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
 </resources>

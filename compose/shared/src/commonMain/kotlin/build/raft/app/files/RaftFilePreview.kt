@@ -1,5 +1,8 @@
 package build.raft.app
 
+import build.raft.app.files.RaftFilePreviewDiffPanel
+import build.raft.app.files.computeUnifiedDiffStats
+import build.raft.app.files.isDiffPatchAttachment
 import build.raft.app.markdown.RaftCleanCopyClipboardScope
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
@@ -1728,6 +1731,8 @@ internal data class RaftFilePreviewPayload(
     val xlsxSheetsJson: String = "",
     /** Serialized [RaftFilePreviewCsvCarrier] for the CSV table panel. */
     val csvTableJson: String = "",
+    /** Server-computed diff stats (`GET attachments/:id/preview` `kind: "diff"`), when available. */
+    val diffStats: AttachmentPreviewContent.Diff? = null,
     val message: String = "",
     val messageDesc: StringDesc? = Res.string.file_preview_no_preview.desc(),
     /** The server's reason for "no preview" (`too_large`, `unavailable`); the card says it. */
@@ -8535,6 +8540,15 @@ private suspend fun RaftFilePreviewPayload.loadThreadTextAttachmentPreview(
     if (raftFilePreviewLooksBinary(body)) {
         return withNoPreviewDownload(serverAnswer.noPreviewReason())
     }
+    val serverDiff = serverPreview?.content as? AttachmentPreviewContent.Diff
+    val resolvedName = name.ifBlank { path.ifBlank { externalFileName } }
+    val computedDiffStats =
+        serverDiff
+            ?: if (isDiffPatchAttachment(resolvedName, externalMimeType)) {
+                computeUnifiedDiffStats(body)
+            } else {
+                null
+            }
     val previewBody =
         if (body.length > RaftFilePreviewTextMaxChars) {
             body.take(RaftFilePreviewTextMaxChars) + "\n\n$truncatedPreviewHint"
@@ -8545,6 +8559,7 @@ private suspend fun RaftFilePreviewPayload.loadThreadTextAttachmentPreview(
         kind = "text",
         titleDesc = Res.string.file_preview_text.desc(),
         content = previewBody,
+        diffStats = computedDiffStats,
         markdown = false,
         message = "",
         messageDesc = null,
@@ -9143,6 +9158,7 @@ private val RaftFilePreviewTextMimeTypes =
         "application/typescript",
         "application/x-javascript",
         "application/x-ndjson",
+        "application/x-patch",
         "application/x-python-code",
         "application/x-sh",
         "application/x-yaml",
@@ -9537,13 +9553,23 @@ internal fun RaftFilePreviewPayloadContent(
                 onStopDownload = onStopDownload,
                 modifier = modifier.fillMaxSize()
             ) {
-                RaftFilePreviewTextPanel(
-                    name = payload.name.ifBlank { payload.path },
-                    meta = payload.meta,
-                    content = payload.content,
-                    modifier = Modifier.fillMaxSize(),
-                    showChrome = false
-                )
+                val resolvedName = payload.name.ifBlank { payload.path.ifBlank { payload.externalFileName } }
+                if (payload.diffStats != null || isDiffPatchAttachment(resolvedName, payload.externalMimeType)) {
+                    val stats = payload.diffStats ?: remember(payload.content) { computeUnifiedDiffStats(payload.content) }
+                    RaftFilePreviewDiffPanel(
+                        stats = stats,
+                        content = payload.content,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    RaftFilePreviewTextPanel(
+                        name = resolvedName,
+                        meta = payload.meta,
+                        content = payload.content,
+                        modifier = Modifier.fillMaxSize(),
+                        showChrome = false
+                    )
+                }
             }
         "csv" -> {
             val csvCarrier = remember(payload.csvTableJson) { parseRaftFilePreviewCsv(payload.csvTableJson) }

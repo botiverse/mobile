@@ -275,10 +275,11 @@ internal fun Modifier.raftOuterRing(color: Color, width: Dp, radius: Dp, offset:
  * The dark-mode die-cut edge (`ring-[1.5px] ring-sticker-edge`): 1.5dp of [stickerEdge]
  * outside the sticker's own ink edge. `sticker-edge` is transparent in light, so pass it
  * in both modes. Every sticker takes it: avatars, yellow selection, pink / orange / red
- * buttons, switches, count and @ badges.
+ * buttons, switches, count and @ badges. A labeled sticker under 24dp passes
+ * [RaftStroke.StickerLabel] as [width], so the ring thins with its ink edge (raft-design #1500).
  */
-internal fun Modifier.raftDieCutEdge(stickerEdge: Color, radius: Dp): Modifier =
-    raftOuterRing(stickerEdge, RaftStroke.Control, radius)
+internal fun Modifier.raftDieCutEdge(stickerEdge: Color, radius: Dp, width: Dp = RaftStroke.Control): Modifier =
+    raftOuterRing(stickerEdge, width, radius)
 
 /**
  * `shadow-focus` (Elevation > Focus ring): a [RaftFocusRing.Gap] band of [gap] (the
@@ -399,7 +400,8 @@ internal fun raftActiveStickerLook(
  * [pressed], and the 1.5dp edge inside the box, which is always drawn (transparent at
  * rest). [focused] adds the focus ring outside the edge, under the die-cut edge. Pad the
  * content by [RaftStroke.Control] or more: the edge is drawn inside the box. [overlay]
- * (from [rememberRaftStateOverlay]) draws hover and press in place of [pressed].
+ * (from [rememberRaftStateOverlay]) draws hover and press in place of [pressed]. [edgeWidth]:
+ * [RaftStroke.StickerLabel] on a labeled sticker under 24dp (the @ marker).
  */
 internal fun Modifier.raftSticker(
     look: RaftStickerLook,
@@ -408,14 +410,15 @@ internal fun Modifier.raftSticker(
     focused: Boolean = false,
     colors: RaftUiThemeColors,
     overlay: State<Color>? = null,
+    edgeWidth: Dp = RaftStroke.Control,
 ): Modifier {
     val shape = RoundedCornerShape(radius)
     return this
         .raftFocusRing(focused, radius, colors)
-        .raftDieCutEdge(look.dieCut, radius)
+        .raftDieCutEdge(look.dieCut, radius, edgeWidth)
         .background(look.fill, shape)
         .then(if (overlay != null) Modifier.raftStateOverlay(overlay, shape) else Modifier.raftPressOverlay(pressed, look.pressOverlay, radius))
-        .border(RaftStroke.Control, look.edge, shape)
+        .border(edgeWidth, look.edge, shape)
 }
 
 /** The look with no sticker of its own (fill, edge, die-cut): something under it draws the sticker. */
