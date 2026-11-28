@@ -7344,4 +7344,18 @@
     <string name="task_handoff_reason_input_label">O que você está esperando de %1$s? (opcional)</string>
     <string name="task_handoff_reason_confirm">Passar para %1$s</string>
     <string name="task_handoff_reason_failed">Não foi possível atribuir a tarefa. Tente novamente.</string>
+    <string name="thread_action_card_blocked_archived">Este canal está arquivado, portanto suas ações não podem mais ser executadas.</string>
+    <string name="thread_action_card_blocked_guest">Convidados não podem executar ações de canal.</string>
+    <string name="thread_action_card_blocked_not_member">Entre em #%1$s para executar isto.</string>
+    <string name="thread_action_card_blocked_not_member_generic">Entre neste canal para executar isto.</string>
+    <string name="thread_action_card_blocked_need_create_agents">Você precisa da permissão Criar agentes — peça a um proprietário ou administrador do servidor para executar isto.</string>
+    <string name="thread_action_card_blocked_owner_only">Apenas um proprietário pode adicionar assentos.</string>
+    <string name="thread_action_card_blocked_own_request">Você enviou isto; cabe à outra pessoa agir.</string>
+    <string name="channel_add_members_title">Adicionar membros</string>
+    <string name="channel_add_members_target_channel_suffix">— canal de destino</string>
+    <string name="channel_add_members_unknown_channel">(canal desconhecido)</string>
+    <string name="channel_add_members_nothing_to_add">Todos os sugeridos pelo agente já são membros deste canal. Nada a adicionar.</string>
+    <string name="channel_add_members_remove_from_list">Remover %1$s da lista</string>
+    <string name="channel_add_members_submit_one">Adicionar %1$d membro</string>
+    <string name="channel_add_members_submit_other">Adicionar %1$d membros</string>
 </resources>

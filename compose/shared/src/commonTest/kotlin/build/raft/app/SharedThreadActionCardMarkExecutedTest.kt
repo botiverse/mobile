@@ -145,7 +145,15 @@ class SharedThreadActionCardMarkExecutedTest {
 
             val committed =
                 assertIs<DataResult.Content<ThreadActionCard>>(
-                    dataSource.commitThreadActionCard(store.state.value.payload, "m-card", prepared),
+                    dataSource.commitChannelCreateActionCardFromDialog(
+                        messageId = "m-card",
+                        card = prepared,
+                        name = prepared.name,
+                        description = prepared.description,
+                        visibility = prepared.visibility ?: "public",
+                        agentMemberIds = prepared.initialAgents,
+                        userMemberIds = prepared.initialHumans,
+                    ),
                     case,
                 )
             // ThreadPage applies what the commit returns.

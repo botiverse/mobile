@@ -104,7 +104,13 @@ internal class ThreadActionCardCommands(
         val coordinator = createAgentCoordinator
             ?: return DataResult.Error(ScreenError(code = "action_card_coordinator_missing", retryable = false))
 
-        val created = coordinator.createAgent(submit.toCreateAgentRequest())
+        val created =
+            coordinator.createAgent(
+                submit.toCreateAgentRequest().copy(
+                    actionCardMessageId = messageId,
+                    actionCardConfirmationVersion = card.confirmationVersion,
+                )
+            )
         return when (created) {
             is DataResult.Content -> {
                 val resultName = created.data.name.takeIf { it.isNotBlank() } ?: submit.name
@@ -144,9 +150,9 @@ internal class ThreadActionCardCommands(
             card.isAgentMigrateAction() ->
                 DataResult.Error(ScreenError(code = "action_card_agent_migrate_dialog_required", retryable = false))
             card.type.equals("channel:create", ignoreCase = true) ->
-                commitChannelCreateActionCard(messageId, card, onChannelCreated)
+                DataResult.Error(ScreenError(code = "action_card_channel_create_dialog_required", retryable = false))
             card.type.equals("channel:add_member", ignoreCase = true) ->
-                commitChannelAddMembersActionCard(payload, messageId, card)
+                DataResult.Error(ScreenError(code = "action_card_add_members_dialog_required", retryable = false))
             card.type.equals("integration:approve_agent_login", ignoreCase = true) ->
                 executeInlineThreadActionCard(messageId, card)
             // web InstallAppCardDialog: runs only from the confirmation of the bound set.
@@ -576,15 +582,20 @@ internal class ThreadActionCardCommands(
         }
     }
 
-    private suspend fun commitChannelCreateActionCard(
+    suspend fun commitChannelCreateActionCardFromDialog(
         messageId: String,
         card: ThreadActionCard,
-        onChannelCreated: (HomeChannelRow) -> Unit,
+        name: String,
+        description: String?,
+        visibility: String,
+        agentMemberIds: List<String>,
+        userMemberIds: List<String>,
+        onChannelCreated: (HomeChannelRow) -> Unit = {},
     ): DataResult<ThreadActionCard> {
         if (!card.type.equals("channel:create", ignoreCase = true)) {
             return DataResult.Error(ScreenError(code = "action_card_unsupported", retryable = false))
         }
-        val channelName = card.name.trim()
+        val channelName = name.trim()
         if (channelName.isBlank()) {
             return DataResult.Error(ScreenError(code = "action_card_channel_name_missing", retryable = false))
         }
@@ -594,57 +605,66 @@ internal class ThreadActionCardCommands(
         val actionsApi =
             actionCardsApiClient
                 ?: return DataResult.Error(ScreenError(code = "action_card_actions_api_missing", retryable = false))
-        return when (
-            val created =
-                repository.createChannel(
-                    CreateChannelRequest(
-                        name = channelName,
-                        description = card.description?.trim()?.takeIf { it.isNotBlank() },
-                        visibility = card.visibility?.trim()?.takeIf { it.isNotBlank() } ?: "public",
-                        agentMemberIds = card.initialAgents.cleanActionCardIds(),
-                        userMemberIds = card.initialHumans.cleanActionCardIds()
+        val result =
+            when (
+                val created =
+                    repository.createChannel(
+                        CreateChannelRequest(
+                            name = channelName,
+                            description = description?.trim()?.takeIf { it.isNotBlank() },
+                            visibility = visibility.trim().takeIf { it.isNotBlank() } ?: "public",
+                            agentMemberIds = agentMemberIds.cleanActionCardIds(),
+                            userMemberIds = userMemberIds.cleanActionCardIds(),
+                            actionCardMessageId = messageId,
+                            actionCardConfirmationVersion = card.confirmationVersion,
+                        )
                     )
-                )
-        ) {
-            is DataResult.Content -> {
-                val channel = created.data.channel
-                onChannelCreated(channel)
-                val createdChannelId = channel.channelId?.value ?: channel.threadId.value
-                val createdChannelName = channel.name.takeIf { it.isNotBlank() } ?: channelName
-                val executedCard = card.withExecutedChannel(id = createdChannelId, name = createdChannelName)
-                markThreadActionCardExecuted(
-                    actionsApi = actionsApi,
-                    messageId = messageId,
-                    body =
-                        buildMarkChannelActionExecutedBody(
-                            channelId = createdChannelId,
-                            channelName = createdChannelName,
-                            expectedConfirmationVersion = card.confirmationVersion
-                        ),
-                    executedCard = executedCard
-                )
+            ) {
+                is DataResult.Content -> {
+                    val channel = created.data.channel
+                    onChannelCreated(channel)
+                    val createdChannelId = channel.channelId?.value ?: channel.threadId.value
+                    val createdChannelName = channel.name.takeIf { it.isNotBlank() } ?: channelName
+                    val executedCard = card.withExecutedChannel(id = createdChannelId, name = createdChannelName)
+                    markThreadActionCardExecuted(
+                        actionsApi = actionsApi,
+                        messageId = messageId,
+                        body =
+                            buildMarkChannelActionExecutedBody(
+                                channelId = createdChannelId,
+                                channelName = createdChannelName,
+                                expectedConfirmationVersion = card.confirmationVersion
+                            ),
+                        executedCard = executedCard
+                    )
+                }
+                is DataResult.Empty ->
+                    DataResult.Error(ScreenError(code = "channel_create_empty", retryable = true))
+                is DataResult.Error -> created
+                is DataResult.NoPermission -> created
             }
-            is DataResult.Empty ->
-                DataResult.Error(ScreenError(code = "channel_create_empty", retryable = true))
-            is DataResult.Error -> created
-            is DataResult.NoPermission -> created
-        }
+        noteActionCardApproved(result)
+        return result
     }
 
-    private suspend fun commitChannelAddMembersActionCard(
+    suspend fun commitChannelAddMembersActionCardFromDialog(
         payload: RaftThreadScreenPayload,
         messageId: String,
-        card: ThreadActionCard
+        card: ThreadActionCard,
+        targetChannelId: String,
+        targetChannelName: String?,
+        selectedHumanIds: List<String>,
+        selectedAgentIds: List<String>,
     ): DataResult<ThreadActionCard> {
         if (!card.type.equals("channel:add_member", ignoreCase = true)) {
             return DataResult.Error(ScreenError(code = "action_card_unsupported", retryable = false))
         }
-        val targetChannelId =
-            card.channel?.trim()?.takeIf { it.isNotBlank() }
-                ?: payload.sourceThreadId?.takeIf { it.isNotBlank() }
-                ?: return DataResult.Error(ScreenError(code = "action_card_channel_missing", retryable = false))
-        val humanIds = card.humans.cleanActionCardIds()
-        val agentIds = card.agents.cleanActionCardIds()
+        val cleanChannelId = targetChannelId.trim()
+        if (cleanChannelId.isBlank()) {
+            return DataResult.Error(ScreenError(code = "action_card_channel_missing", retryable = false))
+        }
+        val humanIds = selectedHumanIds.cleanActionCardIds()
+        val agentIds = selectedAgentIds.cleanActionCardIds()
         if (humanIds.isEmpty() && agentIds.isEmpty()) {
             return DataResult.Error(ScreenError(code = "action_card_members_missing", retryable = false))
         }
@@ -654,18 +674,16 @@ internal class ThreadActionCardCommands(
         val actionsApi =
             actionCardsApiClient
                 ?: return DataResult.Error(ScreenError(code = "action_card_actions_api_missing", retryable = false))
-        val channelId = ChannelId(targetChannelId)
+        val channelId = ChannelId(cleanChannelId)
         val serverId = readSession()?.currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)
 
-        // task #352 (Web #7209): ONE atomic batch instead of per-member loops. The
-        // server dedupes and validates the whole batch, rolling back on any failure,
-        // so there is no partial success and we never accumulate a half-applied set
-        // here. `alreadyMembers`-only is a success (idempotent re-send).
         val batchRequest =
             AddChannelMembersBatchRequest(
                 channelId = channelId,
                 userIds = humanIds.map(::MemberId),
-                agentIds = agentIds.map(::MemberId)
+                agentIds = agentIds.map(::MemberId),
+                actionCardMessageId = messageId,
+                actionCardConfirmationVersion = card.confirmationVersion,
             )
         val batchResult =
             if (serverMembersStore != null && serverId != null) {
@@ -684,34 +702,34 @@ internal class ThreadActionCardCommands(
             is DataResult.Error -> return batchResult
             is DataResult.NoPermission -> return batchResult
         }
-        // `added` may be empty when every requested member was ALREADY present: the
-        // server contract defines that as an idempotent SUCCESS (added:[] with the
-        // ids under alreadyMembers), so we must NOT fail the action card here. The
-        // card still advances to executed; only the recorded added-ids stay empty.
         val channelName =
-            payload.title.takeIf { targetChannelId == payload.sourceThreadId && it.isNotBlank() }
+            targetChannelName?.trim()?.takeIf { it.isNotBlank() }
+                ?: payload.title.takeIf { cleanChannelId == payload.sourceThreadId && it.isNotBlank() }
                 ?: card.resultChannelName?.takeIf { it.isNotBlank() }
-                ?: targetChannelId
+                ?: cleanChannelId
         val executedCard =
             card.withExecutedChannelMembers(
-                channelId = targetChannelId,
+                channelId = cleanChannelId,
                 channelName = channelName,
                 addedHumanIds = addedHumans,
                 addedAgentIds = addedAgents
             )
-        return markThreadActionCardExecuted(
-            actionsApi = actionsApi,
-            messageId = messageId,
-            body =
-                buildMarkChannelMembersActionExecutedBody(
-                    channelId = targetChannelId,
-                    channelName = channelName,
-                    addedHumanIds = addedHumans,
-                    addedAgentIds = addedAgents,
-                    expectedConfirmationVersion = card.confirmationVersion
-                ),
-            executedCard = executedCard
-        )
+        val result =
+            markThreadActionCardExecuted(
+                actionsApi = actionsApi,
+                messageId = messageId,
+                body =
+                    buildMarkChannelMembersActionExecutedBody(
+                        channelId = cleanChannelId,
+                        channelName = channelName,
+                        addedHumanIds = addedHumans,
+                        addedAgentIds = addedAgents,
+                        expectedConfirmationVersion = card.confirmationVersion
+                    ),
+                executedCard = executedCard
+            )
+        noteActionCardApproved(result)
+        return result
     }
 
     /**

@@ -39,7 +39,9 @@ import build.raft.app.data.ActionCardSpecButton
 import build.raft.app.data.ActionCardSpecCard
 import build.raft.app.data.ActionCardSpecEntityKind
 import build.raft.app.data.ActionCardSpecEntityRef
+import build.raft.app.data.ActionCardSpecIntent
 import build.raft.app.data.ActionCardSpecMsg
+import build.raft.app.data.ThreadActionCardBlockedReason
 import androidx.compose.runtime.LaunchedEffect
 import build.raft.app.data.ActionCardSpecContent
 import build.raft.app.data.ActionCardSpecDisplayElement
@@ -115,6 +117,8 @@ internal data class ThreadActionCardSpecHost(
     val evaluateMigrateAgentAccess: (ThreadActionCard) -> AgentMigrateCardAccess? = { null },
     /** Permission evaluation for `channel:invite_external` cards (web `actionCardCommon.tsx` `capabilities.federateChannels`). */
     val evaluateInviteExternalAccess: (ThreadActionCard) -> InviteExternalCardAccess? = { null },
+    /** Unified permission/read-only gate evaluation for live action cards (web `useActionCardAccess`). */
+    val evaluateCardAccess: (ThreadActionCard) -> ThreadActionCardBlockedReason? = { null },
     /** Server feature flag `mcp_personal_accounts` (`#wg-mobile-sync:#228`): mounts native Connect card account choice. */
     val mcpPersonalAccountsEnabled: Boolean = false,
     /** Collaborator driving `integration:connect_mcp` native account choice when [mcpPersonalAccountsEnabled] is true. */
@@ -344,9 +348,21 @@ internal fun ThreadActionCardSpecView(
         } else {
             null
         }
+    val requesterUserId = effectiveCard.requesterUserId
+    val isOwnRequest =
+        requesterUserId != null &&
+            host.viewerUserId != null &&
+            requesterUserId.trim().equals(host.viewerUserId.trim(), ignoreCase = true)
+    val hostBlockedReason =
+        if (!effectiveDone && !effectiveCard.hasEnded) {
+            host.evaluateCardAccess(effectiveCard)
+        } else {
+            null
+        }
     val blockedReason =
         when {
             effectiveDone || effectiveCard.hasEnded -> null
+            hostBlockedReason != null -> hostBlockedReason.localizedActionCardBlockedReason(effectiveCard)
             effectiveCard.sourceServerId != null && viewerServerId != null && effectiveCard.sourceServerId != viewerServerId ->
                 effectiveCard.targetServerName?.let { stringResource(Res.string.thread_action_card_blocked_target_server, it) }
                     ?: stringResource(Res.string.thread_action_card_blocked_source_workspace)
@@ -359,6 +375,8 @@ internal fun ThreadActionCardSpecView(
                 stringResource(Res.string.thread_action_card_prepared_request_waiting, preparedRequestAddresseeName.orEmpty())
             inviteExternalAccess != null && !inviteExternalAccess.canInvite ->
                 stringResource(Res.string.thread_action_card_blocked_need_federate_channels)
+            isOwnRequest ->
+                stringResource(Res.string.thread_action_card_blocked_own_request)
             else -> null
         }
     val endedLine = if (pastFree != null) null else effectiveCard.actionCardEndedLine()
@@ -406,11 +424,6 @@ internal fun ThreadActionCardSpecView(
     val questionLayout = remember(rendered, effectiveCard) { effectiveCard.questionCardLayout(rendered) }
     val question = questionLayout?.let { rememberQuestionCardWords(messageId, effectiveCard, rendered, askerName, displayLocale, record) }
     val singleQuestion = question?.single == true
-    val requesterUserId = effectiveCard.requesterUserId
-    val isOwnRequest =
-        requesterUserId != null &&
-            host.viewerUserId != null &&
-            requesterUserId.trim().equals(host.viewerUserId.trim(), ignoreCase = true)
     // Only the person asked (or anyone, on a card for anyone) may answer; only the named person may decide a request card (RFC 085 §4.2).
     val canOperate =
         commitEnabled &&
@@ -423,6 +436,7 @@ internal fun ThreadActionCardSpecView(
             effectiveCard.resultKind == "external-invites" &&
             effectiveCard.resultAddresses == 0
     val stripPreparedRequestButtons = isPreparedRequest && !canOperate
+    val stripUpgradeAndSeatsButtons = !canOperate
     val showMcpConnectFooter =
         effectiveCard.isConnectMcpAction() &&
             host.mcpPersonalAccountsEnabled &&
@@ -430,11 +444,12 @@ internal fun ThreadActionCardSpecView(
             !effectiveCard.isExecuted &&
             !effectiveCard.hasEnded
     val shown =
-        remember(rendered, inline, questionLayout, singleQuestion, stripPreparedRequestButtons, hideZeroExternalInviteResult, pastFree != null, showMcpConnectFooter) {
+        remember(rendered, inline, questionLayout, singleQuestion, stripPreparedRequestButtons, stripUpgradeAndSeatsButtons, hideZeroExternalInviteResult, pastFree != null, showMcpConnectFooter) {
             val body = if (inline == null) rendered.spec else rendered.spec.withoutInlineQuestions(inline)
             val layoutBody = if (questionLayout == QuestionCardLayout.SlimCard) body.withoutSlimQuestionRows(singleQuestion) else body
             val withoutAddressed = if (stripPreparedRequestButtons) layoutBody.withoutAddressedCardActionButtons() else layoutBody
-            val finalSpec = if (showMcpConnectFooter) withoutAddressed.withoutMcpConnectLoginNotice() else withoutAddressed
+            val withoutBillingActions = if (stripUpgradeAndSeatsButtons) withoutAddressed.withoutUpgradeAndSeatsButtons() else withoutAddressed
+            val finalSpec = if (showMcpConnectFooter) withoutBillingActions.withoutMcpConnectLoginNotice() else withoutBillingActions
             rendered.copy(
                 spec = finalSpec,
                 result = if (hideZeroExternalInviteResult || pastFree != null) null else rendered.result,
@@ -730,6 +745,56 @@ internal fun ActionCardSpecTree.withoutAddressedCardActionButtons(): ActionCardS
     withoutElements { _, node ->
         node is ActionCardSpecButton &&
             (node.action is ActionCardSpecAction.OpenForm || node.action is ActionCardSpecAction.Execute)
+    }
+
+/**
+ * Drops `upgrade_dialog` and `add_seats` buttons when the viewer cannot operate the card (web
+ * `ActionCardSpecCard` `withoutButtons`, e.g., non-owner viewing `seats:add` or own request).
+ */
+internal fun ActionCardSpecTree.withoutUpgradeAndSeatsButtons(): ActionCardSpecTree =
+    withoutElements { _, node ->
+        val openAction = (node as? ActionCardSpecButton)?.action as? ActionCardSpecAction.Open
+        openAction != null &&
+            (openAction.intent == ActionCardSpecIntent.UpgradeDialog || openAction.intent == ActionCardSpecIntent.AddSeats)
+    }
+
+@Composable
+internal fun ThreadActionCardBlockedReason.localizedActionCardBlockedReason(card: ThreadActionCard): String =
+    when (this) {
+        is ThreadActionCardBlockedReason.TargetServer ->
+            stringResource(Res.string.thread_action_card_blocked_target_server, serverName)
+        ThreadActionCardBlockedReason.SourceWorkspace ->
+            stringResource(Res.string.thread_action_card_blocked_source_workspace)
+        ThreadActionCardBlockedReason.Archived ->
+            stringResource(Res.string.thread_action_card_blocked_archived)
+        ThreadActionCardBlockedReason.Guest ->
+            stringResource(Res.string.thread_action_card_blocked_guest)
+        is ThreadActionCardBlockedReason.NotMember -> {
+            val name = channelName?.takeIf { it.isNotBlank() }
+            if (name != null) {
+                stringResource(Res.string.thread_action_card_blocked_not_member, name)
+            } else {
+                stringResource(Res.string.thread_action_card_blocked_not_member_generic)
+            }
+        }
+        ThreadActionCardBlockedReason.NeedCreateAgents ->
+            stringResource(Res.string.thread_action_card_blocked_need_create_agents)
+        is ThreadActionCardBlockedReason.NeedMigrateAgents ->
+            stringResource(
+                Res.string.thread_action_card_blocked_need_migrate_agents,
+                agentName ?: stringResource(Res.string.thread_agent_typing_agent_fallback),
+            )
+        ThreadActionCardBlockedReason.NeedFederateChannels ->
+            stringResource(Res.string.thread_action_card_blocked_need_federate_channels)
+        ThreadActionCardBlockedReason.OwnerOnly ->
+            stringResource(Res.string.thread_action_card_blocked_owner_only)
+        is ThreadActionCardBlockedReason.PreparedRequestWaiting ->
+            stringResource(
+                Res.string.thread_action_card_prepared_request_waiting,
+                addresseeName ?: card.localizedAddresseeName(),
+            )
+        ThreadActionCardBlockedReason.OwnRequest ->
+            stringResource(Res.string.thread_action_card_blocked_own_request)
     }
 
 /**

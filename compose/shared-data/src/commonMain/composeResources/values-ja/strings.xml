@@ -7345,4 +7345,18 @@
     <string name="task_handoff_reason_input_label">%1$s に何を待っていますか？（任意）</string>
     <string name="task_handoff_reason_confirm">%1$s に渡す</string>
     <string name="task_handoff_reason_failed">タスクを割り当てられませんでした。もう一度お試しください。</string>
+    <string name="thread_action_card_blocked_archived">このチャンネルはアーカイブされているため、アクションを実行できません。</string>
+    <string name="thread_action_card_blocked_guest">ゲストはチャンネルのアクションを実行できません。</string>
+    <string name="thread_action_card_blocked_not_member">実行するには #%1$s に参加してください。</string>
+    <string name="thread_action_card_blocked_not_member_generic">実行するにはこのチャンネルに参加してください。</string>
+    <string name="thread_action_card_blocked_need_create_agents">エージェント作成権限が必要です。サーバーのオーナーまたは管理者に依頼してください。</string>
+    <string name="thread_action_card_blocked_owner_only">シートを追加できるのはオーナーのみです。</string>
+    <string name="thread_action_card_blocked_own_request">自分が送信したリクエストです。相手が操作する必要があります。</string>
+    <string name="channel_add_members_title">メンバーを追加</string>
+    <string name="channel_add_members_target_channel_suffix">— 対象チャンネル</string>
+    <string name="channel_add_members_unknown_channel">（不明なチャンネル）</string>
+    <string name="channel_add_members_nothing_to_add">エージェントが提案したメンバーは全員すでにこのチャンネルに参加しています。</string>
+    <string name="channel_add_members_remove_from_list">%1$s を追加リストから削除</string>
+    <string name="channel_add_members_submit_one">%1$d 人のメンバーを追加</string>
+    <string name="channel_add_members_submit_other">%1$d 人のメンバーを追加</string>
 </resources>

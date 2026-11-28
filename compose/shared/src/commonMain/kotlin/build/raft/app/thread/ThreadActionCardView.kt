@@ -88,11 +88,12 @@ internal fun ThreadActionCardView(
     val pendingLabel = card.localizedActionCardPendingLabel()
     val properties = card.localizedActionCardProperties()
     // web `isActionCardReadOnlyInServer`: a card prepared on another server runs only there.
+    val specHost = LocalThreadActionCardSpecHost.current
     val viewerServerId = LocalThreadViewerServerId.current
     val pastFree =
         card.upgradeCardPastFreeLine(
             viewerServerId = viewerServerId,
-            currentServerPlan = LocalThreadActionCardSpecHost.current.currentServerPlan,
+            currentServerPlan = specHost.currentServerPlan,
         )
     val effectiveDone = card.isExecuted || pastFree != null
     val doneLine =
@@ -110,12 +111,20 @@ internal fun ThreadActionCardView(
     // Expired (wire state, or past `expiresAt` as the caller drew it) or withdrawn: ended, folded, no button.
     val ended = !effectiveDone && card.hasEnded
     val endedLine = if (pastFree != null) null else card.actionCardEndedLine()
+    val hostBlockedReason = if (!effectiveDone && !ended) specHost.evaluateCardAccess(card) else null
+    val requesterUserId = card.requesterUserId
+    val isOwnRequest =
+        requesterUserId != null &&
+            specHost.viewerUserId != null &&
+            requesterUserId.trim().equals(specHost.viewerUserId.trim(), ignoreCase = true)
     val blockedReason =
         when {
             effectiveDone || ended -> null
+            hostBlockedReason != null -> hostBlockedReason.localizedActionCardBlockedReason(card)
             card.sourceServerId != null && viewerServerId != null && card.sourceServerId != viewerServerId ->
                 card.targetServerName?.let { stringResource(Res.string.thread_action_card_blocked_target_server, it) }
                     ?: stringResource(Res.string.thread_action_card_blocked_source_workspace)
+            isOwnRequest -> stringResource(Res.string.thread_action_card_blocked_own_request)
             else -> null
         }
     val viewOnly = !effectiveDone && !ended && (!commitEnabled || blockedReason != null)

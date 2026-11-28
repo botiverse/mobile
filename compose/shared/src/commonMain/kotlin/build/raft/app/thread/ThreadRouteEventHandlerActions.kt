@@ -66,6 +66,12 @@ internal fun ThreadRouteEventHandler.handleCommitActionCard(itemId: String): Uni
                     // Expired (by state, or past `expiresAt` on this clock) or withdrawn: no run, and no
                     // create-agent / create-channel / add-members dialog (they create, then mark it executed).
                     if (threadActionCardCommitBlockedByEnd(actionCard, defaultNowMillis())) return@ThreadPageContent
+                    // Unified web permission/read-only gate (cross-server, archived, guest, outside carrier,
+                    // admin/owner, addressee, own request): blocks reconfirm, feedback, install, and dialogs too.
+                    if (actionCardSpecHost.evaluateCardAccess(actionCard) != null) {
+                        bridge.log("thread_action_card_commit_blocked type=${actionCard.type}")
+                        return@ThreadPageContent
+                    }
                     // A reconfirm card's button reconfirms it (back to prepared), whatever its type.
                     if (actionCard.needsReconfirmation) {
                         pendingActionCardIds = pendingActionCardIds + itemId
@@ -132,6 +138,22 @@ internal fun ThreadRouteEventHandler.handleCommitActionCard(itemId: String): Uni
                     if (actionCard.isAgentMigrateAction()) {
                         migrateAgentDialogState =
                             ThreadMigrateAgentActionDialogState(
+                                messageId = itemId,
+                                card = actionCard,
+                            )
+                        return@ThreadPageContent
+                    }
+                    if (actionCard.type.equals("channel:create", ignoreCase = true)) {
+                        channelActionDialogStates.createChannel.value =
+                            ThreadCreateChannelActionDialogState(
+                                messageId = itemId,
+                                card = actionCard,
+                            )
+                        return@ThreadPageContent
+                    }
+                    if (actionCard.type.equals("channel:add_member", ignoreCase = true)) {
+                        channelActionDialogStates.addMembers.value =
+                            ThreadAddMembersActionDialogState(
                                 messageId = itemId,
                                 card = actionCard,
                             )

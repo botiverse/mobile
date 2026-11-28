@@ -11,6 +11,7 @@ import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.base.BridgeModule
 import build.raft.app.compat.pager.Pager
 import build.raft.app.data.DataResult
+import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.RaftManagedMcpConnectApiClient
 import build.raft.app.data.RaftManagedMcpConnectNetworkApi
 import build.raft.app.data.RaftNetworkClient
@@ -25,7 +26,10 @@ import build.raft.app.data.SharedHomeState
 import build.raft.app.data.SharedServerMembersEntry
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.ThreadActionCardHandledBy
+import build.raft.app.data.evaluateThreadActionCardAccess
 import build.raft.app.data.featureFlagClientOs
+import build.raft.app.data.isAgentMigrateAction
+import build.raft.app.data.isInviteExternalAction
 import build.raft.app.data.raftAppActionCardCapabilities
 import build.raft.app.model.ServerId
 import build.raft.app.settings.currentServerSummary
@@ -51,6 +55,7 @@ internal class ThreadRouteActionCards(
     val actionCardSpecStore: ThreadActionCardSpecStore,
     val actionCardSpecStateHolder: State<ThreadActionCardSpecDialogs>,
     val actionCardSpecHost: ThreadActionCardSpecHost,
+    val channelActionDialogStates: ThreadChannelActionDialogStates = ThreadChannelActionDialogStates(),
 )
 
 /**
@@ -204,11 +209,78 @@ internal fun rememberThreadRouteActionCards(
                 onApproved = RaftRatingPrompt::onActionCardApproved,
             )
         }
+    val channelActionDialogStates = remember(threadInstanceKey) { ThreadChannelActionDialogStates() }
     val currentServerPlan =
         remember(currentSession, currentServerId) {
             val sid = currentServerId?.trim()?.takeIf { it.isNotEmpty() }
             sid?.let { id -> currentSession?.servers?.firstOrNull { it.id == id }?.plan }
                 ?: currentSession?.currentServerSummary()?.plan
+        }
+    val viewerServerRole =
+        remember(currentSession, currentServerId) {
+            val sid = currentServerId?.trim()?.takeIf { it.isNotEmpty() }
+            sid?.let { id -> currentSession?.servers?.firstOrNull { it.id == id }?.role }
+                ?: currentSession?.currentServerSummary()?.role
+        }
+    val carrierChannelId =
+        renderedThread.parentChannelId?.takeIf { renderedThread.surfaceKind == RaftThreadSurfaceKind.ReplyThread && it.isNotBlank() }
+            ?: renderedThread.sourceThreadId?.takeIf { it.isNotBlank() }
+            ?: renderedThread.streamChannelId?.takeIf { it.isNotBlank() }
+    val carrierIsLounge =
+        remember(sharedHomeState.content, currentServerId, carrierChannelId) {
+            val id = carrierChannelId ?: return@remember false
+            if (RaftAgentLounges.lounge(currentServerId, id) != null) return@remember true
+            val snapshot = (sharedHomeState.content as? SharedHomeContentState.Content)?.baseSnapshot ?: return@remember false
+            snapshot.directMessages.any { it.lounge?.channelId?.value == id }
+        }
+    val carrierIsDirectMessage =
+        renderedThread.surfaceKind == RaftThreadSurfaceKind.DirectMessage ||
+            (renderedThread.surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
+                (renderedThread.parentSurfaceKind == RaftThreadSurfaceKind.DirectMessage ||
+                    renderedThread.parentChannelKind?.trim()?.lowercase() == "dm"))
+    val carrierChannelName =
+        remember(sharedHomeState.content, renderedThread.surfaceKind, renderedThread.title, carrierChannelId) {
+            if (renderedThread.surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
+                val id = carrierChannelId ?: return@remember null
+                val snapshot = (sharedHomeState.content as? SharedHomeContentState.Content)?.baseSnapshot
+                snapshot?.channels?.firstOrNull { it.channelId.value == id || it.threadId.value == id }?.name?.takeIf { it.isNotBlank() }
+            } else {
+                renderedThread.title.takeIf { it.isNotBlank() }
+            }
+        }
+    val latestCarrierArchived by rememberUpdatedState(renderedThread.channelArchived)
+    val latestCarrierJoined by rememberUpdatedState(renderedThread.joined)
+    val latestCarrierChannelName by rememberUpdatedState(carrierChannelName)
+    val latestCarrierIsDm by rememberUpdatedState(carrierIsDirectMessage)
+    val latestCarrierIsLounge by rememberUpdatedState(carrierIsLounge)
+    val latestServerMembers by rememberUpdatedState(threadServerMembersEntry.members)
+    val evaluateCardAccess: (build.raft.app.data.ThreadActionCard) -> build.raft.app.data.ThreadActionCardBlockedReason? =
+        remember(currentServerId, currentSession?.user?.id, viewerServerRole, evaluateMigrateAgentAccess, evaluateInviteExternalAccess) {
+            { card ->
+                val migrateAccess = if (card.isAgentMigrateAction()) evaluateMigrateAgentAccess(card) else null
+                val inviteAccess = if (card.isInviteExternalAction()) evaluateInviteExternalAccess(card) else null
+                val addresseeId = card.questionAddresseeUserId?.trim()?.takeIf { it.isNotEmpty() }
+                val addresseeName =
+                    addresseeId?.let { id ->
+                        latestServerMembers.firstOrNull { it.id.value == id }?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+                    } ?: card.questionAddresseeHandle?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
+                evaluateThreadActionCardAccess(
+                    card = card,
+                    viewerServerId = currentServerId,
+                    viewerUserId = currentSession?.user?.id,
+                    viewerServerRole = viewerServerRole,
+                    carrierArchived = latestCarrierArchived,
+                    carrierJoined = latestCarrierJoined,
+                    carrierIsDirectMessage = latestCarrierIsDm,
+                    carrierIsLounge = latestCarrierIsLounge,
+                    carrierChannelName = latestCarrierChannelName,
+                    canMigrateAgent = migrateAccess?.canMigrate,
+                    migrateAgentName = migrateAccess?.agentName,
+                    canFederateChannels = inviteAccess?.canInvite,
+                    preparedRequestAddressedToViewer = card.preparedRequestAddressedToViewer(currentSession?.user?.id),
+                    preparedRequestAddresseeName = addresseeName,
+                )
+            }
         }
     // Not keyed on the store's state: each card selects its own slice of it.
     val actionCardSpecHost =
@@ -219,6 +291,7 @@ internal fun rememberThreadRouteActionCards(
             currentServerPlan,
             evaluateMigrateAgentAccess,
             evaluateInviteExternalAccess,
+            evaluateCardAccess,
             mcpPersonalAccountsEnabled,
             mcpConnectCardHost,
             bridge,
@@ -250,6 +323,7 @@ internal fun rememberThreadRouteActionCards(
                 },
                 evaluateMigrateAgentAccess = evaluateMigrateAgentAccess,
                 evaluateInviteExternalAccess = evaluateInviteExternalAccess,
+                evaluateCardAccess = evaluateCardAccess,
                 mcpPersonalAccountsEnabled = mcpPersonalAccountsEnabled,
                 mcpConnectCardHost = mcpConnectCardHost,
                 resolveHandledByOpen = { cardMessageId, handledBy ->
@@ -285,6 +359,7 @@ internal fun rememberThreadRouteActionCards(
         actionCardSpecStore = actionCardSpecStore,
         actionCardSpecStateHolder = actionCardSpecStateHolder,
         actionCardSpecHost = actionCardSpecHost,
+        channelActionDialogStates = channelActionDialogStates,
     )
 }
 

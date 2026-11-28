@@ -7344,4 +7344,18 @@
     <string name="task_handoff_reason_input_label">Чего вы ждёте от %1$s? (необязательно)</string>
     <string name="task_handoff_reason_confirm">Передать: %1$s</string>
     <string name="task_handoff_reason_failed">Не удалось назначить задачу. Попробуйте ещё раз.</string>
+    <string name="thread_action_card_blocked_archived">Этот канал архивирован, поэтому его действия больше нельзя выполнить.</string>
+    <string name="thread_action_card_blocked_guest">Гости не могут выполнять действия канала.</string>
+    <string name="thread_action_card_blocked_not_member">Вступите в #%1$s, чтобы выполнить это.</string>
+    <string name="thread_action_card_blocked_not_member_generic">Вступите в этот канал, чтобы выполнить это.</string>
+    <string name="thread_action_card_blocked_need_create_agents">Требуется право создания агентов — попросите владельца или администратора сервера выполнить это.</string>
+    <string name="thread_action_card_blocked_owner_only">Добавлять места может только владелец.</string>
+    <string name="thread_action_card_blocked_own_request">Вы отправили этот запрос; действие должен выполнить другой участник.</string>
+    <string name="channel_add_members_title">Добавить участников</string>
+    <string name="channel_add_members_target_channel_suffix">— целевой канал</string>
+    <string name="channel_add_members_unknown_channel">(неизвестный канал)</string>
+    <string name="channel_add_members_nothing_to_add">Все предложенные агентом участники уже состоят в этом канале. Добавлять некого.</string>
+    <string name="channel_add_members_remove_from_list">Убрать %1$s из списка</string>
+    <string name="channel_add_members_submit_one">Добавить %1$d участника</string>
+    <string name="channel_add_members_submit_other">Добавить %1$d участников</string>
 </resources>

@@ -391,16 +391,52 @@ class SharedThreadStoreMembersAndActionCardsTest {
             val created = mutableListOf<String>()
 
             val result =
-                dataSource.commitThreadActionCard(
-                    basePayload(),
-                    "m-card",
-                    ThreadActionCard(type = "channel:create", name = "design-review"),
+                dataSource.commitChannelCreateActionCardFromDialog(
+                    messageId = "m-card",
+                    card = ThreadActionCard(type = "channel:create", name = "design-review"),
+                    name = "design-review",
+                    description = null,
+                    visibility = "public",
+                    agentMemberIds = emptyList(),
+                    userMemberIds = emptyList(),
                     onChannelCreated = { created += it.channelId.value },
                 )
 
             assertEquals(listOf("channel-created"), created, "mark $markCode")
             assertEquals(markCode == 200, result is DataResult.Content, "mark $markCode")
         }
+    }
+
+    @Test
+    fun channelCreateAndAddMemberActionCardsRequireDialogInsteadOfDirectCommit() = runTest {
+        val channelRepository = FakeChannelRepository()
+        val actionCardsApi = RecordingActionCardsApi()
+        val dataSource =
+            testSharedThreadDataSource(
+                storeScope = backgroundScope,
+                networkApi = FakeThreadApi(),
+                sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
+                channelRepository = channelRepository,
+                actionCardsApiClient = RaftIntegrationsActionsPushApiClient(actionCardsApi),
+            )
+        val createResult =
+            dataSource.commitThreadActionCard(
+                basePayload(),
+                "m-create",
+                ThreadActionCard(type = "channel:create", name = "design-review"),
+            )
+        val addResult =
+            dataSource.commitThreadActionCard(
+                basePayload(),
+                "m-add",
+                ThreadActionCard(type = "channel:add_member", humans = listOf("u2")),
+            )
+
+        assertEquals("action_card_channel_create_dialog_required", (createResult as DataResult.Error).error.code)
+        assertEquals("action_card_add_members_dialog_required", (addResult as DataResult.Error).error.code)
+        assertEquals(emptyList(), channelRepository.createRequests)
+        assertEquals(emptyList(), actionCardsApi.calls)
     }
 
     @Test
@@ -423,10 +459,20 @@ class SharedThreadStoreMembersAndActionCardsTest {
                 description = "Coordinate visual review.",
                 visibility = "private",
                 initialHumans = listOf("u2", "u2"),
-                initialAgents = listOf("agent-2")
+                initialAgents = listOf("agent-2"),
+                confirmationVersion = 2,
             )
 
-        val result = dataSource.commitThreadActionCard(basePayload(), "m-card", card)
+        val result =
+            dataSource.commitChannelCreateActionCardFromDialog(
+                messageId = "m-card",
+                card = card,
+                name = card.name,
+                description = card.description,
+                visibility = card.visibility ?: "public",
+                agentMemberIds = card.initialAgents,
+                userMemberIds = card.initialHumans,
+            )
         val executedCard = (result as DataResult.Content).data
 
         assertEquals(
@@ -436,7 +482,9 @@ class SharedThreadStoreMembersAndActionCardsTest {
                     description = "Coordinate visual review.",
                     visibility = "private",
                     agentMemberIds = listOf("agent-2"),
-                    userMemberIds = listOf("u2")
+                    userMemberIds = listOf("u2"),
+                    actionCardMessageId = "m-card",
+                    actionCardConfirmationVersion = 2,
                 )
             ),
             channelRepository.createRequests
@@ -447,7 +495,7 @@ class SharedThreadStoreMembersAndActionCardsTest {
         assertEquals("design-review", executedCard.resultName)
         assertEquals(
             listOf(
-                """POST actions/m-card/mark-executed body={"result":{"kind":"channel","id":"channel-created","name":"design-review","channelId":null,"channelName":null,"addedHumanIds":null,"addedAgentIds":null}}"""
+                """POST actions/m-card/mark-executed body={"result":{"kind":"channel","id":"channel-created","name":"design-review","channelId":null,"channelName":null,"addedHumanIds":null,"addedAgentIds":null},"expectedConfirmationVersion":2}"""
             ),
             actionCardsApi.calls
         )
