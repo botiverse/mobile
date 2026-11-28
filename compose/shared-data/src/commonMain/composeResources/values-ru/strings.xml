@@ -7399,4 +7399,11 @@
     <string name="markdown_mermaid_download_png">Скачать PNG</string>
     <string name="markdown_mermaid_download_svg">Скачать SVG</string>
     <string name="markdown_mermaid_png_create_error">Не удалось создать файл PNG.</string>
+    <string name="thread_attachment_diff_preview">Предпросмотр diff</string>
+    <string name="thread_attachment_meta_patch">Патч</string>
+    <string name="thread_attachment_diff_files_one">%1$d файл</string>
+    <string name="thread_attachment_diff_files_other">%1$d файлов</string>
+    <string name="thread_attachment_diff_hunks_one">%1$d фрагмент</string>
+    <string name="thread_attachment_diff_hunks_other">%1$d фрагментов</string>
+    <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
 </resources>

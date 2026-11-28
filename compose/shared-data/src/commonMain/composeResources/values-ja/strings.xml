@@ -7400,4 +7400,11 @@
     <string name="markdown_mermaid_download_png">PNG をダウンロード</string>
     <string name="markdown_mermaid_download_svg">SVG をダウンロード</string>
     <string name="markdown_mermaid_png_create_error">PNG ファイルを作成できませんでした。</string>
+    <string name="thread_attachment_diff_preview">差分プレビュー</string>
+    <string name="thread_attachment_meta_patch">パッチ</string>
+    <string name="thread_attachment_diff_files_one">%1$d 件のファイル</string>
+    <string name="thread_attachment_diff_files_other">%1$d 件のファイル</string>
+    <string name="thread_attachment_diff_hunks_one">%1$d 箇所の変更</string>
+    <string name="thread_attachment_diff_hunks_other">%1$d 箇所の変更</string>
+    <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
 </resources>
