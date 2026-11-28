@@ -2144,9 +2144,58 @@ internal fun MembersAgentProfileTab(
             // then Agent migration and Actions (both their own items of the detail list, see
             // MembersDetailContent). It has no "Created agents" section (that list lives on a
             // person's profile, HumanDetailPanel), so the agent profile does not render one either.
-            MembersAgentSkillsSection(detail)
+            MembersAgentSkillsSectionHost(
+                agentId = member.id,
+                detail = detail,
+                agentsApiClient = agentsApiClient,
+                sharedAgentDetailStore = sharedAgentDetailStore,
+            )
         }
     }
+}
+
+@Composable
+private fun MembersAgentSkillsSectionHost(
+    agentId: MemberId,
+    detail: AgentDetailSnapshot?,
+    agentsApiClient: build.raft.app.data.RaftAgentsApiClient?,
+    sharedAgentDetailStore: SharedAgentDetailStore?,
+) {
+    val skillsRetryScope = rememberCoroutineScope()
+    var skillsRetrying by remember(agentId) { mutableStateOf(false) }
+    val onRetrySkills: (() -> Unit)? =
+        if (agentsApiClient != null && sharedAgentDetailStore != null) {
+            {
+                if (!skillsRetrying) {
+                    skillsRetrying = true
+                    skillsRetryScope.launch {
+                        try {
+                            val nextSkills =
+                                when (val result = agentsApiClient.agentSkillsSnapshot(agentId)) {
+                                    is DataResult.Content -> result.data
+                                    else ->
+                                        build.raft.app.data.AgentSkillsSnapshot(
+                                            agentId = agentId,
+                                            state = build.raft.app.data.AgentSkillsState.LoadFailed,
+                                        )
+                                }
+                            sharedAgentDetailStore.dispatch(
+                                build.raft.app.data.SharedAgentDetailIntent.SetAgentSkills(agentId, nextSkills)
+                            )
+                        } finally {
+                            skillsRetrying = false
+                        }
+                    }
+                }
+            }
+        } else {
+            null
+        }
+    MembersAgentSkillsSection(
+        detail = detail,
+        skillsRetrying = skillsRetrying,
+        onRetrySkills = onRetrySkills,
+    )
 }
 
 /**

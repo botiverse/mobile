@@ -664,4 +664,68 @@ class AgentContextViewUiTest {
         onAllNodes(hasText("I am an admin", substring = true), useUnmergedTree = true).assertCountEquals(0)
         onAllNodes(hasText("future", substring = true), useUnmergedTree = true).assertCountEquals(0)
     }
+
+    @Test
+    fun toolbarRendersJumpTopEndAndTriggerButtons() = runRobolectricComposeUiTest {
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                AgentContextViewPanelSurface(
+                    request = sampleRequest,
+                    statusEntry = availableStatus,
+                    answer = AgentContextViewAnswer.Ok(sampleContext, rawJson = "{}"),
+                    viewedBy = null,
+                    retrying = false,
+                    isSidePanel = false,
+                    onClose = {},
+                    onRetry = {},
+                    onCopyRaw = {},
+                    onCopyText = {},
+                    onCopyCallId = {},
+                    timeContext = fixedTimeContext,
+                )
+            }
+        }
+        waitForIdle()
+        onNodeWithTag(AGENT_CONTEXT_JUMP_TOP_TAG).assertIsDisplayed().performClick()
+        onNodeWithTag(AGENT_CONTEXT_JUMP_END_TAG).assertIsDisplayed().performClick()
+        onNodeWithTag(AGENT_CONTEXT_JUMP_TRIGGER_TAG).assertIsDisplayed().performClick()
+    }
+
+    @Test
+    fun newerSessionFormatBannerRendersOpenComputerActionWhenAllowed() = runRobolectricComposeUiTest {
+        var openedComputerId: String? = null
+        var allowed by mutableStateOf(true)
+        val newerAnswer =
+            AgentContextViewAnswer.Failed(
+                reason = AgentContextViewFailureReason.NewerSessionFormat,
+                computer = AgentContextViewNamedRef("comp-42", "Studio Mac"),
+            )
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                AgentContextViewPanelSurface(
+                    request = sampleRequest,
+                    statusEntry = availableStatus,
+                    answer = newerAnswer,
+                    viewedBy = null,
+                    retrying = false,
+                    isSidePanel = false,
+                    onClose = {},
+                    onRetry = {},
+                    onCopyRaw = {},
+                    onCopyText = {},
+                    onCopyCallId = {},
+                    onOpenComputer = { openedComputerId = it },
+                    canOpenComputer = { allowed },
+                    timeContext = fixedTimeContext,
+                )
+            }
+        }
+        waitForIdle()
+        onNodeWithTag(AGENT_CONTEXT_PANEL_OPEN_COMPUTER_TAG).assertIsDisplayed().performClick()
+        assertEquals("comp-42", openedComputerId)
+
+        allowed = false
+        waitForIdle()
+        onAllNodesWithTag(AGENT_CONTEXT_PANEL_OPEN_COMPUTER_TAG).assertCountEquals(0)
+    }
 }
