@@ -500,6 +500,25 @@ class ThreadApiTest {
         }
     }
 
+    @Test
+    fun markChannelReadForwardsXRaftReadSeqHeader() = runBlocking {
+        val fake =
+            FakeThreadNetworkApi(
+                readResponseHeaders = mapOf("X-Raft-Read-Seq" to listOf("77")),
+            )
+        val api = RaftThreadApiClient(fake)
+
+        val toSeq = assertIs<ThreadApiResult.Success<Unit>>(api.markChannelReadToSeq("channel-1", 12L))
+        assertEquals(77L, toSeq.readSeq)
+
+        val readAll = assertIs<ThreadApiResult.Success<Unit>>(api.markChannelReadAll("channel-1"))
+        assertEquals(77L, readAll.readSeq)
+
+        val absentApi = RaftThreadApiClient(FakeThreadNetworkApi())
+        val withoutHeader = assertIs<ThreadApiResult.Success<Unit>>(absentApi.markChannelReadAll("channel-1"))
+        assertEquals(null, withoutHeader.readSeq)
+    }
+
     private class FakeThreadNetworkApi(
         var channelMessagesBody: String = """{"messages":[],"historyLimited":false}""",
         var syncBody: String = "[]",
@@ -511,7 +530,8 @@ class ThreadApiTest {
         var contextBody: String = """{"channelId":"c1","targetMessageId":"m1","messages":[],"historyLimited":false}""",
         var mentionActionBody: String = """{"results":[]}""",
         var mentionActionCode: Int = 200,
-        var mentionActionErrorBody: String? = null
+        var mentionActionErrorBody: String? = null,
+        var readResponseHeaders: Map<String, List<String>> = emptyMap(),
     ) : SharedThreadNetworkApi {
         val unsavedMessageIds = mutableListOf<String>()
         var lastMentionActionBody: String? = null
@@ -559,11 +579,11 @@ class ThreadApiTest {
 
         override suspend fun markChannelReadToSeq(channelId: String, seq: Long): HomeNetworkResponse {
             lastReadToSeqRequest = channelId to seq
-            return HomeNetworkResponse(code = 200, bodyText = """{"ok":true,"seq":$seq}""")
+            return HomeNetworkResponse(code = 200, bodyText = """{"ok":true,"seq":$seq}""", responseHeaders = readResponseHeaders)
         }
 
         override suspend fun markChannelReadAll(channelId: String): HomeNetworkResponse =
-            HomeNetworkResponse(code = 200, bodyText = """{"ok":true}""")
+            HomeNetworkResponse(code = 200, bodyText = """{"ok":true}""", responseHeaders = readResponseHeaders)
 
         override suspend fun saveMessage(messageId: String): HomeNetworkResponse =
             HomeNetworkResponse(code = 200, bodyText = """{"ok":true}""")

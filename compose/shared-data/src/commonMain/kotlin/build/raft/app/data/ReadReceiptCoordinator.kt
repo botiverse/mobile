@@ -444,6 +444,12 @@ class ReadReceiptCoordinator(
                         )
                     }
                 if (completion is CompletionDisposition.Stale) continue
+                (result as? DataResult.Content)?.data?.readSeq?.takeIf { it > 0L }?.let { readSeq ->
+                    RaftVersionedBadgeStore.recordObservedReadSeq(
+                        serverId = inFlight.prediction.owner.serverId,
+                        readSeq = readSeq,
+                    )
+                }
                 inFlight.waiters.forEach { waiter -> waiter.complete(result) }
                 onResult(inFlight.request, result)
                 if (kept && result.isReadReceiptRetryableFailure()) scheduleReplayRetry()

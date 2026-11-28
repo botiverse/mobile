@@ -1729,6 +1729,12 @@ data class ReadReceiptResult(
      * the write was admitted, its result is not known yet; the `read_state:updated` that follows carries it.
      */
     val markUnreadPending: Boolean = false,
+    /**
+     * `X-Raft-Read-Seq` response header (`slock#17390`): per-server read authority sequence after
+     * this read / read-all write, or `null` when absent (older server, no cursor row, stripped
+     * header, or non-read writes such as mark-unread).
+     */
+    val readSeq: Long? = null,
 )
 
 @Serializable

@@ -367,10 +367,10 @@ private val threadApiJson = Json {
         transport.sendAttachmentComment(attachmentId, body, anchor).mapThreadUnit()
 
     override suspend fun markChannelReadToSeq(channelId: String, seq: Long): ThreadApiResult<Unit> =
-        transport.markChannelReadToSeq(channelId, seq).mapThreadUnit()
+        transport.markChannelReadToSeq(channelId, seq).mapThreadReadUnit()
 
     override suspend fun markChannelReadAll(channelId: String): ThreadApiResult<Unit> =
-        transport.markChannelReadAll(channelId).mapThreadUnit()
+        transport.markChannelReadAll(channelId).mapThreadReadUnit()
 
     override suspend fun saveMessage(messageId: String): ThreadApiResult<Unit> =
         transport.saveMessage(messageId).mapThreadUnit()
@@ -614,7 +614,7 @@ private val threadApiJson = Json {
 private data class ThreadReadToSeqRequest(val seq: Long)
 
 @RaftCoreInternalApi sealed interface ThreadApiResult<out T> {
-    data class Success<T>(val data: T) : ThreadApiResult<T>
+    data class Success<T>(val data: T, val readSeq: Long? = null) : ThreadApiResult<T>
     data class Failure(
         val code: Int,
         val errorBodyText: String? = null,
@@ -886,6 +886,9 @@ private fun HomeNetworkResponse.mapThreadSendBodySync(contractCode: String): Thr
 
 private fun HomeNetworkResponse.mapThreadUnit(): ThreadApiResult<Unit> =
     if (isSuccessful) ThreadApiResult.Success(Unit) else toThreadApiFailure()
+
+private fun HomeNetworkResponse.mapThreadReadUnit(): ThreadApiResult<Unit> =
+    if (isSuccessful) ThreadApiResult.Success(Unit, readSeq = raftReadSeq()) else toThreadApiFailure()
 
 // ── Wire DTOs ──
 
