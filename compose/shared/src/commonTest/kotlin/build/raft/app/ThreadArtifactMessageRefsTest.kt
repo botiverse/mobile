@@ -219,7 +219,7 @@ class ThreadArtifactMessageRefsTest {
         assertEquals(
             ArtifactCardUnseenMarks(newerVersion = false, newComments = 0),
             artifactMessageCardUnseenMarks(unpinnedWithUnseen, preview = true),
-            "preview cards suppress New sticker",
+            "preview cards show no news",
         )
         assertEquals(
             RaftArtifactViewerOpening(panel = "comments", commentId = "c_first-1"),

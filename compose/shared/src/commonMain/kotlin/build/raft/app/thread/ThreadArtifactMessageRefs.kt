@@ -123,6 +123,7 @@ import build.raft.designsystem.components.raftGrayscale
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftOpacity
 import build.raft.designsystem.tokens.RaftStroke
 import coil3.compose.LocalPlatformContext
@@ -200,7 +201,7 @@ internal fun ArtifactSummary.commentsOpening(): RaftArtifactViewerOpening =
         commentId = raftArtifactViewerCommentIdOrNull(unseen?.takeIf { it.newComments > 0 && commentCount > 0 }?.firstNewComment),
     )
 
-/** web `ArtifactMessageCard.tsx` `unseenMarks`: unseen version and comment counts shown on the New sticker. */
+/** web `ArtifactMessageCard.tsx` `unseenMarks`: the unseen version and comment count the meta line shows. */
 internal data class ArtifactCardUnseenMarks(
     val newerVersion: Boolean,
     val newComments: Int,
@@ -741,8 +742,8 @@ internal fun artifactCardVersionBehind(summary: ArtifactSummary): Pair<Int, Int>
  * cards-in-messages "A card with a preview"): the title once at the top, a preview that doesn't
  * repeat it, one meta line.
  * - Title row ([ArtifactCardTitleRow]): the file type badge (MD, HTML, CSV…; the Artifact icon for a
- *   kind without one), the title (2 lines), then the Settled tag and the accent New badge saying what
- *   is new to the reader ("Updated · 2 new comments", [ArtifactCardNewSticker]; not on a preview).
+ *   kind without one), the title (2 lines), then the Settled tag. Nothing new-for-you by the title: it
+ *   took a line of its own and made a card with news taller (artin via Kirby, #proj-mobile:#444).
  * - Preview: the publish check's screenshot or else the publisher's cover image
  *   ([ArtifactCardScreenshot]) edge to edge between hairlines, cut from the top, at most 192dp, 120dp
  *   on a phone; a picture is the preview, so no excerpt beside it; else a Markdown version's excerpt
@@ -752,6 +753,10 @@ internal fun artifactCardVersionBehind(summary: ArtifactSummary): Pair<Int, Int>
  * - Meta line ([ArtifactCardMetaLine]): author · time · comments (a button opening the comments,
  *   [onOpenComments], except on a preview), then the version only when the
  *   card points at an older one and a newer exists ("v2 · latest v4", [artifactCardVersionBehind]).
+ *   What is new to the reader ([artifactMessageCardUnseenMarks]; not on a preview) is drawn into it as
+ *   the Artifacts home page draws it: a newer version is the accent "Updated" right after the time (no
+ *   dot), new comments turn the count into the accent "💬 5 · 2 new" (still the comments button).
+ *   Neither makes the line taller; the author's name gives way first.
  *   No channel or scope tag in any conversation (xxchan, Remy): who can see it is in the details
  *   and the share sheet.
  * A phone is a window under the app's wide breakpoint ([raftWindowWide]).
@@ -866,15 +871,14 @@ internal fun ArtifactMessageCard(
                     )
                 }
                 val settled = summary.settled
-                val unseenMarks = artifactMessageCardUnseenMarks(summary, preview)
                 Box(Modifier.weight(1f)) {
-                    if (settled == null && unseenMarks.isEmpty) {
+                    if (settled == null) {
                         title(Modifier)
                     } else {
                         ArtifactCardTitleLine(
                             title = { title(Modifier) },
-                            // web: the Settled tag, then the New badge, after the title (`gap-1 pt-px flex-wrap`),
-                            // under it before the title gets under 8rem.
+                            // web: the Settled tag after the title (`gap-1 pt-px flex-wrap`), under it before
+                            // the title gets under 8rem. Nothing new-for-you here: that is in the meta line.
                             tags = {
                                 FlowRow(
                                     Modifier.padding(top = 1.dp),
@@ -882,16 +886,11 @@ internal fun ArtifactMessageCard(
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                     itemVerticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    if (settled != null) {
-                                        ArtifactSettledTag(
-                                            settled,
-                                            readerId,
-                                            modifier = Modifier.onGloballyPositioned { tooltipRegions.settledTag = it },
-                                        )
-                                    }
-                                    if (!unseenMarks.isEmpty) {
-                                        ArtifactCardNewSticker(unseenMarks)
-                                    }
+                                    ArtifactSettledTag(
+                                        settled,
+                                        readerId,
+                                        modifier = Modifier.onGloballyPositioned { tooltipRegions.settledTag = it },
+                                    )
                                 }
                             },
                         )
@@ -920,9 +919,13 @@ internal fun ArtifactMessageCard(
                         overflow = TextOverflow.Ellipsis,
                     )
             }
-            // One line at the foot: author · time · comments, the version only when this one is behind.
+            // One line at the foot: author · time · comments, the version only when this one is behind, and
+            // what is new to the reader drawn into it (web `ArtifactMetaLine` `news`, artin via Kirby,
+            // #proj-mobile:#444): "Updated" right after the time, the comment count as "💬 5 · 2 new".
+            val unseenMarks = artifactMessageCardUnseenMarks(summary, preview)
             ArtifactCardMetaLine {
                 val ink = colors.foregroundMuted
+                val lineHeight = with(density) { typography.caption.lineHeight.toDp() }
                 val text: @Composable (String, Modifier) -> Unit = { words, textModifier ->
                     RaftText(words, modifier = textModifier, style = typography.caption, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -934,14 +937,33 @@ internal fun ArtifactMessageCard(
                     if (author != null) dot()
                     text(it, Modifier)
                 }
+                // web `ArtifactNewsPills` after the time with no dot between (`gap-1.5` only).
+                if (unseenMarks.newerVersion) {
+                    ArtifactCardUpdatedBadge(Modifier.artifactCardWithinLine(lineHeight))
+                }
                 if (summary.commentCount > 0) {
-                    if (author != null || time != null) dot()
-                    val label =
+                    if (author != null || time != null || unseenMarks.newerVersion) dot()
+                    val newComments = unseenMarks.newComments
+                    val countLabel =
                         if (summary.commentCount == 1) {
                             stringResource(Res.string.artifacts_card_comments_one)
                         } else {
                             stringResource(Res.string.artifacts_card_comments_many, summary.commentCount)
                         }
+                    val label =
+                        if (newComments > 0) {
+                            val newLabel =
+                                if (newComments == 1) {
+                                    stringResource(Res.string.artifacts_dashboard_new_comments_one, newComments)
+                                } else {
+                                    stringResource(Res.string.artifacts_dashboard_new_comments_many, newComments)
+                                }
+                            stringResource(Res.string.artifacts_dashboard_comment_badge_new_label, countLabel, newLabel)
+                        } else {
+                            countLabel
+                        }
+                    // web: `rounded-chip` around the accent badge, `rounded-control` around the plain count.
+                    val commentsShape = RoundedCornerShape(if (newComments > 0) RaftRadius.Chip else RaftRadius.Control)
                     val commentsClick = if (!preview) onOpenComments else null
                     val commentsModifier =
                         Modifier
@@ -949,29 +971,42 @@ internal fun ArtifactMessageCard(
                             .let { base ->
                                 if (commentsClick != null) {
                                     base
-                                        .clip(RoundedCornerShape(build.raft.designsystem.tokens.RaftRadius.Control))
+                                        .clip(commentsShape)
                                         .raftClickable(
                                             onClick = commentsClick,
                                             role = Role.Button,
                                             onClickLabel = label,
-                                            shape = RoundedCornerShape(build.raft.designsystem.tokens.RaftRadius.Control),
+                                            shape = commentsShape,
                                         )
                                 } else {
                                     base
                                 }
                             }
                             .semantics(mergeDescendants = true) { contentDescription = label }
-                    Row(
-                        commentsModifier,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RaftLucideIcon(RaftLucideIconName.Comment, Modifier.size(14.dp), color = raftArgbHex(ink))
-                        text(summary.commentCount.toString(), Modifier)
+                    if (newComments > 0) {
+                        // web `ArtifactCombinedCommentBadge`: the Artifacts home page's accent "💬 5 · 2 new".
+                        // The line's height first, so the button's clip and touch area keep the whole badge.
+                        Box(Modifier.artifactCardWithinLine(lineHeight).then(commentsModifier)) {
+                            RaftBadge(
+                                text = stringResource(Res.string.artifacts_dashboard_comment_badge_new, summary.commentCount, newComments),
+                                variant = RaftBadgeVariant.Accent,
+                                icon = { RaftLucideIcon(RaftLucideIconName.Comment, Modifier.fillMaxSize(), color = raftArgbHex(LocalRaftContentColor.current)) },
+                                modifier = Modifier.clearAndSetSemantics { testTag = ArtifactCardNewCommentsTestTag },
+                            )
+                        }
+                    } else {
+                        Row(
+                            commentsModifier,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RaftLucideIcon(RaftLucideIconName.Comment, Modifier.size(14.dp), color = raftArgbHex(ink))
+                            text(summary.commentCount.toString(), Modifier)
+                        }
                     }
                 }
                 artifactCardVersionBehind(summary)?.let { (version, latest) ->
-                    if (author != null || time != null || summary.commentCount > 0) dot()
+                    if (author != null || time != null || unseenMarks.newerVersion || summary.commentCount > 0) dot()
                     text(stringResource(Res.string.artifacts_card_version_behind, version, latest), Modifier)
                 }
             }
@@ -996,58 +1031,43 @@ internal fun ArtifactMessageCard(
 /** web's `artifact-settled-tag`: the Settled tag's test tag. */
 internal const val ArtifactSettledTagTestTag = "artifact-settled-tag"
 
-/** web's `artifact-card-new`: the unseen updates / new comments badge's test tag. */
-internal const val ArtifactCardNewStickerTestTag = "artifact-card-new"
+/** web's `artifact-card-new-version`: the meta line's accent "Updated" test tag. */
+internal const val ArtifactCardNewVersionTestTag = "artifact-card-new-version"
+
+/** The accent "💬 5 · 2 new" badge inside the footer comment count button (web `artifacts-comment-count`). */
+internal const val ArtifactCardNewCommentsTestTag = "artifacts-comment-count"
 
 /** web's `artifact-card-comments`: the footer comment count button's test tag. */
 internal const val ArtifactCardCommentsButtonTestTag = "artifact-card-comments"
 
 /**
- * The card's New badge (web `ArtifactMessageCard` `NewSticker`; raft-design #1493 "News for me": one
- * accent Badge after the title, beside the Settled tag, not a corner sticker): what is new to the
- * reader, unseen version and unseen comment counts (`" · "` separated: "Updated · 2 new comments"),
- * with a screen-reader label (`"; "` separated).
+ * The meta line's accent "Updated" (web `ArtifactNewsPills`, the Artifacts home page's pill): a newer
+ * version since the reader last looked, read out as such (`artifacts.card.newVersionLabel`).
  */
 @Composable
-internal fun ArtifactCardNewSticker(marks: ArtifactCardUnseenMarks, modifier: Modifier = Modifier) {
-    if (marks.isEmpty) return
-    val visibleParts =
-        buildList {
-            if (marks.newerVersion) add(stringResource(Res.string.artifacts_dashboard_new_version))
-            if (marks.newComments > 0) {
-                add(
-                    if (marks.newComments == 1) {
-                        stringResource(Res.string.artifacts_dashboard_new_comments_one, marks.newComments)
-                    } else {
-                        stringResource(Res.string.artifacts_dashboard_new_comments_many, marks.newComments)
-                    },
-                )
-            }
-        }
-    val spokenParts =
-        buildList {
-            if (marks.newerVersion) add(stringResource(Res.string.artifacts_card_new_version_label))
-            if (marks.newComments > 0) {
-                add(
-                    if (marks.newComments == 1) {
-                        stringResource(Res.string.artifacts_card_new_comments_one, marks.newComments)
-                    } else {
-                        stringResource(Res.string.artifacts_card_new_comments_many, marks.newComments)
-                    },
-                )
-            }
-        }
-    val spoken = spokenParts.joinToString("; ")
+private fun ArtifactCardUpdatedBadge(modifier: Modifier = Modifier) {
+    val spoken = stringResource(Res.string.artifacts_card_new_version_label)
     RaftBadge(
-        text = visibleParts.joinToString(" · "),
+        text = stringResource(Res.string.artifacts_dashboard_new_version),
         variant = RaftBadgeVariant.Accent,
         modifier =
             modifier.clearAndSetSemantics {
                 contentDescription = spoken
-                testTag = ArtifactCardNewStickerTestTag
+                testTag = ArtifactCardNewVersionTestTag
             },
     )
 }
+
+/**
+ * web `-my-0.5` on a badge in the meta line: the badge is drawn at its own height, centred on the
+ * line, but takes only the line's [lineHeight], so a card with news is as tall as one without.
+ */
+private fun Modifier.artifactCardWithinLine(lineHeight: Dp): Modifier =
+    layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+        val height = minOf(placeable.height, lineHeight.roundToPx())
+        layout(placeable.width, height) { placeable.placeRelative(0, (height - placeable.height) / 2) }
+    }
 
 /** web `flex-[1_1_8rem]`: the room a card's title keeps before its tags go under it (Kirby, #12873). */
 private val ArtifactCardTitleMinWidth: Dp = 128.dp
