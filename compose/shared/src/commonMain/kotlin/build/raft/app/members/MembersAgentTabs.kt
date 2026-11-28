@@ -275,7 +275,7 @@ internal fun MembersAgentSkillsSection(
                                 text = stringResource(Res.string.member_skills_retry),
                                 onClick = onRetrySkills,
                                 variant = RaftButtonVariant.Ghost,
-                                size = RaftButtonSize.Sm,
+                                size = RaftButtonSize.Md,
                                 modifier = Modifier.testTag(MEMBERS_AGENT_SKILLS_RETRY_TAG),
                             )
                         }
