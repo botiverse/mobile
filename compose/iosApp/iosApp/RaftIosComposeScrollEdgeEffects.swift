@@ -20,6 +20,15 @@ import UIKit
         visit(root, insideCompose: false)
     }
 
+    /// Hides the iOS 26+ system scroll edge effects on one specific host-owned `UIScrollView`
+    /// (such as the invisible status-bar scroll-to-top trap in `RaftPageViewController`).
+    @objc(hideEdgeEffectsOnScrollView:)
+    static func hideEdgeEffects(on scrollView: UIScrollView) {
+        guard #available(iOS 26.0, *) else { return }
+        if !scrollView.topEdgeEffect.isHidden { scrollView.topEdgeEffect.isHidden = true }
+        if !scrollView.bottomEdgeEffect.isHidden { scrollView.bottomEdgeEffect.isHidden = true }
+    }
+
     static func isComposeView(_ view: UIView) -> Bool {
         NSStringFromClass(type(of: view)).contains("androidx.compose.")
     }

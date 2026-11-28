@@ -39,6 +39,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -162,19 +163,127 @@ class TaskHeadCompactUiTest {
             assertEquals(TaskHeadPerson(MemberKind.Human, "user-artin"), openedProfile)
         }
 
+    @Test
+    fun pullDownShowsBackToTopButtonOnTitleRowAndKeepsCardNonClickable() =
+        runRobolectricComposeUiTest {
+            val scrollState = TaskHeadScrollState().apply {
+                updateHeadInView(false)
+                toggleFloat()
+            }
+            var backToTopCalls = 0
+            var openedProfile: TaskHeadPerson? = null
+            val assignedTask = task.copy(assignee = artin)
+            setContent {
+                Host {
+                    CompositionLocalProvider(
+                        LocalTaskHeadPullDownBackToTop provides { backToTopCalls += 1 },
+                    ) {
+                        Head(
+                            task = assignedTask,
+                            scrollState = scrollState,
+                            placement = TaskHeadPlacement.PullDown,
+                            viewerUserId = "user-artin",
+                            onOpenAssigneeProfile = { openedProfile = it },
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+
+            // Button sits at far right of the title row with accessible name "Back to the top".
+            val titleBounds = onNodeWithText("Compact task head").getBoundsInRoot()
+            val buttonNode = onNodeWithTag(TaskHeadPullDownBackToTopTestTag, useUnmergedTree = true)
+            buttonNode.assertExists()
+            val buttonAction = onNodeWithContentDescription("Back to the top", useUnmergedTree = true)
+            buttonAction.assertExists()
+            val buttonBounds = buttonNode.getBoundsInRoot()
+            assertTrue(
+                buttonBounds.left >= titleBounds.right,
+                "Back to top button should sit at the far right of the title row: title=$titleBounds button=$buttonBounds",
+            )
+            // No edit buttons appear in the pull-down placement.
+            onNodeWithTag(TaskHeadTitleEditTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag(TaskHeadAddDescriptionTestTag, useUnmergedTree = true).assertDoesNotExist()
+
+            // Task head body is NOT whole-card clickable; tapping the title does not dismiss or scroll.
+            onNodeWithText("Compact task head").performClick()
+            waitForIdle()
+            assertTrue(scrollState.floatOpen)
+            assertEquals(0, backToTopCalls)
+
+            // Interactive controls inside the head keep working.
+            onNodeWithTag(TaskHeadAssigneeAvatarTestTag, useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(TaskHeadPerson(MemberKind.Human, "user-artin"), openedProfile)
+            assertTrue(scrollState.floatOpen)
+
+            // Tapping the chevrons-up button closes the pull-down and triggers back-to-top once.
+            buttonAction.performClick()
+            waitForIdle()
+            assertFalse(scrollState.floatOpen)
+            assertEquals(1, backToTopCalls)
+        }
+
+    @Test
+    fun firstRowAndPendingPullDownDoNotShowBackToTopButton() =
+        runRobolectricComposeUiTest {
+            val firstRowScrollState = TaskHeadScrollState()
+            setContent {
+                Host {
+                    CompositionLocalProvider(
+                        LocalTaskHeadPullDownBackToTop provides { error("must not run in FirstRow") },
+                    ) {
+                        Head(
+                            task = task,
+                            scrollState = firstRowScrollState,
+                            placement = TaskHeadPlacement.FirstRow,
+                            onBackToTop = { error("must not run in FirstRow") },
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+            onNodeWithTag(TaskHeadPullDownBackToTopTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithContentDescription("Back to the top").assertDoesNotExist()
+        }
+
+    @Test
+    fun pullDownWithoutBackToTopHandlerDoesNotShowBackToTopButton() =
+        runRobolectricComposeUiTest {
+            val pendingScrollState = TaskHeadScrollState().apply {
+                updateHeadInView(false)
+                toggleFloat()
+            }
+            setContent {
+                Host {
+                    Head(
+                        task = task,
+                        scrollState = pendingScrollState,
+                        placement = TaskHeadPlacement.PullDown,
+                    )
+                }
+            }
+            waitForIdle()
+            onNodeWithText("Compact task head").assertExists()
+            onNodeWithTag(TaskHeadPullDownBackToTopTestTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithContentDescription("Back to the top").assertDoesNotExist()
+        }
+
     @Composable
     private fun Host(content: @Composable () -> Unit) {
         val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) }) } }
         CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) { RaftDesignSystemTheme { content() } }
     }
 
-    /** The head as the conversation page draws it (its first row), with the title and description editable. */
+    /** The head as the conversation page draws it, with the title and description editable. */
     @Composable
     private fun Head(
         task: TaskSummary,
         scrollState: TaskHeadScrollState,
+        placement: TaskHeadPlacement = TaskHeadPlacement.FirstRow,
         viewerUserId: String? = null,
         onOpenAssigneeProfile: ((TaskHeadPerson) -> Unit)? = null,
+        onBackToTop: (() -> Unit)? = null,
     ) {
         Box(Modifier.fillMaxSize()) {
             TaskConversationHeadRoute(
@@ -190,10 +299,11 @@ class TaskHeadCompactUiTest {
                 onOpenEarlierDiscussion = {},
                 onOpenCreator = {},
                 scrollState = scrollState,
-                placement = TaskHeadPlacement.FirstRow,
+                placement = placement,
                 onAmend = { _, _ -> TaskAmendResult.Stale(currentRevision = null) },
                 viewerUserId = viewerUserId,
                 onOpenAssigneeProfile = onOpenAssigneeProfile,
+                onBackToTop = onBackToTop,
             )
         }
     }

@@ -101,6 +101,7 @@ LUCIDE_ICONS = [
     "chevron-left",
     "chevron-right",
     "chevron-up",
+    "chevrons-up",
     "chevrons-up-down",
     "circle",
     "circle-arrow-up",

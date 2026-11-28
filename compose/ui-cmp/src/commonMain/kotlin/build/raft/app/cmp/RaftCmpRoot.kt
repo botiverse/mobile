@@ -86,6 +86,7 @@ fun RaftCmpRoot(
     systemDark: Boolean? = null,
     toastWindow: RaftCmpToastWindow? = null,
     toastAvoidanceActive: Boolean = true,
+    statusBarScrollToTopRegistry: RaftStatusBarScrollToTopRegistry? = null,
 ) {
     if (backSwipeRegions != null) {
         val density = LocalDensity.current.density
@@ -101,6 +102,7 @@ fun RaftCmpRoot(
             systemDark = systemDark,
             toastWindow = toastWindow,
             toastAvoidanceActive = toastAvoidanceActive,
+            statusBarScrollToTopRegistry = statusBarScrollToTopRegistry,
         )
     }
 }
@@ -188,11 +190,13 @@ private fun RaftCmpPage(
     systemDark: Boolean?,
     toastWindow: RaftCmpToastWindow?,
     toastAvoidanceActive: Boolean,
+    statusBarScrollToTopRegistry: RaftStatusBarScrollToTopRegistry?,
 ) {
     val host = LocalRaftHost.current
     CompositionLocalProvider(
         LocalRaftPageArgs provides args,
         LocalRaftBackSwipeRegions provides backSwipeRegions,
+        LocalRaftStatusBarScrollToTopRegistry provides statusBarScrollToTopRegistry,
     ) {
         RaftTheme(systemDark = systemDark ?: isSystemInDarkTheme()) {
             val canvas = RaftTheme.colors.layerCanvas

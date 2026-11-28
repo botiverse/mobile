@@ -86,6 +86,29 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     return [@"ios:page:" stringByAppendingString:controllerToken ?: @"default"];
 }
 
+/**
+ * Invisible scroll-to-top trap (raft-design #1496 `conversation.md`): UIKit delivers a status-bar
+ * tap only when a single visible `UIScrollView` overlapping the tap X coordinate has
+ * `scrollsToTop == YES`, `scrollEnabled == YES`, `userInteractionEnabled == YES`,
+ * `contentSize.height > bounds.height`, and `contentOffset.y > -adjustedContentInset.top`.
+ * Returning nil from `-hitTest:withEvent:` (plus disabling pan/pinch recognizers) passes every
+ * normal touch straight through to Compose and `FDFullscreenPopGesture`, while standard
+ * `-pointInside:withEvent:` lets UIKit's status-bar tap scan find the trap across the full width.
+ */
+@interface RaftStatusBarScrollToTopTrapView : UIScrollView
+@end
+
+@implementation RaftStatusBarScrollToTopTrapView
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    return nil;
+}
+
+@end
+
+@interface RaftPageViewController () <UIScrollViewDelegate>
+@end
+
 @implementation RaftPageViewController {
     NSString *_raftControllerToken;
     NSUInteger _raftNavigationRevision;
@@ -99,6 +122,9 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     void (^_sendEvent)(NSString *event, NSDictionary *data);
     BOOL _raftAdaptivePanePublishingActive;
     BOOL _raftToastPageAppearing;
+    RaftStatusBarScrollToTopTrapView *_raftStatusBarScrollToTopTrap;
+    BOOL _raftStatusBarScrollToTopAvailable;
+    BOOL _raftPageVisibleForStatusBarScrollToTop;
     RaftIosAdaptivePanePublisher *_raftAdaptivePanePublisher;
     RaftIosWindowInsetsPublisher *_raftWindowInsetsPublisher;
     NSNumber *_darkTheme;
@@ -114,6 +140,12 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
         [NSNotificationCenter.defaultCenter addObserver:self
             selector:@selector(raftInvalidateAdaptiveNavigation)
             name:UIApplicationWillResignActiveNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self
+            selector:@selector(raftKeyboardDidShowForStatusBarScrollToTop:)
+            name:UIKeyboardWillShowNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self
+            selector:@selector(raftKeyboardDidShowForStatusBarScrollToTop:)
+            name:UIKeyboardDidShowNotification object:nil];
         _pageName = [pageName copy] ?: @"";
         _pageData = [[self p_mergeHostContextIntoPageData:pageData] copy];
         _raftAdaptivePanePublisher = [[RaftIosAdaptivePanePublisher alloc] init];
@@ -205,6 +237,138 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     [self raftNotifyOverlayStatusBarAppearanceForWindow:self.viewIfLoaded.window];
 }
 
+- (UIScrollView *)raftStatusBarScrollToTopTrapView {
+    return _raftStatusBarScrollToTopTrap;
+}
+
+- (void)raftSetStatusBarScrollToTopAvailable:(BOOL)available {
+    _raftStatusBarScrollToTopAvailable = available;
+    [self raftSyncStatusBarScrollToTopTrap];
+}
+
+- (void)raftInstallStatusBarScrollToTopTrapIfNeeded {
+    if (_raftStatusBarScrollToTopTrap != nil || !self.isViewLoaded) {
+        return;
+    }
+    RaftStatusBarScrollToTopTrapView *trap =
+        [[RaftStatusBarScrollToTopTrapView alloc] initWithFrame:self.view.bounds];
+    trap.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    trap.backgroundColor = UIColor.clearColor;
+    trap.opaque = NO;
+    trap.scrollEnabled = YES;
+    trap.scrollsToTop = NO;
+    trap.bounces = NO;
+    trap.showsVerticalScrollIndicator = NO;
+    trap.showsHorizontalScrollIndicator = NO;
+    trap.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
+    trap.panGestureRecognizer.enabled = NO;
+    trap.pinchGestureRecognizer.enabled = NO;
+    trap.isAccessibilityElement = NO;
+    trap.accessibilityElementsHidden = YES;
+    trap.delegate = self;
+    [RaftIosComposeScrollEdgeEffects hideEdgeEffectsOnScrollView:trap];
+    [self.view insertSubview:trap atIndex:0];
+    _raftStatusBarScrollToTopTrap = trap;
+}
+
+- (BOOL)raftStatusBarScrollToTopTrapShouldBeActive {
+    if (!_raftPageVisibleForStatusBarScrollToTop || !_raftStatusBarScrollToTopAvailable) {
+        return NO;
+    }
+    if (self.isBeingDismissed || self.isMovingFromParentViewController) {
+        return NO;
+    }
+    UINavigationController *nav = self.navigationController;
+    if (nav != nil && nav.topViewController != self) {
+        return NO;
+    }
+    if (self.presentedViewController != nil && !self.presentedViewController.isBeingDismissed) {
+        return NO;
+    }
+    if (nav != nil && nav.presentedViewController != nil && !nav.presentedViewController.isBeingDismissed) {
+        return NO;
+    }
+    for (UIViewController *ancestor = self.parentViewController; ancestor != nil; ancestor = ancestor.parentViewController) {
+        if (ancestor.presentedViewController != nil && !ancestor.presentedViewController.isBeingDismissed) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+- (void)raftDisableCompetingScrollsToTopInView:(UIView *)view {
+    if (view == nil || view == _raftStatusBarScrollToTopTrap) {
+        return;
+    }
+    if ([view isKindOfClass:UIScrollView.class]) {
+        UIScrollView *scrollView = (UIScrollView *)view;
+        if (scrollView.scrollsToTop) {
+            scrollView.scrollsToTop = NO;
+        }
+    }
+    for (UIView *subview in view.subviews) {
+        [self raftDisableCompetingScrollsToTopInView:subview];
+    }
+}
+
+- (void)raftSyncStatusBarScrollToTopTrap {
+    if (!self.isViewLoaded) {
+        return;
+    }
+    [self raftInstallStatusBarScrollToTopTrapIfNeeded];
+    RaftStatusBarScrollToTopTrapView *trap = _raftStatusBarScrollToTopTrap;
+    if (trap == nil) {
+        return;
+    }
+    CGRect bounds = self.view.bounds;
+    CGFloat width = MAX(CGRectGetWidth(bounds), 1.0);
+    CGFloat height = MAX(CGRectGetHeight(bounds), 1.0);
+    CGRect targetFrame = CGRectMake(0.0, 0.0, width, height);
+    if (!CGRectEqualToRect(trap.frame, targetFrame)) {
+        trap.frame = targetFrame;
+    }
+    CGSize targetContentSize = CGSizeMake(width, height + 100.0);
+    if (!CGSizeEqualToSize(trap.contentSize, targetContentSize)) {
+        trap.contentSize = targetContentSize;
+    }
+    if (fabs(trap.contentOffset.y - 1.0) > 0.01 || fabs(trap.contentOffset.x) > 0.01) {
+        [trap setContentOffset:CGPointMake(0.0, 1.0) animated:NO];
+    }
+    [RaftIosComposeScrollEdgeEffects hideEdgeEffectsOnScrollView:trap];
+    BOOL active = [self raftStatusBarScrollToTopTrapShouldBeActive];
+    if (active) {
+        [self raftDisableCompetingScrollsToTopInView:self.view];
+    }
+    if (trap.scrollsToTop != active) {
+        trap.scrollsToTop = active;
+    }
+}
+
+- (void)raftKeyboardDidShowForStatusBarScrollToTop:(NSNotification *)notification {
+    // Compose mounts its hidden IME UITextView dynamically when the keyboard opens; ensure its
+    // default scrollsToTop=YES does not break uniqueness with our trap.
+    if ([self raftStatusBarScrollToTopTrapShouldBeActive]) {
+        [self raftSyncStatusBarScrollToTopTrap];
+    }
+}
+
+#pragma mark - UIScrollViewDelegate
+
+- (BOOL)scrollViewShouldScrollToTop:(UIScrollView *)scrollView {
+    if (scrollView != _raftStatusBarScrollToTopTrap) {
+        return YES;
+    }
+    if (![self raftStatusBarScrollToTopTrapShouldBeActive]) {
+        return NO;
+    }
+    void (^hook)(void) = self.raftStatusBarScrollToTopHook;
+    if (hook != nil) {
+        hook();
+    }
+    // Keep contentOffset.y at 1.0 so repeat status-bar taps continue to trigger.
+    return NO;
+}
+
 - (UIStatusBarStyle)preferredStatusBarStyle {
     if (_darkTheme == nil) {
         return UIStatusBarStyleDefault;
@@ -223,7 +387,9 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     // Not a fixed white: under a dark app theme a pushed page flashed white until its first
     // composition painted the canvas (RaftCmpIos raftPaintHostCanvas).
     self.view.backgroundColor = self.raftInitialBackgroundColor ?: UIColor.systemBackgroundColor;
+    [self raftInstallStatusBarScrollToTopTrapIfNeeded];
     [self raftEmbedContentIfNeeded];
+    [self raftSyncStatusBarScrollToTopTrap];
     [self.navigationController setNavigationBarHidden:![self raftShowsNativeNavBar] animated:NO];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(raftTabBarDidLayout:)
@@ -275,6 +441,7 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     // iOS 26+: no system scroll edge effect (Reduce Transparency keyline under the status bar)
     // on Compose's internal scroll views.
     [RaftIosComposeScrollEdgeEffects hideInView:self.view];
+    [self raftSyncStatusBarScrollToTopTrap];
     // Attach the native UIMenu outside-tap pass-through guard directly to the live UIWindow
     // (works on SwiftUI's default WindowGroup UIWindow as well as RaftIosWindow).
     [RaftIosNativeMenuTouchGuardInstaller installIfNeededInWindow:self.view.window];
@@ -315,6 +482,8 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     [self raftLogFilePreviewLifecycleStage:@"will_appear" animated:@(animated)];
     [self raftTrackNavTransitionIfNeededAnimated:animated];
     _raftToastPageAppearing = YES;
+    _raftPageVisibleForStatusBarScrollToTop = YES;
+    [self raftSyncStatusBarScrollToTopTrap];
     UIWindow *window = self.viewIfLoaded.window;
     void (^overlaySceneHook)(UIWindowScene * _Nullable) = self.raftToastOverlaySceneHook;
     if (overlaySceneHook != nil) {
@@ -426,6 +595,8 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     [super viewDidAppear:animated];
     [self raftLogFilePreviewLifecycleStage:@"did_appear" animated:@(animated)];
     _raftToastPageAppearing = YES;
+    _raftPageVisibleForStatusBarScrollToTop = YES;
+    [self raftSyncStatusBarScrollToTopTrap];
     UIWindow *window = self.viewIfLoaded.window;
     void (^overlaySceneHook)(UIWindowScene * _Nullable) = self.raftToastOverlaySceneHook;
     if (overlaySceneHook != nil) {
@@ -489,6 +660,8 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     _raftToastPageAppearing = NO;
+    _raftPageVisibleForStatusBarScrollToTop = NO;
+    [self raftSyncStatusBarScrollToTopTrap];
     void (^toastAvoidHook)(BOOL) = self.raftToastAvoidanceActiveHook;
     if (toastAvoidHook != nil) {
         toastAvoidHook(NO);
@@ -505,6 +678,12 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
     }
     _raftAdaptivePanePublishingActive = NO;
     [self raftInvalidateAdaptiveNavigation];
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    _raftPageVisibleForStatusBarScrollToTop = NO;
+    [self raftSyncStatusBarScrollToTopTrap];
 }
 
 - (void)viewWillTransitionToSize:(CGSize)size
@@ -758,6 +937,7 @@ static NSString *RaftPageWindowId(NSString *controllerToken) {
 }
 
 - (void)dealloc {
+    _raftStatusBarScrollToTopTrap.delegate = nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     // The shared inset map is keyed per controller; drop this page's entry so it does not live for
     // the whole session. The shared registry is main-thread only.

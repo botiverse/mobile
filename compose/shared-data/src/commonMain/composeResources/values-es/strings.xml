@@ -2415,6 +2415,7 @@
     <string name="task_legacy_unknown_channel">desconocido</string>
     <string name="task_conversation_search">Buscar en la tarea</string>
     <string name="task_conversation_view_in_channel">Ver en el canal</string>
+    <string name="task_head_back_to_top">Volver al principio</string>
     <string name="task_head_status">Estado</string>
     <string name="task_head_assignee">Responsable</string>
     <string name="task_head_source">Origen</string>

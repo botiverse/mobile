@@ -2418,6 +2418,7 @@
     <string name="task_legacy_unknown_channel">不明</string>
     <string name="task_conversation_search">タスク内を検索</string>
     <string name="task_conversation_view_in_channel">チャンネルで表示</string>
+    <string name="task_head_back_to_top">最上部に戻る</string>
     <string name="task_head_status">ステータス</string>
     <string name="task_head_assignee">担当者</string>
     <string name="task_head_source">元のメッセージ</string>

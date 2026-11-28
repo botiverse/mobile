@@ -1,7 +1,9 @@
 package build.raft.app
 
 import build.raft.app.shell.AppShellScrollToTopRequestFence
+import build.raft.app.thread.RaftThreadTab
 import build.raft.app.thread.consumeThreadHeaderScrollToTopRequest
+import build.raft.app.thread.shouldEnableStatusBarScrollToTop
 import build.raft.app.thread.threadHeaderScrollToTopEnabled
 import kotlin.test.Test
 import kotlin.test.assertFalse
@@ -32,5 +34,145 @@ class ThreadHeaderScrollToTopTest {
         assertFalse(consumeThreadHeaderScrollToTopRequest(request = 2, lazyItemCount = 101, fence = fence))
         assertTrue(consumeThreadHeaderScrollToTopRequest(request = 3, lazyItemCount = 101, fence = fence))
         assertFalse(consumeThreadHeaderScrollToTopRequest(request = 3, lazyItemCount = 151, fence = fence))
+    }
+
+    @Test
+    fun statusBarScrollToTopEnabledForOpenConversationUnlessCoveredOrBlocked() {
+        assertTrue(
+            shouldEnableStatusBarScrollToTop(
+                routeActive = true,
+                sideCardsEnabled = false,
+                sideCardsCovering = false,
+                selectedTab = RaftThreadTab.Chat,
+                activeModal = null,
+                renderEarlyLoadingShell = false,
+                renderAccessRetry = false,
+                timelineStatus = "content",
+            )
+        )
+        // Side cards enabled and beside (tablet) keeps conversation scroll-to-top active.
+        assertTrue(
+            shouldEnableStatusBarScrollToTop(
+                routeActive = true,
+                sideCardsEnabled = true,
+                sideCardsCovering = false,
+                selectedTab = RaftThreadTab.Tasks,
+                activeModal = null,
+                renderEarlyLoadingShell = false,
+                renderAccessRetry = false,
+                timelineStatus = "content",
+            )
+        )
+        // Side cards covering the conversation on a phone suppresses scroll-to-top.
+        assertFalse(
+            shouldEnableStatusBarScrollToTop(
+                routeActive = true,
+                sideCardsEnabled = true,
+                sideCardsCovering = true,
+                selectedTab = RaftThreadTab.Chat,
+                activeModal = null,
+                renderEarlyLoadingShell = false,
+                renderAccessRetry = false,
+                timelineStatus = "content",
+            )
+        )
+        // Legacy non-Chat tabs (Tasks/Files) suppress scroll-to-top.
+        assertFalse(
+            shouldEnableStatusBarScrollToTop(
+                routeActive = true,
+                sideCardsEnabled = false,
+                sideCardsCovering = false,
+                selectedTab = RaftThreadTab.Tasks,
+                activeModal = null,
+                renderEarlyLoadingShell = false,
+                renderAccessRetry = false,
+                timelineStatus = "content",
+            )
+        )
+        assertFalse(
+            shouldEnableStatusBarScrollToTop(
+                routeActive = true,
+                sideCardsEnabled = false,
+                sideCardsCovering = false,
+                selectedTab = RaftThreadTab.Files,
+                activeModal = null,
+                renderEarlyLoadingShell = false,
+                renderAccessRetry = false,
+                timelineStatus = "content",
+            )
+        )
+        // Inactive route, modals, loading shell, access retry, error, and no_permission suppress it.
+        assertFalse(
+            shouldEnableStatusBarScrollToTop(
+                routeActive = false,
+                sideCardsEnabled = false,
+                sideCardsCovering = false,
+                selectedTab = RaftThreadTab.Chat,
+                activeModal = null,
+                renderEarlyLoadingShell = false,
+                renderAccessRetry = false,
+                timelineStatus = "content",
+            )
+        )
+        assertFalse(
+            shouldEnableStatusBarScrollToTop(
+                routeActive = true,
+                sideCardsEnabled = false,
+                sideCardsCovering = false,
+                selectedTab = RaftThreadTab.Chat,
+                activeModal = "settings",
+                renderEarlyLoadingShell = false,
+                renderAccessRetry = false,
+                timelineStatus = "content",
+            )
+        )
+        assertFalse(
+            shouldEnableStatusBarScrollToTop(
+                routeActive = true,
+                sideCardsEnabled = false,
+                sideCardsCovering = false,
+                selectedTab = RaftThreadTab.Chat,
+                activeModal = null,
+                renderEarlyLoadingShell = true,
+                renderAccessRetry = false,
+                timelineStatus = "loading",
+            )
+        )
+        assertFalse(
+            shouldEnableStatusBarScrollToTop(
+                routeActive = true,
+                sideCardsEnabled = false,
+                sideCardsCovering = false,
+                selectedTab = RaftThreadTab.Chat,
+                activeModal = null,
+                renderEarlyLoadingShell = false,
+                renderAccessRetry = true,
+                timelineStatus = "content",
+            )
+        )
+        assertFalse(
+            shouldEnableStatusBarScrollToTop(
+                routeActive = true,
+                sideCardsEnabled = false,
+                sideCardsCovering = false,
+                selectedTab = RaftThreadTab.Chat,
+                activeModal = null,
+                renderEarlyLoadingShell = false,
+                renderAccessRetry = false,
+                timelineStatus = "error",
+            )
+        )
+        assertFalse(
+            shouldEnableStatusBarScrollToTop(
+                routeActive = true,
+                sideCardsEnabled = false,
+                sideCardsCovering = false,
+                selectedTab = RaftThreadTab.Chat,
+                activeModal = null,
+                renderEarlyLoadingShell = false,
+                renderAccessRetry = false,
+                timelineStatus = "no_permission",
+            )
+        )
     }
 }

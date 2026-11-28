@@ -2415,6 +2415,7 @@
     <string name="task_legacy_unknown_channel">未知</string>
     <string name="task_conversation_search">在任務中搜尋</string>
     <string name="task_conversation_view_in_channel">在頻道中檢視</string>
+    <string name="task_head_back_to_top">回到頂部</string>
     <string name="task_head_status">狀態</string>
     <string name="task_head_assignee">負責人</string>
     <string name="task_head_source">來源</string>

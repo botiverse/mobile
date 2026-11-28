@@ -18,6 +18,7 @@ import build.raft.app.cmp.RaftCmpRoot
 import build.raft.app.cmp.RaftCmpRouter
 import build.raft.app.cmp.RaftCmpToastWindow
 import build.raft.app.cmp.RaftCmpToasts
+import build.raft.app.cmp.RaftStatusBarScrollToTopRegistry
 import build.raft.app.cmp.host.BridgeWireHostCapabilities
 import build.raft.app.cmp.host.HostBridgeTransport
 import build.raft.app.cmp.host.RaftHostEvents
@@ -118,6 +119,12 @@ interface RaftIosPageListener {
      * (RaftCmpRoot's onSystemBarsResolved), not by the dark-mode flag.
      */
     fun onDarkThemeResolved(dark: Boolean)
+
+    /**
+     * Whether this page currently has an active open conversation that handles an iOS status-bar
+     * tap scroll-to-top gesture (raft-design #1496 `conversation.md`).
+     */
+    fun onStatusBarScrollToTopAvailableChanged(available: Boolean)
 }
 
 /**
@@ -186,6 +193,7 @@ class RaftIosPage internal constructor(
     private val coverSignal: RaftPageCoverSignal,
     private val toastOverlayState: MutableStateFlow<RaftIosToastOverlay?>,
     private val toastAvoidanceActiveState: MutableStateFlow<Boolean>,
+    private val statusBarScrollToTopRegistry: RaftStatusBarScrollToTopRegistry,
     content: (RaftIosPage) -> UIViewController,
 ) {
     private val sticky = LinkedHashMap<String, JsonObject>()
@@ -236,6 +244,20 @@ class RaftIosPage internal constructor(
         } else {
             dispatch_async(dispatch_get_main_queue()) { coverSignal.fire() }
         }
+    }
+
+    /**
+     * Main thread. Invokes the active open conversation's status-bar tap scroll-to-top handler
+     * (closing any open pull-down panel and scrolling the conversation to its top). Safe from any
+     * thread: off the main thread it dispatches onto the main queue.
+     */
+    fun triggerStatusBarScrollToTop(): Boolean {
+        if (NSThread.isMainThread) {
+            return statusBarScrollToTopRegistry.invokeTop()
+        }
+        val available = statusBarScrollToTopRegistry.isAvailable
+        dispatch_async(dispatch_get_main_queue()) { statusBarScrollToTopRegistry.invokeTop() }
+        return available
     }
 
     /**
@@ -399,12 +421,20 @@ object RaftCmpIos {
         val coverSignal = RaftPageCoverSignal()
         val toastOverlayState = MutableStateFlow(toastOverlay)
         val toastAvoidanceActiveState = MutableStateFlow(true)
+        val statusBarScrollToTopRegistry =
+            RaftStatusBarScrollToTopRegistry(
+                onAvailabilityChanged =
+                    listener?.let { target ->
+                        { available -> target.onStatusBarScrollToTopAvailableChanged(available) }
+                    },
+            )
         return RaftIosPage(
             events = events,
             backSwipeRegions = backSwipeRegions,
             coverSignal = coverSignal,
             toastOverlayState = toastOverlayState,
             toastAvoidanceActiveState = toastAvoidanceActiveState,
+            statusBarScrollToTopRegistry = statusBarScrollToTopRegistry,
         ) { page ->
             ComposeUIViewController(
                 configure = {
@@ -453,6 +483,7 @@ object RaftCmpIos {
                         coverSignal = coverSignal,
                         toastWindow = currentToastOverlay?.window,
                         toastAvoidanceActive = currentToastAvoidanceActive,
+                        statusBarScrollToTopRegistry = statusBarScrollToTopRegistry,
                     )
                 }
                 // Runs after the first composition is applied, i.e. after RaftPagerHost subscribed.

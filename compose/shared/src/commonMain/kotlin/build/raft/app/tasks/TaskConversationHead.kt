@@ -517,6 +517,13 @@ internal fun rememberTaskConversationHeadRow(scrollState: TaskHeadScrollState, c
 internal val LocalTaskConversationHeadRow = compositionLocalOf<TaskConversationHeadRow?> { null }
 
 /**
+ * Scroll-to-top callback for [TaskHeadPlacement.PullDown]'s `chevrons-up` button (raft-design #1496).
+ * Provided around `data.taskConversationFloat` on task conversation pages and null on `FirstRow`
+ * and on the pending task page.
+ */
+internal val LocalTaskHeadPullDownBackToTop = compositionLocalOf<(() -> Unit)?> { null }
+
+/**
  * The head in its row: measured, so the list can tell when it is out of view ([taskHeadRowInView]).
  * The row ends where the conversation begins: no rule under it (web: the first message follows it
  * as the messages follow one another, Kirby).
@@ -608,6 +615,11 @@ internal fun TaskHeadContent(
     agentStatusResolver: RaftAgentStatusResolver? = null,
     /** Opens the assignee's profile when tapping their avatar (null: avatar is non-interactive). */
     onOpenAssigneeProfile: ((TaskHeadPerson) -> Unit)? = null,
+    /**
+     * Pull-down only (raft-design #1496): closes the pulled-down head and scrolls the task
+     * conversation back to its top. Null in [TaskHeadPlacement.FirstRow] and on the pending task page.
+     */
+    onBackToTop: (() -> Unit)? = null,
 ) {
     val editingField = editing?.state?.field
     val buttons =
@@ -621,7 +633,7 @@ internal fun TaskHeadContent(
         if (editing != null && editingField == TaskHeadEditField.Title) {
             TaskHeadFieldEditor(editing)
         } else {
-            TaskHeadTitleRow(model, editing, buttons)
+            TaskHeadTitleRow(model, editing, buttons, onBackToTop = onBackToTop)
         }
         Column {
             // No description: nothing here (Add a description is beside the title's pencil).
@@ -650,7 +662,12 @@ internal fun TaskHeadContent(
 }
 
 @Composable
-private fun TaskHeadTitleRow(model: TaskConversationHeadModel, editing: TaskHeadEditing?, buttons: TaskHeadEditButtons) {
+private fun TaskHeadTitleRow(
+    model: TaskConversationHeadModel,
+    editing: TaskHeadEditing?,
+    buttons: TaskHeadEditButtons,
+    onBackToTop: (() -> Unit)? = null,
+) {
     // Follow / Unfollow Task is the header More menu's, as on web (ThreadOverflowMenu).
     Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         RaftText(
@@ -672,6 +689,13 @@ private fun TaskHeadTitleRow(model: TaskConversationHeadModel, editing: TaskHead
             if (buttons.addDescription) {
                 TaskHeadAddDescriptionButton { editing.state.open(editing.task, TaskHeadEditField.Description) }
             }
+        }
+        if (onBackToTop != null) {
+            PullDownBackToTopButton(
+                label = stringResource(Res.string.task_head_back_to_top),
+                testTag = TaskHeadPullDownBackToTopTestTag,
+                onClick = onBackToTop,
+            )
         }
     }
 }
@@ -1015,6 +1039,7 @@ internal const val TaskHeadStatusTestTag = "task-head-status"
 internal const val TaskHeadAssigneeTestTag = "task-head-assignee"
 internal const val TaskHeadAssigneeAvatarTestTag = "task-head-assignee-avatar"
 internal const val TaskBarSummaryTestTag = "task-bar-summary"
+internal const val TaskHeadPullDownBackToTopTestTag = "task-head-pull-down-back-to-top"
 internal val TaskHeadStatusMenuMinWidth = 200.dp
 
 /** Screenshots only: the status menu's anchor (the chip's box), so a capture can draw the popup's surface in place. */
@@ -1379,6 +1404,12 @@ internal fun TaskConversationHeadRoute(
     agentStatusResolver: RaftAgentStatusResolver? = null,
     /** Opens the assignee's profile when tapping their avatar (null: avatar is non-interactive). */
     onOpenAssigneeProfile: ((TaskHeadPerson) -> Unit)? = null,
+    /**
+     * Pull-down only (raft-design #1496): closes the pulled-down head and scrolls the task
+     * conversation back to its top. Falls back to [LocalTaskHeadPullDownBackToTop] when null;
+     * ignored outside [TaskHeadPlacement.PullDown].
+     */
+    onBackToTop: (() -> Unit)? = null,
 ) {
     var assigneeSheetOpen by remember(task.id) { mutableStateOf(false) }
     var backlogReasonOpen by remember(task.id) { mutableStateOf(false) }
@@ -1454,6 +1485,18 @@ internal fun TaskConversationHeadRoute(
                 onDispose { if (hanging) scrollState.floatPickerOpen = false }
             }
         }
+        val pullDownBackToTop =
+            if (placement == TaskHeadPlacement.PullDown) {
+                (onBackToTop ?: LocalTaskHeadPullDownBackToTop.current)?.let { action ->
+                    {
+                        if (scrollState.closeFloat()) {
+                            action()
+                        }
+                    }
+                }
+            } else {
+                null
+            }
         val content: @Composable () -> Unit = {
             TaskHeadContent(
                 model = model,
@@ -1467,6 +1510,7 @@ internal fun TaskConversationHeadRoute(
                 assigneePicker = { if (assigneeInPlace && assigneeOpen) assigneePicker() },
                 agentStatusResolver = agentStatusResolver,
                 onOpenAssigneeProfile = onOpenAssigneeProfile,
+                onBackToTop = pullDownBackToTop,
             )
         }
         when (placement) {

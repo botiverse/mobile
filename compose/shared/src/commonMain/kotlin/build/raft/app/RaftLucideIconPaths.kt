@@ -439,6 +439,14 @@ internal object RaftLucideIconPaths {
                         RaftLucidePathSpec("m18 15-6-6-6 6"),
                     ),
                 )
+            RaftLucideIconName.ChevronsUp ->
+                RaftLucideIconSpec(
+                    "chevrons-up",
+                    listOf(
+                        RaftLucidePathSpec("m17 11-5-5-5 5"),
+                        RaftLucidePathSpec("m17 18-5-5-5 5"),
+                    ),
+                )
             RaftLucideIconName.ChevronsUpDown ->
                 RaftLucideIconSpec(
                     "chevrons-up-down",

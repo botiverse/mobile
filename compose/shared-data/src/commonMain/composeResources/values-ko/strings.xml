@@ -2415,6 +2415,7 @@
     <string name="task_legacy_unknown_channel">알 수 없음</string>
     <string name="task_conversation_search">작업에서 검색</string>
     <string name="task_conversation_view_in_channel">채널에서 보기</string>
+    <string name="task_head_back_to_top">맨 위로</string>
     <string name="task_head_status">상태</string>
     <string name="task_head_assignee">담당자</string>
     <string name="task_head_source">출처</string>

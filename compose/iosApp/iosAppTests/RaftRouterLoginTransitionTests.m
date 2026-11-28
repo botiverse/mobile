@@ -465,4 +465,92 @@
                   @"Clearing Back interception must restore UIKit interactive pop");
 }
 
+- (void)testStatusBarScrollToTopTrapLifecycleUniquenessAndRepeatTaps {
+    RaftStubPresentedPageViewController *page =
+        [[RaftStubPresentedPageViewController alloc] initWithPageName:@"compose_thread" pageData:@{}];
+    UIViewController *content = [UIViewController new];
+    // Simulate Compose's internal OverlayInputView (a UIScrollView defaulting to scrollsToTop=YES).
+    UIScrollView *overlayInput = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 0, 390, 844)];
+    overlayInput.scrollsToTop = YES;
+    [content.view addSubview:overlayInput];
+    [page raftAttachContentController:content sendEvent:^(__unused NSString *event, __unused NSDictionary *data) {}];
+
+    page.view.frame = CGRectMake(0, 0, 390, 844);
+    [page.view layoutIfNeeded];
+
+    UIScrollView *trap = page.raftStatusBarScrollToTopTrapView;
+    XCTAssertNotNil(trap, @"Loading the page view must install the invisible status-bar trap");
+    XCTAssertFalse(trap.scrollsToTop, @"Trap must stay inactive before the page appears and reports availability");
+    XCTAssertNil([trap hitTest:CGPointMake(20, 20) withEvent:nil],
+                 @"Trap must never intercept normal touch hit-testing");
+    XCTAssertTrue([trap pointInside:CGPointMake(20, 20) withEvent:nil],
+                  @"Trap must match bounds containment so UIKit status-bar tap scan finds it");
+    XCTAssertFalse(trap.panGestureRecognizer.enabled);
+    XCTAssertFalse(trap.pinchGestureRecognizer.enabled);
+
+    __block NSUInteger triggerCount = 0;
+    page.raftStatusBarScrollToTopHook = ^{
+        triggerCount += 1;
+    };
+
+    // Visible but no active conversation yet -> trap stays off, overlayInput untouched.
+    [page viewWillAppear:NO];
+    [page viewDidAppear:NO];
+    XCTAssertFalse(trap.scrollsToTop);
+    XCTAssertTrue(overlayInput.scrollsToTop);
+
+    // Active open conversation -> trap activates and disables competing descendant scrollsToTop.
+    [page raftSetStatusBarScrollToTopAvailable:YES];
+    XCTAssertTrue(trap.scrollsToTop);
+    XCTAssertFalse(overlayInput.scrollsToTop,
+                   @"Competing UIScrollView inside Compose content must yield scrollsToTop to the trap");
+    XCTAssertEqualWithAccuracy(trap.contentOffset.y, 1.0, 0.01);
+    XCTAssertGreaterThan(trap.contentSize.height, trap.bounds.size.height);
+
+    // Status-bar tap triggers hook and returns NO so contentOffset stays at 1.0 for repeat taps.
+    id<UIScrollViewDelegate> trapDelegate = trap.delegate;
+    XCTAssertNotNil(trapDelegate);
+    XCTAssertFalse([trapDelegate scrollViewShouldScrollToTop:trap]);
+    XCTAssertEqual(triggerCount, 1u);
+    XCTAssertEqualWithAccuracy(trap.contentOffset.y, 1.0, 0.01);
+
+    XCTAssertFalse([trapDelegate scrollViewShouldScrollToTop:trap]);
+    XCTAssertEqual(triggerCount, 2u);
+
+    // Late-mounted IME UITextView added when keyboard appears must also have scrollsToTop cleared.
+    UITextView *imeTextView = [[UITextView alloc] initWithFrame:CGRectMake(0, 0, 10, 10)];
+    imeTextView.scrollsToTop = YES;
+    [content.view addSubview:imeTextView];
+    [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardWillShowNotification object:nil];
+    XCTAssertFalse(imeTextView.scrollsToTop,
+                   @"Keyboard show notification must clear scrollsToTop on late-mounted IME UITextViews");
+    XCTAssertTrue(trap.scrollsToTop);
+
+    // Presented modal suppresses status-bar trap activation and blocks callback.
+    page.stubPresentedViewController = [UIViewController new];
+    [page.view setNeedsLayout];
+    [page.view layoutIfNeeded];
+    XCTAssertFalse(trap.scrollsToTop);
+    XCTAssertFalse([trapDelegate scrollViewShouldScrollToTop:trap]);
+    XCTAssertEqual(triggerCount, 2u);
+
+    // Dismissing modal restores activation.
+    page.stubPresentedViewController = nil;
+    [page.view setNeedsLayout];
+    [page.view layoutIfNeeded];
+    XCTAssertTrue(trap.scrollsToTop);
+
+    // Disappearing disables trap.
+    [page viewWillDisappear:NO];
+    XCTAssertFalse(trap.scrollsToTop);
+    XCTAssertFalse([trapDelegate scrollViewShouldScrollToTop:trap]);
+    XCTAssertEqual(triggerCount, 2u);
+
+    // Reappearing with availability false keeps trap off.
+    [page raftSetStatusBarScrollToTopAvailable:NO];
+    [page viewWillAppear:NO];
+    [page viewDidAppear:NO];
+    XCTAssertFalse(trap.scrollsToTop);
+}
+
 @end
