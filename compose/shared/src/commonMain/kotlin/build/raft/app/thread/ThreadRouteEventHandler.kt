@@ -110,6 +110,7 @@ internal class ThreadRouteEventHandler(
     val viewContextMessageState: MutableState<RaftThreadMessageItem?>,
     val createAgentDialogStateHolder: MutableState<ThreadCreateAgentActionDialogState?>,
     val migrateAgentDialogStateHolder: MutableState<ThreadMigrateAgentActionDialogState?>,
+    val channelActionDialogStates: ThreadChannelActionDialogStates = ThreadChannelActionDialogStates(),
     val markdownTaskOpenRequestGate: MarkdownTaskNumberOpenRequestGate,
     val labels: ThreadRouteLabels,
     val taskChannelId: ChannelId?,

@@ -71,6 +71,9 @@ internal class ThreadRouteDialogStates(
     val actionCardSpecStore: ThreadActionCardSpecStore,
     val createAgentFormStore: SharedCreateAgentFormStore,
     val viewerUserId: String? = null,
+    val channelActionDialogStates: ThreadChannelActionDialogStates = ThreadChannelActionDialogStates(),
+    val sharedHomeStore: build.raft.app.data.SharedHomeStore? = null,
+    val onOpenThreadPayload: (RaftThreadScreenPayload) -> Unit = {},
 )
 
 /**
@@ -501,6 +504,22 @@ internal fun ThreadRouteDialogs(
             },
         )
     }
+    ThreadChannelActionDialogsHost(
+        dialogStates = states.channelActionDialogStates,
+        data = data,
+        labels = labels,
+        payload = payload,
+        threadViewModel = threadViewModel,
+        sharedHomeStore = states.sharedHomeStore,
+        sharedHomeState = sharedHomeState,
+        currentServerId = currentServerId,
+        threadServerMembersEntry = threadServerMembersEntry,
+        serverMembersStore = serverMembersStore,
+        pendingActionCardIds = states.pendingActionCardIds,
+        coroutineScope = coroutineScope,
+        onOpenThreadPayload = states.onOpenThreadPayload,
+        routeAuthRequired = routeAuthRequiredForResult,
+    )
 }
 
 /**

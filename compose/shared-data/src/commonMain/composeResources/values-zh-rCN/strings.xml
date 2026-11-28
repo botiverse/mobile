@@ -7345,4 +7345,18 @@
     <string name="task_handoff_reason_input_label">在等 %1$s 做什么（可选）</string>
     <string name="task_handoff_reason_confirm">交给 %1$s</string>
     <string name="task_handoff_reason_failed">未能指派任务，请重试。</string>
+    <string name="thread_action_card_blocked_archived">此频道已归档，无法再执行卡片操作。</string>
+    <string name="thread_action_card_blocked_guest">访客无法执行频道操作。</string>
+    <string name="thread_action_card_blocked_not_member">加入 #%1$s 后即可执行。</string>
+    <string name="thread_action_card_blocked_not_member_generic">加入此频道后即可执行。</string>
+    <string name="thread_action_card_blocked_need_create_agents">需要「创建智能体」权限——请联系服务器所有者或管理员执行。</string>
+    <string name="thread_action_card_blocked_owner_only">仅服务器所有者可以增购席位。</string>
+    <string name="thread_action_card_blocked_own_request">这是你发起的请求，需要由对方处理。</string>
+    <string name="channel_add_members_title">添加成员</string>
+    <string name="channel_add_members_target_channel_suffix">— 目标频道</string>
+    <string name="channel_add_members_unknown_channel">（未知频道）</string>
+    <string name="channel_add_members_nothing_to_add">智能体建议的所有成员都已在此频道中，无需添加。</string>
+    <string name="channel_add_members_remove_from_list">从待添加列表中移除 %1$s</string>
+    <string name="channel_add_members_submit_one">添加 %1$d 位成员</string>
+    <string name="channel_add_members_submit_other">添加 %1$d 位成员</string>
 </resources>

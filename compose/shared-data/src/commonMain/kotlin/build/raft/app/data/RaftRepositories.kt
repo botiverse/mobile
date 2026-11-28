@@ -648,6 +648,8 @@ interface ChannelRepository {
     suspend fun joinChannel(channelId: ChannelId): DataResult<ChannelJoinResult>
     suspend fun leaveChannel(channelId: ChannelId): DataResult<ChannelLeaveResult>
     suspend fun archiveChannel(channelId: ChannelId): DataResult<ChannelArchiveResult>
+    suspend fun unarchiveChannel(channelId: ChannelId): DataResult<HomeChannelRow> =
+        DataResult.Error(ScreenError(code = "channel_unarchive_unsupported", retryable = false))
     suspend fun deleteChannel(channelId: ChannelId): DataResult<ChannelDeleteResult>
     suspend fun updateChannel(channelId: ChannelId, visibility: ChannelVisibility): DataResult<ChannelUpdateResult>
     suspend fun updateChannelProfile(request: ChannelProfileUpdateRequest): DataResult<ChannelProfileUpdateResult>
@@ -1138,7 +1140,9 @@ data class CreateChannelRequest(
     val description: String? = null,
     val visibility: String = "public",
     val agentMemberIds: List<String> = emptyList(),
-    val userMemberIds: List<String> = emptyList()
+    val userMemberIds: List<String> = emptyList(),
+    val actionCardMessageId: String? = null,
+    val actionCardConfirmationVersion: Int? = null,
 )
 
 data class AddChannelMemberRequest(
@@ -1158,7 +1162,9 @@ data class AddChannelMemberRequest(
 data class AddChannelMembersBatchRequest(
     val channelId: ChannelId,
     val userIds: List<MemberId>,
-    val agentIds: List<MemberId>
+    val agentIds: List<MemberId>,
+    val actionCardMessageId: String? = null,
+    val actionCardConfirmationVersion: Int? = null,
 )
 
 /**

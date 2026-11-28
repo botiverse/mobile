@@ -7346,4 +7346,18 @@
     <string name="task_handoff_reason_input_label">What are you waiting on %1$s for? (optional)</string>
     <string name="task_handoff_reason_confirm">Hand to %1$s</string>
     <string name="task_handoff_reason_failed">Couldn't assign the task. Try again.</string>
+    <string name="thread_action_card_blocked_archived">This channel is archived, so its actions can no longer be run.</string>
+    <string name="thread_action_card_blocked_guest">Guests can't run channel actions.</string>
+    <string name="thread_action_card_blocked_not_member">Join #%1$s to run this.</string>
+    <string name="thread_action_card_blocked_not_member_generic">Join this channel to run this.</string>
+    <string name="thread_action_card_blocked_need_create_agents">You need the Create Agents permission — ask a Server owner or admin to run this.</string>
+    <string name="thread_action_card_blocked_owner_only">Only an owner can add seats.</string>
+    <string name="thread_action_card_blocked_own_request">You sent this; it's for the other person to act on.</string>
+    <string name="channel_add_members_title">Add members</string>
+    <string name="channel_add_members_target_channel_suffix">— target channel</string>
+    <string name="channel_add_members_unknown_channel">(unknown channel)</string>
+    <string name="channel_add_members_nothing_to_add">Everyone the agent suggested is already a member of this channel. Nothing to add.</string>
+    <string name="channel_add_members_remove_from_list">Remove %1$s from add list</string>
+    <string name="channel_add_members_submit_one">Add %1$d member</string>
+    <string name="channel_add_members_submit_other">Add %1$d members</string>
 </resources>

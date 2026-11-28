@@ -1177,6 +1177,50 @@ internal class SharedThreadDataSource(
         submit: SharedCreateAgentDialogSubmit
     ): DataResult<ThreadActionCard> = actionCardCommands.commitAgentCreateActionCardFromDialog(messageId, card, submit)
 
+    suspend fun commitChannelCreateActionCardFromDialog(
+        messageId: String,
+        card: ThreadActionCard,
+        name: String,
+        description: String?,
+        visibility: String,
+        agentMemberIds: List<String>,
+        userMemberIds: List<String>,
+        onChannelCreated: (HomeChannelRow) -> Unit = {},
+    ): DataResult<ThreadActionCard> =
+        actionCardCommands.commitChannelCreateActionCardFromDialog(
+            messageId = messageId,
+            card = card,
+            name = name,
+            description = description,
+            visibility = visibility,
+            agentMemberIds = agentMemberIds,
+            userMemberIds = userMemberIds,
+            onChannelCreated = onChannelCreated,
+        )
+
+    suspend fun unarchiveChannel(channelId: ChannelId): DataResult<HomeChannelRow> =
+        channelRepository?.unarchiveChannel(channelId)
+            ?: DataResult.Error(ScreenError(code = "action_card_channel_repo_missing", retryable = false))
+
+    suspend fun commitChannelAddMembersActionCardFromDialog(
+        payload: RaftThreadScreenPayload,
+        messageId: String,
+        card: ThreadActionCard,
+        targetChannelId: String,
+        targetChannelName: String?,
+        selectedHumanIds: List<String>,
+        selectedAgentIds: List<String>,
+    ): DataResult<ThreadActionCard> =
+        actionCardCommands.commitChannelAddMembersActionCardFromDialog(
+            payload = payload,
+            messageId = messageId,
+            card = card,
+            targetChannelId = targetChannelId,
+            targetChannelName = targetChannelName,
+            selectedHumanIds = selectedHumanIds,
+            selectedAgentIds = selectedAgentIds,
+        )
+
     suspend fun markAgentMigrationActionCardExecuted(
         messageId: String,
         card: ThreadActionCard,

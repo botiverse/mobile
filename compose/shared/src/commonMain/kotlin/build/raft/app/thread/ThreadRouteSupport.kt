@@ -215,6 +215,9 @@ internal fun ThreadCreateAgentActionDialogHost(
         },
         createAgentFormStore = createAgentFormStore,
         createAgentServerId = computerServerId,
+        offersHosting = dialogState.card.requiredComputer.isNullOrBlank(),
+        initialHosting = dialogState.card.hosting,
+        initialHostedModel = dialogState.card.model,
         onAddComputer = onAddComputer,
         onDismiss = onDismiss,
         onSubmit = onSubmit

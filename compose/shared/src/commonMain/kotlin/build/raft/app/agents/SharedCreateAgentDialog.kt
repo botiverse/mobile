@@ -316,7 +316,7 @@ internal fun CreateAgentDialogVisualContent() {
  * (web writes the last config after the create). External and cloud agents have neither and are skipped.
  */
 internal fun SharedCreateAgentFormStore.rememberCreatedAgent(serverId: String?, submit: SharedCreateAgentDialogSubmit) {
-    if (submit.external) return
+    if (submit.external || submit.hostedProvider != null) return
     rememberCreatedAgent(serverId, submit.machineId, submit.runtimeFormV2?.runtimeId)
 }
 
@@ -483,10 +483,14 @@ internal fun SharedCreateAgentDialog(
     seatLimit: CreateAgentSeatState? = null,
     external: Boolean = false,
     /**
-     * The Members and Add Member flows offer a cloud agent next to the computers. Off for action
-     * cards: their confirm flow creates on a computer.
+     * The Members, Add Member, and `agent:create` action-card (without [requiredComputer]) flows
+     * offer a cloud agent next to the computers.
      */
     offersHosting: Boolean = false,
+    /** Optional prefilled hosting preference (`"antiproton"` or `"computer"`, e.g. from `agent:create` card). */
+    initialHosting: String? = null,
+    /** Optional prefilled hosted model id (e.g. from `agent:create` card `model` field). */
+    initialHostedModel: String? = null,
     /**
      * Add Member's channel: the dialog keeps the entry's promise that the new agent joins it
      * (web `autoJoinChannelName`, `create-agent-channel-context`); null elsewhere.
@@ -555,7 +559,12 @@ internal fun SharedCreateAgentDialog(
         )
     }
     val availableSelectedMachineId = createAgentAvailableMachineId(machines, selectedMachineId)
-    var hostedSelected by remember { mutableStateOf(false) }
+    var hostedSelected by remember(initialHosting, requiredComputer) {
+        mutableStateOf(
+            requiredComputer.isNullOrBlank() &&
+                initialHosting.equals(CREATE_AGENT_HOSTED_PROVIDER, ignoreCase = true)
+        )
+    }
     val hostedMode =
         createAgentHostedMode(hostedAvailable == true, hostedSelected, machines, machinesLoading, machinesErrorMessage)
     // Neither an external nor a cloud agent runs on a computer: no runtime fields (web `skipsComputer`).
@@ -564,7 +573,20 @@ internal fun SharedCreateAgentDialog(
     var hostedModels by remember(createAgentFormStore, cleanCreateAgentServerId, hostedModelsAttempt) {
         mutableStateOf<CreateAgentHostedModels>(CreateAgentHostedModels.Loading)
     }
-    var hostedModelPick by remember { mutableStateOf<String?>(null) }
+    var hostedModelTouched by remember(initialHostedModel) { mutableStateOf(false) }
+    var hostedModelPick by remember(initialHostedModel) { mutableStateOf<String?>(null) }
+    val effectiveHostedModelPick =
+        if (hostedModelTouched) {
+            hostedModelPick
+        } else {
+            val prefilled = initialHostedModel?.trim()?.takeIf { it.isNotEmpty() }
+            val ready = (hostedModels as? CreateAgentHostedModels.Ready)?.models?.models
+            if (prefilled != null && ready != null && ready.any { it.id == prefilled }) {
+                prefilled
+            } else {
+                hostedModelPick
+            }
+        }
     LaunchedEffect(createAgentFormStore, cleanCreateAgentServerId, hostedMode, hostedModelsAttempt) {
         val formStore = createAgentFormStore ?: return@LaunchedEffect
         if (!hostedMode || hostedModels != CreateAgentHostedModels.Loading) return@LaunchedEffect
@@ -803,7 +825,7 @@ internal fun SharedCreateAgentDialog(
             loaded = v2Form ?: v2Loaded,
             values = v2Values,
             hosted = hostedMode,
-            hostedModel = createAgentHostedModelToSend(hostedModels, hostedModelPick),
+            hostedModel = createAgentHostedModelToSend(hostedModels, effectiveHostedModelPick),
             proposedEnvVars = proposedEnvVars.takeIf { hasProposedEnvVars }
         )?.let(onSubmit)
     }
@@ -987,9 +1009,12 @@ internal fun SharedCreateAgentDialog(
                     item(key = "hosted-model") {
                         CreateAgentHostedModelField(
                             models = hostedModels,
-                            pick = hostedModelPick,
+                            pick = effectiveHostedModelPick,
                             enabled = !submitting,
-                            onPick = { hostedModelPick = it },
+                            onPick = {
+                                hostedModelTouched = true
+                                hostedModelPick = it
+                            },
                             onReload = { hostedModelsAttempt += 1 }
                         )
                     }

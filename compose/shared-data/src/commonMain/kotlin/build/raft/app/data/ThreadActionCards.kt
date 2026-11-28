@@ -56,6 +56,10 @@ private val threadActionCardJson = Json {
      * Create agent dialog; config directories start unticked with a warning.
      */
     val suggestedEnvVars: Map<String, String> = emptyMap(),
+    /** `agent:create`: optional hosting preference (`"computer"` or `"antiproton"`). */
+    val hosting: String? = null,
+    /** `agent:create`: optional hosted model id when [hosting] is `"antiproton"`. */
+    val model: String? = null,
     val humans: List<String> = emptyList(),
     val agents: List<String> = emptyList(),
     val initialHumans: List<String> = emptyList(),
@@ -680,6 +684,8 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     val channel: String? = null,
     val suggestedComputer: String? = null,
     val requiredComputer: String? = null,
+    val hosting: String? = null,
+    val model: String? = null,
     val humans: List<String> = emptyList(),
     val agents: List<String> = emptyList(),
     val initialHumans: List<String> = emptyList(),
@@ -748,6 +754,12 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
         requiredComputer = action.requiredComputer?.takeIf { it.isNotBlank() },
         suggestedRuntime = actionObject.actionCardStringOrNull("suggestedRuntime")?.trim(),
         suggestedEnvVars = actionObject.actionCardStringMap("suggestedEnvVars"),
+        hosting =
+            actionObject.actionCardStringOrNull("hosting")
+                ?.trim()
+                ?.lowercase()
+                ?.takeIf { it == "computer" || it == "antiproton" },
+        model = actionObject.actionCardStringOrNull("model")?.trim()?.takeIf { it.isNotEmpty() },
         humans = action.humans,
         agents = action.agents,
         initialHumans = action.initialHumans,
@@ -951,6 +963,8 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
         putString("requiredComputer", requiredComputer)
         putString("suggestedRuntime", suggestedRuntime)
         putStringMap("suggestedEnvVars", suggestedEnvVars)
+        putString("hosting", hosting)
+        putString("model", model)
         putList("humans", humans)
         putList("agents", agents)
         putList("initialHumans", initialHumans)
@@ -1056,6 +1070,12 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
         requiredComputer = metadata["${ActionCardMetadataPrefix}requiredComputer"]?.takeIf { it.isNotBlank() },
         suggestedRuntime = metadata["${ActionCardMetadataPrefix}suggestedRuntime"]?.trim()?.takeIf { it.isNotEmpty() },
         suggestedEnvVars = metadata.decodeStringMap("suggestedEnvVars"),
+        hosting =
+            metadata["${ActionCardMetadataPrefix}hosting"]
+                ?.trim()
+                ?.lowercase()
+                ?.takeIf { it == "computer" || it == "antiproton" },
+        model = metadata["${ActionCardMetadataPrefix}model"]?.trim()?.takeIf { it.isNotEmpty() },
         humans = metadata.decodeList("humans"),
         agents = metadata.decodeList("agents"),
         initialHumans = metadata.decodeList("initialHumans"),

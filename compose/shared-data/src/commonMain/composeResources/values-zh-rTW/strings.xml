@@ -7344,4 +7344,18 @@
     <string name="task_handoff_reason_input_label">在等 %1$s 做什麼（選填）</string>
     <string name="task_handoff_reason_confirm">交給 %1$s</string>
     <string name="task_handoff_reason_failed">無法指派任務，請再試一次。</string>
+    <string name="thread_action_card_blocked_archived">此頻道已封存，無法再執行卡片操作。</string>
+    <string name="thread_action_card_blocked_guest">訪客無法執行頻道操作。</string>
+    <string name="thread_action_card_blocked_not_member">加入 #%1$s 後即可執行。</string>
+    <string name="thread_action_card_blocked_not_member_generic">加入此頻道後即可執行。</string>
+    <string name="thread_action_card_blocked_need_create_agents">需要「建立代理」權限——請聯絡伺服器擁有者或管理員執行。</string>
+    <string name="thread_action_card_blocked_owner_only">僅伺服器擁有者可以新增席位。</string>
+    <string name="thread_action_card_blocked_own_request">這是你發起的請求，需由對方處理。</string>
+    <string name="channel_add_members_title">新增成員</string>
+    <string name="channel_add_members_target_channel_suffix">— 目標頻道</string>
+    <string name="channel_add_members_unknown_channel">（未知頻道）</string>
+    <string name="channel_add_members_nothing_to_add">代理建議的所有成員都已在此頻道中，無需新增。</string>
+    <string name="channel_add_members_remove_from_list">從待新增清單中移除 %1$s</string>
+    <string name="channel_add_members_submit_one">新增 %1$d 位成員</string>
+    <string name="channel_add_members_submit_other">新增 %1$d 位成員</string>
 </resources>

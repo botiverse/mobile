@@ -1,0 +1,750 @@
+package build.raft.app.thread
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import build.raft.app.RaftDialogFooter
+import build.raft.app.RaftDialogPresentation
+import build.raft.app.RaftLucideIcon
+import build.raft.app.RaftLucideIconName
+import build.raft.app.RaftThreadSurfaceKind
+import build.raft.app.RaftUnifiedDialog
+import build.raft.app.ThreadLaunchConversationIdentity
+import build.raft.app.buildThreadLaunchConversationIdentity
+import build.raft.app.currentRaftDateTimeContext
+import build.raft.app.components.RaftUiBanner
+import build.raft.app.components.RaftUiBannerSize
+import build.raft.app.components.RaftUiBannerStatus
+import build.raft.app.data.ArchivedNameCollision
+import build.raft.app.data.DataRequestPriority
+import build.raft.app.data.DataResult
+import build.raft.app.data.HomeChannelRow
+import build.raft.app.data.SharedHomeContentState
+import build.raft.app.data.SharedHomeIntent
+import build.raft.app.data.SharedHomeState
+import build.raft.app.data.SharedHomeStore
+import build.raft.app.data.SharedServerMembersEntry
+import build.raft.app.data.SharedServerMembersLoadStatus
+import build.raft.app.data.SharedServerMembersStore
+import build.raft.app.data.ThreadActionCard
+import build.raft.app.data.archivedNameCollisionOrNull
+import build.raft.app.data.isActionCardExpiredRefusal
+import build.raft.app.data.isGuestServerRole
+import build.raft.app.data.markedExpired
+import build.raft.app.members.RaftMemberAvatar
+import build.raft.app.members.RaftMemberAvatarIdentity
+import build.raft.app.members.RaftMemberPickerKey
+import build.raft.app.model.ChannelId
+import build.raft.app.model.ConversationKind
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
+import build.raft.app.model.ServerId
+import build.raft.app.raftArgbHex
+import build.raft.app.resources.*
+import build.raft.app.settings.SharedCreateChannelDialog
+import build.raft.app.settings.SharedCreateChannelVisibility
+import build.raft.app.settings.buildAppShellThreadPayload
+import build.raft.app.toThreadLaunchConversationIdentity
+import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftButtonSize
+import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftIconButton
+import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.theme.RaftTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+
+/** Dialog state for confirming/editing a `channel:create` action card (web `CreateChannelDialog`). */
+internal data class ThreadCreateChannelActionDialogState(
+    val messageId: String,
+    val card: ThreadActionCard,
+    val submitting: Boolean = false,
+    val errorMessage: String? = null,
+    val errorTraceId: String? = null,
+    val archivedCollision: ArchivedNameCollision? = null,
+)
+
+/** Dialog state for confirming/editing a `channel:add_member` action card (web `AddMembersDialog`). */
+internal data class ThreadAddMembersActionDialogState(
+    val messageId: String,
+    val card: ThreadActionCard,
+    val submitting: Boolean = false,
+    val errorMessage: String? = null,
+    val errorTraceId: String? = null,
+)
+
+/**
+ * Groups the two channel action-card confirmation dialog states in one object so `ThreadPage.kt`
+ * (`SharedThreadRouteContentContent`, JVM method-size ratcheted) adds zero extra captured locals.
+ * Backed by [MutableStateFlow] rather than Compose snapshot state to satisfy guardrail #264.
+ */
+internal class ThreadChannelActionDialogStates(
+    val createChannel: MutableStateFlow<ThreadCreateChannelActionDialogState?> = MutableStateFlow(null),
+    val addMembers: MutableStateFlow<ThreadAddMembersActionDialogState?> = MutableStateFlow(null),
+)
+
+internal data class ThreadAddMemberCandidate(
+    val kind: MemberKind,
+    val id: String,
+    val displayName: String,
+    val handle: String?,
+    val avatarWireValue: String?,
+) {
+    val pickerKey: RaftMemberPickerKey get() = RaftMemberPickerKey(kind, id)
+}
+
+/**
+ * Resolves the removable candidate list for a `channel:add_member` action card (web
+ * `AddMembersDialog`): filters out members already present in [existingMemberKeys] and Guests who
+ * cannot be added to another channel, and resolves display names from [serverMembers].
+ */
+internal fun resolveChannelAddMembersCandidates(
+    humanIds: List<String>,
+    agentIds: List<String>,
+    existingMemberKeys: Set<Pair<MemberKind, String>>,
+    serverMembers: List<MemberProfile>,
+    fallbackLabelForId: (MemberKind, String) -> String? = { _, _ -> null },
+): List<ThreadAddMemberCandidate> {
+    val profileByKey = serverMembers.associateBy { it.kind to it.id.value }
+    val seen = LinkedHashSet<Pair<MemberKind, String>>()
+    val out = ArrayList<ThreadAddMemberCandidate>(humanIds.size + agentIds.size)
+    fun addIds(kind: MemberKind, ids: List<String>) {
+        for (raw in ids) {
+            val id = raw.trim()
+            if (id.isEmpty()) continue
+            val key = kind to id
+            if (!seen.add(key)) continue
+            if (key in existingMemberKeys) continue
+            val profile = profileByKey[key]
+            if (kind == MemberKind.Human && isGuestServerRole(profile?.serverRole)) continue
+            val displayName =
+                profile?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: profile?.handle?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
+                    ?: fallbackLabelForId(kind, id)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: id
+            val handle = profile?.handle?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
+            out +=
+                ThreadAddMemberCandidate(
+                    kind = kind,
+                    id = id,
+                    displayName = displayName,
+                    handle = handle,
+                    avatarWireValue = profile?.avatar?.wireValue,
+                )
+        }
+    }
+    addIds(MemberKind.Agent, agentIds)
+    addIds(MemberKind.Human, humanIds)
+    return out
+}
+
+@Composable
+internal fun ThreadAddMembersActionDialog(
+    messageId: String,
+    targetChannelName: String?,
+    draftHint: String?,
+    candidates: List<ThreadAddMemberCandidate>,
+    loadingMembers: Boolean,
+    submitting: Boolean,
+    errorMessage: String?,
+    serverId: String?,
+    onDismiss: () -> Unit,
+    onConfirm: (selectedHumanIds: List<String>, selectedAgentIds: List<String>) -> Unit,
+) {
+    // Web AddMembersDialog seed-once rule: once non-empty candidates resolve, select all of them
+    // once; subsequent store refreshes must not restore candidates the user already removed.
+    var seeded by remember(messageId) { mutableStateOf(false) }
+    var selectedKeys by remember(messageId) { mutableStateOf<Set<RaftMemberPickerKey>>(emptySet()) }
+    LaunchedEffect(messageId, candidates) {
+        if (!seeded && candidates.isNotEmpty()) {
+            seeded = true
+            selectedKeys = candidates.mapTo(LinkedHashSet()) { it.pickerKey }
+        } else if (seeded) {
+            val validKeys = candidates.mapTo(HashSet()) { it.pickerKey }
+            selectedKeys = selectedKeys.filterTo(LinkedHashSet()) { it in validKeys }
+        }
+    }
+    val visibleSelected = candidates.filter { it.pickerKey in selectedKeys }
+    val selectedCount = visibleSelected.size
+    val nothingToAdd = !loadingMembers && candidates.isEmpty()
+    val commitLabel =
+        when {
+            submitting -> stringResource(Res.string.thread_add_member_adding)
+            selectedCount == 1 -> stringResource(Res.string.channel_add_members_submit_one, 1)
+            else -> stringResource(Res.string.channel_add_members_submit_other, selectedCount)
+        }
+    val canSubmit = !loadingMembers && !submitting && selectedCount > 0
+    val commit = {
+        if (canSubmit) {
+            val humans = visibleSelected.filter { it.kind == MemberKind.Human }.map { it.id }
+            val agents = visibleSelected.filter { it.kind == MemberKind.Agent }.map { it.id }
+            onConfirm(humans, agents)
+        }
+    }
+    val colors = RaftTheme.colors
+    val channelLabel =
+        targetChannelName?.trim()?.removePrefix("#")?.takeIf { it.isNotEmpty() }
+            ?: stringResource(Res.string.channel_add_members_unknown_channel)
+
+    RaftUnifiedDialog(
+        title = stringResource(Res.string.channel_add_members_title),
+        dismissEnabled = !submitting,
+        dismissOnOutsideTap = false,
+        onDismiss = onDismiss,
+        presentation = RaftDialogPresentation.Sheet,
+        commitLabel = commitLabel,
+        onCommit = commit,
+        commitEnabled = canSubmit,
+        commitLoading = submitting,
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(key = "target-channel") {
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, colors.lineSeam, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    RaftLucideIcon(
+                        name = RaftLucideIconName.Hash,
+                        color = raftArgbHex(colors.foregroundMuted),
+                        modifier = Modifier.size(16.dp),
+                    )
+                    RaftText(
+                        text = channelLabel,
+                        style = RaftTheme.typography.callout,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    RaftText(
+                        text = stringResource(Res.string.channel_add_members_target_channel_suffix),
+                        style = RaftTheme.typography.footnote,
+                        color = colors.foregroundMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            draftHint?.trim()?.takeIf { it.isNotEmpty() }?.let { hint ->
+                item(key = "draft-hint") {
+                    Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                        Box(modifier = Modifier.width(2.dp).fillMaxHeight().background(colors.lineSeam))
+                        RaftText(
+                            text = hint,
+                            modifier = Modifier.padding(start = 10.dp),
+                            style = RaftTheme.typography.callout,
+                            color = colors.foregroundMuted,
+                        )
+                    }
+                }
+            }
+            errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
+                item(key = "error") {
+                    RaftUiBanner(
+                        status = RaftUiBannerStatus.Warning,
+                        description = err,
+                        size = RaftUiBannerSize.Medium,
+                    )
+                }
+            }
+            if (nothingToAdd) {
+                item(key = "nothing-to-add") {
+                    RaftUiBanner(
+                        status = RaftUiBannerStatus.Info,
+                        description = stringResource(Res.string.channel_add_members_nothing_to_add),
+                        size = RaftUiBannerSize.Medium,
+                    )
+                }
+            } else {
+                items(
+                    items = visibleSelected,
+                    key = { "${it.kind.name}:${it.id}" },
+                ) { candidate ->
+                    val removeLabel = stringResource(Res.string.channel_add_members_remove_from_list, candidate.displayName)
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, colors.lineSeam, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("action-card-add-member-row-${candidate.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        RaftMemberAvatar(
+                            identity =
+                                RaftMemberAvatarIdentity(
+                                    serverId = serverId,
+                                    memberId = candidate.id,
+                                    kind = candidate.kind,
+                                ),
+                            label = candidate.displayName,
+                            avatarSize = 28.dp,
+                            carriedAvatarWireValue = candidate.avatarWireValue,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            RaftText(
+                                text = candidate.displayName,
+                                style = RaftTheme.typography.callout,
+                                color = colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            candidate.handle?.takeIf { !it.equals(candidate.displayName, ignoreCase = true) }?.let { handle ->
+                                RaftText(
+                                    text = "@$handle",
+                                    style = RaftTheme.typography.footnote,
+                                    color = colors.foregroundMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        RaftIconButton(
+                            onClick = { selectedKeys = selectedKeys - candidate.pickerKey },
+                            tooltip = removeLabel,
+                            enabled = !submitting,
+                            variant = RaftButtonVariant.Ghost,
+                            contentDescription = removeLabel,
+                            modifier = Modifier.testTag("action-card-add-member-remove-${candidate.id}"),
+                        ) {
+                            RaftLucideIcon(
+                                name = RaftLucideIconName.X,
+                                color = raftArgbHex(colors.foregroundMuted),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        RaftDialogFooter(modifier = Modifier.padding(top = 16.dp)) {
+            RaftButton(
+                text = stringResource(Res.string.common_cancel),
+                onClick = onDismiss,
+                enabled = !submitting,
+                variant = RaftButtonVariant.Default,
+                size = RaftButtonSize.Lg,
+            )
+            RaftButton(
+                text = commitLabel,
+                onClick = commit,
+                enabled = canSubmit,
+                loading = submitting,
+                variant = RaftButtonVariant.Primary,
+                size = RaftButtonSize.Lg,
+                modifier = Modifier.testTag("action-card-add-members-submit"),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ThreadChannelActionDialogsHost(
+    dialogStates: ThreadChannelActionDialogStates,
+    data: SharedThreadRouteContentData,
+    labels: ThreadRouteLabels,
+    payload: RaftThreadScreenPayload,
+    threadViewModel: SharedThreadViewModel,
+    sharedHomeStore: SharedHomeStore?,
+    sharedHomeState: SharedHomeState,
+    currentServerId: String?,
+    threadServerMembersEntry: SharedServerMembersEntry?,
+    serverMembersStore: SharedServerMembersStore?,
+    pendingActionCardIds: MutableState<Set<String>>,
+    coroutineScope: CoroutineScope,
+    onOpenThreadPayload: (RaftThreadScreenPayload) -> Unit,
+    routeAuthRequired: (DataResult.NoPermission) -> Boolean,
+) {
+    val bridge = data.bridge
+    val dataSource = data.dataSource
+    val createChannelState by dialogStates.createChannel.collectAsState()
+    val addMembersState by dialogStates.addMembers.collectAsState()
+    val serverMembers = threadServerMembersEntry?.members.orEmpty()
+    val membersLoading = threadServerMembersEntry?.status == SharedServerMembersLoadStatus.InFlight && serverMembers.isEmpty()
+    val channelUnarchiveFailedMessage = stringResource(Res.string.channel_create_failed_unarchive)
+    val currentTimeContext = currentRaftDateTimeContext(null)
+
+    fun openConversationIdentity(
+        identity: ThreadLaunchConversationIdentity,
+        reasonTag: String,
+    ) {
+        val next =
+            buildAppShellThreadPayload(
+                conversation = identity,
+                timeContext = currentTimeContext,
+                alignOwnMessagesRight = payload.alignOwnMessagesRight,
+                compactConsecutiveMessages = payload.compactConsecutiveMessages,
+                onWarn = bridge::logWarn,
+            )
+        if (next != null) {
+            onOpenThreadPayload(next)
+        } else {
+            bridge.logWarn("${reasonTag}_rejected reason=identity_unresolved")
+        }
+    }
+
+    createChannelState?.let { state ->
+        val initialKeys =
+            remember(state.messageId, state.card.initialAgents, state.card.initialHumans) {
+                buildSet {
+                    state.card.initialAgents.forEach { id ->
+                        id.trim().takeIf { it.isNotEmpty() }?.let { add(RaftMemberPickerKey(MemberKind.Agent, it)) }
+                    }
+                    state.card.initialHumans.forEach { id ->
+                        id.trim().takeIf { it.isNotEmpty() }?.let { add(RaftMemberPickerKey(MemberKind.Human, it)) }
+                    }
+                }
+            }
+        val cleanServerId = currentServerId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId)
+        LaunchedEffect(state.messageId, cleanServerId, serverMembersStore) {
+            if (cleanServerId != null) {
+                serverMembersStore?.refreshMembers(cleanServerId, DataRequestPriority.Visible)
+            }
+        }
+        SharedCreateChannelDialog(
+            submitting = state.submitting,
+            membersLoading = membersLoading,
+            members = serverMembers,
+            errorMessage = state.errorMessage,
+            errorTraceId = state.errorTraceId,
+            archivedCollision = state.archivedCollision,
+            onOpenArchivedCollision = {
+                val collision = state.archivedCollision ?: return@SharedCreateChannelDialog
+                if (state.submitting) return@SharedCreateChannelDialog
+                dialogStates.createChannel.value = null
+                openConversationIdentity(
+                    buildThreadLaunchConversationIdentity(
+                        kind = ConversationKind.Channel,
+                        channelId = collision.archivedChannelId,
+                        channelType = collision.archivedChannelType,
+                    ),
+                    "action_card_create_channel_archived_open",
+                )
+            },
+            onUnarchiveArchivedCollision = {
+                val collision = state.archivedCollision ?: return@SharedCreateChannelDialog
+                if (state.submitting || !collision.canUnarchive) return@SharedCreateChannelDialog
+                val submittingState = state.copy(submitting = true, errorMessage = null, errorTraceId = null)
+                dialogStates.createChannel.value = submittingState
+                coroutineScope.launch {
+                    try {
+                        when (val result = dataSource.unarchiveChannel(collision.archivedChannelId)) {
+                            is DataResult.Content -> {
+                                dialogStates.createChannel.value = null
+                                sharedHomeStore?.dispatch(SharedHomeIntent.Refresh)
+                                openConversationIdentity(
+                                    result.data.toThreadLaunchConversationIdentity(),
+                                    "action_card_create_channel_archived_unarchive",
+                                )
+                            }
+                            is DataResult.Error -> {
+                                dialogStates.createChannel.value =
+                                    submittingState.copy(
+                                        submitting = false,
+                                        errorMessage = result.error.serverMessage?.takeIf { it.isNotBlank() } ?: channelUnarchiveFailedMessage,
+                                        errorTraceId = result.error.traceId,
+                                    )
+                            }
+                            is DataResult.NoPermission -> {
+                                if (routeAuthRequired(result)) {
+                                    dialogStates.createChannel.value = null
+                                    return@launch
+                                }
+                                dialogStates.createChannel.value =
+                                    submittingState.copy(
+                                        submitting = false,
+                                        errorMessage = result.blocker.serverMessage?.takeIf { it.isNotBlank() } ?: channelUnarchiveFailedMessage,
+                                        errorTraceId = result.blocker.traceId,
+                                    )
+                            }
+                            is DataResult.Empty -> {
+                                dialogStates.createChannel.value =
+                                    submittingState.copy(
+                                        submitting = false,
+                                        errorMessage = channelUnarchiveFailedMessage,
+                                    )
+                            }
+                        }
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (_: Throwable) {
+                        dialogStates.createChannel.value =
+                            submittingState.copy(
+                                submitting = false,
+                                errorMessage = channelUnarchiveFailedMessage,
+                            )
+                    }
+                }
+            },
+            onClearArchivedCollision = {
+                dialogStates.createChannel.value = dialogStates.createChannel.value?.copy(archivedCollision = null)
+            },
+            initialName = state.card.name.trim().removePrefix("#"),
+            initialDescription = TextFieldValue(state.card.description.orEmpty()),
+            initialVisibility = SharedCreateChannelVisibility.fromWireValue(state.card.visibility),
+            initialSelectedMemberKeys = initialKeys,
+            draftHint = state.card.draftHint,
+            onDismiss = {
+                if (!state.submitting) dialogStates.createChannel.value = null
+            },
+            onSubmit = { name, description, visibility, agentIds, userIds ->
+                if (state.submitting) return@SharedCreateChannelDialog
+                val submittingState = state.copy(submitting = true, errorMessage = null, errorTraceId = null, archivedCollision = null)
+                dialogStates.createChannel.value = submittingState
+                pendingActionCardIds.value = pendingActionCardIds.value + state.messageId
+                coroutineScope.launch {
+                    try {
+                        var createdChannel: HomeChannelRow? = null
+                        when (
+                            val result =
+                                dataSource.commitChannelCreateActionCardFromDialog(
+                                    messageId = state.messageId,
+                                    card = state.card,
+                                    name = name,
+                                    description = description,
+                                    visibility = visibility,
+                                    agentMemberIds = agentIds,
+                                    userMemberIds = userIds,
+                                ) { channel ->
+                                    createdChannel = channel
+                                    sharedHomeStore?.dispatch(SharedHomeIntent.ChannelCreated(channel))
+                                    sharedHomeStore?.dispatch(SharedHomeIntent.Refresh)
+                                }
+                        ) {
+                            is DataResult.Content -> {
+                                threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, result.data))
+                                dialogStates.createChannel.value = null
+                                bridge.toast(labels.actionCardSuccessLabels[state.card.type] ?: labels.genericActionCardSuccessLabel)
+                            }
+                            is DataResult.Empty -> {
+                                if (createdChannel != null) {
+                                    dialogStates.createChannel.value = null
+                                } else {
+                                    dialogStates.createChannel.value =
+                                        submittingState.copy(
+                                            submitting = false,
+                                            errorMessage = labels.actionCardFailureLabels[state.card.type] ?: labels.genericActionCardFailureLabel,
+                                        )
+                                }
+                            }
+                            is DataResult.Error -> {
+                                if (createdChannel != null) {
+                                    dialogStates.createChannel.value = null
+                                } else if (result.error.isActionCardExpiredRefusal()) {
+                                    threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, state.card.markedExpired()))
+                                    dialogStates.createChannel.value = null
+                                } else {
+                                    val collision = result.error.archivedNameCollisionOrNull()
+                                    dialogStates.createChannel.value =
+                                        submittingState.copy(
+                                            submitting = false,
+                                            archivedCollision = collision,
+                                            errorMessage =
+                                                if (collision != null) {
+                                                    null
+                                                } else {
+                                                    result.error.serverMessage?.takeIf { it.isNotBlank() }
+                                                        ?: labels.actionCardFailureLabels[state.card.type]
+                                                        ?: labels.genericActionCardFailureLabel
+                                                },
+                                            errorTraceId = result.error.traceId,
+                                        )
+                                }
+                            }
+                            is DataResult.NoPermission -> {
+                                if (routeAuthRequired(result)) {
+                                    dialogStates.createChannel.value = null
+                                    return@launch
+                                }
+                                if (createdChannel != null) {
+                                    dialogStates.createChannel.value = null
+                                } else {
+                                    dialogStates.createChannel.value =
+                                        submittingState.copy(
+                                            submitting = false,
+                                            errorMessage = labels.actionCardFailureLabels[state.card.type] ?: labels.genericActionCardFailureLabel,
+                                            errorTraceId = result.blocker.traceId,
+                                        )
+                                }
+                            }
+                        }
+                        createdChannel?.let { channel ->
+                            openConversationIdentity(
+                                channel.toThreadLaunchConversationIdentity(),
+                                "action_card_created_channel_open",
+                            )
+                        }
+                    } finally {
+                        pendingActionCardIds.value = pendingActionCardIds.value - state.messageId
+                    }
+                }
+            },
+        )
+    }
+
+    addMembersState?.let { state ->
+        val targetChannelId =
+            state.card.channel?.trim()?.takeIf { it.isNotEmpty() }
+                ?: payload.parentChannelId?.trim()?.takeIf { payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread && it.isNotEmpty() }
+                ?: payload.sourceThreadId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: ""
+        val cleanServerId = currentServerId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId)
+        val homeChannels = (sharedHomeState.content as? SharedHomeContentState.Content)?.baseSnapshot?.channels.orEmpty()
+        val targetChannelName =
+            homeChannels.firstOrNull { it.channelId.value == targetChannelId || it.threadId.value == targetChannelId }?.name?.takeIf { it.isNotBlank() }
+                ?: payload.title.takeIf { payload.surfaceKind != RaftThreadSurfaceKind.ReplyThread && targetChannelId == payload.sourceThreadId && it.isNotBlank() }
+                ?: state.card.resultChannelName?.takeIf { it.isNotBlank() }
+        var existingMemberKeys by remember(state.messageId, targetChannelId) {
+            mutableStateOf<Set<Pair<MemberKind, String>>>(emptySet())
+        }
+        var loadingChannelMembers by remember(state.messageId, targetChannelId) {
+            mutableStateOf(cleanServerId != null && targetChannelId.isNotEmpty() && serverMembersStore != null)
+        }
+        LaunchedEffect(state.messageId, cleanServerId, targetChannelId, serverMembersStore) {
+            if (cleanServerId != null) {
+                serverMembersStore?.refreshMembers(cleanServerId, DataRequestPriority.Visible)
+            }
+            if (cleanServerId != null && targetChannelId.isNotEmpty() && serverMembersStore != null) {
+                loadingChannelMembers = true
+                when (val loaded = serverMembersStore.loadChannelMembers(cleanServerId, ChannelId(targetChannelId), DataRequestPriority.Visible)) {
+                    is DataResult.Content -> {
+                        existingMemberKeys = loaded.data.members.mapTo(HashSet()) { it.kind to it.id.value }
+                    }
+                    else -> Unit
+                }
+                loadingChannelMembers = false
+            } else {
+                loadingChannelMembers = false
+            }
+        }
+        val names = LocalThreadActionCardNames.current
+        val candidates =
+            remember(state.card.humans, state.card.agents, existingMemberKeys, serverMembers, names) {
+                resolveChannelAddMembersCandidates(
+                    humanIds = state.card.humans,
+                    agentIds = state.card.agents,
+                    existingMemberKeys = existingMemberKeys,
+                    serverMembers = serverMembers,
+                    fallbackLabelForId = { kind, id ->
+                        val entityKind = if (kind == MemberKind.Agent) ThreadActionCardEntityKind.Agent else ThreadActionCardEntityKind.Human
+                        names.name(entityKind, id)
+                    },
+                )
+            }
+        ThreadAddMembersActionDialog(
+            messageId = state.messageId,
+            targetChannelName = targetChannelName,
+            draftHint = state.card.draftHint,
+            candidates = candidates,
+            loadingMembers = loadingChannelMembers || membersLoading,
+            submitting = state.submitting,
+            errorMessage = state.errorMessage,
+            serverId = currentServerId,
+            onDismiss = {
+                if (!state.submitting) dialogStates.addMembers.value = null
+            },
+            onConfirm = { selectedHumanIds, selectedAgentIds ->
+                if (state.submitting) return@ThreadAddMembersActionDialog
+                val submittingState = state.copy(submitting = true, errorMessage = null, errorTraceId = null)
+                dialogStates.addMembers.value = submittingState
+                pendingActionCardIds.value = pendingActionCardIds.value + state.messageId
+                coroutineScope.launch {
+                    try {
+                        when (
+                            val result =
+                                dataSource.commitChannelAddMembersActionCardFromDialog(
+                                    payload = payload,
+                                    messageId = state.messageId,
+                                    card = state.card,
+                                    targetChannelId = targetChannelId,
+                                    targetChannelName = targetChannelName,
+                                    selectedHumanIds = selectedHumanIds,
+                                    selectedAgentIds = selectedAgentIds,
+                                )
+                        ) {
+                            is DataResult.Content -> {
+                                threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, result.data))
+                                dialogStates.addMembers.value = null
+                                bridge.toast(labels.actionCardSuccessLabels[state.card.type] ?: labels.genericActionCardSuccessLabel)
+                            }
+                            is DataResult.Empty -> {
+                                dialogStates.addMembers.value =
+                                    submittingState.copy(
+                                        submitting = false,
+                                        errorMessage = labels.actionCardFailureLabels[state.card.type] ?: labels.genericActionCardFailureLabel,
+                                    )
+                            }
+                            is DataResult.Error -> {
+                                if (result.error.isActionCardExpiredRefusal()) {
+                                    threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, state.card.markedExpired()))
+                                    dialogStates.addMembers.value = null
+                                } else {
+                                    dialogStates.addMembers.value =
+                                        submittingState.copy(
+                                            submitting = false,
+                                            errorMessage =
+                                                result.error.serverMessage?.takeIf { it.isNotBlank() }
+                                                    ?: labels.actionCardFailureLabels[state.card.type]
+                                                    ?: labels.genericActionCardFailureLabel,
+                                            errorTraceId = result.error.traceId,
+                                        )
+                                }
+                            }
+                            is DataResult.NoPermission -> {
+                                if (routeAuthRequired(result)) {
+                                    dialogStates.addMembers.value = null
+                                    return@launch
+                                }
+                                dialogStates.addMembers.value =
+                                    submittingState.copy(
+                                        submitting = false,
+                                        errorMessage = labels.actionCardFailureLabels[state.card.type] ?: labels.genericActionCardFailureLabel,
+                                        errorTraceId = result.blocker.traceId,
+                                    )
+                            }
+                        }
+                    } finally {
+                        pendingActionCardIds.value = pendingActionCardIds.value - state.messageId
+                    }
+                }
+            },
+        )
+    }
+}

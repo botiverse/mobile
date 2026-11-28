@@ -43,7 +43,10 @@ import build.raft.app.model.canonicalizeRuntimeModelPresentation
     val runtimeFormV2: RuntimeFormV2SubmitBody? = null,
     /** Cloud agent ([external] too); [hostedModel] null means the provider's default. */
     val hostedProvider: String? = null,
-    val hostedModel: String? = null
+    val hostedModel: String? = null,
+    /** Action card binding when created from an `agent:create` card (web `actionCardMessageId`). */
+    val actionCardMessageId: String? = null,
+    val actionCardConfirmationVersion: Int? = null,
 )
 
 @RaftCoreInternalApi class SharedCreateAgentCoordinator(
@@ -65,7 +68,9 @@ import build.raft.app.model.canonicalizeRuntimeModelPresentation
                         description = request.description,
                         runtime = v2.runtimeId,
                         machineId = request.machineId,
-                        avatarUrl = request.avatarUrl
+                        avatarUrl = request.avatarUrl,
+                        actionCardMessageId = request.actionCardMessageId?.trim()?.takeIf { it.isNotEmpty() },
+                        actionCardConfirmationVersion = request.actionCardConfirmationVersion,
                     ),
                     v2
                 )
@@ -79,7 +84,9 @@ import build.raft.app.model.canonicalizeRuntimeModelPresentation
                         avatarUrl = request.avatarUrl,
                         external = request.external.takeIf { it },
                         provider = request.hostedProvider,
-                        hostedModel = request.hostedModel
+                        hostedModel = request.hostedModel,
+                        actionCardMessageId = request.actionCardMessageId?.trim()?.takeIf { it.isNotEmpty() },
+                        actionCardConfirmationVersion = request.actionCardConfirmationVersion,
                     )
                 )
             }

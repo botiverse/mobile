@@ -41,11 +41,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.widthIn
@@ -119,6 +126,8 @@ internal fun SharedCreateChannelDialog(
     initialDescription: TextFieldValue = TextFieldValue(""),
     initialVisibility: SharedCreateChannelVisibility = SharedCreateChannelVisibility.Public,
     initialSelectedMemberKeys: Set<RaftMemberPickerKey> = emptySet(),
+    /** Optional agent-authored rationale shown above the name field when opened from a `channel:create` card. */
+    draftHint: String? = null,
     agentStatusResolver: RaftAgentStatusResolver = EmptyRaftAgentStatusResolver,
     fixtureStatusFallbackEnabled: Boolean = false,
     /** Web `useExternalChannelCreateAccess`: External is offered ([externalStore] reads the rest). */
@@ -363,6 +372,20 @@ internal fun SharedCreateChannelDialog(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
             if (onDetails) {
+            draftHint?.trim()?.takeIf { it.isNotEmpty() }?.let { hint ->
+                item(key = "draft-hint") {
+                    val colors = RaftTheme.colors
+                    Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                        Box(modifier = Modifier.width(2.dp).fillMaxHeight().background(colors.lineSeam))
+                        RaftText(
+                            text = hint,
+                            modifier = Modifier.padding(start = 10.dp),
+                            style = RaftTheme.typography.callout,
+                            color = colors.foregroundMuted,
+                        )
+                    }
+                }
+            }
             // Web CreateChannelDialog: the archived-name warning sits above the name it is about.
             archivedCollision?.let { collision ->
                 item(key = "archived-name-collision") {

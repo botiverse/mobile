@@ -1767,7 +1767,9 @@ private data class AgentBootstrapTokenResponseDto(
     val external: Boolean? = null,
     /** Cloud agent: the provider runs it, with [external] true (web `provider`, `hostedModel`). */
     val provider: String? = null,
-    val hostedModel: String? = null
+    val hostedModel: String? = null,
+    val actionCardMessageId: String? = null,
+    val actionCardConfirmationVersion: Int? = null,
 )
 
 @Serializable

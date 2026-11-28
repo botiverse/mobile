@@ -253,7 +253,7 @@ class RealChannelRepository @RaftCoreInternalApi constructor(
     }
 
     /** `POST channels/:id/unarchive`; the server answers with the updated channel row. */
-    suspend fun unarchiveChannel(channelId: ChannelId): DataResult<HomeChannelRow> {
+    override suspend fun unarchiveChannel(channelId: ChannelId): DataResult<HomeChannelRow> {
         currentContext() ?: return authRequired()
         if (channelId.value.isBlank()) return DataResult.Empty(EmptyReason.NoChannels)
         return executeChannel(
@@ -543,17 +543,27 @@ data class CreateChannelRequestBody(
     val description: String? = null,
     val visibility: String = "public",
     val agentIds: List<String> = emptyList(),
-    val userIds: List<String> = emptyList()
+    val userIds: List<String> = emptyList(),
+    val actionCardMessageId: String? = null,
+    val actionCardConfirmationVersion: Int? = null,
 )
 
+private val createChannelBodyJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = false
+}
+
 private fun buildCreateChannelBody(request: CreateChannelRequest): String =
-    channelRepositoryJson.encodeToString(
+    createChannelBodyJson.encodeToString(
         CreateChannelRequestBody(
             name = request.name.trim(),
             description = request.description?.trim()?.takeIf { it.isNotBlank() },
             visibility = request.visibility.trim().ifBlank { "public" },
             agentIds = request.agentMemberIds.cleanCreateChannelIds(),
-            userIds = request.userMemberIds.cleanCreateChannelIds()
+            userIds = request.userMemberIds.cleanCreateChannelIds(),
+            actionCardMessageId = request.actionCardMessageId?.trim()?.takeIf { it.isNotEmpty() },
+            actionCardConfirmationVersion = request.actionCardConfirmationVersion,
         )
     )
 

@@ -1,0 +1,241 @@
+package build.raft.app.thread
+
+import build.raft.app.data.ACTION_CARD_TYPES_WITHOUT_AUTHORITY
+import build.raft.app.data.ActionCardSpecAction
+import build.raft.app.data.ActionCardSpecButton
+import build.raft.app.data.ActionCardSpecElement
+import build.raft.app.data.ActionCardSpecIntent
+import build.raft.app.data.ActionCardSpecMsg
+import build.raft.app.data.ActionCardSpecTree
+import build.raft.app.data.CardStack
+import build.raft.app.data.CreateAgentBody
+import build.raft.app.data.ThreadActionCard
+import build.raft.app.data.ThreadActionCardBlockedReason
+import build.raft.app.data.WireActionCardMetadata
+import build.raft.app.data.actionCardFromMessageMetadata
+import build.raft.app.data.buildCreateAgentBody
+import build.raft.app.data.evaluateThreadActionCardAccess
+import build.raft.app.data.isOutsideActionCardCarrier
+import build.raft.app.data.toMessageMetadata
+import build.raft.app.data.toThreadActionCard
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class ActionCardGatesAndDialogsTest {
+    @Test
+    fun agentCreateActionCardRoundTripsHostingAndModelAndRejectsUnknownHosting() {
+        val wire =
+            WireActionCardMetadata(
+                kind = "action-card",
+                state = "prepared",
+                action =
+                    JsonObject(
+                        mapOf(
+                            "type" to JsonPrimitive("agent:create"),
+                            "name" to JsonPrimitive("CloudHelper"),
+                            "hosting" to JsonPrimitive("Antiproton"),
+                            "model" to JsonPrimitive("claude-sonnet-4-5"),
+                        )
+                    ),
+            )
+        val parsed = wire.toThreadActionCard()!!
+        assertEquals("antiproton", parsed.hosting)
+        assertEquals("claude-sonnet-4-5", parsed.model)
+
+        val roundTripped = actionCardFromMessageMetadata(parsed.toMessageMetadata())!!
+        assertEquals("antiproton", roundTripped.hosting)
+        assertEquals("claude-sonnet-4-5", roundTripped.model)
+
+        val badHosting =
+            WireActionCardMetadata(
+                kind = "action-card",
+                state = "prepared",
+                action =
+                    JsonObject(
+                        mapOf(
+                            "type" to JsonPrimitive("agent:create"),
+                            "hosting" to JsonPrimitive("unknown-host"),
+                        )
+                    ),
+            ).toThreadActionCard()!!
+        assertNull(badHosting.hosting)
+    }
+
+    @Test
+    fun createAgentBodyOmitsNullActionCardFieldsAndIncludesWhenPresent() {
+        val plain = buildCreateAgentBody(CreateAgentBody(name = "Bot"))
+        assertFalse(plain.contains("actionCardMessageId"))
+        assertFalse(plain.contains("actionCardConfirmationVersion"))
+
+        val bound =
+            buildCreateAgentBody(
+                CreateAgentBody(
+                    name = "Bot",
+                    external = true,
+                    provider = "antiproton",
+                    hostedModel = "claude-sonnet-4-5",
+                    actionCardMessageId = "msg-42",
+                    actionCardConfirmationVersion = 3,
+                )
+            )
+        assertTrue(bound.contains(""""actionCardMessageId":"msg-42""""))
+        assertTrue(bound.contains(""""actionCardConfirmationVersion":3"""))
+    }
+
+    @Test
+    fun evaluateThreadActionCardAccessFollowsWebPriorityOrder() {
+        fun eval(
+            card: ThreadActionCard,
+            viewerServerId: String? = "srv-1",
+            viewerUserId: String? = "u-viewer",
+            viewerServerRole: String? = "member",
+            carrierArchived: Boolean = false,
+            carrierJoined: Boolean = true,
+            carrierIsDm: Boolean = false,
+            carrierIsLounge: Boolean = false,
+            carrierChannelName: String? = "general",
+            canMigrateAgent: Boolean? = null,
+            migrateAgentName: String? = null,
+            canFederateChannels: Boolean? = null,
+            preparedRequestAddressedToViewer: Boolean = true,
+            preparedRequestAddresseeName: String? = null,
+        ): ThreadActionCardBlockedReason? =
+            evaluateThreadActionCardAccess(
+                card = card,
+                viewerServerId = viewerServerId,
+                viewerUserId = viewerUserId,
+                viewerServerRole = viewerServerRole,
+                carrierArchived = carrierArchived,
+                carrierJoined = carrierJoined,
+                carrierIsDirectMessage = carrierIsDm,
+                carrierIsLounge = carrierIsLounge,
+                carrierChannelName = carrierChannelName,
+                canMigrateAgent = canMigrateAgent,
+                migrateAgentName = migrateAgentName,
+                canFederateChannels = canFederateChannels,
+                preparedRequestAddressedToViewer = preparedRequestAddressedToViewer,
+                preparedRequestAddresseeName = preparedRequestAddresseeName,
+            )
+
+        // 1. Cross-server wins over archived / guest
+        val crossServer =
+            eval(
+                card = ThreadActionCard(type = "channel:create", sourceServerId = "srv-other", targetServerName = "Other"),
+                viewerServerRole = "guest",
+                carrierArchived = true,
+            )
+        assertEquals(ThreadActionCardBlockedReason.TargetServer("Other"), crossServer)
+
+        // 2. Archived wins over guest / member
+        assertEquals(
+            ThreadActionCardBlockedReason.Archived,
+            eval(card = ThreadActionCard(type = "question:ask"), viewerServerRole = "guest", carrierArchived = true),
+        )
+
+        // 3. Guest blocked on channel:create even when joined; allowed on authority-exempt question:ask when joined
+        assertEquals(
+            ThreadActionCardBlockedReason.Guest,
+            eval(card = ThreadActionCard(type = "channel:create"), viewerServerRole = "guest", carrierJoined = true),
+        )
+        assertNull(
+            eval(card = ThreadActionCard(type = "question:ask"), viewerServerRole = "guest", carrierJoined = true),
+        )
+        assertEquals(
+            ThreadActionCardBlockedReason.Guest,
+            eval(card = ThreadActionCard(type = "question:ask"), viewerServerRole = "guest", carrierJoined = false),
+        )
+        assertEquals(5, ACTION_CARD_TYPES_WITHOUT_AUTHORITY.size)
+
+        // 4. Outside carrier blocks non-admin unjoined member, not owner/admin/DM/lounge
+        assertEquals(
+            ThreadActionCardBlockedReason.NotMember("general"),
+            eval(card = ThreadActionCard(type = "channel:create"), viewerServerRole = "member", carrierJoined = false),
+        )
+        assertFalse(isOutsideActionCardCarrier(isDirectMessage = true, isLounge = false, joined = false, viewerServerRole = "member"))
+        assertFalse(isOutsideActionCardCarrier(isDirectMessage = false, isLounge = true, joined = false, viewerServerRole = "member"))
+        assertFalse(isOutsideActionCardCarrier(isDirectMessage = false, isLounge = false, joined = false, viewerServerRole = "admin"))
+
+        // 5. agent:create requires owner/admin
+        assertEquals(
+            ThreadActionCardBlockedReason.NeedCreateAgents,
+            eval(card = ThreadActionCard(type = "agent:create"), viewerServerRole = "member"),
+        )
+        assertNull(eval(card = ThreadActionCard(type = "agent:create"), viewerServerRole = "admin"))
+        assertNull(eval(card = ThreadActionCard(type = "agent:create"), viewerServerRole = "owner"))
+
+        // 8. seats:add requires owner (admin is blocked!)
+        assertEquals(
+            ThreadActionCardBlockedReason.OwnerOnly,
+            eval(card = ThreadActionCard(type = "seats:add"), viewerServerRole = "admin"),
+        )
+        assertNull(eval(card = ThreadActionCard(type = "seats:add"), viewerServerRole = "owner"))
+
+        // 10. Own request blocked when requesterUserId matches viewerUserId
+        assertEquals(
+            ThreadActionCardBlockedReason.OwnRequest,
+            eval(card = ThreadActionCard(type = "seats:add", requesterUserId = "u-viewer"), viewerServerRole = "owner"),
+        )
+    }
+
+    @Test
+    fun withoutUpgradeAndSeatsButtonsDropsBillingActionsAndKeepsLinks() {
+        val tree =
+            ActionCardSpecTree(
+                root = "root",
+                elements =
+                    mapOf<String, ActionCardSpecElement>(
+                        "root" to CardStack(children = listOf("add-seats", "upgrade", "keep-web")),
+                        "add-seats" to
+                            ActionCardSpecButton(
+                                label = ActionCardSpecMsg(key = "add", text = mapOf("en" to "Add seats")),
+                                action = ActionCardSpecAction.Open(intent = ActionCardSpecIntent.AddSeats),
+                            ),
+                        "upgrade" to
+                            ActionCardSpecButton(
+                                label = ActionCardSpecMsg(key = "up", text = mapOf("en" to "Upgrade")),
+                                action = ActionCardSpecAction.Open(intent = ActionCardSpecIntent.UpgradeDialog),
+                            ),
+                        "keep-web" to
+                            ActionCardSpecButton(
+                                label = ActionCardSpecMsg(key = "web", text = mapOf("en" to "Open in web")),
+                                action = ActionCardSpecAction.OpenInWeb,
+                            ),
+                    ),
+            )
+        val stripped = tree.withoutUpgradeAndSeatsButtons()
+        assertFalse("add-seats" in stripped.elements)
+        assertFalse("upgrade" in stripped.elements)
+        assertTrue("keep-web" in stripped.elements)
+        val rootStack = assertIs<CardStack>(stripped.elements["root"])
+        assertEquals(listOf("keep-web"), rootStack.children)
+    }
+
+    @Test
+    fun resolveChannelAddMembersCandidatesFiltersExistingAndGuestsAndDedupes() {
+        val members =
+            listOf(
+                MemberProfile(id = MemberId("u-1"), displayName = "Alice", handle = "alice", kind = MemberKind.Human, serverRole = "member"),
+                MemberProfile(id = MemberId("u-existing"), displayName = "Bob", handle = "bob", kind = MemberKind.Human, serverRole = "member"),
+                MemberProfile(id = MemberId("u-guest"), displayName = "Guest User", handle = "guest", kind = MemberKind.Human, serverRole = "guest"),
+                MemberProfile(id = MemberId("a-1"), displayName = "Reef", handle = "Reef", kind = MemberKind.Agent),
+            )
+        val candidates =
+            resolveChannelAddMembersCandidates(
+                humanIds = listOf("u-1", "u-existing", "u-guest", "u-1"),
+                agentIds = listOf("a-1", "a-1"),
+                existingMemberKeys = setOf(MemberKind.Human to "u-existing"),
+                serverMembers = members,
+            )
+        assertEquals(listOf(MemberKind.Agent to "a-1", MemberKind.Human to "u-1"), candidates.map { it.kind to it.id })
+        assertEquals(listOf("Reef", "Alice"), candidates.map { it.displayName })
+    }
+}

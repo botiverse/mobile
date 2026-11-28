@@ -4423,6 +4423,9 @@ private fun SharedThreadRouteContentContent(
             actionCardSpecStore = actionCardSpecStore,
             createAgentFormStore = createAgentFormStore,
             viewerUserId = currentSession?.user?.id,
+            channelActionDialogStates = threadRouteActionCards.channelActionDialogStates,
+            sharedHomeStore = sharedHomeStore,
+            onOpenThreadPayload = callbacks.onOpenThreadPayload,
         )
     // The route's thread events, read through one object for the same reason (and so the content
     // lambda below captures it instead of the values it reads). Rebuilt every composition, by a
@@ -4473,6 +4476,7 @@ private fun SharedThreadRouteContentContent(
             viewContextMessageState = viewContextMessageState,
             createAgentDialogStateHolder = createAgentDialogStateHolder,
             migrateAgentDialogStateHolder = migrateAgentDialogStateHolder,
+            channelActionDialogStates = threadRouteActionCards.channelActionDialogStates,
             markdownTaskOpenRequestGate = markdownTaskOpenRequestGate,
             labels = labels,
             taskChannelId = taskChannelId,

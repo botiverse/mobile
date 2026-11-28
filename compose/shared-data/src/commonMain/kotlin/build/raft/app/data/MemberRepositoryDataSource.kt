@@ -1548,11 +1548,19 @@ data class AddAgentChannelMemberRequestBody(val agentId: String)
 @Serializable
 data class AddUserChannelMemberRequestBody(val userId: String)
 
+private val addChannelMembersBatchBodyJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = false
+}
+
 private fun AddChannelMembersBatchRequest.toBodyText(): String =
-    memberRepositoryJson.encodeToString(
+    addChannelMembersBatchBodyJson.encodeToString(
         AddChannelMembersBatchRequestBody(
             userIds = userIds.map { it.value },
-            agentIds = agentIds.map { it.value }
+            agentIds = agentIds.map { it.value },
+            actionCardMessageId = actionCardMessageId?.trim()?.takeIf { it.isNotEmpty() },
+            actionCardConfirmationVersion = actionCardConfirmationVersion,
         )
     )
 
@@ -1577,7 +1585,9 @@ private fun AddChannelMembersBatchRequest.toBodyText(): String =
 @Serializable
 private data class AddChannelMembersBatchRequestBody(
     val userIds: List<String>,
-    val agentIds: List<String>
+    val agentIds: List<String>,
+    val actionCardMessageId: String? = null,
+    val actionCardConfirmationVersion: Int? = null,
 )
 
 @Serializable
