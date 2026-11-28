@@ -2207,15 +2207,20 @@ class VoiceDictationV2Controller(
         timing: SessionTimingSnapshot = SessionTimingSnapshot(),
     ) {
         if (summary == null) return
+        val enrichedSummary =
+            summary.copy(
+                permitMs = summary.permitMs ?: timing.permitMs,
+                wsConnectMs = summary.wsConnectMs ?: timing.wsConnectMs,
+            )
         runCatching {
             onDiagnosticLog(
                 VOICE_DICTATION_DIAGNOSTIC_LOG_TAG,
-                formatVoiceDictationSessionTimingLog(summary = summary, timing = timing),
+                formatVoiceDictationSessionTimingLog(summary = enrichedSummary, timing = timing),
             )
         }
         val callback = onSessionTelemetry ?: return
         runCatching {
-            callback(serverId, summary)
+            callback(serverId, enrichedSummary)
         }
     }
 

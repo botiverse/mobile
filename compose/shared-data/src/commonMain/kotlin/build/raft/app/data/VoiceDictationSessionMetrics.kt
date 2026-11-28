@@ -125,6 +125,10 @@ data class VoiceDictationSessionSummary(
     val finishingMs: Long?,
     val streamUrlSource: VoiceStreamUrlSource?,
     val errorCode: VoiceDictationSessionErrorCode?,
+    /** `POST /api/voice/dictation/permits` round-trip duration in whole ms, omitted if not reached. */
+    val permitMs: Long? = null,
+    /** WebSocket handshake duration (`connect` start -> open) in whole ms, omitted if not reached. */
+    val wsConnectMs: Long? = null,
 )
 
 /**
@@ -341,6 +345,8 @@ fun voiceDictationSessionTraceAttrs(
         put("pre_ready_chunks_queued", summary.preReadyChunksQueued.coerceAtLeast(0))
         put("pre_ready_chunks_sent", summary.preReadyChunksSent.coerceAtLeast(0))
         summary.micStartMs?.let { put("mic_start_ms", it.coerceAtLeast(0L)) }
+        summary.permitMs?.let { put("permit_ms", it.coerceAtLeast(0L)) }
+        summary.wsConnectMs?.let { put("ws_connect_ms", it.coerceAtLeast(0L)) }
         summary.connectMs?.let { put("connect_ms", it.coerceAtLeast(0L)) }
         summary.firstPartialMs?.let { put("first_partial_ms", it.coerceAtLeast(0L)) }
         summary.finishingMs?.let { put("finishing_ms", it.coerceAtLeast(0L)) }
