@@ -6984,6 +6984,14 @@
     <string name="settings_computers_workspaces_scan_failed">讀不到這台電腦上的工作區。</string>
     <string name="channel_settings_slack_reading_channels">正在讀取 Slack 頻道…</string>
     <string name="channel_settings_slack_channels_read_failed">讀不到 Slack 頻道。</string>
+    <string name="channel_settings_slack_channel_private">#%1$s——Slack 私人頻道</string>
+    <string name="channel_settings_slack_channel_public">#%1$s——Slack 公開頻道</string>
+    <string name="channel_settings_slack_pair_no_longer_valid">已失效。%1$s</string>
+    <string name="channel_settings_slack_failure_privacy_mismatch">請將公開的 Raft 頻道與公開的 Slack 頻道配對，或將私人頻道與私人頻道配對。</string>
+    <string name="channel_settings_slack_failure_not_member">請先將 Raft 應用程式邀請到所選的 Slack 頻道，再重新整理後重試。</string>
+    <string name="channel_settings_slack_failure_channel_unavailable">所選頻道已無法使用，請重新整理頻道清單後重新選擇。</string>
+    <string name="channel_settings_slack_failure_provider_unavailable">暫時無法載入 Slack 頻道清單，請稍後再重新整理。</string>
+    <string name="channel_settings_slack_membership_hint">找不到 Slack 頻道？在 Slack 開啟該頻道，點選頻道名稱，在「Agents &amp; apps（Agent 與應用程式）」或「Integrations（整合）」中新增 Raft 應用程式。私人頻道只有在 Raft 應用程式和連接 Raft 的 Slack 帳號都加入後才會顯示。</string>
     <string name="app_update_remind_later">24 小時後再提醒</string>
     <string name="app_update_restart_to_update">重新啟動以更新</string>
     <string name="app_update_top_bar_tooltip_update">更新 Raft 至 %1$s</string>

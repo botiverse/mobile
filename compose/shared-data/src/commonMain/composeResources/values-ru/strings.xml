@@ -6984,6 +6984,14 @@
     <string name="settings_computers_workspaces_scan_failed">Не удалось прочитать рабочие пространства на этом компьютере.</string>
     <string name="channel_settings_slack_reading_channels">Читаем каналы Slack…</string>
     <string name="channel_settings_slack_channels_read_failed">Не удалось прочитать каналы Slack.</string>
+    <string name="channel_settings_slack_channel_private">#%1$s — закрытый в Slack</string>
+    <string name="channel_settings_slack_channel_public">#%1$s — публичный в Slack</string>
+    <string name="channel_settings_slack_pair_no_longer_valid">Больше не действует. %1$s</string>
+    <string name="channel_settings_slack_failure_privacy_mismatch">Связывайте публичный канал Raft с публичным каналом Slack, а закрытый — с закрытым.</string>
+    <string name="channel_settings_slack_failure_not_member">Пригласите приложение Raft в выбранный канал Slack, затем обновите список и попробуйте ещё раз.</string>
+    <string name="channel_settings_slack_failure_channel_unavailable">Один из выбранных каналов больше недоступен. Обновите список каналов и выберите снова.</string>
+    <string name="channel_settings_slack_failure_provider_unavailable">Не удалось загрузить список каналов Slack. Попробуйте обновить его чуть позже.</string>
+    <string name="channel_settings_slack_membership_hint">Не можете найти канал Slack? Откройте его в Slack, нажмите на название канала и добавьте приложение Raft в разделе «Agents &amp; apps» или «Integrations». Закрытые каналы появляются, только если в них состоят и приложение Raft, и аккаунт Slack, через который подключали Raft.</string>
     <string name="app_update_remind_later">Напомнить позже</string>
     <string name="app_update_restart_to_update">Перезапустить для обновления</string>
     <string name="app_update_top_bar_tooltip_update">Обновить Raft до %1$s</string>

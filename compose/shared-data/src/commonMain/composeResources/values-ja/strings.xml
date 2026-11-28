@@ -6985,6 +6985,14 @@
     <string name="settings_computers_workspaces_scan_failed">このコンピューター上のワークスペースを読み込めませんでした。</string>
     <string name="channel_settings_slack_reading_channels">Slack チャンネルを読み込んでいます…</string>
     <string name="channel_settings_slack_channels_read_failed">Slack チャンネルを読み込めませんでした。</string>
+    <string name="channel_settings_slack_channel_private">#%1$s — Slack の非公開チャンネル</string>
+    <string name="channel_settings_slack_channel_public">#%1$s — Slack の公開チャンネル</string>
+    <string name="channel_settings_slack_pair_no_longer_valid">無効になりました。%1$s</string>
+    <string name="channel_settings_slack_failure_privacy_mismatch">公開の Raft チャンネルは公開の Slack チャンネルと、非公開のチャンネルは非公開のチャンネルとペアにしてください。</string>
+    <string name="channel_settings_slack_failure_not_member">選択した Slack チャンネルに Raft アプリを招待してから、更新して再試行してください。</string>
+    <string name="channel_settings_slack_failure_channel_unavailable">選択したチャンネルは利用できなくなりました。チャンネル一覧を更新して選び直してください。</string>
+    <string name="channel_settings_slack_failure_provider_unavailable">Slack のチャンネル一覧を読み込めませんでした。しばらくしてから更新してください。</string>
+    <string name="channel_settings_slack_membership_hint">Slack チャンネルが見つからない場合は、Slack でチャンネルを開き、チャンネル名をクリックして「Agents &amp; apps」または「Integrations」から Raft アプリを追加してください。プライベートチャンネルが表示されるには、Raft アプリと接続に使用した Slack アカウントの両方が参加している必要があります。</string>
     <string name="app_update_remind_later">24時間後に再通知</string>
     <string name="app_update_restart_to_update">再起動してアップデート</string>
     <string name="app_update_top_bar_tooltip_update">Raft を %1$s にアップデート</string>

@@ -35,6 +35,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import build.raft.app.base.Utils
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.ARCHIVED_NAME_COLLISION
@@ -2344,15 +2347,29 @@ private fun ChannelDetailsChannelSettingsSection(
         }
         if (slack != null) {
             val paired = slack.options.firstOrNull { it.slackChannelId == slack.pairedSlackChannelId }
+            val invalidReasonText = slack.invalidReason?.localizedPairNoLongerValid()
+            val warningColor = RaftTheme.colors.warningStrong
             RaftListRow(
                 title = stringResource(Res.string.channel_details_slack_title),
                 variant = RaftListRowVariant.Plain,
                 divider = rowAfterFirst,
                 description =
-                    when {
-                        slack.pairedSlackChannelId == null -> stringResource(Res.string.channel_details_slack_not_connected)
-                        paired != null -> stringResource(Res.string.channel_details_slack_connected, paired.name)
-                        else -> stringResource(Res.string.channel_details_slack_connected_unnamed)
+                    if (invalidReasonText == null) {
+                        when {
+                            slack.pairedSlackChannelId == null -> stringResource(Res.string.channel_details_slack_not_connected)
+                            paired != null -> stringResource(Res.string.channel_details_slack_connected, paired.name)
+                            else -> stringResource(Res.string.channel_details_slack_connected_unnamed)
+                        }
+                    } else {
+                        null
+                    },
+                richDescription =
+                    invalidReasonText?.let { reason ->
+                        buildAnnotatedString {
+                            withStyle(SpanStyle(color = warningColor)) {
+                                append(reason)
+                            }
+                        }
                     },
                 wrapDescription = true,
                 trailing = {
@@ -2421,7 +2438,7 @@ private fun ChannelDetailsChannelSettingsSection(
 
 /**
  * Web ChannelSlackBridgeRow's dialog: the Slack channel, with its line, submitted by the dialog's
- * own Connect (Save when it changes a pair): connecting has a side effect, so it is a button that
+ * own Connect button (Save when disconnecting): connecting has a side effect, so it is a button that
  * names it, never a part of another Save (raft-design channel.md).
  */
 @Composable
@@ -2468,7 +2485,7 @@ internal fun ChannelSlackBridgeDialog(
                 RaftButton(
                     text =
                         stringResource(
-                            if (state.pairedSlackChannelId == null) Res.string.channel_details_slack_connect else Res.string.common_save
+                            if (pick != null) Res.string.channel_details_slack_connect else Res.string.common_save
                         ),
                     onClick = { onSubmit(pick) },
                     variant = RaftButtonVariant.Primary,
