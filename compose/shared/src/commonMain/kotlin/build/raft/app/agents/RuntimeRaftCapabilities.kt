@@ -15,7 +15,7 @@ import org.jetbrains.compose.resources.StringResource
  * (contract-cases-drift.yml) fails when slock's table moves on. Update both together.
  */
 internal object RuntimeRaftCapabilityTable {
-    const val SLOCK_SHA = "6f8d4e06aff9d4655438f2c42f75136ecf26e4d1"
+    const val SLOCK_SHA = "6d068cb3d5a0ae9164f94e34892dd15a9522c300"
 
     val recommendedRuntimeIds: List<String> = listOf("claude", "codex")
 
@@ -36,7 +36,8 @@ internal object RuntimeRaftCapabilityTable {
             "pi-sdk" to RuntimeRaftCapabilities(midTurnSteering = true, subagents = false, compactionReported = true),
             "qwen" to RuntimeRaftCapabilities(midTurnSteering = false, subagents = true, compactionReported = false),
             "qoder" to RuntimeRaftCapabilities(midTurnSteering = true, subagents = true, compactionReported = false),
-            "dsh" to RuntimeRaftCapabilities(midTurnSteering = true, subagents = true, compactionReported = true)
+            "dsh" to RuntimeRaftCapabilities(midTurnSteering = true, subagents = true, compactionReported = true),
+            "bottega" to RuntimeRaftCapabilities(midTurnSteering = true, subagents = false, compactionReported = false)
         )
 }
 
