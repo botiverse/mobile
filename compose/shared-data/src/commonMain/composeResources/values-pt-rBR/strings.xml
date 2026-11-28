@@ -7399,6 +7399,15 @@
     <string name="markdown_mermaid_download_png">Baixar PNG</string>
     <string name="markdown_mermaid_download_svg">Baixar SVG</string>
     <string name="markdown_mermaid_png_create_error">Não foi possível criar o arquivo PNG.</string>
+    <string name="settings_server_avatar_upload_failed">Falha ao enviar o avatar do servidor</string>
+    <string name="settings_common_uploading_avatar">Enviando avatar…</string>
+    <string name="settings_orphaned_joint_channels_title">Canais conjuntos órfãos</string>
+    <string name="settings_orphaned_joint_channels_description">Canais externos ainda conectados a %1$s nos quais ninguém deste servidor é membro. Desconecte-os para liberar o limite de conexões do seu servidor.</string>
+    <string name="settings_orphaned_joint_channels_channel_name">#%1$s</string>
+    <string name="settings_orphaned_joint_channels_metadata">Conectado com %1$s · Ninguém deste servidor está nele</string>
+    <string name="settings_orphaned_joint_channels_metadata_no_servers">Ninguém deste servidor está nele</string>
+    <string name="settings_orphaned_joint_channels_disconnect_label">Desconectar #%1$s</string>
+    <string name="settings_orphaned_joint_channels_failed_disconnect">Não foi possível desconectar este canal. Tente novamente.</string>
     <string name="thread_attachment_diff_preview">Prévia de diff</string>
     <string name="thread_attachment_meta_patch">Patch</string>
     <string name="thread_attachment_diff_files_one">%1$d arquivo</string>

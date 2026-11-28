@@ -1146,6 +1146,7 @@ class RealSettingsRepository(
     }
 
     override suspend fun updateServerProfile(request: SettingsServerProfileUpdateRequest): DataResult<SettingsServerSnapshot> {
+        val session = sessionStore.readSession() ?: return authRequired()
         val server = selectedServer() ?: return serverRequired()
         if (!server.canManageServer) {
             return DataResult.NoPermission(
@@ -1156,10 +1157,87 @@ class RealSettingsRepository(
         if (name == null && request.hideHumansFromMembers == null) return DataResult.Empty(EmptyReason.NoSettingsAvailable)
         val update = settingsUpdateServerProfile(server.id, name, request.hideHumansFromMembers)
         return when (update) {
-            is DataResult.Content -> getServerSettings()
+            is DataResult.Content -> {
+                sessionStore.updateMetadata(expectedAccountId = session.user.id) { latest ->
+                    latest.copy(
+                        servers = latest.servers.map { item ->
+                            if (item.id == server.id) {
+                                item.copy(
+                                    name = update.data.name.ifBlank { item.name },
+                                    avatarUrl = update.data.avatarUrl ?: item.avatarUrl,
+                                    hideHumansFromMembers = request.hideHumansFromMembers ?: item.hideHumansFromMembers,
+                                )
+                            } else {
+                                item
+                            }
+                        }
+                    )
+                }
+                getServerSettings()
+            }
             is DataResult.Empty -> DataResult.Empty(update.reason)
             is DataResult.Error -> DataResult.Error(update.error)
             is DataResult.NoPermission -> DataResult.NoPermission(update.blocker)
+        }
+    }
+
+    override suspend fun uploadServerAvatar(request: ServerAvatarUploadRequest): DataResult<SettingsServerSnapshot> {
+        val session = sessionStore.readSession() ?: return authRequired()
+        val server = selectedServer() ?: return serverRequired()
+        if (!server.canManageServer) {
+            return DataResult.NoPermission(
+                PermissionBlocker(code = "server_admin_required", requiredCapability = "manage_server")
+            )
+        }
+        val effectiveSize = request.file.sizeBytes ?: request.file.bytes.size.toLong()
+        if (effectiveSize > PROFILE_AVATAR_MAX_BYTES) {
+            return DataResult.Error(
+                ScreenError(
+                    code = PROFILE_AVATAR_TOO_LARGE_CODE,
+                    retryable = false,
+                    serverCode = PROFILE_AVATAR_TOO_LARGE_CODE,
+                )
+            )
+        }
+        val uploaded =
+            executeTypedSettings(
+                source = "settings_server_avatar_upload",
+                contractCode = "settings_server_avatar_contract_mismatch",
+                block = {
+                    networkClient.uploadServerAvatar(
+                        DataRequestPriority.Foreground,
+                        server.id,
+                        request.file.toAccountAvatarMultipartFile(),
+                    )
+                },
+                errorTextDecoder = HomeNetworkResponse::settingsServerActionRouteErrorTextOrNull,
+                errorCodeDecoder = HomeNetworkResponse::settingsServerActionRouteErrorCodeOrNull,
+                mapper = { bodyText ->
+                    parseSharedSettingsServerProfileResult(bodyText)
+                        ?: settingsContractMismatch("settings_server_avatar_contract_mismatch")
+                }
+            )
+        return when (uploaded) {
+            is DataResult.Content -> {
+                sessionStore.updateMetadata(expectedAccountId = session.user.id) { latest ->
+                    latest.copy(
+                        servers = latest.servers.map { item ->
+                            if (item.id == server.id) {
+                                item.copy(
+                                    name = uploaded.data.name.ifBlank { item.name },
+                                    avatarUrl = uploaded.data.avatarUrl,
+                                )
+                            } else {
+                                item
+                            }
+                        }
+                    )
+                }
+                getServerSettings()
+            }
+            is DataResult.Empty -> DataResult.Empty(uploaded.reason)
+            is DataResult.Error -> DataResult.Error(uploaded.error)
+            is DataResult.NoPermission -> DataResult.NoPermission(uploaded.blocker)
         }
     }
 
@@ -2332,7 +2410,7 @@ class RealSettingsRepository(
         serverId: String,
         name: String?,
         hideHumansFromMembers: Boolean?
-    ): DataResult<Unit> =
+    ): DataResult<ParsedSettingsServerProfileUpdate> =
         executeTypedSettings(
             source = "settings_server_profile_update",
             contractCode = "settings_server_profile_contract_mismatch",
@@ -2344,11 +2422,10 @@ class RealSettingsRepository(
                 )
             },
             errorTextDecoder = HomeNetworkResponse::settingsServerActionRouteErrorTextOrNull,
+            errorCodeDecoder = HomeNetworkResponse::settingsServerActionRouteErrorCodeOrNull,
             mapper = { bodyText ->
-                if (!parseSharedSettingsServerProfileUpdated(bodyText)) {
-                    settingsContractMismatch("settings_server_profile_contract_mismatch")
-                }
-                Unit
+                parseSharedSettingsServerProfileResult(bodyText)
+                    ?: settingsContractMismatch("settings_server_profile_contract_mismatch")
             }
         )
 
@@ -2828,7 +2905,11 @@ private data class SettingsServerSectionRouteErrorDto(val error: String? = null)
 private data class SettingsBillingRouteErrorDto(val error: String? = null)
 
 @Serializable
-private data class SettingsServerActionRouteErrorDto(val error: String? = null, val code: String? = null)
+private data class SettingsServerActionRouteErrorDto(
+    val error: String? = null,
+    val code: String? = null,
+    val errorCode: String? = null,
+)
 
 @Serializable
 private data class SettingsRemoveServerMemberBody(
@@ -2878,7 +2959,7 @@ private data class SettingsMemberMutationErrorDto(val error: String? = null)
     settingsErrorTextOrNull(SettingsServerActionRouteErrorDto.serializer()) { it.error }
 
 @RaftCoreInternalApi fun HomeNetworkResponse.settingsServerActionRouteErrorCodeOrNull(): String? =
-    settingsErrorTextOrNull(SettingsServerActionRouteErrorDto.serializer()) { it.code }
+    settingsErrorTextOrNull(SettingsServerActionRouteErrorDto.serializer()) { it.code ?: it.errorCode }
 
 @RaftCoreInternalApi fun HomeNetworkResponse.settingsServerNotificationRouteErrorTextOrNull(): String? =
     settingsErrorTextOrNull(SettingsServerNotificationRouteErrorDto.serializer()) { it.error }

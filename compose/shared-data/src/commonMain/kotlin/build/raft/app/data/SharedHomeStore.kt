@@ -4462,13 +4462,30 @@ private data class HomeNotificationAuthority(
     }
 
     private fun projectHomeSession(applied: StoredAuthSession) {
+        val serversById = applied.servers.associateBy { it.id }
+        fun SharedHomeContentState.Content.withFreshServerMetadata(): SharedHomeContentState.Content {
+            val fresh = serversById[snapshot.server.id.value]
+            val nextSnapshot =
+                if (fresh != null) {
+                    snapshot.copy(
+                        server =
+                            snapshot.server.copy(
+                                name = fresh.name.ifBlank { snapshot.server.name },
+                                avatarUrl = fresh.avatarUrl,
+                            )
+                    )
+                } else {
+                    snapshot
+                }
+            return copy(session = applied, snapshot = nextSnapshot)
+        }
         contentByServer.entries.forEach { entry ->
-            entry.setValue(entry.value.copy(session = applied))
+            entry.setValue(entry.value.withFreshServerMetadata())
         }
         val current = _state.value.content
         val nextContent =
             when (current) {
-                is SharedHomeContentState.Content -> current.copy(session = applied)
+                is SharedHomeContentState.Content -> current.withFreshServerMetadata()
                 is SharedHomeContentState.Empty -> current.copy(session = applied)
                 is SharedHomeContentState.Error -> current.copy(session = applied)
                 is SharedHomeContentState.Loading -> current.copy(session = applied)

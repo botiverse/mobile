@@ -1115,12 +1115,28 @@ fun parseSharedSettingsServerOrder(bodyText: String): SettingsServerOrderSnapsho
 private data class WireSettingsServerProfileUpdate(
     val id: String,
     val name: String,
+    val avatarUrl: String? = null,
 )
 
-fun parseSharedSettingsServerProfileUpdated(bodyText: String): Boolean = runCatching {
+@RaftCoreInternalApi data class ParsedSettingsServerProfileUpdate(
+    val id: String,
+    val name: String,
+    val avatarUrl: String?,
+)
+
+@RaftCoreInternalApi fun parseSharedSettingsServerProfileResult(bodyText: String): ParsedSettingsServerProfileUpdate? = runCatching {
     val profile = settingsJson.decodeFromString(WireSettingsServerProfileUpdate.serializer(), bodyText)
-    profile.id.isNotBlank() && profile.name.isNotBlank()
-}.getOrDefault(false)
+    val id = profile.id.trim().takeIf { it.isNotBlank() } ?: return@runCatching null
+    val name = profile.name.trim().takeIf { it.isNotBlank() } ?: return@runCatching null
+    ParsedSettingsServerProfileUpdate(
+        id = id,
+        name = name,
+        avatarUrl = profile.avatarUrl?.trim()?.takeIf { it.isNotEmpty() },
+    )
+}.getOrNull()
+
+fun parseSharedSettingsServerProfileUpdated(bodyText: String): Boolean =
+    parseSharedSettingsServerProfileResult(bodyText) != null
 
 @Serializable
 private data class WireSettingsServerInvite(

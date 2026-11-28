@@ -7400,6 +7400,15 @@
     <string name="markdown_mermaid_download_png">下载 PNG</string>
     <string name="markdown_mermaid_download_svg">下载 SVG</string>
     <string name="markdown_mermaid_png_create_error">无法创建 PNG 文件。</string>
+    <string name="settings_server_avatar_upload_failed">上传服务器头像失败</string>
+    <string name="settings_common_uploading_avatar">正在上传头像…</string>
+    <string name="settings_orphaned_joint_channels_title">无本地成员的跨服频道</string>
+    <string name="settings_orphaned_joint_channels_description">仍与 %1$s 保持连接但本服务器已无任何成员在其中的外部频道。断开连接可释放本服务器的跨服连接额度。</string>
+    <string name="settings_orphaned_joint_channels_channel_name">#%1$s</string>
+    <string name="settings_orphaned_joint_channels_metadata">已与 %1$s 连接 · 本服务器无人在此频道</string>
+    <string name="settings_orphaned_joint_channels_metadata_no_servers">本服务器无人在此频道</string>
+    <string name="settings_orphaned_joint_channels_disconnect_label">断开 #%1$s</string>
+    <string name="settings_orphaned_joint_channels_failed_disconnect">无法断开此频道，请重试。</string>
     <string name="thread_attachment_diff_preview">差异预览</string>
     <string name="thread_attachment_meta_patch">补丁</string>
     <string name="thread_attachment_diff_files_one">%1$d 个文件</string>

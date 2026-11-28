@@ -277,6 +277,13 @@ interface RaftNetworkClient {
     ): HomeNetworkResponse =
         HomeNetworkResponse(code = 501, bodyText = null)
 
+    suspend fun uploadServerAvatar(
+        priority: DataRequestPriority,
+        serverId: String,
+        file: MultipartFile
+    ): HomeNetworkResponse =
+        HomeNetworkResponse(code = 501, bodyText = null)
+
     suspend fun uploadConnectedAppLogo(
         priority: DataRequestPriority,
         clientRecordId: String,
