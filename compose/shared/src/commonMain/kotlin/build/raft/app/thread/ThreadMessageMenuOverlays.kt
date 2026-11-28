@@ -815,6 +815,7 @@ internal fun ThreadMessageMenuOverlays(
                     }
                 )
             } else {
+                val fallbackViewerUserId = LocalThreadActionCardSpecHost.current.viewerUserId
                 ThreadTaskDetailDialog(
                     task = linkedTask,
                     assigneeOptions = taskAssigneeOptions,
@@ -839,8 +840,7 @@ internal fun ThreadMessageMenuOverlays(
                             val currentId = linkedTask.assignee?.let { it.kind to it.id }
                             val nextId = assignee?.let { it.kind to it.id }
                             if (currentId != nextId) {
-                                val viewerUserId =
-                                    linkedTasksProjection.viewerUserId ?: LocalThreadActionCardSpecHost.current.viewerUserId
+                                val viewerUserId = linkedTasksProjection.viewerUserId ?: fallbackViewerUserId
                                 if (assignee != null && taskAssigneePickAsksHandoffReason(assignee, viewerUserId)) {
                                     menuState.taskHandoffReasonTarget = ThreadTaskHandoffReasonTarget(taskId, assignee)
                                 } else {
