@@ -232,10 +232,10 @@ private final class RaftPageListener: NSObject, RaftIosPageListener {
 
     func onStatusBarScrollToTopAvailableChanged(available: Bool) {
         if Thread.isMainThread {
-            controller?.raftSetStatusBarScrollToTopAvailable(available)
+            controller?.raftSetStatusBarScroll(toTopAvailable: available)
         } else {
             DispatchQueue.main.async { [weak self] in
-                self?.controller?.raftSetStatusBarScrollToTopAvailable(available)
+                self?.controller?.raftSetStatusBarScroll(toTopAvailable: available)
             }
         }
     }
