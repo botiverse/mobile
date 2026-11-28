@@ -34,6 +34,7 @@ class RuntimePickerGuidanceTest {
                 "qwen" to RuntimePickerGuidance(limited = true, hint = RuntimeCapabilityHint.NoSteeringCompactionUnreported),
                 "qoder" to RuntimePickerGuidance(hint = RuntimeCapabilityHint.CompactionUnreported),
                 "dsh" to RuntimePickerGuidance(),
+                "bottega" to RuntimePickerGuidance(hint = RuntimeCapabilityHint.NoSubagentsCompactionUnreported),
                 // Raft doesn't know it: nothing, and not Limited.
                 "mystery" to RuntimePickerGuidance()
             )

@@ -83,6 +83,11 @@
       "midTurnSteering": true,
       "subagents": true,
       "compactionReported": true
+    },
+    "bottega": {
+      "midTurnSteering": true,
+      "subagents": false,
+      "compactionReported": false
     }
   }
 }
