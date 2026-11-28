@@ -1721,29 +1721,17 @@ private fun RaftArtifactViewerWebBody(
             }
         }
     }
-    val density = LocalDensity.current
     val insetMode = rememberRaftArtifactWebViewInsetMode()
-    val imeBottomPx =
-        if (raftWebViewNeedsHostBottomInsets && insetMode == WebContainerAndroidInsetMode.HostHandled) {
-            raftImeBottomPx(density)
-        } else {
-            0
-        }
-    val bottomInsetPx =
-        raftArtifactViewerWebBottomInsetPx(
-            imeBottomPx = imeBottomPx,
-            navigationBarBottomPx = with(density) { raftBottomSafeAreaPadding().roundToPx() },
-            hostPadsWebView = raftWebViewNeedsHostBottomInsets,
-            androidInsetMode = insetMode,
-        )
+    val safeAreaPolicy = remember(raftWebViewNeedsHostBottomInsets) {
+        raftArtifactViewerSafeAreaPolicy(hostPadsWebView = raftWebViewNeedsHostBottomInsets)
+    }
     // The page, and over it the App's splash while it covers the page (one loader at a time).
     Box(Modifier.fillMaxSize()) {
     Box(
         modifier =
             Modifier
                 .fillMaxSize()
-                .background(RaftColor.Canvas)
-                .padding(bottom = with(density) { bottomInsetPx.toDp() }),
+                .background(RaftColor.Canvas),
     ) {
         if (!loadError) RaftSandboxWebView(
             url = src,
@@ -1773,6 +1761,7 @@ private fun RaftArtifactViewerWebBody(
             backgroundArgb = RaftColor.Canvas.toArgb(),
             persistBackgroundAfterPaint = true,
             androidInsetMode = insetMode,
+            safeAreaPolicy = safeAreaPolicy,
             audioCaptureAllowedOrigin = scope.webOrigin,
             loadWatchdog = loadWatchdog,
             onLoadCommit = {

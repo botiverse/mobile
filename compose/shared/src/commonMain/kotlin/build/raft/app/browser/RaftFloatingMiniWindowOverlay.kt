@@ -1172,12 +1172,13 @@ private fun RaftMiniWindowAppWebBody(
         return true
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)) {
+    Box(modifier = Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) {
         if (webViewAttachReady) {
             RaftWebView(
                 url = effectiveLaunchUrl,
-                modifier = Modifier.fillMaxSize().background(RaftColor.SurfaceWhite),
+                modifier = Modifier.fillMaxSize(),
                 controller = controller,
+                backgroundArgb = RaftTheme.colors.layerCanvas.toArgb(),
                 allowScripts = true,
                 allowNavigation = true,
                 allowedNavigationSchemes = setOf("http", "https"),

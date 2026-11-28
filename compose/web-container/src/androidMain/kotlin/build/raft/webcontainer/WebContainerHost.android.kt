@@ -722,6 +722,8 @@ internal class WebContainerAndroidView(
                 notifyNavigationState()
             }
         }
+    private var sampledSafeAreaColors: WebPageSafeAreaColors = WebPageSafeAreaColors.Unspecified
+    private val pendingSafeAreaColorProbes = mutableListOf<Runnable>()
 
     init {
         registerActiveScope(isolationScope)
@@ -958,11 +960,22 @@ internal class WebContainerAndroidView(
         if (insetModeChanged) {
             ViewCompat.requestApplyInsets(webView)
         }
+        val colorSampleTriggerChanged =
+            wasConfigured &&
+                (previous.isDarkTheme != next.isDarkTheme ||
+                    previous.backgroundArgb != next.backgroundArgb ||
+                    previous.safeAreaPolicy.wantsAutoPageColors != next.safeAreaPolicy.wantsAutoPageColors)
         if (urlChanged) {
             loadConfiguredUrl(overrideUrl = null)
         } else if (desktopModeChanged && !isolatedProfileUnavailable && webView.url != null) {
             mainFrameLoadFailed = false
             webView.reload()
+        } else if (colorSampleTriggerChanged && pagePainted) {
+            if (next.safeAreaPolicy.wantsAutoPageColors) {
+                scheduleSafeAreaColorProbes(ANDROID_SAFE_AREA_COLOR_SPA_DELAYS_MS)
+            } else {
+                resetSampledSafeAreaColors()
+            }
         }
     }
 
@@ -978,6 +991,7 @@ internal class WebContainerAndroidView(
         newWindowTransport.cancelAll()
         advanceMainFrameNavigationEpoch()
         clearSpeculativeMainFrameLoading(stopLoadingState = false)
+        cancelPendingSafeAreaColorProbes()
         audioPermissionController.cancelAll()
         clearHostCancellationState()
         boundController?.unbindDispatcher(this)
@@ -1023,8 +1037,12 @@ internal class WebContainerAndroidView(
         syncWatchdogLifecycle()
         if (!willReload) {
             notifyNavigationState(force = true)
+            if (sampledSafeAreaColors.isSpecified) {
+                events.onPageSafeAreaColorsChanged(sampledSafeAreaColors)
+            }
             if (!mainFrameLoadFailed && lastSuccessfulUrl.isNotBlank()) {
                 events.onLoadSuccess()
+                scheduleSafeAreaColorProbes(ANDROID_SAFE_AREA_COLOR_SPA_DELAYS_MS)
             }
         }
     }
@@ -1041,6 +1059,7 @@ internal class WebContainerAndroidView(
         audioPermissionController.cancelAll()
         WebContainerAndroidKeepAlive.onParkedLoadFinished(this)
         fileChooser = null
+        cancelPendingSafeAreaColorProbes()
         cancelWatchdogTick()
         boundController?.unbindDispatcher(this)
         boundController = null
@@ -1106,6 +1125,7 @@ internal class WebContainerAndroidView(
         fullscreenController.hide()
         newWindowTransport.cancelAll()
         audioPermissionController.cancelAll()
+        resetSampledSafeAreaColors()
         removeJsbBridge()
         removeDownloadBridge()
         clearDocumentStartScripts()
@@ -1515,6 +1535,7 @@ internal class WebContainerAndroidView(
                     mainFrameLoadFailed = false
                     lastSuccessfulUrl = ""
                     loadGeneration += 1
+                    resetSampledSafeAreaColors()
                     watchdog.onEvent(
                         WebContainerWatchdogEvent.LoadStarted(loadGeneration),
                         nowMs(),
@@ -1551,6 +1572,7 @@ internal class WebContainerAndroidView(
                             nowMs(),
                         )
                         events.onLoadCommit()
+                        scheduleSafeAreaColorProbes(ANDROID_SAFE_AREA_COLOR_COMMIT_DELAYS_MS)
                     }
                     notifyNavigationState()
                 }
@@ -1588,6 +1610,7 @@ internal class WebContainerAndroidView(
                             lastSuccessfulUrl = currentUrl
                             events.onLoadSuccess()
                         }
+                        scheduleSafeAreaColorProbes(ANDROID_SAFE_AREA_COLOR_FINISH_DELAYS_MS)
                         if (parkedForKeepAlive) {
                             WebContainerAndroidKeepAlive.onParkedLoadFinished(this@WebContainerAndroidView)
                         }
@@ -1656,6 +1679,7 @@ internal class WebContainerAndroidView(
                     currentTitle = view?.title.orEmpty().ifBlank { currentTitle }
                     events.onUrlChange(target)
                     notifyNavigationState()
+                    scheduleSafeAreaColorProbes(ANDROID_SAFE_AREA_COLOR_SPA_DELAYS_MS)
                 }
 
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
@@ -2715,6 +2739,60 @@ internal class WebContainerAndroidView(
         }
     }
 
+    private fun cancelPendingSafeAreaColorProbes() {
+        for (runnable in pendingSafeAreaColorProbes) {
+            mainHandler.removeCallbacks(runnable)
+        }
+        pendingSafeAreaColorProbes.clear()
+    }
+
+    private fun resetSampledSafeAreaColors() {
+        cancelPendingSafeAreaColorProbes()
+        if (sampledSafeAreaColors != WebPageSafeAreaColors.Unspecified) {
+            sampledSafeAreaColors = WebPageSafeAreaColors.Unspecified
+            events.onPageSafeAreaColorsChanged(WebPageSafeAreaColors.Unspecified)
+        }
+    }
+
+    private fun scheduleSafeAreaColorProbes(delaysMs: LongArray) {
+        cancelPendingSafeAreaColorProbes()
+        if (destroyed || parkedForKeepAlive || !config.allowScripts || !config.safeAreaPolicy.wantsAutoPageColors) {
+            return
+        }
+        val expectedGen = loadGeneration
+        for (delayMs in delaysMs) {
+            var runnableRef: Runnable? = null
+            val runnable =
+                Runnable {
+                    runnableRef?.let(pendingSafeAreaColorProbes::remove)
+                    if (destroyed || parkedForKeepAlive || expectedGen != loadGeneration) return@Runnable
+                    probeSafeAreaColors(expectedGen)
+                }
+            runnableRef = runnable
+            pendingSafeAreaColorProbes += runnable
+            mainHandler.postDelayed(runnable, delayMs)
+        }
+    }
+
+    private fun probeSafeAreaColors(expectedGeneration: Int) {
+        if (destroyed || parkedForKeepAlive || !config.allowScripts || !config.safeAreaPolicy.wantsAutoPageColors) {
+            return
+        }
+        val activeView = webView
+        runCatching {
+            activeView.evaluateJavascript(WebContainerSafeAreaColorProbeScript) { raw ->
+                if (destroyed || parkedForKeepAlive || expectedGeneration != loadGeneration || activeView !== webView) {
+                    return@evaluateJavascript
+                }
+                val decoded = decodeWebContainerSafeAreaColorProbe(raw)
+                if (decoded.isSpecified && decoded != sampledSafeAreaColors) {
+                    sampledSafeAreaColors = decoded
+                    events.onPageSafeAreaColorsChanged(decoded)
+                }
+            }
+        }
+    }
+
     private fun probeDocumentContent(expectedGeneration: Int) {
         if (!config.allowScripts) {
             events.onContentProbe(null)
@@ -2806,6 +2884,12 @@ internal class WebContainerAndroidView(
         )
     }
 }
+
+private val ANDROID_SAFE_AREA_COLOR_COMMIT_DELAYS_MS: LongArray = longArrayOf(120L)
+private val ANDROID_SAFE_AREA_COLOR_FINISH_DELAYS_MS: LongArray = longArrayOf(120L, 750L)
+private val ANDROID_SAFE_AREA_COLOR_SPA_DELAYS_MS: LongArray = longArrayOf(150L, 600L)
+
+internal actual val webContainerPlatformAppliesNativeAndroidInsets: Boolean = true
 
 /**
  * Filters Android `WindowInsetsCompat` handed to Chromium `WebView.onApplyWindowInsets` according

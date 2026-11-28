@@ -15,8 +15,6 @@ import build.raft.app.settings.rememberSettingsWebViewAuthSnapshot
 import build.raft.app.settings.rememberSettingsWebViewHostAuthBinding
 import build.raft.app.settings.settingsWebViewAuthStorageJavaScript
 import build.raft.app.settings.settingsWebViewGuardedAuthJavaScript
-import build.raft.app.shell.raftBottomSafeAreaPadding
-import build.raft.app.shell.raftPageWindowTopSafeAreaPadding
 import build.raft.app.thread.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,7 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import build.raft.app.base.BridgeModule
-import build.raft.app.compat.ui.raftImeBottomPx
 import build.raft.app.data.NetworkRaftServerSetupProjectionApi
 import build.raft.app.data.RaftAuthSessionEventSource
 import build.raft.app.data.RaftAuthSessionStore
@@ -39,14 +36,13 @@ import build.raft.app.matches
 import build.raft.app.data.MOBILE_SERVER_SETUP_V1_FEATURE_FLAG_KEY
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.model.ServerId
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.raft.webcontainer.WebContainerAndroidInsetMode
+import build.raft.webcontainer.WebContainerSafeAreaPolicy
 import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.launch
 
@@ -145,13 +141,14 @@ internal fun serverSetupAdmissionResolved(state: ServerSetupAdmissionState?): Bo
         state is ServerSetupAdmissionState.Failed
 
 /**
- * The top padding of the setup WebView. The web surface (`/s/:slug/onboarding`) draws edge to
- * edge and pads itself with `env(safe-area-inset-*)`; WKWebView fills those (iOS: 0 here), but
- * Android WebView reports no system-bar insets, so on Android ([hostPadsWebView]) the host keeps
- * the page below the status bar. The bottom uses [raftArtifactViewerWebBottomInsetPx].
+ * The top padding of the setup WebView. Both Android and iOS reserve the window's top safe area
+ * natively at the container layer (`WebContainerSafeAreaPolicy.FullScreen`) so scrolled onboarding
+ * content or keyboard transitions can never slide underneath the status bar or Dynamic Island.
  */
-internal fun serverSetupWebViewTopInset(statusBarTop: Dp, hostPadsWebView: Boolean): Dp =
-    if (hostPadsWebView) statusBarTop.coerceAtLeast(0.dp) else 0.dp
+internal fun serverSetupWebViewTopInset(
+    statusBarTop: Dp,
+    @Suppress("UNUSED_PARAMETER") hostPadsWebView: Boolean = true,
+): Dp = statusBarTop.coerceAtLeast(0.dp)
 
 /**
  * One setup check for [identity]. With the gate off, or for a server admitted earlier in this
@@ -269,15 +266,22 @@ internal fun rememberServerSetupAdmissionHost(
         noteHomeShown = noteHomeShown,
         retry = retry,
         content = {
+            // `/s/:slug/onboarding` renders on `bg-layer-sidebar`; use `layerSidebar` as the
+            // pre-paint backdrop while WebContainer auto-samples live edge colors after paint.
+            val setupBackdrop = RaftTheme.colors.layerSidebar
             when (state) {
-                null -> SettingsWebViewLoadingCover()
-                is ServerSetupAdmissionState.Loading -> SettingsWebViewLoadingCover()
+                null -> SettingsWebViewLoadingCover(backgroundColor = setupBackdrop, claimStatusBarBackdrop = true)
+                is ServerSetupAdmissionState.Loading ->
+                    SettingsWebViewLoadingCover(backgroundColor = setupBackdrop, claimStatusBarBackdrop = true)
                 is ServerSetupAdmissionState.Failed ->
                     if ((state as ServerSetupAdmissionState.Failed).duringSetup) {
                         SettingsWebViewErrorContent(
                             actionLabel = stringResource(Res.string.common_retry),
                             actionIcon = RaftLucideIconName.RefreshCw,
                             onAction = retry,
+                            backgroundColor = setupBackdrop,
+                            applyTopSafeArea = true,
+                            applyBottomSafeArea = true,
                         )
                     }
                 is ServerSetupAdmissionState.Admitted -> Unit
@@ -293,29 +297,14 @@ internal fun rememberServerSetupAdmissionHost(
                         binding.serverId != serverId ||
                         url == null
                     ) {
-                        SettingsWebViewLoadingCover()
+                        SettingsWebViewLoadingCover(backgroundColor = setupBackdrop, claimStatusBarBackdrop = true)
                     } else {
                         var documentReady by remember(identity) { mutableStateOf(false) }
                         var currentDocumentUrl by remember(identity) { mutableStateOf(url) }
                         val injectedJavaScript = remember(session, binding, identity, url) {
                             serverSetupInjectedJavaScript(session, binding, identity, webOrigin = url)
                         }
-                        val density = LocalDensity.current
-                        val topInset = serverSetupWebViewTopInset(
-                            statusBarTop = raftPageWindowTopSafeAreaPadding(),
-                            hostPadsWebView = raftWebViewNeedsHostBottomInsets,
-                        )
-                        val bottomInsetPx = raftArtifactViewerWebBottomInsetPx(
-                            imeBottomPx = raftImeBottomPx(density),
-                            navigationBarBottomPx = with(density) { raftBottomSafeAreaPadding().roundToPx() },
-                            hostPadsWebView = raftWebViewNeedsHostBottomInsets,
-                        )
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .background(RaftTheme.colors.layerCanvas)
-                                .padding(top = topInset, bottom = with(density) { bottomInsetPx.toDp() }),
-                        ) {
+                        Box(Modifier.fillMaxSize()) {
                             SettingsWebViewContent(
                                 url = url,
                                 diagnosticsName = "server_setup",
@@ -324,6 +313,10 @@ internal fun rememberServerSetupAdmissionHost(
                                 injectedJavaScript = injectedJavaScript,
                                 controller = controller,
                                 generationKey = generation,
+                                backgroundColor = setupBackdrop,
+                                persistBackgroundAfterPaint = true,
+                                androidInsetMode = WebContainerAndroidInsetMode.HostHandled,
+                                safeAreaPolicy = WebContainerSafeAreaPolicy.FullScreen,
                                 onNavigationBlocked = { blockedUrl ->
                                     val event = decodeServerSetupHostBridgeNavigation(blockedUrl, bridge::urlDecode)
                                     bridge.log(

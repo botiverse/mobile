@@ -1,8 +1,13 @@
 package build.raft.app
 
 import build.raft.webcontainer.WebContainerAndroidInsetMode
+import build.raft.webcontainer.WebContainerHostWindowInsets
+import build.raft.webcontainer.WebContainerResolvedSafeArea
+import build.raft.webcontainer.WebContainerSafeAreaColorMode
+import build.raft.webcontainer.resolveWebContainerSafeAreaPadding
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** Device check 2026-10-29 (Android 12, 3-button navigation): F2 keyboard, F3 navigation bar, F4 header version. */
@@ -132,6 +137,61 @@ class RaftArtifactViewerInsetsAndVersionTest {
         assertEquals(
             RAFT_WEB_VIEW_DEFAULT_BACKGROUND_ARGB,
             raftWebViewBackgroundArgb(0, painted = true, persistAfterPaint = true),
+        )
+    }
+
+    @Test
+    fun artifactViewerSafeAreaPolicyProtectsLandscapeCutoutsAndRespectsChromiumModes() {
+        val androidPolicy = raftArtifactViewerSafeAreaPolicy(hostPadsWebView = true)
+        assertFalse(androidPolicy.applyTop)
+        assertTrue(androidPolicy.applyBottom)
+        assertTrue(androidPolicy.applyHorizontal)
+        assertTrue(androidPolicy.applyIme)
+        assertEquals(WebContainerSafeAreaColorMode.AutoFromPage, androidPolicy.colorMode)
+
+        val landscapeHost =
+            WebContainerHostWindowInsets(topDp = 24f, bottomDp = 48f, leftDp = 40f, rightDp = 16f, imeBottomDp = 280f)
+        assertEquals(
+            WebContainerResolvedSafeArea(topDp = 0f, bottomDp = 280f, leftDp = 40f, rightDp = 16f),
+            resolveWebContainerSafeAreaPadding(
+                policy = androidPolicy,
+                hostInsets = landscapeHost,
+                androidInsetMode = WebContainerAndroidInsetMode.HostHandled,
+                platformAppliesNativeAndroidInsets = true,
+            ),
+        )
+        assertEquals(
+            WebContainerResolvedSafeArea(topDp = 0f, bottomDp = 48f, leftDp = 40f, rightDp = 16f),
+            resolveWebContainerSafeAreaPadding(
+                policy = androidPolicy,
+                hostInsets = landscapeHost,
+                androidInsetMode = WebContainerAndroidInsetMode.NativeImeHostNavBar,
+                platformAppliesNativeAndroidInsets = true,
+            ),
+        )
+        assertEquals(
+            WebContainerResolvedSafeArea(topDp = 0f, bottomDp = 0f, leftDp = 40f, rightDp = 16f),
+            resolveWebContainerSafeAreaPadding(
+                policy = androidPolicy,
+                hostInsets = landscapeHost,
+                androidInsetMode = WebContainerAndroidInsetMode.NativeImeAndBottomSystemBars,
+                platformAppliesNativeAndroidInsets = true,
+            ),
+        )
+
+        // iOS preserves WKWebView edge-to-edge bottom + keyboard handling while protecting landscape cutouts.
+        val iosPolicy = raftArtifactViewerSafeAreaPolicy(hostPadsWebView = false)
+        assertFalse(iosPolicy.applyTop)
+        assertFalse(iosPolicy.applyBottom)
+        assertFalse(iosPolicy.applyIme)
+        assertTrue(iosPolicy.applyHorizontal)
+        assertEquals(
+            WebContainerResolvedSafeArea(topDp = 0f, bottomDp = 0f, leftDp = 59f, rightDp = 59f),
+            resolveWebContainerSafeAreaPadding(
+                policy = iosPolicy,
+                hostInsets = WebContainerHostWindowInsets(topDp = 0f, bottomDp = 21f, leftDp = 59f, rightDp = 59f, imeBottomDp = 260f),
+                platformAppliesNativeAndroidInsets = false,
+            ),
         )
     }
 }

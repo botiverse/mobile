@@ -29,6 +29,8 @@ import kotlinx.coroutines.delay
 
 private const val DESKTOP_WATCHDOG_TICK_MS = 500L
 
+internal actual val webContainerPlatformAppliesNativeAndroidInsets: Boolean = false
+
 @Composable
 internal actual fun WebContainerPlatformHost(
     config: WebContainerConfig,

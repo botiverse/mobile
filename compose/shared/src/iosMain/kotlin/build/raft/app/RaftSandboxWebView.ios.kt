@@ -9,12 +9,16 @@ import build.raft.app.thread.key
 import build.raft.webcontainer.IOS_MICROPHONE_USAGE_DESCRIPTION_KEY
 import build.raft.webcontainer.WebContainerAndroidInsetMode
 import build.raft.webcontainer.WebContainerOrigin
+import build.raft.webcontainer.WebContainerSafeAreaColorProbeScript
+import build.raft.webcontainer.WebContainerSafeAreaPolicy
 import build.raft.webcontainer.WebJsDialogKind
 import build.raft.webcontainer.WebJsDialogRequest
 import build.raft.webcontainer.WebJsDialogResult
 import build.raft.webcontainer.WebJsDialogTracker
 import build.raft.webcontainer.WebMediaCaptureAudioPermissionController
 import build.raft.webcontainer.WebOsMicrophonePermissionStatus
+import build.raft.webcontainer.WebPageSafeAreaColors
+import build.raft.webcontainer.decodeWebContainerSafeAreaColorProbe
 import build.raft.webcontainer.formatIosSecurityOriginForLog
 import build.raft.webcontainer.iosBundleHasUsageDescription
 import build.raft.webcontainer.iosMicrophoneAuthorizationStatus
@@ -45,6 +49,7 @@ import platform.UIKit.UIViewAutoresizingFlexibleHeight
 import platform.UIKit.UIViewAutoresizingFlexibleWidth
 import platform.WebKit.WKAudiovisualMediaTypeAll
 import platform.WebKit.WKBackForwardListItem
+import platform.WebKit.WKContentWorld
 import platform.WebKit.WKDownload
 import platform.WebKit.WKDownloadDelegateProtocol
 import platform.WebKit.WKFrameInfo
@@ -125,6 +130,9 @@ private const val RevealCapSeconds = 1.5
 
 /** Poll interval standing in for the `.m` KVO on estimatedProgress/title/canGoBack/canGoForward/loading/URL. */
 private const val RaftIosNavigationStatePollSeconds = 0.25
+private val RaftIosSafeAreaColorCommitDelaysSeconds = doubleArrayOf(0.12)
+private val RaftIosSafeAreaColorFinishDelaysSeconds = doubleArrayOf(0.12, 0.75)
+private val RaftIosSafeAreaColorSpaDelaysSeconds = doubleArrayOf(0.15, 0.60)
 
 private const val RaftIosHostBridgeScript =
     "(function(){var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.raftHostPort;if(!h)return;" +
@@ -212,6 +220,10 @@ internal class RaftIosSandboxWebView(
     private var placeholderBackground = 0
     /** [RaftWebViewConfig.persistBackgroundAfterPaint]: keeps [placeholderBackground] applied after paint. */
     private var persistBackgroundAfterPaint = false
+    /** [RaftWebViewConfig.safeAreaPolicy]: drives automatic page-color sampling for container gutters. */
+    private var safeAreaPolicy: WebContainerSafeAreaPolicy = WebContainerSafeAreaPolicy.None
+    private var sampledSafeAreaColors: WebPageSafeAreaColors = WebPageSafeAreaColors.Unspecified
+    private val safeAreaColorProbeTimers = mutableListOf<NSTimer>()
     /** The current WKWebView finished a page; from then on it is opaque white unless persisted. */
     private var pagePainted = false
     /** The current WKWebView is shown ([reveal]): its page finished and painted its scheme, or [RevealCapSeconds] after the commit. */
@@ -243,6 +255,7 @@ internal class RaftIosSandboxWebView(
         private set
     internal var builtDark: Boolean = RaftAppThemeState.isDark
         private set
+    private var lastObservedDarkTheme: Boolean = RaftAppThemeState.isDark
     internal var mainFrameLoadFailed: Boolean = false
         private set
     private var parkedForKeepAlive: Boolean = false
@@ -320,7 +333,15 @@ internal class RaftIosSandboxWebView(
     private fun applyBackground() {
         val view = webView
         val painted = pagePainted && view != null
-        val color = raftIosColor(raftWebViewBackgroundArgb(placeholderBackground, painted, persistBackgroundAfterPaint))
+        val documentReadyForAutoColors = (pageFinished || pagePainted) && view != null
+        val effectiveArgb = raftWebViewBackgroundArgb(placeholderBackground, painted, persistBackgroundAfterPaint)
+        val underPageArgb =
+            if (documentReadyForAutoColors && safeAreaPolicy.wantsAutoPageColors && sampledSafeAreaColors.isSpecified) {
+                sampledSafeAreaColors.resolveBottomArgb(effectiveArgb)
+            } else {
+                effectiveArgb
+            }
+        val color = raftIosColor(effectiveArgb)
         container.backgroundColor = color
         if (view == null) return
         // Before the page's document commits the WKWebView shows whatever it had (a spare's blank
@@ -329,7 +350,66 @@ internal class RaftIosSandboxWebView(
         view.opaque = painted || placeholderBackground == 0
         view.backgroundColor = if (view.opaque) color else UIColor.clearColor
         view.scrollView.backgroundColor = view.backgroundColor
-        view.underPageBackgroundColor = color
+        view.underPageBackgroundColor = raftIosColor(underPageArgb)
+    }
+
+    private fun cancelSafeAreaColorProbeTimers() {
+        for (timer in safeAreaColorProbeTimers) {
+            timer.invalidate()
+        }
+        safeAreaColorProbeTimers.clear()
+    }
+
+    private fun resetSampledSafeAreaColors() {
+        cancelSafeAreaColorProbeTimers()
+        if (sampledSafeAreaColors != WebPageSafeAreaColors.Unspecified) {
+            sampledSafeAreaColors = WebPageSafeAreaColors.Unspecified
+            if (!disposed) {
+                events.onPageSafeAreaColorsChanged(WebPageSafeAreaColors.Unspecified)
+            }
+            applyBackground()
+        }
+    }
+
+    private fun scheduleSafeAreaColorProbes(delaysSeconds: DoubleArray) {
+        if (disposed || parkedForKeepAlive || !allowScripts || !safeAreaPolicy.wantsAutoPageColors) return
+        val targetView = webView ?: return
+        val expectedGen = loadGeneration
+        cancelSafeAreaColorProbeTimers()
+        for (delay in delaysSeconds) {
+            var timerRef: NSTimer? = null
+            val timer =
+                NSTimer.scheduledTimerWithTimeInterval(delay, repeats = false) { _ ->
+                    timerRef?.let(safeAreaColorProbeTimers::remove)
+                    probeSafeAreaColors(targetView, expectedGen)
+                }
+            timerRef = timer
+            safeAreaColorProbeTimers += timer
+        }
+    }
+
+    private fun probeSafeAreaColors(
+        targetView: WKWebView,
+        expectedGeneration: Int,
+    ) {
+        if (disposed || parkedForKeepAlive || !allowScripts || !safeAreaPolicy.wantsAutoPageColors) return
+        if (!raftIsSameObjCObject(targetView, webView) || expectedGeneration != loadGeneration) return
+        targetView.evaluateJavaScript(
+            WebContainerSafeAreaColorProbeScript,
+            null,
+            WKContentWorld.defaultClientWorld,
+        ) { result, _ ->
+            if (disposed || parkedForKeepAlive || !raftIsSameObjCObject(targetView, webView) || expectedGeneration != loadGeneration) {
+                return@evaluateJavaScript
+            }
+            if (!safeAreaPolicy.wantsAutoPageColors) return@evaluateJavaScript
+            val parsed = decodeWebContainerSafeAreaColorProbe(result as? String)
+            if (parsed.isSpecified && parsed != sampledSafeAreaColors) {
+                sampledSafeAreaColors = parsed
+                events.onPageSafeAreaColorsChanged(parsed)
+                applyBackground()
+            }
+        }
     }
 
     /**
@@ -377,12 +457,22 @@ internal class RaftIosSandboxWebView(
         allowsBackForwardNavigationGestures = config.allowsBackForwardNavigationGestures
         (webView as? RaftIosWebView)?.showsFormAccessoryBar = showsFormAccessoryBar
         webView?.allowsBackForwardNavigationGestures = allowsBackForwardNavigationGestures
+        val previousWantsAutoColors = safeAreaPolicy.wantsAutoPageColors
+        val backgroundChanged =
+            placeholderBackground != config.backgroundArgb ||
+                persistBackgroundAfterPaint != config.persistBackgroundAfterPaint
+        val currentDark = RaftAppThemeState.isDark
+        val liveThemeChanged = lastObservedDarkTheme != currentDark
+        lastObservedDarkTheme = currentDark
+        safeAreaPolicy = config.safeAreaPolicy
         configured = true
-        if (placeholderBackground != config.backgroundArgb || persistBackgroundAfterPaint != config.persistBackgroundAfterPaint) {
+        if (backgroundChanged) {
             placeholderBackground = config.backgroundArgb
             persistBackgroundAfterPaint = config.persistBackgroundAfterPaint
             applyBackground()
         }
+        val colorSampleTriggerChanged =
+            backgroundChanged || liveThemeChanged || previousWantsAutoColors != safeAreaPolicy.wantsAutoPageColors
         val previousWebView = webView
         val previousUrl = currentURL
         val schemesUnchanged = allowedNavigationSchemes == config.allowedNavigationSchemes
@@ -397,6 +487,12 @@ internal class RaftIosSandboxWebView(
             rebuildWebView(restoreUrl)
         } else if (srcChanged) {
             loadCurrentSrc()
+        } else if (colorSampleTriggerChanged && (pageFinished || pagePainted)) {
+            if (safeAreaPolicy.wantsAutoPageColors) {
+                scheduleSafeAreaColorProbes(RaftIosSafeAreaColorSpaDelaysSeconds)
+            } else {
+                resetSampledSafeAreaColors()
+            }
         }
         updateAllowedNavigationSchemes(config.allowedNavigationSchemes)
     }
@@ -427,6 +523,7 @@ internal class RaftIosSandboxWebView(
             storagePartition == RaftWebViewStoragePartition.Default
 
     internal fun detachForKeepAlive() {
+        cancelSafeAreaColorProbeTimers()
         jsDialogTracker.cancelActive()
         audioPermissionController.cancelAll("parked_for_keep_alive")
         webView?.let(::stopObserving)
@@ -443,8 +540,12 @@ internal class RaftIosSandboxWebView(
         navigationStateRelay.reset()
         webView?.let(::onObservedChange)
         notifyNavigationState(force = true)
+        if (sampledSafeAreaColors.isSpecified) {
+            events.onPageSafeAreaColorsChanged(sampledSafeAreaColors)
+        }
         if (!mainFrameLoadFailed && lastSuccessfulURL.isNotBlank()) {
             events.onLoadSuccess()
+            scheduleSafeAreaColorProbes(RaftIosSafeAreaColorSpaDelaysSeconds)
         }
     }
 
@@ -465,6 +566,13 @@ internal class RaftIosSandboxWebView(
     }
 
     private fun tearDownWebView() {
+        cancelSafeAreaColorProbeTimers()
+        if (sampledSafeAreaColors != WebPageSafeAreaColors.Unspecified) {
+            sampledSafeAreaColors = WebPageSafeAreaColors.Unspecified
+            if (!disposed) {
+                events.onPageSafeAreaColorsChanged(WebPageSafeAreaColors.Unspecified)
+            }
+        }
         jsDialogTracker.cancelActive()
         audioPermissionController.cancelAll("webview_torn_down")
         revealTimer?.invalidate()
@@ -632,10 +740,14 @@ internal class RaftIosSandboxWebView(
     internal fun onObservedChange(source: Any?) {
         val view = webView ?: return
         if (!raftIsSameObjCObject(source, view)) return
+        val previousUrl = currentURL
         currentURL = view.URL?.absoluteString ?: currentURL
         currentTitle = view.title ?: ""
         currentProgress = (view.estimatedProgress * 100.0 + 0.5).toInt().coerceIn(0, 100)
         currentLoading = view.loading
+        if ((pageFinished || pagePainted) && !currentLoading && currentURL != previousUrl && currentURL.isNotBlank()) {
+            scheduleSafeAreaColorProbes(RaftIosSafeAreaColorSpaDelaysSeconds)
+        }
         notifyNavigationState(force = false)
     }
 
@@ -1164,6 +1276,7 @@ internal class RaftIosSandboxWebView(
 
     internal fun didStartProvisional(source: WKWebView) {
         if (!raftIsSameObjCObject(source, webView)) return
+        resetSampledSafeAreaColors()
         jsDialogTracker.cancelActive()
         audioPermissionController.cancelAll("main_frame_navigation")
         currentURL = source.URL?.absoluteString ?: currentURL
@@ -1211,6 +1324,7 @@ internal class RaftIosSandboxWebView(
         // SlockSandboxWebViewPublishNavigationCommit: only the active WebView publishes commits
         // (guarded by the identity check at the top).
         events.onLoadCommit()
+        scheduleSafeAreaColorProbes(RaftIosSafeAreaColorCommitDelaysSeconds)
     }
 
     internal fun didFinish(source: WKWebView) {
@@ -1234,6 +1348,7 @@ internal class RaftIosSandboxWebView(
         events.onUrlChange(currentURL)
         notifyNavigationState(force = false)
         notifyLoadSuccess(currentURL)
+        scheduleSafeAreaColorProbes(RaftIosSafeAreaColorFinishDelaysSeconds)
     }
 
     /**

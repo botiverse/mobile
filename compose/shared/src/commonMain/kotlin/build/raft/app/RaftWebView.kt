@@ -1,17 +1,33 @@
 package build.raft.app
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.NonRestartableComposable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import build.raft.designsystem.components.raftPaneGridNoFade
-import build.raft.designsystem.theme.RaftTheme
+import androidx.compose.ui.platform.LocalDensity
 import build.raft.app.compat.json.JSONObject
+import build.raft.app.compat.ui.raftImeBottomPx
+import build.raft.app.shell.raftBottomSafeAreaPadding
+import build.raft.app.shell.raftHorizontalSafeArea
+import build.raft.app.shell.raftPageWindowTopSafeAreaPadding
 import build.raft.app.thread.dispatch
 import build.raft.app.thread.key
+import build.raft.designsystem.components.LocalRaftSafeAreaInsets
+import build.raft.designsystem.components.RaftStatusBarBackdropClaim
+import build.raft.designsystem.components.raftPaneGridNoFade
+import build.raft.designsystem.theme.RaftTheme
+import build.raft.webcontainer.LocalWebContainerHostInsets
 import build.raft.webcontainer.WebContainerAndroidInsetMode
+import build.raft.webcontainer.WebContainerHostWindowInsets
+import build.raft.webcontainer.WebContainerSafeAreaFrame
+import build.raft.webcontainer.WebContainerSafeAreaPolicy
 import build.raft.webcontainer.WebJsDialogRequest
+import build.raft.webcontainer.WebPageSafeAreaColors
+import build.raft.webcontainer.resolveWebContainerSafeAreaColors
 
 internal data class RaftWebViewNavigationState(
     val url: String = "",
@@ -227,7 +243,6 @@ internal class RaftWebViewController {
 internal fun rememberRaftWebViewController(): RaftWebViewController = remember { RaftWebViewController() }
 
 @Composable
-@NonRestartableComposable
 internal fun RaftSandboxWebView(
     url: String,
     modifier: Modifier = Modifier,
@@ -294,6 +309,10 @@ internal fun RaftSandboxWebView(
     androidInsetMode: WebContainerAndroidInsetMode = WebContainerAndroidInsetMode.HostHandled,
     /** [RaftWebViewConfig.audioCaptureAllowedOrigin]. */
     audioCaptureAllowedOrigin: String? = null,
+    /** [RaftWebViewConfig.safeAreaPolicy]. */
+    safeAreaPolicy: WebContainerSafeAreaPolicy = WebContainerSafeAreaPolicy.None,
+    /** [RaftWebViewEvents.onPageSafeAreaColorsChanged]. */
+    onPageSafeAreaColorsChanged: (WebPageSafeAreaColors) -> Unit = {},
 ) {
     val useWebContainer = rememberRaftWebContainerV1Enabled()
     val loadAttempt =
@@ -367,8 +386,16 @@ internal fun RaftSandboxWebView(
     events.onUrlChange = onUrlChange
     events.onNavigationStateChange =
         if (loadWatchdog == null) onNavigationStateChange else { state -> loadWatchdog.onNavigationState(state); onNavigationStateChange(state) }
+    val sampledSafeAreaColorsState =
+        remember(url, keepAliveKey) {
+            mutableStateOf(WebPageSafeAreaColors.Unspecified)
+        }
     events.onHostMessage = onHostMessage
     events.onContentProbe = { hasContent -> loadWatchdog?.onContentProbe(hasContent) }
+    events.onPageSafeAreaColorsChanged = { colors ->
+        sampledSafeAreaColorsState.value = colors
+        onPageSafeAreaColorsChanged(colors)
+    }
     events.onContentProcessGone = { reason ->
         loadWatchdog?.onProcessGone(reason)
         if (loadWatchdog == null) {
@@ -411,6 +438,7 @@ internal fun RaftSandboxWebView(
             allowJsDialogs,
             allowNewWindows,
             audioCaptureAllowedOrigin,
+            safeAreaPolicy,
         ) {
             RaftWebViewConfig(
                 url = url,
@@ -440,11 +468,76 @@ internal fun RaftSandboxWebView(
                 allowJsDialogs = allowJsDialogs,
                 allowNewWindows = allowNewWindows,
                 audioCaptureAllowedOrigin = audioCaptureAllowedOrigin,
+                safeAreaPolicy = safeAreaPolicy,
             )
         }
     // Full-bleed: in a clipped pane of the wide row (the Artifact column) the page is cut hard at the pane's edge, never
     // faded (raftPaneGridNoFade): a fade over a dark page glows. A native view (iOS WKWebView) is clipped as it is.
-    if (useWebContainer) {
+    if (safeAreaPolicy.hasAnyEdge) {
+        val existingHostInsets = LocalWebContainerHostInsets.current
+        val density = LocalDensity.current
+        val horizontalSafe = if (existingHostInsets == null && safeAreaPolicy.applyHorizontal) raftHorizontalSafeArea() else null
+        val designSafe = if (existingHostInsets == null && safeAreaPolicy.applyHorizontal) LocalRaftSafeAreaInsets.current else null
+        val needsHostImeRead =
+            existingHostInsets == null &&
+                safeAreaPolicy.applyIme &&
+                (!raftWebViewNeedsHostBottomInsets || androidInsetMode == WebContainerAndroidInsetMode.HostHandled)
+        val hostInsets =
+            existingHostInsets ?: WebContainerHostWindowInsets(
+                topDp = if (safeAreaPolicy.applyTop) raftPageWindowTopSafeAreaPadding().value else 0f,
+                bottomDp = if (safeAreaPolicy.applyBottom) raftBottomSafeAreaPadding().value else 0f,
+                leftDp =
+                    if (safeAreaPolicy.applyHorizontal) {
+                        maxOf(horizontalSafe?.left?.value ?: 0f, designSafe?.left?.value ?: 0f)
+                    } else {
+                        0f
+                    },
+                rightDp =
+                    if (safeAreaPolicy.applyHorizontal) {
+                        maxOf(horizontalSafe?.right?.value ?: 0f, designSafe?.right?.value ?: 0f)
+                    } else {
+                        0f
+                    },
+                imeBottomDp = if (needsHostImeRead) with(density) { raftImeBottomPx(density).toDp().value } else 0f,
+            )
+        if (safeAreaPolicy.applyTop) {
+            val (resolvedTopArgb, _) =
+                resolveWebContainerSafeAreaColors(
+                    policy = safeAreaPolicy,
+                    sampled = sampledSafeAreaColorsState.value,
+                    configBackgroundArgb = resolvedBackgroundArgb,
+                )
+            RaftStatusBarBackdropClaim(
+                color = Color(resolvedTopArgb),
+                enabled = hostInsets.topDp > 0f,
+            )
+        }
+        CompositionLocalProvider(LocalWebContainerHostInsets provides hostInsets) {
+            if (useWebContainer) {
+                RaftWebContainerAdaptedHost(
+                    config = config,
+                    events = events,
+                    controller = controller,
+                    modifier = modifier.raftPaneGridNoFade(),
+                )
+            } else {
+                WebContainerSafeAreaFrame(
+                    policy = safeAreaPolicy,
+                    sampledColors = sampledSafeAreaColorsState.value,
+                    configBackgroundArgb = resolvedBackgroundArgb,
+                    androidInsetMode = androidInsetMode,
+                    modifier = modifier.raftPaneGridNoFade(),
+                ) { framedModifier ->
+                    RaftSandboxWebViewHost(
+                        config = config,
+                        events = events,
+                        controller = controller,
+                        modifier = framedModifier,
+                    )
+                }
+            }
+        }
+    } else if (useWebContainer) {
         RaftWebContainerAdaptedHost(
             config = config,
             events = events,
@@ -465,7 +558,6 @@ internal fun RaftSandboxWebView(
  * Retains the pre-controller trailing-lambda source contract: the final lambda is [onUrlChange].
  */
 @Composable
-@NonRestartableComposable
 internal fun RaftSandboxWebView(
     url: String,
     modifier: Modifier = Modifier,
@@ -566,6 +658,10 @@ internal fun RaftWebView(
     keepAliveKey: String? = null,
     /** [RaftWebViewConfig.audioCaptureAllowedOrigin]. */
     audioCaptureAllowedOrigin: String? = null,
+    /** [RaftWebViewConfig.safeAreaPolicy]. */
+    safeAreaPolicy: WebContainerSafeAreaPolicy = WebContainerSafeAreaPolicy.None,
+    /** [RaftWebViewEvents.onPageSafeAreaColorsChanged]. */
+    onPageSafeAreaColorsChanged: (WebPageSafeAreaColors) -> Unit = {},
 ) {
     RaftSandboxWebView(
         url = url,
@@ -607,6 +703,8 @@ internal fun RaftWebView(
         persistBackgroundAfterPaint = persistBackgroundAfterPaint,
         androidInsetMode = androidInsetMode,
         audioCaptureAllowedOrigin = audioCaptureAllowedOrigin,
+        safeAreaPolicy = safeAreaPolicy,
+        onPageSafeAreaColorsChanged = onPageSafeAreaColorsChanged,
     )
 }
 

@@ -22,6 +22,8 @@ import build.raft.app.thread.parseRaftMessageLink
 import build.raft.app.thread.raftLinkPercentDecodeOrNull
 import build.raft.app.thread.raftOwnWebLinkPath
 import build.raft.webcontainer.WebContainerAndroidInsetMode
+import build.raft.webcontainer.WebContainerSafeAreaColorMode
+import build.raft.webcontainer.WebContainerSafeAreaPolicy
 import kotlin.math.roundToInt
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -1629,6 +1631,28 @@ internal fun raftArtifactViewerWebBottomInsetPx(
         WebContainerAndroidInsetMode.HostHandled -> maxOf(imeBottomPx, navigationBarBottomPx).coerceAtLeast(0)
     }
 }
+
+/**
+ * Container-owned safe-area policy for the Artifact viewer WebView rendered below
+ * [RaftArtifactViewerFrame]'s top bar / status-bar clearance:
+ * - Top is always owned by `RaftArtifactViewerFrame` (`applyTop = false`).
+ * - Horizontal display cutouts are protected on both Android and iOS (`applyHorizontal = true`),
+ *   automatically subtracting inner seams consumed by wide split panes.
+ * - Bottom + IME follow [hostPadsWebView]: on Android (`hostPadsWebView = true`) they collaborate
+ *   with Chromium's [WebContainerAndroidInsetMode] tier (`M144+` edge-to-edge, `M139-M143` static
+ *   nav bar, `< M139` host IME + nav bar); on iOS (`hostPadsWebView = false`) `WKWebView` keeps
+ *   its native edge-to-edge bottom + keyboard handling for the Artifact comment composer.
+ */
+internal fun raftArtifactViewerSafeAreaPolicy(
+    hostPadsWebView: Boolean,
+): WebContainerSafeAreaPolicy =
+    WebContainerSafeAreaPolicy(
+        applyTop = false,
+        applyBottom = hostPadsWebView,
+        applyHorizontal = true,
+        applyIme = hostPadsWebView,
+        colorMode = WebContainerSafeAreaColorMode.AutoFromPage,
+    )
 
 /**
  * Desktop Mode (artin 11-03, "artifact 预览应该要支持一个桌面模式"): the viewer lays the page out at a

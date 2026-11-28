@@ -5,7 +5,9 @@ import androidx.compose.ui.Modifier
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.thread.key
 import build.raft.webcontainer.WebContainerAndroidInsetMode
+import build.raft.webcontainer.WebContainerSafeAreaPolicy
 import build.raft.webcontainer.WebJsDialogRequest
+import build.raft.webcontainer.WebPageSafeAreaColors
 
 /**
  * Which WebView storage partition a host runs in (#proj-workspace:#397):
@@ -180,6 +182,12 @@ internal data class RaftWebViewConfig(
      * and requires [mainFrameOrigin] to lock to the exact same origin on a non-isolated partition.
      */
     val audioCaptureAllowedOrigin: String? = null,
+    /**
+     * Declarative container-owned safe-area containment & automatic page-color sampling policy.
+     * Defaults to [WebContainerSafeAreaPolicy.None] so embedded cards / floating mini-windows keep
+     * zero extra gutters unless a surface opts in.
+     */
+    val safeAreaPolicy: WebContainerSafeAreaPolicy = WebContainerSafeAreaPolicy.None,
 ) {
     val effectiveStoragePartition: RaftWebViewStoragePartition
         get() =
@@ -240,6 +248,8 @@ internal class RaftWebViewEvents {
     var onHostMessage: (String, JSONObject) -> Unit = { _, _ -> }
     /** Answer to [RaftWebViewController.probeDocumentContent]: [raftWebViewDecodeContentProbe] of [RaftWebViewContentProbeScript]. */
     var onContentProbe: (Boolean?) -> Unit = {}
+    /** Opaque top/bottom safe-area edge colors sampled automatically from the loaded page. */
+    var onPageSafeAreaColorsChanged: (WebPageSafeAreaColors) -> Unit = {}
     /**
      * The web content process (iOS `webViewWebContentProcessDidTerminate`) or renderer (Android
      * `onRenderProcessGone`) died. The platform host still rebuilds and reloads its WebView.

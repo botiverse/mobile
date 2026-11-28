@@ -67,7 +67,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
+import build.raft.webcontainer.WebContainerSafeAreaPolicy
 import kotlinx.coroutines.CoroutineScope
 import build.raft.app.base.BridgeAttachmentDownloadProgress
 import build.raft.app.base.Utils
@@ -9673,6 +9675,8 @@ internal fun RaftFilePreviewPayloadContent(
                         useWideViewPort = htmlDesktopMode,
                         controller = htmlWideViewPortController,
                         modifier = Modifier.fillMaxSize(),
+                        backgroundArgb = RaftTheme.colors.layerCanvas.toArgb(),
+                        safeAreaPolicy = WebContainerSafeAreaPolicy.BelowNativeTopBar,
                         diagnosticsSurface = "file_preview_html"
                     )
                 } else {

@@ -1,6 +1,7 @@
 package build.raft.webcontainer
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import build.raft.webcontainer.jsb.JsbRegistry
@@ -148,6 +149,8 @@ data class WebContainerEvents(
     /** Optional richer variant of [onNavigationBlocked] carrying whether a real user gesture initiated it. */
     val onNavigationBlockedWithGesture: ((url: String, reason: String, isUserGesture: Boolean) -> Unit)? = null,
     val onContentProbe: (Boolean?) -> Unit = {},
+    /** Emitted when the host samples opaque top/bottom backdrop colors from the loaded page. */
+    val onPageSafeAreaColorsChanged: (WebPageSafeAreaColors) -> Unit = {},
     val onContentProcessGone: (didCrash: Boolean) -> Unit = {},
     val onWatchdogTerminalError: (reason: String) -> Unit = {},
     val onDownloadRequested: ((WebDownloadResult) -> Unit)? = null,
@@ -174,16 +177,40 @@ fun WebContainerView(
     resourceInterceptor: WebResourceInterceptor? = null,
     telemetrySink: WebContainerTelemetrySink? = null,
 ) {
-    WebContainerPlatformHost(
-        config = config,
-        events = events,
-        controller = controller,
-        jsbRegistry = jsbRegistry,
-        resourceInterceptor = resourceInterceptor,
-        telemetrySink = telemetrySink,
+    val sampledSafeAreaColorsState =
+        remember(config.url, config.isolationScope, config.keepAliveKey) {
+            mutableStateOf(WebPageSafeAreaColors.Unspecified)
+        }
+    val wrappedEvents =
+        remember(events, sampledSafeAreaColorsState) {
+            events.copy(
+                onPageSafeAreaColorsChanged = { colors ->
+                    sampledSafeAreaColorsState.value = colors
+                    events.onPageSafeAreaColorsChanged(colors)
+                },
+            )
+        }
+    WebContainerSafeAreaFrame(
+        policy = config.safeAreaPolicy,
+        sampledColors = sampledSafeAreaColorsState.value,
+        configBackgroundArgb = config.backgroundArgb,
+        androidInsetMode = config.androidInsetMode,
         modifier = modifier,
-    )
+    ) { framedModifier ->
+        WebContainerPlatformHost(
+            config = config,
+            events = wrappedEvents,
+            controller = controller,
+            jsbRegistry = jsbRegistry,
+            resourceInterceptor = resourceInterceptor,
+            telemetrySink = telemetrySink,
+            modifier = framedModifier,
+        )
+    }
 }
+
+/** True on Android, where [WebContainerAndroidInsetMode] governs Chromium's native inset handoff. */
+internal expect val webContainerPlatformAppliesNativeAndroidInsets: Boolean
 
 @Composable
 internal expect fun WebContainerPlatformHost(

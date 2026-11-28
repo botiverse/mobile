@@ -355,6 +355,7 @@ internal fun RaftWebViewConfig.toWebContainerConfig(
         backgroundArgb = backgroundArgb,
         persistBackgroundAfterPaint = persistBackgroundAfterPaint,
         androidInsetMode = androidInsetMode,
+        safeAreaPolicy = safeAreaPolicy,
         isDarkTheme = isDarkTheme,
         coverActive = coverActive,
         allowsBackForwardNavigationGestures = allowsBackForwardNavigationGestures,
@@ -809,6 +810,9 @@ internal fun RaftWebContainerAdaptedHost(
                 },
                 onContentProbe = { hasContent ->
                     events.onContentProbe(hasContent)
+                },
+                onPageSafeAreaColorsChanged = { colors ->
+                    events.onPageSafeAreaColorsChanged(colors)
                 },
                 onContentProcessGone = { didCrash ->
                     committedTracker.reset()
