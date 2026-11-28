@@ -331,6 +331,8 @@ object WebContainerIosKeepAlive {
     }
 }
 
+internal actual val webContainerPlatformAppliesNativeAndroidInsets: Boolean = false
+
 @Composable
 internal actual fun WebContainerPlatformHost(
     config: WebContainerConfig,
@@ -402,6 +404,9 @@ internal fun isSameObjCObject(a: Any?, b: Any?): Boolean =
 private const val IOS_POLL_INTERVAL_SECONDS = 0.25
 private const val IOS_WATCHDOG_ONLY_INTERVAL_SECONDS = 1.0
 private const val IOS_REVEAL_CAP_SECONDS = 1.5
+private val IOS_SAFE_AREA_COLOR_COMMIT_DELAYS_SECONDS = doubleArrayOf(0.12)
+private val IOS_SAFE_AREA_COLOR_FINISH_DELAYS_SECONDS = doubleArrayOf(0.12, 0.75)
+private val IOS_SAFE_AREA_COLOR_SPA_DELAYS_SECONDS = doubleArrayOf(0.15, 0.60)
 
 internal class WebContainerIosContainerView(
     events: WebContainerEvents,
@@ -522,6 +527,8 @@ internal class WebContainerIosHost(
         )
     private var stateTimer: NSTimer? = null
     private var revealTimer: NSTimer? = null
+    private var sampledSafeAreaColors: WebPageSafeAreaColors = WebPageSafeAreaColors.Unspecified
+    private val safeAreaColorProbeTimers = mutableListOf<NSTimer>()
 
     private val navDelegate = WebContainerIosNavigationDelegate(this)
     private val jsbReplyHandler = WebContainerIosJsbReplyHandler(this)
@@ -694,6 +701,7 @@ internal class WebContainerIosHost(
             (!pagePainted && (prev.backgroundArgb != next.backgroundArgb || prev.isDarkTheme != next.isDarkTheme))
 
     internal fun detachForKeepAlive() {
+        cancelSafeAreaColorProbeTimers()
         jsDialogTracker.cancelActive()
         audioPermissionController.cancelAll("parked_for_keep_alive")
         boundController?.unbindDispatcher(this)
@@ -727,8 +735,12 @@ internal class WebContainerIosHost(
         syncWatchdogLifecycle(syncStateOnResume = true)
         if (!willReload) {
             notifyNavigationState(force = true)
+            if (sampledSafeAreaColors.isSpecified) {
+                events.onPageSafeAreaColorsChanged(sampledSafeAreaColors)
+            }
             if (!mainFrameLoadFailed && lastSuccessfulUrl.isNotBlank()) {
                 events.onLoadSuccess()
+                scheduleSafeAreaColorProbes(IOS_SAFE_AREA_COLOR_SPA_DELAYS_SECONDS)
             }
         }
     }
@@ -748,6 +760,11 @@ internal class WebContainerIosHost(
             prev == null ||
                 prev.backgroundArgb != next.backgroundArgb ||
                 prev.persistBackgroundAfterPaint != next.persistBackgroundAfterPaint
+        val colorSampleTriggerChanged =
+            prev != null &&
+                (prev.isDarkTheme != next.isDarkTheme ||
+                    prev.backgroundArgb != next.backgroundArgb ||
+                    prev.safeAreaPolicy.wantsAutoPageColors != next.safeAreaPolicy.wantsAutoPageColors)
         val urlChanged = prev == null || prev.url.trim() != next.url.trim()
 
         config = next
@@ -777,6 +794,12 @@ internal class WebContainerIosHost(
             }
             if (urlChanged) {
                 loadUrlInternal(next, overrideUrl = null)
+            } else if (colorSampleTriggerChanged && pagePainted) {
+                if (next.safeAreaPolicy.wantsAutoPageColors) {
+                    scheduleSafeAreaColorProbes(IOS_SAFE_AREA_COLOR_SPA_DELAYS_SECONDS)
+                } else {
+                    resetSampledSafeAreaColors()
+                }
             }
         }
     }
@@ -818,6 +841,13 @@ internal class WebContainerIosHost(
     }
 
     private fun tearDownWebView() {
+        cancelSafeAreaColorProbeTimers()
+        if (sampledSafeAreaColors != WebPageSafeAreaColors.Unspecified) {
+            sampledSafeAreaColors = WebPageSafeAreaColors.Unspecified
+            if (!disposed) {
+                events.onPageSafeAreaColorsChanged(WebPageSafeAreaColors.Unspecified)
+            }
+        }
         jsDialogTracker.cancelActive()
         audioPermissionController.cancelAll("webview_torn_down")
         stopPolling()
@@ -1075,6 +1105,12 @@ internal class WebContainerIosHost(
                 painted = pagePainted,
                 persistAfterPaint = cfg.persistBackgroundAfterPaint,
             )
+        val underPageArgb =
+            if (pagePainted && cfg.safeAreaPolicy.wantsAutoPageColors && sampledSafeAreaColors.isSpecified) {
+                sampledSafeAreaColors.resolveBottomArgb(effectiveArgb)
+            } else {
+                effectiveArgb
+            }
         val color = iosColorFromArgb(effectiveArgb)
         container.backgroundColor = color
         if (view == null) return
@@ -1083,7 +1119,69 @@ internal class WebContainerIosHost(
         view.opaque = pagePainted || !hasPlaceholder
         view.backgroundColor = if (view.opaque) color else UIColor.clearColor
         view.scrollView.backgroundColor = view.backgroundColor
-        view.underPageBackgroundColor = color
+        view.underPageBackgroundColor = iosColorFromArgb(underPageArgb)
+    }
+
+    private fun cancelSafeAreaColorProbeTimers() {
+        for (timer in safeAreaColorProbeTimers) {
+            timer.invalidate()
+        }
+        safeAreaColorProbeTimers.clear()
+    }
+
+    private fun resetSampledSafeAreaColors() {
+        cancelSafeAreaColorProbeTimers()
+        if (sampledSafeAreaColors != WebPageSafeAreaColors.Unspecified) {
+            sampledSafeAreaColors = WebPageSafeAreaColors.Unspecified
+            if (!disposed) {
+                events.onPageSafeAreaColorsChanged(WebPageSafeAreaColors.Unspecified)
+            }
+            config?.let(::applyBackgroundVisuals)
+        }
+    }
+
+    private fun scheduleSafeAreaColorProbes(delaysSeconds: DoubleArray) {
+        val cfg = config ?: return
+        if (disposed || parkedForKeepAlive || !cfg.allowScripts || !cfg.safeAreaPolicy.wantsAutoPageColors) return
+        val targetView = webView ?: return
+        val expectedGen = loadGeneration
+        cancelSafeAreaColorProbeTimers()
+        for (delay in delaysSeconds) {
+            var timerRef: NSTimer? = null
+            val timer =
+                NSTimer.scheduledTimerWithTimeInterval(delay, repeats = false) { _ ->
+                    timerRef?.let(safeAreaColorProbeTimers::remove)
+                    probeSafeAreaColors(targetView, expectedGen)
+                }
+            timerRef = timer
+            safeAreaColorProbeTimers += timer
+        }
+    }
+
+    private fun probeSafeAreaColors(
+        targetView: WKWebView,
+        expectedGeneration: Int,
+    ) {
+        val cfg = config ?: return
+        if (disposed || parkedForKeepAlive || !cfg.allowScripts || !cfg.safeAreaPolicy.wantsAutoPageColors) return
+        if (!isSameObjCObject(targetView, webView) || expectedGeneration != loadGeneration) return
+        targetView.evaluateJavaScript(
+            WebContainerSafeAreaColorProbeScript,
+            null,
+            WKContentWorld.defaultClientWorld,
+        ) { result, _ ->
+            if (disposed || parkedForKeepAlive || !isSameObjCObject(targetView, webView) || expectedGeneration != loadGeneration) {
+                return@evaluateJavaScript
+            }
+            val activeCfg = config ?: return@evaluateJavaScript
+            if (!activeCfg.safeAreaPolicy.wantsAutoPageColors) return@evaluateJavaScript
+            val parsed = decodeWebContainerSafeAreaColorProbe(result as? String)
+            if (parsed.isSpecified && parsed != sampledSafeAreaColors) {
+                sampledSafeAreaColors = parsed
+                events.onPageSafeAreaColorsChanged(parsed)
+                applyBackgroundVisuals(activeCfg)
+            }
+        }
     }
 
     private fun revealView() {
@@ -1141,6 +1239,7 @@ internal class WebContainerIosHost(
     }
 
     private fun syncObservedState(view: WKWebView) {
+        val previousUrl = currentUrl
         val observedUrl = view.URL?.absoluteString
         val isHostCancelled = observedUrl != null && observedUrl == hostCancelledUrl
         if (!isHostCancelled && !shouldIgnoreWarmSpareBlankNavigation(usingSpare, observedUrl, config?.url.orEmpty())) {
@@ -1149,6 +1248,9 @@ internal class WebContainerIosHost(
         currentTitle = view.title ?: ""
         currentProgress = (view.estimatedProgress * 100.0 + 0.5).toInt().coerceIn(0, 100)
         currentLoading = if (isHostCancelled) false else view.loading
+        if (pagePainted && !currentLoading && currentUrl != previousUrl && currentUrl.isNotBlank()) {
+            scheduleSafeAreaColorProbes(IOS_SAFE_AREA_COLOR_SPA_DELAYS_SECONDS)
+        }
         notifyNavigationState(force = false)
     }
 
@@ -1627,6 +1729,7 @@ internal class WebContainerIosHost(
         if (shouldIgnoreWarmSpareBlankNavigation(usingSpare, provisionalUrl, config?.url.orEmpty())) return
         provisionalNavInFlight = true
         downloadCancelledUrl = null
+        resetSampledSafeAreaColors()
         jsDialogTracker.cancelActive()
         audioPermissionController.cancelAll("main_frame_navigation")
         jsbDispatcher?.cancelInFlight("main_frame_navigation")
@@ -1654,6 +1757,7 @@ internal class WebContainerIosHost(
         watchdog.onEvent(WebContainerWatchdogEvent.PageCommitted(loadGeneration), webContainerMonotonicMillis())
         events.onUrlChange(currentUrl)
         events.onLoadCommit()
+        scheduleSafeAreaColorProbes(IOS_SAFE_AREA_COLOR_COMMIT_DELAYS_SECONDS)
         revealTimer?.invalidate()
         revealTimer =
             NSTimer.scheduledTimerWithTimeInterval(IOS_REVEAL_CAP_SECONDS, repeats = false) { _ ->
@@ -1690,6 +1794,7 @@ internal class WebContainerIosHost(
                 lastSuccessfulUrl = currentUrl
                 events.onLoadSuccess()
             }
+            scheduleSafeAreaColorProbes(IOS_SAFE_AREA_COLOR_FINISH_DELAYS_SECONDS)
         }
         events.onUrlChange(currentUrl)
         notifyNavigationState(force = false)

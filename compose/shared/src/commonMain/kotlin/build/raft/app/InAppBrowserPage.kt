@@ -26,14 +26,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import build.raft.app.base.Utils
 import build.raft.app.compat.module.RouterModule
 import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.Page
 import build.raft.app.compat.pager.Pager
-import build.raft.app.compat.ui.raftImeBottomPx
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.RaftClientConfigAppHosts
@@ -52,6 +50,8 @@ import build.raft.app.shell.raftShellStoreScopeOrNull
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftStatusBarBackdropClaim
+import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.theme.RaftTheme
 
 internal const val RAFT_IN_APP_BROWSER_PAGE = "compose_in_app_browser"
@@ -174,10 +174,7 @@ private fun RaftInAppBrowserScreen() {
             pager.pageData.params.raftInAppBrowserIsOutbound()
         }
     val storeScope = remember(pager.pageData.params.toString()) { pager.pageData.params.raftShellStoreScopeOrNull() }
-    val density = LocalDensity.current
     val topSafeArea = if (inColumn) 0.dp else raftPageWindowTopSafeAreaPadding()
-    val bottomSafeArea = if (inColumn) 0.dp else raftBottomSafeAreaPadding()
-    val imeBottomDp = with(density) { raftImeBottomPx(density).toDp() }
 
     val tabsState by coordinator.state.collectAsState()
     var currentTabId by remember(pager.pagerId, initialTabId) { mutableStateOf(initialTabId) }
@@ -321,6 +318,7 @@ private fun RaftInAppBrowserScreen() {
     }
 
     RaftDesignSystemTheme {
+        RaftStatusBarBackdropClaim(RaftTheme.colors.layerCanvas, enabled = topSafeArea > 0.dp)
         Box(modifier = Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) {
             Column(modifier = Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) {
                 if (topSafeArea > 0.dp) {
@@ -379,7 +377,7 @@ private fun RaftInAppBrowserScreen() {
                             onContentProcessGone = {
                                 activeTab?.let { coordinator.onTabContentProcessGone(it.tabId) }
                             },
-                            bottomInsetDp = maxOf(imeBottomDp, bottomSafeArea),
+                            bottomInsetDp = 0.dp,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                         )
                     }
@@ -480,8 +478,12 @@ internal fun RaftInAppBrowserError(
     // task #176: the action buttons sit at the bottom of a standalone page.
     val bottomSafeArea = raftBottomSafeAreaPadding()
     Column(
-        modifier = Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)
-            .padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 20.dp + bottomSafeArea),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(RaftTheme.colors.layerCanvas)
+                .raftSafeAreaHorizontalPadding()
+                .padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 20.dp + bottomSafeArea),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

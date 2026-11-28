@@ -40,10 +40,14 @@ import build.raft.webcontainer.WebContainerAndroidInsetMode
 import build.raft.webcontainer.WebContainerAndroidKeepAlive
 import build.raft.webcontainer.WebContainerAndroidNewWindowTransport
 import build.raft.webcontainer.WebContainerOrigin
+import build.raft.webcontainer.WebContainerSafeAreaColorProbeScript
+import build.raft.webcontainer.WebContainerSafeAreaPolicy
 import build.raft.webcontainer.WebJsDialogKind
 import build.raft.webcontainer.WebJsDialogRequest
 import build.raft.webcontainer.WebJsDialogResult
 import build.raft.webcontainer.WebJsDialogTracker
+import build.raft.webcontainer.WebPageSafeAreaColors
+import build.raft.webcontainer.decodeWebContainerSafeAreaColorProbe
 import build.raft.webcontainer.extractAndroidHitTestLinkUrl
 import build.raft.webcontainer.filterWebContainerAndroidInsets
 import build.raft.webcontainer.isWebJsDialogPermitted
@@ -141,6 +145,10 @@ private fun unwrapRaftFileChooserHost(context: Context): RaftWebViewFileChooserH
 /** Dedicated Android Chromium WebView profile name for third-party web pages (#proj-workspace:#397). */
 internal const val RAFT_ANDROID_THIRD_PARTY_PROFILE_NAME = "raft_third_party"
 
+private val LEGACY_ANDROID_SAFE_AREA_COLOR_COMMIT_DELAYS_MS = longArrayOf(120L)
+private val LEGACY_ANDROID_SAFE_AREA_COLOR_FINISH_DELAYS_MS = longArrayOf(120L, 750L)
+private val LEGACY_ANDROID_SAFE_AREA_COLOR_SPA_DELAYS_MS = longArrayOf(150L, 600L)
+
 /**
  * Port of the Kuikly host's `SlockSandboxWebViewRenderView` (androidApp): same settings, sandbox
  * navigation fence, document-start auth script, `raftHostPort` bridge, desktop scale and renderer
@@ -228,6 +236,10 @@ internal class RaftAndroidSandboxWebView(
     private var persistBackgroundAfterPaint: Boolean = false
     /** [RaftWebViewConfig.androidInsetMode]: controls which `WindowInsets` types pass to Chromium. */
     private var androidInsetMode: WebContainerAndroidInsetMode = WebContainerAndroidInsetMode.HostHandled
+    /** [RaftWebViewConfig.safeAreaPolicy]: drives automatic page-color sampling for container gutters. */
+    private var safeAreaPolicy: WebContainerSafeAreaPolicy = WebContainerSafeAreaPolicy.None
+    private var sampledSafeAreaColors: WebPageSafeAreaColors = WebPageSafeAreaColors.Unspecified
+    private val pendingSafeAreaColorProbes = mutableListOf<Runnable>()
     /** The current WebView painted a page; from then on its background is the default white unless persisted. */
     private var pagePainted: Boolean = false
     internal val isDestroyed: Boolean get() = destroyed
@@ -410,6 +422,13 @@ internal class RaftAndroidSandboxWebView(
     }
 
     private fun destroyDeadWebView(dead: WebView?) {
+        cancelPendingSafeAreaColorProbes()
+        if (sampledSafeAreaColors != WebPageSafeAreaColors.Unspecified) {
+            sampledSafeAreaColors = WebPageSafeAreaColors.Unspecified
+            if (!destroyed) {
+                events.onPageSafeAreaColorsChanged(WebPageSafeAreaColors.Unspecified)
+            }
+        }
         audioPermissionController.cancelAll()
         removeHostMessageListener()
         removeDownloadSupport()
@@ -488,10 +507,26 @@ internal class RaftAndroidSandboxWebView(
         if (!allowJsDialogs) {
             jsDialogTracker.cancelActive()
         }
+        val previousBackground = placeholderBackground
+        val previousPersist = persistBackgroundAfterPaint
+        val previousWantsAutoColors = safeAreaPolicy.wantsAutoPageColors
+        safeAreaPolicy = config.safeAreaPolicy
         updateAllowNewWindows(config.allowNewWindows)
         updatePlaceholderBackground(config.backgroundArgb, config.persistBackgroundAfterPaint)
         updateAndroidInsetMode(config.androidInsetMode)
+        val previousSrc = src
         updateSrc(config.url)
+        val colorSampleTriggerChanged =
+            previousBackground != placeholderBackground ||
+                previousPersist != persistBackgroundAfterPaint ||
+                previousWantsAutoColors != safeAreaPolicy.wantsAutoPageColors
+        if (src == previousSrc && colorSampleTriggerChanged && pagePainted) {
+            if (safeAreaPolicy.wantsAutoPageColors) {
+                scheduleSafeAreaColorProbes(LEGACY_ANDROID_SAFE_AREA_COLOR_SPA_DELAYS_MS)
+            } else {
+                resetSampledSafeAreaColors()
+            }
+        }
     }
 
     private fun resolveEffectiveAudioCaptureOrigin(config: RaftWebViewConfig): WebContainerOrigin? {
@@ -628,8 +663,63 @@ internal class RaftAndroidSandboxWebView(
         return true
     }
 
+    private fun cancelPendingSafeAreaColorProbes() {
+        for (runnable in pendingSafeAreaColorProbes) {
+            shareMainHandler.removeCallbacks(runnable)
+        }
+        pendingSafeAreaColorProbes.clear()
+    }
+
+    private fun resetSampledSafeAreaColors() {
+        cancelPendingSafeAreaColorProbes()
+        if (sampledSafeAreaColors != WebPageSafeAreaColors.Unspecified) {
+            sampledSafeAreaColors = WebPageSafeAreaColors.Unspecified
+            if (!destroyed) {
+                events.onPageSafeAreaColorsChanged(WebPageSafeAreaColors.Unspecified)
+            }
+        }
+    }
+
+    private fun scheduleSafeAreaColorProbes(delaysMs: LongArray) {
+        if (destroyed || parkedForKeepAlive || !allowScripts || !safeAreaPolicy.wantsAutoPageColors) return
+        val targetView = webView ?: return
+        val expectedGen = loadGeneration
+        cancelPendingSafeAreaColorProbes()
+        for (delayMs in delaysMs) {
+            var runnableRef: Runnable? = null
+            val runnable =
+                Runnable {
+                    runnableRef?.let(pendingSafeAreaColorProbes::remove)
+                    probeSafeAreaColors(targetView, expectedGen)
+                }
+            runnableRef = runnable
+            pendingSafeAreaColorProbes += runnable
+            shareMainHandler.postDelayed(runnable, delayMs)
+        }
+    }
+
+    private fun probeSafeAreaColors(
+        targetView: WebView,
+        expectedGeneration: Int,
+    ) {
+        if (destroyed || parkedForKeepAlive || !allowScripts || !safeAreaPolicy.wantsAutoPageColors) return
+        if (targetView !== webView || expectedGeneration != loadGeneration) return
+        targetView.evaluateJavascript(WebContainerSafeAreaColorProbeScript) { raw ->
+            if (destroyed || parkedForKeepAlive || targetView !== webView || expectedGeneration != loadGeneration) {
+                return@evaluateJavascript
+            }
+            if (!safeAreaPolicy.wantsAutoPageColors) return@evaluateJavascript
+            val parsed = decodeWebContainerSafeAreaColorProbe(raw)
+            if (parsed.isSpecified && parsed != sampledSafeAreaColors) {
+                sampledSafeAreaColors = parsed
+                events.onPageSafeAreaColorsChanged(parsed)
+            }
+        }
+    }
+
     /** Keep-alive: detaches from the page that showed it; its callbacks go nowhere until taken again. */
     internal fun detachForKeepAlive() {
+        cancelPendingSafeAreaColorProbes()
         jsDialogTracker.cancelActive()
         fullscreenController.hide()
         newWindowTransport.cancelAll()
@@ -652,7 +742,13 @@ internal class RaftAndroidSandboxWebView(
         events = nextEvents
         navigationStateRelay.reset()
         notifyNavigationState(force = true)
-        if (!mainFrameLoadFailed && lastSuccessfulUrl.isNotBlank()) events.onLoadSuccess()
+        if (sampledSafeAreaColors.isSpecified) {
+            events.onPageSafeAreaColorsChanged(sampledSafeAreaColors)
+        }
+        if (!mainFrameLoadFailed && lastSuccessfulUrl.isNotBlank()) {
+            events.onLoadSuccess()
+            scheduleSafeAreaColorProbes(LEGACY_ANDROID_SAFE_AREA_COLOR_SPA_DELAYS_MS)
+        }
     }
 
     fun bindController(controller: RaftWebViewController) {
@@ -668,6 +764,7 @@ internal class RaftAndroidSandboxWebView(
         parkedForKeepAlive = false
         mainFrameNavigationEpoch += 1
         shareMainHandler.removeCallbacks(speculativeLoadingTimeoutRunnable)
+        cancelPendingSafeAreaColorProbes()
         speculativeLinkLoading = false
         jsDialogTracker.cancelActive()
         fullscreenController.hide()
@@ -699,6 +796,7 @@ internal class RaftAndroidSandboxWebView(
 
     /** [restoreUrl]: the page to load in the new WebView (the one shown, [raftWebViewRendererGoneRestoreUrl]); [src] when blank. */
     private fun recreateWebView(restoreCurrentDocument: Boolean, restoreUrl: String = "") {
+        resetSampledSafeAreaColors()
         jsDialogTracker.cancelActive()
         fullscreenController.hide()
         newWindowTransport.cancelAll()
@@ -1102,6 +1200,7 @@ internal class RaftAndroidSandboxWebView(
                         recordNavChainHop(target)
                     }
                     hostCancelledLoadGeneration = -1
+                    resetSampledSafeAreaColors()
                     currentUrl = target
                     currentTitle = ""
                     currentProgress = 0
@@ -1138,6 +1237,7 @@ internal class RaftAndroidSandboxWebView(
                                 markDocumentCommitted(target)
                                 onPagePainted()
                                 notifyLoadSuccess(url, "finished", beforeCallback = ::flushPendingRuntimeJavaScript)
+                                scheduleSafeAreaColorProbes(LEGACY_ANDROID_SAFE_AREA_COLOR_FINISH_DELAYS_MS)
                                 if (parkedForKeepAlive) {
                                     RaftAndroidWebViewKeepAlive.onParkedLoadFinished(this@RaftAndroidSandboxWebView)
                                 }
@@ -1170,6 +1270,7 @@ internal class RaftAndroidSandboxWebView(
                             markDocumentCommitted(target)
                             onPagePainted()
                             notifyLoadSuccess(url, "commit_visible")
+                            scheduleSafeAreaColorProbes(LEGACY_ANDROID_SAFE_AREA_COLOR_COMMIT_DELAYS_MS)
                         }
                     }
                 }
@@ -1201,6 +1302,9 @@ internal class RaftAndroidSandboxWebView(
                     currentTitle = view?.title.orEmpty().ifBlank { currentTitle }
                     notifyUrlChange(target)
                     notifyNavigationState()
+                    if (pagePainted && !currentIsLoading) {
+                        scheduleSafeAreaColorProbes(LEGACY_ANDROID_SAFE_AREA_COLOR_SPA_DELAYS_MS)
+                    }
                 }
 
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {

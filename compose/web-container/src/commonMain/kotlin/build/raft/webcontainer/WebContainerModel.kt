@@ -295,6 +295,7 @@ data class WebContainerConfig(
     val backgroundArgb: Int = 0,
     val persistBackgroundAfterPaint: Boolean = false,
     val androidInsetMode: WebContainerAndroidInsetMode = WebContainerAndroidInsetMode.HostHandled,
+    val safeAreaPolicy: WebContainerSafeAreaPolicy = WebContainerSafeAreaPolicy.None,
     val isDarkTheme: Boolean = false,
     val coverActive: Boolean = false,
     val allowsBackForwardNavigationGestures: Boolean = false,

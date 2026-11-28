@@ -45,6 +45,7 @@ import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftMenuItem
 import build.raft.designsystem.components.RaftMenuSeparator
 import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
@@ -186,6 +187,7 @@ internal fun RaftAppBrowserTopBar(
                 Modifier
                     .fillMaxWidth()
                     .height(RaftTheme.controls.headHeight)
+                    .raftSafeAreaHorizontalPadding()
                     .padding(horizontal = RaftBackButtonDefaults.EdgeInset),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,

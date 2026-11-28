@@ -198,4 +198,34 @@ class WebContainerAndroidBackgroundAndInsetsTest {
         assertEquals(Insets.of(0, 0, 0, 620), appliedRecreated.getInsets(WindowInsetsCompat.Type.ime()))
         assertEquals(Insets.of(0, 0, 0, 48), appliedRecreated.getInsets(WindowInsetsCompat.Type.navigationBars()))
     }
+
+    @Test
+    fun autoSafeAreaColorProbeRunsOnlyWhenPolicyRequestsIt() {
+        val url = "https://app.raft.build/s/raft/onboarding"
+
+        // Policy None must never evaluate the color probe script (preserves probe-clean contract).
+        val (_, noneWebView) =
+            createAttachedHost(
+                WebContainerConfig(
+                    url = url,
+                    safeAreaPolicy = WebContainerSafeAreaPolicy.None,
+                ),
+            )
+        shadowOf(noneWebView).webViewClient.onPageFinished(noneWebView, url)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1000))
+        assertEquals(null, shadowOf(noneWebView).lastEvaluatedJavascript)
+
+        // Policy FullScreen (AutoFromPage) schedules the read-only probe asynchronously after finish.
+        val (_, fullWebView) =
+            createAttachedHost(
+                WebContainerConfig(
+                    url = url,
+                    safeAreaPolicy = WebContainerSafeAreaPolicy.FullScreen,
+                ),
+            )
+        shadowOf(fullWebView).webViewClient.onPageFinished(fullWebView, url)
+        assertEquals(null, shadowOf(fullWebView).lastEvaluatedJavascript)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(150))
+        assertEquals(WebContainerSafeAreaColorProbeScript, shadowOf(fullWebView).lastEvaluatedJavascript)
+    }
 }

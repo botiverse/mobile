@@ -3,10 +3,8 @@ package build.raft.app
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -20,9 +18,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import build.raft.app.base.BridgeModule
 import build.raft.app.cmp.RaftCmpRouter
 import build.raft.app.compat.json.JSONObject
@@ -54,6 +52,8 @@ import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.gesture.RaftBlockBackSwipe
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.webcontainer.WebContainerSafeAreaColorMode
+import build.raft.webcontainer.WebContainerSafeAreaPolicy
 import kotlinx.coroutines.launch
 
 internal const val RAFT_MOBILE_WEB_PANEL_LOADING_PLACEHOLDER_TAG = "raft_mobile_web_panel_loading_placeholder"
@@ -488,7 +488,18 @@ internal fun RaftMobileWebPanelBrowserBody(
                 },
             isOnAppOrigin = isOnAppOrigin,
         )
-        Box(modifier = Modifier.weight(1f).fillMaxWidth().background(RaftColor.SurfaceWhite)) {
+        val panelSafeAreaPolicy =
+            remember(inColumn, bottomInsetDp) {
+                WebContainerSafeAreaPolicy(
+                    applyTop = false,
+                    applyBottom = !inColumn,
+                    applyHorizontal = true,
+                    applyIme = true,
+                    extraBottomDp = bottomInsetDp.value.coerceAtLeast(0f),
+                    colorMode = WebContainerSafeAreaColorMode.AutoFromPage,
+                )
+            }
+        Box(modifier = Modifier.weight(1f).fillMaxWidth().background(RaftTheme.colors.layerCanvas)) {
             when {
                 effectiveLaunchUrl == null -> {
                     RaftInAppBrowserError(
@@ -501,8 +512,10 @@ internal fun RaftMobileWebPanelBrowserBody(
                 webViewAttachReady -> {
                     RaftWebView(
                         url = effectiveLaunchUrl,
-                        modifier = Modifier.fillMaxSize().background(RaftColor.SurfaceWhite),
+                        modifier = Modifier.fillMaxSize(),
                         controller = controller,
+                        backgroundArgb = RaftTheme.colors.layerCanvas.toArgb(),
+                        safeAreaPolicy = panelSafeAreaPolicy,
                         allowScripts = true,
                         allowNavigation = true,
                         allowedNavigationSchemes = setOf("http", "https"),
@@ -730,15 +743,6 @@ internal fun RaftMobileWebPanelBrowserBody(
                     appearDelayMillis = 0,
                 )
             }
-        }
-        if (bottomInsetDp > 0.dp) {
-            Spacer(
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .height(bottomInsetDp)
-                        .background(RaftTheme.colors.layerCanvas),
-            )
         }
     }
 

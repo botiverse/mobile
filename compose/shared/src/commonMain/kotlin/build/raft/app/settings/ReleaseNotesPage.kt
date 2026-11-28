@@ -37,6 +37,7 @@ import build.raft.app.rememberRaftWebViewController
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
@@ -50,6 +51,8 @@ import build.raft.app.AuthenticatedProductRoute
 import build.raft.app.shell.LocalRaftLinkNavigator
 import build.raft.app.shell.RAFT_SHELL_INSTANCE_ID
 import build.raft.app.shell.RAFT_SHELL_SERVER_ID
+import build.raft.app.shell.raftBottomSafeAreaPadding
+import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.app.RaftBackHandler
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftWebViewController
@@ -400,8 +403,14 @@ internal fun ReleaseNotesLoadingCover() {
 
 @Composable
 private fun ReleaseNotesErrorState(onRetry: () -> Unit) {
+    val bottomSafeArea = raftBottomSafeAreaPadding()
     Box(
-        modifier = Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(RaftTheme.colors.layerCanvas)
+                .raftSafeAreaHorizontalPadding()
+                .padding(bottom = bottomSafeArea),
         contentAlignment = Alignment.Center,
     ) {
         RaftEmptyState(

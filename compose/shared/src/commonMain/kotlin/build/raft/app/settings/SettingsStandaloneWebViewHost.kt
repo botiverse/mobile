@@ -28,7 +28,9 @@ import build.raft.designsystem.components.RaftPageLoadState
 import build.raft.designsystem.components.RaftPageLoadingBar
 import build.raft.designsystem.components.RaftPageLoadingBarAppearDelayMillis
 import build.raft.designsystem.components.RaftIconTileSize
+import build.raft.designsystem.components.RaftStatusBarBackdropClaim
 import build.raft.designsystem.components.RaftStickerTile
+import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.AppLocale
 import build.raft.app.data.KeyValueLocalePreferenceStore
@@ -49,15 +51,15 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -96,6 +98,7 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.nav.RAFT_REPLACE_CURRENT_PAGE
 import build.raft.app.optString
 import build.raft.app.shell.raftBottomSafeAreaPadding
+import build.raft.app.shell.raftPageWindowTopSafeAreaPadding
 import build.raft.app.raftEmbeddedWebLangTag
 import build.raft.app.raftOwnWebUrlForLog
 import build.raft.app.raftPlatformUsesEphemeralAuthWebView
@@ -104,6 +107,9 @@ import build.raft.app.raftWebOriginOf
 import build.raft.app.raftWebUrlWithLang
 import build.raft.app.raftWebViewUrlForLog
 import build.raft.app.rememberRaftWebViewController
+import build.raft.webcontainer.WebContainerAndroidInsetMode
+import build.raft.webcontainer.WebContainerSafeAreaColorMode
+import build.raft.webcontainer.WebContainerSafeAreaPolicy
 
 const val SETTINGS_WEB_VIEW_PAGE = "compose_settings_webview"
 internal const val SETTINGS_WEB_VIEW_SURFACE = "settingsWebViewSurface"
@@ -478,7 +484,6 @@ internal fun SettingsWebViewPageScaffold(
     // the phone status-bar inset and optional floating tab-bar clearance.
     val wideDetail = LocalRaftSettingsWideDetail.current
     val phoneTabRoot = LocalRaftPhoneTabRoot.current
-    val phoneTabWebViewBottomInset = LocalRaftPhoneTabRootWebViewBottomInset.current
     val suppressRootBack = wideDetail || phoneTabRoot
     val wideDetailClose = LocalRaftSettingsWideDetailClose.current
 
@@ -513,7 +518,7 @@ internal fun SettingsWebViewPageScaffold(
                         title
                     },
                 iconName = iconName,
-                backgroundColor = RaftColor.SurfaceWhite,
+                backgroundColor = RaftTheme.colors.layerCanvas,
                 applyTopSafeArea = !wideDetail,
                 onBack = if (settingsWebViewHandlesBack(suppressRootBack, navigationState.canGoBack)) ::goBackOrClose else null,
                 trailingContent = trailingContent,
@@ -526,13 +531,6 @@ internal fun SettingsWebViewPageScaffold(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .then(
-                        if (phoneTabWebViewBottomInset != null && phoneTabWebViewBottomInset > 0.dp) {
-                            Modifier.padding(bottom = phoneTabWebViewBottomInset)
-                        } else {
-                            Modifier
-                        },
-                    )
                     .zIndex(SETTINGS_WEB_VIEW_BODY_Z_INDEX)
                     .background(RaftTheme.colors.layerCanvas),
         ) {
@@ -928,6 +926,36 @@ internal fun StandaloneSettingsWebViewContent(
  * [stallTimeoutMs] after it started, or whose web content process died before it was, is replaced
  * by the error state; its WebView is dropped, and Retry builds a new one (new timer).
  */
+/**
+ * Resolves the container-owned safe-area policy for standalone Settings web surfaces
+ * (`SettingsStandaloneWebViewHost` and `ReleaseNotesPage`) rendered below a native top header.
+ *
+ * - Docked phone bottom tab (`phoneTabRoot == true` and no floating-bar overlay inset):
+ *   `RaftAppShellSurface` already reserves the docked bar below this page while the keyboard is
+ *   closed, so bottom system-bar padding stays off while IME lifting remains enabled.
+ * - Floating overlay phone tab (`phoneTabWebViewBottomInset > 0`): reserves `bottomSafeArea +
+ *   phoneTabWebViewBottomInset` inside the container's auto-colored backdrop while the keyboard is
+ *   closed and lifts cleanly above IME when open without stacking both.
+ * - Pushed page / wide detail pane: reserves bottom safe area, horizontal cutouts, and IME.
+ */
+internal fun settingsWebViewSafeAreaPolicy(
+    phoneTabRoot: Boolean,
+    phoneTabWebViewBottomInset: Dp?,
+    bottomContentPadding: Dp = 0.dp,
+): WebContainerSafeAreaPolicy {
+    val extraFromTabBar = phoneTabWebViewBottomInset?.value?.takeIf { it.isFinite() && it > 0f } ?: 0f
+    val extraFromSpec = bottomContentPadding.value.takeIf { it.isFinite() && it > 0f } ?: 0f
+    val dockedPhoneTab = phoneTabRoot && extraFromTabBar <= 0f
+    return WebContainerSafeAreaPolicy(
+        applyTop = false,
+        applyBottom = !dockedPhoneTab,
+        applyHorizontal = true,
+        applyIme = true,
+        extraBottomDp = extraFromTabBar + extraFromSpec,
+        colorMode = WebContainerSafeAreaColorMode.AutoFromPage,
+    )
+}
+
 @Composable
 internal fun SettingsWebViewContent(
     url: String,
@@ -946,6 +974,10 @@ internal fun SettingsWebViewContent(
     injectedJavaScript: String = "",
     controller: RaftWebViewController = rememberRaftWebViewController(),
     generationKey: Any? = null,
+    backgroundColor: Color = RaftTheme.colors.layerCanvas,
+    persistBackgroundAfterPaint: Boolean = false,
+    androidInsetMode: WebContainerAndroidInsetMode = WebContainerAndroidInsetMode.HostHandled,
+    safeAreaPolicy: WebContainerSafeAreaPolicy? = null,
     onLoadCommit: () -> Unit = {},
     onLoadSuccess: () -> Unit = {},
     onUrlChange: (String) -> Unit = {},
@@ -977,14 +1009,23 @@ internal fun SettingsWebViewContent(
             RaftWebViewLoadWatchdog(page = diagnosticsName, url = url, retry = reloadKey, stallTimeoutMs = stallTimeoutMs)
         }
     val documentReady = committed && !navigationState.isLoading && navigationState.progress >= 100
+    val phoneTabRoot = LocalRaftPhoneTabRoot.current
+    val phoneTabWebViewBottomInset = LocalRaftPhoneTabRootWebViewBottomInset.current
+    val effectiveSafeAreaPolicy =
+        safeAreaPolicy
+            ?: settingsWebViewSafeAreaPolicy(
+                phoneTabRoot = phoneTabRoot,
+                phoneTabWebViewBottomInset = phoneTabWebViewBottomInset,
+                bottomContentPadding = bottomContentPadding,
+            )
 
     LaunchedEffect(documentReady) { onDocumentReadyChange(documentReady) }
 
-    BoxWithConstraints(
+    Box(
         modifier =
             modifier
                 .fillMaxSize()
-                .background(RaftTheme.colors.layerCanvas)
+                .background(backgroundColor)
                 .onGloballyPositioned { coordinates ->
                     // Once attached, the WebView stays (a later re-layout must not drop it).
                     if (!webViewAttachReady &&
@@ -998,9 +1039,6 @@ internal fun SettingsWebViewContent(
                     }
                 },
     ) {
-        // Native WebViews apply their own bottom safe-area inset. Extend the shared frame so that
-        // inset falls outside the visible slot instead of exposing a second background strip.
-        val webViewHeight = maxHeight + raftBottomSafeAreaPadding()
         // A stalled or crashed attempt's WebView goes (its timer and probe with it): Retry builds a new one.
         if (webViewAttachReady && !loadWatchdog.showsError) {
             key(generationKey, reloadKey, url) {
@@ -1013,12 +1051,7 @@ internal fun SettingsWebViewContent(
                 }
                 RaftWebView(
                     url = url,
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .height(webViewHeight)
-                            .background(RaftTheme.colors.layerCanvas)
-                            .padding(bottom = bottomContentPadding),
+                    modifier = Modifier.fillMaxSize(),
                     allowNavigation = allowNavigation,
                     allowedNavigationSchemes = allowedNavigationSchemes,
                     mainFrameOrigin = mainFrameOrigin,
@@ -1031,6 +1064,10 @@ internal fun SettingsWebViewContent(
                     hostEventsEnabled = hostEventsEnabled,
                     controller = controller,
                     loadWatchdog = loadWatchdog,
+                    backgroundArgb = backgroundColor.toArgb(),
+                    persistBackgroundAfterPaint = persistBackgroundAfterPaint,
+                    androidInsetMode = androidInsetMode,
+                    safeAreaPolicy = effectiveSafeAreaPolicy,
                     diagnosticsSurface =
                         if (diagnosticsName == SETTINGS_WEB_PAGE_DIAGNOSTICS_NAME) {
                             SETTINGS_WEB_PAGE_DIAGNOSTICS_NAME
@@ -1096,25 +1133,41 @@ internal fun SettingsWebViewContent(
                 actionIcon = RaftLucideIconName.RefreshCw,
                 body = settingsWebViewErrorBody(loadWatchdog.state.phase),
                 onAction = { reloadKey += 1 },
+                backgroundColor = backgroundColor,
+                applyTopSafeArea = effectiveSafeAreaPolicy.applyTop,
+                applyBottomSafeArea = effectiveSafeAreaPolicy.applyBottom,
+                extraBottomPadding = effectiveSafeAreaPolicy.extraBottomDp.dp,
             )
         }
         // Always composed: the line plays its own end when the load finishes, and goes at once
         // when it fails. Drawn by the host around this page when there is one, else here.
-        RaftWebPageLoadLine(
+        val loadLineState =
             raftWebPageLoadState(
                 isLoading = presentation == SettingsWebViewPresentation.Loading,
                 progress = navigationState.progress,
                 failed = presentation == SettingsWebViewPresentation.Error,
                 loadGeneration = navigationState.loadGeneration,
-            ),
-        )
+            )
+        if (effectiveSafeAreaPolicy.applyTop && LocalRaftWebPageLoadLineHost.current == null) {
+            Box(Modifier.fillMaxWidth().padding(top = raftPageWindowTopSafeAreaPadding())) {
+                RaftWebPageLoadLine(loadLineState)
+            }
+        } else {
+            RaftWebPageLoadLine(loadLineState)
+        }
     }
 }
 
 /** A plain canvas, for a non-web wait (server setup admission). Web pages use [SettingsWebViewLoadingPlaceholder]. */
 @Composable
-internal fun SettingsWebViewLoadingCover() {
-    Box(modifier = Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas))
+internal fun SettingsWebViewLoadingCover(
+    backgroundColor: Color = RaftTheme.colors.layerCanvas,
+    claimStatusBarBackdrop: Boolean = false,
+) {
+    if (claimStatusBarBackdrop) {
+        RaftStatusBarBackdropClaim(backgroundColor, enabled = raftPageWindowTopSafeAreaPadding() > 0.dp)
+    }
+    Box(modifier = Modifier.fillMaxSize().background(backgroundColor))
 }
 
 /**
@@ -1259,9 +1312,28 @@ internal fun SettingsWebViewErrorContent(
     actionIcon: RaftLucideIconName,
     onAction: () -> Unit,
     body: String = stringResource(Res.string.settings_webview_error_body),
+    backgroundColor: Color = RaftTheme.colors.layerCanvas,
+    applyTopSafeArea: Boolean = false,
+    applyBottomSafeArea: Boolean = false,
+    extraBottomPadding: Dp = 0.dp,
 ) {
+    val topSafeArea = if (applyTopSafeArea) raftPageWindowTopSafeAreaPadding() else 0.dp
+    val bottomSafeArea = if (applyBottomSafeArea) raftBottomSafeAreaPadding() else 0.dp
+    if (applyTopSafeArea) {
+        RaftStatusBarBackdropClaim(backgroundColor, enabled = topSafeArea > 0.dp)
+    }
     Column(
-        modifier = Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas).padding(16.dp),
+        modifier =
+            Modifier
+                .fillMaxSize()
+                .background(backgroundColor)
+                .raftSafeAreaHorizontalPadding()
+                .padding(
+                    start = 16.dp,
+                    top = 16.dp + topSafeArea,
+                    end = 16.dp,
+                    bottom = 16.dp + bottomSafeArea + extraBottomPadding.coerceAtLeast(0.dp),
+                ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         RaftStickerTile(fill = RaftColor.Brand, size = RaftIconTileSize.Lg) {
