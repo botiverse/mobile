@@ -139,6 +139,29 @@ private data class WireJointErrorBody(
     val code: String? = null,
 )
 
+@Serializable
+private data class WireServerJointConnectionPeer(
+    val serverId: String,
+    val name: String = "",
+    val role: String? = null,
+)
+
+@Serializable
+private data class WireServerJointConnection(
+    val channelId: String,
+    val name: String = "",
+    val role: String? = null,
+    val memberCount: Int = 0,
+    val isMember: Boolean = false,
+    val archived: Boolean = false,
+    val servers: List<WireServerJointConnectionPeer> = emptyList(),
+)
+
+@Serializable
+private data class WireServerJointConnectionsResponse(
+    val connections: List<WireServerJointConnection>,
+)
+
 /** `archived_name_collision`: 409 from `POST channels` when an archived channel holds the name. */
 @RaftCoreInternalApi const val ARCHIVED_NAME_COLLISION = "archived_name_collision"
 
@@ -207,6 +230,56 @@ data class JointChannelAccepted(
     val channelId: ChannelId,
     val channelName: String,
 )
+
+/** One server attached to a server-level joint connection (`GET channels/joint-connections`). */
+@RaftCoreInternalApi data class ServerJointConnectionPeer(
+    val serverId: String,
+    val name: String,
+    val role: JointChannelRole?,
+)
+
+/** One row from `GET channels/joint-connections` (web `OrphanedJointChannelsSection`). */
+@RaftCoreInternalApi data class ServerJointConnection(
+    val channelId: String,
+    val name: String,
+    val role: JointChannelRole?,
+    val memberCount: Int,
+    val isMember: Boolean,
+    val archived: Boolean,
+    val servers: List<ServerJointConnectionPeer>,
+)
+
+/** Web `getServerCapabilities(role).federateChannels`: owner and admin. */
+@RaftCoreInternalApi fun serverRoleCanFederateChannels(role: String?): Boolean =
+    when (role?.trim()?.lowercase()) {
+        "owner", "admin" -> true
+        else -> false
+    }
+
+@RaftCoreInternalApi fun parseSharedServerJointConnections(bodyText: String): List<ServerJointConnection>? = runCatching {
+    jointChannelsJson.decodeFromString(WireServerJointConnectionsResponse.serializer(), bodyText)
+        .connections
+        .mapNotNull { row ->
+            val id = row.channelId.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            ServerJointConnection(
+                channelId = id,
+                name = row.name,
+                role = JointChannelRole.fromWire(row.role),
+                memberCount = row.memberCount,
+                isMember = row.isMember,
+                archived = row.archived,
+                servers =
+                    row.servers.mapNotNull { peer ->
+                        val peerId = peer.serverId.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                        ServerJointConnectionPeer(
+                            serverId = peerId,
+                            name = peer.name,
+                            role = JointChannelRole.fromWire(peer.role),
+                        )
+                    },
+            )
+        }
+}.getOrNull()
 
 @RaftCoreInternalApi fun parseSharedJointChannelConnections(bodyText: String): JointChannelConnections? = runCatching {
     val wire = jointChannelsJson.decodeFromString(WireJointChannel.serializer(), bodyText)
@@ -354,7 +427,22 @@ private fun WireJointServer.toDomain(): JointChannelServer? {
         }
     }
 
-    suspend fun disconnect(channelId: ChannelId): DataResult<Unit> =
+    suspend fun listServerJointConnections(
+        serverId: ServerId,
+        priority: DataRequestPriority = DataRequestPriority.Visible,
+    ): DataResult<List<ServerJointConnection>> =
+        execute(
+            "server_joint_connections",
+            {
+                networkClient.request(
+                    priority = priority,
+                    path = "channels/joint-connections",
+                    serverIdOverride = serverId,
+                )
+            },
+        ) { body -> parseSharedServerJointConnections(body) }
+
+    suspend fun disconnect(channelId: ChannelId, serverIdOverride: ServerId? = null): DataResult<Unit> =
         execute(
             "joint_disconnect",
             {
@@ -362,6 +450,7 @@ private fun WireJointServer.toDomain(): JointChannelServer? {
                     priority = DataRequestPriority.Foreground,
                     path = "channels/${channelId.value}/disconnect",
                     method = "POST",
+                    serverIdOverride = serverIdOverride,
                 )
             },
         ) { body -> Unit.takeIf { parseSharedJointDisconnectOk(body) } }

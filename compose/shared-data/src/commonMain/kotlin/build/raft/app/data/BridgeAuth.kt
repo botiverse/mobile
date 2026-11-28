@@ -159,6 +159,19 @@ class SettingsHandsFeedbackSubmission(
         return DataResult.Content(file)
     }
 
+    override suspend fun pickServerAvatarFile(): DataResult<PlatformFile> {
+        val response = threadAttachmentUpload(channelId = "settings-server-avatar", imageOnly = true)
+        val code = response?.optInt("code", 0) ?: 0
+        if (code == 204) return DataResult.Empty(EmptyReason.NoSettingsAvailable)
+        if (code !in 200..299) {
+            val errorCode = response?.optString("errorCode").orEmpty().ifBlank { "settings_server_avatar_picker_failed" }
+            return DataResult.Error(ScreenError(errorCode, retryable = true))
+        }
+        val file = parseSharedThreadPickedPlatformFiles(response).firstOrNull()
+            ?: return DataResult.Error(ScreenError("settings_server_avatar_picker_empty", retryable = true))
+        return DataResult.Content(file)
+    }
+
     override suspend fun pickConnectedAppLogoFile(clientRecordId: String): DataResult<PlatformFile> {
         val response = threadAttachmentUpload(channelId = "settings-connected-app-logo-$clientRecordId", imageOnly = true)
         val code = response?.optInt("code", 0) ?: 0

@@ -1204,6 +1204,29 @@ import kotlin.time.TimeSource
         )
     }
 
+    override suspend fun uploadServerAvatar(
+        priority: DataRequestPriority,
+        serverId: String,
+        file: MultipartFile
+    ): HomeNetworkResponse {
+        val capturedServerScope = captureCurrentServerScope()
+        val resolvedFile = listOf(file).resolvePlatformFileRefs().getOrElse { return it }.single()
+        val cleanServerId = serverId.trim()
+        val path = "servers/$cleanServerId/avatar"
+        return uploadMultipart(
+            priority = priority,
+            path = path,
+            category = "server_avatar_upload",
+            diagnosticPath = "servers/:id/avatar",
+            fields = emptyMap(),
+            files = listOf(resolvedFile),
+            requestBytes = resolvedFile.bytes.size.toLong(),
+            key = path,
+            serverIdOverride = ServerId(cleanServerId),
+            capturedServerScope = capturedServerScope,
+        )
+    }
+
     override suspend fun uploadConnectedAppLogo(
         priority: DataRequestPriority,
         clientRecordId: String,
