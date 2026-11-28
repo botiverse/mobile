@@ -1071,6 +1071,7 @@ private fun TaskPendingConversationRoute(pageVisible: Boolean) {
             },
             onUpdateStatus = { status -> edits?.updateStatus(liveTask, status) },
             onAssign = { member -> edits?.assign(liveTask, member) },
+            onAssignWithReason = { member, reason -> edits?.assign(liveTask, member, reason) },
             serverId = resolvedServerId,
             onMoveToBacklog = { reason -> edits?.moveToBacklog(liveTask, reason) },
             onAmend = channelTasks.taskHeadAmend(liveTask),

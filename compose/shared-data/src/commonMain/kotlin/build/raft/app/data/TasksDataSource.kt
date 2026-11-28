@@ -204,10 +204,18 @@ class SharedTasksDataSource(
         taskId: TaskId,
         assignee: MemberProfile?,
         expectedRevision: Long?
+    ): DataResult<TaskActionResult> = assignTask(serverId, taskId, assignee, expectedRevision, reason = null)
+
+    override suspend fun assignTask(
+        serverId: ServerId,
+        taskId: TaskId,
+        assignee: MemberProfile?,
+        expectedRevision: Long?,
+        reason: String?
     ): DataResult<TaskActionResult> {
         invalidateInFlightCounts()
         return try {
-            typedApi.assignTask(serverId, taskId, assignee, expectedRevision)
+            typedApi.assignTask(serverId, taskId, assignee, expectedRevision, reason)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: Throwable) {
@@ -309,6 +317,44 @@ class SharedTasksDataSource(
                 drafts = drafts,
                 priority = DataRequestPriority.Foreground,
                 status = status
+            )
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Throwable) {
+            DataResult.Error(ScreenError(code = "tasks_create_network", retryable = true))
+        } finally {
+            invalidateInFlightCounts()
+        }
+    }
+
+    /**
+     * Task v2 "New task" from the Tasks page (slock web `CreateTaskMessageDialog` → taskStore `createTasks`):
+     * `POST /tasks/channel/:channelId` `{ tasks: [{ title, description? }], status?, sourceRandomId? }`.
+     * [sourceRandomId] lets a retry reuse the already-posted source message instead of duplicating it.
+     */
+    suspend fun createTaskFromMessageText(
+        serverId: ServerId,
+        channelId: ChannelId,
+        draft: TaskCreateDraft,
+        status: TaskStatus? = null,
+        sourceRandomId: String? = null,
+    ): DataResult<TaskSnapshot> {
+        val cleanedTitle = draft.title.trim()
+        if (cleanedTitle.isBlank()) return DataResult.Empty(EmptyReason.NoTasks)
+        val cleanedDraft =
+            TaskCreateDraft(
+                title = cleanedTitle,
+                description = draft.description?.trim()?.takeIf { it.isNotBlank() },
+            )
+        invalidateInFlightCounts()
+        return try {
+            typedApi.createTasks(
+                serverId = serverId,
+                channelId = channelId,
+                drafts = listOf(cleanedDraft),
+                priority = DataRequestPriority.Foreground,
+                status = status,
+                sourceRandomId = sourceRandomId,
             )
         } catch (cancellation: CancellationException) {
             throw cancellation
@@ -610,12 +656,21 @@ private suspend fun RaftNetworkClient.updateTaskStatus(
         drafts: List<TaskCreateDraft>,
         priority: DataRequestPriority,
         status: TaskStatus?
+    ): HomeNetworkResponse = createTasks(serverId, channelId, drafts, priority, status, sourceRandomId = null)
+
+    override suspend fun createTasks(
+        serverId: ServerId,
+        channelId: ChannelId,
+        drafts: List<TaskCreateDraft>,
+        priority: DataRequestPriority,
+        status: TaskStatus?,
+        sourceRandomId: String?
     ): HomeNetworkResponse =
         networkClient.request(
             priority = priority,
             path = "tasks/channel/${channelId.value}",
             method = "POST",
-            bodyText = buildSharedTasksCreateBody(drafts, status),
+            bodyText = buildSharedTasksCreateBody(drafts, status, sourceRandomId),
             serverIdOverride = serverId
         )
 
@@ -816,6 +871,19 @@ interface RaftTasksApi {
         priority: DataRequestPriority,
         status: TaskStatus?
     ): HomeNetworkResponse = createTasks(serverId, channelId, drafts, priority)
+
+    /**
+     * Task v2 "New task" (web `CreateTaskMessageDialog`): `{ tasks, status?, sourceRandomId? }`.
+     * The default (fakes) drops [sourceRandomId]; the network transport sends it.
+     */
+    suspend fun createTasks(
+        serverId: ServerId,
+        channelId: ChannelId,
+        drafts: List<TaskCreateDraft>,
+        priority: DataRequestPriority,
+        status: TaskStatus?,
+        sourceRandomId: String?
+    ): HomeNetworkResponse = createTasks(serverId, channelId, drafts, priority, status)
     suspend fun claimTask(taskId: TaskId): HomeNetworkResponse =
         HomeNetworkResponse(code = 501, bodyText = null)
     suspend fun claimTask(serverId: ServerId, taskId: TaskId): HomeNetworkResponse =
@@ -921,7 +989,9 @@ data class TaskCreateRequestBody(
 data class TasksCreateRequestBody(
     val tasks: List<TaskCreateRequestBody>,
     // Task v2 (slock `TASK_CREATE_STATUSES`): backlog, todo or in_progress; omitted for the server's default.
-    val status: String? = null
+    val status: String? = null,
+    // Task v2 "New task" idempotency key for the auto-posted source message (omitted when null).
+    val sourceRandomId: String? = null
 )
 
 @Serializable
@@ -933,6 +1003,9 @@ fun TaskStatus.toTaskStatusUpdateRequestBody(reason: String? = null): TaskStatus
 /** slock `TASK_BACKLOG_REASON_MAX_LENGTH`: the server refuses a longer reason. */
 const val TaskBacklogReasonMaxLength = 500
 
+/** slock `TASK_ASSIGN_REASON_MAX_LENGTH`: same 500-character limit for handoff reasons. */
+const val TaskAssignReasonMaxLength = TaskBacklogReasonMaxLength
+
 /**
  * The reason a status write sends (web taskStore `updateTaskStatus`: trimmed, blank is none). Only a
  * move into Backlog takes one: the server refuses a reason with any other status
@@ -941,6 +1014,16 @@ const val TaskBacklogReasonMaxLength = 500
 fun taskBacklogReasonOrNull(status: TaskStatus, reason: String?): String? {
     if (status != TaskStatus.Backlog) return null
     return reason?.replace(Regex("[\\s\u0085]+"), " ")?.trim()?.takeIf { it.isNotEmpty() }?.take(TaskBacklogReasonMaxLength)
+}
+
+/**
+ * The handoff reason an assignee write sends (web `normalizeTaskAssignReason`). Only assigning to
+ * someone takes one (unassign rejects any reason with 400 `task_assign_reason_invalid`); whitespace
+ * runs collapse to one space, trimmed, capped at [TaskAssignReasonMaxLength].
+ */
+fun taskAssignReasonOrNull(assignee: MemberProfile?, reason: String?): String? {
+    if (assignee == null) return null
+    return reason?.replace(Regex("[\\s\u0085]+"), " ")?.trim()?.takeIf { it.isNotEmpty() }?.take(TaskAssignReasonMaxLength)
 }
 
 /**
@@ -961,13 +1044,24 @@ fun TaskCreateDraft.toTaskCreateRequestBody(): TaskCreateRequestBody =
 fun buildSharedTaskStatusBody(status: TaskStatus, reason: String? = null): String =
     tasksJson.encodeToString(status.toTaskStatusUpdateRequestBody(reason))
 
-fun buildSharedTasksCreateBody(drafts: List<TaskCreateDraft>, status: TaskStatus? = null): String =
-    tasksJson.encodeToString(
+fun buildSharedTasksCreateBody(
+    drafts: List<TaskCreateDraft>,
+    status: TaskStatus? = null,
+    sourceRandomId: String? = null,
+): String {
+    val requestDrafts = drafts.map { it.toTaskCreateRequestBody() }
+    val normalizedSourceRandomId =
+        sourceRandomId
+            ?.trim()
+            ?.takeIf { it.isNotBlank() && requestDrafts.none { draft -> draft.sourceMessageId != null } }
+    return tasksJson.encodeToString(
         TasksCreateRequestBody(
-            tasks = drafts.map { it.toTaskCreateRequestBody() },
-            status = status?.takeIf { it in TaskCreateStatuses }?.toWireValue()
+            tasks = requestDrafts,
+            status = status?.takeIf { it in TaskCreateStatuses }?.toWireValue(),
+            sourceRandomId = normalizedSourceRandomId,
         )
     )
+}
 
 fun buildSharedTaskConvertBody(messageId: MessageId): String =
     tasksJson.encodeToString(TaskConvertRequestBody(messageId.value))
@@ -1001,7 +1095,11 @@ fun buildSharedTaskConvertBody(messageId: MessageId): String =
  * as a 400 ("assignee is required (use null to unassign)"). An explicit JSON
  * `null` is the unassign sentinel and must survive serialization.
  */
-fun buildSharedTaskAssignBody(assignee: MemberProfile?, expectedRevision: Long?): String {
+fun buildSharedTaskAssignBody(
+    assignee: MemberProfile?,
+    expectedRevision: Long?,
+    reason: String? = null,
+): String {
     val root = buildJsonObject {
         if (assignee == null) {
             put("assignee", JsonNull)
@@ -1021,6 +1119,7 @@ fun buildSharedTaskAssignBody(assignee: MemberProfile?, expectedRevision: Long?)
         if (expectedRevision != null) {
             put("expectedRevision", expectedRevision)
         }
+        taskAssignReasonOrNull(assignee, reason)?.let { put("reason", it) }
     }
     return root.toString()
 }
@@ -1162,9 +1261,10 @@ fun buildSharedTaskAssignBody(assignee: MemberProfile?, expectedRevision: Long?)
         channelId: ChannelId,
         drafts: List<TaskCreateDraft>,
         priority: DataRequestPriority,
-        status: TaskStatus? = null
+        status: TaskStatus? = null,
+        sourceRandomId: String? = null,
     ): DataResult<TaskSnapshot> =
-        transport.createTasks(serverId, channelId, drafts, priority, status).toTasksResultOffUi(
+        transport.createTasks(serverId, channelId, drafts, priority, status, sourceRandomId).toTasksResultOffUi(
             source = "tasks_create",
             diagnosticsLogger = diagnosticsLogger
         )
@@ -1216,13 +1316,14 @@ fun buildSharedTaskAssignBody(assignee: MemberProfile?, expectedRevision: Long?)
         serverId: ServerId,
         taskId: TaskId,
         assignee: MemberProfile?,
-        expectedRevision: Long?
+        expectedRevision: Long?,
+        reason: String? = null,
     ): DataResult<TaskActionResult> =
         transport
             .assignTask(
                 serverId,
                 taskId,
-                buildSharedTaskAssignBody(assignee = assignee, expectedRevision = expectedRevision)
+                buildSharedTaskAssignBody(assignee = assignee, expectedRevision = expectedRevision, reason = reason)
             )
             .toTaskAssignActionResult(diagnostics = diagnosticsLogger)
 

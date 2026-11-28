@@ -129,7 +129,7 @@ private val taskConversationDetailsJson = Json { ignoreUnknownKeys = true }
     data class FieldChanges(val changes: List<TaskHistoryFieldChange>) : TaskHistoryDetail
 
     /** "Assigned to {name}": [assigneeType] `agent` / `user`, resolved to a display name at render time. */
-    data class Assigned(val assigneeType: String, val assigneeId: String) : TaskHistoryDetail
+    data class Assigned(val assigneeType: String, val assigneeId: String, val reason: String? = null) : TaskHistoryDetail
 
     data object Unassigned : TaskHistoryDetail
 
@@ -233,7 +233,8 @@ private fun TaskHistoryEvent.historyDetail(): TaskHistoryDetail {
     if (eventType == "assignee_changed") {
         val assigneeId = payload.displayValueOrNull("assigneeId") ?: return TaskHistoryDetail.Unassigned
         val type = if (payload.stringOrNull("assigneeType") == "agent") "agent" else "user"
-        return TaskHistoryDetail.Assigned(assigneeType = type, assigneeId = assigneeId)
+        val reason = payload.stringOrNull("reason")?.takeIf { it.isNotEmpty() }
+        return TaskHistoryDetail.Assigned(assigneeType = type, assigneeId = assigneeId, reason = reason)
     }
     return TaskHistoryDetail.Raw(
         payload.entries

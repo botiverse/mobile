@@ -7333,4 +7333,19 @@
     <string name="settings_translation_display_original">Original</string>
     <string name="settings_translation_display_bilingual">Bilingual</string>
     <string name="message_bilingual_original">Original</string>
+    <string name="tasks_create_title_one">Create task</string>
+    <string name="tasks_create_post_in">Post in</string>
+    <string name="tasks_create_channel_placeholder">Choose a channel</string>
+    <string name="tasks_create_channel_required">Pick a channel</string>
+    <string name="tasks_create_message_placeholder">What needs to be done?</string>
+    <string name="tasks_create_send_and_create">Send and create task</string>
+    <string name="tasks_create_sending">Sending…</string>
+    <string name="tasks_create_error_join_first">Join this channel to create tasks in it: a new task posts its titles here as your message.</string>
+    <string name="tasks_create_error_read_only">This channel is read-only on your current plan, so tasks can't be created in it.</string>
+    <string name="tasks_create_error_archived">This channel is archived: unarchive it to create tasks in it.</string>
+    <string name="tasks_create_error_access_changed">Your access to this channel just changed. Refresh and try again.</string>
+    <string name="tasks_create_error_message_too_long">This message is too long to send as a task: shorten it.</string>
+    <string name="task_handoff_reason_input_label">What are you waiting on %1$s for? (optional)</string>
+    <string name="task_handoff_reason_confirm">Hand to %1$s</string>
+    <string name="task_handoff_reason_failed">Couldn't assign the task. Try again.</string>
 </resources>

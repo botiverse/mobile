@@ -207,6 +207,8 @@ internal fun SharedTasksScreen(
     selectionBarBottomSafeArea: Dp? = null,
     /** True while the Tasks tab itself is active and visible, gating [RaftNativeTabBarCover]. */
     selectionHostActive: Boolean = true,
+    /** Opens the global Tasks page "New task" dialog (web `TasksPage.onNewTask`); null hides the button. */
+    onGlobalNewTask: (() -> Unit)? = null,
 ) {
     CompositionLocalProvider(
         LocalSharedTasksOpenTaskId provides openTaskId,
@@ -233,6 +235,7 @@ internal fun SharedTasksScreen(
         onBatchAction = onBatchAction,
         selectionBarBottomSafeArea = selectionBarBottomSafeArea,
         selectionHostActive = selectionHostActive,
+        onGlobalNewTask = onGlobalNewTask,
     )
     }
 }
@@ -287,6 +290,7 @@ internal fun SharedTasksPanel(
     onBatchAction: (suspend (TasksBatchAction, List<TaskSummary>, TasksBatchViewer) -> TasksBatchOutcome?)? = null,
     selectionBarBottomSafeArea: Dp? = null,
     selectionHostActive: Boolean = true,
+    onGlobalNewTask: (() -> Unit)? = null,
 ) {
     val resolvedServerId = serverId ?: folds?.serverId
     var lastContent by remember { mutableStateOf<TasksContent?>(null) }
@@ -332,6 +336,7 @@ internal fun SharedTasksPanel(
                 onBatchAction = onBatchAction,
                 selectionBarBottomSafeArea = selectionBarBottomSafeArea,
                 selectionHostActive = selectionHostActive,
+                onGlobalNewTask = onGlobalNewTask,
             )
         } else when (val loadState = displayState) {
             ScreenLoadState.Loading -> {
@@ -368,9 +373,10 @@ internal fun SharedTasksPanel(
                     onBatchAction = onBatchAction,
                     selectionBarBottomSafeArea = selectionBarBottomSafeArea,
                     selectionHostActive = selectionHostActive,
+                    onGlobalNewTask = onGlobalNewTask,
                 )
             is ScreenLoadState.Empty -> {
-                val showEmptyToolbar = sharedTasksEmptyToolbarVisible(createTasksChannelId)
+                val showEmptyToolbar = sharedTasksEmptyToolbarVisible(createTasksChannelId) || (onGlobalNewTask != null && !state.standIn)
                 if (showEmptyToolbar) {
                     // Reuse the loaded body instead of maintaining a second toolbar
                     // implementation: empty channel mode keeps the same live identity
@@ -400,6 +406,7 @@ internal fun SharedTasksPanel(
                         onBatchAction = onBatchAction,
                         selectionBarBottomSafeArea = selectionBarBottomSafeArea,
                         selectionHostActive = selectionHostActive,
+                        onGlobalNewTask = onGlobalNewTask,
                     )
                 } else {
                     if (showHeader) {
@@ -545,6 +552,7 @@ private fun SharedTasksLoadedBody(
     onBatchAction: (suspend (TasksBatchAction, List<TaskSummary>, TasksBatchViewer) -> TasksBatchOutcome?)? = null,
     selectionBarBottomSafeArea: Dp? = null,
     selectionHostActive: Boolean = true,
+    onGlobalNewTask: (() -> Unit)? = null,
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         SharedTasksLoadedBodyContent(
@@ -573,6 +581,7 @@ private fun SharedTasksLoadedBody(
             onBatchAction = onBatchAction,
             selectionBarBottomSafeArea = selectionBarBottomSafeArea,
             selectionHostActive = selectionHostActive,
+            onGlobalNewTask = onGlobalNewTask,
         )
     }
 }
@@ -626,6 +635,7 @@ private fun SharedTasksLoadedBodyContent(
     onBatchAction: (suspend (TasksBatchAction, List<TaskSummary>, TasksBatchViewer) -> TasksBatchOutcome?)?,
     selectionBarBottomSafeArea: Dp?,
     selectionHostActive: Boolean,
+    onGlobalNewTask: (() -> Unit)?,
 ) {
     val narrowContainer = availableWidth < SharedTasksCompactNarrowBreakpoint
     val surfaceInset = sharedTasksSurfaceInset(availableWidth)
@@ -720,6 +730,8 @@ private fun SharedTasksLoadedBodyContent(
     var statusMenuTask by remember { mutableStateOf<TaskSummary?>(null) }
     // A move into Backlog picked from the status menu: its reason is asked first (web TaskBacklogReasonPopover).
     var backlogReasonTask by remember { mutableStateOf<TaskSummary?>(null) }
+    // Assigning to another member asks an optional handoff reason (web TaskHandoffReasonPanel).
+    var handoffReasonTarget by remember { mutableStateOf<Pair<TaskSummary, MemberProfile>?>(null) }
     var statusMenuAnchor by remember { mutableStateOf<RaftPopoverAnchor?>(null) }
     var assigneeMenuTask by remember { mutableStateOf<TaskSummary?>(null) }
     var assigneeMenuAnchor by remember { mutableStateOf<RaftPopoverAnchor?>(null) }
@@ -887,6 +899,7 @@ private fun SharedTasksLoadedBodyContent(
             assigneeMenuTask = null
             assigneeMenuSearch = ""
             backlogReasonTask = null
+            handoffReasonTarget = null
         }
     }
     val resolvedSelectionBottomSafeArea = selectionBarBottomSafeArea ?: raftBottomSafeAreaPadding()
@@ -1109,7 +1122,11 @@ private fun SharedTasksLoadedBodyContent(
                     assigneeMenuSearch = ""
                     if (id != selectedId) {
                         val member = people.firstOrNull { it.tasksIdentityFilterId() == id }
-                        onIntent(SharedTasksRouteIntent.AssignTask(task, member))
+                        if (member != null && taskAssigneePickAsksHandoffReason(member, viewerUserId ?: queryState?.viewerId)) {
+                            handoffReasonTarget = task to member
+                        } else {
+                            onIntent(SharedTasksRouteIntent.AssignTask(task, member))
+                        }
                     }
                 },
                 onClear = { assigneeMenuSearch = "" },
@@ -1203,6 +1220,7 @@ private fun SharedTasksLoadedBodyContent(
                         },
                         horizontalPadding = surfaceInset,
                         filterPicker = filterPicker,
+                        onNewTask = onGlobalNewTask?.takeIf { !state.standIn },
                     )
                 } else SharedTasksToolbar(
                     channelMode = !showChannelFilter,
@@ -1212,7 +1230,9 @@ private fun SharedTasksLoadedBodyContent(
                     selectedMode = presentationState.selectedMode,
                     showChannelFilter = showChannelFilter,
                     openFilterId = presentationState.openFilterId,
-                    showCreateButton = createTasksChannelId != null && canWriteTaskChannel(createTasksChannelId),
+                    showCreateButton =
+                        (createTasksChannelId != null && canWriteTaskChannel(createTasksChannelId)) ||
+                            (createTasksChannelId == null && onGlobalNewTask != null && !state.standIn),
                     onModeSelected = { mode ->
                         viewModeRepository.selectTasksViewModeSync(mode)
                         presentationState = presentationState.reduce(TasksPresentationIntent.SelectMode(mode))
@@ -1229,10 +1249,14 @@ private fun SharedTasksLoadedBodyContent(
                         presentationState = presentationState.reduce(TasksPresentationIntent.ClearAllFilters)
                     },
                     onCreateClick = {
-                        createBaselineAttempt = state.createAttempt
-                        createSubmitted = false
-                        createFailureVisible = false
-                        createDialogOpen = true
+                        if (createTasksChannelId == null && onGlobalNewTask != null) {
+                            onGlobalNewTask()
+                        } else {
+                            createBaselineAttempt = state.createAttempt
+                            createSubmitted = false
+                            createFailureVisible = false
+                            createDialogOpen = true
+                        }
                     },
                     filterPicker = filterPicker
                 )
@@ -1596,6 +1620,25 @@ private fun SharedTasksLoadedBodyContent(
                     }
                 }
             )
+        }
+
+        handoffReasonTarget?.let { (task, target) ->
+            val live = state.currentTaskSummary(task.id.value) ?: task
+            if (live.status != TaskStatus.Done && live.opensTaskMutationMenus(state.standIn, canWriteTaskChannel)) {
+                TaskHandoffReasonDialog(
+                    assigneeName = target.displayName,
+                    targetKey = Triple(task.id, target.kind, target.id),
+                    onDismiss = { handoffReasonTarget = null },
+                    onConfirm = { reason ->
+                        handoffReasonTarget = null
+                        val current = state.currentTaskSummary(task.id.value) ?: task
+                        val currentAssignee = current.assignee?.let { it.kind to it.id }
+                        if (current.status != TaskStatus.Done && currentAssignee != (target.kind to target.id)) {
+                            onIntent(SharedTasksRouteIntent.AssignTask(current, target, reason))
+                        }
+                    },
+                )
+            }
         }
 
         // The assignee picker as a phone's bottom sheet ([assigneePicker]; in place on a wide window).

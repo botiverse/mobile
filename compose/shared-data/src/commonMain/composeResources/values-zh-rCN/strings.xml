@@ -7332,4 +7332,19 @@
     <string name="settings_translation_display_original">原文</string>
     <string name="settings_translation_display_bilingual">双语</string>
     <string name="message_bilingual_original">原文</string>
+    <string name="tasks_create_title_one">创建任务</string>
+    <string name="tasks_create_post_in">发到</string>
+    <string name="tasks_create_channel_placeholder">选择频道</string>
+    <string name="tasks_create_channel_required">请选择频道</string>
+    <string name="tasks_create_message_placeholder">要做什么？</string>
+    <string name="tasks_create_send_and_create">发送并建任务</string>
+    <string name="tasks_create_sending">发送中…</string>
+    <string name="tasks_create_error_join_first">先加入这个频道才能在这里建任务：新建任务会把标题以你的身份发到这里。</string>
+    <string name="tasks_create_error_read_only">按你当前的套餐，这个频道是只读的，不能在这里建任务。</string>
+    <string name="tasks_create_error_archived">这个频道已归档：取消归档后才能在这里建任务。</string>
+    <string name="tasks_create_error_access_changed">你在这个频道的权限刚刚变了。刷新后再试。</string>
+    <string name="tasks_create_error_message_too_long">这条消息太长，无法作为任务发送：请缩短一些。</string>
+    <string name="task_handoff_reason_input_label">在等 %1$s 做什么（可选）</string>
+    <string name="task_handoff_reason_confirm">交给 %1$s</string>
+    <string name="task_handoff_reason_failed">未能指派任务，请重试。</string>
 </resources>

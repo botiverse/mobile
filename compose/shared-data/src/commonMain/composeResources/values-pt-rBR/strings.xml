@@ -7331,4 +7331,19 @@
     <string name="settings_translation_display_original">Original</string>
     <string name="settings_translation_display_bilingual">Bilíngue</string>
     <string name="message_bilingual_original">Original</string>
+    <string name="tasks_create_title_one">Criar tarefa</string>
+    <string name="tasks_create_post_in">Publicar em</string>
+    <string name="tasks_create_channel_placeholder">Escolher canal</string>
+    <string name="tasks_create_channel_required">Escolha um canal</string>
+    <string name="tasks_create_message_placeholder">O que precisa ser feito?</string>
+    <string name="tasks_create_send_and_create">Enviar e criar tarefa</string>
+    <string name="tasks_create_sending">Enviando…</string>
+    <string name="tasks_create_error_join_first">Entre neste canal para criar tarefas nele: uma tarefa nova publica os títulos aqui como mensagem sua.</string>
+    <string name="tasks_create_error_read_only">Este canal é somente leitura no seu plano atual, então não é possível criar tarefas nele.</string>
+    <string name="tasks_create_error_archived">Este canal está arquivado: desarquive-o para criar tarefas nele.</string>
+    <string name="tasks_create_error_access_changed">Seu acesso a este canal acabou de mudar. Atualize e tente de novo.</string>
+    <string name="tasks_create_error_message_too_long">Esta mensagem é longa demais para enviar como tarefa: encurte-a.</string>
+    <string name="task_handoff_reason_input_label">O que você está esperando de %1$s? (opcional)</string>
+    <string name="task_handoff_reason_confirm">Passar para %1$s</string>
+    <string name="task_handoff_reason_failed">Não foi possível atribuir a tarefa. Tente novamente.</string>
 </resources>

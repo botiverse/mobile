@@ -82,6 +82,15 @@ interface SharedTasksRepository {
         expectedRevision: Long?
     ): DataResult<TaskActionResult>
 
+    /** Assign with an optional handoff [reason] (slock handoff reason); the default (fakes) drops the reason. */
+    suspend fun assignTask(
+        serverId: ServerId,
+        taskId: TaskId,
+        assignee: MemberProfile?,
+        expectedRevision: Long?,
+        reason: String?
+    ): DataResult<TaskActionResult> = assignTask(serverId, taskId, assignee, expectedRevision)
+
     /**
      * Edit a task's title or description (`PATCH /tasks/:taskId`, TaskAmendApi.kt). [expectedRevision]
      * is the OCC token; the default (fakes) refuses.
@@ -201,8 +210,16 @@ class SharedTasksDataRepository(
         taskId: TaskId,
         assignee: MemberProfile?,
         expectedRevision: Long?
+    ): DataResult<TaskActionResult> = assignTask(serverId, taskId, assignee, expectedRevision, reason = null)
+
+    override suspend fun assignTask(
+        serverId: ServerId,
+        taskId: TaskId,
+        assignee: MemberProfile?,
+        expectedRevision: Long?,
+        reason: String?
     ): DataResult<TaskActionResult> {
-        val result = remoteDataSource.assignTask(serverId, taskId, assignee, expectedRevision)
+        val result = remoteDataSource.assignTask(serverId, taskId, assignee, expectedRevision, reason)
         if (result is DataResult.Content) {
             localDataSource.upsertTask(serverId, result.data.task)
         }
@@ -320,6 +337,15 @@ interface SharedTasksRemoteDataSource {
         assignee: MemberProfile?,
         expectedRevision: Long?
     ): DataResult<TaskActionResult>
+
+    /** Assign with an optional handoff [reason]; the default (fakes) drops the reason. */
+    suspend fun assignTask(
+        serverId: ServerId,
+        taskId: TaskId,
+        assignee: MemberProfile?,
+        expectedRevision: Long?,
+        reason: String?
+    ): DataResult<TaskActionResult> = assignTask(serverId, taskId, assignee, expectedRevision)
 
     /**
      * Edit a task's title or description (`PATCH /tasks/:taskId`, TaskAmendApi.kt). [expectedRevision]

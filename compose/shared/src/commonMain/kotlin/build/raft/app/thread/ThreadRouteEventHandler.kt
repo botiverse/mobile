@@ -507,7 +507,7 @@ internal class ThreadRouteEventHandler(
                 // assignee filter id ("unassigned" sentinel or member filter id);
                 // resolve against the same current-channel options rendered by the picker.
                 action == "setTaskAssignee" && !itemId.isNullOrBlank() && !tab.isNullOrBlank() -> {
-                    handleSetTaskAssignee(itemId, tab)
+                    handleSetTaskAssignee(itemId, tab, reason = messageId)
                 }
                 action == "markTaskDone" && !itemId.isNullOrBlank() -> {
                     handleMarkTaskDone(itemId)

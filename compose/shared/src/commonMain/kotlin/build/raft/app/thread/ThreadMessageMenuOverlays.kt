@@ -19,6 +19,8 @@ import build.raft.app.RaftAgentStatusResolver
 import build.raft.app.RaftPopoverAnchor
 import build.raft.app.RaftTaskStatusMenuOverlay
 import build.raft.app.TaskBacklogReasonDialog
+import build.raft.app.TaskHandoffReasonDialog
+import build.raft.app.taskAssigneePickAsksHandoffReason
 import build.raft.app.data.AgentContextViewMenuEntryState
 import build.raft.app.data.RaftMessageAction
 import build.raft.app.data.RaftProductEvents
@@ -834,12 +836,22 @@ internal fun ThreadMessageMenuOverlays(
                         menuState.taskStatusMenuMessageId = null
                         val taskId = linkedTask.id.value
                         if (taskId.isNotBlank()) {
-                            onThreadEvent(
-                                "setTaskAssignee",
-                                taskId,
-                                null,
-                                assignee?.tasksIdentityFilterId() ?: TasksUnassignedAssigneeFilterId
-                            )
+                            val currentId = linkedTask.assignee?.let { it.kind to it.id }
+                            val nextId = assignee?.let { it.kind to it.id }
+                            if (currentId != nextId) {
+                                val viewerUserId =
+                                    linkedTasksProjection.viewerUserId ?: LocalThreadActionCardSpecHost.current.viewerUserId
+                                if (assignee != null && taskAssigneePickAsksHandoffReason(assignee, viewerUserId)) {
+                                    menuState.taskHandoffReasonTarget = ThreadTaskHandoffReasonTarget(taskId, assignee)
+                                } else {
+                                    onThreadEvent(
+                                        "setTaskAssignee",
+                                        taskId,
+                                        null,
+                                        assignee?.tasksIdentityFilterId() ?: TasksUnassignedAssigneeFilterId
+                                    )
+                                }
+                            }
                         }
                     }
                 )
@@ -855,6 +867,22 @@ internal fun ThreadMessageMenuOverlays(
                 // The reason rides in `tab` ("" for none), as setTaskAssignee's member id does.
                 onThreadEvent("moveTaskToBacklog", target.taskId, null, reason.orEmpty())
             }
+        )
+    }
+    menuState.taskHandoffReasonTarget?.let { target ->
+        TaskHandoffReasonDialog(
+            assigneeName = target.assignee.displayName,
+            targetKey = Triple(target.taskId, target.assignee.kind, target.assignee.id),
+            onDismiss = { menuState.taskHandoffReasonTarget = null },
+            onConfirm = { reason ->
+                menuState.taskHandoffReasonTarget = null
+                onThreadEvent(
+                    "setTaskAssignee",
+                    target.taskId,
+                    reason,
+                    target.assignee.tasksIdentityFilterId(),
+                )
+            },
         )
     }
 }

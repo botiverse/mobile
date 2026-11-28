@@ -7331,4 +7331,19 @@
     <string name="settings_translation_display_original">Original</string>
     <string name="settings_translation_display_bilingual">Bilingüe</string>
     <string name="message_bilingual_original">Original</string>
+    <string name="tasks_create_title_one">Crear tarea</string>
+    <string name="tasks_create_post_in">Publicar en</string>
+    <string name="tasks_create_channel_placeholder">Elegir canal</string>
+    <string name="tasks_create_channel_required">Elige un canal</string>
+    <string name="tasks_create_message_placeholder">¿Qué hay que hacer?</string>
+    <string name="tasks_create_send_and_create">Enviar y crear tarea</string>
+    <string name="tasks_create_sending">Enviando…</string>
+    <string name="tasks_create_error_join_first">Únete a este canal para crear tareas en él: una tarea nueva publica sus títulos aquí como mensaje tuyo.</string>
+    <string name="tasks_create_error_read_only">Este canal es de solo lectura en tu plan actual, así que no se pueden crear tareas en él.</string>
+    <string name="tasks_create_error_archived">Este canal está archivado: desarchívalo para crear tareas en él.</string>
+    <string name="tasks_create_error_access_changed">Tu acceso a este canal acaba de cambiar. Actualiza e inténtalo de nuevo.</string>
+    <string name="tasks_create_error_message_too_long">Este mensaje es demasiado largo para enviarlo como tarea: acórtalo.</string>
+    <string name="task_handoff_reason_input_label">¿Qué esperas de %1$s? (opcional)</string>
+    <string name="task_handoff_reason_confirm">Pasar a %1$s</string>
+    <string name="task_handoff_reason_failed">No se pudo asignar la tarea. Inténtalo de nuevo.</string>
 </resources>

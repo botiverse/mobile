@@ -128,8 +128,11 @@ internal fun ThreadLinkedTasksProjection.statusUpdateIntent(
 internal fun ThreadLinkedTasksProjection.assignUpdateIntent(
     taskId: String,
     assignee: MemberProfile?,
+    reason: String? = null,
 ): SharedTasksRouteIntent.AssignTask? =
-    taskById(taskId)?.let { task -> SharedTasksRouteIntent.AssignTask(task, assignee) }
+    taskById(taskId)?.let { task ->
+        SharedTasksRouteIntent.AssignTask(task, assignee, reason?.trim()?.takeIf { it.isNotEmpty() })
+    }
 
 internal data class ThreadLinkedTaskReferences(
     val messageIds: Set<String>,

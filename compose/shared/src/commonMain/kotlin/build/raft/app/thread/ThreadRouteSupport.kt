@@ -28,6 +28,7 @@ import build.raft.app.data.SharedMembersChannelSuggestionSlice
 import build.raft.app.data.SharedMembersMemberSuggestionSlice
 import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.model.ConversationKind
+import build.raft.app.model.MemberProfile
 import build.raft.app.model.RealtimeEvent
 import build.raft.app.model.RealtimeRefreshRequired
 import build.raft.app.model.RealtimeRefreshScope
@@ -897,6 +898,8 @@ internal fun RaftThreadScreenPayload.parentMessageContextLoadingPayload(
 
 /** The task a message's task menu is moving into Backlog, while its reason is asked. */
 internal data class ThreadTaskBacklogReasonTarget(val taskId: String, val taskNumber: Int?)
+
+internal data class ThreadTaskHandoffReasonTarget(val taskId: String, val assignee: MemberProfile)
 
 internal fun String.toSharedThreadTaskStatus(): TaskStatus? =
     when (trim().lowercase().replace("-", "").replace("_", "").replace(" ", "")) {
