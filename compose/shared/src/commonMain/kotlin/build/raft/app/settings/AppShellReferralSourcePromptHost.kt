@@ -50,10 +50,8 @@ import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftCard
 import build.raft.designsystem.components.RaftCardVariant
-import build.raft.designsystem.components.RaftGlyph
-import build.raft.designsystem.components.RaftGlyphIcon
-import build.raft.designsystem.components.RaftIconButton
-import build.raft.designsystem.components.RaftIconButtonSize
+import build.raft.designsystem.components.RaftCloseButton
+import build.raft.designsystem.components.RaftCloseButtonSize
 import build.raft.designsystem.components.RaftRadioGroup
 import build.raft.designsystem.components.RaftRadioRow
 import build.raft.designsystem.components.RaftTextField
@@ -229,15 +227,12 @@ internal fun ReferralSourcePromptCard(
                         color = RaftTheme.colors.foreground,
                         modifier = Modifier.weight(1f).padding(end = 8.dp),
                     )
-                    RaftIconButton(
+                    RaftCloseButton(
                         onClick = onNotNow,
-                        tooltip = notNowLabel,
-                        variant = RaftButtonVariant.Ghost,
-                        size = RaftIconButtonSize.Md,
                         modifier = Modifier.testTag(ReferralSourcePromptTags.Close),
-                    ) {
-                        RaftGlyphIcon(RaftGlyph.X, size = 16.dp)
-                    }
+                        label = notNowLabel,
+                        size = RaftCloseButtonSize.Dialog,
+                    )
                 }
 
                 Column(
