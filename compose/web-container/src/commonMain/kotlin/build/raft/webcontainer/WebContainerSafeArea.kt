@@ -648,3 +648,69 @@ private class StableWebContainerWindowInsets(initial: WindowInsets) : WindowInse
 
     override fun toString(): String = "StableWebContainerWindowInsets($current)"
 }
+
+/**
+ * Scroll nudge run in `WKContentWorld.defaultClientWorld` when an iOS keyboard shrinks a WebView
+ * container via Compose `imeBottom` padding (`OnFocusBehavior.DoNothing`). WebKit's native focus
+ * scroll executes before Compose shrinks the frame, so a focused input near the bottom can remain
+ * clipped below the keyboard unless nudged into the shrunk viewport.
+ */
+const val WEB_CONTAINER_SCROLL_FOCUSED_INPUT_SCRIPT: String =
+    "(function(){" +
+        "var el=document.activeElement;" +
+        "while(el&&el.shadowRoot&&el.shadowRoot.activeElement){el=el.shadowRoot.activeElement;}" +
+        "if(!el||el===document.body||el===document.documentElement)return;" +
+        "var tag=(el.tagName||'').toUpperCase();" +
+        "var editable=tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||!!el.isContentEditable;" +
+        "if(!editable)return;" +
+        "var r=el.getBoundingClientRect();" +
+        "if(r.width<=0&&r.height<=0)return;" +
+        "var vh=window.innerHeight||(document.documentElement&&document.documentElement.clientHeight)||0;" +
+        "if(vh<=0)return;" +
+        "if(r.bottom>vh-12||r.top<12){" +
+            "try{el.scrollIntoView({block:'center',inline:'nearest',behavior:'auto'});}" +
+            "catch(_){try{el.scrollIntoView(false);}catch(__){}}" +
+        "}" +
+    "})();"
+
+private const val IME_VIEWPORT_SHRINK_MIN_DELTA_PT: Double = 80.0
+private const val IME_VIEWPORT_WIDTH_TOLERANCE_PT: Double = 2.0
+
+/**
+ * Tracks a WebView container's bounds in points to detect when an IME shrinks the viewport
+ * vertically at the same width — handling both single-step and frame-by-frame animated keyboard
+ * transitions without misfiring on initial layout, keyboard dismissal, or orientation changes.
+ */
+class WebContainerImeViewportScrollTracker {
+    private var lastWidthPt: Double = 0.0
+    private var lastHeightPt: Double = 0.0
+    private var peakHeightPt: Double = 0.0
+
+    fun onLayout(widthPt: Double, heightPt: Double): Boolean {
+        if (!widthPt.isFinite() || !heightPt.isFinite() || widthPt <= 0.0 || heightPt <= 0.0) {
+            return false
+        }
+        val firstLayout = lastWidthPt <= 0.0 || lastHeightPt <= 0.0
+        val widthChanged = !firstLayout && abs(widthPt - lastWidthPt) > IME_VIEWPORT_WIDTH_TOLERANCE_PT
+        if (firstLayout || widthChanged) {
+            lastWidthPt = widthPt
+            lastHeightPt = heightPt
+            peakHeightPt = heightPt
+            return false
+        }
+        val previousHeight = lastHeightPt
+        lastWidthPt = widthPt
+        lastHeightPt = heightPt
+        if (heightPt >= peakHeightPt) {
+            peakHeightPt = heightPt
+            return false
+        }
+        return heightPt < previousHeight && (peakHeightPt - heightPt) >= IME_VIEWPORT_SHRINK_MIN_DELTA_PT
+    }
+
+    fun reset() {
+        lastWidthPt = 0.0
+        lastHeightPt = 0.0
+        peakHeightPt = 0.0
+    }
+}

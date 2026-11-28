@@ -206,3 +206,40 @@ final class RaftIosToastOverlayWindowController {
         overlayWindow.isHidden = true
     }
 }
+
+/// Filters `UIWindowScene.windows` when applying app appearance changes (`RaftIosAppearanceHost`).
+///
+/// `UIWindowScene.windows` includes UIKit's private transparent overlay windows such as
+/// `UIRemoteKeyboardWindow` and `UITextEffectsWindow`, whose window levels sit above the main app
+/// window. Painting an opaque `backgroundColor` onto those system windows turns them into a
+/// full-screen solid curtain covering both native headers and WebViews as soon as input views
+/// activate (e.g. opening a WebView after switching Light -> Dark -> System).
+enum RaftIosAppearanceWindowPolicy {
+    static func isAppContentWindow(_ window: UIWindow) -> Bool {
+        guard window.windowLevel == .normal else { return false }
+        if window is RaftIosToastOverlayWindow { return false }
+        let className = NSStringFromClass(type(of: window))
+        return type(of: window) == UIWindow.self
+            || className == "RaftIosWindow"
+            || className.hasSuffix(".RaftIosWindow")
+    }
+
+    static func shouldOverrideUserInterfaceStyle(_ window: UIWindow) -> Bool {
+        isAppContentWindow(window) || window is RaftIosToastOverlayWindow
+    }
+
+    static func applyAppearance(
+        style: UIUserInterfaceStyle,
+        canvas: UIColor,
+        to windows: [UIWindow]
+    ) {
+        for window in windows {
+            if shouldOverrideUserInterfaceStyle(window) {
+                window.overrideUserInterfaceStyle = style
+            }
+            if isAppContentWindow(window) {
+                window.backgroundColor = canvas
+            }
+        }
+    }
+}

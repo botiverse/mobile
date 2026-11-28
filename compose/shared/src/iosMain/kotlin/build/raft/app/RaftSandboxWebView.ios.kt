@@ -7,7 +7,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.UIKitView
 import build.raft.app.thread.key
 import build.raft.webcontainer.IOS_MICROPHONE_USAGE_DESCRIPTION_KEY
+import build.raft.webcontainer.WEB_CONTAINER_SCROLL_FOCUSED_INPUT_SCRIPT
 import build.raft.webcontainer.WebContainerAndroidInsetMode
+import build.raft.webcontainer.WebContainerImeViewportScrollTracker
 import build.raft.webcontainer.WebContainerOrigin
 import build.raft.webcontainer.WebContainerSafeAreaColorProbeScript
 import build.raft.webcontainer.WebContainerSafeAreaPolicy
@@ -133,6 +135,7 @@ private const val RaftIosNavigationStatePollSeconds = 0.25
 private val RaftIosSafeAreaColorCommitDelaysSeconds = doubleArrayOf(0.12)
 private val RaftIosSafeAreaColorFinishDelaysSeconds = doubleArrayOf(0.12, 0.75)
 private val RaftIosSafeAreaColorSpaDelaysSeconds = doubleArrayOf(0.15, 0.60)
+private const val RaftIosFocusedInputScrollDelaySeconds = 0.12
 
 private const val RaftIosHostBridgeScript =
     "(function(){var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.raftHostPort;if(!h)return;" +
@@ -224,6 +227,8 @@ internal class RaftIosSandboxWebView(
     private var safeAreaPolicy: WebContainerSafeAreaPolicy = WebContainerSafeAreaPolicy.None
     private var sampledSafeAreaColors: WebPageSafeAreaColors = WebPageSafeAreaColors.Unspecified
     private val safeAreaColorProbeTimers = mutableListOf<NSTimer>()
+    private val imeViewportScrollTracker = WebContainerImeViewportScrollTracker()
+    private var focusedInputScrollTimer: NSTimer? = null
     /** The current WKWebView finished a page; from then on it is opaque white unless persisted. */
     private var pagePainted = false
     /** The current WKWebView is shown ([reveal]): its page finished and painted its scheme, or [RevealCapSeconds] after the commit. */
@@ -358,6 +363,33 @@ internal class RaftIosSandboxWebView(
             timer.invalidate()
         }
         safeAreaColorProbeTimers.clear()
+    }
+
+    private fun cancelFocusedInputScrollTimer() {
+        focusedInputScrollTimer?.invalidate()
+        focusedInputScrollTimer = null
+    }
+
+    private fun scheduleFocusedInputScrollIntoView() {
+        if (disposed || parkedForKeepAlive || !allowScripts || !safeAreaPolicy.applyIme) return
+        val targetView = webView ?: return
+        val expectedGen = loadGeneration
+        cancelFocusedInputScrollTimer()
+        focusedInputScrollTimer =
+            NSTimer.scheduledTimerWithTimeInterval(RaftIosFocusedInputScrollDelaySeconds, repeats = false) { _ ->
+                focusedInputScrollTimer = null
+                if (disposed || parkedForKeepAlive || !allowScripts || !safeAreaPolicy.applyIme) {
+                    return@scheduledTimerWithTimeInterval
+                }
+                if (!raftIsSameObjCObject(targetView, webView) || expectedGen != loadGeneration) {
+                    return@scheduledTimerWithTimeInterval
+                }
+                targetView.evaluateJavaScript(
+                    WEB_CONTAINER_SCROLL_FOCUSED_INPUT_SCRIPT,
+                    null,
+                    WKContentWorld.defaultClientWorld,
+                ) { _, _ -> }
+            }
     }
 
     private fun resetSampledSafeAreaColors() {
@@ -512,7 +544,12 @@ internal class RaftIosSandboxWebView(
     }
 
     fun layout() {
-        webView?.setFrame(container.bounds)
+        val bounds = container.bounds
+        webView?.setFrame(bounds)
+        val (widthPt, heightPt) = bounds.useContents { size.width to size.height }
+        if (imeViewportScrollTracker.onLayout(widthPt, heightPt)) {
+            scheduleFocusedInputScrollIntoView()
+        }
     }
 
     internal fun isHealthyForKeepAlive(): Boolean =
@@ -524,6 +561,8 @@ internal class RaftIosSandboxWebView(
 
     internal fun detachForKeepAlive() {
         cancelSafeAreaColorProbeTimers()
+        cancelFocusedInputScrollTimer()
+        imeViewportScrollTracker.reset()
         jsDialogTracker.cancelActive()
         audioPermissionController.cancelAll("parked_for_keep_alive")
         webView?.let(::stopObserving)
@@ -567,6 +606,8 @@ internal class RaftIosSandboxWebView(
 
     private fun tearDownWebView() {
         cancelSafeAreaColorProbeTimers()
+        cancelFocusedInputScrollTimer()
+        imeViewportScrollTracker.reset()
         if (sampledSafeAreaColors != WebPageSafeAreaColors.Unspecified) {
             sampledSafeAreaColors = WebPageSafeAreaColors.Unspecified
             if (!disposed) {
