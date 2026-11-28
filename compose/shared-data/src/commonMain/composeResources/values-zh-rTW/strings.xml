@@ -7406,4 +7406,19 @@
     <string name="thread_attachment_diff_hunks_one">%1$d 處變更</string>
     <string name="thread_attachment_diff_hunks_other">%1$d 處變更</string>
     <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
+    <string name="referral_prompt_title">你是從哪裡得知 Raft 的？</string>
+    <string name="referral_prompt_save_failed">無法儲存你的回答。請再試一次。</string>
+    <string name="referral_prompt_saving">儲存中…</string>
+    <string name="referral_prompt_group_a11y">你是從哪裡得知我們的？</string>
+    <string name="referral_prompt_other_placeholder">你是從哪裡得知我們的？</string>
+    <string name="referral_prompt_option_twitter_x">Twitter / X</string>
+    <string name="referral_prompt_option_linkedin">LinkedIn</string>
+    <string name="referral_prompt_option_friend_colleague">朋友或同事</string>
+    <string name="referral_prompt_option_search">搜尋</string>
+    <string name="referral_prompt_option_hn_reddit">Hacker News / Reddit</string>
+    <string name="referral_prompt_option_podcast_blog_newsletter">Podcast、部落格或電子報</string>
+    <string name="referral_prompt_option_other">其他</string>
+    <string name="referral_prompt_skip">略過</string>
+    <string name="referral_prompt_submit">送出</string>
+    <string name="referral_prompt_not_now">暫不</string>
 </resources>

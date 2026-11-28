@@ -1338,6 +1338,27 @@ class SharedServerFeatureFlagsTest {
     }
 
     @Test
+    fun referralSourcePromptFlagDefaultsOffAndFollowsPerServerEvaluation() = runTest {
+        assertEquals("referral_source_prompt_v0", REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY)
+        assertTrue(REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertFalse(REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
+        assertFalse(REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
+
+        val enabled =
+            SharedServerFeatureFlags(
+                FakeApi(ok("""{"evaluations":[{"key":"$REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY","enabled":true,"reason":"server_rule"}]}"""))
+            )
+        assertFalse(enabled.isReferralSourcePromptEnabled(null))
+        assertFalse(enabled.isReferralSourcePromptEnabled(server), "unresolved defaults OFF")
+        enabled.prefetch(server)
+        assertTrue(enabled.isReferralSourcePromptEnabled(server))
+
+        val failed = SharedServerFeatureFlags(FakeApi(HomeNetworkResponse(code = 500, bodyText = null)))
+        assertFalse(failed.prefetch(server).resolved)
+        assertFalse(failed.isReferralSourcePromptEnabled(server))
+    }
+
+    @Test
     fun toAnswerListFlagDefaultsOffAndFollowsPerServerEvaluation() = runTest {
         assertEquals("to_answer_list", TO_ANSWER_LIST_FEATURE_FLAG_KEY)
         assertTrue(TO_ANSWER_LIST_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
