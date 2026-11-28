@@ -202,6 +202,7 @@ sealed interface VersionedBadgeReconcileSettlement {
         val effectiveTotal: Int,
         val applied: Boolean,
         val staleDropped: Boolean,
+        val appliedComputedAtBefore: Long? = null,
     ) : VersionedBadgeReconcileSettlement
 
     /** Server returned 404/405/501 — fall back to legacy Activity badge reconciliation for this session. */
@@ -503,6 +504,8 @@ sealed interface VersionedBadgeReconcileSettlement {
                             unsupportedForSession = false
                             rateLimitedUntilEpochMs = 0L
                         }
+                        val appliedComputedAtBefore =
+                            target.state.value.appliedComputedAt.takeIf { it > 0L }
                         val applied =
                             target.applyFullSnapshot(
                                 snapshot = result.snapshot,
@@ -520,6 +523,7 @@ sealed interface VersionedBadgeReconcileSettlement {
                             effectiveTotal = applied.effectiveTotal,
                             applied = applied.applied,
                             staleDropped = applied.staleDropped,
+                            appliedComputedAtBefore = appliedComputedAtBefore,
                         )
                     }
                     VersionedBadgeFetchResult.Unsupported -> {

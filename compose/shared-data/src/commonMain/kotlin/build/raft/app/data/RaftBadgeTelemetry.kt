@@ -568,6 +568,7 @@ class BadgeAccuracyRecorder(
         serverComputedAt: Long? = null,
         versionedDiagnostics: VersionedBadgeDiagnosticsSnapshot? = null,
         appliedComputedAtOverride: Long? = null,
+        appliedComputedAtFallback: Long? = null,
     ): Boolean {
         if (!isEnabled()) return false
         if (privacyMode.value == RaftPrivacyMode.On) return false
@@ -601,6 +602,7 @@ class BadgeAccuracyRecorder(
                     when {
                         appliedComputedAtOverride != null -> appliedComputedAtOverride.takeIf { it > 0L }
                         snapshot.appliedComputedAtBefore != null -> snapshot.appliedComputedAtBefore.takeIf { it > 0L }
+                        appliedComputedAtFallback != null -> appliedComputedAtFallback.takeIf { it > 0L }
                         else -> versionedDiagnostics?.appliedComputedAt?.takeIf { it > 0L }
                     }
                 val resolvedServerComputedAt =
@@ -1036,6 +1038,7 @@ object RaftBadgeTelemetry {
         serverComputedAt: Long? = null,
         versionedDiagnostics: VersionedBadgeDiagnosticsSnapshot? = null,
         appliedComputedAtOverride: Long? = null,
+        appliedComputedAtFallback: Long? = null,
     ): Boolean =
         runCatching {
             recorder.onForegroundSyncCompleted(
@@ -1046,6 +1049,7 @@ object RaftBadgeTelemetry {
                 serverComputedAt = serverComputedAt,
                 versionedDiagnostics = versionedDiagnostics,
                 appliedComputedAtOverride = appliedComputedAtOverride,
+                appliedComputedAtFallback = appliedComputedAtFallback,
             )
         }.getOrDefault(false)
 

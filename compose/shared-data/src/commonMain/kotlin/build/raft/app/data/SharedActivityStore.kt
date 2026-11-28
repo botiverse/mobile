@@ -5994,14 +5994,22 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     }
                 }
                 if (selected || result is DataResult.Content || result is DataResult.Empty) {
-                    val readSeq = (result as? DataResult.Content)?.data?.readSeq
+                    val cleanReadSeq = (result as? DataResult.Content)?.data?.readSeq?.takeIf { it > 0L }
                     if (serverId != null) {
-                        RaftVersionedBadgeStore.recordLocalLoweringWrite(
-                            serverId = serverId.value,
-                            newLocalCount = 0,
-                            readSeq = readSeq?.takeIf { it > 0L },
-                            isTimeOnlyAction = false,
-                        )
+                        val badgeState = RaftVersionedBadgeStore.state.value
+                        if (badgeState.hasFullSnapshot && badgeState.effectiveByServer.containsKey(serverId.value)) {
+                            RaftVersionedBadgeStore.recordLocalLoweringWrite(
+                                serverId = serverId.value,
+                                newLocalCount = 0,
+                                readSeq = cleanReadSeq,
+                                isTimeOnlyAction = false,
+                            )
+                        } else if (cleanReadSeq != null) {
+                            RaftVersionedBadgeStore.recordObservedReadSeq(
+                                serverId = serverId.value,
+                                readSeq = cleanReadSeq,
+                            )
+                        }
                     }
                     readOverlay.confirmAll(overlayOwner, readGenerations)
                     onUnreadCountsChanged()

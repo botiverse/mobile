@@ -1759,6 +1759,7 @@ internal class RaftSharedStoreProvider private constructor(
                         syncOk = true,
                         serverComputedAt = settlement.serverComputedAt,
                         versionedDiagnostics = diagnostics,
+                        appliedComputedAtFallback = settlement.appliedComputedAtBefore,
                     )
                 }
             }
