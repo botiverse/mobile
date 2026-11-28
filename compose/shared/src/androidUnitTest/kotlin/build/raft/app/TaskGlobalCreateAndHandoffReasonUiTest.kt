@@ -89,6 +89,7 @@ class TaskGlobalCreateAndHandoffReasonUiTest {
         )
 
     @Test
+    @Config(qualifiers = "w1280dp-h900dp")
     fun tasksToolbarNewTaskButtonInvokesCallback() =
         runRobolectricComposeUiTest {
             var clicked = false
@@ -106,7 +107,8 @@ class TaskGlobalCreateAndHandoffReasonUiTest {
                     )
                 }
             }
-            onNodeWithTag(SharedTasksQueryToolbarTags.NewTask, useUnmergedTree = true).assertIsDisplayed().performClick()
+            waitForIdle()
+            onNodeWithTag(SharedTasksQueryToolbarTags.NewTask).assertIsDisplayed().performClick()
             waitForIdle()
             assertTrue(clicked)
         }
