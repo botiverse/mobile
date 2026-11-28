@@ -273,6 +273,29 @@ class VoiceDictationSessionMetricsTest {
 
         val accelAttrs = voiceDictationSessionTraceAttrs(fullSummary.copy(streamUrlSource = VoiceStreamUrlSource.Accel))
         assertEquals("accel", accelAttrs["stream_url_source"]?.jsonPrimitive?.content)
+        assertFalse("permit_ms" in attrs)
+        assertFalse("ws_connect_ms" in attrs)
+
+        val splitAttrs =
+            voiceDictationSessionTraceAttrs(
+                fullSummary.copy(
+                    permitMs = 340L,
+                    wsConnectMs = 220L,
+                ),
+            )
+        assertEquals(340L, splitAttrs["permit_ms"]?.jsonPrimitive?.long)
+        assertEquals(220L, splitAttrs["ws_connect_ms"]?.jsonPrimitive?.long)
+        assertEquals(646L, splitAttrs["connect_ms"]?.jsonPrimitive?.long)
+
+        val clampedSplitAttrs =
+            voiceDictationSessionTraceAttrs(
+                fullSummary.copy(
+                    permitMs = -10L,
+                    wsConnectMs = -5L,
+                ),
+            )
+        assertEquals(0L, clampedSplitAttrs["permit_ms"]?.jsonPrimitive?.long)
+        assertEquals(0L, clampedSplitAttrs["ws_connect_ms"]?.jsonPrimitive?.long)
 
         // Error stop attaches error_code (defaulting to "failed" when null), clamps negatives, omits nulls.
         val errorSummary =
