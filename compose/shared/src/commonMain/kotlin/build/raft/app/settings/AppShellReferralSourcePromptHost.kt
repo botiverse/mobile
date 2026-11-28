@@ -202,6 +202,7 @@ internal fun ReferralSourcePromptCard(
                     .fillMaxWidth()
                     .testTag(ReferralSourcePromptTags.Card)
                     .pointerInput(Unit) {
+                        // raw-click: tap sink on floating non-modal card body so blank-area taps do not fall through to chat; not a control
                         detectTapGestures {}
                     }
                     .onPreviewKeyEvent { event ->
