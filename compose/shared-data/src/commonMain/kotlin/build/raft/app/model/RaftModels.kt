@@ -2336,3 +2336,13 @@ data class NotificationRetracted(
     val conversationId: String,
     val throughSeq: Long? = null
 ) : RealtimeEvent
+
+/**
+ * `notification:badge` (slock#17392 / `#proj-notification:#9` §2): authoritative full cross-server
+ * versioned badge snapshot emitted to the user's `user:<id>` room whenever the account's badge
+ * state changes.
+ */
+@Serializable
+data class NotificationBadgeUpdated(
+    val snapshot: build.raft.app.data.RaftVersionedBadgeSnapshot
+) : RealtimeEvent

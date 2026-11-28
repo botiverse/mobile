@@ -1699,9 +1699,11 @@ internal class RaftSharedStoreProvider private constructor(
     internal val foregroundBadgeReconcileEpoch: StateFlow<Long> = _foregroundBadgeReconcileEpoch.asStateFlow()
 
     /**
-     * #proj-mobile:#437: emits `mobile.badge.reconciled` once per foreground once the first
-     * foreground sync settles. On warm foregrounds where incremental sync-changes is enabled,
-     * defers to the `foreground` sync-changes pull (`activity:foreground_sync`).
+     * #proj-mobile:#437 / `#proj-notification:#9`: emits `mobile.badge.reconciled` once per
+     * foreground once the first foreground sync settles. When `GET /api/me/badge` is active for
+     * the current session, [versionedBadgeSync] owns `mobile.badge.reconciled` (and carries
+     * `server_computed_at` / `version_gap_ms` / diagnostics counters); on older servers
+     * (`404`/`405`/`501`), falls back to this legacy Activity reconciliation path.
      */
     internal fun reportBadgeReconciledIfEligible(
         serverId: String,
@@ -1709,6 +1711,12 @@ internal class RaftSharedStoreProvider private constructor(
         fromSyncChanges: Boolean,
     ) {
         val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return
+        if (versionedBadgeSync.ownsForegroundReconcile()) {
+            if (syncOk && !RaftVersionedBadgeStore.state.value.hasFullSnapshot) {
+                _foregroundBadgeReconcileEpoch.update { it + 1L }
+            }
+            return
+        }
         if (
             !fromSyncChanges &&
             RaftBadgeTelemetry.currentForegroundLaunchKind() == RaftBadgeLaunchKind.Warm &&
@@ -1727,6 +1735,70 @@ internal class RaftSharedStoreProvider private constructor(
             activityTotal = total ?: 0,
             syncOk = syncOk,
         )
+    }
+
+    private fun onVersionedBadgeReconcileSettled(settlement: VersionedBadgeReconcileSettlement) {
+        val session = authStore.readCommittedSessionSnapshot()
+        val activeServerId =
+            session?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: session?.servers?.firstOrNull()?.id?.trim()?.takeIf { it.isNotEmpty() }
+        when (settlement) {
+            is VersionedBadgeReconcileSettlement.Applied -> {
+                if (settlement.applied || settlement.reason == "foreground" || settlement.reason == "session_start") {
+                    _foregroundBadgeReconcileEpoch.update { it + 1L }
+                }
+                if (!RaftBadgeTelemetry.isCurrentForegroundReconciled()) {
+                    val diagnostics =
+                        RaftVersionedBadgeStore.diagnosticsSnapshot(
+                            activeServerId = activeServerId,
+                            resetCounters = true,
+                        )
+                    RaftBadgeTelemetry.onForegroundSyncCompleted(
+                        serverId = activeServerId,
+                        activityTotal = settlement.effectiveTotal,
+                        syncOk = true,
+                        serverComputedAt = settlement.serverComputedAt,
+                        versionedDiagnostics = diagnostics,
+                        appliedComputedAtFallback = settlement.appliedComputedAtBefore,
+                    )
+                }
+            }
+            is VersionedBadgeReconcileSettlement.FallbackToLegacy -> {
+                if (activeServerId != null) {
+                    reportBadgeReconciledIfEligible(
+                        serverId = activeServerId,
+                        syncOk = true,
+                        fromSyncChanges = false,
+                    )
+                }
+            }
+            is VersionedBadgeReconcileSettlement.TransientFailure -> {
+                if (
+                    (settlement.reason == "foreground" || settlement.reason == "session_start") &&
+                    !RaftBadgeTelemetry.isCurrentForegroundReconciled()
+                ) {
+                    val badgeState = RaftVersionedBadgeStore.state.value
+                    val fallbackTotal =
+                        if (badgeState.hasFullSnapshot) {
+                            badgeState.effectiveTotal
+                        } else {
+                            activeServerId?.let(::computeCurrentAppBadgeActivityTotal) ?: 0
+                        }
+                    val diagnostics =
+                        RaftVersionedBadgeStore.diagnosticsSnapshot(
+                            activeServerId = activeServerId,
+                            resetCounters = true,
+                        )
+                    RaftBadgeTelemetry.onForegroundSyncCompleted(
+                        serverId = activeServerId,
+                        activityTotal = fallbackTotal,
+                        syncOk = false,
+                        serverComputedAt = null,
+                        versionedDiagnostics = diagnostics,
+                    )
+                }
+            }
+        }
     }
 
     private fun syncServerMembersStores(serverId: String): List<SharedServerMembersStore> {
@@ -2343,6 +2415,25 @@ internal class RaftSharedStoreProvider private constructor(
     }
 
     /**
+     * Authoritative cross-server versioned badge reconciler (`#proj-notification:#9` Step 1, PR 2).
+     * Fetches account-scoped `GET /api/me/badge` on cold launch, warm foreground return, realtime
+     * reconnect, and `T = 30 s` hold expiry, applies realtime `notification:badge` snapshots under
+     * the verified account grant, respects `Retry-After` rate-limit backoff, and falls back to the
+     * legacy Activity badge path on older servers (`404`/`405`/`501`).
+     */
+    internal val versionedBadgeSync: RaftVersionedBadgeSyncController by lazy {
+        RaftVersionedBadgeSyncController(
+            api = NetworkRaftVersionedBadgeApi(networkClient),
+            target = ProcessRaftVersionedBadgeTarget,
+            scope = threadSendScope,
+            foreground = RaftStaleReadRecoverySignals.foreground,
+            nowEpochMillis = { ProcessRaftDatetimeFoundationOwner.nowEpochMillis() },
+            onReconcileSettled = ::onVersionedBadgeReconcileSettled,
+            logger = sharedInfoLogger("SlockVersionedBadge"),
+        )
+    }
+
+    /**
      * Missed `appearance:updated` notices are not replayed: every socket (re)connect and every
      * return to the foreground reads the server's appearance again ([ServerAppearanceCatchUp]).
      */
@@ -2663,6 +2754,16 @@ internal class RaftSharedStoreProvider private constructor(
         feedbackUnread.follow(
             raftStoredSessionFlow(authStore.authSessionEvents) { authStore.readSession() }.map { it?.user?.id }
         )
+        // Versioned badge SSOT (`#proj-notification:#9` Step 1, PR 2): reconcile `GET /api/me/badge`
+        // on sign-in / cold launch, warm foreground return, reconnect, and `T = 30 s` hold expiry.
+        versionedBadgeSync.followSession(
+            combine(
+                raftStoredSessionFlow(authStore.authSessionEvents) { authStore.readSession() }.map { it?.user?.id },
+                apiEnvironmentStore.state.map { it.apiBaseUrl.trim().trimEnd('/') },
+            ) { userId, envKey -> userId to envKey }
+        )
+        versionedBadgeSync.followAppLifecycle()
+        versionedBadgeSync.followHoldExpiry()
         // Attach canonical/reaction shadow mutation to the dedicated process
         // owner. Shell owners are projection-only and never repeat this work.
         realtimeDomainEventOwner.installMessageShadowFoldLane(buildMessageShadowFoldLane())
@@ -2789,6 +2890,8 @@ internal class RaftSharedStoreProvider private constructor(
                     serverAppearanceCatchUp.onReconnected(ServerId(grant.serverId))
                     // Nor are the feedback unread totals: read this app's again.
                     feedbackUnread.onReconnected()
+                    // Nor are `notification:badge` frames: reconcile `GET /api/me/badge` on (re)connect.
+                    versionedBadgeSync.onReconnected()
                     // Reads made offline go out now.
                     processReadReceiptCoordinator().replayPendingReads()
                 }
@@ -5392,6 +5495,9 @@ internal class RaftSharedStoreProvider private constructor(
                         }
                         owner.installFeedbackUnreadSink { principalId, event ->
                             provider.feedbackUnread.applyRealtime(principalId, event)
+                        }
+                        owner.installNotificationBadgeSink { principalId, event ->
+                            provider.versionedBadgeSync.applyRealtimeSnapshot(principalId, event.snapshot)
                         }
                         owner.installActorUpdatedSink { serverId, event ->
                             provider.applyActorUpdated(serverId, event)

@@ -7763,6 +7763,7 @@ private fun RealtimeEvent.homeRealtimeDirtyReason(): String =
         is build.raft.app.model.NotificationLevelChanged -> "notification_level_changed"
         is build.raft.app.model.NotificationAccountSettingsChanged -> "notification_account_settings_changed"
         is build.raft.app.model.NotificationRetracted -> "notification_retract"
+        is build.raft.app.model.NotificationBadgeUpdated -> "notification_badge"
         is build.raft.app.model.NotificationNoticeReceived -> "notification_notice"
         // Handled by SharedChannelAuthorityStore (updatesHomeSnapshot is false); named for diagnostics only.
         is build.raft.app.model.ChannelAuthorityUpdated -> "channel_authority_updated"

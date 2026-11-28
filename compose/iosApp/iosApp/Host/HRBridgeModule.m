@@ -4031,6 +4031,7 @@ NSString *const RaftBridgeCallbackKey = @"callback";
 - (void)appBadge:(NSDictionary *)args {
     NSDictionary *params = RaftBridgeParams(args);
     NSInteger count = MAX(0, [params[@"count"] respondsToSelector:@selector(integerValue)] ? [params[@"count"] integerValue] : 0);
+    NSString *source = RaftBridgeString(params[@"source"]);
     RaftBridgeRunOnMain(^{
         if (@available(iOS 16.0, *)) {
             [[UNUserNotificationCenter currentNotificationCenter] setBadgeCount:count withCompletionHandler:nil];
@@ -4040,11 +4041,11 @@ NSString *const RaftBridgeCallbackKey = @"callback";
             [UIApplication sharedApplication].applicationIconBadgeNumber = count;
 #pragma clang diagnostic pop
         }
-        [RaftIosBadgeTelemetryBridge recordAppBadgeSet:count];
+        [RaftIosBadgeTelemetryBridge recordAppBadgeSet:count source:source];
         NSLog(@"[%@][info] appBadge count=%ld source=%@ stale=%@",
               RaftBridgeDefaultLogTag,
               (long)count,
-              RaftBridgeString(params[@"source"]),
+              source,
               RaftBridgeBool(params[@"isStale"]) ? @"true" : @"false");
     });
 }

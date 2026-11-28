@@ -102,6 +102,40 @@ interface RaftNetworkClient {
             bodyText = bodyText
         )
 
+    /**
+     * Account-scoped authenticated request without an `X-Server-Id` header (e.g. `GET /api/me/badge`).
+     * Works even before a server is selected. Clients that do not distinguish account-scoped calls
+     * fall back to [request] / [requestWithHeaders].
+     */
+    suspend fun requestAccountScoped(
+        priority: DataRequestPriority,
+        path: String,
+        method: String = "GET",
+        query: List<Pair<String, String>> = emptyList(),
+        headers: Map<String, String> = emptyMap(),
+        bodyText: String? = null,
+    ): HomeNetworkResponse =
+        if (headers.isEmpty()) {
+            request(
+                priority = priority,
+                path = path,
+                method = method,
+                query = query,
+                serverIdOverride = null,
+                bodyText = bodyText,
+            )
+        } else {
+            requestWithHeaders(
+                priority = priority,
+                path = path,
+                headers = headers,
+                method = method,
+                query = query,
+                serverIdOverride = null,
+                bodyText = bodyText,
+            )
+        }
+
     suspend fun requestRawAbsoluteUrl(
         priority: DataRequestPriority,
         url: String,

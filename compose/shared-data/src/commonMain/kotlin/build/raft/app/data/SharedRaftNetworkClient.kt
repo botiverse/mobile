@@ -126,6 +126,26 @@ import kotlin.time.TimeSource
             extraHeaders = headers
         )
 
+    override suspend fun requestAccountScoped(
+        priority: DataRequestPriority,
+        path: String,
+        method: String,
+        query: List<Pair<String, String>>,
+        headers: Map<String, String>,
+        bodyText: String?,
+    ): HomeNetworkResponse =
+        requestInternal(
+            priority = priority,
+            path = path,
+            method = method,
+            query = query,
+            serverIdOverride = null,
+            bodyText = bodyText,
+            expectedAuthority = null,
+            extraHeaders = headers,
+            includeServerId = false,
+        )
+
     override suspend fun requestBound(
         priority: DataRequestPriority,
         path: String,
@@ -177,9 +197,10 @@ import kotlin.time.TimeSource
         extraHeaders: Map<String, String> = emptyMap(),
         /** The call's own whole budget (scheduler and transport); null: the ordinary 30 s. */
         totalTimeoutMillis: Long? = null,
+        includeServerId: Boolean = true,
     ): HomeNetworkResponse {
         val session = sessionStore.readSession()
-        val capturedServerScope = if (serverIdOverride == null) session.captureServerScope() else null
+        val capturedServerScope = if (includeServerId && serverIdOverride == null) session.captureServerScope() else null
         val send: suspend () -> HomeNetworkResponse = {
             sendRequest(
                 priority = priority,
@@ -192,6 +213,7 @@ import kotlin.time.TimeSource
                 expectedAuthority = expectedAuthority,
                 extraHeaders = extraHeaders,
                 totalTimeoutMillis = totalTimeoutMillis,
+                includeServerId = includeServerId,
             )
         }
         val baseUrl = expectedAuthority?.environmentId?.normalizedEnvironmentId() ?: currentBaseUrl()
@@ -227,7 +249,7 @@ import kotlin.time.TimeSource
             } else {
                 null
             }
-        if (plainChannelId != null && session != null && session.accessToken.isNotBlank()) {
+        if (includeServerId && plainChannelId != null && session != null && session.accessToken.isNotBlank()) {
             val effectiveServerId = (serverIdOverride?.value ?: session.currentServerId)?.trim().orEmpty()
             val sessionUserId = session.user.id.trim()
             val liveBaseUrl = currentBaseUrl()
@@ -264,12 +286,12 @@ import kotlin.time.TimeSource
                 baseUrl = baseUrl,
                 path = path,
                 query = query,
-                serverIdOverride = serverIdOverride?.value,
+                serverIdOverride = if (includeServerId) serverIdOverride?.value else null,
                 // A read's trigger label never splits a shared request (observability only).
                 headers = nonObservabilityHeaders,
                 authority = expectedAuthority,
                 sessionUserId = session?.user?.id,
-                sessionServerId = session?.currentServerId,
+                sessionServerId = if (includeServerId) session?.currentServerId else null,
             )
         return inFlightGets.run(key, send)
     }
@@ -285,6 +307,7 @@ import kotlin.time.TimeSource
         expectedAuthority: RaftExpectedAuthBinding?,
         extraHeaders: Map<String, String>,
         totalTimeoutMillis: Long?,
+        includeServerId: Boolean = true,
     ): HomeNetworkResponse {
         val startedAt = TimeSource.Monotonic.markNow()
         val category = path.networkDiagnosticsCategory()
@@ -323,6 +346,7 @@ import kotlin.time.TimeSource
                         expectedAuthority = expectedAuthority,
                         caller = "shared_network:$normalizedPath",
                         capturedServerScope = capturedServerScope,
+                        requireServerId = includeServerId,
                     ) authenticated@{ auth ->
                         if (!expectedAuthority.matchesCurrentEnvironment(currentBaseUrl())) {
                             return@authenticated routeEnvironmentChangedResponse()
@@ -335,7 +359,11 @@ import kotlin.time.TimeSource
                             buildMap<String, String> {
                                 putAll(extraHeaders)
                                 put(HEADER_AUTHORIZATION, auth.authorization)
-                                put(HEADER_SERVER_ID, auth.serverId)
+                                if (includeServerId) {
+                                    put(HEADER_SERVER_ID, auth.serverId)
+                                } else {
+                                    keys.removeAll { it.equals(HEADER_SERVER_ID, ignoreCase = true) }
+                                }
                             }
                         val sent =
                             if (totalTimeoutMillis == null) {

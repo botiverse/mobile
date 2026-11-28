@@ -110,6 +110,24 @@ internal data class BufferedBadgeReconciledEvent(
     val launch: String,
     val syncOk: Boolean,
     val occurredAtMs: Long,
+    // Step 1 Badge SSOT telemetry (`slock#17391` / `#proj-notification:#9` §8).
+    val appliedComputedAt: Long? = null,
+    val serverComputedAt: Long? = null,
+    val versionGapMs: Long? = null,
+    val lastWrittenBadge: Int? = null,
+    val msSinceLastPush: Long? = null,
+    val staleDroppedAlert: Int? = null,
+    val staleDroppedSync: Int? = null,
+    val staleDroppedRetract: Int? = null,
+    val staleDroppedRealtime: Int? = null,
+    val staleDroppedHttp: Int? = null,
+    val snapshotReadSeq: Long? = null,
+    val localReadSeq: Long? = null,
+    val readSeqBehindServers: Int? = null,
+    val heldServers: Int? = null,
+    val holdExpired: Int? = null,
+    val holdExpiredAgeMs: Long? = null,
+    val readSeqRegressed: Int? = null,
 )
 
 @Serializable
@@ -119,10 +137,22 @@ internal data class PersistedBadgeTelemetryState(
     val lastBadgeCount: Int? = null,
     val lastBadgeSource: String? = null,
     val lastBadgeSetAtMs: Long? = null,
+    val lastWrittenBadge: Int? = null,
+    val lastPushBadgeAtMs: Long? = null,
     val retractedGroups: List<PersistedRetractedGroup> = emptyList(),
     val pushTimestamps: List<PersistedPushTimestamp> = emptyList(),
     val pendingReconciled: List<BufferedBadgeReconciledEvent> = emptyList(),
 )
+
+@build.raft.app.RaftCoreInternalApi fun computeStrictBadgeVersionGapMs(
+    serverComputedAt: Long?,
+    appliedComputedAt: Long?,
+): Long? {
+    val server = serverComputedAt?.takeIf { it > 0L } ?: return null
+    val applied = appliedComputedAt?.takeIf { it > 0L } ?: return null
+    val gap = server - applied
+    return if (gap in RAFT_BADGE_VERSION_GAP_MIN_MILLIS..RAFT_BADGE_VERSION_GAP_MAX_MILLIS) gap else null
+}
 
 internal fun BufferedBadgeReconciledEvent.toTraceAttrs(reportedAtMs: Long): JsonObject =
     JsonObject(
@@ -142,6 +172,57 @@ internal fun BufferedBadgeReconciledEvent.toTraceAttrs(reportedAtMs: Long): Json
             put("sync_ok", JsonPrimitive(syncOk))
             put("occurred_at_ms", JsonPrimitive(occurredAtMs.coerceAtLeast(0L)))
             put("reported_at_ms", JsonPrimitive(reportedAtMs.coerceAtLeast(0L)))
+            appliedComputedAt
+                ?.takeIf { it > 0L }
+                ?.let { put("applied_computed_at", JsonPrimitive(it)) }
+            serverComputedAt
+                ?.takeIf { it > 0L }
+                ?.let { put("server_computed_at", JsonPrimitive(it)) }
+            versionGapMs
+                ?.takeIf { it in RAFT_BADGE_VERSION_GAP_MIN_MILLIS..RAFT_BADGE_VERSION_GAP_MAX_MILLIS }
+                ?.let { put("version_gap_ms", JsonPrimitive(it)) }
+            lastWrittenBadge
+                ?.takeIf { it >= 0 }
+                ?.let { put("last_written_badge", JsonPrimitive(it)) }
+            msSinceLastPush
+                ?.takeIf { it >= 0L }
+                ?.let { put("ms_since_last_push", JsonPrimitive(it)) }
+            staleDroppedAlert
+                ?.takeIf { it >= 0 }
+                ?.let { put("stale_dropped_alert", JsonPrimitive(it)) }
+            staleDroppedSync
+                ?.takeIf { it >= 0 }
+                ?.let { put("stale_dropped_sync", JsonPrimitive(it)) }
+            staleDroppedRetract
+                ?.takeIf { it >= 0 }
+                ?.let { put("stale_dropped_retract", JsonPrimitive(it)) }
+            staleDroppedRealtime
+                ?.takeIf { it >= 0 }
+                ?.let { put("stale_dropped_realtime", JsonPrimitive(it)) }
+            staleDroppedHttp
+                ?.takeIf { it >= 0 }
+                ?.let { put("stale_dropped_http", JsonPrimitive(it)) }
+            snapshotReadSeq
+                ?.takeIf { it >= 0L }
+                ?.let { put("snapshot_read_seq", JsonPrimitive(it)) }
+            localReadSeq
+                ?.takeIf { it >= 0L }
+                ?.let { put("local_read_seq", JsonPrimitive(it)) }
+            readSeqBehindServers
+                ?.takeIf { it >= 0 }
+                ?.let { put("read_seq_behind_servers", JsonPrimitive(it)) }
+            heldServers
+                ?.takeIf { it >= 0 }
+                ?.let { put("held_servers", JsonPrimitive(it)) }
+            holdExpired
+                ?.takeIf { it >= 0 }
+                ?.let { put("hold_expired", JsonPrimitive(it)) }
+            holdExpiredAgeMs
+                ?.takeIf { it >= 0L }
+                ?.let { put("hold_expired_age_ms", JsonPrimitive(it)) }
+            readSeqRegressed
+                ?.takeIf { it >= 0 }
+                ?.let { put("read_seq_regressed", JsonPrimitive(it)) }
         }
     )
 
@@ -158,6 +239,7 @@ class BadgeAccuracyRecorder(
     private val isTransportReady: () -> Boolean,
     private val deviceContextProvider: () -> RaftPushDeliveryDeviceContext,
     private val liveIconBadgeProvider: () -> Int? = { null },
+    private val appliedComputedAtProvider: (() -> Long)? = null,
     private val emit: (serverId: String, attrs: JsonObject, occurredAtMs: Long) -> Unit,
     private val isEnabled: () -> Boolean = { true },
     scope: CoroutineScope? = null,
@@ -172,6 +254,9 @@ class BadgeAccuracyRecorder(
         var lastBadgeSetAtMs: Long?,
         val persistedSetAtMsBeforeForeground: Long?,
         val liveBadgeCaptured: Boolean,
+        val lastWrittenBadgeBefore: Int?,
+        val appliedComputedAtBefore: Long?,
+        var lastPushBadgeAtMs: Long?,
         var reconciled: Boolean = false,
     )
 
@@ -211,15 +296,28 @@ class BadgeAccuracyRecorder(
     ) {
         if (!isEnabled()) return
         val clamped = count.coerceAtLeast(0)
+        val safeSetAt = setAtMs.coerceAtLeast(0L)
+        val isPushSource =
+            source == RaftBadgeSource.Alert ||
+                source == RaftBadgeSource.Sync ||
+                source == RaftBadgeSource.Retract
         synchronized(lock) {
             ensureLoadedLocked()
             lastObservedLiveIconBadge = clamped
             if (privacyMode.value == RaftPrivacyMode.On) return
+            val nextPushAt =
+                if (isPushSource) {
+                    maxOf(persisted.lastPushBadgeAtMs ?: 0L, safeSetAt)
+                } else {
+                    persisted.lastPushBadgeAtMs
+                }
             persisted =
                 persisted.copy(
                     lastBadgeCount = clamped,
                     lastBadgeSource = source.wire,
-                    lastBadgeSetAtMs = setAtMs.coerceAtLeast(0L),
+                    lastBadgeSetAtMs = safeSetAt,
+                    lastWrittenBadge = clamped,
+                    lastPushBadgeAtMs = nextPushAt,
                 )
             persistLocked()
         }
@@ -263,16 +361,25 @@ class BadgeAccuracyRecorder(
                         snapshot.iconBadgeBefore = badge
                     }
                 }
+                val currentSnapshotPushAt = snapshot.lastPushBadgeAtMs ?: Long.MIN_VALUE
+                if (alertAtMs > currentSnapshotPushAt) {
+                    snapshot.lastPushBadgeAtMs = alertAtMs
+                }
             }
             if (privacyMode.value != RaftPrivacyMode.On) {
                 val persistedSetAt = persisted.lastBadgeSetAtMs ?: Long.MIN_VALUE
+                val nextPushAt = maxOf(persisted.lastPushBadgeAtMs ?: 0L, alertAtMs)
                 if (alertAtMs > persistedSetAt) {
                     persisted =
                         persisted.copy(
                             lastBadgeCount = badge?.coerceAtLeast(0) ?: persisted.lastBadgeCount,
                             lastBadgeSource = RaftBadgeSource.Alert.wire,
                             lastBadgeSetAtMs = alertAtMs,
+                            lastPushBadgeAtMs = nextPushAt,
                         )
+                    persistLocked()
+                } else if (nextPushAt != persisted.lastPushBadgeAtMs) {
+                    persisted = persisted.copy(lastPushBadgeAtMs = nextPushAt)
                     persistLocked()
                 }
             }
@@ -458,6 +565,10 @@ class BadgeAccuracyRecorder(
         activityTotal: Int,
         syncOk: Boolean,
         occurredAtMs: Long = nowEpochMillis(),
+        serverComputedAt: Long? = null,
+        versionedDiagnostics: VersionedBadgeDiagnosticsSnapshot? = null,
+        appliedComputedAtOverride: Long? = null,
+        appliedComputedAtFallback: Long? = null,
     ): Boolean {
         if (!isEnabled()) return false
         if (privacyMode.value == RaftPrivacyMode.On) return false
@@ -487,6 +598,33 @@ class BadgeAccuracyRecorder(
                 val total = activityTotal.coerceAtLeast(0)
                 val delta = (before - total).coerceIn(RAFT_BADGE_DELTA_MIN, RAFT_BADGE_DELTA_MAX)
                 val ageMs = snapshot.lastBadgeSetAtMs?.let { (occurredAtMs - it).coerceAtLeast(0L) }
+                val resolvedAppliedComputedAt =
+                    when {
+                        appliedComputedAtOverride != null -> appliedComputedAtOverride.takeIf { it > 0L }
+                        snapshot.appliedComputedAtBefore != null -> snapshot.appliedComputedAtBefore.takeIf { it > 0L }
+                        appliedComputedAtFallback != null -> appliedComputedAtFallback.takeIf { it > 0L }
+                        else -> versionedDiagnostics?.appliedComputedAt?.takeIf { it > 0L }
+                    }
+                val resolvedServerComputedAt =
+                    serverComputedAt?.takeIf { it > 0L }
+                        ?: versionedDiagnostics?.serverComputedAt?.takeIf { it > 0L }
+                val resolvedVersionGapMs =
+                    computeStrictBadgeVersionGapMs(
+                        serverComputedAt = resolvedServerComputedAt,
+                        appliedComputedAt = resolvedAppliedComputedAt,
+                    )
+                val resolvedLastWrittenBadge =
+                    snapshot.lastWrittenBadgeBefore ?: versionedDiagnostics?.lastWrittenBadge?.coerceAtLeast(0)
+                val recorderPushAge =
+                    snapshot.lastPushBadgeAtMs
+                        ?.takeIf { it > 0L }
+                        ?.let { (occurredAtMs - it).coerceAtLeast(0L) }
+                val enginePushAge = versionedDiagnostics?.msSinceLastPush?.takeIf { it >= 0L }
+                val resolvedMsSinceLastPush =
+                    when {
+                        recorderPushAge != null && enginePushAge != null -> minOf(recorderPushAge, enginePushAge)
+                        else -> recorderPushAge ?: enginePushAge
+                    }
                 val appState =
                     if (snapshot.launch == RaftBadgeLaunchKind.Cold) {
                         RaftPushDeliveryAppState.ColdStart.wire
@@ -507,6 +645,23 @@ class BadgeAccuracyRecorder(
                         launch = snapshot.launch.wire,
                         syncOk = syncOk,
                         occurredAtMs = occurredAtMs.coerceAtLeast(0L),
+                        appliedComputedAt = resolvedAppliedComputedAt,
+                        serverComputedAt = resolvedServerComputedAt,
+                        versionGapMs = resolvedVersionGapMs,
+                        lastWrittenBadge = resolvedLastWrittenBadge,
+                        msSinceLastPush = resolvedMsSinceLastPush,
+                        staleDroppedAlert = versionedDiagnostics?.staleDroppedAlert,
+                        staleDroppedSync = versionedDiagnostics?.staleDroppedSync,
+                        staleDroppedRetract = versionedDiagnostics?.staleDroppedRetract,
+                        staleDroppedRealtime = versionedDiagnostics?.staleDroppedRealtime,
+                        staleDroppedHttp = versionedDiagnostics?.staleDroppedHttp,
+                        snapshotReadSeq = versionedDiagnostics?.snapshotReadSeq,
+                        localReadSeq = versionedDiagnostics?.localReadSeq,
+                        readSeqBehindServers = versionedDiagnostics?.readSeqBehindServers,
+                        heldServers = versionedDiagnostics?.heldServers,
+                        holdExpired = versionedDiagnostics?.holdExpired,
+                        holdExpiredAgeMs = versionedDiagnostics?.holdExpiredAgeMs,
+                        readSeqRegressed = versionedDiagnostics?.readSeqRegressed,
                     )
                 val kept =
                     persisted.pendingReconciled
@@ -664,6 +819,14 @@ class BadgeAccuracyRecorder(
         val persistedCount = persisted.lastBadgeCount?.coerceAtLeast(0)
         val persistedSource = RaftBadgeSource.fromWire(persisted.lastBadgeSource)
         val persistedSetAt = persisted.lastBadgeSetAtMs
+        val lastWrittenBefore =
+            persisted.lastWrittenBadge?.coerceAtLeast(0)
+                ?: persistedCount?.takeIf { persistedSource != RaftBadgeSource.Alert }
+        val appliedComputedAtBefore =
+            appliedComputedAtProvider?.let { provider ->
+                runCatching { provider() }.getOrDefault(0L).coerceAtLeast(0L)
+            }
+        val lastPushAt = persisted.lastPushBadgeAtMs?.takeIf { it > 0L }
         return if (liveBadge != null) {
             val safeLive = liveBadge.coerceAtLeast(0)
             val changedExternally =
@@ -678,6 +841,9 @@ class BadgeAccuracyRecorder(
                 lastBadgeSetAtMs = if (changedExternally) null else persistedSetAt,
                 persistedSetAtMsBeforeForeground = persistedSetAt,
                 liveBadgeCaptured = true,
+                lastWrittenBadgeBefore = lastWrittenBefore,
+                appliedComputedAtBefore = appliedComputedAtBefore,
+                lastPushBadgeAtMs = lastPushAt,
             )
         } else {
             ForegroundBadgeSnapshot(
@@ -689,6 +855,9 @@ class BadgeAccuracyRecorder(
                 lastBadgeSetAtMs = persistedSetAt,
                 persistedSetAtMsBeforeForeground = persistedSetAt,
                 liveBadgeCaptured = false,
+                lastWrittenBadgeBefore = lastWrittenBefore,
+                appliedComputedAtBefore = appliedComputedAtBefore,
+                lastPushBadgeAtMs = lastPushAt,
             )
         }
     }
@@ -732,6 +901,8 @@ class BadgeAccuracyRecorder(
                 persisted.lastBadgeCount == null &&
                 persisted.lastBadgeSource == null &&
                 persisted.lastBadgeSetAtMs == null &&
+                persisted.lastWrittenBadge == null &&
+                persisted.lastPushBadgeAtMs == null &&
                 persisted.retractedGroups.isEmpty() &&
                 persisted.pushTimestamps.isEmpty() &&
                 persisted.pendingReconciled.isEmpty()
@@ -767,6 +938,9 @@ object RaftBadgeTelemetry {
             },
             liveIconBadgeProvider = {
                 liveIconBadgeOverride?.invoke()
+            },
+            appliedComputedAtProvider = {
+                RaftVersionedBadgeStore.state.value.appliedComputedAt
             },
             emit = { serverId, attrs, occurredAtMs ->
                 RaftClientTraceEvents.emitBadgeReconciled(serverId, attrs, occurredAtMs)
@@ -861,6 +1035,10 @@ object RaftBadgeTelemetry {
         activityTotal: Int,
         syncOk: Boolean,
         occurredAtMs: Long = ProcessRaftDatetimeFoundationOwner.nowEpochMillis(),
+        serverComputedAt: Long? = null,
+        versionedDiagnostics: VersionedBadgeDiagnosticsSnapshot? = null,
+        appliedComputedAtOverride: Long? = null,
+        appliedComputedAtFallback: Long? = null,
     ): Boolean =
         runCatching {
             recorder.onForegroundSyncCompleted(
@@ -868,6 +1046,10 @@ object RaftBadgeTelemetry {
                 activityTotal = activityTotal,
                 syncOk = syncOk,
                 occurredAtMs = occurredAtMs,
+                serverComputedAt = serverComputedAt,
+                versionedDiagnostics = versionedDiagnostics,
+                appliedComputedAtOverride = appliedComputedAtOverride,
+                appliedComputedAtFallback = appliedComputedAtFallback,
             )
         }.getOrDefault(false)
 

@@ -174,6 +174,9 @@ object RealtimeSocketEvents {
     // notifications of a conversation that was read on any device; every client reports whether
     // the user is actively using it.
     const val NotificationRetract = GeneratedRealtimeContract.SocketEvent.NotificationRetract
+    // Versioned badge SSOT (`#proj-notification:#9` / slock#17392): full cross-server badge snapshot
+    // `{ computedAt, total, byServer: [{ serverId, count, readSeq }] }` emitted to `user:<id>`.
+    const val NotificationBadge = GeneratedRealtimeContract.SocketEvent.NotificationBadge
     const val PresenceActivity = "presence:activity"
 
     /**

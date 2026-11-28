@@ -658,4 +658,169 @@ class RaftBadgeTelemetryTest {
             )
         assertEquals(0, emptyTail.unreadCount)
     }
+
+    @Test
+    fun badgeReconciledEmitsAllStep1AllowlistedKeysAndMeasuresIosNseGapAndVersionGapBounds() {
+        val store = FakePreferenceStore()
+        var now = 1_700_000_000_000L
+        var foreground = false
+        var preForegroundAppliedComputedAt = 1_700_000_000_000L
+        val emitted = mutableListOf<EmittedBadgeEvent>()
+        val recorder =
+            BadgeAccuracyRecorder(
+                preferenceStore = store,
+                nowEpochMillis = { now },
+                privacyMode = MutableStateFlow(RaftPrivacyMode.Off),
+                isForeground = { foreground },
+                isTransportReady = { true },
+                deviceContextProvider = { RaftPushDeliveryDeviceContext("apple", "18.4") },
+                appliedComputedAtProvider = { preForegroundAppliedComputedAt },
+                emit = { serverId, attrs, occurredAtMs ->
+                    emitted += EmittedBadgeEvent(serverId, attrs, occurredAtMs)
+                },
+            )
+        recorder.onSignedIn("user-1", "server-1")
+
+        // App previously wrote badge = 2 via realtime notification:badge.
+        recorder.recordBadgeSet(count = 2, source = RaftBadgeSource.Realtime, setAtMs = now - 60_000L)
+
+        // While asleep, iOS SpringBoard updated the OS icon badge to 6 via APNs alert (no NSE).
+        val alertAtMs = now - 8_000L
+        foreground = true
+        recorder.noteLiveIconBadgeBeforeForeground(count = 6)
+        recorder.onProcessVisibilityChanged(true)
+        recorder.enrichForegroundSnapshotFromDeliveredAlert(badge = 6, alertAtMs = alertAtMs)
+
+        // GET /api/me/badge completes at server_computed_at = +4_500 ms ahead of pre-reconcile appliedComputedAt.
+        now += 500L
+        preForegroundAppliedComputedAt = 1_700_000_004_500L // Simulates engine updating before telemetry call!
+        val diagnostics =
+            VersionedBadgeDiagnosticsSnapshot(
+                appliedComputedAt = 1_700_000_004_500L,
+                serverComputedAt = 1_700_000_004_500L,
+                lastWrittenBadge = 3,
+                msSinceLastPush = 25_000L,
+                staleDroppedAlert = 1,
+                staleDroppedSync = 2,
+                staleDroppedRetract = 3,
+                staleDroppedRealtime = 4,
+                staleDroppedHttp = 5,
+                snapshotReadSeq = 40L,
+                localReadSeq = 42L,
+                readSeqBehindServers = 1,
+                heldServers = 2,
+                holdExpired = 1,
+                holdExpiredAgeMs = 30_250L,
+                readSeqRegressed = 1,
+            )
+        assertTrue(
+            recorder.onForegroundSyncCompleted(
+                serverId = "server-1",
+                activityTotal = 3,
+                syncOk = true,
+                occurredAtMs = now,
+                serverComputedAt = 1_700_000_004_500L,
+                versionedDiagnostics = diagnostics,
+            )
+        )
+
+        assertEquals(1, emitted.size)
+        val attrs = emitted[0].attrs
+        assertEquals(6, attrs["icon_badge_before"]?.jsonPrimitive?.int)
+        assertEquals(2, attrs["last_written_badge"]?.jsonPrimitive?.int, "iOS NSE gap: must reflect last app write (2), not OS alert (6)")
+        assertEquals(3, attrs["activity_total"]?.jsonPrimitive?.int)
+        assertEquals(3, attrs["delta"]?.jsonPrimitive?.int)
+        assertEquals("alert", attrs["last_badge_source"]?.jsonPrimitive?.content)
+        assertEquals(8_500L, attrs["ms_since_last_push"]?.jsonPrimitive?.long, "picks newest push age (delivered alert 8.5s ago)")
+        assertEquals(1_700_000_000_000L, attrs["applied_computed_at"]?.jsonPrimitive?.long, "captured at foreground entry before HTTP apply")
+        assertEquals(1_700_000_004_500L, attrs["server_computed_at"]?.jsonPrimitive?.long)
+        assertEquals(4_500L, attrs["version_gap_ms"]?.jsonPrimitive?.long)
+        assertEquals(1, attrs["stale_dropped_alert"]?.jsonPrimitive?.int)
+        assertEquals(2, attrs["stale_dropped_sync"]?.jsonPrimitive?.int)
+        assertEquals(3, attrs["stale_dropped_retract"]?.jsonPrimitive?.int)
+        assertEquals(4, attrs["stale_dropped_realtime"]?.jsonPrimitive?.int)
+        assertEquals(5, attrs["stale_dropped_http"]?.jsonPrimitive?.int)
+        assertEquals(40L, attrs["snapshot_read_seq"]?.jsonPrimitive?.long)
+        assertEquals(42L, attrs["local_read_seq"]?.jsonPrimitive?.long)
+        assertEquals(1, attrs["read_seq_behind_servers"]?.jsonPrimitive?.int)
+        assertEquals(2, attrs["held_servers"]?.jsonPrimitive?.int)
+        assertEquals(1, attrs["hold_expired"]?.jsonPrimitive?.int)
+        assertEquals(30_250L, attrs["hold_expired_age_ms"]?.jsonPrimitive?.long)
+        assertEquals(1, attrs["read_seq_regressed"]?.jsonPrimitive?.int)
+        assertEquals("cold", attrs["launch"]?.jsonPrimitive?.content)
+        assertEquals(true, attrs["sync_ok"]?.jsonPrimitive?.boolean)
+
+        // Second foreground: http last_badge_source, negative version_gap_ms at exact boundary (-86_400_000), and reset counters.
+        recorder.recordBadgeSet(count = 3, source = RaftBadgeSource.Http, setAtMs = now)
+        foreground = false
+        recorder.onProcessVisibilityChanged(false)
+        now += 10_000L
+        preForegroundAppliedComputedAt = 1_700_100_000_000L
+        foreground = true
+        recorder.noteLiveIconBadgeBeforeForeground(count = 3)
+        recorder.onProcessVisibilityChanged(true)
+        assertTrue(
+            recorder.onForegroundSyncCompleted(
+                serverId = "server-1",
+                activityTotal = 3,
+                syncOk = true,
+                occurredAtMs = now,
+                serverComputedAt = 1_700_100_000_000L - RAFT_BADGE_VERSION_GAP_MAX_MILLIS,
+                versionedDiagnostics =
+                    VersionedBadgeDiagnosticsSnapshot(
+                        appliedComputedAt = 1_700_100_000_000L,
+                        serverComputedAt = 1_700_100_000_000L - RAFT_BADGE_VERSION_GAP_MAX_MILLIS,
+                        lastWrittenBadge = 3,
+                        msSinceLastPush = null,
+                        staleDroppedAlert = 0,
+                        staleDroppedSync = 0,
+                        staleDroppedRetract = 0,
+                        staleDroppedRealtime = 0,
+                        staleDroppedHttp = 0,
+                        snapshotReadSeq = 42L,
+                        localReadSeq = 42L,
+                        readSeqBehindServers = 0,
+                        heldServers = 0,
+                        holdExpired = 0,
+                        holdExpiredAgeMs = 0L,
+                        readSeqRegressed = 0,
+                    ),
+            )
+        )
+        assertEquals(2, emitted.size)
+        val warmAttrs = emitted[1].attrs
+        assertEquals("http", warmAttrs["last_badge_source"]?.jsonPrimitive?.content)
+        assertEquals("warm", warmAttrs["launch"]?.jsonPrimitive?.content)
+        assertEquals(-RAFT_BADGE_VERSION_GAP_MAX_MILLIS, warmAttrs["version_gap_ms"]?.jsonPrimitive?.long)
+        assertEquals(0, warmAttrs["hold_expired"]?.jsonPrimitive?.int)
+        assertEquals(0, warmAttrs["stale_dropped_http"]?.jsonPrimitive?.int)
+
+        // Third foreground: version_gap_ms outside ±86,400,000 ms MUST be omitted (never clamped) and realtime source works.
+        recorder.recordBadgeSet(count = 1, source = RaftBadgeSource.Realtime, setAtMs = now)
+        foreground = false
+        recorder.onProcessVisibilityChanged(false)
+        now += 5_000L
+        preForegroundAppliedComputedAt = 1_700_000_000_000L
+        foreground = true
+        recorder.noteLiveIconBadgeBeforeForeground(count = 1)
+        recorder.onProcessVisibilityChanged(true)
+        assertTrue(
+            recorder.onForegroundSyncCompleted(
+                serverId = "server-1",
+                activityTotal = 1,
+                syncOk = true,
+                occurredAtMs = now,
+                serverComputedAt = 1_700_000_000_000L + RAFT_BADGE_VERSION_GAP_MAX_MILLIS + 1L,
+            )
+        )
+        assertEquals(3, emitted.size)
+        val thirdAttrs = emitted[2].attrs
+        assertEquals("realtime", thirdAttrs["last_badge_source"]?.jsonPrimitive?.content)
+        assertNull(thirdAttrs["version_gap_ms"], "out-of-range version_gap_ms (> 86_400_000) must be omitted")
+        assertNull(computeStrictBadgeVersionGapMs(serverComputedAt = 1_000L, appliedComputedAt = 1_000L + RAFT_BADGE_VERSION_GAP_MAX_MILLIS + 1L))
+        assertEquals(RaftBadgeSource.Http, raftBadgeSourceFromAppBridgeWire(RAFT_APP_BADGE_SOURCE_VERSIONED_HTTP))
+        assertEquals(RaftBadgeSource.Realtime, raftBadgeSourceFromAppBridgeWire(RAFT_APP_BADGE_SOURCE_VERSIONED_REALTIME))
+        assertEquals(RaftBadgeSource.App, raftBadgeSourceFromAppBridgeWire(RAFT_APP_BADGE_SOURCE_VERSIONED_APP))
+        assertEquals(RaftBadgeSource.App, raftBadgeSourceFromAppBridgeWire(AppBadgeSource.ACTIVITY_UNREAD_SUMMARY.wire))
+    }
 }

@@ -4594,7 +4594,7 @@ internal class RaftBridgeModule(
                     if (source != build.raft.app.data.AppBadgeSource.UNKNOWN.wire) {
                         build.raft.app.data.RaftBadgeTelemetry.recordBadgeSet(
                             count = count,
-                            source = build.raft.app.data.RaftBadgeSource.App,
+                            source = build.raft.app.data.raftBadgeSourceFromAppBridgeWire(source),
                         )
                     }
                 }

@@ -115,6 +115,7 @@ enum GeneratedRealtimeContract {
         static let mobilePlacesUpdated = "mobile_places:updated"
         static let notificationPush = "notification:push"
         static let notificationRetract = "notification:retract"
+        static let notificationBadge = "notification:badge"
         static let jointInvitesChanged = "joint-invites:changed"
         static let permissionUpdatesChanged = "permission-updates:changed"
         static let seatJoinBlocksChanged = "seat-join-blocks:changed"
@@ -188,6 +189,7 @@ enum GeneratedRealtimeContract {
             SocketEvent.mobilePlacesUpdated,
             SocketEvent.notificationPush,
             SocketEvent.notificationRetract,
+            SocketEvent.notificationBadge,
             SocketEvent.jointInvitesChanged,
             SocketEvent.permissionUpdatesChanged,
             SocketEvent.seatJoinBlocksChanged,
