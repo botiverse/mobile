@@ -998,11 +998,16 @@ object RaftVersionedBadgeStore {
     fun applyFullSnapshot(
         snapshot: RaftVersionedBadgeSnapshot,
         source: RaftVersionedBadgeSource,
-        nowMs: Long = ProcessRaftDatetimeFoundationOwner.nowEpochMillis(),
+        nowMs: Long? = null,
     ): VersionedBadgeApplyResult =
         runCatching {
             val target = engine()
-            val result = target.applyFullSnapshot(snapshot = snapshot, source = source, nowMs = nowMs)
+            val result =
+                if (nowMs != null) {
+                    target.applyFullSnapshot(snapshot = snapshot, source = source, nowMs = nowMs)
+                } else {
+                    target.applyFullSnapshot(snapshot = snapshot, source = source)
+                }
             _state.value = target.state.value
             result
         }.getOrElse {
@@ -1021,11 +1026,16 @@ object RaftVersionedBadgeStore {
     fun applySingleServerTerm(
         term: RaftSingleServerBadgeTerm,
         source: RaftVersionedBadgeSource,
-        nowMs: Long = ProcessRaftDatetimeFoundationOwner.nowEpochMillis(),
+        nowMs: Long? = null,
     ): VersionedBadgeApplyResult =
         runCatching {
             val target = engine()
-            val result = target.applySingleServerTerm(term = term, source = source, nowMs = nowMs)
+            val result =
+                if (nowMs != null) {
+                    target.applySingleServerTerm(term = term, source = source, nowMs = nowMs)
+                } else {
+                    target.applySingleServerTerm(term = term, source = source)
+                }
             _state.value = target.state.value
             result
         }.getOrElse {
@@ -1045,18 +1055,27 @@ object RaftVersionedBadgeStore {
         newLocalCount: Int,
         readSeq: Long? = null,
         isTimeOnlyAction: Boolean = false,
-        nowMs: Long = ProcessRaftDatetimeFoundationOwner.nowEpochMillis(),
+        nowMs: Long? = null,
     ): VersionedBadgePublicState =
         runCatching {
             val target = engine()
             val updated =
-                target.recordLocalLoweringWrite(
-                    serverId = serverId,
-                    newLocalCount = newLocalCount,
-                    readSeq = readSeq,
-                    isTimeOnlyAction = isTimeOnlyAction,
-                    nowMs = nowMs,
-                )
+                if (nowMs != null) {
+                    target.recordLocalLoweringWrite(
+                        serverId = serverId,
+                        newLocalCount = newLocalCount,
+                        readSeq = readSeq,
+                        isTimeOnlyAction = isTimeOnlyAction,
+                        nowMs = nowMs,
+                    )
+                } else {
+                    target.recordLocalLoweringWrite(
+                        serverId = serverId,
+                        newLocalCount = newLocalCount,
+                        readSeq = readSeq,
+                        isTimeOnlyAction = isTimeOnlyAction,
+                    )
+                }
             _state.value = updated
             updated
         }.getOrElse { _state.value }
@@ -1064,21 +1083,31 @@ object RaftVersionedBadgeStore {
     fun recordObservedReadSeq(
         serverId: String,
         readSeq: Long,
-        nowMs: Long = ProcessRaftDatetimeFoundationOwner.nowEpochMillis(),
+        nowMs: Long? = null,
     ): VersionedBadgePublicState =
         runCatching {
             val target = engine()
-            val updated = target.recordObservedReadSeq(serverId = serverId, readSeq = readSeq, nowMs = nowMs)
+            val updated =
+                if (nowMs != null) {
+                    target.recordObservedReadSeq(serverId = serverId, readSeq = readSeq, nowMs = nowMs)
+                } else {
+                    target.recordObservedReadSeq(serverId = serverId, readSeq = readSeq)
+                }
             _state.value = updated
             updated
         }.getOrElse { _state.value }
 
     fun expireHoldsIfDue(
-        nowMs: Long = ProcessRaftDatetimeFoundationOwner.nowEpochMillis(),
+        nowMs: Long? = null,
     ): List<ExpiredBadgeHold> =
         runCatching {
             val target = engine()
-            val expired = target.expireHoldsIfDue(nowMs = nowMs)
+            val expired =
+                if (nowMs != null) {
+                    target.expireHoldsIfDue(nowMs = nowMs)
+                } else {
+                    target.expireHoldsIfDue()
+                }
             _state.value = target.state.value
             expired
         }.getOrDefault(emptyList())
@@ -1101,17 +1130,24 @@ object RaftVersionedBadgeStore {
 
     fun diagnosticsSnapshot(
         activeServerId: String? = null,
-        nowMs: Long = ProcessRaftDatetimeFoundationOwner.nowEpochMillis(),
+        nowMs: Long? = null,
         resetCounters: Boolean = false,
     ): VersionedBadgeDiagnosticsSnapshot =
         runCatching {
             val target = engine()
             val snapshot =
-                target.diagnosticsSnapshot(
-                    activeServerId = activeServerId,
-                    nowMs = nowMs,
-                    resetCounters = resetCounters,
-                )
+                if (nowMs != null) {
+                    target.diagnosticsSnapshot(
+                        activeServerId = activeServerId,
+                        nowMs = nowMs,
+                        resetCounters = resetCounters,
+                    )
+                } else {
+                    target.diagnosticsSnapshot(
+                        activeServerId = activeServerId,
+                        resetCounters = resetCounters,
+                    )
+                }
             _state.value = target.state.value
             snapshot
         }.getOrElse {
