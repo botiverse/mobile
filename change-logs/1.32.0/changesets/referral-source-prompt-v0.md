@@ -3,6 +3,7 @@ type: added
 area: ui
 platforms: [android, ios, desktop]
 rollout: flag
+pull_request: 6101
 ---
 
 ## zh-CN
