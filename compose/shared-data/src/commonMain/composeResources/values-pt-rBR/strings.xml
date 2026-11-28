@@ -7358,4 +7358,21 @@
     <string name="channel_add_members_remove_from_list">Remover %1$s da lista</string>
     <string name="channel_add_members_submit_one">Adicionar %1$d membro</string>
     <string name="channel_add_members_submit_other">Adicionar %1$d membros</string>
+    <string name="artifacts_attachment_more">Mais ações para %1$s</string>
+    <string name="artifacts_attachment_download">Baixar</string>
+    <string name="artifacts_attachment_save">Salvar como Artifact</string>
+    <string name="artifacts_attachment_saved_as">Salvo como Artifact</string>
+    <string name="artifacts_attachment_saved_as_unavailable">Salvo como Artifact</string>
+    <string name="artifacts_attachment_saved_as_unavailable_named">%1$s salvo como Artifact</string>
+    <string name="artifacts_attachment_saved_toast">Salvo como Artifact “%1$s”</string>
+    <string name="artifacts_attachment_existing_toast">Já estava salvo como Artifact “%1$s”</string>
+    <string name="artifacts_attachment_already_saved_hidden">Este anexo já está salvo como um Artifact que você não pode ver.</string>
+    <string name="artifacts_attachment_uploading">Espere o envio terminar e salve.</string>
+    <string name="artifacts_attachment_too_large">Este arquivo é grande demais para salvar como Artifact.</string>
+    <string name="artifacts_attachment_not_found">Este anexo não está mais disponível.</string>
+    <string name="artifacts_attachment_save_failed">Não foi possível salvar como Artifact.</string>
+    <string name="artifacts_attachment_saving">Salvando como Artifact…</string>
+    <string name="artifacts_attachment_saving_named">Salvando %1$s como Artifact…</string>
+    <string name="artifacts_attachment_failed_named">%1$s: %2$s</string>
+    <string name="artifacts_attachment_retry">Tentar de novo</string>
 </resources>

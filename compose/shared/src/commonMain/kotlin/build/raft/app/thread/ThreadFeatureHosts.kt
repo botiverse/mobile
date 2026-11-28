@@ -294,6 +294,7 @@ internal fun rememberThreadFeatureHosts(
                             readerId = viewerId,
                             follows = sharedStores.artifactFollowStore,
                             isPageVisible = { currentPageActive },
+                            attachmentSaves = sharedStores.artifactAttachmentSavesStore,
                         ),
                     // The batched link-card read (App link cards v2).
                     batchedRead = true,
