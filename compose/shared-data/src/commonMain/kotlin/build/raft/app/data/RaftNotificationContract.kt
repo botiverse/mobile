@@ -475,6 +475,9 @@ const val RAFT_PRESENCE_ACTIVITY_EVENT = "presence:activity"
 /** Server -> the reader's sockets: a conversation was read (contract §5). */
 const val RAFT_NOTIFICATION_RETRACT_EVENT = "notification:retract"
 
+/** Server -> the user's sockets: authoritative versioned cross-server badge snapshot (slock#17392). */
+const val RAFT_NOTIFICATION_BADGE_EVENT = "notification:badge"
+
 /** Clients re-send `presence:activity` this often while connected. */
 const val RAFT_PRESENCE_HEARTBEAT_MILLIS: Long = 60_000L
 

@@ -226,6 +226,15 @@ private class RealtimeGuardedSinkRegistration(
         feedbackUnreadSink = sink
     }
 
+    // `notification:badge` (slock#17392 / `#proj-notification:#9`): authoritative full cross-server
+    // versioned badge snapshot sent to `user:<id>` (no top-level serverId). Process entry only so
+    // the versioned badge SSOT updates once under the verified account grant even with zero shells.
+    private var notificationBadgeSink: ((principalId: String, event: build.raft.app.model.NotificationBadgeUpdated) -> Unit)? = null
+
+    fun installNotificationBadgeSink(sink: (principalId: String, event: build.raft.app.model.NotificationBadgeUpdated) -> Unit) {
+        notificationBadgeSink = sink
+    }
+
     // `actor:updated` comes on the grant's server socket (a joint channel room): it patches the joint-actor
     // row of that server. Process entry only, like the profile sink.
     private var actorUpdatedSink: ((serverId: String, event: build.raft.app.model.ActorUpdated) -> Unit)? = null
@@ -458,6 +467,9 @@ private class RealtimeGuardedSinkRegistration(
             }
             if (acceptedEvent is ProductFeedbackUnreadUpdated) {
                 feedbackUnreadSink?.invoke(grant.principalId, acceptedEvent)
+            }
+            if (acceptedEvent is build.raft.app.model.NotificationBadgeUpdated) {
+                notificationBadgeSink?.invoke(grant.principalId, acceptedEvent)
             }
             // `link_card.operation_changed` goes to the viewer's room on this server: a card following
             // that operation reads its status again (RaftLinkCardOperationHints).

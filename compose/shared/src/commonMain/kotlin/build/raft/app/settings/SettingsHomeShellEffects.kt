@@ -171,45 +171,58 @@ internal fun appShellBadgeEmissionFlow(
     useActivityProjection: Boolean,
     readyServerId: String?,
     serverActivityExpectedOwner: ReadReceiptOwner?,
+    versionedBadgeFlow: Flow<build.raft.app.data.VersionedBadgePublicState> =
+        MutableStateFlow(build.raft.app.data.VersionedBadgePublicState()),
 ): Flow<AppShellBadgeEmission> =
     combine(
         homeBadgeFlow.distinctUntilChanged(),
         activityUnreadSummaryFlow,
         notificationLevelsFlow,
         foregroundReconcileEpochFlow,
-    ) { (fallback, serverActivityUnread), activityUnreadSummary, notificationLevelsByServer, _ ->
-        val currentServerCount =
-            if (useActivityProjection && activityUnreadSummary.hasValue) {
-                activityUnreadSummary.totalUnreadCount
+        versionedBadgeFlow.distinctUntilChanged(),
+    ) { (fallback, serverActivityUnread), activityUnreadSummary, notificationLevelsByServer, reconcileEpoch, versionedBadge ->
+        val emission =
+            if (useActivityProjection && versionedBadge.hasFullSnapshot) {
+                AppShellBadgeEmission(
+                    count = versionedBadge.effectiveTotal.coerceAtLeast(0),
+                    source = build.raft.app.data.raftAppBadgeSourceWire(versionedBadge.lastSource),
+                    isStale = false,
+                )
             } else {
-                fallback.count
+                val currentServerCount =
+                    if (useActivityProjection && activityUnreadSummary.hasValue) {
+                        activityUnreadSummary.totalUnreadCount
+                    } else {
+                        fallback.count
+                    }
+                AppShellBadgeEmission(
+                    count =
+                        build.raft.app.data.raftAppBadgeAcrossServers(
+                            currentServerId = readyServerId,
+                            currentServerCount = currentServerCount,
+                            otherServerCounts = serverActivityUnread.countsForAccountOf(serverActivityExpectedOwner),
+                            serverPushMuted = serverActivityUnread.serverPushMutedForAccountOf(serverActivityExpectedOwner),
+                            levels =
+                                notificationLevelsByServer
+                                    .filterValues { it.serverLevelKnown }
+                                    .mapValues { it.value.server }
+                        ),
+                    source =
+                        if (useActivityProjection && activityUnreadSummary.hasValue) {
+                            build.raft.app.data.AppBadgeSource.ACTIVITY_UNREAD_SUMMARY.wire
+                        } else {
+                            fallback.source.wire
+                        },
+                    isStale =
+                        if (useActivityProjection && activityUnreadSummary.hasValue) {
+                            activityUnreadSummary.freshness != build.raft.app.data.ActivityUnreadSummaryFreshness.Fresh
+                        } else {
+                            fallback.isStale
+                        }
+                )
             }
-        AppShellBadgeEmission(
-            count =
-                build.raft.app.data.raftAppBadgeAcrossServers(
-                    currentServerId = readyServerId,
-                    currentServerCount = currentServerCount,
-                    otherServerCounts = serverActivityUnread.countsForAccountOf(serverActivityExpectedOwner),
-                    serverPushMuted = serverActivityUnread.serverPushMutedForAccountOf(serverActivityExpectedOwner),
-                    levels =
-                        notificationLevelsByServer
-                            .filterValues { it.serverLevelKnown }
-                            .mapValues { it.value.server }
-                ),
-            source =
-                if (useActivityProjection && activityUnreadSummary.hasValue) {
-                    build.raft.app.data.AppBadgeSource.ACTIVITY_UNREAD_SUMMARY.wire
-                } else {
-                    fallback.source.wire
-                },
-            isStale =
-                if (useActivityProjection && activityUnreadSummary.hasValue) {
-                    activityUnreadSummary.freshness != build.raft.app.data.ActivityUnreadSummaryFreshness.Fresh
-                } else {
-                    fallback.isStale
-                }
-        )
-    }
+        emission to reconcileEpoch
+    }.distinctUntilChanged().map { it.first }
 
 // Moved verbatim out of RaftAppShellReadyContent, which hit the JVM 64 KB method size limit.
 @Composable
@@ -274,6 +287,7 @@ internal fun AppShellNotificationBadgeEffects(
             useActivityProjection = authoritativeHomeStartAllowed && readySession != null,
             readyServerId = readyServerId,
             serverActivityExpectedOwner = serverActivityExpectedOwner,
+            versionedBadgeFlow = build.raft.app.data.RaftVersionedBadgeStore.state,
         ).collect { emission ->
             bridge.appBadge(
                 count = emission.count,

@@ -80,11 +80,13 @@ import build.raft.app.model.NotificationAccountSettingsChanged
 import build.raft.app.model.NotificationLevelChanged
 import build.raft.app.model.NotificationNoticeReceived
 import build.raft.app.model.NotificationRetracted
+import build.raft.app.model.NotificationBadgeUpdated
 import build.raft.app.data.RaftNotificationLevelSetting
 import build.raft.app.data.parseRaftNotificationAccountSettingsObject
 import build.raft.app.data.parseRaftNotificationRetractObject
 import build.raft.app.data.parseRaftNotificationRouteObject
 import build.raft.app.data.parseRaftNotificationLocalizationObject
+import build.raft.app.data.parseRaftVersionedBadgeSnapshotObject
 import build.raft.app.model.MessageType
 import build.raft.app.model.MessageUpdated
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
@@ -517,6 +519,8 @@ class RealtimeEventMapper(
                         throughSeq = retract.throughSeq
                     )
                 }
+            RealtimeSocketEvents.NotificationBadge ->
+                parseRaftVersionedBadgeSnapshotObject(element)?.let(::NotificationBadgeUpdated)
             RealtimeSocketEvents.PinnedUpdated ->
                 decodeOrNull(PinnedUpdatedDto.serializer(), element)?.toDomain(diagnosticsLogger)
             RealtimeSocketEvents.NotificationPush ->

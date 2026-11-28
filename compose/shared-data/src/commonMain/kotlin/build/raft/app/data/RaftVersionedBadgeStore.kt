@@ -58,6 +58,7 @@ enum class RaftVersionedBadgeSource(val wire: String) {
 }
 
 /** One per-server term of a full versioned badge snapshot (`#proj-notification:#9` §2). */
+@Serializable
 data class RaftServerBadgeTerm(
     val serverId: String,
     val count: Int,
@@ -71,6 +72,7 @@ data class RaftServerBadgeTerm(
 }
 
 /** Full cross-server badge snapshot (`GET /api/me/badge` and realtime `notification:badge`). */
+@Serializable
 data class RaftVersionedBadgeSnapshot(
     val computedAt: Long,
     val total: Int,
@@ -161,6 +163,8 @@ data class VersionedBadgePublicState(
     val effectiveByServer: Map<String, Int> = emptyMap(),
     val appliedComputedAt: Long = 0L,
     val heldServerCount: Int = 0,
+    val earliestHoldExpiryMillis: Long? = null,
+    val lastSource: RaftBadgeSource? = null,
 )
 
 /** Structured Step 1 telemetry snapshot aligned with `mobile.badge.reconciled` (`#proj-notification:#9` §8). */
@@ -212,6 +216,11 @@ fun parseRaftVersionedBadgeSnapshot(bodyText: String): RaftVersionedBadgeSnapsho
     val root =
         runCatching { versionedBadgeJson.parseToJsonElement(trimmed) }.getOrNull() as? JsonObject
             ?: return null
+    return parseRaftVersionedBadgeSnapshotObject(root)
+}
+
+/** Strict parser for an already-parsed JSON object representing a full versioned badge snapshot. */
+fun parseRaftVersionedBadgeSnapshotObject(root: JsonObject): RaftVersionedBadgeSnapshot? {
     val computedAt = root["computedAt"].strictJsonLongOrNull()?.takeIf { it > 0L } ?: return null
     val total = root["total"].strictJsonNonNegativeIntOrNull() ?: return null
     val byServerArray = root["byServer"] as? JsonArray ?: return null
@@ -356,6 +365,7 @@ internal data class PersistedVersionedBadgeState(
     val lastAppliedComputedAt: Long = 0L,
     val lastWrittenBadge: Int? = null,
     val lastPushAppliedAtMs: Long? = null,
+    val lastSource: String? = null,
     val servers: Map<String, PersistedServerBadgeState> = emptyMap(),
 )
 
@@ -388,6 +398,7 @@ class VersionedBadgeEngine(
     private var lastAppliedComputedAt = 0L
     private var lastWrittenBadge: Int? = null
     private var lastPushAppliedAtMs: Long? = null
+    private var lastSource: RaftBadgeSource? = null
     private val servers = LinkedHashMap<String, ServerBadgeState>()
 
     private val staleDroppedBySource = mutableMapOf<RaftVersionedBadgeSource, Int>()
@@ -471,6 +482,7 @@ class VersionedBadgeEngine(
 
             if (anyUpdated) {
                 lastAppliedComputedAt = maxOf(lastAppliedComputedAt, snapshot.computedAt)
+                lastSource = source.toBadgeSource()
             }
 
             val effectiveByServer = snapshotEffectiveByServerLocked()
@@ -552,6 +564,7 @@ class VersionedBadgeEngine(
                     hold = nextHold,
                 )
             lastAppliedComputedAt = maxOf(lastAppliedComputedAt, term.computedAt)
+            lastSource = source.toBadgeSource()
             if (
                 source == RaftVersionedBadgeSource.Alert ||
                 source == RaftVersionedBadgeSource.Sync ||
@@ -657,6 +670,7 @@ class VersionedBadgeEngine(
                     localReadSeq = nextLocalReadSeq,
                     hold = nextHold,
                 )
+            lastSource = RaftBadgeSource.App
             persistLocked()
             publishStateLocked()
             _state.value
@@ -801,6 +815,12 @@ class VersionedBadgeEngine(
             lastMembershipComputedAt
         }
 
+    fun earliestHoldExpiryMillis(): Long? =
+        synchronized(lock) {
+            ensureLoadedLocked()
+            earliestHoldExpiryMillisLocked()
+        }
+
     private fun resolveFullSnapshotCountAndHold(
         existing: ServerBadgeState?,
         incomingCount: Int,
@@ -875,6 +895,9 @@ class VersionedBadgeEngine(
     private fun countHeldServersLocked(): Int =
         servers.values.count { it.hold != null }
 
+    private fun earliestHoldExpiryMillisLocked(): Long? =
+        servers.values.mapNotNull { it.hold?.expiresAtMs }.minOrNull()
+
     private fun snapshotEffectiveByServerLocked(): Map<String, Int> {
         if (servers.isEmpty()) return emptyMap()
         val result = LinkedHashMap<String, Int>(servers.size)
@@ -891,6 +914,7 @@ class VersionedBadgeEngine(
         lastAppliedComputedAt = 0L
         lastWrittenBadge = null
         lastPushAppliedAtMs = null
+        lastSource = null
         servers.clear()
         staleDroppedBySource.clear()
         holdExpiredCount = 0
@@ -910,6 +934,8 @@ class VersionedBadgeEngine(
                 effectiveByServer = effectiveByServer,
                 appliedComputedAt = lastAppliedComputedAt,
                 heldServerCount = countHeldServersLocked(),
+                earliestHoldExpiryMillis = earliestHoldExpiryMillisLocked(),
+                lastSource = lastSource,
             )
         _state.value = next
         onStatePublished?.invoke(next)
@@ -930,6 +956,7 @@ class VersionedBadgeEngine(
         lastAppliedComputedAt = decoded.lastAppliedComputedAt.coerceAtLeast(0L)
         lastWrittenBadge = decoded.lastWrittenBadge?.coerceAtLeast(0)
         lastPushAppliedAtMs = decoded.lastPushAppliedAtMs?.coerceAtLeast(0L)
+        lastSource = RaftBadgeSource.fromWire(decoded.lastSource)
         servers.clear()
         for ((rawId, persistedServer) in decoded.servers) {
             val cleanId = rawId.trim()
@@ -948,6 +975,7 @@ class VersionedBadgeEngine(
                 lastAppliedComputedAt == 0L &&
                 lastWrittenBadge == null &&
                 lastPushAppliedAtMs == null &&
+                lastSource == null &&
                 servers.isEmpty()
             ) {
                 preferenceStore.putString(prefKey, null)
@@ -962,6 +990,7 @@ class VersionedBadgeEngine(
                     lastAppliedComputedAt = lastAppliedComputedAt,
                     lastWrittenBadge = lastWrittenBadge,
                     lastPushAppliedAtMs = lastPushAppliedAtMs,
+                    lastSource = lastSource?.wire,
                     servers = servers.mapValues { (_, state) -> PersistedServerBadgeState.fromDomain(state) },
                 )
             preferenceStore.putString(
@@ -1111,6 +1140,9 @@ object RaftVersionedBadgeStore {
             _state.value = target.state.value
             expired
         }.getOrDefault(emptyList())
+
+    fun earliestHoldExpiryMillis(): Long? =
+        runCatching { engine().earliestHoldExpiryMillis() }.getOrNull()
 
     fun onSignedIn(accountId: String?) {
         runCatching {

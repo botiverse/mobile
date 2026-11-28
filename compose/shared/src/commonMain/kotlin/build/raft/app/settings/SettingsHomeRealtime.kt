@@ -97,6 +97,7 @@ internal fun RealtimeEvent.performanceMarkerName(): String =
         is build.raft.app.model.NotificationLevelChanged -> "notification_level_changed"
         is build.raft.app.model.NotificationAccountSettingsChanged -> "notification_account_settings_changed"
         is build.raft.app.model.NotificationRetracted -> "notification_retract"
+        is build.raft.app.model.NotificationBadgeUpdated -> "notification_badge"
         is build.raft.app.model.NotificationNoticeReceived -> "notification_notice"
     }
 
@@ -153,6 +154,7 @@ internal fun RealtimeEvent.performanceMarkerPhase(): String =
         is build.raft.app.model.LinkCardChanged -> "realtime_content_apply"
         is NotificationPushReceived,
         is build.raft.app.model.NotificationNoticeReceived,
+        is build.raft.app.model.NotificationBadgeUpdated,
         is build.raft.app.model.NotificationRetracted -> "realtime_notification_apply"
     }
 

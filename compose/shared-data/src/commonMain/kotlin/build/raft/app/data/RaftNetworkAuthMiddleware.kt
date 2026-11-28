@@ -36,6 +36,7 @@ import build.raft.app.model.ServerId
         expectedAuthority: RaftExpectedAuthBinding? = null,
         caller: String = "shared_network",
         capturedServerScope: RaftCapturedServerScope? = null,
+        requireServerId: Boolean = true,
         block: suspend (RaftAuthenticatedRequestContext) -> HomeNetworkResponse
     ): HomeNetworkResponse {
         val session = sessionStore.readSession()
@@ -47,7 +48,12 @@ import build.raft.app.model.ServerId
         ) {
             return authorityChangedResponse()
         }
-        val serverId = (serverIdOverride?.value ?: capturedServerScope?.serverId?.value ?: session.currentServerId).orEmpty()
+        val serverId =
+            if (requireServerId) {
+                (serverIdOverride?.value ?: capturedServerScope?.serverId?.value ?: session.currentServerId).orEmpty()
+            } else {
+                ""
+            }
         if (
             expectedAuthority != null &&
                 !session.matchesExpectedAuthority(
@@ -58,7 +64,7 @@ import build.raft.app.model.ServerId
         ) {
             return authorityChangedResponse()
         }
-        if (session.accessToken.isBlank() || serverId.isBlank()) {
+        if (session.accessToken.isBlank() || (requireServerId && serverId.isBlank())) {
             return sessionExpiredResponse()
         }
 
@@ -113,7 +119,7 @@ import build.raft.app.model.ServerId
         if (refreshed.user.id.trim() != session.user.id.trim()) {
             return authorityChangedResponse()
         }
-        if (refreshed.accessToken.isBlank() || retryServerId.isBlank()) {
+        if (refreshed.accessToken.isBlank() || (requireServerId && retryServerId.isBlank())) {
             return first.asSessionExpired()
         }
 

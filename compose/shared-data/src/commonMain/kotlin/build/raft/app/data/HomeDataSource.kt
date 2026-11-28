@@ -401,9 +401,10 @@ class SharedHomeDataSource(
         // Thread notification level changes are thread follow/unfollow frames (`slock #16474`):
         // while Home is hidden they may change which Agent Lounges are listed or followed-thread unread.
         is build.raft.app.model.NotificationLevelChanged -> scope == "thread"
-        // Account settings and retractions change no Home row; the platform tray handles them.
+        // Account settings, retractions, and badge snapshots change no Home row; dedicated owners handle them.
         is build.raft.app.model.NotificationAccountSettingsChanged,
         is build.raft.app.model.NotificationRetracted,
+        is build.raft.app.model.NotificationBadgeUpdated,
         is build.raft.app.model.NotificationNoticeReceived -> false
         is RealtimeRefreshRequired ->
             this.scope == RealtimeRefreshScope.Home ||

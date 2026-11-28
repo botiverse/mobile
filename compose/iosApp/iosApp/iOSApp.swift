@@ -77,10 +77,28 @@ private enum RaftIosPushDeliveryObservability {
 final class RaftIosBadgeTelemetryBridge: NSObject {
     @objc(recordAppBadgeSet:)
     static func recordAppBadgeSet(_ count: Int) {
+        recordAppBadgeSet(count, source: nil)
+    }
+
+    @objc(recordAppBadgeSet:source:)
+    static func recordAppBadgeSet(_ count: Int, source: String?) {
         RaftIosPushHost.noteAuthoritativeAppBadge(count)
+        let normalizedSource = source?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if normalizedSource == "unknown" {
+            return
+        }
+        let telemetrySource: String
+        switch normalizedSource {
+        case "versioned_http", "http":
+            telemetrySource = "http"
+        case "versioned_realtime", "realtime":
+            telemetrySource = "realtime"
+        default:
+            telemetrySource = "app"
+        }
         RaftIosPushDeliveryTraceBridge.shared.recordBadgeSet(
             count: Int32(max(0, count)),
-            source: "app",
+            source: telemetrySource,
             setAtMs: RaftIosPushDeliveryObservability.nowEpochMillis()
         )
     }

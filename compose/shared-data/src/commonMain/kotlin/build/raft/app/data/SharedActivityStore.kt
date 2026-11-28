@@ -5995,11 +5995,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 }
                 if (selected || result is DataResult.Content || result is DataResult.Empty) {
                     val readSeq = (result as? DataResult.Content)?.data?.readSeq
-                    if (serverId != null && readSeq != null && readSeq > 0L) {
+                    if (serverId != null) {
                         RaftVersionedBadgeStore.recordLocalLoweringWrite(
                             serverId = serverId.value,
                             newLocalCount = 0,
-                            readSeq = readSeq,
+                            readSeq = readSeq?.takeIf { it > 0L },
                             isTimeOnlyAction = false,
                         )
                     }
@@ -6137,6 +6137,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         if (confirmed && localDoneMeta != null) {
                             doneReappearTrace.noteCommitted(item.key, item, localDoneMeta)
                         }
+                        recordVersionedBadgeLocalLowering(
+                            serverId = traceServerId,
+                            loweredUnreadCount = item.unreadCount,
+                            isTimeOnlyAction = true,
+                        )
                         onUnreadCountsChanged()
                         if (sameListServer && previous.snapshot != null) {
                             // Web refreshes after a confirmed Done with the hold still armed.
@@ -6149,6 +6154,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                         // done_failed & noteCommitted, and refresh in background.
                         doneReappearTrace.forget(item.key)
                         doneOverlay.confirmAll(overlayOwner, doneGenerations)
+                        recordVersionedBadgeLocalLowering(
+                            serverId = traceServerId,
+                            loweredUnreadCount = item.unreadCount,
+                            isTimeOnlyAction = true,
+                        )
                         onUnreadCountsChanged()
                         if (sameListServer && previous.snapshot != null) {
                             load(refresh = true, pullRefresh = false, backgroundRefresh = true, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
@@ -6317,11 +6327,21 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 when {
                     result is DataResult.Content -> {
                         doneOverlay.confirmAll(overlayOwner, doneGenerations)
+                        recordVersionedBadgeLocalLowering(
+                            serverId = targetServerId,
+                            loweredUnreadCount = item.unreadCount,
+                            isTimeOnlyAction = true,
+                        )
                         onUnreadCountsChanged()
                     }
                     result?.isDoneTargetGone404() == true -> {
                         ownActivityRequests.forget(clientRequestId)
                         doneOverlay.confirmAll(overlayOwner, doneGenerations)
+                        recordVersionedBadgeLocalLowering(
+                            serverId = targetServerId,
+                            loweredUnreadCount = item.unreadCount,
+                            isTimeOnlyAction = true,
+                        )
                         onUnreadCountsChanged()
                         if (sameServer && previous.snapshot != null) {
                             load(refresh = true, pullRefresh = false, backgroundRefresh = true, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
@@ -6522,6 +6542,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 if (result.isAcceptedThreadFollowMutation()) HomeThreadUnfollowPhase.Confirmed else HomeThreadUnfollowPhase.Restored
             )
             if (result.isAcceptedThreadFollowMutation()) {
+                val targetServerId = intent.listOwnerServerId ?: previous.ownerServerId ?: previous.snapshot?.server?.id?.value
+                recordVersionedBadgeLocalLowering(
+                    serverId = targetServerId,
+                    loweredUnreadCount = currentItem.unreadCount,
+                    isTimeOnlyAction = true,
+                )
                 onUnreadCountsChanged()
                 // The mutation response is the server acknowledgement for
                 // this explicit user action.  A later Activity refresh (or
@@ -6780,12 +6806,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     onUnreadCountsChanged()
                     // No coordinator: this answer is the read ack (web `markRead` -> `noteLocalReadAck`).
                     val readSeq = (result as? DataResult.Content)?.data?.readSeq
-                    if (serverId != null && readSeq != null && readSeq > 0L) {
-                        RaftVersionedBadgeStore.recordObservedReadSeq(
-                            serverId = serverId.value,
-                            readSeq = readSeq,
-                        )
-                    }
+                    recordVersionedBadgeLocalLowering(
+                        serverId = serverId?.value,
+                        loweredUnreadCount = item.unreadCount,
+                        readSeq = readSeq,
+                        isTimeOnlyAction = false,
+                    )
                     if (serverId != null && serverId.value == _state.value.ownerServerId) {
                         val ackSeq = (result as? DataResult.Content)?.data?.maxReadSeq
                         // The read ack: an answer the server computed before it does not bring the unread back.
@@ -6794,6 +6820,48 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     }
                 }
             }
+        }
+    }
+
+    private fun recordVersionedBadgeLocalLowering(
+        serverId: String?,
+        loweredUnreadCount: Int,
+        readSeq: Long? = null,
+        isTimeOnlyAction: Boolean = false,
+    ) {
+        val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val badgeState = RaftVersionedBadgeStore.state.value
+        val cleanReadSeq = readSeq?.takeIf { it > 0L }
+        if (badgeState.hasFullSnapshot && loweredUnreadCount > 0) {
+            val currentServerCount = badgeState.effectiveByServer[cleanServerId]
+            if (currentServerCount != null && currentServerCount > 0) {
+                val currentState = _state.value
+                val nextCount =
+                    if (
+                        currentState.selectedFilter == InboxFilter.All &&
+                        currentState.ownerServerId == cleanServerId &&
+                        currentState.snapshot != null
+                    ) {
+                        minOf(currentServerCount, currentState.snapshot.totalUnreadCount.coerceAtLeast(0))
+                    } else {
+                        (currentServerCount - loweredUnreadCount).coerceAtLeast(0)
+                    }
+                if (nextCount < currentServerCount) {
+                    RaftVersionedBadgeStore.recordLocalLoweringWrite(
+                        serverId = cleanServerId,
+                        newLocalCount = nextCount,
+                        readSeq = cleanReadSeq,
+                        isTimeOnlyAction = isTimeOnlyAction,
+                    )
+                    return
+                }
+            }
+        }
+        if (cleanReadSeq != null) {
+            RaftVersionedBadgeStore.recordObservedReadSeq(
+                serverId = cleanServerId,
+                readSeq = cleanReadSeq,
+            )
         }
     }
 

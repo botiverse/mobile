@@ -133,6 +133,7 @@ object GeneratedRealtimeContract {
         const val MobilePlacesUpdated = "mobile_places:updated"
         const val NotificationPush = "notification:push"
         const val NotificationRetract = "notification:retract"
+        const val NotificationBadge = "notification:badge"
         const val JointInvitesChanged = "joint-invites:changed"
         const val PermissionUpdatesChanged = "permission-updates:changed"
         const val SeatJoinBlocksChanged = "seat-join-blocks:changed"
@@ -206,6 +207,7 @@ object GeneratedRealtimeContract {
             MobilePlacesUpdated,
             NotificationPush,
             NotificationRetract,
+            NotificationBadge,
             JointInvitesChanged,
             PermissionUpdatesChanged,
             SeatJoinBlocksChanged,

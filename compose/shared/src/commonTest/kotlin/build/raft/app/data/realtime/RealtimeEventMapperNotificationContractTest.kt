@@ -4,6 +4,7 @@ import build.raft.app.data.RaftNotificationRoute
 import build.raft.app.data.parseRaftNotificationRoute
 import build.raft.app.model.ChannelId
 import build.raft.app.model.NotificationAccountSettingsChanged
+import build.raft.app.model.NotificationBadgeUpdated
 import build.raft.app.model.NotificationLevelChanged
 import build.raft.app.model.NotificationNoticeReceived
 import build.raft.app.model.NotificationPushReceived
@@ -123,6 +124,29 @@ class RealtimeEventMapperNotificationContractTest {
             )
         assertNull(all.throughSeq)
         assertNull(mapper.map(RealtimeSocketEvents.NotificationRetract, """{"serverId":"s1","conversationId":"c1"}"""))
+    }
+
+    @Test
+    fun notificationBadgeMapsValidFullSnapshotAndRejectsMalformedPayloads() {
+        val mapped =
+            assertIs<NotificationBadgeUpdated>(
+                mapper.map(
+                    RealtimeSocketEvents.NotificationBadge,
+                    """{"computedAt":1700000001234,"total":5,"byServer":[{"serverId":"s1","count":2,"readSeq":10},{"serverId":"s2","count":3,"readSeq":0}]}"""
+                )
+            )
+        assertEquals(1700000001234L, mapped.snapshot.computedAt)
+        assertEquals(5, mapped.snapshot.total)
+        assertEquals(2, mapped.snapshot.byServer.size)
+        assertEquals("s1", mapped.snapshot.byServer[0].serverId)
+        assertEquals(2, mapped.snapshot.byServer[0].count)
+        assertEquals(10L, mapped.snapshot.byServer[0].readSeq)
+
+        // Malformed payloads fail closed.
+        assertNull(mapper.map(RealtimeSocketEvents.NotificationBadge, """{"computedAt":"1700000001234","total":5,"byServer":[]}"""))
+        assertNull(mapper.map(RealtimeSocketEvents.NotificationBadge, """{"computedAt":1700000001234,"total":-1,"byServer":[]}"""))
+        assertNull(mapper.map(RealtimeSocketEvents.NotificationBadge, """{"computedAt":1700000001234,"total":1,"byServer":[{"serverId":"s1","count":1.5,"readSeq":0}]}"""))
+        assertNull(mapper.map(RealtimeSocketEvents.NotificationBadge, """{"computedAt":1700000001234,"total":1}"""))
     }
 
     @Test
