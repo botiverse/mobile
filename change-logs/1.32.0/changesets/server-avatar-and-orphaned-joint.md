@@ -3,6 +3,7 @@ type: added
 area: settings
 platforms: [android, ios, desktop]
 rollout: full
+pull_request: 6097
 ---
 
 ## zh-CN
