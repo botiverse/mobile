@@ -417,6 +417,8 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
  * missing evaluates false; non-last-known).
  */
 @RaftCoreInternalApi const val REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY: String = "referral_source_prompt_v0"
+
+/**
  * Human pixel avatar builder (botiverse/slock `packages/shared/src/featureFlags.ts`
  * `HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY`, web `serverFeatureFlags.ts` `humanAvatarBuilder`):
  * per server, default OFF (unresolved or missing evaluates false; non-last-known). When ON,
@@ -959,6 +961,8 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isReferralSourcePromptEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY)
+
+    /**
      * Human pixel avatar builder gate (botiverse/slock `HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY`):
      * per server, default OFF (unresolved or missing evaluates false; non-last-known).
      */
