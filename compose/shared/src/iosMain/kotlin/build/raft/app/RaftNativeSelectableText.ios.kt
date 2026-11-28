@@ -128,6 +128,7 @@ private fun raftSelectableUITextView(): UITextView =
         setEditable(false)
         setSelectable(true)
         setScrollEnabled(false)
+        setScrollsToTop(false)
         textContainerInset = UIEdgeInsetsMake(0.0, 0.0, 0.0, 0.0)
         textContainer.lineFragmentPadding = 0.0
         // The opaque surface colour is applied in UIKitView's update (see the caller);

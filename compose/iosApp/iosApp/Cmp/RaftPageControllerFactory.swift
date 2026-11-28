@@ -167,6 +167,11 @@ import shared
         container.raftToastAvoidanceActiveHook = { active in
             page.setToastAvoidanceActive(active: active)
         }
+        // iOS status-bar tap scroll-to-top (raft-design #1496): closes open pull-down and scrolls
+        // the active open conversation (channel, DM, reply thread, or task) back to its top.
+        container.raftStatusBarScrollToTopHook = {
+            _ = page.triggerStatusBarScrollToTop()
+        }
         return container
     }
 
@@ -223,5 +228,15 @@ private final class RaftPageListener: NSObject, RaftIosPageListener {
 
     func onDarkThemeResolved(dark: Bool) {
         controller?.raftSetDarkTheme(dark)
+    }
+
+    func onStatusBarScrollToTopAvailableChanged(available: Bool) {
+        if Thread.isMainThread {
+            controller?.raftSetStatusBarScrollToTopAvailable(available)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.controller?.raftSetStatusBarScrollToTopAvailable(available)
+            }
+        }
     }
 }

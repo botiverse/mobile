@@ -101,6 +101,19 @@ NS_ASSUME_NONNULL_BEGIN
  */
 @property (nonatomic, copy, nullable) void (^raftToastAvoidanceActiveHook)(BOOL active);
 
+/**
+ * Host -> page: triggered when the user taps the iOS status bar while this page has an active
+ * open conversation (raft-design #1496 `conversation.md`). Set by `RaftPageControllerFactory`.
+ */
+@property (nonatomic, copy, nullable) void (^raftStatusBarScrollToTopHook)(void);
+
+/**
+ * Invisible `UIScrollView` installed behind Compose content so UIKit's status-bar tap gesture
+ * routes through `-scrollViewShouldScrollToTop:` when an open conversation is active on this
+ * page. Exposed for unit tests.
+ */
+@property (nonatomic, readonly, nullable) UIScrollView *raftStatusBarScrollToTopTrapView;
+
 /** Whether the system interactive pop gesture should be enabled when this page is top. */
 - (BOOL)raftShouldEnableSystemInteractivePopGesture;
 
@@ -116,6 +129,12 @@ NS_ASSUME_NONNULL_BEGIN
  * light mode (Space, Quest) and Raft Yellow / Bots light blue are light frames.
  */
 - (void)raftSetDarkTheme:(BOOL)dark;
+
+/**
+ * Page -> host: whether this page currently has an active open conversation that handles an iOS
+ * status-bar tap scroll-to-top gesture (raft-design #1496 `conversation.md`).
+ */
+- (void)raftSetStatusBarScrollToTopAvailable:(BOOL)available;
 
 /** Dormant A4 bridge: prepare/commit/cancel. Only this page's own bridge module may call it. */
 - (NSDictionary *)raftAdaptiveNavigation:(NSDictionary *)params;

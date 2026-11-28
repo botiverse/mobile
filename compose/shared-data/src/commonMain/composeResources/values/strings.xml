@@ -2419,6 +2419,7 @@
     <string name="task_legacy_unknown_channel">unknown</string>
     <string name="task_conversation_search">Search in task</string>
     <string name="task_conversation_view_in_channel">View in channel</string>
+    <string name="task_head_back_to_top">Back to the top</string>
     <string name="task_head_status">Status</string>
     <string name="task_head_assignee">Assignee</string>
     <string name="task_head_source">Source</string>

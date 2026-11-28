@@ -55,6 +55,7 @@ enum class RaftLucideIconName(val wireName: String) {
     ChevronLeft("chevron-left"),
     ChevronRight("chevron-right"),
     ChevronUp("chevron-up"),
+    ChevronsUp("chevrons-up"),
     ChevronsUpDown("chevrons-up-down"),
     Circle("circle"),
     CircleArrowUp("circle-arrow-up"),

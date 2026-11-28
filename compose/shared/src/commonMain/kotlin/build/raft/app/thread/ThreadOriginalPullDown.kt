@@ -9,9 +9,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -27,6 +27,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.EmptyRaftAgentStatusResolver
+import build.raft.app.PullDownBackToTopButton
 import build.raft.app.RaftAgentStatusResolver
 import build.raft.app.RaftRelativeTimestampText
 import build.raft.app.RaftTimestampDisplayGroup
@@ -65,30 +67,34 @@ import build.raft.app.withRaftFontWeight
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
+import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftPullDownPanel
-import build.raft.designsystem.components.RaftTextLink
+import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.gesture.rememberRaftBackSwipeDismiss
 import build.raft.designsystem.motion.RaftMotion
 import build.raft.designsystem.motion.rememberRaftReducedMotion
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.tokens.RaftRadius
 
 /*
  * Reply thread head task summary and pull-down of the first message and its tasks
  * (web botiverse/slock #17200: `threadTaskSummary.ts`, `useThreadOriginalPanel.ts`,
- * `ThreadOriginalPullDown.tsx`).
+ * `ThreadOriginalPullDown.tsx`; raft-design #1496).
  *
  * Once the thread's first message has scrolled out of view, the head subtitle summarizes
  * its tasks ("2 tasks · 1 waiting on you", or "All tasks done") and the title carries a
  * chevron that pulls the first message (3 lines) and its folded task list down over the
- * replies via [RaftPullDownPanel], keeping "Jump to this message" for scroll-to-top.
+ * replies via [RaftPullDownPanel]. Tapping the message preview block or the sender-row
+ * `chevrons-up` button closes the panel and jumps to the original message.
  */
 
 internal const val ThreadHeaderTaskSummaryTestTag = "thread-header-task-summary"
 internal const val ThreadHeaderTaskWaitingTestTag = "thread-header-task-waiting"
 internal const val ThreadHeaderTitleChevronTestTag = "thread-title-chevron"
 internal const val ThreadOriginalPullDownTestTag = "thread-original-pull-down"
+internal const val ThreadOriginalPullDownMessageTestTag = "thread-original-pull-down-message"
 internal const val ThreadOriginalPullDownTextTestTag = "thread-original-pull-down-text"
 internal const val ThreadOriginalPullDownTasksTestTag = "thread-original-pull-down-tasks"
 internal const val ThreadOriginalPullDownEmptyTestTag = "thread-original-pull-down-empty"
@@ -495,6 +501,13 @@ internal fun ThreadOriginalPullDown(
         }
     val authorKind = origin.authorKind.projectedMemberKindOrNull()
     val backSwipeDismiss = rememberRaftBackSwipeDismiss(enabled = state.isOpen, onDismiss = { state.close() })
+    val jumpLabel = stringResource(Res.string.thread_header_jump_to_original)
+    val jumpToOriginal = {
+        if (state.close()) {
+            onJumpToOriginal()
+        }
+    }
+    val messageShape = RoundedCornerShape(RaftRadius.Control)
 
     RaftPullDownPanel(
         open = state.isOpen,
@@ -511,12 +524,24 @@ internal fun ThreadOriginalPullDown(
                 Modifier
                     .fillMaxWidth()
                     .raftSafeAreaHorizontalPadding()
-                    .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp)
+                    .padding(top = 8.dp, bottom = 12.dp)
                     .testTag(ThreadOriginalPullDownTestTag),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .clip(messageShape)
+                        .raftClickable(
+                            onClick = jumpToOriginal,
+                            onClickLabel = jumpLabel,
+                            shape = messageShape,
+                            tier = RaftHoverTier.Subtle,
+                        )
+                        .testTag(ThreadOriginalPullDownMessageTestTag)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Box(modifier = Modifier.padding(top = 2.dp)) {
@@ -535,26 +560,37 @@ internal fun ThreadOriginalPullDown(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RaftText(
-                            text = senderName,
-                            modifier = Modifier.weight(1f, fill = false).alignByBaseline(),
-                            style = typography.callout.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (origin.timestampLabel.isNotBlank()) {
-                            RaftRelativeTimestampText(
-                                value = origin.timestampLabel,
-                                modifier = Modifier.alignByBaseline(),
-                                displayGroup = RaftTimestampDisplayGroup.Conversation,
-                                style = typography.monoMeta,
-                                color = colors.foregroundHint,
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            RaftText(
+                                text = senderName,
+                                modifier = Modifier.weight(1f, fill = false).alignByBaseline(),
+                                style = typography.callout.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.foreground,
                                 maxLines = 1,
-                                toggleEnabled = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                            if (origin.timestampLabel.isNotBlank()) {
+                                RaftRelativeTimestampText(
+                                    value = origin.timestampLabel,
+                                    modifier = Modifier.alignByBaseline(),
+                                    displayGroup = RaftTimestampDisplayGroup.Conversation,
+                                    style = typography.monoMeta,
+                                    color = colors.foregroundHint,
+                                    maxLines = 1,
+                                    toggleEnabled = false,
+                                )
+                            }
                         }
+                        PullDownBackToTopButton(
+                            label = jumpLabel,
+                            testTag = ThreadOriginalPullDownJumpTestTag,
+                            onClick = jumpToOriginal,
+                        )
                     }
                     if (previewAnnotated != null) {
                         RaftText(
@@ -578,35 +614,24 @@ internal fun ThreadOriginalPullDown(
                         onOpenTask(taskId)
                     },
                     foldDone = true,
-                    modifier = Modifier.fillMaxWidth().testTag(ThreadOriginalPullDownTasksTestTag),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .testTag(ThreadOriginalPullDownTasksTestTag),
                 )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (tasks.isEmpty()) {
-                    RaftText(
-                        text = stringResource(Res.string.thread_header_original_no_tasks),
-                        modifier = Modifier.weight(1f).testTag(ThreadOriginalPullDownEmptyTestTag),
-                        style = typography.caption,
-                        color = colors.foregroundHint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
-                RaftTextLink(
-                    text = stringResource(Res.string.thread_header_jump_to_original),
-                    onClick = {
-                        state.close()
-                        onJumpToOriginal()
-                    },
-                    modifier = Modifier.testTag(ThreadOriginalPullDownJumpTestTag),
+            } else {
+                RaftText(
+                    text = stringResource(Res.string.thread_header_original_no_tasks),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .testTag(ThreadOriginalPullDownEmptyTestTag),
                     style = typography.caption,
+                    color = colors.foregroundHint,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

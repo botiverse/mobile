@@ -95,7 +95,9 @@ import build.raft.app.members.EmptyRaftMemberAvatarResolver
 import build.raft.app.members.EmptyRaftMemberModelLabelResolver
 import build.raft.app.shell.LocalRaftProfileColumn
 import build.raft.app.LocalTaskConversationHeadRow
+import build.raft.app.LocalTaskHeadPullDownBackToTop
 import build.raft.app.MemberDetailIdentity
+import build.raft.app.cmp.RaftStatusBarScrollToTopHandler
 import build.raft.app.RaftAdaptiveDetailCloseRequest
 import build.raft.app.RaftAgentStatusResolver
 import build.raft.app.RaftAppSpacing
@@ -938,6 +940,28 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
         }
     val threadHeaderScrollToTopRequestState = remember(threadInstanceKey) { mutableStateOf(0) }
     var threadHeaderScrollToTopRequest by threadHeaderScrollToTopRequestState
+    // iOS status-bar tap scroll-to-top (raft-design #1496 `conversation.md`): scrolls the open
+    // conversation (channel, DM, reply thread, or task) to its top and closes any open pull-down.
+    // No-op on Android and desktop where LocalRaftStatusBarScrollToTopRegistry is null.
+    val statusBarScrollToTopEnabled =
+        shouldEnableStatusBarScrollToTop(
+            routeActive = routeActive,
+            sideCardsEnabled = sideCardsEnabled,
+            sideCardsCovering = sideCards.anyOpen && !sideCardsBeside,
+            selectedTab = selectedTab,
+            activeModal = activeModal,
+            renderEarlyLoadingShell = renderEarlyLoadingShell,
+            renderAccessRetry = renderAccessRetry,
+            timelineStatus = timelineSlice.status,
+        )
+    RaftStatusBarScrollToTopHandler(
+        enabled = statusBarScrollToTopEnabled,
+        key = threadInstanceKey,
+    ) {
+        originalPullController.state.close()
+        data.taskConversationHead?.closeFloat()
+        threadHeaderScrollToTopRequest += 1
+    }
     val renderThreadTabContent: @Composable (RaftThreadTab, Modifier, Boolean) -> Unit =
         { tab, contentModifier, tabActive ->
             val activeDraftRecords by composerDraftPersistSlice.activeDraftRecordsState.collectAsState()
@@ -1462,7 +1486,11 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                 // (rootModifier).
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     Column(Modifier.fillMaxSize()) { threadTabContent() }
-                    data.taskConversationFloat?.invoke()
+                    CompositionLocalProvider(
+                        LocalTaskHeadPullDownBackToTop provides { threadHeaderScrollToTopRequest += 1 },
+                    ) {
+                        data.taskConversationFloat?.invoke()
+                    }
                 }
             } else {
                 threadTabContent()
@@ -1886,6 +1914,32 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
         }
             }
         )
+}
+
+/**
+ * Whether an open conversation (channel, DM, reply thread, or task) is actively visible and
+ * should handle an iOS status-bar tap scroll-to-top gesture (raft-design #1496 `conversation.md`).
+ */
+internal fun shouldEnableStatusBarScrollToTop(
+    routeActive: Boolean,
+    sideCardsEnabled: Boolean,
+    sideCardsCovering: Boolean,
+    selectedTab: RaftThreadTab,
+    activeModal: String?,
+    renderEarlyLoadingShell: Boolean,
+    renderAccessRetry: Boolean,
+    timelineStatus: String,
+): Boolean {
+    if (!routeActive) return false
+    if (activeModal != null) return false
+    if (renderEarlyLoadingShell || renderAccessRetry) return false
+    if (timelineStatus == "error" || timelineStatus == "no_permission") return false
+    if (sideCardsEnabled) {
+        if (sideCardsCovering) return false
+    } else if (selectedTab != RaftThreadTab.Chat) {
+        return false
+    }
+    return true
 }
 
 @Composable

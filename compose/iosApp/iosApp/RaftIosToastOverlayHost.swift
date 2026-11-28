@@ -33,6 +33,22 @@ private final class RaftIosToastOverlayRootViewController: UIViewController {
         contentController.didMove(toParent: self)
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // Keep Compose's internal scroll views in the transparent toast overlay window out of
+        // UIKit's status-bar scroll-to-top resolution so the main window's trap stays unique.
+        Self.disableScrollsToTop(in: view)
+    }
+
+    private static func disableScrollsToTop(in root: UIView) {
+        if let scrollView = root as? UIScrollView, scrollView.scrollsToTop {
+            scrollView.scrollsToTop = false
+        }
+        for subview in root.subviews {
+            disableScrollsToTop(in: subview)
+        }
+    }
+
     override var preferredStatusBarStyle: UIStatusBarStyle {
         topMainViewController()?.preferredStatusBarStyle ?? .default
     }

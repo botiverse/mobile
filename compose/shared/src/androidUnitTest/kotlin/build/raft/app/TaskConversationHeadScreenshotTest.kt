@@ -220,7 +220,13 @@ private fun TaskPhonePage(
                 }
             }
             TaskHeadFloat(scrollState = scrollState, label = "Task #7", reducedMotion = true) {
-                TaskHeadContent(model = HeadModel, onOpenSource = {}, onOpenEarlierDiscussion = {}, initiallyHistoryOpen = historyOpen)
+                TaskHeadContent(
+                    model = HeadModel,
+                    onOpenSource = {},
+                    onOpenEarlierDiscussion = {},
+                    initiallyHistoryOpen = historyOpen,
+                    onBackToTop = { scrollState.closeFloat() },
+                )
             }
         }
         Composer()

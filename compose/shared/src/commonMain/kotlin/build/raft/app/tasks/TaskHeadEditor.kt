@@ -266,6 +266,29 @@ internal fun TaskHeadAddDescriptionButton(onClick: () -> Unit) {
 }
 
 /**
+ * Shared `chevrons-up` icon button used in both the reply-thread pull-down (sender line) and the
+ * task pull-down (title row) to close the pull-down and jump/scroll back to the top
+ * (raft-design #1496). Matches [TaskHeadEditButton]'s Ghost `Sm` styling and widened 44dp touch
+ * target.
+ */
+@Composable
+internal fun PullDownBackToTopButton(
+    label: String,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    RaftIconButton(
+        onClick = onClick,
+        tooltip = label,
+        variant = RaftButtonVariant.Ghost,
+        size = RaftIconButtonSize.Sm,
+        modifier = modifier.testTag(testTag),
+        icon = { RaftContentLucideIcon(RaftLucideIconName.ChevronsUp, size = 16.dp) },
+    )
+}
+
+/**
  * The open editor of [TaskHeadEditState.field] in place of the title or the description (web
  * `TaskHeadFieldEditor`). The field takes focus with the caret at the end. The title saves on the
  * keyboard's Done; there is no Shift+Enter or Esc by touch, so Cancel and Save sit under the field

@@ -14,7 +14,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import build.raft.app.cmp.RaftStatusBarScrollToTopHandler
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
@@ -1002,6 +1004,11 @@ internal fun TaskPendingConversationPage(
         Box(Modifier.fillMaxWidth().weight(1f)) {
         Box(Modifier.fillMaxSize().nestedScroll(headScrollState.connection)) {
             val pageScroll = rememberScrollState()
+            val pendingScrollScope = rememberCoroutineScope()
+            RaftStatusBarScrollToTopHandler(enabled = true, key = task.id.value) {
+                headScrollState.closeFloat()
+                pendingScrollScope.launch { pageScroll.animateScrollTo(0) }
+            }
             // The head is the top of what scrolls here: in view while any of it is (and before it is measured).
             LaunchedEffect(headScrollState, pageScroll) {
                 snapshotFlow {

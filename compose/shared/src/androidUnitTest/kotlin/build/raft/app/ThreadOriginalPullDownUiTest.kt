@@ -68,6 +68,7 @@ import build.raft.app.thread.ThreadOriginListItemKey
 import build.raft.app.thread.ThreadOriginalPullDown
 import build.raft.app.thread.ThreadOriginalPullDownEmptyTestTag
 import build.raft.app.thread.ThreadOriginalPullDownJumpTestTag
+import build.raft.app.thread.ThreadOriginalPullDownMessageTestTag
 import build.raft.app.thread.ThreadOriginalPullDownTasksTestTag
 import build.raft.app.thread.ThreadOriginalPullDownTestTag
 import build.raft.app.thread.ThreadOriginalPullDownTextTestTag
@@ -363,8 +364,15 @@ class ThreadOriginalPullDownUiTest {
                 assertEquals(0, fallbackTitleClicks)
             }
             onNodeWithTag(ThreadOriginalPullDownTestTag).assertExists()
-            onNodeWithTag(ThreadOriginalPullDownTextTestTag).assertExists()
+            onNodeWithTag(ThreadOriginalPullDownTextTestTag, useUnmergedTree = true).assertExists()
             onNodeWithTag(ThreadOriginalPullDownTasksTestTag).assertExists()
+
+            // Standalone bottom-right text link was removed in favor of the sender-row chevrons-up
+            // icon button and the clickable original message preview block (raft-design #1496).
+            onNodeWithText("Jump to this message").assertDoesNotExist()
+            onNodeWithTag(ThreadOriginalPullDownMessageTestTag).assertExists()
+            onNodeWithTag(ThreadOriginalPullDownJumpTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithContentDescription("Jump to this message", useUnmergedTree = true).assertExists()
 
             // Open tasks visible; Done and Closed folded behind "2 completed".
             onNodeWithText("Ship build", useUnmergedTree = true).assertExists()
@@ -392,14 +400,24 @@ class ThreadOriginalPullDownUiTest {
             }
             onNodeWithTag(ThreadOriginalPullDownTestTag).assertDoesNotExist()
 
-            // Re-open and tap "Jump to this message".
+            // Re-open and tap the sender-row chevrons-up icon button: closes and jumps once.
             onNodeWithTag(ThreadHeaderTitleTestTag, useUnmergedTree = true).performClick()
             waitForIdle()
-            onNodeWithTag(ThreadOriginalPullDownJumpTestTag).performClick()
+            onNodeWithContentDescription("Jump to this message", useUnmergedTree = true).performClick()
             waitForIdle()
             runOnIdle {
                 assertFalse(pullState.isOpen)
                 assertEquals(1, jumps)
+            }
+
+            // Re-open and tap the original message preview block: closes and jumps once.
+            onNodeWithTag(ThreadHeaderTitleTestTag, useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithTag(ThreadOriginalPullDownTextTestTag, useUnmergedTree = true).performClick()
+            waitForIdle()
+            runOnIdle {
+                assertFalse(pullState.isOpen)
+                assertEquals(2, jumps)
             }
         }
 
@@ -419,7 +437,10 @@ class ThreadOriginalPullDownUiTest {
             waitForIdle()
             onNodeWithTag(ThreadOriginalPullDownEmptyTestTag).assertExists()
             onNodeWithText("No tasks from this message yet").assertExists()
-            onNodeWithTag(ThreadOriginalPullDownJumpTestTag).assertExists()
+            onNodeWithText("Jump to this message").assertDoesNotExist()
+            onNodeWithTag(ThreadOriginalPullDownMessageTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithTag(ThreadOriginalPullDownJumpTestTag, useUnmergedTree = true).assertExists()
+            onNodeWithContentDescription("Jump to this message", useUnmergedTree = true).assertExists()
         }
 
     @Test

@@ -75,6 +75,7 @@ callable build.raft.app.cmp.ios.RaftCmpIosTopPage.Companion.*
 callable build.raft.app.cmp.ios.RaftIosPage.*
 callable build.raft.app.cmp.ios.RaftIosPage.Companion.*
 function build.raft.app.cmp.ios.RaftIosPageListener.onDarkThemeResolved
+function build.raft.app.cmp.ios.RaftIosPageListener.onStatusBarScrollToTopAvailableChanged
 callable build.raft.app.cmp.ios.RaftIosPageListener.Companion.*
 callable build.raft.app.cmp.ios.RaftIosToastOverlay.*
 callable build.raft.app.cmp.ios.RaftIosToastOverlay.Companion.*
