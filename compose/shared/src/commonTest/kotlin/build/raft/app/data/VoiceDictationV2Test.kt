@@ -2089,19 +2089,21 @@ class VoiceDictationV2Test {
         ws1.pushText("""{"deck":"done"}""")
         runCurrent()
 
+        // Prompt stays hidden while the user is still reviewing/editing the draft.
+        assertNull(controller.state.value.recentFeedbackTarget)
+
+        val submittedTarget = assertNotNull(controller.reportComposerSubmitted("Ship it."))
         assertEquals(
             VoiceDictationFeedbackTarget(
                 serverId = "srv-1",
                 sessionId = "jti_sent_asis",
                 raw = "Ship it",
                 refined = "Ship it.",
+                sent = "Ship it.",
             ),
-            controller.state.value.recentFeedbackTarget,
+            submittedTarget,
         )
-
-        val submittedTarget = assertNotNull(controller.reportComposerSubmitted("Ship it."))
-        assertEquals("Ship it.", submittedTarget.sent)
-        assertEquals("Ship it.", controller.state.value.recentFeedbackTarget?.sent)
+        assertEquals(submittedTarget, controller.state.value.recentFeedbackTarget)
         assertEquals(1, outcomes.size)
         val first = outcomes.single()
         assertEquals("srv-1", first.serverId)
@@ -2173,6 +2175,16 @@ class VoiceDictationV2Test {
         assertEquals("jti_cleared", outcomes3.single().sessionId)
         assertEquals(true, outcomes3.single().clientMetrics.abandoned)
         assertEquals(false, outcomes3.single().clientMetrics.reRecorded)
+        assertEquals(
+            VoiceDictationFeedbackTarget(
+                serverId = "srv-1",
+                sessionId = "jti_cleared",
+                raw = "wrong words",
+                refined = "wrong words",
+                sent = null,
+            ),
+            c3.state.value.recentFeedbackTarget,
+        )
 
         // 4. Starting a new dictation within 10 s without sending reports abandoned = true, reRecorded = true
         val ws4a = FakeDictationWebSocketSession()
@@ -2208,6 +2220,108 @@ class VoiceDictationV2Test {
         assertEquals(true, outcomes4.single().clientMetrics.reRecorded)
         c4.cancel()
         runCurrent()
+    }
+
+    @Test
+    fun controllerEnforcesFeedbackCooldownEarlySignalsAndChannelSwitchPersistence() = runTest {
+        var fakeNowMs = 10_000_000L
+        val kvStore = InMemoryRaftKeyValueStore()
+        var sessionCounter = 0
+
+        fun newController(): Pair<VoiceDictationV2Controller, ArrayDeque<FakeDictationWebSocketSession>> {
+            val sockets = ArrayDeque<FakeDictationWebSocketSession>()
+            val controller =
+                VoiceDictationV2Controller(
+                    permitApi =
+                        object : VoiceDictationV2PermitApi {
+                            override suspend fun requestPermit(
+                                serverId: String,
+                                language: String?,
+                                channelId: String?,
+                            ): VoiceDictationV2PermitOutcome {
+                                sessionCounter += 1
+                                return defaultPermitOutcome(sessionId = "jti_throttle_$sessionCounter")
+                            }
+                        },
+                    streamConnector =
+                        VoiceDictationV2StreamClient { _, _ ->
+                            FakeDictationWebSocketSession().also { sockets.addLast(it) }
+                        },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeDictationAudioRecorder() },
+                    nowMillis = { fakeNowMs },
+                    privacyModeProvider = { RaftPrivacyMode.Off },
+                    feedbackThrottle =
+                        VoiceDictationFeedbackThrottle(
+                            store = KeyValueVoiceDictationFeedbackThrottleStore(store = kvStore, accountId = "user-1"),
+                            nowMillis = { fakeNowMs },
+                        ),
+                )
+            return controller to sockets
+        }
+
+        suspend fun dictateAndComplete(
+            controller: VoiceDictationV2Controller,
+            sockets: ArrayDeque<FakeDictationWebSocketSession>,
+            text: String,
+        ) {
+            controller.start(serverId = "srv-1", channelId = "chan-1", baseText = "", onComposerUpdate = {})
+            runCurrent()
+            val ws = sockets.removeLast()
+            ws.pushText("""{"deck":"ready"}""")
+            ws.pushText("""{"deck":"text","text":"$text","stable_len":${text.length},"refined":true}""")
+            runCurrent()
+            controller.stop()
+            runCurrent()
+            ws.pushText("""{"deck":"done"}""")
+            runCurrent()
+        }
+
+        val (controller1, sockets1) = newController()
+
+        // 1. First dictation: stays null until sent; sending exposes target.
+        dictateAndComplete(controller1, sockets1, "First message")
+        assertNull(controller1.state.value.recentFeedbackTarget)
+        assertNotNull(controller1.reportComposerSubmitted("First message"))
+        assertEquals("jti_throttle_1", controller1.state.value.recentFeedbackTarget?.sessionId)
+
+        // 2. Untouched auto-dismiss enters soft window (3 dictations or 5 min).
+        controller1.autoDismissFeedbackTarget()
+        assertNull(controller1.state.value.recentFeedbackTarget)
+
+        // Next clean dictation (#1 in soft window) is suppressed.
+        fakeNowMs += 5_000L
+        dictateAndComplete(controller1, sockets1, "Second clean message")
+        assertNull(controller1.reportComposerSubmitted("Second clean message"))
+        assertNull(controller1.state.value.recentFeedbackTarget)
+
+        // Re-record within 10s followed by clean send triggers early once in the soft window.
+        fakeNowMs += 5_000L
+        dictateAndComplete(controller1, sockets1, "Wrong recognition")
+        fakeNowMs += 3_000L
+        dictateAndComplete(controller1, sockets1, "Fixed recognition")
+        val reRecordTarget = assertNotNull(controller1.reportComposerSubmitted("Fixed recognition"))
+        assertEquals("jti_throttle_4", reRecordTarget.sessionId)
+
+        // 3. Successful submit records 15-min hard cooldown while keeping target until clearRecentFeedbackTarget().
+        controller1.recordFeedbackSubmitted()
+        assertNotNull(controller1.state.value.recentFeedbackTarget)
+        controller1.clearRecentFeedbackTarget()
+        assertNull(controller1.state.value.recentFeedbackTarget)
+
+        // 4. Switching channels + creating a new controller preserves hard cooldown in KeyValue store.
+        controller1.onOwnerChanged(serverId = "srv-1", channelId = "chan-2")
+        val (controller2, sockets2) = newController()
+        fakeNowMs += 30_000L
+        dictateAndComplete(controller2, sockets2, "Edited heavily")
+        assertNull(controller2.reportComposerSubmitted("Completely different text"))
+        assertNull(controller2.state.value.recentFeedbackTarget)
+
+        // After 15 minutes, hard cooldown expires and prompts resume.
+        fakeNowMs += VOICE_DICTATION_FEEDBACK_HARD_COOLDOWN_MS
+        dictateAndComplete(controller2, sockets2, "After cooldown")
+        assertNotNull(controller2.reportComposerSubmitted("After cooldown"))
+        assertEquals("jti_throttle_6", controller2.state.value.recentFeedbackTarget?.sessionId)
     }
 
     // -------------------------------------------------------------------------

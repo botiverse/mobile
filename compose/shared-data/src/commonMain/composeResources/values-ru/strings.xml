@@ -7194,6 +7194,7 @@
     <string name="thread_voice_dictation_error_connection_lost">Соединение голосового ввода прервалось. Уже распознанный текст сохранён — попробуйте снова.</string>
     <string name="thread_voice_dictation_error_failed">Не удалось запустить голосовой ввод. Повторите попытку.</string>
     <string name="thread_voice_dictation_feedback_prompt">Как сработал голосовой ввод?</string>
+    <string name="thread_voice_dictation_feedback_good">Полезно</string>
     <string name="thread_voice_dictation_feedback_report">Сообщить о проблеме</string>
     <string name="thread_voice_dictation_feedback_title">Сообщить о проблеме голосового ввода</string>
     <string name="thread_voice_dictation_feedback_note_placeholder">Подробности (необязательно, до 300 символов)</string>

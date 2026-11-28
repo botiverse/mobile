@@ -63,9 +63,11 @@ import build.raft.app.data.RaftVoiceDictationV2PermitApi
 import build.raft.app.data.RaftVoiceFeedbackNetworkApi
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.StoredAuthSession
+import build.raft.app.data.VOICE_DICTATION_FEEDBACK_AUTO_DISMISS_MS
+import build.raft.app.data.VOICE_DICTATION_FEEDBACK_THANKS_DISMISS_MS
 import build.raft.app.data.VoiceDictationButtonGesture
 import build.raft.app.data.VoiceDictationFeedbackRequest
-import build.raft.app.data.VoiceDictationFeedbackTarget
+import build.raft.app.data.VoiceDictationFeedbackThrottle
 import build.raft.app.data.VoiceDictationGestureMode
 import build.raft.app.data.VoiceDictationSessionMode
 import build.raft.app.data.VoiceDictationSessionSummary
@@ -83,6 +85,7 @@ import build.raft.app.data.VoiceDictationV2StreamConnection
 import build.raft.app.data.VoiceDictationV2StreamConnector
 import build.raft.app.data.VoiceFeedbackApi
 import build.raft.app.data.VoiceFeedbackSubmitOutcome
+import build.raft.app.data.createDefaultVoiceDictationFeedbackThrottleStore
 import build.raft.app.data.normalizeVoiceDictationLanguage
 import build.raft.app.data.offsetMinutesAt
 import build.raft.app.data.runCatchingPreservingCancellation
@@ -292,6 +295,36 @@ private object SharedVoiceDictationStreamConnector : VoiceDictationV2StreamConne
 }
 
 /**
+ * Shared low-quota banner dismissal state so the inline [ThreadVoiceDictationNoticeSlot] and
+ * floating [ThreadVoiceDictationFeedbackOverlaySlot] always agree on whether the low-quota banner
+ * is currently displayed.
+ */
+internal class ThreadVoiceDictationLowQuotaDismissState {
+    private var dismissedResetsAt by mutableStateOf<String?>(null)
+    private var dismissedRemaining by mutableStateOf<Int?>(null)
+
+    fun shouldShowLowQuota(state: VoiceDictationV2State): Boolean {
+        if (state.error != null) return false
+        val quota = state.quota ?: return false
+        if (!isVoiceDictationV2QuotaLow(quota = quota, quotaDegraded = state.quotaDegraded)) return false
+        val currentResetsKey = quota.resetsAtIso ?: ""
+        val dismissedForThisWindow =
+            dismissedResetsAt == currentResetsKey &&
+                dismissedRemaining != null &&
+                !(
+                    quota.remainingSeconds <= VOICE_DICTATION_CRITICAL_LOW_QUOTA_SECONDS &&
+                        quota.remainingSeconds < (dismissedRemaining ?: 0)
+                )
+        return !dismissedForThisWindow
+    }
+
+    fun dismiss(quota: VoiceDictationV2Quota?) {
+        dismissedResetsAt = quota?.resetsAtIso ?: ""
+        dismissedRemaining = quota?.remainingSeconds
+    }
+}
+
+/**
  * Conversation-scoped voice dictation host provided to the composer via
  * [LocalThreadVoiceDictationHost].
  */
@@ -307,6 +340,7 @@ internal class ThreadVoiceDictationHost(
     val sampleFeedbackEnabled: Boolean = false,
     val onSubmitFeedback: (suspend (serverId: String, request: VoiceDictationFeedbackRequest) -> VoiceFeedbackSubmitOutcome)? = null,
     val collectContactHints: () -> List<String>? = { null },
+    val lowQuotaDismissState: ThreadVoiceDictationLowQuotaDismissState = ThreadVoiceDictationLowQuotaDismissState(),
 ) {
     fun canShow(composerEditable: Boolean): Boolean =
         canShowComposerVoiceDictation(
@@ -353,6 +387,7 @@ internal fun rememberComposerVoiceDictationHost(
     feedbackApi: VoiceFeedbackApi? = null,
     collectContactHints: () -> List<String>? = { null },
     onSessionTelemetry: ((serverId: String, summary: VoiceDictationSessionSummary) -> Unit)? = null,
+    feedbackThrottle: VoiceDictationFeedbackThrottle? = null,
 ): ThreadVoiceDictationHost {
     val flagRevision by key(serverFeatureFlags) { serverFeatureFlags.snapshotRevision.collectAsState() }
     val effectiveServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
@@ -392,8 +427,15 @@ internal fun rememberComposerVoiceDictationHost(
                 }
             }
         }
+    val resolvedFeedbackThrottle =
+        remember(feedbackThrottle, signedInUserId) {
+            feedbackThrottle
+                ?: VoiceDictationFeedbackThrottle(
+                    store = createDefaultVoiceDictationFeedbackThrottleStore(accountId = signedInUserId),
+                )
+        }
     val controller =
-        remember(permitApi, streamConnector, dictationScope, audioRecorderProvider, feedbackApi) {
+        remember(permitApi, streamConnector, dictationScope, audioRecorderProvider, feedbackApi, resolvedFeedbackThrottle) {
             VoiceDictationV2Controller(
                 permitApi = permitApi,
                 streamConnector = streamConnector,
@@ -415,8 +457,10 @@ internal fun rememberComposerVoiceDictationHost(
                 onSessionTelemetry = { targetServerId, summary ->
                     currentOnSessionTelemetry?.invoke(targetServerId, summary)
                 },
+                feedbackThrottle = resolvedFeedbackThrottle,
             )
         }
+    val lowQuotaDismissState = remember(controller) { ThreadVoiceDictationLowQuotaDismissState() }
 
     DisposableEffect(controller) {
         onDispose { controller.cancel() }
@@ -454,6 +498,7 @@ internal fun rememberComposerVoiceDictationHost(
         submitFeedbackHandler,
         surfaceEditable,
         collectContactHints,
+        lowQuotaDismissState,
     ) {
         val dictationEligible = flagEnabled && surfaceEditable && effectiveServerId != null && signedInUserId != null
         ThreadVoiceDictationHost(
@@ -468,6 +513,7 @@ internal fun rememberComposerVoiceDictationHost(
             sampleFeedbackEnabled = sampleFeedbackEnabled && dictationEligible,
             onSubmitFeedback = submitFeedbackHandler,
             collectContactHints = collectContactHints,
+            lowQuotaDismissState = lowQuotaDismissState,
         )
     }
 }
@@ -568,8 +614,10 @@ internal fun rememberThreadVoiceDictationHost(
 }
 
 /**
- * Renders the composer voice dictation dismissible error or low-quota banner above the composer
- * card when [host] has a notice to show. Emits nothing when idle with no error.
+ * Renders the composer voice dictation dismissible error or low-quota banner inline above the
+ * composer card when [host] has a notice to show. Emits nothing when idle with no error.
+ * Post-dictation feedback is mounted separately via [ThreadVoiceDictationFeedbackOverlaySlot] so
+ * feedback prompts float above the composer with zero layout shift.
  */
 @Composable
 internal fun ThreadVoiceDictationNoticeSlot(
@@ -579,67 +627,75 @@ internal fun ThreadVoiceDictationNoticeSlot(
 ) {
     if (host == null) return
     val state by host.controller.state.collectAsState()
-    val privacyMode by RaftTelemetryPrivacy.state.collectAsState()
     val error = state.error
     val quota = state.quota
-    var dismissedLowQuotaResetsAt by remember(host.controller) { mutableStateOf<String?>(null) }
-    var dismissedLowQuotaRemaining by remember(host.controller) { mutableStateOf<Int?>(null) }
 
     val canShowSurface = host.canShow(composerEditable)
     if (error == null && !canShowSurface) return
 
-    val currentResetsKey = quota?.resetsAtIso ?: ""
-    val dismissedForThisWindow =
-        dismissedLowQuotaResetsAt == currentResetsKey &&
-            dismissedLowQuotaRemaining != null &&
-            !(
-                quota != null &&
-                    quota.remainingSeconds <= VOICE_DICTATION_CRITICAL_LOW_QUOTA_SECONDS &&
-                    quota.remainingSeconds < (dismissedLowQuotaRemaining ?: 0)
-            )
-    val showLowQuota =
-        error == null &&
-            isVoiceDictationV2QuotaLow(quota = quota, quotaDegraded = state.quotaDegraded) &&
-            !dismissedForThisWindow
-
-    val recentFeedbackTarget = state.recentFeedbackTarget
-    val visibleFeedbackTarget =
-        if (
-            canShowSurface &&
-            host.onSubmitFeedback != null &&
-            canShowVoiceDictationFeedbackStrip(
-                recentFeedbackTarget = recentFeedbackTarget,
-                sampleFeedbackEnabled = host.sampleFeedbackEnabled,
-                privacyMode = privacyMode,
-                hasError = error != null,
-                isDictationActive = state.isActive,
-                showLowQuota = showLowQuota,
-            )
-        ) {
-            recentFeedbackTarget
-        } else {
-            null
-        }
-
+    val showLowQuota = host.lowQuotaDismissState.shouldShowLowQuota(state)
     ThreadVoiceDictationNotice(
         error = error,
         quota = quota,
         showLowQuota = showLowQuota,
         onDismissError = host.controller::clearError,
-        onDismissLowQuota = {
-            dismissedLowQuotaResetsAt = currentResetsKey
-            dismissedLowQuotaRemaining = quota?.remainingSeconds
-        },
+        onDismissLowQuota = { host.lowQuotaDismissState.dismiss(quota) },
         modifier = modifier,
-        feedbackTarget = visibleFeedbackTarget,
-        onDismissFeedback = host.controller::dismissFeedbackTarget,
-        onSubmitFeedback = host.onSubmitFeedback,
     )
 }
 
 /**
- * Pure presentation composable for the composer voice dictation warning/info banner and
- * internal-only post-dictation issue strip.
+ * Floating post-dictation feedback overlay slot anchored to the composer frame. Contributes 0 dp
+ * to the composer's layout height so showing, expanding, or dismissing feedback never shifts the
+ * message list.
+ */
+@Composable
+internal fun ThreadVoiceDictationFeedbackOverlaySlot(
+    host: ThreadVoiceDictationHost?,
+    composerEditable: Boolean,
+    composerWidthPx: Int,
+    stackedAbovePx: Int = 0,
+    autoDismissMs: Long = VOICE_DICTATION_FEEDBACK_AUTO_DISMISS_MS,
+    thanksDismissMs: Long = VOICE_DICTATION_FEEDBACK_THANKS_DISMISS_MS,
+) {
+    if (host == null) return
+    val onSubmitFeedback = host.onSubmitFeedback ?: return
+    val state by host.controller.state.collectAsState()
+    val privacyMode by RaftTelemetryPrivacy.state.collectAsState()
+    if (!host.canShow(composerEditable)) return
+
+    val showLowQuota = host.lowQuotaDismissState.shouldShowLowQuota(state)
+    val recentFeedbackTarget = state.recentFeedbackTarget
+    if (
+        !canShowVoiceDictationFeedbackStrip(
+            recentFeedbackTarget = recentFeedbackTarget,
+            sampleFeedbackEnabled = host.sampleFeedbackEnabled,
+            privacyMode = privacyMode,
+            hasError = state.error != null,
+            isDictationActive = state.isActive,
+            showLowQuota = showLowQuota,
+        )
+    ) {
+        return
+    }
+    val target = recentFeedbackTarget ?: return
+    ThreadVoiceDictationFeedbackOverlay(
+        target = target,
+        composerWidthPx = composerWidthPx,
+        stackedAbovePx = stackedAbovePx,
+        onDismiss = host.controller::dismissFeedbackTarget,
+        onAutoDismiss = host.controller::autoDismissFeedbackTarget,
+        onSubmitted = host.controller::recordFeedbackSubmitted,
+        onSavedDismiss = host.controller::clearRecentFeedbackTarget,
+        onPageCoverDismiss = host.controller::clearRecentFeedbackTarget,
+        onSubmit = onSubmitFeedback,
+        autoDismissMs = autoDismissMs,
+        thanksDismissMs = thanksDismissMs,
+    )
+}
+
+/**
+ * Pure presentation composable for the composer voice dictation warning/info banner.
  */
 @Composable
 internal fun ThreadVoiceDictationNotice(
@@ -650,9 +706,6 @@ internal fun ThreadVoiceDictationNotice(
     onDismissLowQuota: () -> Unit,
     modifier: Modifier = Modifier,
     timeContext: RaftTimeContext? = null,
-    feedbackTarget: VoiceDictationFeedbackTarget? = null,
-    onDismissFeedback: (() -> Unit)? = null,
-    onSubmitFeedback: (suspend (serverId: String, request: VoiceDictationFeedbackRequest) -> VoiceFeedbackSubmitOutcome)? = null,
 ) {
     val effectiveTimeContext = currentRaftEffectiveDateTimeContext(timeContext)
     val dismissLabel = stringResource(Res.string.thread_voice_dictation_dismiss_notice)
@@ -692,16 +745,6 @@ internal fun ThreadVoiceDictationNotice(
             onDismiss = onDismissLowQuota,
             dismissLabel = dismissLabel,
             modifier = modifier.testTag(ThreadVoiceDictationQuotaTestTag),
-        )
-        return
-    }
-
-    if (feedbackTarget != null && onDismissFeedback != null && onSubmitFeedback != null) {
-        ThreadVoiceDictationFeedbackStrip(
-            target = feedbackTarget,
-            onDismiss = onDismissFeedback,
-            onSubmit = onSubmitFeedback,
-            modifier = modifier,
         )
     }
 }

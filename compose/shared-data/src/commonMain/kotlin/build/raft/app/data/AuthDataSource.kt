@@ -1519,6 +1519,7 @@ class SharedAuthDataSource(
                 session.rememberSelectedServer(serverSelectionMemory)
             }
             sessionStore.clearSession(reason = "logout", source = "auth_data_source_logout")
+            clearVoiceDictationFeedbackThrottle(accountId = session?.user?.id)
             retireCapturedAvatarOwners(avatarRetirement, source = "logout")
             clearAccountImageCaches(source = "logout")
             clearAccountWebViewStorage(source = "logout")
@@ -1544,6 +1545,7 @@ class SharedAuthDataSource(
         }
         val capture = captureAvatarOwnerRetirement(previous)
         sessionStore.clearSession(reason = reason, source = source)
+        clearVoiceDictationFeedbackThrottle(accountId = previous?.user?.id)
         retireCapturedAvatarOwners(capture, source)
         clearAccountImageCaches(source)
         clearAccountWebViewStorage(source)

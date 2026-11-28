@@ -7194,6 +7194,7 @@
     <string name="thread_voice_dictation_error_connection_lost">語音辨識連線已中斷，已辨識的文字已保留，可以再試一次。</string>
     <string name="thread_voice_dictation_error_failed">語音輸入無法啟動，請再試一次。</string>
     <string name="thread_voice_dictation_feedback_prompt">剛才的語音辨識準確嗎？</string>
+    <string name="thread_voice_dictation_feedback_good">好用</string>
     <string name="thread_voice_dictation_feedback_report">回報問題</string>
     <string name="thread_voice_dictation_feedback_title">回報語音辨識問題</string>
     <string name="thread_voice_dictation_feedback_note_placeholder">補充說明（選填，最多 300 字）</string>

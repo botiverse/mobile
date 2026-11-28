@@ -7195,6 +7195,7 @@
     <string name="thread_voice_dictation_error_connection_lost">语音识别连接已断开，已识别的文字已保留，可以重试。</string>
     <string name="thread_voice_dictation_error_failed">语音输入未能启动，请重试。</string>
     <string name="thread_voice_dictation_feedback_prompt">刚才的语音识别准确吗？</string>
+    <string name="thread_voice_dictation_feedback_good">好用</string>
     <string name="thread_voice_dictation_feedback_report">报告问题</string>
     <string name="thread_voice_dictation_feedback_title">反馈语音识别问题</string>
     <string name="thread_voice_dictation_feedback_note_placeholder">补充说明（可选，最多 300 字）</string>
