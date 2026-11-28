@@ -2878,8 +2878,11 @@
     <string name="home_section_menu_sort_title">Sort</string>
     <string name="home_section_menu_display_title">Display</string>
     <string name="home_section_hide_empty">Hide empty sections</string>
+    <string name="home_section_joined_channels_only">Joined channels only</string>
     <string name="home_section_create_channel">Create channel</string>
     <string name="home_section_empty">No conversations</string>
+    <string name="home_channels_empty">No channels yet</string>
+    <string name="home_channels_empty_joined_only">No joined channels</string>
     <string name="home_section_pinned_empty">Long-press a channel or DM to pin it</string>
     <string name="home_action_add_channel">Add channel</string>
     <string name="home_state_no_servers">No servers available</string>

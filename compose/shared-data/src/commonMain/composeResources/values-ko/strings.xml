@@ -2874,8 +2874,11 @@
     <string name="home_section_menu_sort_title">정렬</string>
     <string name="home_section_menu_display_title">표시</string>
     <string name="home_section_hide_empty">빈 섹션 숨기기</string>
+    <string name="home_section_joined_channels_only">참여한 채널만</string>
     <string name="home_section_create_channel">채널 만들기</string>
     <string name="home_section_empty">대화가 없어요</string>
+    <string name="home_channels_empty">아직 채널이 없어요</string>
+    <string name="home_channels_empty_joined_only">참여한 채널이 없어요</string>
     <string name="home_section_pinned_empty">채널이나 DM을 길게 눌러 고정하세요</string>
     <string name="home_action_add_channel">채널 추가</string>
     <string name="home_state_no_servers">사용할 수 있는 서버가 없어요</string>

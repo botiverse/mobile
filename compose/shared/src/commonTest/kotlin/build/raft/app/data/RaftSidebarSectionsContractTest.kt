@@ -98,6 +98,47 @@ class RaftSidebarSectionsContractTest {
     }
 
     @Test
+    fun joinedChannelsOnlyPreferenceUsesPerServerWebStorageKeyAndDefaultsOff() {
+        val backing = mutableMapOf<String, String?>()
+        val prefs =
+            object : SharedPreferenceStore {
+                override fun getString(key: String): String? = backing[key]
+                override fun putString(key: String, value: String?) {
+                    backing[key] = value
+                }
+            }
+        val store = KeyValueRaftSidebarJoinedChannelsOnlyStore(prefs)
+        assertFalse(store.read("srv-a"))
+        assertFalse(store.read("srv-b"))
+        assertFalse(store.read(""))
+
+        store.write("srv-a", true)
+        assertEquals("true", backing["slock:sidebarJoinedChannelsOnly:srv-a"])
+        assertTrue(store.read("srv-a"))
+        assertFalse(store.read("srv-b"))
+
+        store.write("srv-a", false)
+        assertEquals("false", backing["slock:sidebarJoinedChannelsOnly:srv-a"])
+        assertFalse(store.read("srv-a"))
+
+        // Blank server id is ignored (mirrors web `!serverId` guard).
+        store.write("", true)
+        assertFalse(backing.containsKey("slock:sidebarJoinedChannelsOnly:"))
+
+        val displayStore = RaftDisplayPreferenceStore(defaultStoreProvider = { prefs })
+        assertFalse(displayStore.joinedChannelsOnly("srv-a"))
+        displayStore.setJoinedChannelsOnly("srv-a", true)
+        assertTrue(displayStore.joinedChannelsOnly("srv-a"))
+        assertFalse(displayStore.joinedChannelsOnly("srv-b"))
+        assertEquals("true", backing["slock:sidebarJoinedChannelsOnly:srv-a"])
+
+        // Fresh store reads persisted value back.
+        val reloaded = RaftDisplayPreferenceStore(defaultStoreProvider = { prefs })
+        assertTrue(reloaded.joinedChannelsOnly("srv-a"))
+        assertFalse(reloaded.joinedChannelsOnly("srv-b"))
+    }
+
+    @Test
     fun normalizeCustomSectionsAndPlacementsDeduplicatesByIdentity() {
         val sections =
             normalizeSidebarCustomSections(

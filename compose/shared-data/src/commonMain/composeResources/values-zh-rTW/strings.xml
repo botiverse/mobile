@@ -2874,8 +2874,11 @@
     <string name="home_section_menu_sort_title">排序</string>
     <string name="home_section_menu_display_title">顯示</string>
     <string name="home_section_hide_empty">隱藏空白區段</string>
+    <string name="home_section_joined_channels_only">只顯示已加入</string>
     <string name="home_section_create_channel">建立頻道</string>
     <string name="home_section_empty">沒有對話</string>
+    <string name="home_channels_empty">還沒有頻道</string>
+    <string name="home_channels_empty_joined_only">沒有已加入的頻道</string>
     <string name="home_section_pinned_empty">長按頻道或私訊即可釘選</string>
     <string name="home_action_add_channel">新增頻道</string>
     <string name="home_state_no_servers">沒有可用的伺服器</string>

@@ -2877,8 +2877,11 @@
     <string name="home_section_menu_sort_title">排序</string>
     <string name="home_section_menu_display_title">显示</string>
     <string name="home_section_hide_empty">隐藏空的分区</string>
+    <string name="home_section_joined_channels_only">仅显示已加入</string>
     <string name="home_section_create_channel">创建频道</string>
     <string name="home_section_empty">没有会话</string>
+    <string name="home_channels_empty">还没有频道</string>
+    <string name="home_channels_empty_joined_only">没有已加入的频道</string>
     <string name="home_section_pinned_empty">长按频道或私信即可置顶</string>
     <string name="home_action_add_channel">添加频道</string>
     <string name="home_state_no_servers">没有可用的服务器</string>

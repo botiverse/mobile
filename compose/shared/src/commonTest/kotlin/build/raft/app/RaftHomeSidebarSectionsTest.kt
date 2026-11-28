@@ -382,20 +382,25 @@ class RaftHomeSidebarSectionsTest {
                 sortMode = RaftSidebarSortMode.Manual,
                 hideEmptySections = false,
                 custom = false,
-                canCreateChannel = true
+                canCreateChannel = true,
+                showJoinedChannelsOnlyOption = true,
+                joinedChannelsOnly = true,
             )
         assertEquals(
             listOf(
                 "sort:manual" to false,
                 "sort:recent" to false,
                 "sort:az" to false,
-                "toggle-hide-empty" to true,
+                "toggle-joined-only" to true,
+                "toggle-hide-empty" to false,
                 "create-channel" to true,
                 "create" to true,
             ),
             channels.map { it.id to it.dividerBefore }
         )
-        assertEquals(listOf("sort:manual"), channels.filter { it.checked }.map { it.id })
+        assertEquals(listOf("sort:manual", "toggle-joined-only"), channels.filter { it.checked }.map { it.id })
+        assertEquals("Display", channels.single { it.id == "toggle-joined-only" }.groupLabel)
+        assertEquals(null, channels.single { it.id == "toggle-hide-empty" }.groupLabel)
 
         val externalWithCreate =
             raftHomeSectionMenuItems(
@@ -521,5 +526,37 @@ class RaftHomeSidebarSectionsTest {
         assertEquals("mark-read" to "Mark as Read", readItem(unread, gatesOn = true, directMessage = true))
         assertEquals("mark-read" to "Mark as Read", readItem(unread.copy(joined = false), gatesOn = true))
         assertEquals("mark-unread" to "Mark as Unread", readItem(RaftHomeConversationItem(id = "c-2", name = "two"), gatesOn = true))
+    }
+
+    @Test
+    fun joinedChannelsOnlyFiltersUnjoinedRegularAndSlackChannelsButKeepsExternalMemberChannels() {
+        val joinedRegular = RaftHomeConversationItem(id = "c-joined", name = "general", kind = "channel", joined = true)
+        val unjoinedRegular = RaftHomeConversationItem(id = "c-unjoined", name = "random", kind = "channel", joined = false)
+        assertEquals(
+            listOf("c-joined", "c-unjoined"),
+            filterHomeSidebarRegularChannels(listOf(joinedRegular, unjoinedRegular), joinedChannelsOnly = false).map { it.id }
+        )
+        assertEquals(
+            listOf("c-joined"),
+            filterHomeSidebarRegularChannels(listOf(joinedRegular, unjoinedRegular), joinedChannelsOnly = true).map { it.id }
+        )
+
+        val unjoinedJoint = RaftHomeConversationItem(id = "ext-joint", name = "partner", kind = "joint", joined = false)
+        val unjoinedExternalRelation =
+            RaftHomeConversationItem(id = "ext-guest", name = "guest-room", kind = "channel", joined = false, hasExternalRelation = true)
+        val unjoinedSlack =
+            RaftHomeConversationItem(id = "ext-slack-unjoined", name = "slack-feed", kind = "channel", joined = false, bridgeProvider = "slack")
+        val joinedSlack =
+            RaftHomeConversationItem(id = "ext-slack-joined", name = "slack-team", kind = "channel", joined = true, bridgeProvider = "slack")
+        val externalChannels = listOf(unjoinedJoint, unjoinedExternalRelation, unjoinedSlack, joinedSlack)
+
+        assertEquals(
+            listOf("ext-joint", "ext-guest", "ext-slack-unjoined", "ext-slack-joined"),
+            filterHomeSidebarExternalChannels(externalChannels, joinedChannelsOnly = false).map { it.id }
+        )
+        assertEquals(
+            listOf("ext-joint", "ext-guest", "ext-slack-joined"),
+            filterHomeSidebarExternalChannels(externalChannels, joinedChannelsOnly = true).map { it.id }
+        )
     }
 }
