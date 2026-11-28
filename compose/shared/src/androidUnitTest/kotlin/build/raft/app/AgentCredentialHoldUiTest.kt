@@ -10,7 +10,9 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AgentDetailSummary
 import build.raft.app.data.AppLocale
@@ -32,6 +34,7 @@ import build.raft.app.resources.StringDesc
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -193,10 +196,38 @@ class AgentCredentialHoldUiTest {
                     untilMs = untilMs,
                     since = nowMs - 60_000L,
                 )
+            var retries = 0
             showHero(
                 state = live(AgentStatus.Working, "Running tests", "running_command", runtime = "claude", deliveryHold = quota, nowMs = nowMs),
                 summary = summary("working", "Running tests", "running_command", runtime = "claude", deliveryHold = quota),
-                onRetry = {},
+                onRetry = { retries += 1 },
+                showActivityDetail = true,
+                timeContext = clock,
+            )
+            onNodeWithText("Can't respond: Claude Code usage limit reached, until 14:05").assertExists()
+            onAllNodesWithTag(AgentStatusRetryTestTags.Retry).assertCountEquals(1)
+            onNodeWithTag(AgentStatusRetryTestTags.Retry).performClick()
+            waitForIdle()
+            assertEquals(1, retries)
+        }
+
+    @Test
+    fun deliveryHoldQuotaExhaustedHidesRetryForNonManagers() =
+        runRobolectricComposeUiTest {
+            val nowMs = 1_795_424_400_000L
+            val untilMs = 1_795_442_700_000L
+            val clock = RaftTimeContext(nowEpochMillis = nowMs, localOffsetMinutes = 0, timeFormat = RaftTimeFormat24Hour)
+            val quota =
+                AgentDeliveryHold(
+                    reason = AgentDeliveryHoldReason.ProviderLimit,
+                    providerLimitDetail = AgentProviderLimitHoldKind.QuotaExhausted,
+                    untilMs = untilMs,
+                    since = nowMs - 60_000L,
+                )
+            showHero(
+                state = live(AgentStatus.Working, "Running tests", "running_command", runtime = "claude", deliveryHold = quota, nowMs = nowMs),
+                summary = summary("working", "Running tests", "running_command", runtime = "claude", deliveryHold = quota),
+                onRetry = null,
                 showActivityDetail = true,
                 timeContext = clock,
             )
@@ -321,9 +352,9 @@ class AgentCredentialHoldUiTest {
                 showActivityDetail = true,
                 timeContext = clock,
             )
-            // Uses resetsAtMs (19:00), not untilMs (19:02)
+            // Uses resetsAtMs (19:00), not untilMs (19:02); quota_exhausted offers early Retry.
             onNodeWithText("Can't respond: Claude Code Fable weekly limit, resets 19:00").assertExists()
-            onAllNodesWithTag(AgentStatusRetryTestTags.Retry).assertCountEquals(0)
+            onAllNodesWithTag(AgentStatusRetryTestTags.Retry).assertCountEquals(1)
         }
 
     @Test

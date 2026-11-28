@@ -219,6 +219,7 @@ internal fun resolveAgentReadinessCopySpec(
             scope = null,
             detail = AgentReadinessTextSpec(res = Res.string.agent_readiness_generic_detail),
             actor = null,
+            offersRetry = primary.code == "quota_exhausted",
             code = primary.code,
         )
     }
