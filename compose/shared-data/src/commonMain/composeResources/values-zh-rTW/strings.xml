@@ -7384,4 +7384,8 @@
     <string name="member_skills_retry">重試</string>
     <string name="markdown_mermaid_copied_source">已複製 Mermaid 原始碼</string>
     <string name="markdown_mermaid_download_source">下載原始碼</string>
+    <string name="markdown_mermaid_download_menu">下載 Mermaid 圖表</string>
+    <string name="markdown_mermaid_download_png">下載 PNG</string>
+    <string name="markdown_mermaid_download_svg">下載 SVG</string>
+    <string name="markdown_mermaid_png_create_error">無法建立 PNG 檔案。</string>
 </resources>

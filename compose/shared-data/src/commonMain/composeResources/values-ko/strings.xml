@@ -7384,4 +7384,8 @@
     <string name="member_skills_retry">다시 시도</string>
     <string name="markdown_mermaid_copied_source">Mermaid 소스를 복사했어요</string>
     <string name="markdown_mermaid_download_source">소스 다운로드</string>
+    <string name="markdown_mermaid_download_menu">Mermaid 다이어그램 다운로드</string>
+    <string name="markdown_mermaid_download_png">PNG 다운로드</string>
+    <string name="markdown_mermaid_download_svg">SVG 다운로드</string>
+    <string name="markdown_mermaid_png_create_error">PNG 파일을 만들지 못했어요.</string>
 </resources>

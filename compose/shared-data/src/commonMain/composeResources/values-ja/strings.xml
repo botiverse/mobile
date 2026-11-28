@@ -7385,4 +7385,8 @@
     <string name="member_skills_retry">再試行</string>
     <string name="markdown_mermaid_copied_source">Mermaid ソースをコピーしました</string>
     <string name="markdown_mermaid_download_source">ソースをダウンロード</string>
+    <string name="markdown_mermaid_download_menu">Mermaid 図をダウンロード</string>
+    <string name="markdown_mermaid_download_png">PNG をダウンロード</string>
+    <string name="markdown_mermaid_download_svg">SVG をダウンロード</string>
+    <string name="markdown_mermaid_png_create_error">PNG ファイルを作成できませんでした。</string>
 </resources>

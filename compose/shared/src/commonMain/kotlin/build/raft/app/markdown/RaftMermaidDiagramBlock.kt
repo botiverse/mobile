@@ -40,6 +40,8 @@ internal fun RaftMermaidDiagramBlock(
             code = code,
             diagramWidth = layoutScene.width.toFloat(),
             diagramHeight = layoutScene.height.toFloat(),
+            scene = layoutScene,
+            diagramTextStyle = diagramTextStyle,
             codeContent = fallback,
             diagramContent = { fitScale, state, panAlways, modifier ->
                 RaftMermaidViewport(
