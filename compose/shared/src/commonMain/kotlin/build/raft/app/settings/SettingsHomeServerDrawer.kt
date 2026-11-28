@@ -454,7 +454,8 @@ internal fun sharedHomeSwitcherItems(
         server.toServerSummary().let { summary ->
             if (summary.id == selectedServer.id) {
                 selectedServer.copy(
-                    avatarUrl = selectedServer.avatarUrl ?: summary.avatarUrl,
+                    name = summary.name.ifBlank { selectedServer.name },
+                    avatarUrl = summary.avatarUrl,
                     // publicPageLive only comes from the server list (session), never
                     // from a Home snapshot, so the session row stays authoritative.
                     publicPageLive = summary.publicPageLive

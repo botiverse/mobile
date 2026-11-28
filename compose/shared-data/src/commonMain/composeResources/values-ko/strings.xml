@@ -7399,4 +7399,13 @@
     <string name="markdown_mermaid_download_png">PNG 다운로드</string>
     <string name="markdown_mermaid_download_svg">SVG 다운로드</string>
     <string name="markdown_mermaid_png_create_error">PNG 파일을 만들지 못했어요.</string>
+    <string name="settings_server_avatar_upload_failed">서버 아바타를 업로드하지 못했습니다</string>
+    <string name="settings_common_uploading_avatar">아바타 업로드 중…</string>
+    <string name="settings_orphaned_joint_channels_title">로컬 멤버가 없는 공동 채널</string>
+    <string name="settings_orphaned_joint_channels_description">%1$s에 여전히 연결되어 있지만 이 서버의 멤버가 아무도 참여하지 않은 외부 채널입니다. 연결을 해제하여 서버의 연결 한도를 확보하세요.</string>
+    <string name="settings_orphaned_joint_channels_channel_name">#%1$s</string>
+    <string name="settings_orphaned_joint_channels_metadata">%1$s와(과) 연결됨 · 이 서버의 멤버가 없음</string>
+    <string name="settings_orphaned_joint_channels_metadata_no_servers">이 서버의 멤버가 없음</string>
+    <string name="settings_orphaned_joint_channels_disconnect_label">#%1$s 연결 해제</string>
+    <string name="settings_orphaned_joint_channels_failed_disconnect">이 채널의 연결을 해제하지 못했습니다. 다시 시도해 주세요.</string>
 </resources>

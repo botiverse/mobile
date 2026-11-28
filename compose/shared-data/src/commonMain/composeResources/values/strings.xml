@@ -7401,4 +7401,13 @@
     <string name="markdown_mermaid_download_png">Download PNG</string>
     <string name="markdown_mermaid_download_svg">Download SVG</string>
     <string name="markdown_mermaid_png_create_error">Couldn't create the PNG file.</string>
+    <string name="settings_server_avatar_upload_failed">Failed to upload server avatar</string>
+    <string name="settings_common_uploading_avatar">Uploading avatar…</string>
+    <string name="settings_orphaned_joint_channels_title">Orphaned joint channels</string>
+    <string name="settings_orphaned_joint_channels_description">External channels still connected to %1$s where nobody from this server is a member. Disconnect them to free up your server\'s connection limit.</string>
+    <string name="settings_orphaned_joint_channels_channel_name">#%1$s</string>
+    <string name="settings_orphaned_joint_channels_metadata">Connected with %1$s · Nobody from this server is in it</string>
+    <string name="settings_orphaned_joint_channels_metadata_no_servers">Nobody from this server is in it</string>
+    <string name="settings_orphaned_joint_channels_disconnect_label">Disconnect #%1$s</string>
+    <string name="settings_orphaned_joint_channels_failed_disconnect">Couldn\'t disconnect this channel. Try again.</string>
 </resources>

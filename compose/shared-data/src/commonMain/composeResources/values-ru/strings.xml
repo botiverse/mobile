@@ -7399,4 +7399,13 @@
     <string name="markdown_mermaid_download_png">Скачать PNG</string>
     <string name="markdown_mermaid_download_svg">Скачать SVG</string>
     <string name="markdown_mermaid_png_create_error">Не удалось создать файл PNG.</string>
+    <string name="settings_server_avatar_upload_failed">Не удалось загрузить аватар сервера</string>
+    <string name="settings_common_uploading_avatar">Загрузка аватара…</string>
+    <string name="settings_orphaned_joint_channels_title">Осиротевшие совместные каналы</string>
+    <string name="settings_orphaned_joint_channels_description">Внешние каналы, всё ещё подключённые к %1$s, в которых нет ни одного участника с этого сервера. Отключите их, чтобы освободить лимит подключений сервера.</string>
+    <string name="settings_orphaned_joint_channels_channel_name">#%1$s</string>
+    <string name="settings_orphaned_joint_channels_metadata">Подключён к %1$s · С этого сервера никого нет</string>
+    <string name="settings_orphaned_joint_channels_metadata_no_servers">С этого сервера никого нет</string>
+    <string name="settings_orphaned_joint_channels_disconnect_label">Отключить #%1$s</string>
+    <string name="settings_orphaned_joint_channels_failed_disconnect">Не удалось отключить этот канал. Попробуйте ещё раз.</string>
 </resources>

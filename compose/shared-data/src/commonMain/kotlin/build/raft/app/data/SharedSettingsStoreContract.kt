@@ -114,6 +114,7 @@ class SharedSettingsStoreContract(
                 is SharedSettingsIntent.InstallMarketplaceApp -> MviActionKey("${CONNECTED_APPS_ACTION_INSTALL}:$clientRecordId")
                 is SharedSettingsIntent.UninstallMarketplaceApp -> MviActionKey("${CONNECTED_APPS_ACTION_UNINSTALL}:$clientRecordId")
                 is SharedSettingsIntent.UpdateServerProfile -> MviActionKey(request.serverProfileActionKey)
+                SharedSettingsIntent.RequestServerAvatarUpload -> MviActionKey(SERVER_ACTION_AVATAR_UPLOAD)
                 is SharedSettingsIntent.CreateServerInvite -> MviActionKey(SERVER_ACTION_INVITE_CREATE)
                 is SharedSettingsIntent.RevokeServerInvite -> MviActionKey("${SERVER_ACTION_INVITE_REVOKE}:$inviteId")
                 is SharedSettingsIntent.CreateServerJoinLink -> MviActionKey(SERVER_ACTION_JOIN_LINK_CREATE)

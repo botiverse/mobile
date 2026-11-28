@@ -577,6 +577,7 @@ sealed interface SharedSettingsIntent {
     data class InstallMarketplaceApp(val clientRecordId: String) : SharedSettingsIntent
     data class UninstallMarketplaceApp(val clientRecordId: String) : SharedSettingsIntent
     data class UpdateServerProfile(val request: SettingsServerProfileUpdateRequest) : SharedSettingsIntent
+    data object RequestServerAvatarUpload : SharedSettingsIntent
     data class CreateServerInvite(val request: SettingsServerInviteCreateRequest) : SharedSettingsIntent
     data class RevokeServerInvite(val inviteId: String) : SharedSettingsIntent
     data class CreateServerJoinLink(val request: SettingsServerJoinLinkCreateRequest = SettingsServerJoinLinkCreateRequest()) : SharedSettingsIntent
@@ -770,6 +771,9 @@ interface SharedSettingsPlatformCapabilities {
     suspend fun pickAccountAvatarFile(): DataResult<PlatformFile> =
         DataResult.Error(ScreenError("settings_account_avatar_picker_unavailable", retryable = false))
 
+    suspend fun pickServerAvatarFile(): DataResult<PlatformFile> =
+        pickAccountAvatarFile()
+
     suspend fun pickConnectedAppLogoFile(clientRecordId: String): DataResult<PlatformFile> =
         DataResult.Error(ScreenError("settings_connected_app_logo_picker_unavailable", retryable = false))
 
@@ -843,6 +847,11 @@ interface SharedSettingsPlatformCapabilities {
 
 private data class AccountAvatarRetirementCapture(
     val userId: String,
+    val capture: RaftAvatarSubjectRetirementCapture
+)
+
+private data class ServerAvatarRetirementCapture(
+    val serverId: String,
     val capture: RaftAvatarSubjectRetirementCapture
 )
 
@@ -1333,6 +1342,33 @@ class SharedSettingsDataSource(
 
     suspend fun updateServerProfile(request: SettingsServerProfileUpdateRequest): DataResult<SettingsServerSnapshot> =
         settingsRepository?.updateServerProfile(request) ?: DataResult.Empty(EmptyReason.NoSettingsAvailable)
+
+    suspend fun uploadServerAvatar(): DataResult<SettingsServerSnapshot> {
+        val repository = settingsRepository ?: return DataResult.Empty(EmptyReason.NoSettingsAvailable)
+        val avatarRetirement = captureCurrentServerAvatarRetirement()
+        return when (val picked = platformCapabilities.pickServerAvatarFile()) {
+            is DataResult.Content -> {
+                val result =
+                    withContext(Dispatchers.Default) {
+                        repository.uploadServerAvatar(ServerAvatarUploadRequest(picked.data))
+                    }
+                if (
+                    result is DataResult.Content &&
+                    avatarRetirement != null &&
+                    result.data.profile.serverId?.trim() == avatarRetirement.serverId
+                ) {
+                    retireCapturedAvatarSubject(
+                        avatarRetirement.capture,
+                        source = "server_avatar_upload"
+                    )
+                }
+                result
+            }
+            is DataResult.Empty -> DataResult.Empty(picked.reason)
+            is DataResult.Error -> DataResult.Error(picked.error)
+            is DataResult.NoPermission -> DataResult.NoPermission(picked.blocker)
+        }
+    }
 
     suspend fun createServerInvite(request: SettingsServerInviteCreateRequest): DataResult<SettingsServerActionResult> =
         settingsRepository?.createServerInvite(request) ?: DataResult.Empty(EmptyReason.NoSettingsAvailable)
@@ -1944,6 +1980,18 @@ class SharedSettingsDataSource(
                 serverId = serverId
             ) ?: return null
         return AccountAvatarRetirementCapture(userId = userId, capture = capture)
+    }
+
+    private suspend fun captureCurrentServerAvatarRetirement(): ServerAvatarRetirementCapture? {
+        val runtime = avatarCacheRuntime ?: return null
+        val session = sessionStore.readSession() ?: return null
+        val serverId = session.currentServerId?.trim()?.takeIf(String::isNotEmpty) ?: return null
+        val capture =
+            runtime.captureCurrentSubjectRetirement(
+                subject = RaftAvatarCacheSubject.Server(serverId),
+                serverId = serverId
+            ) ?: return null
+        return ServerAvatarRetirementCapture(serverId = serverId, capture = capture)
     }
 
     private suspend fun retireCapturedAvatarOwners(
@@ -2830,6 +2878,11 @@ class SharedSettingsStore(
                 val action = intent.request.serverProfileActionKey
                 runAction(action) {
                     dataSource.updateServerProfile(intent.request).applyServerSnapshotActionResult(action)
+                }
+            }
+            SharedSettingsIntent.RequestServerAvatarUpload -> {
+                runAction(SERVER_ACTION_AVATAR_UPLOAD) {
+                    dataSource.uploadServerAvatar().applyServerSnapshotActionResult(SERVER_ACTION_AVATAR_UPLOAD)
                 }
             }
             is SharedSettingsIntent.CreateServerInvite -> {
@@ -5278,6 +5331,7 @@ private val SharedSettingsIntent.loadsSettingsContent: Boolean
             is SharedSettingsIntent.InstallMarketplaceApp,
             is SharedSettingsIntent.UninstallMarketplaceApp,
             is SharedSettingsIntent.UpdateServerProfile,
+            SharedSettingsIntent.RequestServerAvatarUpload,
             is SharedSettingsIntent.CreateServerInvite,
             is SharedSettingsIntent.RevokeServerInvite,
             is SharedSettingsIntent.CreateServerJoinLink,
@@ -5783,6 +5837,7 @@ private data class ComposerSendKeyMutation(
     val previous: RaftComposerSendKey,
 )
 @RaftCoreInternalApi const val SERVER_ACTION_PROFILE_SAVE = "serverProfileSave"
+@RaftCoreInternalApi const val SERVER_ACTION_AVATAR_UPLOAD = "serverAvatarUpload"
 @RaftCoreInternalApi const val SERVER_ACTION_INVITE_CREATE = "serverInviteCreate"
 @RaftCoreInternalApi const val SERVER_ACTION_INVITE_REVOKE = "serverInviteRevoke"
 @RaftCoreInternalApi const val SERVER_ACTION_JOIN_LINK_CREATE = "serverJoinLinkCreate"

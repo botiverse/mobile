@@ -7400,4 +7400,13 @@
     <string name="markdown_mermaid_download_png">PNG をダウンロード</string>
     <string name="markdown_mermaid_download_svg">SVG をダウンロード</string>
     <string name="markdown_mermaid_png_create_error">PNG ファイルを作成できませんでした。</string>
+    <string name="settings_server_avatar_upload_failed">サーバーアバターのアップロードに失敗しました</string>
+    <string name="settings_common_uploading_avatar">アバターをアップロード中…</string>
+    <string name="settings_orphaned_joint_channels_title">ローカルメンバーのいない共同チャンネル</string>
+    <string name="settings_orphaned_joint_channels_description">%1$s に接続されたまま、このサーバーのメンバーが一人も参加していない外部チャンネルです。接続を解除するとサーバーの接続上限を解放できます。</string>
+    <string name="settings_orphaned_joint_channels_channel_name">#%1$s</string>
+    <string name="settings_orphaned_joint_channels_metadata">%1$s と接続中 · このサーバーのメンバーはいません</string>
+    <string name="settings_orphaned_joint_channels_metadata_no_servers">このサーバーのメンバーはいません</string>
+    <string name="settings_orphaned_joint_channels_disconnect_label">#%1$s の接続を解除</string>
+    <string name="settings_orphaned_joint_channels_failed_disconnect">このチャンネルの接続を解除できませんでした。もう一度お試しください。</string>
 </resources>

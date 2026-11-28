@@ -7399,4 +7399,13 @@
     <string name="markdown_mermaid_download_png">下載 PNG</string>
     <string name="markdown_mermaid_download_svg">下載 SVG</string>
     <string name="markdown_mermaid_png_create_error">無法建立 PNG 檔案。</string>
+    <string name="settings_server_avatar_upload_failed">上傳伺服器頭像失敗</string>
+    <string name="settings_common_uploading_avatar">正在上傳頭像…</string>
+    <string name="settings_orphaned_joint_channels_title">無本地成員的跨服頻道</string>
+    <string name="settings_orphaned_joint_channels_description">仍與 %1$s 保持連結但此伺服器已無任何成員在其中的外部頻道。中斷連結可釋放此伺服器的跨服連結額度。</string>
+    <string name="settings_orphaned_joint_channels_channel_name">#%1$s</string>
+    <string name="settings_orphaned_joint_channels_metadata">已與 %1$s 連結 · 此伺服器無人在此頻道</string>
+    <string name="settings_orphaned_joint_channels_metadata_no_servers">此伺服器無人在此頻道</string>
+    <string name="settings_orphaned_joint_channels_disconnect_label">中斷 #%1$s</string>
+    <string name="settings_orphaned_joint_channels_failed_disconnect">無法中斷此頻道，請重試。</string>
 </resources>

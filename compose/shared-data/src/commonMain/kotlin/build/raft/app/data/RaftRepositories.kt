@@ -103,6 +103,8 @@ interface SettingsRepository {
     suspend fun getBilling(): DataResult<SettingsBillingSnapshot>
     suspend fun getServerSettings(): DataResult<SettingsServerSnapshot>
     suspend fun updateServerProfile(request: SettingsServerProfileUpdateRequest): DataResult<SettingsServerSnapshot>
+    suspend fun uploadServerAvatar(request: ServerAvatarUploadRequest): DataResult<SettingsServerSnapshot> =
+        DataResult.Empty(EmptyReason.NoSettingsAvailable)
     suspend fun createServerInvite(request: SettingsServerInviteCreateRequest): DataResult<SettingsServerActionResult>
     suspend fun deleteServer(request: SettingsServerDeleteRequest): DataResult<SettingsServerActionResult>
     suspend fun getAppearanceSettings(): DataResult<SettingsAppearanceSnapshot>
@@ -931,6 +933,13 @@ data class AccountPasswordChangeRequest(
 )
 
 data class AccountAvatarUploadRequest(
+    val file: PlatformFile
+)
+
+@RaftCoreInternalApi const val PROFILE_AVATAR_MAX_BYTES: Long = 5L * 1024L * 1024L
+@RaftCoreInternalApi const val PROFILE_AVATAR_TOO_LARGE_CODE: String = "PROFILE_AVATAR_TOO_LARGE"
+
+data class ServerAvatarUploadRequest(
     val file: PlatformFile
 )
 
