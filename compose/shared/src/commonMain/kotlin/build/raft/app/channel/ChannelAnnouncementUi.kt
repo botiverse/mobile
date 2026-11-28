@@ -37,6 +37,7 @@ import build.raft.app.data.ArtifactKind
 import build.raft.app.data.ChannelAnnouncementChangeKind
 import build.raft.app.data.ChannelAnnouncementNotice
 import build.raft.app.data.ChannelAnnouncementSlice
+import build.raft.app.data.ConversationArtifact
 import build.raft.app.data.RaftChannelAnnouncement
 import build.raft.app.data.ScreenError
 import build.raft.app.markdown.lucideIcon
@@ -415,6 +416,16 @@ internal data class ChannelAnnouncementChoice(
     val meta: String,
     val kind: ArtifactKind = ArtifactKind.Markdown,
 )
+
+/** One of the channel's Artifacts as the pin picker lists it (web `AnnouncementPicker`): `v3 · <date>`. */
+@Composable
+internal fun channelAnnouncementChoice(artifact: ConversationArtifact): ChannelAnnouncementChoice =
+    ChannelAnnouncementChoice(
+        artifactId = artifact.summary.id,
+        title = artifact.summary.title,
+        meta = stringResource(Res.string.artifacts_card_version, artifact.summary.latestVersion) + " · " + raftRelativeTimestampLabel(artifact.updatedAt),
+        kind = artifact.summary.kind,
+    )
 
 /** What the picker shows. */
 internal sealed interface ChannelAnnouncementPickerView {
