@@ -2,7 +2,7 @@
 area: account
 surface: [android, ios, desktop]
 user_facing: true
-pull_request: 0
+pull_request: 6103
 ---
 
 - Added the `human_avatar_builder_v0` human pixel avatar builder in Settings › Account and your own profile (behind the server feature flag; existing `pixel-human:v1:...` avatars continue to render unconditionally).
