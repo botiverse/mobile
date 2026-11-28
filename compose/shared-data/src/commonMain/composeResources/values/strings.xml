@@ -7410,4 +7410,11 @@
     <string name="settings_orphaned_joint_channels_metadata_no_servers">Nobody from this server is in it</string>
     <string name="settings_orphaned_joint_channels_disconnect_label">Disconnect #%1$s</string>
     <string name="settings_orphaned_joint_channels_failed_disconnect">Couldn't disconnect this channel. Try again.</string>
+    <string name="thread_attachment_diff_preview">Diff preview</string>
+    <string name="thread_attachment_meta_patch">Patch</string>
+    <string name="thread_attachment_diff_files_one">%1$d file</string>
+    <string name="thread_attachment_diff_files_other">%1$d files</string>
+    <string name="thread_attachment_diff_hunks_one">%1$d hunk</string>
+    <string name="thread_attachment_diff_hunks_other">%1$d hunks</string>
+    <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
 </resources>

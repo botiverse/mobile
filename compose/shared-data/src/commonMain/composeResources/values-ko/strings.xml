@@ -7408,4 +7408,11 @@
     <string name="settings_orphaned_joint_channels_metadata_no_servers">이 서버의 멤버가 없음</string>
     <string name="settings_orphaned_joint_channels_disconnect_label">#%1$s 연결 해제</string>
     <string name="settings_orphaned_joint_channels_failed_disconnect">이 채널의 연결을 해제하지 못했습니다. 다시 시도해 주세요.</string>
+    <string name="thread_attachment_diff_preview">차이 미리보기</string>
+    <string name="thread_attachment_meta_patch">패치</string>
+    <string name="thread_attachment_diff_files_one">파일 %1$d개</string>
+    <string name="thread_attachment_diff_files_other">파일 %1$d개</string>
+    <string name="thread_attachment_diff_hunks_one">변경 %1$d건</string>
+    <string name="thread_attachment_diff_hunks_other">변경 %1$d건</string>
+    <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
 </resources>

@@ -7408,4 +7408,11 @@
     <string name="settings_orphaned_joint_channels_metadata_no_servers">Nadie de este servidor está aquí</string>
     <string name="settings_orphaned_joint_channels_disconnect_label">Desconectar #%1$s</string>
     <string name="settings_orphaned_joint_channels_failed_disconnect">No se pudo desconectar este canal. Inténtalo de nuevo.</string>
+    <string name="thread_attachment_diff_preview">Vista previa de cambios</string>
+    <string name="thread_attachment_meta_patch">Parche</string>
+    <string name="thread_attachment_diff_files_one">%1$d archivo</string>
+    <string name="thread_attachment_diff_files_other">%1$d archivos</string>
+    <string name="thread_attachment_diff_hunks_one">%1$d bloque</string>
+    <string name="thread_attachment_diff_hunks_other">%1$d bloques</string>
+    <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
 </resources>
