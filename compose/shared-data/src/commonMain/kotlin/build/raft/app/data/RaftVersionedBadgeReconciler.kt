@@ -611,15 +611,17 @@ sealed interface VersionedBadgeReconcileSettlement {
         earliestExpiry: Long?,
         isForeground: Boolean,
     ) {
-        val generation: Long
-        synchronized(lock) {
-            holdExpiryJob?.cancel()
-            holdExpiryJob = null
-            if (!isForeground || earliestExpiry == null || ownerUserId == null) {
-                return
+        val generation: Long? =
+            synchronized(lock) {
+                holdExpiryJob?.cancel()
+                holdExpiryJob = null
+                if (!isForeground || earliestExpiry == null || ownerUserId == null) {
+                    null
+                } else {
+                    sessionGeneration
+                }
             }
-            generation = sessionGeneration
-        }
+        if (generation == null || earliestExpiry == null) return
         val timerJob =
             scope.launch(start = CoroutineStart.LAZY) {
                 while (true) {
