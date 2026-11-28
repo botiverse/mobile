@@ -7383,4 +7383,8 @@
     <string name="member_skills_retry">Reintentar</string>
     <string name="markdown_mermaid_copied_source">Código fuente de Mermaid copiado</string>
     <string name="markdown_mermaid_download_source">Descargar código fuente</string>
+    <string name="markdown_mermaid_download_menu">Descargar diagrama Mermaid</string>
+    <string name="markdown_mermaid_download_png">Descargar PNG</string>
+    <string name="markdown_mermaid_download_svg">Descargar SVG</string>
+    <string name="markdown_mermaid_png_create_error">No se pudo crear el archivo PNG.</string>
 </resources>

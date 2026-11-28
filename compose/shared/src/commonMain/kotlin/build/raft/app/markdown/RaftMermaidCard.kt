@@ -56,21 +56,33 @@ import build.raft.app.network.AttachmentDownloadLocalBytes
 import build.raft.app.shell.raftBottomSafeAreaPadding
 import build.raft.app.shell.raftShellStoreScope
 import build.raft.app.shell.raftWindowTopSafeAreaPadding
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import build.raft.app.components.RaftSlotIcon
 import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftDropdownMenu
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
+import build.raft.designsystem.components.RaftMenuItem
 import build.raft.designsystem.components.RaftSegment
 import build.raft.designsystem.components.RaftSegmentedControl
 import build.raft.designsystem.gesture.raftBackSwipeRegion
 import build.raft.designsystem.gesture.raftKeepsBackSwipe
 import build.raft.designsystem.tokens.RaftSpacing
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.mermaid.compose.measureMermaidScene
+import build.raft.mermaid.layout.LayoutScene
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 internal enum class RaftMermaidView { Diagram, Code }
 
 internal const val RAFT_MERMAID_COPY_BUTTON_TAG = "raft-mermaid-copy"
+internal const val RAFT_MERMAID_DOWNLOAD_MENU_TAG = "raft-mermaid-download-menu"
 internal const val RAFT_MERMAID_DOWNLOAD_SOURCE_TAG = "raft-mermaid-download-source"
+internal const val RAFT_MERMAID_DOWNLOAD_PNG_TAG = "raft-mermaid-download-png"
+internal const val RAFT_MERMAID_DOWNLOAD_SVG_TAG = "raft-mermaid-download-svg"
 
 /**
  * Deterministic filename matching web `mermaidDownload.ts` (`mermaid-<fnv1a8>.<ext>`).
@@ -113,22 +125,51 @@ internal fun RaftMermaidCard(
     diagramWidth: Float,
     diagramHeight: Float,
     codeContent: @Composable () -> Unit,
-    diagramContent: RaftMermaidDiagramContent
+    diagramContent: RaftMermaidDiagramContent,
+    scene: LayoutScene? = null,
+    diagramTextStyle: TextStyle = TextStyle.Default,
 ) {
     val pager = LocalActivity.current.getPager() as Pager
     val bridge = remember { Utils.bridgeModule(pager.pagerId) }
     val downloadScope = rememberCoroutineScope()
     val storeScope = remember(pager.pagerId) { pager.pageData.params.raftShellStoreScope(RaftShellStoreScope.Legacy.shellInstanceId) }
+    val exportTextMeasurer = rememberTextMeasurer()
     val downloadSavedLabel = stringResource(Res.string.file_preview_download_saved)
     val downloadFailedLabel = stringResource(Res.string.file_preview_download_failed)
+    val pngCreateErrorLabel = stringResource(Res.string.markdown_mermaid_png_create_error)
     var view by remember(code) { mutableStateOf(RaftMermaidView.Diagram) }
     val zoom = remember(code) { RaftMermaidViewportState() }
     var fullscreen by remember(code) { mutableStateOf(false) }
+    var downloadMenuExpanded by remember(code) { mutableStateOf(false) }
+    var exporting by remember(code) { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
             delay(1500)
             copied = false
+        }
+    }
+
+    suspend fun saveMermaidBytes(fileName: String, mimeType: String, bytes: ByteArray) {
+        val owner = currentAttachmentOwnerLease(storeScope)
+        if (owner == null) {
+            bridge.errorToast(downloadFailedLabel)
+            return
+        }
+        val token = "${fileName.substringBeforeLast('.')}-${kotlin.random.Random.nextLong()}"
+        val result =
+            bridge.saveAttachment(
+                url = "${AttachmentDownloadLocalBytes.SCHEME}://download/$token",
+                attachmentId = token,
+                fileName = fileName,
+                owner = owner,
+                mimeType = mimeType,
+                localBytes = AttachmentDownloadLocalBytes.Source(bytes, fileName, mimeType),
+            )
+        when (result?.optString("status").orEmpty()) {
+            "saved" -> bridge.briefToast(downloadSavedLabel)
+            "cancelled" -> Unit
+            else -> bridge.errorToast(downloadFailedLabel)
         }
     }
 
@@ -194,38 +235,101 @@ internal fun RaftMermaidCard(
                             copied = true
                         }
                     )
-                    RaftMermaidToolbarButton(
-                        icon = RaftLucideIconName.Download,
-                        tooltip = stringResource(Res.string.markdown_mermaid_download_source),
-                        modifier = Modifier.testTag(RAFT_MERMAID_DOWNLOAD_SOURCE_TAG),
-                        onClick = {
-                            val owner = currentAttachmentOwnerLease(storeScope)
-                            if (owner == null) {
-                                bridge.errorToast(downloadFailedLabel)
-                            } else {
-                                val fileName = raftMermaidDiagramFilename(code, "mmd")
-                                val mimeType = "text/plain;charset=utf-8"
-                                val token = "${fileName.removeSuffix(".mmd")}-${kotlin.random.Random.nextLong()}"
-                                val bytes = code.encodeToByteArray()
-                                downloadScope.launch {
-                                    val result =
-                                        bridge.saveAttachment(
-                                            url = "${AttachmentDownloadLocalBytes.SCHEME}://download/$token",
-                                            attachmentId = token,
-                                            fileName = fileName,
-                                            owner = owner,
-                                            mimeType = mimeType,
-                                            localBytes = AttachmentDownloadLocalBytes.Source(bytes, fileName, mimeType),
-                                        )
-                                    when (result?.optString("status").orEmpty()) {
-                                        "saved" -> bridge.briefToast(downloadSavedLabel)
-                                        "cancelled" -> Unit
-                                        else -> bridge.errorToast(downloadFailedLabel)
+                    Box {
+                        RaftMermaidToolbarButton(
+                            icon = RaftLucideIconName.Download,
+                            tooltip = stringResource(Res.string.markdown_mermaid_download_menu),
+                            modifier = Modifier.testTag(RAFT_MERMAID_DOWNLOAD_MENU_TAG),
+                            onClick = { downloadMenuExpanded = true },
+                        )
+                        RaftDropdownMenu(
+                            expanded = downloadMenuExpanded,
+                            onDismissRequest = { downloadMenuExpanded = false },
+                            alignEnd = true,
+                        ) {
+                            RaftMenuItem(
+                                text = stringResource(Res.string.markdown_mermaid_download_source),
+                                leadingIcon = { RaftSlotIcon(RaftLucideIconName.Code) },
+                                enabled = !exporting,
+                                modifier = Modifier.testTag(RAFT_MERMAID_DOWNLOAD_SOURCE_TAG),
+                                onClick = {
+                                    downloadMenuExpanded = false
+                                    if (exporting) return@RaftMenuItem
+                                    exporting = true
+                                    downloadScope.launch {
+                                        try {
+                                            saveMermaidBytes(
+                                                fileName = raftMermaidDiagramFilename(code, "mmd"),
+                                                mimeType = "text/plain;charset=utf-8",
+                                                bytes = code.encodeToByteArray(),
+                                            )
+                                        } finally {
+                                            exporting = false
+                                        }
                                     }
-                                }
-                            }
+                                },
+                            )
+                            RaftMenuItem(
+                                text = stringResource(Res.string.markdown_mermaid_download_png),
+                                leadingIcon = { RaftSlotIcon(RaftLucideIconName.Download) },
+                                enabled = scene != null && !exporting,
+                                modifier = Modifier.testTag(RAFT_MERMAID_DOWNLOAD_PNG_TAG),
+                                onClick = {
+                                    downloadMenuExpanded = false
+                                    if (exporting) return@RaftMenuItem
+                                    val exportScene = scene ?: return@RaftMenuItem
+                                    val measured = measureMermaidScene(exportScene, exportTextMeasurer, diagramTextStyle)
+                                    val bitmap = raftRenderMermaidSceneToBitmap(measured)
+                                    if (bitmap == null) {
+                                        bridge.errorToast(pngCreateErrorLabel)
+                                        return@RaftMenuItem
+                                    }
+                                    exporting = true
+                                    downloadScope.launch {
+                                        try {
+                                            val pngBytes = withContext(Dispatchers.Default) { bitmap.raftEncodeToPngBytes() }
+                                            if (pngBytes == null) {
+                                                bridge.errorToast(pngCreateErrorLabel)
+                                            } else {
+                                                val svgForHash = withContext(Dispatchers.Default) { raftMermaidSceneToSvg(exportScene) }
+                                                saveMermaidBytes(
+                                                    fileName = raftMermaidDiagramFilename(svgForHash, "png"),
+                                                    mimeType = "image/png",
+                                                    bytes = pngBytes,
+                                                )
+                                            }
+                                        } finally {
+                                            exporting = false
+                                        }
+                                    }
+                                },
+                            )
+                            RaftMenuItem(
+                                text = stringResource(Res.string.markdown_mermaid_download_svg),
+                                leadingIcon = { RaftSlotIcon(RaftLucideIconName.Download) },
+                                enabled = scene != null && !exporting,
+                                modifier = Modifier.testTag(RAFT_MERMAID_DOWNLOAD_SVG_TAG),
+                                onClick = {
+                                    downloadMenuExpanded = false
+                                    if (exporting) return@RaftMenuItem
+                                    val exportScene = scene ?: return@RaftMenuItem
+                                    exporting = true
+                                    downloadScope.launch {
+                                        try {
+                                            val svg = withContext(Dispatchers.Default) { raftMermaidSceneToSvg(exportScene) }
+                                            saveMermaidBytes(
+                                                fileName = raftMermaidDiagramFilename(svg, "svg"),
+                                                mimeType = "image/svg+xml;charset=utf-8",
+                                                bytes = svg.encodeToByteArray(),
+                                            )
+                                        } finally {
+                                            exporting = false
+                                        }
+                                    }
+                                },
+                            )
                         }
-                    )
+                    }
                     if (view == RaftMermaidView.Diagram) {
                         RaftMermaidToolbarButton(
                             icon = RaftLucideIconName.Maximize2,
