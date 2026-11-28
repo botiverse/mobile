@@ -94,3 +94,4 @@ class ArtifactMessageCardNewsUiTest {
         waitForIdle()
         assertEquals(1, commentsOpened)
     }
+}
