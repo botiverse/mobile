@@ -224,3 +224,275 @@ fun insertSidebarSectionIntoOrder(
         normalized + sectionId
     }
 }
+
+/** Target of a bulk sidebar move (web `SidebarBulkMoveTarget`, `sidebarSections.ts`). */
+sealed interface SidebarBulkMoveTarget {
+    data object Home : SidebarBulkMoveTarget
+    data object Pinned : SidebarBulkMoveTarget
+    data class Custom(val sectionId: String) : SidebarBulkMoveTarget
+}
+
+data class SidebarBulkMoveItem(
+    val kind: String,
+    val id: String,
+)
+
+/** One selected sidebar row offered to [sidebarBulkMoveUpdate]. */
+data class SidebarBulkMoveEntry(
+    val key: String,
+    /** Placement identity (`channel:<id>` or `agent:<id>`); null for rows that cannot join a custom section (e.g. standalone Lounge). */
+    val item: SidebarBulkMoveItem?,
+    /** Pinned-list identity (`SettingsServerSidebarPinnedItem`); null if the row cannot be pinned. */
+    val ref: SettingsServerSidebarPinnedItem?,
+    /** Legacy/alternate pinned ref to clear when this entry moves. */
+    val staleRef: SettingsServerSidebarPinnedItem? = null,
+    /** Legacy/alternate placement item to clear when this entry moves (e.g. `channel:<dmId>` for an `agent:<memberId>` DM). */
+    val staleItem: SidebarBulkMoveItem? = null,
+)
+
+/**
+ * Resolves the canonical typed pinned list, falling back to legacy `pinnedChannelIds` /
+ * `pinnedAgentIds` / `pinnedOrder` identically to `SettingsServerSidebarOrderSnapshot.typedPinnedOrLegacy()`.
+ */
+fun resolveCanonicalSidebarPinnedItems(
+    pinned: List<SettingsServerSidebarPinnedItem>,
+    pinnedChannelIds: List<String>,
+    pinnedAgentIds: List<String>,
+    pinnedOrder: List<String>,
+): List<SettingsServerSidebarPinnedItem> {
+    if (pinned.isNotEmpty()) return pinned
+    val orderedIds =
+        (pinnedOrder + pinnedChannelIds + pinnedAgentIds)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    return orderedIds.mapNotNull { id ->
+        when {
+            id in pinnedAgentIds -> SettingsServerSidebarPinnedItem(kind = "agent", id = id)
+            id in pinnedChannelIds -> SettingsServerSidebarPinnedItem(kind = "channel", id = id)
+            else -> null
+        }
+    }
+}
+
+data class SidebarBulkMoveUndoPlacement(
+    val sectionId: String,
+    val position: Int,
+)
+
+data class SidebarBulkMoveUndoEntry(
+    val item: SidebarBulkMoveItem?,
+    val ref: SettingsServerSidebarPinnedItem?,
+    val placement: SidebarBulkMoveUndoPlacement?,
+    val pinnedIndex: Int?,
+)
+
+data class SidebarBulkMoveState(
+    val sectionPlacements: List<SettingsServerSidebarSectionPlacement>,
+    val pinned: List<SettingsServerSidebarPinnedItem>,
+)
+
+data class SidebarBulkMoveResult(
+    val next: SidebarBulkMoveState,
+    val placementsChanged: Boolean,
+    val pinnedChanged: Boolean,
+    val moved: List<String>,
+    val skipped: List<String>,
+    val undo: List<SidebarBulkMoveUndoEntry>,
+)
+
+private fun sidebarPinnedRefKey(ref: SettingsServerSidebarPinnedItem): String =
+    "${ref.kind}:${ref.id}"
+
+private fun hasSidebarPinnedRef(
+    pinned: List<SettingsServerSidebarPinnedItem>,
+    ref: SettingsServerSidebarPinnedItem,
+): Boolean {
+    val key = sidebarPinnedRefKey(ref)
+    return pinned.any { sidebarPinnedRefKey(it) == key }
+}
+
+private fun removeSidebarPinnedRef(
+    pinned: List<SettingsServerSidebarPinnedItem>,
+    ref: SettingsServerSidebarPinnedItem,
+): List<SettingsServerSidebarPinnedItem> {
+    val key = sidebarPinnedRefKey(ref)
+    return if (pinned.any { sidebarPinnedRefKey(it) == key }) {
+        pinned.filterNot { sidebarPinnedRefKey(it) == key }
+    } else {
+        pinned
+    }
+}
+
+private fun upsertSidebarPinnedRef(
+    pinned: List<SettingsServerSidebarPinnedItem>,
+    ref: SettingsServerSidebarPinnedItem,
+): List<SettingsServerSidebarPinnedItem> =
+    if (hasSidebarPinnedRef(pinned, ref)) pinned else pinned + ref
+
+/**
+ * Pure bulk move across custom sections / Pinned / Home (mirrors web `sidebarBulkMoveUpdate` in
+ * `packages/web/src/store/sidebarSections.ts:272-339`). Entries already at [target] are left alone
+ * (neither moved nor skipped); entries [target] cannot hold are counted in [SidebarBulkMoveResult.skipped].
+ */
+fun sidebarBulkMoveUpdate(
+    state: SidebarBulkMoveState,
+    entries: List<SidebarBulkMoveEntry>,
+    target: SidebarBulkMoveTarget,
+): SidebarBulkMoveResult {
+    var placements = state.sectionPlacements
+    var pinned = state.pinned
+    val moved = mutableListOf<String>()
+    val skipped = mutableListOf<String>()
+    val undo = mutableListOf<SidebarBulkMoveUndoEntry>()
+
+    for (entry in entries) {
+        val item = entry.item
+        val ref = entry.ref
+        val itemKey = item?.let { sidebarSectionItemKey(it.kind, it.id) }
+        val staleItemKey = entry.staleItem?.let { sidebarSectionItemKey(it.kind, it.id) }
+        val placement =
+            if (itemKey == null) {
+                null
+            } else {
+                state.sectionPlacements.firstOrNull { candidate ->
+                    val k = sidebarSectionItemKey(candidate.kind, candidate.id)
+                    k == itemKey || (staleItemKey != null && k == staleItemKey)
+                }
+            }
+        val pinnedIndex =
+            if (ref == null) {
+                -1
+            } else {
+                val refKey = sidebarPinnedRefKey(ref)
+                state.pinned.indexOfFirst { sidebarPinnedRefKey(it) == refKey }
+            }
+        val isPinned = pinnedIndex >= 0
+
+        val unsupported =
+            when (target) {
+                is SidebarBulkMoveTarget.Custom -> item == null
+                SidebarBulkMoveTarget.Pinned -> ref == null
+                SidebarBulkMoveTarget.Home -> false
+            }
+        if (unsupported) {
+            skipped += entry.key
+            continue
+        }
+
+        var changed = false
+        when (target) {
+            is SidebarBulkMoveTarget.Custom -> {
+                if (item != null && (isPinned || placement?.sectionId != target.sectionId)) {
+                    placements = moveSidebarItemToCustomSection(placements, item.kind, item.id, target.sectionId)
+                    if (ref != null && isPinned) pinned = removeSidebarPinnedRef(pinned, ref)
+                    changed = true
+                }
+            }
+            SidebarBulkMoveTarget.Pinned -> {
+                if (ref != null && !isPinned) {
+                    pinned = upsertSidebarPinnedRef(pinned, ref)
+                    if (item != null) placements = removeSidebarItemPlacement(placements, item.kind, item.id)
+                    changed = true
+                }
+            }
+            SidebarBulkMoveTarget.Home -> {
+                if (isPinned || placement != null) {
+                    if (item != null) placements = removeSidebarItemPlacement(placements, item.kind, item.id)
+                    if (ref != null && isPinned) pinned = removeSidebarPinnedRef(pinned, ref)
+                    changed = true
+                }
+            }
+        }
+        if (!changed) continue
+        if (entry.staleItem != null) {
+            placements = removeSidebarItemPlacement(placements, entry.staleItem.kind, entry.staleItem.id)
+        }
+        if (entry.staleRef != null && hasSidebarPinnedRef(pinned, entry.staleRef)) {
+            pinned = removeSidebarPinnedRef(pinned, entry.staleRef)
+        }
+        moved += entry.key
+        undo +=
+            SidebarBulkMoveUndoEntry(
+                item = item,
+                ref = ref,
+                placement =
+                    placement?.let { existing ->
+                        SidebarBulkMoveUndoPlacement(
+                            sectionId = existing.sectionId,
+                            position =
+                                state.sectionPlacements.count { candidate ->
+                                    candidate.sectionId == existing.sectionId && candidate.position < existing.position
+                                },
+                        )
+                    },
+                pinnedIndex = if (isPinned) pinnedIndex else null,
+            )
+    }
+
+    return SidebarBulkMoveResult(
+        next = SidebarBulkMoveState(sectionPlacements = placements, pinned = pinned),
+        placementsChanged = placements != state.sectionPlacements,
+        pinnedChanged = pinned != state.pinned,
+        moved = moved,
+        skipped = skipped,
+        undo = undo,
+    )
+}
+
+/**
+ * Restores every moved item to its prior section rank and pinned index on top of the current
+ * sidebar state (mirrors web `sidebarBulkMoveUndoUpdate` in `sidebarSections.ts:348-370`).
+ */
+fun sidebarBulkMoveUndoUpdate(
+    state: SidebarBulkMoveState,
+    undo: List<SidebarBulkMoveUndoEntry>,
+): SidebarBulkMoveState {
+    var placements = state.sectionPlacements
+    var pinned = state.pinned
+
+    for (entry in undo) {
+        if (entry.item != null && entry.placement == null) {
+            placements = removeSidebarItemPlacement(placements, entry.item.kind, entry.item.id)
+        }
+        if (entry.ref != null && entry.pinnedIndex == null && hasSidebarPinnedRef(pinned, entry.ref)) {
+            pinned = removeSidebarPinnedRef(pinned, entry.ref)
+        }
+    }
+
+    val placed =
+        undo
+            .mapNotNull { entry ->
+                val item = entry.item ?: return@mapNotNull null
+                val placement = entry.placement ?: return@mapNotNull null
+                item to placement
+            }
+            .sortedBy { it.second.position }
+    for ((item, placement) in placed) {
+        placements =
+            moveSidebarItemToCustomSectionAtPosition(
+                placements = placements,
+                kind = item.kind,
+                id = item.id,
+                sectionId = placement.sectionId,
+                requestedPosition = placement.position,
+            )
+    }
+
+    val repinned =
+        undo
+            .mapNotNull { entry ->
+                val ref = entry.ref ?: return@mapNotNull null
+                val index = entry.pinnedIndex ?: return@mapNotNull null
+                ref to index
+            }
+            .sortedBy { it.second }
+    for ((ref, index) in repinned) {
+        val without = removeSidebarPinnedRef(pinned, ref).toMutableList()
+        val insertAt = index.coerceIn(0, without.size)
+        without.add(insertAt, ref)
+        pinned = without
+    }
+
+    return SidebarBulkMoveState(sectionPlacements = placements, pinned = pinned)
+}

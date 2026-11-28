@@ -1027,7 +1027,18 @@ private data class HomeNotificationAuthority(
             is SharedHomeIntent.SetJointChannelSortMode ->
                 setJointChannelSortMode(intent.mode)
             is SharedHomeIntent.CreateSidebarSection ->
-                createSidebarSection(intent.name, intent.emoji, intent.moveConversationId, intent.insertBeforeSectionId)
+                createSidebarSection(
+                    name = intent.name,
+                    emoji = intent.emoji,
+                    moveConversationId = intent.moveConversationId,
+                    moveConversationIds = intent.moveConversationIds,
+                    insertBeforeSectionId = intent.insertBeforeSectionId,
+                    newSectionId = intent.newSectionId,
+                )
+            is SharedHomeIntent.BulkMoveSidebarItems ->
+                bulkMoveSidebarItems(intent.entries, intent.target)
+            is SharedHomeIntent.UndoBulkMoveSidebarItems ->
+                undoBulkMoveSidebarItems(intent.undo, intent.removeEmptySectionId, intent.serverId)
             is SharedHomeIntent.RenameSidebarSection ->
                 renameSidebarSection(intent.sectionId, intent.name, intent.emoji)
             is SharedHomeIntent.DeleteSidebarSection ->
@@ -4926,16 +4937,24 @@ private data class HomeNotificationAuthority(
         name: String,
         emoji: String?,
         moveConversationId: String?,
-        insertBeforeSectionId: String?
+        moveConversationIds: List<String> = emptyList(),
+        insertBeforeSectionId: String?,
+        newSectionId: String? = null,
     ) {
         val trimmedName = name.trim()
         if (trimmedName.isEmpty()) return
         val trimmedEmoji = emoji?.trim()?.takeIf { it.isNotEmpty() }
         val snapshot = (_state.value.content as? SharedHomeContentState.Content)?.snapshot
+        val idsToMove =
+            buildList {
+                moveConversationId?.takeIf { it.isNotBlank() }?.let(::add)
+                moveConversationIds.forEach { id -> if (id.isNotBlank() && id !in this) add(id) }
+            }
         mutateSidebarSections("Unable to create section") { previous ->
+            val resolvedSectionId = newSectionId?.trim()?.takeIf { it.isNotEmpty() } ?: newSidebarSectionId()
             val section =
                 SettingsServerSidebarCustomSection(
-                    id = newSidebarSectionId(),
+                    id = resolvedSectionId,
                     name = trimmedName,
                     emoji = trimmedEmoji,
                     sortMode = RaftSidebarSortMode.Manual.wireValue
@@ -4951,11 +4970,79 @@ private data class HomeNotificationAuthority(
                             insertBeforeSectionId = insertBeforeSectionId
                         )
                 )
-            if (moveConversationId != null && snapshot != null) {
-                created.withConversationInSection(snapshot, moveConversationId, section.id)
+            if (idsToMove.isNotEmpty() && snapshot != null) {
+                idsToMove.fold(created) { acc, conversationId ->
+                    acc.withConversationInSection(snapshot, conversationId, section.id)
+                }
             } else {
                 created
             }
+        }
+    }
+
+    private suspend fun bulkMoveSidebarItems(
+        entries: List<SidebarBulkMoveEntry>,
+        target: SidebarBulkMoveTarget,
+    ) {
+        if (entries.isEmpty()) return
+        mutateSidebarSections("Unable to move selected conversations") { previous ->
+            if (target is SidebarBulkMoveTarget.Custom && previous.customSections.none { it.id == target.sectionId }) {
+                return@mutateSidebarSections null
+            }
+            val currentState =
+                SidebarBulkMoveState(
+                    sectionPlacements = previous.sectionPlacements,
+                    pinned = previous.typedPinnedOrLegacy(),
+                )
+            val result = sidebarBulkMoveUpdate(currentState, entries, target)
+            if (result.moved.isEmpty()) return@mutateSidebarSections null
+            val withPinned =
+                if (result.pinnedChanged) {
+                    previous.withCanonicalTypedPinned(result.next.pinned)
+                } else {
+                    previous
+                }
+            withPinned.copy(sectionPlacements = result.next.sectionPlacements)
+        }
+    }
+
+    private suspend fun undoBulkMoveSidebarItems(
+        undo: List<SidebarBulkMoveUndoEntry>,
+        removeEmptySectionId: String? = null,
+        expectedServerId: String? = null,
+    ) {
+        if (undo.isEmpty() && removeEmptySectionId == null) return
+        val currentServerId = (_state.value.content as? SharedHomeContentState.Content)?.snapshot?.server?.id?.value
+        if (expectedServerId != null && currentServerId != expectedServerId) return
+        mutateSidebarSections("Unable to undo move") { previous ->
+            val currentState =
+                SidebarBulkMoveState(
+                    sectionPlacements = previous.sectionPlacements,
+                    pinned = previous.typedPinnedOrLegacy(),
+                )
+            val restored = sidebarBulkMoveUndoUpdate(currentState, undo)
+            val dropSection =
+                removeEmptySectionId != null &&
+                    restored.sectionPlacements.none { it.sectionId == removeEmptySectionId }
+            val nextCustom =
+                if (dropSection) {
+                    previous.customSections.filterNot { it.id == removeEmptySectionId }
+                } else {
+                    previous.customSections
+                }
+            val nextOrder =
+                if (dropSection) {
+                    previous.sectionOrder.filterNot { it == removeEmptySectionId }
+                } else {
+                    previous.sectionOrder
+                }
+            previous
+                .withCanonicalTypedPinned(restored.pinned)
+                .copy(
+                    customSections = nextCustom,
+                    sectionOrder = nextOrder,
+                    sectionPlacements = restored.sectionPlacements,
+                )
         }
     }
 
@@ -6288,6 +6375,8 @@ private fun SharedHomeIntent.toSharedHomeIntentDiagnosticsLabel(): String =
         is SharedHomeIntent.SetChannelSortMode -> "${SharedHomeChannelFoldEvent.Patch.wireName}:channel-sort:$mode"
         is SharedHomeIntent.SetJointChannelSortMode -> "${SharedHomeChannelFoldEvent.Patch.wireName}:joint-channel-sort:$mode"
         is SharedHomeIntent.CreateSidebarSection -> "${SharedHomeChannelFoldEvent.Patch.wireName}:section-create:$name"
+        is SharedHomeIntent.BulkMoveSidebarItems -> "${SharedHomeChannelFoldEvent.Patch.wireName}:section-bulk-move:${entries.size}"
+        is SharedHomeIntent.UndoBulkMoveSidebarItems -> "${SharedHomeChannelFoldEvent.Patch.wireName}:section-bulk-undo:${undo.size}"
         is SharedHomeIntent.RenameSidebarSection -> "${SharedHomeChannelFoldEvent.Patch.wireName}:section-rename:$sectionId"
         is SharedHomeIntent.DeleteSidebarSection -> "${SharedHomeChannelFoldEvent.Patch.wireName}:section-delete:$sectionId"
         is SharedHomeIntent.MoveConversationToSection -> "${SharedHomeChannelFoldEvent.Patch.wireName}:section-move:$conversationId:${sectionId ?: "default"}"
@@ -7385,8 +7474,21 @@ sealed interface SharedHomeIntent {
         val emoji: String?,
         /** Row whose "Move to section > New section" opened the dialog; moved into the new section. */
         val moveConversationId: String? = null,
+        /** Multiple rows selected via sidebar multi-select; moved into the new section in the same PATCH. */
+        val moveConversationIds: List<String> = emptyList(),
         /** sectionOrder id of the section whose header menu opened the dialog; the new section goes before it. */
-        val insertBeforeSectionId: String? = null
+        val insertBeforeSectionId: String? = null,
+        /** Optional pre-generated section id so bulk-move Undo can drop the section if it ends up empty. */
+        val newSectionId: String? = null,
+    ) : SharedHomeIntent
+    data class BulkMoveSidebarItems(
+        val entries: List<SidebarBulkMoveEntry>,
+        val target: SidebarBulkMoveTarget,
+    ) : SharedHomeIntent
+    data class UndoBulkMoveSidebarItems(
+        val undo: List<SidebarBulkMoveUndoEntry>,
+        val removeEmptySectionId: String? = null,
+        val serverId: String? = null,
     ) : SharedHomeIntent
     data class RenameSidebarSection(val sectionId: String, val name: String, val emoji: String?) : SharedHomeIntent
     data class DeleteSidebarSection(val sectionId: String) : SharedHomeIntent
@@ -7510,6 +7612,8 @@ private val SharedHomeIntent.loadsHome: Boolean
             is SharedHomeIntent.SetChannelSortMode,
             is SharedHomeIntent.SetJointChannelSortMode,
             is SharedHomeIntent.CreateSidebarSection,
+            is SharedHomeIntent.BulkMoveSidebarItems,
+            is SharedHomeIntent.UndoBulkMoveSidebarItems,
             is SharedHomeIntent.RenameSidebarSection,
             is SharedHomeIntent.DeleteSidebarSection,
             is SharedHomeIntent.MoveConversationToSection,
@@ -7567,6 +7671,8 @@ private val SharedHomeIntent.cancelsBackgroundRefresh: Boolean
             is SharedHomeIntent.SetChannelSortMode,
             is SharedHomeIntent.SetJointChannelSortMode,
             is SharedHomeIntent.CreateSidebarSection,
+            is SharedHomeIntent.BulkMoveSidebarItems,
+            is SharedHomeIntent.UndoBulkMoveSidebarItems,
             is SharedHomeIntent.RenameSidebarSection,
             is SharedHomeIntent.DeleteSidebarSection,
             is SharedHomeIntent.MoveConversationToSection,
@@ -7624,6 +7730,8 @@ private val SharedHomeIntent.debouncesInFlightHomeLoad: Boolean
             is SharedHomeIntent.SetChannelSortMode,
             is SharedHomeIntent.SetJointChannelSortMode,
             is SharedHomeIntent.CreateSidebarSection,
+            is SharedHomeIntent.BulkMoveSidebarItems,
+            is SharedHomeIntent.UndoBulkMoveSidebarItems,
             is SharedHomeIntent.RenameSidebarSection,
             is SharedHomeIntent.DeleteSidebarSection,
             is SharedHomeIntent.MoveConversationToSection,
