@@ -399,7 +399,8 @@ internal fun raftActiveStickerLook(
  * [pressed], and the 1.5dp edge inside the box, which is always drawn (transparent at
  * rest). [focused] adds the focus ring outside the edge, under the die-cut edge. Pad the
  * content by [RaftStroke.Control] or more: the edge is drawn inside the box. [overlay]
- * (from [rememberRaftStateOverlay]) draws hover and press in place of [pressed].
+ * (from [rememberRaftStateOverlay]) draws hover and press in place of [pressed]. [edgeWidth]:
+ * [RaftStroke.StickerLabel] on a labeled sticker under 24dp (the @ marker).
  */
 internal fun Modifier.raftSticker(
     look: RaftStickerLook,
@@ -408,6 +409,7 @@ internal fun Modifier.raftSticker(
     focused: Boolean = false,
     colors: RaftUiThemeColors,
     overlay: State<Color>? = null,
+    edgeWidth: Dp = RaftStroke.Control,
 ): Modifier {
     val shape = RoundedCornerShape(radius)
     return this
@@ -415,7 +417,7 @@ internal fun Modifier.raftSticker(
         .raftDieCutEdge(look.dieCut, radius)
         .background(look.fill, shape)
         .then(if (overlay != null) Modifier.raftStateOverlay(overlay, shape) else Modifier.raftPressOverlay(pressed, look.pressOverlay, radius))
-        .border(RaftStroke.Control, look.edge, shape)
+        .border(edgeWidth, look.edge, shape)
 }
 
 /** The look with no sticker of its own (fill, edge, die-cut): something under it draws the sticker. */

@@ -4255,7 +4255,8 @@ private fun RaftRichTextChromeStyleToken.toInlineBoxSpanStyle(): RaftInlineBoxSt
 
 // raft-ui inline chip: `px-1.5`, and `inset-ring-[1.5px]` on the sticker.
 private const val RaftRichTextInlineChipPaddingXDp = 6f
-private const val RaftRichTextInlineChipInkEdgeDp = 1.5f
+// A labeled sticker under 24dp: the 1dp ink edge (Kirby 9c4dcedf, ahead of raft-ui).
+private const val RaftRichTextInlineChipInkEdgeDp = 1f
 internal const val RaftRichTextInlineChipMarginDp = 2f
 // raft-ui inline chip: the body line less 2px (22 on the phone's 16/24 body) with no padding of
 // its own. The painter boxes the chip's 0.875em text at 1.18em (see drawRaftInlineBoxSegment), so

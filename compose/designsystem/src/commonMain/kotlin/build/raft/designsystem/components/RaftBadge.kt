@@ -119,7 +119,8 @@ internal fun raftBadgeLook(
                         },
                     ink = RaftUiPalette.stickerInk,
                     edge = RaftUiPalette.stickerInk,
-                    edgeWidth = RaftStroke.Control,
+                    // A labeled sticker under 24dp: the 1dp edge (Kirby 9c4dcedf, ahead of raft-ui).
+                    edgeWidth = RaftStroke.StickerLabel,
                     outerRing = colors.stickerEdge,
                     // `accent` is the unread count: `font-mono text-mono-meta`, still bold.
                     mono = variant == RaftBadgeVariant.Accent,
@@ -186,7 +187,7 @@ internal fun raftBadgeLook(
  * tall, chip radius, `text-caption` semibold Space Grotesk, one line, truncated with an ellipsis.
  *
  * - [RaftBadgeAppearance.Solid] (default): a 20dp sticker (min 20dp wide, centred),
- *   sticker radius, bold tabular ink type, a 1.5dp sticker-ink edge and, in dark, a
+ *   sticker radius, bold tabular ink type, a 1dp sticker-ink edge ([RaftStroke.StickerLabel]) and, in dark, a
  *   1.5dp outer `sticker-edge` ring. `Accent` (the unread count) sets Space Mono.
  * - [RaftBadgeAppearance.Soft]: the variant's `-soft` wash, `--foreground` type, no edge.
  * - [RaftBadgeAppearance.Outline]: transparent, a 1dp `line-hairline` edge, Space Mono

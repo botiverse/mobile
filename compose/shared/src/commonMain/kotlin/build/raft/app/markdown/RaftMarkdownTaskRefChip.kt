@@ -28,6 +28,7 @@ import build.raft.app.designtokens.RaftUiThemeColors
 import build.raft.app.model.TaskStatus
 import build.raft.app.raftSpanStyleForWeight
 import build.raft.app.strictTaskStatusOrNull
+import build.raft.designsystem.tokens.RaftStroke
 
 /**
  * Status of every task the current surface knows, keyed by task number, for inline `#N` task
@@ -159,7 +160,8 @@ private val RaftMarkdownTaskChipPaddingStart = 4.5.dp
 private val RaftMarkdownTaskChipIconGap = 4.dp
 private val RaftMarkdownTaskChipPaddingEnd = 4.5.dp
 private val RaftMarkdownTaskBadgePaddingX = 6.dp
-private val RaftMarkdownTaskBadgeEdge = 1.5.dp
+// A labeled sticker under 24dp: the 1dp ink edge (Kirby 9c4dcedf, ahead of raft-ui).
+private val RaftMarkdownTaskBadgeEdge = RaftStroke.StickerLabel
 private val RaftMarkdownTaskChipVerticalPadding = RaftRichTextInlineChipVerticalPaddingDp.dp
 // Outer gap reserved by withRaftInlineChipGaps so adjacent chips / CJK punctuation never touch the
 // chip (the chip padding itself lives in the lead/trail gaps). Shared with the reference chips.

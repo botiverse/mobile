@@ -9171,7 +9171,7 @@ private fun HomeSidebarAgentSideCount(
                     .height(20.dp)
                     .widthIn(min = 20.dp)
                     .background(RaftUiPalette.attention, shape)
-                    .border(RaftStroke.Control, RaftUiPalette.stickerInk, shape)
+                    .border(RaftStroke.StickerLabel, RaftUiPalette.stickerInk, shape)
                     .padding(horizontal = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,

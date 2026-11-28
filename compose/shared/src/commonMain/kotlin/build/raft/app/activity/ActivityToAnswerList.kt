@@ -701,7 +701,7 @@ private fun ToAnswerYouBadge(
                     }
                 }
                 .background(RaftColor.You, shape)
-                .border(RaftStroke.Control, RaftColor.StickerInk, shape)
+                .border(RaftStroke.StickerLabel, RaftColor.StickerInk, shape)
                 .padding(horizontal = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
