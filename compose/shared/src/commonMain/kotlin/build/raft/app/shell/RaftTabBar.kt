@@ -98,6 +98,7 @@ import build.raft.designsystem.components.RaftStatusDot
 import build.raft.designsystem.components.RaftStatusVariant
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.RaftPressSurface
+import build.raft.designsystem.tokens.RaftStroke
 import androidx.compose.ui.semantics.Role
 
 @Serializable
@@ -464,7 +465,8 @@ internal object RaftBottomTabBarSpec {
     val BadgeMinWidth = 20.dp
     val BadgeHorizontalPadding = 5.dp
     val BadgeRadius = 5.dp
-    val BadgeBorder = 1.5.dp
+    // A labeled sticker under 24dp: the 1dp ink edge (Kirby 9c4dcedf, ahead of raft-ui).
+    val BadgeBorder = RaftStroke.StickerLabel
     val BadgeFontSize = 11.sp
     // Attention dot, positioned like the count from the pill slot's top-left corner: it sits
     // on the pill's top-right corner (web MobileNav `top-1 right-2`).
@@ -523,7 +525,7 @@ private fun RaftBottomTabItem(
 
 /**
  * The tab's pink unread count (mockup `.badge.tb`): 18dp tall, min 20dp wide, 5dp side
- * padding inside a 1.5dp ink border, 5dp radius, 11sp bold. Nothing for 0; `99+` above 99.
+ * padding inside a 1dp ink border, 5dp radius, 11sp bold. Nothing for 0; `99+` above 99.
  */
 @Composable
 private fun RaftBottomTabCountBadge(count: Int, modifier: Modifier = Modifier) {
@@ -538,7 +540,8 @@ private fun RaftBottomTabCountBadge(count: Int, modifier: Modifier = Modifier) {
             .widthIn(min = RaftBottomTabBarSpec.BadgeMinWidth)
             .background(RaftColor.Attention, shape)
             .border(RaftBottomTabBarSpec.BadgeBorder, RaftColor.StickerInk, shape)
-            .padding(horizontal = RaftBottomTabBarSpec.BadgeBorder + RaftBottomTabBarSpec.BadgeHorizontalPadding),
+            // The text keeps its 1.5dp + 5dp inset: the thinner edge does not resize the badge.
+            .padding(horizontal = RaftStroke.Control + RaftBottomTabBarSpec.BadgeHorizontalPadding),
         contentAlignment = Alignment.Center
     ) {
         Text(
