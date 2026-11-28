@@ -88,6 +88,7 @@ enum class VoiceFeedbackClientPlatform(val wire: String) {
 enum class VoiceStreamUrlSource(val wire: String) {
     Direct("direct"),
     RaftEdge("raft_edge"),
+    Accel("accel"),
     ;
 
     companion object {
@@ -95,6 +96,7 @@ enum class VoiceStreamUrlSource(val wire: String) {
             when (raw?.trim()) {
                 Direct.wire -> Direct
                 RaftEdge.wire -> RaftEdge
+                Accel.wire -> Accel
                 else -> null
             }
     }
