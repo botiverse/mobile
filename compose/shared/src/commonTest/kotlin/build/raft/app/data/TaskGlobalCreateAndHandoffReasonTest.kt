@@ -258,7 +258,7 @@ class TaskGlobalCreateAndHandoffReasonTest {
                 errorStrings = errorStrings,
             )
         val created = assertIs<TaskCreateMessageOutcome.Created>(outcome)
-        assertEquals(listOf("uuid-1", "uuid-2"), seenRandomIds)
+        assertEquals(listOf<String?>("uuid-1", "uuid-2"), seenRandomIds.toList())
         assertEquals("t-1", created.tasks.single().id.value)
         assertFalse(flow.isOpen)
     }
