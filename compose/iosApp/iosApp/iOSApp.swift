@@ -268,23 +268,34 @@ enum RaftIosPushHost {
             return
         }
         switch push {
-        case .sync(let badge):
-            guard let badge else {
-                RaftIosDiagnosticsRecord("info", "SlockIosPush", "background_sync_skipped reason=missing_badge")
-                completion(.noData)
-                return
-            }
-            guard RaftIosNotificationRetraction.shouldApplyBackgroundPushBadge(
-                badge: badge,
+        case .sync(let sync):
+            let badgeDecision = RaftIosNotificationRetraction.resolveBackgroundPushBadge(
+                serverId: sync.serverId,
+                serverBadge: sync.serverBadge,
+                computedAt: sync.computedAt,
+                readSeq: sync.readSeq,
+                legacyBadge: sync.badge,
                 isForegroundActive: isForegroundActive
-            ) else {
-                RaftIosDiagnosticsRecord("info", "SlockIosPush", "background_sync_skipped reason=foreground_active")
-                completion(.noData)
-                return
+            ) { serverId, serverBadge, computedAt, readSeq, legacyBadge in
+                let total = RaftIosVersionedBadgeBridge.shared.applySingleServerPushTerm(
+                    serverId: serverId,
+                    serverBadge: Int32(clamping: serverBadge),
+                    computedAt: computedAt,
+                    readSeq: readSeq,
+                    legacyBadge: Int32(clamping: legacyBadge ?? -1),
+                    sourceWire: "sync"
+                )
+                return total >= 0 ? Int(total) : nil
             }
-            setBadgeCount(badge, source: "sync") {
-                RaftIosDiagnosticsRecord("info", "SlockIosPush", "background_sync_applied badge=\(badge)")
-                completion(.newData)
+            switch badgeDecision {
+            case .skip(let reason):
+                RaftIosDiagnosticsRecord("info", "SlockIosPush", "background_sync_skipped reason=\(reason)")
+                completion(.noData)
+            case .apply(let badge):
+                setBadgeCount(badge, source: "sync") {
+                    RaftIosDiagnosticsRecord("info", "SlockIosPush", "background_sync_applied badge=\(badge)")
+                    completion(.newData)
+                }
             }
         case .retract(let retract):
             RaftIosPushDeliveryTraceBridge.shared.recordRetract(
@@ -293,23 +304,49 @@ enum RaftIosPushHost {
                 hasThroughSeq: retract.throughSeq != nil,
                 retractedAtMs: RaftIosPushDeliveryObservability.nowEpochMillis()
             )
-            let applyBadge = RaftIosNotificationRetraction.shouldApplyBackgroundPushBadge(
-                badge: retract.badge,
+            let badgeDecision = RaftIosNotificationRetraction.resolveBackgroundPushBadge(
+                serverId: retract.serverId.isEmpty ? nil : retract.serverId,
+                serverBadge: retract.serverBadge,
+                computedAt: retract.computedAt,
+                readSeq: retract.readSeq,
+                legacyBadge: retract.badge,
                 isForegroundActive: isForegroundActive
-            )
+            ) { serverId, serverBadge, computedAt, readSeq, legacyBadge in
+                let total = RaftIosVersionedBadgeBridge.shared.applySingleServerPushTerm(
+                    serverId: serverId,
+                    serverBadge: Int32(clamping: serverBadge),
+                    computedAt: computedAt,
+                    readSeq: readSeq,
+                    legacyBadge: Int32(clamping: legacyBadge ?? -1),
+                    sourceWire: "retract"
+                )
+                return total >= 0 ? Int(total) : nil
+            }
+            let badgeToApply: Int?
+            let badgeSkipReason: String?
+            switch badgeDecision {
+            case .apply(let badge):
+                badgeToApply = badge
+                badgeSkipReason = nil
+            case .skip(let reason):
+                badgeToApply = nil
+                badgeSkipReason = reason
+            }
             let badgeSetter: ((Int, @escaping () -> Void) -> Void)? =
-                applyBadge
+                badgeToApply != nil
                     ? { badge, done in setBadgeCount(badge, source: "retract", completion: done) }
                     : nil
             RaftIosNotificationRetraction.apply(
                 retract,
+                badgeOverride: badgeToApply,
                 badgeSetter: badgeSetter
             ) { removed in
+                let applyBadge = badgeToApply != nil
                 RaftIosDiagnosticsRecord(
                     "info",
                     "SlockIosPush",
                     "background_retract_applied removed=\(removed) wholeGroup=\(retract.throughSeq == nil) " +
-                        "badgeApplied=\(applyBadge) foregroundActive=\(isForegroundActive)"
+                        "badgeApplied=\(applyBadge) badgeSkipReason=\(badgeSkipReason ?? "none") foregroundActive=\(isForegroundActive)"
                 )
                 completion(removed > 0 || applyBadge ? .newData : .noData)
             }
@@ -329,6 +366,7 @@ enum RaftIosPushHost {
                 UIApplication.shared.unregisterForRemoteNotifications()
                 UNUserNotificationCenter.current().removeAllDeliveredNotifications()
                 RaftIosRetractWatermarks.clearAll()
+                RaftIosVersionedBadgeBridge.shared.onSignedOut()
                 setBadgeCount(0)
                 RaftIosDiagnosticsRecord(
                     "info",

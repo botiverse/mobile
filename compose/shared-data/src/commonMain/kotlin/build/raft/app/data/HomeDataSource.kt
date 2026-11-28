@@ -702,6 +702,29 @@ data class HomeNetworkResponse(
         get() = responseHeaders.raftResponseTraceIdOrNull()
 }
 
+/** Server PR C (`slock#17390`): per-server read authority sequence header returned on read / read-all writes. */
+@RaftCoreInternalApi const val RaftReadSeqHeader = "X-Raft-Read-Seq"
+
+/**
+ * Parses `X-Raft-Read-Seq` on a successful HTTP response as a non-negative base-10 integer;
+ * returns `null` when unsuccessful, absent, blank, negative, or malformed.
+ */
+@RaftCoreInternalApi fun HomeNetworkResponse.raftReadSeq(): Long? {
+    if (!isSuccessful) return null
+    val raw =
+        responseHeaders.entries
+            .firstOrNull { (name, _) -> name.equals(RaftReadSeqHeader, ignoreCase = true) }
+            ?.value
+            ?.firstOrNull { it.isNotBlank() }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+    for (ch in raw) {
+        if (ch !in '0'..'9') return null
+    }
+    return raw.toLongOrNull()?.takeIf { it >= 0L }
+}
+
 @RaftCoreInternalApi class RaftHomeApiClient(
     private val transport: RaftHomeApi,
     private val diagnosticsLogger: (String) -> Unit = {},

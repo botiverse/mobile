@@ -8,9 +8,14 @@ import build.raft.app.data.RaftPushDeliveryAppState
 import build.raft.app.data.RaftPushDeliverySuppressReason
 import build.raft.app.data.RaftPushDeliveryTransport
 import build.raft.app.data.RaftPushMessageType
+import build.raft.app.data.RaftSingleServerBadgeTerm
+import build.raft.app.data.RaftVersionedBadgeSource
+import build.raft.app.data.RaftVersionedBadgeStore
+import build.raft.app.data.VersionedBadgeApplyResult
 import build.raft.app.data.normalizePushDeliveryCategory
 import build.raft.app.data.normalizePushDeliveryId
 import build.raft.app.data.parseRaftFcmNotificationRetract
+import build.raft.app.data.parseRaftFcmSingleServerBadgeTerm
 import build.raft.app.data.parseRaftPushBadge
 import build.raft.app.network.raftProcessIsForeground
 import build.raft.app.thread.raftSystemNotificationTargetsVisibleConversation
@@ -57,19 +62,13 @@ class RaftFirebaseMessagingService : FirebaseMessagingService() {
                 AndroidFcmReachabilityController.onRealFcmDelivered(applicationContext, source = "retract")
                 val retract = parseRaftFcmNotificationRetract(data)
                 val closed = retract?.let { AndroidUnreadNotificationPoster.retract(applicationContext, it) } ?: 0
-                applyServerBadge(data)
-                parseRaftPushBadge(data["badge"])?.let { badge ->
-                    RaftBadgeTelemetry.recordBadgeSet(count = badge, source = RaftBadgeSource.Retract)
-                }
+                applyPushBadge(data, RaftVersionedBadgeSource.Retract)
                 RaftAppLog.i(TAG, "fcm_message_handled type=retract parsed=${retract != null} closed=$closed")
             }
             RaftFcmMessageDecision.Sync -> {
                 AndroidFcmReachabilityController.onRealFcmDelivered(applicationContext, source = "sync")
                 // The launcher badge follows the tray (setNumber); a per-server sync updates that server's summary.
-                applyServerBadge(data)
-                parseRaftPushBadge(data["badge"])?.let { badge ->
-                    RaftBadgeTelemetry.recordBadgeSet(count = badge, source = RaftBadgeSource.Sync)
-                }
+                applyPushBadge(data, RaftVersionedBadgeSource.Sync)
                 RaftAppLog.i(TAG, "fcm_message_handled type=sync")
             }
             RaftFcmMessageDecision.DropUnknownType ->
@@ -111,11 +110,20 @@ class RaftFirebaseMessagingService : FirebaseMessagingService() {
         }
     }
 
-    /** `serverBadge` (contract §1.4): the server's own term, shown as its summary's number. */
-    private fun applyServerBadge(data: Map<String, String>) {
-        val serverId = data["serverId"]?.trim()?.takeIf { it.isNotEmpty() } ?: return
-        val serverBadge = parseRaftPushBadge(data["serverBadge"]) ?: return
-        AndroidUnreadNotificationPoster.applyServerBadge(applicationContext, serverId, serverBadge)
+    /** Applies a sync or retract push's versioned (or legacy) server badge term and badge telemetry. */
+    private fun applyPushBadge(data: Map<String, String>, source: RaftVersionedBadgeSource) {
+        val resolution = resolveAndroidFcmPushBadge(data, source)
+        if (!resolution.shouldApplyBadge) return
+        if (resolution.serverId != null && resolution.effectiveServerBadge != null) {
+            AndroidUnreadNotificationPoster.applyServerBadge(
+                applicationContext,
+                resolution.serverId,
+                resolution.effectiveServerBadge,
+            )
+        }
+        resolution.telemetryTotalBadge?.let { badge ->
+            RaftBadgeTelemetry.recordBadgeSet(count = badge, source = source.toBadgeSource())
+        }
     }
 
     private fun postAlert(data: Map<String, String>, pushSentAtMs: Long? = null) {
@@ -184,10 +192,26 @@ class RaftFirebaseMessagingService : FirebaseMessagingService() {
             RaftAppLog.i(TAG, "fcm_message_suppressed reason=visible_conversation")
             return
         }
-        val request = raftFcmUnreadNotificationRequest(data, pushOccurredAtMs = pushOccurredAtMs)
+        val baseRequest = raftFcmUnreadNotificationRequest(data, pushOccurredAtMs = pushOccurredAtMs)
+        val badgeResolution =
+            if (AndroidUnreadNotificationPoster.isAlreadyRetracted(baseRequest)) {
+                null
+            } else {
+                resolveAndroidFcmPushBadge(data, RaftVersionedBadgeSource.Alert)
+            }
+        val request =
+            if (badgeResolution != null) {
+                raftFcmAlertRequestWithBadgeResolution(baseRequest, badgeResolution)
+            } else {
+                baseRequest
+            }
         val result = AndroidUnreadNotificationPoster.postUnreadNotification(applicationContext, request)
-        if (result["status"] == "ok" && result["code"] != "already_retracted") {
-            parseRaftPushBadge(data["badge"])?.let { badge ->
+        if (
+            result["status"] == "ok" &&
+            result["code"] != "already_retracted" &&
+            badgeResolution?.shouldApplyBadge == true
+        ) {
+            badgeResolution.telemetryTotalBadge?.let { badge ->
                 RaftBadgeTelemetry.recordBadgeSet(count = badge, source = RaftBadgeSource.Alert)
             }
         }
@@ -309,6 +333,77 @@ private val FCM_UNREAD_NOTIFICATION_KEYS =
         "silent",
         "badge",
         "serverBadge",
+        "computedAt",
+        "readSeq",
         "testId",
         "deliveryId"
     )
+
+internal data class AndroidPushBadgeResolution(
+    val shouldApplyBadge: Boolean,
+    val serverId: String?,
+    val effectiveServerBadge: Int?,
+    val telemetryTotalBadge: Int?,
+    val usedVersionedStore: Boolean,
+)
+
+/**
+ * Resolves an FCM `alert`, `sync`, or `retract` payload's badge update against
+ * [RaftVersionedBadgeStore] (`slock#17388`). Older servers without `computedAt` fall back to the
+ * legacy `serverBadge` and `badge` fields unchanged.
+ */
+internal fun resolveAndroidFcmPushBadge(
+    data: Map<String, String>,
+    source: RaftVersionedBadgeSource,
+    applyTerm: (RaftSingleServerBadgeTerm, RaftVersionedBadgeSource) -> VersionedBadgeApplyResult = { term, src ->
+        RaftVersionedBadgeStore.applySingleServerTerm(term, src)
+    },
+): AndroidPushBadgeResolution {
+    val term = parseRaftFcmSingleServerBadgeTerm(data)
+    if (term != null) {
+        val result = applyTerm(term, source)
+        if (!result.applied) {
+            return AndroidPushBadgeResolution(
+                shouldApplyBadge = false,
+                serverId = term.serverId,
+                effectiveServerBadge = null,
+                telemetryTotalBadge = null,
+                usedVersionedStore = true,
+            )
+        }
+        return AndroidPushBadgeResolution(
+            shouldApplyBadge = true,
+            serverId = term.serverId,
+            effectiveServerBadge = result.effectiveServerCount ?: term.serverBadge,
+            telemetryTotalBadge = result.effectiveTotal,
+            usedVersionedStore = true,
+        )
+    }
+    val serverId = data["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
+    val serverBadge = if (serverId != null) parseRaftPushBadge(data["serverBadge"]) else null
+    val legacyBadge = parseRaftPushBadge(data["badge"])
+    return AndroidPushBadgeResolution(
+        shouldApplyBadge = serverBadge != null || legacyBadge != null,
+        serverId = serverId,
+        effectiveServerBadge = serverBadge,
+        telemetryTotalBadge = legacyBadge,
+        usedVersionedStore = false,
+    )
+}
+
+/**
+ * Applies [resolution] to an alert poster request so stale-dropped pushes never overwrite the
+ * server's summary badge number while fresh/held versioned pushes pass their effective count.
+ */
+internal fun raftFcmAlertRequestWithBadgeResolution(
+    request: JSONObject,
+    resolution: AndroidPushBadgeResolution,
+): JSONObject {
+    if (!resolution.usedVersionedStore) return request
+    if (resolution.shouldApplyBadge && resolution.effectiveServerBadge != null) {
+        request.put("serverBadge", resolution.effectiveServerBadge.toString())
+    } else {
+        request.put("serverBadge", "")
+    }
+    return request
+}

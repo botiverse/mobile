@@ -106,7 +106,7 @@ class RealReadReceiptRepository(
             emptyReason = EmptyReason.NoInboxItems,
             block = { networkClient.channelUnreadCounts(DataRequestPriority.Visible, serverId) },
             source = "read_unread_counts",
-            mapper = { bodyText ->
+            mapper = { bodyText, _ ->
                 parseChannelUnreadSnapshot(bodyText, context.server)
                     ?: throw IllegalStateException("Unread summary response missing channels/threadUnread")
             }
@@ -154,12 +154,13 @@ class RealReadReceiptRepository(
                 )
             },
             source = "read_channel_seq",
-            mapper = { bodyText ->
+            mapper = { bodyText, response ->
                 parseReadReceiptResult(
                     bodyText,
                     fallbackChannelId = channelId,
                     fallbackSeq = seq
-                ) ?: throw IllegalStateException("Read receipt response missing ok")
+                )?.copy(readSeq = response.raftReadSeq())
+                    ?: throw IllegalStateException("Read receipt response missing ok")
             }
         )
     }
@@ -178,8 +179,9 @@ class RealReadReceiptRepository(
             emptyReason = EmptyReason.NoMessages,
             block = { networkClient.markChannelReadAll(DataRequestPriority.Visible, channelId, serverId) },
             source = "read_channel_all",
-            mapper = { bodyText ->
+            mapper = { bodyText, response ->
                 parseReadReceiptResult(bodyText, fallbackChannelId = channelId)
+                    ?.copy(readSeq = response.raftReadSeq())
                     ?: throw IllegalStateException("Read receipt response missing ok")
             }
         )
@@ -198,8 +200,9 @@ class RealReadReceiptRepository(
                 networkClient.markConversationReadAll(DataRequestPriority.Foreground, channelId, context.server.id)
             },
             source = "read_conversation_all",
-            mapper = { bodyText ->
+            mapper = { bodyText, response ->
                 parseReadReceiptResult(bodyText, fallbackChannelId = channelId)
+                    ?.copy(readSeq = response.raftReadSeq())
                     ?: throw IllegalStateException("Conversation read-all response missing ok")
             }
         )
@@ -211,7 +214,7 @@ class RealReadReceiptRepository(
             emptyReason = EmptyReason.NoMessages,
             block = { networkClient.markChannelUnread(DataRequestPriority.Visible, channelId) },
             source = "read_channel_unread",
-            mapper = { bodyText ->
+            mapper = { bodyText, _ ->
                 parseMarkConversationUnreadResult(bodyText, channelId)
                     ?: throw IllegalStateException("Unread response does not match MarkConversationUnreadResponse")
             }
@@ -230,8 +233,9 @@ class RealReadReceiptRepository(
             emptyReason = EmptyReason.NoInboxItems,
             block = { networkClient.markInboxReadAll(DataRequestPriority.Visible, serverId, clientRequestId) },
             source = "read_inbox_all",
-            mapper = { bodyText ->
+            mapper = { bodyText, response ->
                 parseReadReceiptResult(bodyText)
+                    ?.copy(readSeq = response.raftReadSeq())
                     ?: throw IllegalStateException("Inbox read-all response missing ok")
             }
         )
@@ -254,7 +258,7 @@ class RealReadReceiptRepository(
         emptyReason: EmptyReason,
         block: suspend () -> HomeNetworkResponse,
         source: String,
-        mapper: (String) -> T
+        mapper: (String, HomeNetworkResponse) -> T
     ): DataResult<T> {
         var statusCode: Int? = null
         return try {
@@ -271,7 +275,7 @@ class RealReadReceiptRepository(
                     code = response.code,
                     hasBody = response.bodyText != null,
                     diagnosticsLogger = logger,
-                    parser = { mapper(body) }
+                    parser = { mapper(body, response) }
                 )
             )
         } catch (cancellation: CancellationException) {

@@ -5163,6 +5163,12 @@ private data class HomeNotificationAuthority(
         applyHomeSnapshotLocally { it.withConversationReadAllCleared(cleared) }
         when (val result = markConversationReadAll(channelId)) {
             is DataResult.Content -> {
+                result.data.readSeq?.takeIf { it > 0L }?.let { readSeq ->
+                    RaftVersionedBadgeStore.recordObservedReadSeq(
+                        serverId = serverId.value,
+                        readSeq = readSeq,
+                    )
+                }
                 val scopes =
                     result.data.scopes.mapNotNull { scope ->
                         val version = scope.readStateVersion ?: return@mapNotNull null

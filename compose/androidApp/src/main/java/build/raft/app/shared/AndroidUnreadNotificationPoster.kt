@@ -71,13 +71,7 @@ internal object AndroidUnreadNotificationPoster {
             return mapOf("status" to "error", "code" to serverGate.code)
         }
         // A late alert whose retraction already arrived: the conversation was read meanwhile.
-        if (
-            retractWatermarks.covers(
-                AndroidUnreadNotificationGrouping.retractionGroupKey(request),
-                parseRaftPushSeq(request.optString("seq")),
-                System.currentTimeMillis()
-            )
-        ) {
+        if (isAlreadyRetracted(request)) {
             return mapOf("status" to "ok", "code" to "already_retracted")
         }
         ensureSharedNotificationChannels(appContext)
@@ -137,6 +131,14 @@ internal object AndroidUnreadNotificationPoster {
 
     /** What the retractions this process saw already closed (review N1). */
     internal val retractWatermarks = RaftRetractWatermarks()
+
+    /** True when an alert request is already covered by a recorded retraction watermark. */
+    internal fun isAlreadyRetracted(request: JSONObject, nowMillis: Long = System.currentTimeMillis()): Boolean =
+        retractWatermarks.covers(
+            AndroidUnreadNotificationGrouping.retractionGroupKey(request),
+            parseRaftPushSeq(request.optString("seq")),
+            nowMillis,
+        )
 
     /** The conversations each server's posted summary counted; must hold [groupingLock]. */
     private val postedSummaryConversations = mutableMapOf<String, Set<Int>>()

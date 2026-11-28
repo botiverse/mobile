@@ -12,11 +12,66 @@ struct RaftIosNotificationRetract: Equatable {
     let throughSeq: Int64?
     /// Badge to apply afterwards (APNs only; the socket event carries none).
     let badge: Int?
+    /// Triggering server's badge term (`slock#17388`, APNs only).
+    let serverBadge: Int?
+    /// Server UTC epoch milliseconds when the badge term was computed (`slock#17388`, APNs only).
+    let computedAt: Int64?
+    /// Per-server read authority sequence reflected in `serverBadge` (`slock#17388`, APNs only).
+    let readSeq: Int64?
+
+    init(
+        serverId: String,
+        groupKey: String,
+        conversationId: String,
+        throughSeq: Int64?,
+        badge: Int?,
+        serverBadge: Int? = nil,
+        computedAt: Int64? = nil,
+        readSeq: Int64? = nil
+    ) {
+        self.serverId = serverId
+        self.groupKey = groupKey
+        self.conversationId = conversationId
+        self.throughSeq = throughSeq
+        self.badge = badge
+        self.serverBadge = serverBadge
+        self.computedAt = computedAt
+        self.readSeq = readSeq
+    }
+}
+
+/// One APNs `type: "sync"` background push carrying legacy `badge` and/or versioned per-server term (`slock#17388`).
+struct RaftIosNotificationSync: Equatable {
+    let badge: Int?
+    let serverId: String?
+    let serverBadge: Int?
+    let computedAt: Int64?
+    let readSeq: Int64?
+
+    init(
+        badge: Int?,
+        serverId: String? = nil,
+        serverBadge: Int? = nil,
+        computedAt: Int64? = nil,
+        readSeq: Int64? = nil
+    ) {
+        self.badge = badge
+        self.serverId = serverId
+        self.serverBadge = serverBadge
+        self.computedAt = computedAt
+        self.readSeq = readSeq
+    }
+}
+
+/// Resolution of a background `sync` or `retract` push's OS icon badge write.
+enum RaftIosBackgroundBadgeDecision: Equatable {
+    case apply(badge: Int)
+    case skip(reason: String)
 }
 
 /// A background (`content-available`) push this app acts on. Alert pushes are not represented.
 enum RaftIosBackgroundPush: Equatable {
-    case sync(badge: Int?)
+    case sync(RaftIosNotificationSync)
     case retract(RaftIosNotificationRetract)
 }
 
@@ -31,12 +86,23 @@ enum RaftIosNotificationRetraction {
     static func parseBackgroundPush(_ userInfo: [AnyHashable: Any]) -> RaftIosBackgroundPush? {
         switch string(userInfo["type"])?.lowercased() {
         case "sync":
-            return .sync(badge: badge(userInfo["badge"]))
+            return .sync(parseSync(userInfo))
         case "retract":
             return parseRetract(userInfo).map { .retract($0) }
         default:
             return nil
         }
+    }
+
+    /// Parses an APNs `type: "sync"` payload including optional versioned per-server term fields (`slock#17388`).
+    static func parseSync(_ payload: [AnyHashable: Any]) -> RaftIosNotificationSync {
+        RaftIosNotificationSync(
+            badge: badge(payload["badge"]),
+            serverId: string(payload["serverId"]),
+            serverBadge: nonNegativeInt(payload["serverBadge"]),
+            computedAt: computedAt(payload["computedAt"]),
+            readSeq: readSeq(payload["readSeq"])
+        )
     }
 
     /// Socket `notification:retract` raw JSON payload (no `type` key, no badge).
@@ -70,7 +136,10 @@ enum RaftIosNotificationRetraction {
             groupKey: groupKey,
             conversationId: conversationId,
             throughSeq: throughSeq,
-            badge: badge(payload["badge"])
+            badge: badge(payload["badge"]),
+            serverBadge: nonNegativeInt(payload["serverBadge"]),
+            computedAt: computedAt(payload["computedAt"]),
+            readSeq: readSeq(payload["readSeq"])
         )
     }
 
@@ -110,6 +179,7 @@ enum RaftIosNotificationRetraction {
         center: UNUserNotificationCenter = .current(),
         defaults: UserDefaults = .standard,
         extraIdentifiersToRemove: [String] = [],
+        badgeOverride: Int? = nil,
         badgeSetter: ((Int, @escaping () -> Void) -> Void)? = nil,
         completion: @escaping (Int) -> Void = { _ in }
     ) {
@@ -134,7 +204,7 @@ enum RaftIosNotificationRetraction {
             if !identifiers.isEmpty {
                 center.removeDeliveredNotifications(withIdentifiers: identifiers)
             }
-            guard let badge = retract.badge, let badgeSetter else {
+            guard let badge = badgeOverride ?? retract.badge, let badgeSetter else {
                 completion(identifiers.count)
                 return
             }
@@ -218,6 +288,37 @@ enum RaftIosNotificationRetraction {
         return !isForegroundActive
     }
 
+    /// Resolves whether a background `sync` or `retract` push writes an icon badge count.
+    /// When `serverId`, `serverBadge`, and `computedAt` are all present (`slock#17388`), delegates
+    /// per-server watermark / hold evaluation to [applyVersionedTerm] (returning `nil` on stale drop).
+    /// When versioned fields are absent (older server), preserves legacy `badge` behavior.
+    static func resolveBackgroundPushBadge(
+        serverId: String?,
+        serverBadge: Int?,
+        computedAt: Int64?,
+        readSeq: Int64?,
+        legacyBadge: Int?,
+        isForegroundActive: Bool,
+        applyVersionedTerm: (String, Int, Int64, Int64, Int?) -> Int?
+    ) -> RaftIosBackgroundBadgeDecision {
+        if let serverId, !serverId.isEmpty, let serverBadge, let computedAt {
+            guard let effectiveTotal = applyVersionedTerm(serverId, serverBadge, computedAt, readSeq ?? 0, legacyBadge) else {
+                return .skip(reason: "stale_dropped")
+            }
+            if isForegroundActive {
+                return .skip(reason: "foreground_active")
+            }
+            return .apply(badge: effectiveTotal)
+        }
+        guard let legacyBadge else {
+            return .skip(reason: "missing_badge")
+        }
+        if isForegroundActive {
+            return .skip(reason: "foreground_active")
+        }
+        return .apply(badge: legacyBadge)
+    }
+
     // MARK: Value helpers
 
     static func groupKey(serverId: String, conversationId: String) -> String? {
@@ -249,6 +350,44 @@ enum RaftIosNotificationRetraction {
         default:
             return nil
         }
+    }
+
+    /// Strict JSON integer (Int / Int64 / non-boolean integral NSNumber). Rejects strings, booleans,
+    /// floating-point numbers, and null. Used for APNs `computedAt`, `readSeq`, and `serverBadge`.
+    static func strictInt64(_ value: Any?) -> Int64? {
+        switch value {
+        case is Bool:
+            return nil
+        case let value as Int:
+            return Int64(value)
+        case let value as Int64:
+            return value
+        case let value as NSNumber:
+            if CFGetTypeID(value) == CFBooleanGetTypeID() { return nil }
+            let double = value.doubleValue
+            guard double.isFinite, double.rounded() == double else { return nil }
+            return value.int64Value
+        default:
+            return nil
+        }
+    }
+
+    /// Strict positive integer UTC epoch milliseconds (`computedAt`, never an ISO string).
+    static func computedAt(_ value: Any?) -> Int64? {
+        guard let parsed = strictInt64(value), parsed > 0 else { return nil }
+        return parsed
+    }
+
+    /// Strict non-negative integer `readSeq` (0 means no read mutation yet on that server).
+    static func readSeq(_ value: Any?) -> Int64? {
+        guard let parsed = strictInt64(value), parsed >= 0 else { return nil }
+        return parsed
+    }
+
+    /// Strict non-negative integer count (`serverBadge`).
+    static func nonNegativeInt(_ value: Any?) -> Int? {
+        guard let parsed = strictInt64(value), parsed >= 0, parsed <= Int64(Int.max) else { return nil }
+        return Int(parsed)
     }
 
     static func badge(_ value: Any?) -> Int? {

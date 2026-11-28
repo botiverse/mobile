@@ -1476,16 +1476,19 @@ object RaftPushDeliveryTrace {
     fun onSignedIn(accountId: String?, serverId: String? = null) {
         runCatching { recorder.onSignedIn(accountId, serverId) }
         RaftBadgeTelemetry.onSignedIn(accountId, serverId)
+        RaftVersionedBadgeStore.onSignedIn(accountId)
     }
 
     fun setKnownAccountHint(accountId: String?, serverId: String? = null) {
         runCatching { recorder.setKnownAccountHint(accountId, serverId) }
         RaftBadgeTelemetry.setKnownAccountHint(accountId, serverId)
+        RaftVersionedBadgeStore.onSignedIn(accountId)
     }
 
     fun onSignedOut() {
         runCatching { recorder.onSignedOut() }
         RaftBadgeTelemetry.onSignedOut()
+        RaftVersionedBadgeStore.onSignedOut()
     }
 
     fun onTransportBound() {

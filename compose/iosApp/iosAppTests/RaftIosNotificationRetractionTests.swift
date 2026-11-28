@@ -10,7 +10,143 @@ final class RaftIosNotificationRetractionTests: XCTestCase {
             "type": "sync",
             "badge": NSNumber(value: 7),
         ])
-        XCTAssertEqual(push, .sync(badge: 7))
+        XCTAssertEqual(push, .sync(RaftIosNotificationSync(badge: 7)))
+    }
+
+    func testVersionedSyncAndRetractPayloadsParsePerServerTermsAndRejectNonIntegerFields() {
+        let syncPush = RaftIosNotificationRetraction.parseBackgroundPush([
+            "aps": ["content-available": 1],
+            "type": "sync",
+            "badge": NSNumber(value: 9),
+            "serverId": "s1",
+            "serverBadge": NSNumber(value: 4),
+            "computedAt": NSNumber(value: Int64(1_764_339_310_000)),
+            "readSeq": NSNumber(value: Int64(42)),
+        ])
+        XCTAssertEqual(
+            syncPush,
+            .sync(
+                RaftIosNotificationSync(
+                    badge: 9,
+                    serverId: "s1",
+                    serverBadge: 4,
+                    computedAt: 1_764_339_310_000,
+                    readSeq: 42
+                )
+            )
+        )
+
+        let retractPush = RaftIosNotificationRetraction.parseBackgroundPush([
+            "aps": ["content-available": 1],
+            "type": "retract",
+            "badge": 2,
+            "serverId": "s1",
+            "groupKey": "s1:c1",
+            "conversationId": "c1",
+            "throughSeq": NSNumber(value: 15),
+            "serverBadge": 0,
+            "computedAt": Int64(1_764_339_320_000),
+            "readSeq": 0,
+        ])
+        XCTAssertEqual(
+            retractPush,
+            .retract(
+                RaftIosNotificationRetract(
+                    serverId: "s1",
+                    groupKey: "s1:c1",
+                    conversationId: "c1",
+                    throughSeq: 15,
+                    badge: 2,
+                    serverBadge: 0,
+                    computedAt: 1_764_339_320_000,
+                    readSeq: 0
+                )
+            )
+        )
+
+        // ISO string, stringified integer, boolean, float, zero, and negative values are rejected.
+        let malformedSync = RaftIosNotificationRetraction.parseBackgroundPush([
+            "type": "sync",
+            "badge": 5,
+            "serverId": "s1",
+            "serverBadge": -1,
+            "computedAt": "2026-11-28T14:15:10Z",
+            "readSeq": "42",
+        ])
+        XCTAssertEqual(
+            malformedSync,
+            .sync(RaftIosNotificationSync(badge: 5, serverId: "s1", serverBadge: nil, computedAt: nil, readSeq: nil))
+        )
+
+        XCTAssertNil(RaftIosNotificationRetraction.computedAt("1764339310000"))
+        XCTAssertNil(RaftIosNotificationRetraction.computedAt(0))
+        XCTAssertNil(RaftIosNotificationRetraction.computedAt(-10))
+        XCTAssertNil(RaftIosNotificationRetraction.computedAt(true))
+        XCTAssertNil(RaftIosNotificationRetraction.computedAt(1_764_339_310_000.5))
+        XCTAssertNil(RaftIosNotificationRetraction.readSeq(-1))
+        XCTAssertNil(RaftIosNotificationRetraction.readSeq(false))
+        XCTAssertNil(RaftIosNotificationRetraction.nonNegativeInt(-2))
+        XCTAssertNil(RaftIosNotificationRetraction.nonNegativeInt("3"))
+        XCTAssertNil(RaftIosNotificationRetraction.nonNegativeInt(true))
+    }
+
+    func testBackgroundPushBadgeResolutionDropsStaleAndFallsBackForLegacy() {
+        var appliedArgs: (String, Int, Int64, Int64, Int?)?
+        let applied = RaftIosNotificationRetraction.resolveBackgroundPushBadge(
+            serverId: "s1",
+            serverBadge: 3,
+            computedAt: 2_000,
+            readSeq: 10,
+            legacyBadge: 9,
+            isForegroundActive: false
+        ) { s, sb, ca, rs, lb in
+            appliedArgs = (s, sb, ca, rs, lb)
+            return 5
+        }
+        XCTAssertEqual(applied, .apply(badge: 5))
+        XCTAssertEqual(appliedArgs?.0, "s1")
+        XCTAssertEqual(appliedArgs?.1, 3)
+        XCTAssertEqual(appliedArgs?.2, 2_000)
+        XCTAssertEqual(appliedArgs?.3, 10)
+        XCTAssertEqual(appliedArgs?.4, 9)
+
+        // Stale drop (bridge returns nil) skips icon badge write.
+        let stale = RaftIosNotificationRetraction.resolveBackgroundPushBadge(
+            serverId: "s1",
+            serverBadge: 8,
+            computedAt: 1_000,
+            readSeq: 5,
+            legacyBadge: 8,
+            isForegroundActive: false
+        ) { _, _, _, _, _ in nil }
+        XCTAssertEqual(stale, .skip(reason: "stale_dropped"))
+
+        // Foreground active still skips writing icon badge while keeping legacy fallback intact.
+        let fgVersioned = RaftIosNotificationRetraction.resolveBackgroundPushBadge(
+            serverId: "s1",
+            serverBadge: 3,
+            computedAt: 3_000,
+            readSeq: 11,
+            legacyBadge: 3,
+            isForegroundActive: true
+        ) { _, _, _, _, _ in 3 }
+        XCTAssertEqual(fgVersioned, .skip(reason: "foreground_active"))
+
+        // Legacy payload without computedAt preserves legacy badge behavior.
+        var bridgeCalled = false
+        let legacy = RaftIosNotificationRetraction.resolveBackgroundPushBadge(
+            serverId: "s1",
+            serverBadge: 3,
+            computedAt: nil,
+            readSeq: nil,
+            legacyBadge: 7,
+            isForegroundActive: false
+        ) { _, _, _, _, _ in
+            bridgeCalled = true
+            return 99
+        }
+        XCTAssertFalse(bridgeCalled)
+        XCTAssertEqual(legacy, .apply(badge: 7))
     }
 
     func testRetractPushWithNumericThroughSeq() {

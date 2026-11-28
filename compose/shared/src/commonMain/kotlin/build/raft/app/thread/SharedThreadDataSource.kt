@@ -33,6 +33,7 @@ import build.raft.app.data.ChannelProfileUpdateResult
 import build.raft.app.data.ReadReceiptResult
 import build.raft.app.data.ReadReceiptCoordinator
 import build.raft.app.data.ReadReceiptOwner
+import build.raft.app.data.RaftVersionedBadgeStore
 import build.raft.app.data.ScreenError
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.MemberRepository
@@ -1662,11 +1663,21 @@ internal class SharedThreadDataSource(
                 return DataResult.Error(ScreenError(code = "thread_read_receipt_network", retryable = true, traceId = null))
             }
         return if (response is ThreadApiResult.Success) {
+            val readSeq = response.readSeq
+            if (readSeq != null && readSeq > 0L) {
+                val resolvedServerId =
+                    selectedServerStore?.selectedServerId?.value
+                        ?: readSession()?.currentServerId
+                if (resolvedServerId != null) {
+                    RaftVersionedBadgeStore.recordObservedReadSeq(serverId = resolvedServerId, readSeq = readSeq)
+                }
+            }
             DataResult.Content(
                 ReadReceiptResult(
                     channelId = ChannelId(channelId),
                     seq = latestSeq?.takeIf { it > 0L },
-                    changed = true
+                    changed = true,
+                    readSeq = readSeq,
                 )
             )
         } else {

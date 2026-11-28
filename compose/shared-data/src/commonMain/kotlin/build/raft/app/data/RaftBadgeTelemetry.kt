@@ -58,7 +58,9 @@ enum class RaftBadgeSource(val wire: String) {
     Alert("alert"),
     Sync("sync"),
     Retract("retract"),
-    App("app");
+    App("app"),
+    Realtime("realtime"),
+    Http("http");
 
     companion object {
         fun fromWire(raw: String?): RaftBadgeSource? {

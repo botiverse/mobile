@@ -10,10 +10,16 @@ import androidx.core.app.NotificationCompat
 import build.raft.app.data.InMemoryRaftKeyValueStore
 import build.raft.app.data.PushPreviewMode
 import build.raft.app.data.RaftNotificationRetract
+import build.raft.app.data.RaftVersionedBadgeSource
+import build.raft.app.data.RaftVersionedBadgeStore
+import build.raft.app.data.VersionedBadgeEngine
+import build.raft.app.push.raftFcmAlertRequestWithBadgeResolution
 import build.raft.app.push.raftFcmUnreadNotificationRequest
+import build.raft.app.push.resolveAndroidFcmPushBadge
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -51,6 +57,7 @@ class AndroidUnreadNotificationContractTest {
         AndroidUnreadNotificationPoster.summaryScheduler = productionSummaryScheduler
         AndroidShellWindowRegistry.clearForTest()
         AndroidShellWindowStore.clear()
+        RaftVersionedBadgeStore.installEngineForTest(null)
     }
 
     @Test
@@ -127,6 +134,59 @@ class AndroidUnreadNotificationContractTest {
         assertEquals(7, summaryOf("server-1")?.notification?.number)
         // A sync or retract for that server moves it.
         AndroidUnreadNotificationPoster.applyServerBadge(context, "server-1", 3)
+        assertEquals(3, summaryOf("server-1")?.notification?.number)
+    }
+
+    @Test
+    fun staleVersionedAlertStillPostsNotificationWithoutOverwritingServerSummaryBadge() {
+        val now = 10_000L
+        RaftVersionedBadgeStore.installEngineForTest(
+            VersionedBadgeEngine(InMemoryRaftKeyValueStore(), nowEpochMillis = { now })
+        )
+
+        val newerData =
+            mapOf(
+                "type" to "alert",
+                "serverId" to "server-1",
+                "channelId" to "channel-1",
+                "conversationId" to "channel-1",
+                "groupKey" to "server-1:channel-1",
+                "seq" to "10",
+                "messageId" to "m-1",
+                "kind" to "channel",
+                "category" to "channel",
+                "priority" to "normal",
+                "silent" to "false",
+                "serverBadge" to "3",
+                "computedAt" to "5000",
+                "readSeq" to "2",
+                "title" to "#general",
+                "body" to "Alice: newer",
+                "notificationKey" to "message:m-1",
+            )
+        val newerResolution = resolveAndroidFcmPushBadge(newerData, RaftVersionedBadgeSource.Alert)
+        assertTrue(newerResolution.shouldApplyBadge)
+        post(raftFcmAlertRequestWithBadgeResolution(raftFcmUnreadNotificationRequest(newerData), newerResolution))
+        assertEquals(3, summaryOf("server-1")?.notification?.number)
+
+        // Older out-of-order alert (computedAt = 4000 < 5000) carrying stale serverBadge = 9
+        // still posts its conversation notification, but leaves the summary badge at 3.
+        val staleData =
+            newerData +
+                mapOf(
+                    "channelId" to "channel-2",
+                    "conversationId" to "channel-2",
+                    "groupKey" to "server-1:channel-2",
+                    "messageId" to "m-2",
+                    "serverBadge" to "9",
+                    "computedAt" to "4000",
+                    "body" to "Bob: stale",
+                    "notificationKey" to "message:m-2",
+                )
+        val staleResolution = resolveAndroidFcmPushBadge(staleData, RaftVersionedBadgeSource.Alert)
+        assertFalse(staleResolution.shouldApplyBadge)
+        post(raftFcmAlertRequestWithBadgeResolution(raftFcmUnreadNotificationRequest(staleData), staleResolution))
+        assertNotNull(conversationOf("server-1:channel-2"))
         assertEquals(3, summaryOf("server-1")?.notification?.number)
     }
 

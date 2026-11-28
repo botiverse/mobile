@@ -5994,6 +5994,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     }
                 }
                 if (selected || result is DataResult.Content || result is DataResult.Empty) {
+                    val readSeq = (result as? DataResult.Content)?.data?.readSeq
+                    if (serverId != null && readSeq != null && readSeq > 0L) {
+                        RaftVersionedBadgeStore.recordLocalLoweringWrite(
+                            serverId = serverId.value,
+                            newLocalCount = 0,
+                            readSeq = readSeq,
+                            isTimeOnlyAction = false,
+                        )
+                    }
                     readOverlay.confirmAll(overlayOwner, readGenerations)
                     onUnreadCountsChanged()
                     // Web refreshes in the background after a successful read-all
@@ -6770,6 +6779,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     readOverlay.confirmAll(overlayOwner, readGenerations)
                     onUnreadCountsChanged()
                     // No coordinator: this answer is the read ack (web `markRead` -> `noteLocalReadAck`).
+                    val readSeq = (result as? DataResult.Content)?.data?.readSeq
+                    if (serverId != null && readSeq != null && readSeq > 0L) {
+                        RaftVersionedBadgeStore.recordObservedReadSeq(
+                            serverId = serverId.value,
+                            readSeq = readSeq,
+                        )
+                    }
                     if (serverId != null && serverId.value == _state.value.ownerServerId) {
                         val ackSeq = (result as? DataResult.Content)?.data?.maxReadSeq
                         // The read ack: an answer the server computed before it does not bring the unread back.

@@ -268,6 +268,50 @@ fun parseRaftPushBadge(raw: String?): Int? =
 fun parseRaftPushSeq(raw: String?): Long? =
     raw?.trim()?.takeIf { it.isNotEmpty() && it != "null" }?.toLongOrNull()
 
+/**
+ * Strict base-10 UTC epoch milliseconds `computedAt` carried on versioned FCM pushes (`slock#17388`).
+ * Rejects ISO timestamps, signs, decimals, zero, and negatives.
+ */
+fun parseRaftPushComputedAt(raw: String?): Long? {
+    val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    for (ch in clean) {
+        if (ch !in '0'..'9') return null
+    }
+    return clean.toLongOrNull()?.takeIf { it > 0L }
+}
+
+/**
+ * Strict non-negative base-10 integer `readSeq` carried on versioned FCM pushes (`slock#17388`).
+ * Zero means no read mutation yet on that server.
+ */
+fun parseRaftPushReadSeq(raw: String?): Long? {
+    val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    for (ch in clean) {
+        if (ch !in '0'..'9') return null
+    }
+    return clean.toLongOrNull()?.takeIf { it >= 0L }
+}
+
+/**
+ * Parses a single-server versioned badge term from FCM `data` (`alert`, `sync`, or `retract`; `slock#17388`).
+ * Returns `null` for legacy servers or incomplete/malformed payloads where `serverId`, `serverBadge`,
+ * or `computedAt` is absent or invalid.
+ */
+fun parseRaftFcmSingleServerBadgeTerm(data: Map<String, String>): RaftSingleServerBadgeTerm? {
+    val serverId = data["serverId"]?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val serverBadge = parseRaftPushBadge(data["serverBadge"]) ?: return null
+    val computedAt = parseRaftPushComputedAt(data["computedAt"]) ?: return null
+    val readSeq = parseRaftPushReadSeq(data["readSeq"]) ?: 0L
+    val legacyTotalBadge = parseRaftPushBadge(data["badge"])
+    return RaftSingleServerBadgeTerm(
+        serverId = serverId,
+        serverBadge = serverBadge,
+        computedAt = computedAt,
+        readSeq = readSeq,
+        legacyTotalBadge = legacyTotalBadge,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------

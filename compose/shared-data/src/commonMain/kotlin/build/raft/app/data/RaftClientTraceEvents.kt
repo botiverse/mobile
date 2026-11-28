@@ -1228,6 +1228,7 @@ object RaftClientTraceEvents {
         sender.setAccount(account)
         RaftPushDeliveryTrace.onSignedIn(accountId = account)
         RaftBadgeTelemetry.onSignedIn(accountId = account)
+        RaftVersionedBadgeStore.onSignedIn(accountId = account)
     }
 
     /** Signed out ([RaftProductEvents.setSignedOut]): what is held is dropped, not sent by the next account. */
@@ -1235,6 +1236,7 @@ object RaftClientTraceEvents {
         sender.setAccount(null)
         RaftPushDeliveryTrace.onSignedOut()
         RaftBadgeTelemetry.onSignedOut()
+        RaftVersionedBadgeStore.onSignedOut()
     }
 
     /** [sessionAccount]: the user id of the session [networkClient] authenticates with (null signed out). */
