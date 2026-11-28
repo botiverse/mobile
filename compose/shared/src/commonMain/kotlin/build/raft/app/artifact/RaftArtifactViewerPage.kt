@@ -9,13 +9,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,7 +82,10 @@ import build.raft.app.thread.openTarget
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.theme.RaftTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 internal const val RAFT_ARTIFACT_VIEWER_PAGE = "compose_artifact_viewer"
@@ -540,7 +543,6 @@ internal fun RaftArtifactViewerPrewarmRuntime(
     desktopModeOverride: Boolean? = null,
     keptDocumentPresent: (String) -> Boolean = { key -> raftWebViewKeptDocument(key) != null },
     evictEldestParkedArtifact: (String) -> String? = ::raftWebViewKeepAliveEvictEldestWithPrefixIfFull,
-    viewerClosedGeneration: Int = RaftArtifactViewerPrewarmSignal.viewerClosedGeneration,
     prewarmEffect: @Composable (RaftWebViewConfig?) -> Unit = { config -> RaftWebViewPrewarmEffect(config) },
 ) {
     if (!enabled) return
@@ -565,6 +567,7 @@ internal fun RaftArtifactViewerPrewarmRuntime(
     val snapshot = rememberSettingsWebViewAuthSnapshot(authStore, processAuthEvents)
     val controller = rememberRaftWebViewController()
     val binding = rememberSettingsWebViewHostAuthBinding(snapshot, controller)
+    val viewerClosedGeneration by RaftArtifactViewerPrewarmSignal.viewerClosedGeneration.collectAsState()
     // Settles again each time a viewer closes, so a warm slot used by that open is booted anew
     // after the page settles, never while a viewer is opening.
     var settled by remember(viewerClosedGeneration) { mutableStateOf(false) }
@@ -635,11 +638,11 @@ internal fun raftArtifactViewerPrepareWarmSlot(
  * promoted to its Artifact is replaced for the next new Artifact.
  */
 internal object RaftArtifactViewerPrewarmSignal {
-    var viewerClosedGeneration by mutableIntStateOf(0)
-        private set
+    private val closes = MutableStateFlow(0)
+    val viewerClosedGeneration: StateFlow<Int> = closes
 
     fun noteViewerClosed() {
-        viewerClosedGeneration += 1
+        closes.update { it + 1 }
     }
 }
 
