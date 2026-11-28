@@ -6,11 +6,14 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
+import build.raft.app.model.ThreadId
 import build.raft.app.network.MultipartFile
 import build.raft.app.network.RaftHttpExecutor
 import build.raft.app.network.RaftHttpExecutorResponse
 import build.raft.app.network.RaftRequestPriority
 import build.raft.app.network.RaftWireTransferProgress
+import build.raft.app.network.sync.ReadStateV1DestinationPublication
+import build.raft.app.network.sync.ReadStateV1ProductionCanary
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -201,6 +204,67 @@ class ForegroundRequestStormBoundsTest {
         assertEquals(1, reloads.size, "Home's own reconcile reloads at once: $reloads")
     }
 
+    @Test
+    fun readStateV1CanaryHydrateDoesNotLoopHomeRefreshViaActivityProjection() = runTest {
+        val reloads = mutableListOf<Long>()
+        val activityLogs = mutableListOf<String>()
+        val ownerFactory: (String, String) -> ReadReceiptOwner = { serverId, accountId ->
+            ReadReceiptOwner("https://api.raft.build/api", accountId, serverId)
+        }
+        lateinit var home: SharedHomeStore
+        lateinit var activity: SharedActivityStore
+        val canary =
+            ReadStateV1ProductionCanary(
+                isEnabledForServer = { _, _ -> true },
+                store = TestReadStateV1Store(),
+                onProjection = { _, _, _ -> },
+                onProjectionWithEvidence = { owner, _, fact ->
+                    home.applyReadStateV1Projection(owner, fact)
+                    activity.applyReadStateV1Projection(owner, fact)
+                    ReadStateV1DestinationPublication(homeStoreCount = 1, activityStoreCount = 1)
+                },
+                onRebaseline = { owner, _, channelId ->
+                    home.dispatch(SharedHomeIntent.ForegroundRefresh)
+                    activity.requestReadStateV1Rebaseline(owner, channelId)
+                },
+            )
+        val hydrateChannel =
+            HomeChannelRow(
+                threadId = ThreadId("channel-1"),
+                channelId = ChannelId("channel-1"),
+                name = "general",
+            ).copy(readStateV1Hydrate = ReadStateV1HydrateCarrier(readStateVersion = 3L, maxReadSeq = 40L))
+        home = homeStore(channels = listOf(hydrateChannel), readStateV1Canary = canary) { reloads += testScheduler.currentTime }
+        val unread = activityItem("channel-1", unreadCount = 3).copy(readStateLatestActivitySeq = "40")
+        activity =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = FakeInboxRepository(initialSnapshots = listOf(snapshot(listOf(unread)))),
+                readReceiptOwnerFactory = ownerFactory,
+                readStateV1Canary = canary,
+                onUnreadCountsChanged = { home.requestUnreadCountsReconcile(reason = "activity_unread_counts") },
+                nowMillis = { testScheduler.currentTime },
+                diagnosticsLogger = { activityLogs += it },
+            )
+
+        activity.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        assertEquals(3, activity.state.value.totalUnreadCount)
+
+        home.dispatch(SharedHomeIntent.Start)
+        advanceTimeBy(30_000L)
+        runCurrent()
+        assertTrue(activityLogs.any { "result=durable_v1_projection" in it }, activityLogs.toString())
+        assertEquals(0, activity.state.value.totalUnreadCount, "Activity still projects the durable ReadStateV1 fact")
+        assertEquals(1, reloads.size, "Committed ReadStateV1 hydrate must not loop Home reloads: $reloads")
+
+        // A later refresh observes Current and still completes prepared publication; it must also settle after one load.
+        home.dispatch(SharedHomeIntent.ForegroundRefresh)
+        advanceTimeBy(30_000L)
+        runCurrent()
+        assertEquals(2, reloads.size, "Current ReadStateV1 hydrate must not loop Home reloads: $reloads")
+    }
+
     private fun TestScope.badge(owner: ProcessActivityUnreadOwner, onRead: () -> Unit): ProcessActivityUnreadStore =
         ProcessActivityUnreadStore(
             fetchSummary = { _, _ ->
@@ -217,12 +281,15 @@ class ForegroundRequestStormBoundsTest {
 
     private fun TestScope.homeStore(
         api: DelayedHomeApi? = null,
+        channels: List<HomeChannelRow> = emptyList(),
+        readStateV1Canary: ReadStateV1ProductionCanary? = null,
         onChannels: () -> Unit
     ): SharedHomeStore {
         val authStore = InMemoryRaftAuthSessionStore(sampleSession())
         return SharedHomeStore(
             authStore = authStore,
             readReceiptOwnerFactory = { serverId, accountId -> ReadReceiptOwner("https://api.raft.build/api", accountId, serverId) },
+            readStateV1Canary = readStateV1Canary,
             dataSource =
                 SharedHomeDataSource(
                     sessionStore = authStore,
@@ -233,7 +300,7 @@ class ForegroundRequestStormBoundsTest {
                                 server = ServerSummary(payload.serverId, "Raft"),
                                 currentMember =
                                     MemberProfile(MemberId("user-1"), "Artin", "artin", MemberKind.Human),
-                                channels = emptyList(),
+                                channels = channels,
                                 directMessages = emptyList(),
                                 unreadTotal = 0,
                             )
