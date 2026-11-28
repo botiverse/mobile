@@ -339,6 +339,11 @@ private fun SettingsAccountScreen() {
         remember(sharedStores.serverFeatureFlags, accountServerIds, featureFlagRevision) {
             sharedStores.serverFeatureFlags.isDataExportEnabledForAccount(accountServerIds)
         }
+    val currentServerId = session.value?.currentServerId?.trim()?.takeIf(String::isNotEmpty)
+    val humanAvatarBuilderEnabled =
+        remember(sharedStores.serverFeatureFlags, currentServerId, featureFlagRevision) {
+            sharedStores.serverFeatureFlags.isHumanAvatarBuilderEnabled(currentServerId?.let(::ServerId))
+        }
     val loginSecurityNetworkClient =
         remember(sharedStores, environment.storeScope) { sharedStores.networkClient(environment.storeScope) }
     val loginSecurityStore = rememberSettingsAccountLoginSecurityStore(loginSecurityNetworkClient)
@@ -441,6 +446,39 @@ private fun SettingsAccountScreen() {
                 if (dataExportEnabled) {
                     SettingsAccountDataPrivacyUi(
                         onOpen = { pager.openSettingsDataPrivacyPage(environment.storeScope) }
+                    )
+                } else {
+                    null
+                },
+            humanAvatarBuilder =
+                if (humanAvatarBuilderEnabled) {
+                    SettingsHumanAvatarBuilderUi(
+                        onSaveRecipe = { recipe ->
+                            val startUserId = session.value?.user?.id?.trim()
+                            val result =
+                                environment.dataSource.saveAccountAvatarRecipe(
+                                    recipe.toSaveRequest(serverId = currentServerId)
+                                )
+                            if (result is build.raft.app.data.DataResult.Content) {
+                                val latestSession = environment.authStore.readSession()
+                                session.value = latestSession
+                                val savedUserId = result.data.profile.userId.trim()
+                                if (startUserId.isNullOrBlank() || latestSession?.user?.id?.trim() == startUserId) {
+                                    settingsViewModel.dispatch(SharedSettingsIntent.ApplyAccountSnapshot(result.data))
+                                    if (savedUserId.isNotEmpty()) {
+                                        sharedStores
+                                            .serverMembersStore(environment.storeScope)
+                                            .updateHumanAvatar(
+                                                userId = build.raft.app.model.MemberId(savedUserId),
+                                                avatarUrl = result.data.profile.avatarUrl,
+                                            )
+                                    }
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        }
                     )
                 } else {
                     null
@@ -589,6 +627,8 @@ internal fun SettingsAccountContent(
     accountDeletion: SettingsAccountDeletionUi? = null,
     /** Data & privacy (`data_export_v0`); null hides the entry so Settings › Account is unchanged while off. */
     dataPrivacy: SettingsAccountDataPrivacyUi? = null,
+    /** Human pixel avatar builder (`human_avatar_builder_v0`); null keeps direct photo upload so fixtures stay unchanged. */
+    humanAvatarBuilder: SettingsHumanAvatarBuilderUi? = null,
     /** The open "Verify it's you" of a refused password or sign-in method change; null: none. */
     secondFactorStepUp: SettingsSecondFactorStepUpUi? = null,
     /** Login & security (passkeys, two-step verification); null hides the group (visual fixtures). */
@@ -634,6 +674,7 @@ internal fun SettingsAccountContent(
                     SettingsAccountProfileCard(
                         payload = localizedPayload,
                         avatarCacheIdentity = avatarCacheIdentity,
+                        humanAvatarBuilder = humanAvatarBuilder,
                         onEvent = onEvent,
                     )
                     SettingsAccountPasswordCard(
@@ -911,6 +952,7 @@ internal const val SettingsAccountSessionSectionTag = "settings-account-session"
 private fun SettingsAccountProfileCard(
     payload: RaftSettingsAccountPayload,
     avatarCacheIdentity: RaftMemberAvatarCacheIdentity?,
+    humanAvatarBuilder: SettingsHumanAvatarBuilderUi?,
     onEvent: (String, String?) -> Unit,
 ) {
     val profile = payload.profile
@@ -921,7 +963,7 @@ private fun SettingsAccountProfileCard(
     SettingsProfileIdentityCard(
         title = profile.displayName.ifBlank { stringResource(Res.string.settings_account_title) },
         subtitle = settingsAccountHeaderHandleLabel(profile.handle).orEmpty(),
-        avatar = { SettingsProfileAvatar(profile, payload, avatarCacheIdentity, onEvent) }
+        avatar = { SettingsProfileAvatar(profile, payload, avatarCacheIdentity, humanAvatarBuilder, onEvent) }
     ) {
         RaftField(
             label = payload.displayNameLabel,
@@ -1092,38 +1134,59 @@ private fun SettingsProfileAvatar(
     profile: RaftSettingsAccountProfile,
     payload: RaftSettingsAccountPayload,
     avatarCacheIdentity: RaftMemberAvatarCacheIdentity?,
+    humanAvatarBuilder: SettingsHumanAvatarBuilderUi?,
     onEvent: (String, String?) -> Unit
 ) {
-    Box(
-        modifier =
-            Modifier
-                // raft-ui Avatar lg (web AvatarSlot "profile-tile"): 51dp.
-                .size(51.dp)
-                // raw-click: an avatar face; the app's press wash draws over it, where raftClickable's
-                // overlay would sit behind the opaque avatar.
-                .clickable(enabled = payload.canUploadAvatar && !payload.avatarInProgress) { onEvent("uploadAvatar", null) },
-        contentAlignment = Alignment.Center
-    ) {
-        RaftAppAvatar(
-            // web AvatarSlot `account-tile type="human"`: your stored avatar, else the placeholder person.
-            kind = RaftAvatarKind.Human,
-            avatarWireValue = profile.avatarUrl,
-            label = profile.avatarLabel,
-            avatarSize = 51.dp,
-            cacheSubject = avatarCacheIdentity?.subject,
-            cacheServerId = avatarCacheIdentity?.serverId
-        )
-        if (payload.avatarInProgress) {
-            Box(
-                modifier =
-                    Modifier
-                        .size(30.dp)
-                        .background(RaftTheme.colors.layerCard, RaftTheme.shapes.control)
-                        .border(RaftStroke.Hairline, RaftTheme.colors.lineHairline, RaftTheme.shapes.control),
-                contentAlignment = Alignment.Center
-            ) {
-                RaftSpinner(size = RaftSpinnerSize.Md)
+    val avatarContent: @Composable () -> Unit = {
+        Box(
+            modifier = Modifier.size(51.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            RaftAppAvatar(
+                // web AvatarSlot `account-tile type="human"`: your stored avatar, else the placeholder person.
+                kind = RaftAvatarKind.Human,
+                avatarWireValue = profile.avatarUrl,
+                label = profile.avatarLabel,
+                avatarSize = 51.dp,
+                cacheSubject = avatarCacheIdentity?.subject,
+                cacheServerId = avatarCacheIdentity?.serverId
+            )
+            if (payload.avatarInProgress) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(30.dp)
+                            .background(RaftTheme.colors.layerCard, RaftTheme.shapes.control)
+                            .border(RaftStroke.Hairline, RaftTheme.colors.lineHairline, RaftTheme.shapes.control),
+                    contentAlignment = Alignment.Center
+                ) {
+                    RaftSpinner(size = RaftSpinnerSize.Md)
+                }
             }
+        }
+    }
+    if (humanAvatarBuilder != null) {
+        HumanAvatarEditMenu(
+            avatarUrl = profile.avatarUrl,
+            busy = payload.avatarInProgress,
+            enabled = payload.canUploadAvatar,
+            onUpload = { onEvent("uploadAvatar", null) },
+            builderUi = humanAvatarBuilder,
+            anchorIdentity = "settings-account-avatar",
+            avatar = avatarContent,
+        )
+    } else {
+        Box(
+            modifier =
+                Modifier
+                    // raft-ui Avatar lg (web AvatarSlot "profile-tile"): 51dp.
+                    .size(51.dp)
+                    // raw-click: an avatar face; the app's press wash draws over it, where raftClickable's
+                    // overlay would sit behind the opaque avatar.
+                    .clickable(enabled = payload.canUploadAvatar && !payload.avatarInProgress) { onEvent("uploadAvatar", null) },
+            contentAlignment = Alignment.Center
+        ) {
+            avatarContent()
         }
     }
 }

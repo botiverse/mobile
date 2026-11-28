@@ -23,6 +23,9 @@ interface SettingsRepository {
     suspend fun updateProfile(request: AccountProfileUpdateRequest): DataResult<AccountSettingsSnapshot>
     suspend fun changeAccountPassword(request: AccountPasswordChangeRequest): DataResult<AccountSettingsSnapshot>
     suspend fun uploadAccountAvatar(request: AccountAvatarUploadRequest): DataResult<AccountSettingsSnapshot>
+    /** `PUT /api/auth/me/avatar-recipe` (web `saveHumanAvatarRecipe`, behind `human_avatar_builder_v0`). */
+    suspend fun saveAccountAvatarRecipe(request: AccountAvatarRecipeSaveRequest): DataResult<AccountSettingsSnapshot> =
+        DataResult.Empty(EmptyReason.NoSettingsAvailable)
     suspend fun startAccountProviderLink(request: AccountProviderLinkStartRequest): DataResult<AccountProviderLinkStartResult>
     /** `DELETE /api/auth/identities/:provider` (web Disconnect); the content is the account read again. */
     suspend fun disconnectAccountProvider(providerId: String): DataResult<AccountSettingsSnapshot> =
@@ -934,6 +937,17 @@ data class AccountPasswordChangeRequest(
 
 data class AccountAvatarUploadRequest(
     val file: PlatformFile
+)
+
+data class AccountAvatarRecipeSaveRequest(
+    val background: String,
+    val skin: String,
+    val hair: String,
+    val hairColor: String,
+    val expression: String,
+    val head: String,
+    val face: String,
+    val serverId: String? = null,
 )
 
 @RaftCoreInternalApi const val PROFILE_AVATAR_MAX_BYTES: Long = 5L * 1024L * 1024L

@@ -36,6 +36,20 @@ private const val PRE_JOIN_AGREEMENT_BODY_MAX_LENGTH = 5_000
 ): HomeNetworkResponse =
     request(priority, "auth/me", method = "PATCH", bodyText = bodyText)
 
+/** `PUT /api/auth/me/avatar-recipe`: sets the signed-in person's built pixel avatar recipe. */
+@RaftCoreInternalApi suspend fun RaftNetworkClient.saveSettingsAccountAvatarRecipe(
+    priority: DataRequestPriority,
+    bodyText: String,
+    serverIdOverride: ServerId? = null,
+): HomeNetworkResponse =
+    request(
+        priority = priority,
+        path = "auth/me/avatar-recipe",
+        method = "PUT",
+        serverIdOverride = serverIdOverride,
+        bodyText = bodyText,
+    )
+
 private suspend fun RaftNetworkClient.settingsAccountAuthProviders(priority: DataRequestPriority): HomeNetworkResponse =
     request(priority, "auth/providers")
 
@@ -458,6 +472,39 @@ class RealSettingsRepository(
                 ) ?: throw IllegalStateException("Account avatar response missing user")
             }
         ).withConnectedAccountProviders(session.user.email)
+    }
+
+    override suspend fun saveAccountAvatarRecipe(request: AccountAvatarRecipeSaveRequest): DataResult<AccountSettingsSnapshot> {
+        val session = sessionStore.readSession() ?: return authRequired()
+        val effectiveServerId = request.serverId?.trim()?.takeIf { it.isNotBlank() } ?: session.currentServerId?.trim()?.takeIf { it.isNotBlank() }
+        val result =
+            executeSettings(
+                emptyReason = EmptyReason.NoSettingsAvailable,
+                block = {
+                    networkClient.saveSettingsAccountAvatarRecipe(
+                        priority = DataRequestPriority.Foreground,
+                        bodyText = buildSharedAccountAvatarRecipeBody(request),
+                        serverIdOverride = effectiveServerId?.let(::ServerId),
+                    )
+                },
+                errorTextDecoder = HomeNetworkResponse::settingsAccountRouteErrorTextOrNull,
+                errorCodeDecoder = HomeNetworkResponse::settingsAccountRouteErrorCodeOrNull,
+                mapper = { bodyText ->
+                    parseSharedAccountSettingsSnapshot(
+                        bodyText = bodyText,
+                        fallbackRole = session.servers.firstOrNull { it.id == effectiveServerId }?.role
+                    ) ?: throw IllegalStateException("Account avatar recipe response missing user")
+                }
+            ).withConnectedAccountProviders(session.user.email)
+        if (result is DataResult.Content && result.data.profile.userId.trim() == session.user.id.trim()) {
+            val savedAvatarUrl = result.data.profile.avatarUrl
+            runCatchingPreservingCancellation {
+                sessionStore.updateMetadata(expectedAccountId = session.user.id) { latest ->
+                    latest.copy(user = latest.user.copy(avatarUrl = savedAvatarUrl))
+                }
+            }
+        }
+        return result
     }
 
     override suspend fun startAccountProviderLink(request: AccountProviderLinkStartRequest): DataResult<AccountProviderLinkStartResult> {
@@ -3727,6 +3774,39 @@ fun buildSharedAccountProviderLinkStartBody(request: AccountProviderLinkStartReq
     settingsRepositoryJson.encodeToString(
         AccountProviderLinkStartRequestBody(
             returnTo = request.returnTo.takeIf { it.isNotBlank() }
+        )
+    )
+
+@Serializable
+private data class AccountAvatarRecipeFieldsBody(
+    val background: String,
+    val skin: String,
+    val hair: String,
+    val hairColor: String,
+    val expression: String,
+    val head: String,
+    val face: String,
+)
+
+@Serializable
+private data class AccountAvatarRecipeRequestBody(
+    val recipe: AccountAvatarRecipeFieldsBody,
+)
+
+/** `PUT /api/auth/me/avatar-recipe` body (`setHumanAvatarRecipeBodySchema`). */
+fun buildSharedAccountAvatarRecipeBody(request: AccountAvatarRecipeSaveRequest): String =
+    settingsRepositoryJson.encodeToString(
+        AccountAvatarRecipeRequestBody(
+            recipe =
+                AccountAvatarRecipeFieldsBody(
+                    background = request.background,
+                    skin = request.skin,
+                    hair = request.hair,
+                    hairColor = request.hairColor,
+                    expression = request.expression,
+                    head = request.head,
+                    face = request.face,
+                )
         )
     )
 
