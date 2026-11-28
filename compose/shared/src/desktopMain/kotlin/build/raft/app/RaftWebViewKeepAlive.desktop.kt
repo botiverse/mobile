@@ -21,6 +21,8 @@ internal actual fun raftWebViewKeepAliveDrop(key: String) = Unit
 
 internal actual fun raftWebViewKeepAliveHasPrefix(prefix: String): Boolean = false
 
+internal actual fun raftWebViewKeepAliveEvictEldestWithPrefixIfFull(prefix: String): String? = null
+
 internal actual fun raftWebViewKeepAlivePromote(fromKey: String, toKey: String): Boolean = false
 
 internal actual fun raftWebViewKeepAliveClear() = Unit

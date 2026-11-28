@@ -49,6 +49,41 @@ class WebContainerPoolAndIsolationTest {
     }
 
     @Test
+    fun evictEldestMatchingIfFullEvictsOnlyTheOldestMatchingParkedEntryWhenFull() {
+        val pool = WebContainerKeepAlivePool<FakePooledContainer>(maxEntries = 3, ttlMs = 10_000L, nowMs = { 0L })
+        val scope = WebIsolationScope.Default
+        fun key(k: String) = WebContainerPoolKey(k, scope, isDarkTheme = false)
+        val other = FakePooledContainer(scope)
+        val a = FakePooledContainer(scope)
+        val b = FakePooledContainer(scope)
+        val shown = FakePooledContainer(scope)
+        assertTrue(pool.park(key("other"), other))
+        assertTrue(pool.park(key("s|artifact=a"), a))
+        assertTrue(pool.park(key("s|artifact=shown"), shown))
+        // Taken for a page on screen: no longer a candidate.
+        assertSame(shown, pool.take(key("s|artifact=shown")))
+
+        // Not full: nothing is evicted.
+        assertNull(pool.evictEldestMatchingIfFull { it.keepAliveKey.startsWith("s|artifact=") })
+        assertFalse(a.destroyed)
+
+        assertTrue(pool.park(key("s|artifact=b"), b))
+        assertEquals(3, pool.size)
+        // Full: the oldest matching entry goes, not the older non-matching one.
+        assertEquals(key("s|artifact=a"), pool.evictEldestMatchingIfFull { it.keepAliveKey.startsWith("s|artifact=") })
+        assertTrue(a.destroyed)
+        assertFalse(b.destroyed)
+        assertFalse(other.destroyed)
+        assertFalse(shown.destroyed)
+        assertEquals(2, pool.size)
+
+        // Full with no match: nothing is evicted here.
+        assertTrue(pool.park(key("other-2"), FakePooledContainer(scope)))
+        assertNull(pool.evictEldestMatchingIfFull { it.keepAliveKey.startsWith("t|") })
+        assertEquals(3, pool.size)
+    }
+
+    @Test
     fun keepAlivePoolEnforcesLruTtlThemeScopeAndAntiZombieHealth() {
         var now = 1_000L
         val pool = WebContainerKeepAlivePool<FakePooledContainer>(maxEntries = 2, ttlMs = 10_000L, nowMs = { now })

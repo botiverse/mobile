@@ -297,6 +297,30 @@ class WebContainerAndroidMultiSlotKeepAliveTest {
     }
 
     @Test
+    fun evictEldestWithPrefixIfFullMakesRoomForPrewarmWithoutTouchingOtherSurfaces() {
+        val scopePrefix = "artifact-viewer|https://app.raft.build|env|u1|s1"
+        val artifactPrefix = "$scopePrefix|artifact="
+        val slotAKey = "${artifactPrefix}pt_a|conv=c1|head=|lang=en"
+        val slotBKey = "${artifactPrefix}pt_b|conv=c1|head=|lang=en"
+        val otherKey = "raft-app-tab|x"
+        val (otherHost, otherWebView) = createAndLoadHost(artifactConfig("pt_other", keepAliveKey = otherKey))
+        val (hostA, webViewA) = createAndLoadHost(artifactConfig("pt_a", keepAliveKey = slotAKey))
+        assertTrue(WebContainerAndroidKeepAlive.park(otherHost, telemetrySink = telemetrySink))
+        assertTrue(WebContainerAndroidKeepAlive.park(hostA, telemetrySink = telemetrySink))
+        assertNull(WebContainerAndroidKeepAlive.evictEldestWithPrefixIfFull(artifactPrefix), "room left: nothing evicted")
+
+        val (hostB, webViewB) = createAndLoadHost(artifactConfig("pt_b", keepAliveKey = slotBKey))
+        assertTrue(WebContainerAndroidKeepAlive.park(hostB, telemetrySink = telemetrySink))
+        assertEquals(3, WebContainerAndroidKeepAlive.poolSize)
+
+        assertEquals(slotAKey, WebContainerAndroidKeepAlive.evictEldestWithPrefixIfFull(artifactPrefix))
+        assertTrue(shadowOf(webViewA).wasDestroyCalled())
+        assertFalse(shadowOf(webViewB).wasDestroyCalled())
+        assertFalse(shadowOf(otherWebView).wasDestroyCalled())
+        assertEquals(2, WebContainerAndroidKeepAlive.poolSize)
+    }
+
+    @Test
     fun prewarmPromotionSurgicalDropAndTrimMemoryBehaveSafely() {
         val scopePrefix = "artifact-viewer|https://app.raft.build|env|u1|s1"
         val prewarmUrl = "https://app.raft.build/artifacts/raft-app-warm?embed=raft-settings-v1&shell=host"

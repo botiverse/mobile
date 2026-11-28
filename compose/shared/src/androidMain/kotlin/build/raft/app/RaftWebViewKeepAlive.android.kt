@@ -552,6 +552,15 @@ internal actual fun raftWebViewKeepAliveHasPrefix(prefix: String): Boolean =
         )
     } == true
 
+internal actual fun raftWebViewKeepAliveEvictEldestWithPrefixIfFull(prefix: String): String? =
+    runOnMainOrNull {
+        WebContainerAndroidKeepAlive.evictEldestWithPrefixIfFull(
+            prefix = prefix,
+            isolationScope = WebIsolationScope.Default,
+            isDarkTheme = RaftAppThemeState.isDark,
+        )
+    }
+
 internal actual fun raftWebViewKeepAlivePromote(fromKey: String, toKey: String): Boolean =
     runOnMainOrNull {
         WebContainerAndroidKeepAlive.promote(

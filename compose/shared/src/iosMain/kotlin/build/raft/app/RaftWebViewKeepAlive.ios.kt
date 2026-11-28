@@ -186,6 +186,9 @@ internal actual fun raftWebViewKeepAliveHasPrefix(prefix: String): Boolean =
         )
     }
 
+// No Artifact viewer prewarm on iOS (RaftWebViewPrewarmEffect is a no-op): never evict for one.
+internal actual fun raftWebViewKeepAliveEvictEldestWithPrefixIfFull(prefix: String): String? = null
+
 internal actual fun raftWebViewKeepAlivePromote(fromKey: String, toKey: String): Boolean =
     if (!NSThread.isMainThread) {
         false

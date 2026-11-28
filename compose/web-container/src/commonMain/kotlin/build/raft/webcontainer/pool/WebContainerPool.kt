@@ -196,6 +196,24 @@ class WebContainerKeepAlivePool<T : WebPooledContainer>(
     }
 
     /**
+     * Makes room for one more parked entry: when the pool is full (after dropping expired
+     * entries), evicts and destroys the least-recently parked entry whose key matches
+     * [predicate]. Only parked entries are candidates: a container taken out for a page on screen
+     * is not in the pool. Returns the evicted key, or `null` when the pool was not full or no
+     * entry matched (then [park] evicts the overall eldest as usual).
+     */
+    fun evictEldestMatchingIfFull(predicate: (WebContainerPoolKey) -> Boolean): WebContainerPoolKey? {
+        pruneExpired(nowMs())
+        if (maxEntries == 0 || entries.size < maxEntries) return null
+        val eldestKey = entries.keys.firstOrNull(predicate) ?: return null
+        entries.remove(eldestKey)?.let { evicted ->
+            evicted.container.destroy()
+            emitPoolEvent("evict_lru_for_prewarm", eldestKey.keepAliveKey)
+        }
+        return eldestKey
+    }
+
+    /**
      * Atomically re-keys a healthy, non-expired parked entry from [fromKey] to [toKey] without
      * destroying its underlying WebView (e.g. promoting a shared prewarm slot to a concrete
      * per-artifact slot). Requires matching isolation scope and theme. Returns the promoted
