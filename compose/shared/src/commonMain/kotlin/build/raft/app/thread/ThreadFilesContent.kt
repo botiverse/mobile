@@ -527,7 +527,7 @@ private fun ThreadFileRow(
 
 // Web `ConversationArtifactsSection` (#11580): the Artifacts whose home is this conversation, at
 // the head of its files, then Show More while there are more pages. raft-ui ListRowGroup of
-// ListRows: the kind's IconTile, the title, the version, and when it was last updated.
+// ListRows: the kind's IconTile, the title, and when it was last updated.
 @Composable
 private fun ThreadFilesArtifacts(
     artifacts: ThreadFilesArtifactsState,
@@ -553,16 +553,17 @@ private fun ThreadFilesArtifacts(
 }
 
 // Web `ConversationArtifactRow`: the whole row opens the latest version in the viewer. When it was
-// last updated as the file rows say it (`formatShortDateTime`).
+// last updated as the file rows say it (`formatShortDateTime`). No version: the row opens the latest,
+// which says nothing about its version; no place either, it is this conversation (slock #17371,
+// raft-design `artifact-in-lists.md`). The type is the row's leading icon, as its neighbours'.
 @Composable
-private fun ThreadFilesArtifactRow(artifact: ConversationArtifact, divider: Boolean, onClick: () -> Unit) {
+internal fun ThreadFilesArtifactRow(artifact: ConversationArtifact, divider: Boolean, onClick: () -> Unit) {
     val summary = artifact.summary
     val colors = RaftTheme.colors
     RaftListRow(
         title = summary.title,
         onClick = onClick,
         divider = divider,
-        subtitle = stringResource(Res.string.artifacts_card_version, summary.latestVersion),
         meta = raftLocalizedShortDateTime(artifact.updatedAt).takeIf { it.isNotBlank() },
         leading = {
             RaftIconTile(size = RaftIconTileSize.Md) {

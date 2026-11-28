@@ -316,6 +316,11 @@ fun RaftListRow(
      */
     richDescription: AnnotatedString? = null,
     /**
+     * A mark before the title on its line, 8dp before it (an Artifact's type chip, web
+     * `ArtifactTitleLine` in the Artifacts home page's list row); centred on the title row.
+     */
+    titleLeading: (@Composable () -> Unit)? = null,
+    /**
      * Custom subtitle slot (e.g. a single-line row where only one segment truncates while a
      * trailing timestamp stays whole); wins over [subtitle], ignores [subtitleCopyText], and owns
      * its own text style and color (read [LocalRaftListRowInks] if matching the row inks).
@@ -397,6 +402,7 @@ fun RaftListRow(
             Column(Modifier.raftSlot("list-row-body").weight(1f), verticalArrangement = Arrangement.spacedBy(if (alignTop) 4.dp else 2.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     val titleStyle = (if (text == RaftListRowText.Member) typography.subhead else typography.body).copy(fontWeight = inks.titleWeight)
+                    titleLeading?.invoke()
                     if (titleTrailing == null) {
                         RaftText(
                             title,

@@ -37,6 +37,7 @@ import build.raft.app.data.ArtifactKind
 import build.raft.app.data.ChannelAnnouncementChangeKind
 import build.raft.app.data.ChannelAnnouncementNotice
 import build.raft.app.data.ChannelAnnouncementSlice
+import build.raft.app.data.ConversationArtifact
 import build.raft.app.data.RaftChannelAnnouncement
 import build.raft.app.data.ScreenError
 import build.raft.app.markdown.lucideIcon
@@ -415,6 +416,20 @@ internal data class ChannelAnnouncementChoice(
     val meta: String,
     val kind: ArtifactKind = ArtifactKind.Markdown,
 )
+
+/**
+ * One of the channel's Artifacts as the pin picker lists it (web `AnnouncementPicker`, slock
+ * #17371): its kind's icon, its title, and when it changed. No version: a pin shows the latest,
+ * which says nothing about its version (raft-design `artifact-in-lists.md`).
+ */
+@Composable
+internal fun channelAnnouncementChoice(artifact: ConversationArtifact): ChannelAnnouncementChoice =
+    ChannelAnnouncementChoice(
+        artifactId = artifact.summary.id,
+        title = artifact.summary.title,
+        meta = raftRelativeTimestampLabel(artifact.updatedAt),
+        kind = artifact.summary.kind,
+    )
 
 /** What the picker shows. */
 internal sealed interface ChannelAnnouncementPickerView {

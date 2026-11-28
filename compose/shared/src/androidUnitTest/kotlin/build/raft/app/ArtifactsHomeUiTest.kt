@@ -1,5 +1,10 @@
 package build.raft.app
 
+import build.raft.app.thread.ArtifactMetaAuthorTestTag
+import build.raft.app.thread.ArtifactMetaPlaceTestTag
+import build.raft.app.thread.ArtifactMetaTimeTestTag
+import build.raft.app.thread.ArtifactMetaVersionTestTag
+import build.raft.app.thread.ArtifactTypeMarkTestTag
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import androidx.compose.foundation.layout.Box
@@ -189,9 +194,17 @@ class ArtifactsHomeUiTest {
         onNodeWithTag(ArtifactsHomeTags.ForYouCount, useUnmergedTree = true).assertExists()
         onNodeWithText("Today").assertExists()
         onAllNodesWithTag(ArtifactsHomeTags.Row).assertCountEquals(2)
-        // Stripped `.html` extension and full accessible description.
-        onNode(hasContentDescription("Launch plan, #proj-workspace, v2, 4 comments, Ottie for you, Updated ", substring = true)).assertExists()
-        onNode(hasContentDescription("Metrics, #proj-workspace, v2, 4 comments, Kirby, Updated ", substring = true)).assertExists()
+        // Stripped `.html` extension and full accessible description; no version (the home page opens the latest).
+        onNode(hasContentDescription("Launch plan, #proj-workspace, 4 comments, Ottie for you, Updated ", substring = true)).assertExists()
+        onNode(hasContentDescription("Metrics, #proj-workspace, 4 comments, Kirby, Updated ", substring = true)).assertExists()
+        // raft-design artifact-in-lists.md, the home page's row: the type before the title, then one meta line with
+        // the author, where it lives and when; no version.
+        onAllNodesWithTag(ArtifactTypeMarkTestTag, useUnmergedTree = true).assertCountEquals(2)
+        onAllNodesWithTag(ArtifactMetaAuthorTestTag, useUnmergedTree = true).assertCountEquals(2)
+        onAllNodesWithTag(ArtifactMetaPlaceTestTag, useUnmergedTree = true).assertCountEquals(2)
+        onAllNodesWithTag(ArtifactMetaTimeTestTag, useUnmergedTree = true).assertCountEquals(2)
+        onAllNodesWithTag(ArtifactMetaVersionTestTag, useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithText("v2", substring = true, useUnmergedTree = true).assertCountEquals(0)
         onNodeWithTag(ArtifactsHomeTags.MentionedPill, useUnmergedTree = true).assertExists()
         onAllNodesWithTag(ArtifactsHomeTags.CommentBadge, useUnmergedTree = true).assertCountEquals(2)
         onNodeWithTag(ArtifactsHomeTags.Count).assertExists()
@@ -205,7 +218,7 @@ class ArtifactsHomeUiTest {
     }
 
     @Test
-    fun compactGridTilesShowPublicOnlyForPublicHomeBadgesAndNoVersionText() = runRobolectricComposeUiTest {
+    fun compactGridTilesSayWhereTheyLiveInTheMetaLineWithNoPublicPillTimeOrVersion() = runRobolectricComposeUiTest {
         show(
             loaded(
                 rows =
@@ -230,8 +243,15 @@ class ArtifactsHomeUiTest {
         )
 
         onAllNodesWithTag(ArtifactsHomeTags.Tile).assertCountEquals(2)
-        // Public badge ONLY on the public-home tile (not on the channel tile).
-        onAllNodesWithTag(ArtifactsHomeTags.PublicBadge, useUnmergedTree = true).assertCountEquals(1)
+        // No Public pill: where it lives is the meta line's place, on every tile (raft-design artifact-in-lists.md).
+        onAllNodesWithText("Public", useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithTag(ArtifactMetaPlaceTestTag, useUnmergedTree = true).assertCountEquals(2)
+        onNodeWithText("Anyone with the link", useUnmergedTree = true).assertExists()
+        // The type before each title; the author, but no time (the date group says it) and no version.
+        onAllNodesWithTag(ArtifactTypeMarkTestTag, useUnmergedTree = true).assertCountEquals(2)
+        onAllNodesWithTag(ArtifactMetaAuthorTestTag, useUnmergedTree = true).assertCountEquals(2)
+        onAllNodesWithTag(ArtifactMetaTimeTestTag, useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithTag(ArtifactMetaVersionTestTag, useUnmergedTree = true).assertCountEquals(0)
         onAllNodesWithTag(ArtifactsHomeTags.MentionedPill, useUnmergedTree = true).assertCountEquals(1)
         onAllNodesWithTag(ArtifactsHomeTags.NewVersionPill, useUnmergedTree = true).assertCountEquals(1)
         onAllNodesWithTag(ArtifactsHomeTags.CommentBadge, useUnmergedTree = true).assertCountEquals(2)

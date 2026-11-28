@@ -30,6 +30,7 @@ import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -207,18 +208,16 @@ class ArtifactsHomeTileCornerUiTest {
         }
         waitForIdle()
 
-        // Both Markdown excerpt tiles place their corner inside the excerpt, never as a cover overlay.
-        onAllNodesWithTag(ArtifactsHomeTags.TileExcerptCorner, useUnmergedTree = true).assertCountEquals(2)
+        // A public tile has no corner of its own any more (its meta line's place says it, raft-design
+        // artifact-in-lists.md); the unfollowed tile places its corner inside the excerpt, never as a cover overlay.
+        onAllNodesWithTag(ArtifactsHomeTags.TileExcerptCorner, useUnmergedTree = true).assertCountEquals(1)
         onAllNodesWithTag(ArtifactsHomeTags.TileCorner, useUnmergedTree = true).assertCountEquals(0)
+        onNodeWithText("Anyone with the link", useUnmergedTree = true).assertExists()
 
-        // Clicking Public or Unfollowed passes through to open the Artifact card.
-        onNodeWithTag(ArtifactsHomeTags.PublicBadge, useUnmergedTree = true).performClick()
-        waitForIdle()
-        assertEquals(listOf("pt_md_pub"), opened)
-
+        // Clicking Unfollowed passes through to open the Artifact card.
         onNodeWithTag(ArtifactsHomeTags.UnfollowedTag, useUnmergedTree = true).performClick()
         waitForIdle()
-        assertEquals(listOf("pt_md_pub", "pt_md_unf"), opened)
+        assertEquals(listOf("pt_md_unf"), opened)
 
         // Settled badge keeps its full screen-reader semantics outside the excerpt's clearAndSetSemantics.
         showSettledCase = true
@@ -238,6 +237,7 @@ class ArtifactsHomeTileCornerUiTest {
                 title = "Pricing page draft",
                 kind = ArtifactKind.Html,
                 home = ArtifactHome.Public,
+                settled = settledInfo,
                 screenshot = ArtifactScreenshot(desktop = "of_tile_shot", phone = null),
             )
         val mdRow =
@@ -246,6 +246,7 @@ class ArtifactsHomeTileCornerUiTest {
                 title = "Launch plan",
                 kind = ArtifactKind.Markdown,
                 home = ArtifactHome.Public,
+                settled = settledInfo,
                 excerpt = longExcerpt,
             )
         val noBadgeMdRow =
@@ -378,6 +379,8 @@ class ArtifactsHomeTileCornerUiTest {
                 id = "pt_pub",
                 title = "Public guide",
                 home = ArtifactHome.Public,
+                // A corner of its own: Settled (a public tile has no Public pill any more).
+                settled = settledInfo,
                 excerpt = longExcerpt,
             )
         val plainRow =
@@ -590,6 +593,8 @@ class ArtifactsHomeTileCornerUiTest {
                                         id = "pt_cjk",
                                         title = "中文摘要",
                                         home = ArtifactHome.Public,
+                                        // Its corner is Settled: a public tile has no Public pill any more.
+                                        settled = settledInfo,
                                         excerpt = cjkExcerpt,
                                     ),
                                 readerId = "u1",
@@ -610,13 +615,14 @@ class ArtifactsHomeTileCornerUiTest {
             }
         }
         waitForIdle()
-        onAllNodesWithTag(ArtifactsHomeTags.TileExcerptCorner, useUnmergedTree = true).assertCountEquals(2)
-        onAllNodesWithTag(ArtifactSettledTagTestTag, useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithTag(ArtifactsHomeTags.TileExcerptCorner, useUnmergedTree = true).assertCountEquals(1)
+        onAllNodesWithTag(ArtifactSettledTagTestTag, useUnmergedTree = true).assertCountEquals(1)
 
-        // Toggle Settled dynamically on the rich-block tile -> corner widens without crashing or losing tags.
+        // Toggle Settled dynamically on the rich-block tile -> a corner appears without crashing or losing tags.
         showSettled = true
         waitForIdle()
-        onAllNodesWithTag(ArtifactSettledTagTestTag, useUnmergedTree = true).assertCountEquals(1)
+        onAllNodesWithTag(ArtifactsHomeTags.TileExcerptCorner, useUnmergedTree = true).assertCountEquals(2)
+        onAllNodesWithTag(ArtifactSettledTagTestTag, useUnmergedTree = true).assertCountEquals(2)
 
         // Switch to RTL -> corner moves to physical left of the cover (`6.dp` from cover.left).
         layoutDir = LayoutDirection.Rtl

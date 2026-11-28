@@ -705,15 +705,7 @@ private fun ChannelAnnouncementPickerRoute(
                 ChannelAnnouncementPickerView.Ready(
                     choices =
                         state.choicesExcept(currentId).map { artifact ->
-                            ChannelAnnouncementChoice(
-                                artifactId = artifact.summary.id,
-                                title = artifact.summary.title,
-                                // Web: `v3 · <date>`.
-                                meta =
-                                    stringResource(Res.string.artifacts_card_version, artifact.summary.latestVersion) +
-                                        " · " + raftRelativeTimestampLabel(artifact.updatedAt),
-                                kind = artifact.summary.kind,
-                            )
+                            channelAnnouncementChoice(artifact)
                         },
                     hasMore = state.nextCursor != null,
                     loadingMore = state.loadingMore,
