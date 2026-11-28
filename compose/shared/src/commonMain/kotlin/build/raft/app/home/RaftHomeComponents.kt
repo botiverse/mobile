@@ -9167,7 +9167,7 @@ private fun HomeSidebarAgentSideCount(
                     .raftSlot("sidebar-item-count")
                     .testTag(tag)
                     .clearAndSetSemantics { this.contentDescription = contentDescription }
-                    .raftAppStickerDieCutEdge(RaftTheme.colors.stickerEdge)
+                    .raftAppStickerDieCutEdge(RaftTheme.colors.stickerEdge, RaftStroke.StickerLabel)
                     .height(20.dp)
                     .widthIn(min = 20.dp)
                     .background(RaftUiPalette.attention, shape)
@@ -9664,12 +9664,13 @@ internal fun RaftAppAvatarSticker(
 /**
  * raft-ui Avatar's die-cut edge, `shadow-[0_0_0_1.5px_var(--sticker-edge)]`: a 1.5dp band of
  * [color] outside the box whose corners follow the sticker radius (transparent in light, the
- * paper edge in dark). It takes no layout space; chain it before any clip.
+ * paper edge in dark). It takes no layout space; chain it before any clip. A labeled sticker
+ * under 24dp passes [RaftStroke.StickerLabel] as [width] (raft-design #1500).
  */
-internal fun Modifier.raftAppStickerDieCutEdge(color: Color): Modifier =
+internal fun Modifier.raftAppStickerDieCutEdge(color: Color, width: Dp = RaftAppStroke.Control): Modifier =
     if (color.alpha > 0f) {
         drawBehind {
-            val ring = RaftAppStroke.Control.toPx()
+            val ring = width.toPx()
             val outset = ring / 2f
             drawRoundRect(
                 color = color,

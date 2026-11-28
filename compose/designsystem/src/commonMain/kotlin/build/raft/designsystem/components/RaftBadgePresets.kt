@@ -106,7 +106,7 @@ fun RaftUnreadCount(
             modifier
                 .raftSlot("sidebar-item-count")
                 .then(if (contentDescription != null) Modifier.clearAndSetSemantics { this.contentDescription = contentDescription } else Modifier)
-                .raftDieCutEdge(look.outerRing, look.radius)
+                .raftDieCutEdge(look.outerRing, look.radius, RaftStroke.StickerLabel)
                 .height(look.height)
                 .widthIn(min = look.minWidth)
                 .background(look.fill, shape)

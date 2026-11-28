@@ -407,7 +407,7 @@ Internal modifiers every component draws its states with; none takes layout room
 
 - `raftActiveStickerLook` + `raftSticker`: navigation selection. `selected` fill (raft-ui 0.33 #791; the same yellow as `brand`, its own token so a theme that grays the brand keeps it), 1.5dp
   `sticker-ink` edge and ink type; the edge is always drawn (transparent at rest).
-- `raftDieCutEdge`: 1.5dp `sticker-edge` outside the box (transparent in light).
+- `raftDieCutEdge`: 1.5dp `sticker-edge` outside the box (transparent in light); labeled stickers under 24dp (solid Badge, unread count, @ marker) pass 1dp.
 - `raftFocusRing`: 2dp `layer-canvas` gap plus 2dp `line-strong`, outside the box and
   under the die-cut edge. Keyboard focus only (Compose never focuses a clickable on touch).
 - `raftInsetFocusOutline`: 2dp `foreground` inside the box, for rows touching an edge.

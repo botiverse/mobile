@@ -188,7 +188,7 @@ internal fun raftBadgeLook(
  *
  * - [RaftBadgeAppearance.Solid] (default): a 20dp sticker (min 20dp wide, centred),
  *   sticker radius, bold tabular ink type, a 1dp sticker-ink edge ([RaftStroke.StickerLabel]) and, in dark, a
- *   1.5dp outer `sticker-edge` ring. `Accent` (the unread count) sets Space Mono.
+ *   1dp outer `sticker-edge` ring. `Accent` (the unread count) sets Space Mono.
  * - [RaftBadgeAppearance.Soft]: the variant's `-soft` wash, `--foreground` type, no edge.
  * - [RaftBadgeAppearance.Outline]: transparent, a 1dp `line-hairline` edge, Space Mono
  *   `text-mono-meta` in `foreground-muted` or the variant's `-strong` ink.
@@ -277,7 +277,7 @@ internal fun RaftBadgeFrame(
             modifier
                 .then(RaftBadgeNoWrap)
                 .then(button?.outer ?: Modifier)
-                .raftDieCutEdge(look.outerRing, look.radius)
+                .raftDieCutEdge(look.outerRing, look.radius, RaftStroke.StickerLabel)
                 .height(look.height)
                 .widthIn(min = look.minWidth)
                 .background(look.fill, shape)

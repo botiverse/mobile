@@ -689,7 +689,7 @@ private fun ToAnswerYouBadge(
                 .height(20.dp)
                 .drawBehind {
                     if (outerRingColor.alpha > 0f) {
-                        val ringPx = RaftStroke.Control.toPx()
+                        val ringPx = RaftStroke.StickerLabel.toPx()
                         val radiusPx = RaftRadius.Sticker.toPx()
                         drawRoundRect(
                             color = outerRingColor,

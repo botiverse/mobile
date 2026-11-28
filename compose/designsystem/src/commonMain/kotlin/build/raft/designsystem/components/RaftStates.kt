@@ -275,10 +275,11 @@ internal fun Modifier.raftOuterRing(color: Color, width: Dp, radius: Dp, offset:
  * The dark-mode die-cut edge (`ring-[1.5px] ring-sticker-edge`): 1.5dp of [stickerEdge]
  * outside the sticker's own ink edge. `sticker-edge` is transparent in light, so pass it
  * in both modes. Every sticker takes it: avatars, yellow selection, pink / orange / red
- * buttons, switches, count and @ badges.
+ * buttons, switches, count and @ badges. A labeled sticker under 24dp passes
+ * [RaftStroke.StickerLabel] as [width], so the ring thins with its ink edge (raft-design #1500).
  */
-internal fun Modifier.raftDieCutEdge(stickerEdge: Color, radius: Dp): Modifier =
-    raftOuterRing(stickerEdge, RaftStroke.Control, radius)
+internal fun Modifier.raftDieCutEdge(stickerEdge: Color, radius: Dp, width: Dp = RaftStroke.Control): Modifier =
+    raftOuterRing(stickerEdge, width, radius)
 
 /**
  * `shadow-focus` (Elevation > Focus ring): a [RaftFocusRing.Gap] band of [gap] (the
@@ -414,7 +415,7 @@ internal fun Modifier.raftSticker(
     val shape = RoundedCornerShape(radius)
     return this
         .raftFocusRing(focused, radius, colors)
-        .raftDieCutEdge(look.dieCut, radius)
+        .raftDieCutEdge(look.dieCut, radius, edgeWidth)
         .background(look.fill, shape)
         .then(if (overlay != null) Modifier.raftStateOverlay(overlay, shape) else Modifier.raftPressOverlay(pressed, look.pressOverlay, radius))
         .border(edgeWidth, look.edge, shape)
