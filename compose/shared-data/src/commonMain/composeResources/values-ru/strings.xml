@@ -7329,4 +7329,19 @@
     <string name="settings_translation_display_original">Оригинал</string>
     <string name="settings_translation_display_bilingual">Оба варианта</string>
     <string name="message_bilingual_original">Оригинал</string>
+    <string name="tasks_create_title_one">Создать задачу</string>
+    <string name="tasks_create_post_in">Опубликовать в</string>
+    <string name="tasks_create_channel_placeholder">Выбрать канал</string>
+    <string name="tasks_create_channel_required">Выберите канал</string>
+    <string name="tasks_create_message_placeholder">Что нужно сделать?</string>
+    <string name="tasks_create_send_and_create">Отправить и создать задачу</string>
+    <string name="tasks_create_sending">Отправка…</string>
+    <string name="tasks_create_error_join_first">Вступите в этот канал, чтобы создавать в нём задачи: новая задача публикует заголовки здесь как ваше сообщение.</string>
+    <string name="tasks_create_error_read_only">На вашем текущем тарифе этот канал доступен только для чтения, поэтому задачи в нём создать нельзя.</string>
+    <string name="tasks_create_error_archived">Этот канал в архиве: разархивируйте его, чтобы создавать в нём задачи.</string>
+    <string name="tasks_create_error_access_changed">Ваш доступ к этому каналу только что изменился. Обновите страницу и попробуйте снова.</string>
+    <string name="tasks_create_error_message_too_long">Это сообщение слишком длинное, чтобы отправить его как задачу: сократите его.</string>
+    <string name="task_handoff_reason_input_label">Чего вы ждёте от %1$s? (необязательно)</string>
+    <string name="task_handoff_reason_confirm">Передать: %1$s</string>
+    <string name="task_handoff_reason_failed">Не удалось назначить задачу. Попробуйте ещё раз.</string>
 </resources>

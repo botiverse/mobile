@@ -703,6 +703,7 @@ internal fun TaskPendingSurfaceContent(
             onJoin = { onJoin(task) },
             onUpdateStatus = { status -> edits?.updateStatus(task, status) },
             onAssign = { member -> edits?.assign(task, member) },
+            onAssignWithReason = { member, reason -> edits?.assign(task, member, reason) },
             modifier = modifier,
             serverId = serverId,
             onMoveToBacklog = { reason -> edits?.moveToBacklog(task, reason) },
@@ -796,7 +797,8 @@ internal class TaskHeadEdits(private val dispatch: (SharedTasksRouteIntent) -> U
     fun moveToBacklog(task: TaskSummary, reason: String?) =
         dispatch(SharedTasksRouteIntent.UpdateStatus(task, TaskStatus.Backlog, reason))
 
-    fun assign(task: TaskSummary, assignee: MemberProfile?) = dispatch(SharedTasksRouteIntent.AssignTask(task, assignee))
+    fun assign(task: TaskSummary, assignee: MemberProfile?, reason: String? = null) =
+        dispatch(SharedTasksRouteIntent.AssignTask(task, assignee, reason))
 }
 
 /**
@@ -889,6 +891,8 @@ internal fun TaskPendingConversationPage(
     serverId: String? = null,
     /** A move into Backlog with its reason ([TaskConversationHeadRoute]); null: Backlog asks nothing. */
     onMoveToBacklog: ((reason: String?) -> Unit)? = null,
+    /** Assign/reassign with an optional handoff reason ([TaskConversationHeadRoute]). */
+    onAssignWithReason: ((MemberProfile?, String?) -> Unit)? = null,
     /** Saves an edit of the title or description ([TaskConversationHeadRoute]); null: plain text. */
     onAmend: (suspend (TaskAmendPatch, Long?) -> TaskAmendResult)? = null,
     /** False: the reader may not write the task's channel; status, assignee and text are plain ([TaskConversationHeadRoute]). */
@@ -978,6 +982,7 @@ internal fun TaskPendingConversationPage(
                 onUpdateStatus = onUpdateStatus,
                 onAssign = onAssign,
                 onMoveToBacklog = onMoveToBacklog,
+                onAssignWithReason = onAssignWithReason,
                 onAmend = onAmend,
                 // Source and Earlier discussion lead into the channel from the conversation page.
                 onOpenSource = null,

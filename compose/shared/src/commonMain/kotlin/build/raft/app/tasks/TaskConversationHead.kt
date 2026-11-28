@@ -1245,14 +1245,26 @@ private fun TaskHeadHistoryTimeline(rows: List<TaskHeadHistoryRow>) {
                 titleBold = true,
                 taskStatus = row.markerStatus?.raftTaskStatus(),
                 content =
-                    if (detail is TaskHistoryDetail.Transition) {
-                        {
-                            TaskHeadTransition(detail.from, detail.to)
-                            // What would bring it back, under the move (web TimelineDetail).
-                            detail.reason?.let { reason -> RaftTimelineDetail(reason) }
+                    when {
+                        detail is TaskHistoryDetail.Transition -> {
+                            {
+                                TaskHeadTransition(detail.from, detail.to)
+                                // What would bring it back, under the move (web TimelineDetail).
+                                detail.reason?.let { reason -> RaftTimelineDetail(reason) }
+                            }
                         }
-                    } else {
-                        details[index]?.let { text -> { RaftTimelineDetail(text) } }
+                        detail is TaskHistoryDetail.Assigned -> {
+                            val assignedReason = detail.reason
+                            if (assignedReason != null) {
+                                {
+                                    details[index]?.let { text -> RaftTimelineDetail(text) }
+                                    RaftTimelineDetail(assignedReason)
+                                }
+                            } else {
+                                details[index]?.let { text -> { RaftTimelineDetail(text) } }
+                            }
+                        }
+                        else -> details[index]?.let { text -> { RaftTimelineDetail(text) } }
                     },
             )
         }
@@ -1344,6 +1356,12 @@ internal fun TaskConversationHeadRoute(
      */
     onMoveToBacklog: ((reason: String?) -> Unit)? = null,
     /**
+     * Assign/reassign with an optional handoff reason (web `TaskHandoffReasonPanel`): when set,
+     * picking another member opens [TaskHandoffReasonDialog]; self-assign and unassign write
+     * immediately with `reason = null`. Null falls back to [onAssign] without asking.
+     */
+    onAssignWithReason: ((MemberProfile?, String?) -> Unit)? = null,
+    /**
      * Saves an edit of the title or description (`PATCH /tasks/:id` through the task channel's
      * store, [build.raft.app.data.SharedTasksViewModel.amendTask]). Null: they are plain text.
      */
@@ -1364,6 +1382,7 @@ internal fun TaskConversationHeadRoute(
 ) {
     var assigneeSheetOpen by remember(task.id) { mutableStateOf(false) }
     var backlogReasonOpen by remember(task.id) { mutableStateOf(false) }
+    var handoffTarget by remember(task.id) { mutableStateOf<MemberProfile?>(null) }
     val onSelectStatus: (TaskStatus) -> Unit = { status ->
         if (onMoveToBacklog != null && taskStatusPickAsksBacklogReason(task.status, status)) {
             backlogReasonOpen = true
@@ -1413,7 +1432,15 @@ internal fun TaskConversationHeadRoute(
                 onSelect = { member ->
                     val currentId = task.assignee?.let { it.kind to it.id }
                     val nextId = member?.let { it.kind to it.id }
-                    if (currentId != nextId) onAssign(member)
+                    if (currentId != nextId) {
+                        if (onAssignWithReason != null && taskAssigneePickAsksHandoffReason(member, viewerUserId)) {
+                            handoffTarget = member
+                        } else if (onAssignWithReason != null) {
+                            onAssignWithReason(member, null)
+                        } else {
+                            onAssign(member)
+                        }
+                    }
                 },
                 onDismiss = { assigneeSheetOpen = false },
             )
@@ -1470,6 +1497,20 @@ internal fun TaskConversationHeadRoute(
                     backlogReasonOpen = false
                     // Someone else may have parked it meanwhile: then there is nothing left to write.
                     if (task.status != TaskStatus.Backlog) onMoveToBacklog(reason)
+                },
+            )
+        }
+        handoffTarget?.takeIf { onAssignWithReason != null && model.bar.assigneeEditable }?.let { target ->
+            TaskHandoffReasonDialog(
+                assigneeName = target.displayName,
+                targetKey = target.kind to target.id,
+                onDismiss = { handoffTarget = null },
+                onConfirm = { reason ->
+                    handoffTarget = null
+                    val currentId = task.assignee?.let { it.kind to it.id }
+                    if (currentId != (target.kind to target.id)) {
+                        onAssignWithReason?.invoke(target, reason)
+                    }
                 },
             )
         }

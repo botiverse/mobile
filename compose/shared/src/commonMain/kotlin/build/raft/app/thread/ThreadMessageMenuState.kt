@@ -27,6 +27,8 @@ internal class ThreadMessageMenuState {
     var taskStatusMenuMessageId by mutableStateOf<String?>(null)
     // A move into Backlog picked from a message's task menu: its reason is asked first (web TaskBacklogReasonPopover).
     var taskBacklogReasonTarget by mutableStateOf<ThreadTaskBacklogReasonTarget?>(null)
+    // Assigning to another member from a message's task detail dialog asks an optional handoff reason.
+    var taskHandoffReasonTarget by mutableStateOf<ThreadTaskHandoffReasonTarget?>(null)
     // Add Reaction: the message whose full emoji picker is open (web hover-toolbar picker).
     var reactionPickerMessageId by mutableStateOf<String?>(null)
     // Where the message menu was, kept for the picker: on wide screens it opens there, like web's.

@@ -7329,4 +7329,19 @@
     <string name="settings_translation_display_original">原文</string>
     <string name="settings_translation_display_bilingual">雙語</string>
     <string name="message_bilingual_original">原文</string>
+    <string name="tasks_create_title_one">建立任務</string>
+    <string name="tasks_create_post_in">發到</string>
+    <string name="tasks_create_channel_placeholder">選擇頻道</string>
+    <string name="tasks_create_channel_required">請選擇頻道</string>
+    <string name="tasks_create_message_placeholder">要做什麼？</string>
+    <string name="tasks_create_send_and_create">發送並建立任務</string>
+    <string name="tasks_create_sending">傳送中…</string>
+    <string name="tasks_create_error_join_first">先加入這個頻道才能在這裡建立任務：新增任務會把標題以你的身分發到這裡。</string>
+    <string name="tasks_create_error_read_only">依你目前的方案，這個頻道是唯讀的，無法在這裡建立任務。</string>
+    <string name="tasks_create_error_archived">這個頻道已封存：取消封存後才能在這裡建立任務。</string>
+    <string name="tasks_create_error_access_changed">你在這個頻道的權限剛剛變了。重新整理後再試。</string>
+    <string name="tasks_create_error_message_too_long">這則訊息太長，無法以任務形式傳送：請縮短一些。</string>
+    <string name="task_handoff_reason_input_label">在等 %1$s 做什麼（選填）</string>
+    <string name="task_handoff_reason_confirm">交給 %1$s</string>
+    <string name="task_handoff_reason_failed">無法指派任務，請再試一次。</string>
 </resources>

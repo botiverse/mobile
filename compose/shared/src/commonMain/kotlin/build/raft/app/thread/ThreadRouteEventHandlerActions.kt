@@ -920,7 +920,11 @@ internal fun ThreadRouteEventHandler.handleMoveTaskToBacklog(itemId: String, tab
                     tasksViewModel.dispatch(intent)
 }
 
-internal fun ThreadRouteEventHandler.handleSetTaskAssignee(itemId: String, tab: String): Unit = run ThreadPageContent@{
+internal fun ThreadRouteEventHandler.handleSetTaskAssignee(
+    itemId: String,
+    tab: String,
+    reason: String? = null,
+): Unit = run ThreadPageContent@{
                     val assignee =
                         if (tab == TasksUnassignedAssigneeFilterId) {
                             null
@@ -931,7 +935,7 @@ internal fun ThreadRouteEventHandler.handleSetTaskAssignee(itemId: String, tab: 
                         bridge.toast(unableToUpdateTaskLabel)
                         return@ThreadPageContent
                     }
-                    val intent = linkedTasksProjection.assignUpdateIntent(itemId, assignee)
+                    val intent = linkedTasksProjection.assignUpdateIntent(itemId, assignee, reason)
                     if (tasksViewModel == null || intent == null) {
                         bridge.toast(unableToUpdateTaskLabel)
                         return@ThreadPageContent

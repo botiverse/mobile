@@ -177,6 +177,9 @@ internal fun ThreadRouteTaskHead(
         onAssign = { member ->
             taskConversationTasksViewModel?.let { TaskHeadEdits(it::dispatch).assign(taskConversationTask, member) }
         },
+        onAssignWithReason = { member, reason ->
+            taskConversationTasksViewModel?.let { TaskHeadEdits(it::dispatch).assign(taskConversationTask, member, reason) }
+        },
         onOpenSource = {
             openTaskInChannel(taskConversationTask, taskConversationTask.taskHeadSourceMessageId(), "source")
         },

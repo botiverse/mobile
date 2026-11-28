@@ -973,6 +973,7 @@ internal fun ThreadTasksTab(
     }
     // Every task here is this channel's: one answer for all of them.
     val canWriteTaskChannel: (ChannelId?) -> Boolean = remember(taskWritesEnabled) { { taskWritesEnabled } }
+    val viewerUserId = LocalThreadActionCardSpecHost.current.viewerUserId
     CompositionLocalProvider(LocalTaskChannelWriteCheck provides canWriteTaskChannel) {
     SharedTasksPanel(
         state = state,
@@ -980,6 +981,7 @@ internal fun ThreadTasksTab(
         showChannelFilter = false,
         createTasksChannelId = channelId,
         serverId = serverId,
+        viewerUserId = viewerUserId,
         identityOptions = identityOptions,
         draftProjection = draftProjection,
         timeContext = timeContext,

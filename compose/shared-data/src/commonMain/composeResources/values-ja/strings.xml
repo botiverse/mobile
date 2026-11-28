@@ -7330,4 +7330,19 @@
     <string name="settings_translation_display_original">原文</string>
     <string name="settings_translation_display_bilingual">併記</string>
     <string name="message_bilingual_original">原文</string>
+    <string name="tasks_create_title_one">タスクを作成</string>
+    <string name="tasks_create_post_in">投稿先</string>
+    <string name="tasks_create_channel_placeholder">チャンネルを選択</string>
+    <string name="tasks_create_channel_required">チャンネルを選んでください</string>
+    <string name="tasks_create_message_placeholder">何をしますか？</string>
+    <string name="tasks_create_send_and_create">送信してタスクを作成</string>
+    <string name="tasks_create_sending">送信中…</string>
+    <string name="tasks_create_error_join_first">このチャンネルでタスクを作成するには参加してください。新しいタスクはタイトルをあなたのメッセージとしてここに投稿します。</string>
+    <string name="tasks_create_error_read_only">現在のプランではこのチャンネルは読み取り専用のため、タスクを作成できません。</string>
+    <string name="tasks_create_error_archived">このチャンネルはアーカイブされています。タスクを作成するにはアーカイブを解除してください。</string>
+    <string name="tasks_create_error_access_changed">このチャンネルへのアクセス権が変わりました。再読み込みしてもう一度お試しください。</string>
+    <string name="tasks_create_error_message_too_long">このメッセージは長すぎてタスクとして送信できません。短くしてください。</string>
+    <string name="task_handoff_reason_input_label">%1$s に何を待っていますか？（任意）</string>
+    <string name="task_handoff_reason_confirm">%1$s に渡す</string>
+    <string name="task_handoff_reason_failed">タスクを割り当てられませんでした。もう一度お試しください。</string>
 </resources>

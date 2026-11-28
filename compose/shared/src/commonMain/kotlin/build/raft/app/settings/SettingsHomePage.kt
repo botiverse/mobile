@@ -513,6 +513,8 @@ import build.raft.app.SharedTasksQueryBinding
 import build.raft.app.SharedTasksScreen
 import build.raft.app.SharedThreadComposerAttachment
 import build.raft.app.SharedThreadComposerExternalShareSource
+import build.raft.app.TaskCreateMessageDialogHost
+import build.raft.app.TaskCreateMessageFlow
 import build.raft.app.TaskLegacyPanelSheet
 import build.raft.app.TaskOpenGate
 import build.raft.app.TaskOpenSurface
@@ -521,6 +523,7 @@ import build.raft.app.TaskOpenSurfaceIncomingNavigationEffect
 import build.raft.app.TaskPageEditing
 import build.raft.app.TaskPendingSurfaceContent
 import build.raft.app.TasksTabPendingColumnEffects
+import build.raft.app.rememberWritableTaskCreateChannels
 import build.raft.app.ThreadLaunchConversationIdentity
 import build.raft.app.ThreadLaunchOriginFallback
 import build.raft.app.WireThreadLaunchPayload
@@ -6915,6 +6918,66 @@ private fun RaftAppShellReadyContent(
                             onDispose { tasksQueryStore?.setVisible(false) }
                         }
                         val tasksQueryState = tasksQueryStore?.let { store -> store.state.collectAsState().value }
+                        val taskCreateMessageFlow = remember(readyServerId) { TaskCreateMessageFlow() }
+                        val writableTaskCreateChannels =
+                            rememberWritableTaskCreateChannels(homeConversationDirectory, readyServerId)
+                        val openTasksTabTask: (TaskSummary) -> Unit = { task ->
+                            prewarmAdmissionGate.invalidate("tasks_open_task")
+                            val serverId = readyServerId?.takeIf { it.isNotBlank() }
+                            launchTasksTabTaskOpen(
+                                task = task,
+                                serverId = serverId,
+                                tasksDataStore = sharedStores.tasksDataStore,
+                                tasksDataSource = tasksDataSource,
+                                gate = tasksOpenGate,
+                                scope = appShellCoroutineScope,
+                                isStillActive = {
+                                    tasksTabMounted.value &&
+                                        railInlineSecondaryDestination == null &&
+                                        latestTasksOpenServerId == serverId &&
+                                        latestTasksTabActive &&
+                                        latestTasksPageVisible
+                                },
+                                openSurface = { surface ->
+                                    when (surface) {
+                                        is TaskOpenSurface.Pending -> {
+                                            // The rule a chat opens it by too: the page, but on the wide layout.
+                                            if (!taskPendingOpensAsPage(desktopModeOnLargeScreen, latestTasksAdaptivePane)) {
+                                                bridge.log("tasks_open_surface kind=Pending task=${surface.task.id.value} layout=dual_pane")
+                                                if (!tasksOpenSurfaceFlow.sending) {
+                                                    if (latestTasksDetailColumnOpen) closeTasksDetailColumn()
+                                                    tasksDetailColumnExpanded = false
+                                                    tasksPendingSurfaceServerId = latestTasksOpenServerId
+                                                    tasksOpenSurfaceFlow.open(surface)
+                                                }
+                                            } else {
+                                                bridge.log("tasks_open_pending_page task=${surface.task.id.value}")
+                                                pager.openTaskPendingPage(
+                                                    task = surface.task,
+                                                    serverId = latestTasksOpenServerId,
+                                                    storeScope = navigationStoreScope,
+                                                    foregroundBannerStore = foregroundBannerStore,
+                                                    timeContext = threadTimeContext,
+                                                    alignOwnMessagesRight = myMessageAlignment == MyMessageAlignmentPreference.Right,
+                                                    compactConsecutiveMessages = compactConsecutiveMessages,
+                                                    canWriteChannel = tasksChannelWriteCheck(surface.task.channelId),
+                                                    discussionElsewhere = surface.discussionElsewhere,
+                                                )
+                                            }
+                                        }
+                                        is TaskOpenSurface.Legacy -> {
+                                            bridge.log("tasks_open_surface kind=Legacy task=${surface.task.id.value}")
+                                            tasksOpenSurfaceFlow.open(surface)
+                                        }
+                                    }
+                                },
+                                openPage = { openedTask, conversationId -> openTaskPage(openedTask, conversationId) },
+                                onLoadError = { error -> bridge.errorToast(tasksOpenFailedLabel, error) },
+                                onNoPermission = { blocker -> bridge.errorToast(tasksOpenFailedLabel, blocker) },
+                                onNotFound = { bridge.toast(tasksOpenFailedLabel) },
+                                log = bridge::log,
+                            )
+                        }
                         SharedTasksScreen(
                             openTaskId =
                                 when {
@@ -6936,6 +6999,11 @@ private fun RaftAppShellReadyContent(
                                     0.dp
                                 },
                             selectionHostActive = active && pageVisible,
+                            onGlobalNewTask = {
+                                taskCreateMessageFlow.open(
+                                    defaultChannelId = tasksQueryState?.query?.channelIds?.singleOrNull()?.let(::ChannelId),
+                                )
+                            },
                             query =
                                 // A server without the board query (before slock v1.21.63): the app's own list.
                                 if (tasksQueryStore != null && tasksQueryState != null && !tasksQueryState.unsupported) {
@@ -6963,63 +7031,16 @@ private fun RaftAppShellReadyContent(
                             },
                             identityOptions = tasksServerMembersEntry.members,
                             timeContext = threadTimeContext,
-                            onOpenTask = { task ->
-                                prewarmAdmissionGate.invalidate("tasks_open_task")
-                                val serverId = readyServerId?.takeIf { it.isNotBlank() }
-                                launchTasksTabTaskOpen(
-                                    task = task,
-                                    serverId = serverId,
-                                    tasksDataStore = sharedStores.tasksDataStore,
-                                    tasksDataSource = tasksDataSource,
-                                    gate = tasksOpenGate,
-                                    scope = appShellCoroutineScope,
-                                    isStillActive = {
-                                        tasksTabMounted.value &&
-                                            railInlineSecondaryDestination == null &&
-                                            latestTasksOpenServerId == serverId &&
-                                            latestTasksTabActive &&
-                                            latestTasksPageVisible
-                                    },
-                                    openSurface = { surface ->
-                                        when (surface) {
-                                            is TaskOpenSurface.Pending -> {
-                                                // The rule a chat opens it by too: the page, but on the wide layout.
-                                                if (!taskPendingOpensAsPage(desktopModeOnLargeScreen, latestTasksAdaptivePane)) {
-                                                    bridge.log("tasks_open_surface kind=Pending task=${surface.task.id.value} layout=dual_pane")
-                                                    if (!tasksOpenSurfaceFlow.sending) {
-                                                        if (latestTasksDetailColumnOpen) closeTasksDetailColumn()
-                                                        tasksDetailColumnExpanded = false
-                                                        tasksPendingSurfaceServerId = latestTasksOpenServerId
-                                                        tasksOpenSurfaceFlow.open(surface)
-                                                    }
-                                                } else {
-                                                    bridge.log("tasks_open_pending_page task=${surface.task.id.value}")
-                                                    pager.openTaskPendingPage(
-                                                        task = surface.task,
-                                                        serverId = latestTasksOpenServerId,
-                                                        storeScope = navigationStoreScope,
-                                                        foregroundBannerStore = foregroundBannerStore,
-                                                        timeContext = threadTimeContext,
-                                                        alignOwnMessagesRight = myMessageAlignment == MyMessageAlignmentPreference.Right,
-                                                        compactConsecutiveMessages = compactConsecutiveMessages,
-                                                        canWriteChannel = tasksChannelWriteCheck(surface.task.channelId),
-                                                        discussionElsewhere = surface.discussionElsewhere,
-                                                    )
-                                                }
-                                            }
-                                            is TaskOpenSurface.Legacy -> {
-                                                bridge.log("tasks_open_surface kind=Legacy task=${surface.task.id.value}")
-                                                tasksOpenSurfaceFlow.open(surface)
-                                            }
-                                        }
-                                    },
-                                    openPage = { openedTask, conversationId -> openTaskPage(openedTask, conversationId) },
-                                    onLoadError = { error -> bridge.errorToast(tasksOpenFailedLabel, error) },
-                                    onNoPermission = { blocker -> bridge.errorToast(tasksOpenFailedLabel, blocker) },
-                                    onNotFound = { bridge.toast(tasksOpenFailedLabel) },
-                                    log = bridge::log,
-                                )
-                            }
+                            onOpenTask = openTasksTabTask,
+                        )
+                        TaskCreateMessageDialogHost(
+                            flow = taskCreateMessageFlow,
+                            channels = writableTaskCreateChannels,
+                            serverId = readyServerId,
+                            tasksDataSource = tasksDataSource,
+                            tasksDataStore = sharedStores.tasksDataStore,
+                            tasksQueryStore = tasksQueryStore,
+                            onOpenTask = openTasksTabTask,
                         )
                         }
                         }

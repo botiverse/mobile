@@ -323,8 +323,8 @@ sealed interface SharedTasksRouteIntent {
     /** [reason]: a move into Backlog says what would bring the task back (optional, slock #12962). */
     data class UpdateStatus(val task: TaskSummary, val status: TaskStatus, val reason: String? = null) : SharedTasksRouteIntent
 
-    /** Assign (or, with `assignee == null`, unassign) a task from the task card. */
-    data class AssignTask(val task: TaskSummary, val assignee: MemberProfile?) : SharedTasksRouteIntent
+    /** Assign (or, with `assignee == null`, unassign) a task, with an optional handoff [reason]. */
+    data class AssignTask(val task: TaskSummary, val assignee: MemberProfile?, val reason: String? = null) : SharedTasksRouteIntent
     data class ApplyTaskStatus(val taskId: String, val status: TaskStatus) : SharedTasksRouteIntent
     data class ApplyTaskUpdate(val task: TaskSummary) : SharedTasksRouteIntent
     data object ClearNavigationError : SharedTasksRouteIntent
@@ -813,7 +813,7 @@ sealed interface TasksPresentationIntent {
                 assignJob =
                     runtimeScope.launch {
                         ensureQueryRowInProjection(action.task)
-                        assignTask(action.task, action.assignee)
+                        assignTask(action.task, action.assignee, action.reason)
                     }
             }
             is SharedTasksRouteIntent.ApplyTaskStatus -> {
@@ -1484,7 +1484,7 @@ sealed interface TasksPresentationIntent {
         }
     }
 
-    private suspend fun assignTask(task: TaskSummary, assignee: MemberProfile?) {
+    private suspend fun assignTask(task: TaskSummary, assignee: MemberProfile?, reason: String? = null) {
         val serverId = useCase.currentServerId()
         val sharedStore = sharedTasksDataStore
         val mutationPermit =
@@ -1526,7 +1526,8 @@ sealed interface TasksPresentationIntent {
                         serverId,
                         mutationTask.id,
                         assignee,
-                        expectedRevision = mutationTask.revision
+                        expectedRevision = mutationTask.revision,
+                        reason = reason,
                     )
             ) {
                 is DataResult.Content -> {

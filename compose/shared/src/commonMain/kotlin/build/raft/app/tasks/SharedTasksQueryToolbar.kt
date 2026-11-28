@@ -31,6 +31,7 @@ import build.raft.designsystem.components.RaftFitToolbarAction
 import build.raft.designsystem.components.RaftFitToolbarChoice
 import build.raft.designsystem.components.RaftFitToolbarDefaults
 import build.raft.designsystem.components.RaftFitToolbarOption
+import build.raft.designsystem.components.RaftFitToolbarPrimary
 import build.raft.designsystem.components.RaftFitToolbarScope
 import build.raft.designsystem.components.RaftFitToolbarSearch
 import build.raft.designsystem.components.RaftFitToolbarView
@@ -47,6 +48,7 @@ internal object SharedTasksQueryToolbarTags {
     const val Filters = "tasks-page-filters"
     const val Status = "tasks-page-filter-status"
     const val Sort = "tasks-page-sort"
+    const val NewTask = "tasks-page-new-task"
 }
 
 /**
@@ -78,6 +80,8 @@ internal fun SharedTasksQueryToolbar(
     horizontalPadding: Dp = RaftFitToolbarDefaults.HorizontalPadding,
     /** A filter's picker by its id, composed next to the filter's chip ([RaftFitToolbarChoice.popup]). */
     filterPicker: @Composable (String) -> Unit = {},
+    /** Global Tasks page "New task" primary button (web `TasksPageToolbar.onNewTask`); null hides it. */
+    onNewTask: (() -> Unit)? = null,
 ) {
     val query = state.query
     var searchOpen by remember { mutableStateOf(false) }
@@ -179,6 +183,15 @@ internal fun SharedTasksQueryToolbar(
                     testTag = SharedTasksToolbarTags.View,
                 ),
             moreLabel = stringResource(Res.string.list_toolbar_more),
+            primary =
+                onNewTask?.let { create ->
+                    RaftFitToolbarPrimary(
+                        text = stringResource(Res.string.tasks_action_new_task),
+                        onClick = create,
+                        icon = { SharedTasksQueryToolbarIcon(RaftLucideIconName.Plus) },
+                        testTag = SharedTasksQueryToolbarTags.NewTask,
+                    )
+                },
             wrap = true,
             horizontalPadding = horizontalPadding,
             filtersTestTag = SharedTasksQueryToolbarTags.Filters,

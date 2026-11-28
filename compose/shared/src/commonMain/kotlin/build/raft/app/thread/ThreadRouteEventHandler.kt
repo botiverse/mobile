@@ -504,10 +504,10 @@ internal class ThreadRouteEventHandler(
                     handleMoveTaskToBacklog(itemId, tab)
                 }
                 // Task #258: inline task detail panel assignee row. tab carries the
-                // assignee filter id ("unassigned" sentinel or member filter id);
-                // resolve against the same current-channel options rendered by the picker.
+                // assignee filter id ("unassigned" sentinel or member filter id),
+                // and attachmentId carries the optional handoff reason.
                 action == "setTaskAssignee" && !itemId.isNullOrBlank() && !tab.isNullOrBlank() -> {
-                    handleSetTaskAssignee(itemId, tab)
+                    handleSetTaskAssignee(itemId, tab, reason = attachmentId)
                 }
                 action == "markTaskDone" && !itemId.isNullOrBlank() -> {
                     handleMarkTaskDone(itemId)
