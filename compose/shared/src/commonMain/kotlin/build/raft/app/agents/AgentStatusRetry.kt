@@ -15,6 +15,9 @@ import build.raft.app.data.AgentActivityDetailKindWakeCrashLoopBlocked
 import build.raft.app.data.AgentBlockedState
 import build.raft.app.data.normalizedAgentRuntimeStatus
 import build.raft.app.model.AgentCredentialHoldReason
+import build.raft.app.model.AgentDeliveryHold
+import build.raft.app.model.AgentDeliveryHoldReason
+import build.raft.app.model.AgentProviderLimitHoldKind
 import build.raft.app.model.AgentSpawnFailure
 import build.raft.app.model.AgentStatus
 import build.raft.app.resources.*
@@ -55,6 +58,9 @@ private const val RateLimitErrorClass = "RateLimitError"
  *
  * - an invalid credential ([credentialReason], [agentCredentialInvalidReason], botiverse/slock
  *   #13276): held until a restart, whether its own error or another agent's on the same sign-in;
+ * - a `quota_exhausted` provider-limit [deliveryHold] (botiverse/slock #17367): allows an
+ *   authorized person to release the pool hold early (short automatic `transient_rate_limit`
+ *   backoffs keep retrying on their own and do not offer Retry);
  * - the error light, unless the kept error is a rate limit ([runtimeErrorClass] `RateLimitError`);
  * - an agent whose automatic starts stopped ([ManualStartDetailKinds]): for a failed start, only
  *   once the server paused automatic restarts ([AgentSpawnFailure.autoRestartPaused]; before
@@ -73,9 +79,16 @@ internal fun agentNeedsManualRestart(
     blocked: AgentBlockedState?,
     likelyOnline: Boolean,
     credentialReason: AgentCredentialHoldReason? = null,
+    deliveryHold: AgentDeliveryHold? = null,
 ): Boolean {
     if (external || blocked != null || likelyOnline) return false
     if (credentialReason != null) return true
+    if (
+        deliveryHold?.reason == AgentDeliveryHoldReason.ProviderLimit &&
+        deliveryHold.providerLimitDetail == AgentProviderLimitHoldKind.QuotaExhausted
+    ) {
+        return true
+    }
     // Web agentNeedsManualRestart (botiverse/slock #17124): a failed start a person must fix shows
     // the error light while keeping its detail kind; its start-failure rules below still decide.
     if (detailKind?.trim() !in ManualStartDetailKinds) {

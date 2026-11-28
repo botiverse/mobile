@@ -187,7 +187,7 @@ class AgentReadinessStatusTest {
         assertNull(withUntilSpec.scope)
         assertNull(withUntilSpec.actor)
         assertNull(withUntilSpec.verificationPortalUrl)
-        assertFalse(withUntilSpec.offersRetry)
+        assertTrue(withUntilSpec.offersRetry)
 
         val rateLimitedNoUntil =
             AgentReadiness(
@@ -198,6 +198,7 @@ class AgentReadinessStatusTest {
         assertEquals(AgentReadinessLight.Error, noUntilSpec.light)
         assertEquals(Res.string.agent_readiness_generic_title, noUntilSpec.title.res)
         assertEquals(Res.string.agent_readiness_generic_detail, noUntilSpec.detail.res)
+        assertFalse(noUntilSpec.offersRetry)
 
         val expiredUntil =
             AgentReadiness(
@@ -206,6 +207,7 @@ class AgentReadinessStatusTest {
             )
         val expiredSpec = resolveAgentReadinessCopySpec(expiredUntil, "antigravity", now)
         assertEquals(Res.string.agent_readiness_generic_title, expiredSpec.title.res)
+        assertTrue(expiredSpec.offersRetry)
     }
 
     @Test

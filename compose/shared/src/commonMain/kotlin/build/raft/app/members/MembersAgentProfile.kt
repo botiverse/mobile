@@ -859,6 +859,7 @@ internal fun MembersAgentProfileStatus(
                 blocked = blocked,
                 likelyOnline = effectiveIndicator?.likelyOnline == true,
                 credentialReason = credentialReason,
+                deliveryHold = deliveryHold,
             )
     // Web: held or not, an invalid credential or delivery hold cannot respond: the error light.
     val baseErrorLight = credentialReason != null || runtimeSignInNeeded || deliveryHold != null
