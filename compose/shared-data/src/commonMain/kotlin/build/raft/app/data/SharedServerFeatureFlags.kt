@@ -411,6 +411,13 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
  */
 @RaftCoreInternalApi const val PRO_SEAT_ADD_FEATURE_FLAG_KEY: String = "pro_seat_add"
 
+/**
+ * Post-onboarding "How did you hear about Raft?" non-modal prompt for new accounts
+ * (botiverse/slock `referral_source_prompt_v0`): per server, default OFF (unresolved or
+ * missing evaluates false; non-last-known).
+ */
+@RaftCoreInternalApi const val REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY: String = "referral_source_prompt_v0"
+
 /** Effective Early access policy across a signed-in account's joined servers. */
 data class RaftEarlyAccessFlagPolicy(
     val visible: Boolean = false,
@@ -504,6 +511,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY,
     // Pro seat add, non-owner seat requests, and seat-join-blocked notices (botiverse/slock #11507 #11576, default OFF).
     PRO_SEAT_ADD_FEATURE_FLAG_KEY,
+    // Post-onboarding "How did you hear about Raft?" prompt (botiverse/slock referral_source_prompt_v0, default OFF).
+    REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY,
     // Minimum supported build (RaftMinBuildGate): the threshold is the flag's variant.
     MOBILE_MIN_BUILD_ANDROID_V1_FEATURE_FLAG_KEY,
     MOBILE_MIN_BUILD_IOS_V1_FEATURE_FLAG_KEY,
@@ -933,6 +942,13 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isProSeatAddEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, PRO_SEAT_ADD_FEATURE_FLAG_KEY)
+
+    /**
+     * Post-onboarding referral source prompt (botiverse/slock `referral_source_prompt_v0`):
+     * per server, default OFF (unresolved or missing evaluates false; non-last-known).
+     */
+    @RaftCoreInternalApi fun isReferralSourcePromptEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY)
 
     /**
      * Resolves the account-wide Early access policy across [serverIds] (`#proj-mobile:e48030bc`,

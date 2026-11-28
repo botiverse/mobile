@@ -2519,6 +2519,27 @@ internal class RaftSharedStoreProvider private constructor(
     }
 
     /**
+     * Post-onboarding "How did you hear about Raft?" prompt (`referral_source_prompt_v0`, Parity #21a):
+     * reads `/api/auth/me` lazily only when the server flag is ON, and keeps session-only dismissals
+     * strictly in process memory.
+     */
+    val referralSourcePromptStore: SharedReferralSourcePromptStore by lazy {
+        SharedReferralSourcePromptStore(
+            dataSource = NetworkReferralSourcePromptDataSource(networkClient),
+            scope = threadSendScope,
+            logger = sharedInfoLogger("SlockReferralSourcePrompt"),
+        ).also { store ->
+            threadSendScope.launch {
+                authStore.authSessionEvents.collect { event ->
+                    if (event is AuthSessionEvent.Cleared) {
+                        store.resetOnSignOut()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Process-wide single active Raft Agent Voice call (`#wg-mobile-sync:#95`), shared across
      * shell tabs, pushed pages, and server switches until hung up or closed.
      */

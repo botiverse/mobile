@@ -7446,4 +7446,19 @@
     <string name="thread_attachment_diff_hunks_one">%1$d bloque</string>
     <string name="thread_attachment_diff_hunks_other">%1$d bloques</string>
     <string name="thread_attachment_diff_stats">%1$s · %2$s · +%3$d -%4$d</string>
+    <string name="referral_prompt_title">¿Cómo conociste Raft?</string>
+    <string name="referral_prompt_save_failed">No se pudieron guardar tus respuestas. Inténtalo de nuevo.</string>
+    <string name="referral_prompt_saving">Guardando…</string>
+    <string name="referral_prompt_group_a11y">¿Dónde nos conociste?</string>
+    <string name="referral_prompt_other_placeholder">¿Dónde nos conociste?</string>
+    <string name="referral_prompt_option_twitter_x">Twitter / X</string>
+    <string name="referral_prompt_option_linkedin">LinkedIn</string>
+    <string name="referral_prompt_option_friend_colleague">Amistades o colegas</string>
+    <string name="referral_prompt_option_search">Búsqueda en internet</string>
+    <string name="referral_prompt_option_hn_reddit">Hacker News / Reddit</string>
+    <string name="referral_prompt_option_podcast_blog_newsletter">Pódcast, blog o boletín</string>
+    <string name="referral_prompt_option_other">Otro</string>
+    <string name="referral_prompt_skip">Omitir</string>
+    <string name="referral_prompt_submit">Enviar</string>
+    <string name="referral_prompt_not_now">Ahora no</string>
 </resources>

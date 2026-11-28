@@ -357,6 +357,7 @@ import build.raft.app.ActivityWideArtifactLifecycleEffect
 import build.raft.app.ActivityWideArtifactState
 import build.raft.app.AnnouncementLinkAction
 import build.raft.app.AppShellAnnouncementModalHost
+import build.raft.app.AppShellReferralSourcePromptHost
 import build.raft.app.shell.AppShellBottomTabTapAction
 import build.raft.app.shell.AppShellLazyListPosition
 import build.raft.app.shell.AppShellMembersListState
@@ -2874,6 +2875,12 @@ private fun RaftAppShellReadyContent(
     )
     // Its branches for every gate but Ready end in the `return` that used to end this function.
     if (authGateState !is SharedAuthGateState.Ready) return
+
+    LaunchedEffect(readyServerId, setupAdmissionHost?.state) {
+        if (setupAdmissionHost?.state is build.raft.app.ServerSetupAdmissionState.Blocked) {
+            sharedStores.referralSourcePromptStore.noteServerSetupBlocked(readyServerId)
+        }
+    }
 
     if (setupAdmissionHost != null && !setupAdmissionHost.allowsHome && !cachedRestoreUsable) {
         setupAdmissionHost.content()
@@ -8163,6 +8170,7 @@ private fun RaftAppShellReadyContent(
                         }
                     },
                 )
+                var updatePromptShown by remember { mutableStateOf(false) }
                 AppShellUpdatePromptHost(
                     pageVisible = pageVisible,
                     userDialogActive = createChannelDialogOpen || sendPromptHostState.activeRequest != null,
@@ -8181,6 +8189,7 @@ private fun RaftAppShellReadyContent(
                     onOpenReleaseNotes = { versionCode ->
                         pager.openReleaseNotesPage(versionCode = versionCode, storeScope = storeScope)
                     },
+                    onPromptShownChanged = { updatePromptShown = it },
                     minBuildGateDecision = minBuildGateDecision,
                 )
                 AppShellSendPromptHost(
@@ -8199,6 +8208,46 @@ private fun RaftAppShellReadyContent(
                         )
                     },
                     onLog = bridge::log,
+                )
+                val referralPromptFlagRevision by sharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
+                val referralPromptServerId = readyServerId?.trim()?.takeIf(String::isNotBlank)
+                val referralPromptEnabled =
+                    remember(referralPromptFlagRevision, referralPromptServerId) {
+                        referralPromptServerId?.let { id ->
+                            sharedStores.serverFeatureFlags.isReferralSourcePromptEnabled(ServerId(id))
+                        } == true
+                    }
+                val referralPromptActiveAnnouncement by announcementStore.announcement.collectAsState()
+                val referralPromptServerRole =
+                    readySession?.servers?.firstOrNull { it.id == referralPromptServerId }?.role
+                val referralPromptOnSettingsSurface =
+                    retainedAppShellSelectedTab(selectedTab) in setOf("settings", "more") ||
+                        railInlineSecondaryDestination in setOf(AppShellRailComputersKey, AppShellRailAppsKey)
+                val referralPromptBottomClearance =
+                    when {
+                        navRailActive -> shellScope.bottomSafeArea
+                        shellScope.bottomTabBarOverlaysContent -> shellScope.bottomTabBarContentInset
+                        else -> 0.dp
+                    }
+                AppShellReferralSourcePromptHost(
+                    store = sharedStores.referralSourcePromptStore,
+                    flagEnabled = referralPromptEnabled,
+                    accountId = readySession?.user?.id,
+                    serverId = referralPromptServerId,
+                    serverRole = referralPromptServerRole,
+                    setupAdmissionAllowsHome = setupAdmissionAllowsHome,
+                    minBuildGateBlocking = minBuildGateDecision is RaftMinBuildGateDecision.Block,
+                    announcementBlocking =
+                        announcementModalShown || referralPromptActiveAnnouncement != null,
+                    userDialogActive =
+                        createChannelDialogOpen ||
+                            sendPromptHostState.activeRequest != null ||
+                            appShellModalHostState.entries.isNotEmpty() ||
+                            updatePromptShown,
+                    onSettingsSurface = referralPromptOnSettingsSurface,
+                    pageVisibleAndActive = pageVisible && LocalRaftPageActive.current,
+                    isWideLayout = navRailActive,
+                    bottomBarClearance = referralPromptBottomClearance,
                 )
             }
         }
