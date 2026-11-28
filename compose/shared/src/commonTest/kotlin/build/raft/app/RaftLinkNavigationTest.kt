@@ -3,6 +3,8 @@ package build.raft.app
 import build.raft.app.data.LinkOpenMode
 import build.raft.app.settings.raftUrlIsAppStoreRestrictedPurchaseUrl
 import build.raft.app.settings.raftUrlIsOwnBillingPath
+import build.raft.app.shell.MobileRecentlyUsedEntry
+import build.raft.app.shell.MobileRecentlyUsedStore
 import build.raft.app.shell.RaftLinkNavigator
 import build.raft.app.shell.RaftLinkOpenDecision
 import build.raft.app.shell.RaftLinkOpenIntent
@@ -581,6 +583,149 @@ class RaftLinkNavigationTest {
                 cardUrl = "https://stamp.build/pulls/7",
                 targetUrl = "https://stamp.build/pulls/7",
             ),
+        )
+    }
+
+    @Test
+    fun externalLinkOpensRecordIntoRecentlyUsedWithoutDuplicatingArtifactsAppsOrOwnRaftRoutes() {
+        val recentStore = MobileRecentlyUsedStore()
+        val registry = RaftAppEntryRegistry(newToken = { "tok-recent" })
+        val stampMatch =
+            RaftInstalledAppOriginMatch(
+                origin = "https://stamp.build",
+                appName = "Stamp",
+                logoUrl = "https://api.raft.build/logos/stamp.webp",
+            )
+        val navigator =
+            RaftLinkNavigator(
+                modeProvider = { LinkOpenMode.SystemBrowser },
+                openInAppBrowser = { true },
+                openExternalBrowser = {},
+                openSystemInAppBrowser = {},
+                onRejected = {},
+                openArtifactAddress = { it.contains("/artifacts/") },
+                openServerJoinLink = { it.contains("/join/") },
+                openOwnLink = { it.contains("/c/") },
+                isRaftWebPage = { it.startsWith("https://app.raft.build/s/") || it == "https://app.raft.build/about" },
+                openRaftWebPageInApp = { true },
+                isAppStoreRestrictedPurchaseUrl = { it.startsWith("https://checkout.stripe.com/") },
+                openInAppBrowserWithEntryRequest = { _, _, _ -> true },
+                supportsInAppBrowser = { true },
+                raftHostsProvider = { setOf("app.raft.build", "api.raft.build") },
+                debugBuild = false,
+                appEntryRegistry = registry,
+                lookupInstalledAppSync = { origin ->
+                    if (origin == "https://stamp.build") {
+                        RaftInstalledAppSyncLookup.Matched(stampMatch, "srv-1")
+                    } else {
+                        RaftInstalledAppSyncLookup.KnownNotInstalled
+                    }
+                },
+                onExternalLinkOpened = { url, title, faviconUrl ->
+                    recentStore.recordLink("acc-1", "srv-1", url, title, faviconUrl)
+                },
+            )
+
+        // Should NOT be recorded as external links:
+        navigator.open("https://app.raft.build/artifacts/art-1")
+        navigator.open("https://app.raft.build/join/tok-1")
+        navigator.open("https://app.raft.build/s/hq/c/chan-1")
+        navigator.open("https://app.raft.build/about")
+        navigator.open("https://app.raft.build/s/hq/settings/security", RaftLinkOpenIntent.RaftWebPageInBrowser)
+        navigator.open("https://api.raft.build/api/oauth/authorize?client_id=x")
+        navigator.open("https://checkout.stripe.com/pay/1")
+        navigator.open("https://stamp.build/pulls/1")
+        navigator.openAppEntry(
+            "https://stamp.build/pulls/2",
+            RaftAppEntryRequest(scopeOrigin = "https://stamp.build", appName = "Stamp"),
+        )
+        navigator.open("mailto:hi@raft.build")
+        navigator.open("tel:+1234567890")
+        navigator.open("javascript:alert(1)")
+        assertEquals(emptyList(), recentStore.recentItems("acc-1", "srv-1"))
+
+        // Should be recorded as external links (with defaulted or explicit title/favicon):
+        navigator.open("https://docs.raft.build/getting-started")
+        navigator.open(
+            rawUrl = "https://example.org/handbook",
+            title = "Team Handbook",
+            faviconUrl = "https://example.org/assets/icon.png",
+        )
+        navigator.open("https://github.com/botiverse/mobile", RaftLinkOpenIntent.ForceExternal)
+
+        val recorded = recentStore.recentItems("acc-1", "srv-1")
+        assertEquals(
+            listOf(
+                MobileRecentlyUsedEntry.Link(
+                    url = "https://github.com/botiverse/mobile",
+                    title = "github.com/botiverse/mobile",
+                    faviconUrl = null,
+                ),
+                MobileRecentlyUsedEntry.Link(
+                    url = "https://example.org/handbook",
+                    title = "Team Handbook",
+                    faviconUrl = "https://example.org/assets/icon.png",
+                ),
+                MobileRecentlyUsedEntry.Link(
+                    url = "https://docs.raft.build/getting-started",
+                    title = "docs.raft.build/getting-started",
+                    faviconUrl = null,
+                ),
+            ),
+            recorded,
+        )
+    }
+
+    @Test
+    fun coldCacheAsyncLookupRecordsExternalLinkOnlyOnFallbackAndNeverOnInstalledAppMatch() {
+        val recentStore = MobileRecentlyUsedStore()
+        val registry = RaftAppEntryRegistry(newToken = { "tok-async-recent" })
+        var pendingOnMatched: ((RaftInstalledAppOriginMatch, String) -> Unit)? = null
+        var pendingOnFallback: (() -> Unit)? = null
+        val navigator =
+            RaftLinkNavigator(
+                modeProvider = { LinkOpenMode.SystemBrowser },
+                openInAppBrowser = { true },
+                openExternalBrowser = {},
+                openSystemInAppBrowser = {},
+                onRejected = {},
+                openInAppBrowserWithEntryRequest = { _, _, _ -> true },
+                supportsInAppBrowser = { true },
+                raftHostsProvider = { setOf("app.raft.build") },
+                debugBuild = false,
+                appEntryRegistry = registry,
+                lookupInstalledAppSync = { RaftInstalledAppSyncLookup.NotLoaded },
+                lookupInstalledAppAsync = { _, _, onMatched, onFallback ->
+                    pendingOnMatched = onMatched
+                    pendingOnFallback = onFallback
+                    true
+                },
+                onExternalLinkOpened = { url, title, faviconUrl ->
+                    recentStore.recordLink("acc-1", "srv-1", url, title, faviconUrl)
+                },
+            )
+
+        // Matched installed App via async lookup -> never recorded as external Link.
+        navigator.open("https://stamp.build/pulls/42")
+        pendingOnMatched?.invoke(RaftInstalledAppOriginMatch("https://stamp.build", "Stamp"), "srv-1")
+        assertEquals(emptyList(), recentStore.recentItems("acc-1", "srv-1"))
+
+        // Unmatched async lookup falls back to ordinary external open -> recorded with metadata preserved.
+        navigator.open(
+            rawUrl = "https://example.org/docs",
+            title = "Example Docs",
+            faviconUrl = "https://example.org/icon.png",
+        )
+        pendingOnFallback?.invoke()
+        assertEquals(
+            listOf(
+                MobileRecentlyUsedEntry.Link(
+                    url = "https://example.org/docs",
+                    title = "Example Docs",
+                    faviconUrl = "https://example.org/icon.png",
+                ),
+            ),
+            recentStore.recentItems("acc-1", "srv-1"),
         )
     }
 }

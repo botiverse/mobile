@@ -8,10 +8,24 @@ import build.raft.app.settings.AppShellRailSearchKey
 import build.raft.app.shell.AppShellSearchTabKey
 import build.raft.app.shell.AppShellServerTabKey
 import build.raft.app.shell.AppShellTabHistory
+import build.raft.app.shell.MOBILE_RECENTLY_USED_MAX_ENTRIES
+import build.raft.app.shell.MOBILE_RECENTLY_USED_VISIBLE_ROWS
 import build.raft.app.shell.MobileRecentlyUsedEntry
 import build.raft.app.shell.MobileRecentlyUsedStore
+import build.raft.app.shell.RecentlyUsedLinkFaviconPainterEvent
+import build.raft.app.shell.RecentlyUsedLinkFaviconState
 import build.raft.app.shell.decodeMobileRecentlyUsedEntries
+import build.raft.app.shell.defaultMobileRecentlyUsedFaviconUrl
+import build.raft.app.shell.defaultMobileRecentlyUsedLinkTitle
+import build.raft.app.shell.encodeMobileRecentlyUsedEntries
+import build.raft.app.shell.initialRecentlyUsedLinkFaviconState
 import build.raft.app.shell.mobileRecentlyUsedStorageKey
+import build.raft.app.shell.normalizeMobileRecentlyUsedLinkKey
+import build.raft.app.shell.normalizeMobileRecentlyUsedLinkUrl
+import build.raft.app.shell.recentlyUsedLinkShowsFallbackIcon
+import build.raft.app.shell.recentlyUsedLinkShowsFaviconImage
+import build.raft.app.shell.reduceRecentlyUsedLinkFaviconState
+import coil3.compose.AsyncImagePainter
 import build.raft.app.shell.RaftBottomTabItemPayload
 import build.raft.app.RaftLucideIconName
 import build.raft.app.shell.RaftMoreAttention
@@ -705,18 +719,38 @@ class RaftMobileRailPlacesTest {
         }
 
     @Test
-    fun mobileRecentlyUsedStoreDeduplicatesCapsAtFourIsolatesScopesAndFiltersExcludedKeys() {
+    fun mobileRecentlyUsedStoreDeduplicatesCapsAtTenIsolatesScopesAndFiltersExcludedKeys() {
+        assertEquals(10, MOBILE_RECENTLY_USED_MAX_ENTRIES)
+        assertEquals(4, MOBILE_RECENTLY_USED_VISIBLE_ROWS)
+
         val store = MobileRecentlyUsedStore()
         store.recordArtifact("acc-1", "srv-1", "art-1", "Spec v1")
         store.recordApp("acc-1", "srv-1", stampId.uppercase(), "Stamp", "/stamp.png", "https://stamp.build")
         store.recordArtifact("acc-1", "srv-1", "art-2", "Roadmap")
         store.recordApp("acc-1", "srv-1", vaultId, "Vault", null, "https://vault.example.test")
         store.recordArtifact("acc-1", "srv-1", "art-3", "Design Notes")
+        store.recordLink("acc-1", "srv-1", "https://docs.raft.build/guide", "Raft Guide")
+        store.recordArtifact("acc-1", "srv-1", "art-4", "Launch Plan")
+        store.recordLink("acc-1", "srv-1", "https://github.com/botiverse/mobile")
+        store.recordArtifact("acc-1", "srv-1", "art-5", "Retro")
+        store.recordLink("acc-1", "srv-1", "https://example.test/one")
+        store.recordArtifact("acc-1", "srv-1", "art-6", "Postmortem")
 
-        // Capped at 4; oldest (`art-1`) evicted.
+        // Capped at 10; oldest (`art-1`) evicted.
         val items = store.recentItems("acc-1", "srv-1")
         assertEquals(
-            listOf("artifact:art-3", "app:$vaultId", "artifact:art-2", "app:$stampId"),
+            listOf(
+                "artifact:art-6",
+                "link:https://example.test/one",
+                "artifact:art-5",
+                "link:https://github.com/botiverse/mobile",
+                "artifact:art-4",
+                "link:https://docs.raft.build/guide",
+                "artifact:art-3",
+                "app:$vaultId",
+                "artifact:art-2",
+                "app:$stampId",
+            ),
             items.map { it.placeKey },
         )
 
@@ -724,14 +758,46 @@ class RaftMobileRailPlacesTest {
         store.recordApp("acc-1", "srv-1", stampId, "Stamp Pro", "/stamp2.png", "https://stamp.build")
         val afterReopen = store.recentItems("acc-1", "srv-1")
         assertEquals(
-            listOf("app:$stampId", "artifact:art-3", "app:$vaultId", "artifact:art-2"),
+            listOf(
+                "app:$stampId",
+                "artifact:art-6",
+                "link:https://example.test/one",
+                "artifact:art-5",
+                "link:https://github.com/botiverse/mobile",
+                "artifact:art-4",
+                "link:https://docs.raft.build/guide",
+                "artifact:art-3",
+                "app:$vaultId",
+                "artifact:art-2",
+            ),
             afterReopen.map { it.placeKey },
         )
         assertEquals("Stamp Pro", assertIs<MobileRecentlyUsedEntry.App>(afterReopen.first()).name)
 
-        // Filtering excludes place keys currently on the tab bar (case-insensitive for app:<UUID>).
-        val filtered = store.recentItems("acc-1", "srv-1", excludedPlaceKeys = setOf("app:${stampId.uppercase()}", "artifact:art-2"))
-        assertEquals(listOf("artifact:art-3", "app:$vaultId"), filtered.map { it.placeKey })
+        // Filtering excludes place keys currently on the tab bar (case-insensitive for app:<UUID> and canonical for link:).
+        val filtered =
+            store.recentItems(
+                "acc-1",
+                "srv-1",
+                excludedPlaceKeys =
+                    setOf(
+                        "app:${stampId.uppercase()}",
+                        "artifact:art-2",
+                        "link:HTTPS://DOCS.RAFT.BUILD/guide#intro",
+                    ),
+            )
+        assertEquals(
+            listOf(
+                "artifact:art-6",
+                "link:https://example.test/one",
+                "artifact:art-5",
+                "link:https://github.com/botiverse/mobile",
+                "artifact:art-4",
+                "artifact:art-3",
+                "app:$vaultId",
+            ),
+            filtered.map { it.placeKey },
+        )
 
         // Isolated per account × server.
         assertEquals(emptyList(), store.recentItems("acc-1", "srv-2"))
@@ -742,6 +808,189 @@ class RaftMobileRailPlacesTest {
         store.clearAccount("acc-1")
         assertEquals(emptyList(), store.recentItems("acc-1", "srv-1"))
         assertEquals(listOf("artifact:art-other"), store.recentItems("acc-2", "srv-1").map { it.placeKey })
+    }
+
+    @Test
+    fun mobileRecentlyUsedStoreLinkNormalizationValidationTitleFallbackAndFaviconDerivation() {
+        // Canonical URL normalization: lowercase scheme/host, drop default port, strip bare origin `/`, preserve path/query/fragment.
+        assertEquals("https://docs.raft.build", normalizeMobileRecentlyUsedLinkUrl("  HTTPS://DOCS.RAFT.BUILD/  "))
+        assertEquals("https://docs.raft.build", normalizeMobileRecentlyUsedLinkUrl("https://docs.raft.build:443/"))
+        assertEquals("http://example.test", normalizeMobileRecentlyUsedLinkUrl("HTTP://Example.Test:80/"))
+        assertEquals("http://localhost:8080/api", normalizeMobileRecentlyUsedLinkUrl("http://LOCALHOST:8080/api"))
+        assertEquals(
+            "https://github.com/Botiverse/Mobile?tab=readme#install",
+            normalizeMobileRecentlyUsedLinkUrl("HTTPS://GitHub.COM/Botiverse/Mobile?tab=readme#install"),
+        )
+        assertEquals("https://example.test/?q=1", normalizeMobileRecentlyUsedLinkUrl("https://example.test?q=1"))
+        assertEquals("https://example.test/?q=1", normalizeMobileRecentlyUsedLinkUrl("https://example.test/?q=1"))
+        assertEquals("http://[::1]:3000/home", normalizeMobileRecentlyUsedLinkUrl("http://[::1]:3000/home"))
+
+        // Canonical dedupe key strips fragment while keeping path & query.
+        assertEquals(
+            "https://github.com/Botiverse/Mobile?tab=readme",
+            normalizeMobileRecentlyUsedLinkKey("HTTPS://GitHub.COM/Botiverse/Mobile?tab=readme#install"),
+        )
+        assertEquals(
+            "https://docs.raft.build",
+            normalizeMobileRecentlyUsedLinkKey("https://docs.raft.build/#section"),
+        )
+
+        // Unsafe, non-http(s), and malformed URLs are rejected.
+        val rejected =
+            listOf(
+                "",
+                "   ",
+                "javascript:alert(1)",
+                "data:text/html,<h1>hi</h1>",
+                "file:///etc/hosts",
+                "mailto:hi@raft.build",
+                "tel:+1234567890",
+                "raft://server/123",
+                "ftp://example.test/file",
+                "/relative/path",
+                "https://",
+                "https:///only-path",
+                "https://user:pass@example.test/secret",
+                "https://example.test:0/bad-port",
+                "https://example.test:70000/bad-port",
+                "https://example.test:/empty-port",
+                "https://exa mple.test/space",
+                "https://example.test\\backslash",
+                "https://../bad-host",
+                "https://[bad]/ipv6",
+            )
+        rejected.forEach { bad ->
+            assertNull(normalizeMobileRecentlyUsedLinkUrl(bad), "Expected null for $bad")
+            assertNull(defaultMobileRecentlyUsedFaviconUrl(bad), "Expected null favicon for $bad")
+        }
+
+        // Title fallback strips leading www. (preserving www.com), adds non-default port and shortened non-root path.
+        assertEquals("docs.raft.build", defaultMobileRecentlyUsedLinkTitle("https://www.docs.raft.build/"))
+        assertEquals("www.com", defaultMobileRecentlyUsedLinkTitle("https://www.com/"))
+        assertEquals("github.com/botiverse/mobile", defaultMobileRecentlyUsedLinkTitle("https://www.github.com/botiverse/mobile/"))
+        assertEquals("localhost:8080/dashboard", defaultMobileRecentlyUsedLinkTitle("http://localhost:8080/dashboard"))
+        val longTitle =
+            defaultMobileRecentlyUsedLinkTitle(
+                "https://example.test/a/very/deep/nested/documentation/path/that/keeps/going/forever",
+            )
+        assertTrue(longTitle.startsWith("example.test/a/very/deep/"), "got $longTitle")
+        assertTrue(longTitle.endsWith("…"), "Expected truncated title ending with ellipsis, got $longTitle")
+
+        // Favicon derivation.
+        assertEquals("https://docs.raft.build/favicon.ico", defaultMobileRecentlyUsedFaviconUrl("https://DOCS.RAFT.BUILD/guides/intro"))
+        assertEquals("http://localhost:8080/favicon.ico", defaultMobileRecentlyUsedFaviconUrl("http://LOCALHOST:8080/app"))
+        assertEquals("https://example.test/favicon.ico", defaultMobileRecentlyUsedFaviconUrl("https://example.test:443/page"))
+    }
+
+    @Test
+    fun mobileRecentlyUsedStoreRecordsDeduplicatesPersistsAndSelfHealsLinks() {
+        val prefs = InMemoryRaftKeyValueStore()
+        val store = MobileRecentlyUsedStore(preferenceStore = prefs, nowMillis = { 100L })
+
+        // Unsafe / blank links and blank scopes are ignored.
+        store.recordLink("acc-1", "srv-1", "javascript:alert(1)", "Evil")
+        store.recordLink("acc-1", "srv-1", "mailto:team@raft.build", "Mail")
+        store.recordLink(null, "srv-1", "https://docs.raft.build")
+        store.recordLink("acc-1", "", "https://docs.raft.build")
+        assertEquals(emptyList(), store.recentItems("acc-1", "srv-1"))
+
+        // Record link with explicit title and invalid faviconUrl -> drops bad favicon, keeps link & title.
+        store.recordLink(
+            accountId = "acc-1",
+            serverId = "srv-1",
+            url = "HTTPS://DOCS.RAFT.BUILD/",
+            title = "Raft Docs",
+            faviconUrl = "javascript:alert(1)",
+        )
+        store.recordLink(
+            accountId = "acc-1",
+            serverId = "srv-1",
+            url = "https://github.com/botiverse/mobile",
+            faviconUrl = "https://github.githubassets.com/favicons/favicon.png",
+        )
+        store.recordArtifact("acc-1", "srv-1", "art-1", "Release Notes")
+
+        // Re-opening the docs link via fragment/trailing-slash variant moves it to front and preserves richer title when title is null.
+        store.recordLink("acc-1", "srv-1", "https://docs.raft.build/#quickstart")
+        val afterReopen = store.recentItems("acc-1", "srv-1")
+        assertEquals(
+            listOf(
+                "link:https://docs.raft.build",
+                "artifact:art-1",
+                "link:https://github.com/botiverse/mobile",
+            ),
+            afterReopen.map { it.placeKey },
+        )
+        val docsEntry = assertIs<MobileRecentlyUsedEntry.Link>(afterReopen[0])
+        assertEquals("https://docs.raft.build#quickstart", docsEntry.url)
+        assertEquals("Raft Docs", docsEntry.title)
+        assertNull(docsEntry.faviconUrl)
+
+        val githubEntry = assertIs<MobileRecentlyUsedEntry.Link>(afterReopen[2])
+        assertEquals("github.com/botiverse/mobile", githubEntry.title)
+        assertEquals("https://github.githubassets.com/favicons/favicon.png", githubEntry.faviconUrl)
+
+        // Persistence round-trip restores Artifact, App, and Link entries cleanly.
+        val restarted = MobileRecentlyUsedStore(preferenceStore = prefs, nowMillis = { 200L })
+        val restored = restarted.recentItems("acc-1", "srv-1")
+        assertEquals(afterReopen, restored)
+
+        // Encoded JSON stays v1 and omits null faviconUrl.
+        val encoded = encodeMobileRecentlyUsedEntries(restored)
+        assertTrue(encoded.contains(""""kind":"link""""))
+        assertTrue(encoded.contains(""""faviconUrl":"https://github.githubassets.com/favicons/favicon.png""""))
+
+        // Legacy + malformed + duplicate link entries self-heal on decode.
+        val mixedJson =
+            """{"v":1,"items":[""" +
+                """{"kind":"link","url":"HTTPS://DOCS.RAFT.BUILD/","title":""},""" +
+                """{"kind":"link","url":"https://docs.raft.build/#older","title":"Older Docs"},""" +
+                """{"kind":"link","url":"javascript:alert(1)","title":"Bad"},""" +
+                """{"kind":"artifact","id":"art-1","title":"Spec"},""" +
+                """{"kind":"app","clientId":"$stampId","name":"Stamp","homepageUrl":"https://stamp.build"}""" +
+                """]}"""
+        val decoded = decodeMobileRecentlyUsedEntries(mixedJson)
+        assertEquals(
+            listOf("link:https://docs.raft.build", "artifact:art-1", "app:$stampId"),
+            decoded.map { it.placeKey },
+        )
+        val healedLink = assertIs<MobileRecentlyUsedEntry.Link>(decoded[0])
+        assertEquals("https://docs.raft.build", healedLink.url)
+        assertEquals("docs.raft.build", healedLink.title)
+        assertNull(healedLink.faviconUrl)
+    }
+
+    @Test
+    fun recentlyUsedLinkFaviconStateTransitionsShowFallbackUntilLoadedAndOnError() {
+        assertEquals(RecentlyUsedLinkFaviconState.None, initialRecentlyUsedLinkFaviconState(null))
+        assertEquals(RecentlyUsedLinkFaviconState.None, initialRecentlyUsedLinkFaviconState("   "))
+        assertTrue(recentlyUsedLinkShowsFallbackIcon(RecentlyUsedLinkFaviconState.None))
+        assertFalse(recentlyUsedLinkShowsFaviconImage(null, RecentlyUsedLinkFaviconState.None))
+
+        val url = "https://docs.raft.build/favicon.ico"
+        val loading = initialRecentlyUsedLinkFaviconState(url)
+        assertEquals(RecentlyUsedLinkFaviconState.Loading, loading)
+        assertTrue(recentlyUsedLinkShowsFallbackIcon(loading))
+        assertTrue(recentlyUsedLinkShowsFaviconImage(url, loading))
+
+        val loaded = reduceRecentlyUsedLinkFaviconState(url, RecentlyUsedLinkFaviconPainterEvent.Success)
+        assertEquals(RecentlyUsedLinkFaviconState.Loaded, loaded)
+        assertFalse(recentlyUsedLinkShowsFallbackIcon(loaded))
+        assertTrue(recentlyUsedLinkShowsFaviconImage(url, loaded))
+
+        val failed = reduceRecentlyUsedLinkFaviconState(url, RecentlyUsedLinkFaviconPainterEvent.Error)
+        assertEquals(RecentlyUsedLinkFaviconState.Failed, failed)
+        assertTrue(recentlyUsedLinkShowsFallbackIcon(failed))
+        assertFalse(recentlyUsedLinkShowsFaviconImage(url, failed))
+
+        assertEquals(
+            RecentlyUsedLinkFaviconState.Loading,
+            reduceRecentlyUsedLinkFaviconState(url, AsyncImagePainter.State.Empty),
+        )
+        assertEquals(
+            RecentlyUsedLinkFaviconState.Loading,
+            reduceRecentlyUsedLinkFaviconState(url, AsyncImagePainter.State.Loading(painter = null)),
+        )
     }
 
     @Test
