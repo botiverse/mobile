@@ -76,7 +76,9 @@ import build.raft.designsystem.components.RaftTabs
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import build.raft.designsystem.tokens.RaftUiPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.StringResource
@@ -176,7 +178,7 @@ internal fun HumanAvatarEditMenu(
                 .raftClickable(
                     enabled = canOpenMenu,
                     role = Role.Button,
-                    shape = RoundedCornerShape(RaftTheme.dimensions.radiusSticker),
+                    shape = RoundedCornerShape(RaftRadius.Sticker),
                     onClick = {
                         menuAnchor = anchorRef.resolve(RaftPopoverLocalPoint.BottomStart)
                     },
@@ -511,8 +513,7 @@ private fun HumanAvatarOptionTiles(
     withoutHead: Boolean = false,
 ) {
     val colors = RaftTheme.colors
-    val stickerRadius = RaftTheme.dimensions.radiusSticker
-    val ringShape = RoundedCornerShape(stickerRadius + 4.dp)
+    val ringShape = RoundedCornerShape(RaftRadius.Sticker + 4.dp)
     val baseForTiles = remember(recipe, withoutHead) {
         if (withoutHead) recipe.withOption(RaftHumanPixelAvatarField.Head, "none") else recipe
     }
@@ -643,7 +644,7 @@ private fun HumanAvatarHairColorSwatches(
                                 .size(32.dp)
                                 .clip(CircleShape)
                                 .background(swatchColor, CircleShape)
-                                .border(RaftStroke.Control, colors.stickerInk, CircleShape),
+                                .border(RaftStroke.Control, RaftUiPalette.stickerInk, CircleShape),
                     )
                 }
             }

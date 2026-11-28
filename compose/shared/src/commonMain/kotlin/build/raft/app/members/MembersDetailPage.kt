@@ -96,6 +96,7 @@ import build.raft.app.memberDetailIdentity
 import build.raft.app.memberDetailIdentityFromWire
 import build.raft.app.memberKindWireValue
 import build.raft.app.members.iconName
+import build.raft.app.settings.toSaveRequest
 import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.mergedSharedConversationDirectoryState
 import build.raft.app.data.RealChannelRepository
@@ -1966,7 +1967,7 @@ internal fun MemberDetailPageContent(
                                     provider.saveOwnHumanAvatarRecipe(
                                         serverId = current.server.id,
                                         memberId = current.member.id,
-                                        request = build.raft.app.settings.run { recipe.toSaveRequest(current.server.id.value) },
+                                        request = recipe.toSaveRequest(current.server.id.value),
                                     )
                                 }
                             } else {
