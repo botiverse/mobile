@@ -2874,8 +2874,11 @@
     <string name="home_section_menu_sort_title">Сортировка</string>
     <string name="home_section_menu_display_title">Отображение</string>
     <string name="home_section_hide_empty">Скрывать пустые разделы</string>
+    <string name="home_section_joined_channels_only">Только мои каналы</string>
     <string name="home_section_create_channel">Создать канал</string>
     <string name="home_section_empty">Нет чатов</string>
+    <string name="home_channels_empty">Пока нет каналов</string>
+    <string name="home_channels_empty_joined_only">Нет каналов, к которым вы присоединились</string>
     <string name="home_section_pinned_empty">Нажмите и удерживайте канал или личный чат, чтобы закрепить его</string>
     <string name="home_action_add_channel">Добавить канал</string>
     <string name="home_state_no_servers">Нет доступных серверов</string>

@@ -88,10 +88,13 @@ internal fun homeSortModeSidebarAction(mode: RaftSidebarSortMode): RaftSidebarAc
 internal fun homeSectionMenuSidebarAction(
     actionId: String,
     hideEmptySections: Boolean,
+    joinedChannelsOnly: Boolean = false,
 ): RaftSidebarAction? =
     when {
         actionId.startsWith("sort:") ->
             homeSortModeSidebarAction(RaftSidebarSortMode.fromWireValue(actionId.removePrefix("sort:")))
+        actionId == "toggle-joined-only" ->
+            if (joinedChannelsOnly) RaftSidebarAction.JoinedOnlyOff else RaftSidebarAction.JoinedOnlyOn
         actionId == "toggle-hide-empty" ->
             if (hideEmptySections) RaftSidebarAction.HideEmptyOff else RaftSidebarAction.HideEmptyOn
         actionId == "create" -> RaftSidebarAction.NewSection

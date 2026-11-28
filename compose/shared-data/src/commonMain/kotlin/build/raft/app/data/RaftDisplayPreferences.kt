@@ -50,6 +50,7 @@ const val RaftShowLiveAgentActivityDefault: Boolean = true
     private val showAgentModelNameFlow = MutableStateFlow(RaftShowAgentModelNameDefault)
     private val showSenderDescriptionFlow = MutableStateFlow(RaftShowSenderDescriptionDefault)
     private val hideEmptySidebarSectionsFlow = MutableStateFlow(RaftSidebarHideEmptySectionsDefault)
+    private val joinedChannelsOnlyByServerFlow = MutableStateFlow<Map<String, Boolean>>(emptyMap())
 
     private fun store(): SharedPreferenceStore = storeOverride ?: defaultStoreProvider()
 
@@ -103,6 +104,24 @@ const val RaftShowLiveAgentActivityDefault: Boolean = true
             return hideEmptySidebarSectionsFlow.value
         }
 
+    private fun readJoinedChannelsOnly(serverId: String): Boolean {
+        if (serverId.isBlank()) return RaftSidebarJoinedChannelsOnlyDefault
+        val currentStore = runCatching { store() }.getOrNull() ?: return RaftSidebarJoinedChannelsOnlyDefault
+        return KeyValueRaftSidebarJoinedChannelsOnlyStore(currentStore).read(serverId)
+    }
+
+    fun joinedChannelsOnly(serverId: String): Boolean {
+        if (serverId.isBlank()) return RaftSidebarJoinedChannelsOnlyDefault
+        joinedChannelsOnlyByServerFlow.value[serverId]?.let { return it }
+        return synchronized(lock) {
+            joinedChannelsOnlyByServerFlow.value[serverId]?.let { return@synchronized it }
+            val currentStore = runCatching { store() }.getOrNull() ?: return@synchronized RaftSidebarJoinedChannelsOnlyDefault
+            val loadedValue = KeyValueRaftSidebarJoinedChannelsOnlyStore(currentStore).read(serverId)
+            joinedChannelsOnlyByServerFlow.value = joinedChannelsOnlyByServerFlow.value + (serverId to loadedValue)
+            loadedValue
+        }
+    }
+
     @Composable
     fun observeShowLiveAgentActivity(): Boolean {
         ensureLoaded()
@@ -125,6 +144,15 @@ const val RaftShowLiveAgentActivityDefault: Boolean = true
     fun observeHideEmptySidebarSections(): Boolean {
         ensureLoaded()
         return hideEmptySidebarSectionsFlow.collectAsState().value
+    }
+
+    @Composable
+    fun observeJoinedChannelsOnly(serverId: String): Boolean {
+        // Collect unconditionally so serverId transitions never detach the collector or mutate
+        // MutableStateFlow during composition.
+        val byServer = joinedChannelsOnlyByServerFlow.collectAsState().value
+        if (serverId.isBlank()) return RaftSidebarJoinedChannelsOnlyDefault
+        return byServer[serverId] ?: readJoinedChannelsOnly(serverId)
     }
 
     fun setShowLiveAgentActivity(show: Boolean) {
@@ -159,6 +187,14 @@ const val RaftShowLiveAgentActivityDefault: Boolean = true
         }
     }
 
+    fun setJoinedChannelsOnly(serverId: String, joinedOnly: Boolean) {
+        if (serverId.isBlank()) return
+        synchronized(lock) {
+            joinedChannelsOnlyByServerFlow.value = joinedChannelsOnlyByServerFlow.value + (serverId to joinedOnly)
+            runCatching { KeyValueRaftSidebarJoinedChannelsOnlyStore(store()).write(serverId, joinedOnly) }
+        }
+    }
+
     /** Tests: a fresh store, read again on next access. */
     @RaftCoreInternalApi fun resetForTest(store: SharedPreferenceStore?) {
         synchronized(lock) {
@@ -168,6 +204,7 @@ const val RaftShowLiveAgentActivityDefault: Boolean = true
             showAgentModelNameFlow.value = RaftShowAgentModelNameDefault
             showSenderDescriptionFlow.value = RaftShowSenderDescriptionDefault
             hideEmptySidebarSectionsFlow.value = RaftSidebarHideEmptySectionsDefault
+            joinedChannelsOnlyByServerFlow.value = emptyMap()
         }
     }
 }
@@ -203,6 +240,8 @@ object RaftDisplayPreferenceRuntime {
     val hideEmptySidebarSections: Boolean
         get() = backing.hideEmptySidebarSections
 
+    fun joinedChannelsOnly(serverId: String): Boolean = backing.joinedChannelsOnly(serverId)
+
     @Composable
     fun observeShowLiveAgentActivity(): Boolean = backing.observeShowLiveAgentActivity()
 
@@ -215,6 +254,9 @@ object RaftDisplayPreferenceRuntime {
     @Composable
     fun observeHideEmptySidebarSections(): Boolean = backing.observeHideEmptySidebarSections()
 
+    @Composable
+    fun observeJoinedChannelsOnly(serverId: String): Boolean = backing.observeJoinedChannelsOnly(serverId)
+
     fun setShowLiveAgentActivity(show: Boolean) = backing.setShowLiveAgentActivity(show)
 
     fun setShowAgentModelName(show: Boolean) = backing.setShowAgentModelName(show)
@@ -222,6 +264,9 @@ object RaftDisplayPreferenceRuntime {
     fun setShowSenderDescription(show: Boolean) = backing.setShowSenderDescription(show)
 
     fun setHideEmptySidebarSections(hide: Boolean) = backing.setHideEmptySidebarSections(hide)
+
+    fun setJoinedChannelsOnly(serverId: String, joinedOnly: Boolean) =
+        backing.setJoinedChannelsOnly(serverId, joinedOnly)
 
     /** Tests: a fresh store, read again on next access. */
     @RaftCoreInternalApi fun resetForTest(store: SharedPreferenceStore?) = backing.resetForTest(store)

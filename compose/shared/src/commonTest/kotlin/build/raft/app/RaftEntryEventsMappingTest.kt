@@ -203,6 +203,8 @@ class RaftEntryEventsMappingTest {
         assertEquals(RaftSidebarAction.SortAlpha, homeSectionMenuSidebarAction("sort:az", hideEmptySections = false))
         assertEquals(RaftSidebarAction.HideEmptyOn, homeSectionMenuSidebarAction("toggle-hide-empty", hideEmptySections = false))
         assertEquals(RaftSidebarAction.HideEmptyOff, homeSectionMenuSidebarAction("toggle-hide-empty", hideEmptySections = true))
+        assertEquals(RaftSidebarAction.JoinedOnlyOn, homeSectionMenuSidebarAction("toggle-joined-only", hideEmptySections = false, joinedChannelsOnly = false))
+        assertEquals(RaftSidebarAction.JoinedOnlyOff, homeSectionMenuSidebarAction("toggle-joined-only", hideEmptySections = false, joinedChannelsOnly = true))
         assertEquals(RaftSidebarAction.NewSection, homeSectionMenuSidebarAction("create", hideEmptySections = false))
         assertEquals(RaftSidebarAction.CreateChannel, homeSectionMenuSidebarAction("create-channel", hideEmptySections = false))
         assertEquals(RaftSidebarAction.CreateExternalChannel, homeSectionMenuSidebarAction("create-external-channel", hideEmptySections = false))

@@ -72,6 +72,7 @@ import build.raft.app.data.RaftDisplayPreferenceRuntime
 import build.raft.app.data.RaftProductEvents
 import build.raft.app.data.RaftSidebarAction
 import build.raft.app.data.RaftSidebarActionSurface
+import build.raft.app.data.RaftSidebarJoinedChannelsOnlyDefault
 import build.raft.app.components.RaftIconSpinner
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftTopBarDefaults
@@ -777,8 +778,11 @@ data class RaftHomeShellLabels(
     val sortMenuTitle: String = "Sort",
     val displaySection: String = "Display",
     val hideEmptySections: String = "Hide empty sections",
+    val showJoinedChannelsOnly: String = "Joined channels only",
     val createChannel: String = "Create channel",
     val sectionEmpty: String = "No conversations",
+    val noChannelsYet: String = "No channels yet",
+    val noJoinedChannels: String = "No joined channels",
     val pinnedSectionEmpty: String = "Long-press a channel or DM to pin it",
     val newSectionMenu: String = "New section",
     val renameSection: String = "Edit section",
@@ -831,8 +835,11 @@ data class RaftHomeShellLabels(
             sortMenuTitle = stringResource(Res.string.home_section_menu_sort_title),
             displaySection = stringResource(Res.string.home_section_menu_display_title),
             hideEmptySections = stringResource(Res.string.home_section_hide_empty),
+            showJoinedChannelsOnly = stringResource(Res.string.home_section_joined_channels_only),
             createChannel = stringResource(Res.string.home_section_create_channel),
             sectionEmpty = stringResource(Res.string.home_section_empty),
+            noChannelsYet = stringResource(Res.string.home_channels_empty),
+            noJoinedChannels = stringResource(Res.string.home_channels_empty_joined_only),
             pinnedSectionEmpty = stringResource(Res.string.home_section_pinned_empty),
             newSectionMenu = stringResource(Res.string.home_section_new_menu),
             renameSection = stringResource(Res.string.home_section_rename),
@@ -1801,6 +1808,8 @@ internal data class RaftStructuralHomeShellData(
     val sectionPlacements: List<SettingsServerSidebarSectionPlacement> = emptyList(),
     /** Web "Display > Hide Empty Sections" (a local, not server-synced, preference). */
     val hideEmptySections: Boolean = RaftSidebarHideEmptySectionsDefault,
+    /** Web "Display > Joined channels only" (a per-server, local-only preference). */
+    val joinedChannelsOnly: Boolean = RaftSidebarJoinedChannelsOnlyDefault,
     val canArchiveChannels: Boolean = false,
     val showLoadingSkeletons: Boolean = false,
     val selectedTabKey: String = "home",
@@ -1856,6 +1865,7 @@ internal class RaftStructuralHomeShellCallbacks(
     val onChannelSortModeChange: (RaftSidebarSortMode) -> Unit = {},
     val onJointChannelSortModeChange: (RaftSidebarSortMode) -> Unit = {},
     val onHideEmptySectionsChange: (Boolean) -> Unit = {},
+    val onJoinedChannelsOnlyChange: (Boolean) -> Unit = {},
     val onSidebarOrderChange: (target: RaftSidebarSortTarget, order: List<String>) -> Unit = { _, _ -> },
     val onDmSortModeChange: (RaftSidebarSortMode) -> Unit = {},
     val onPinnedSortModeChange: (RaftSidebarSortMode) -> Unit = {},
@@ -1948,6 +1958,7 @@ internal fun RaftStructuralHomeShell(
     sectionOrder: List<String> = emptyList(),
     sectionPlacements: List<SettingsServerSidebarSectionPlacement> = emptyList(),
     hideEmptySections: Boolean = RaftSidebarHideEmptySectionsDefault,
+    joinedChannelsOnly: Boolean = RaftSidebarJoinedChannelsOnlyDefault,
     canArchiveChannels: Boolean = false,
     // #372 React parity: while home content is loading (session known,
     // channels / directMessages still empty) render static skeleton rows
@@ -1989,6 +2000,7 @@ internal fun RaftStructuralHomeShell(
     onChannelSortModeChange: (RaftSidebarSortMode) -> Unit = {},
     onJointChannelSortModeChange: (RaftSidebarSortMode) -> Unit = {},
     onHideEmptySectionsChange: (Boolean) -> Unit = {},
+    onJoinedChannelsOnlyChange: (Boolean) -> Unit = {},
     onSidebarOrderChange: (target: RaftSidebarSortTarget, order: List<String>) -> Unit = { _, _ -> },
     onDmSortModeChange: (RaftSidebarSortMode) -> Unit = {},
     onPinnedSortModeChange: (RaftSidebarSortMode) -> Unit = {},
@@ -2080,6 +2092,7 @@ internal fun RaftStructuralHomeShell(
                 sectionOrder = sectionOrder,
                 sectionPlacements = sectionPlacements,
                 hideEmptySections = hideEmptySections,
+                joinedChannelsOnly = joinedChannelsOnly,
                 canArchiveChannels = canArchiveChannels,
                 showLoadingSkeletons = showLoadingSkeletons,
                 selectedTabKey = selectedTabKey,
@@ -2119,6 +2132,7 @@ internal fun RaftStructuralHomeShell(
                 onChannelSortModeChange = onChannelSortModeChange,
                 onJointChannelSortModeChange = onJointChannelSortModeChange,
                 onHideEmptySectionsChange = onHideEmptySectionsChange,
+                onJoinedChannelsOnlyChange = onJoinedChannelsOnlyChange,
                 onSidebarOrderChange = onSidebarOrderChange,
                 onDmSortModeChange = onDmSortModeChange,
                 onPinnedSortModeChange = onPinnedSortModeChange,
@@ -2207,6 +2221,7 @@ private fun RaftStructuralHomeShellContent(
     val sectionOrder = data.sectionOrder
     val sectionPlacements = data.sectionPlacements
     val hideEmptySections = data.hideEmptySections
+    val joinedChannelsOnly = data.joinedChannelsOnly
     val canArchiveChannels = data.canArchiveChannels
     val showLoadingSkeletons = data.showLoadingSkeletons
     // raft-ui 0.22.1 (#720): list skeleton rows show only after 1s of loading, so a fast load
@@ -2245,6 +2260,7 @@ private fun RaftStructuralHomeShellContent(
     val onChannelSortModeChange = callbacks.onChannelSortModeChange
     val onJointChannelSortModeChange = callbacks.onJointChannelSortModeChange
     val onHideEmptySectionsChange = callbacks.onHideEmptySectionsChange
+    val onJoinedChannelsOnlyChange = callbacks.onJoinedChannelsOnlyChange
     val onSidebarOrderChange = callbacks.onSidebarOrderChange
     val onDmSortModeChange = callbacks.onDmSortModeChange
     val onPinnedSortModeChange = callbacks.onPinnedSortModeChange
@@ -2429,8 +2445,12 @@ private fun RaftStructuralHomeShellContent(
     val customPlacedConversationIds = remember(displayedCustomSections) {
         displayedCustomSections.sidebarCustomShownConversationIds()
     }
-    val baseDisplayedChannels = remember(channels, channelOrder, channelSortModeState, customPlacedConversationIds, pinnedShownConversationIds) {
-        val regularChannels = channels.filter { !it.isHomeExternalSectionChannel() }
+    val baseDisplayedChannels = remember(channels, channelOrder, channelSortModeState, customPlacedConversationIds, pinnedShownConversationIds, joinedChannelsOnly) {
+        val regularChannels =
+            filterHomeSidebarRegularChannels(
+                channels = channels.filter { !it.isHomeExternalSectionChannel() },
+                joinedChannelsOnly = joinedChannelsOnly,
+            )
         regularChannels
             .filter { it.id !in customPlacedConversationIds && it.id !in pinnedShownConversationIds }
             .orderedBySidebarIds(channelOrder, pinnedFirstId = allChannelId)
@@ -2441,12 +2461,14 @@ private fun RaftStructuralHomeShellContent(
         baseDisplayedChannels.withoutSidebarPinnedItem(allChannelId)
     }
     // External (web useSidebarItems `orderedJointChannels`, botiverse/slock #16042): joint and
-    // external channels and the channels connected to Slack ([isHomeExternalSectionChannel]). The web's
-    // "Show joined channels only" also hides an unjoined Slack channel here; Home has no such
-    // setting and lists every channel, like the web with it off.
-    val displayedJointChannels = remember(channels, channelOrder, jointChannelSortModeState, customPlacedConversationIds, pinnedShownConversationIds) {
-        channels
-            .filter { it.isHomeExternalSectionChannel() }
+    // external channels and the channels connected to Slack ([isHomeExternalSectionChannel]).
+    // "Joined channels only" hides an unjoined Slack channel here while keeping external-member
+    // channels visible, matching web `useSidebarItems.ts`.
+    val displayedJointChannels = remember(channels, channelOrder, jointChannelSortModeState, customPlacedConversationIds, pinnedShownConversationIds, joinedChannelsOnly) {
+        filterHomeSidebarExternalChannels(
+            channels = channels.filter { it.isHomeExternalSectionChannel() },
+            joinedChannelsOnly = joinedChannelsOnly,
+        )
             .filter { it.id !in customPlacedConversationIds && it.id !in pinnedShownConversationIds }
             .orderedBySidebarIds(channelOrder)
             .sortedForSidebar(jointChannelSortModeState) { it.name }
@@ -3389,7 +3411,16 @@ private fun RaftStructuralHomeShellContent(
                                                 modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding)
                                             )
                                         }
-                                        if (channelsExpanded) item(key = "channels-list-top:$currentServerId") { HomeSidebarListEdge(if (displayedChannels.isEmpty() && !loadingSkeletonRowsShown) HomeSidebarEmptyListHeight else HomeSidebarListEdgeInset) }
+                                        val showChannelsEmptyHint = displayedChannels.isEmpty() && !showLoadingSkeletons && inlineError == null
+                                        if (channelsExpanded) item(key = "channels-list-top:$currentServerId") { HomeSidebarListEdge(if (displayedChannels.isEmpty() && !showChannelsEmptyHint && !loadingSkeletonRowsShown) HomeSidebarEmptyListHeight else HomeSidebarListEdgeInset) }
+                                        if (channelsExpanded && showChannelsEmptyHint) {
+                                            item(key = "channels-empty:$currentServerId") {
+                                                HomeSidebarSectionEmptyHint(
+                                                    text = if (joinedChannelsOnly) labels.noJoinedChannels else labels.noChannelsYet,
+                                                    modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding),
+                                                )
+                                            }
+                                        }
                                         if (channelsExpanded) {
                                             items(displayedChannels.size, key = { index -> channelLazyKeys[index] }) { index ->
                                                 val channel = displayedChannels[index]
@@ -3429,7 +3460,7 @@ private fun RaftStructuralHomeShellContent(
                                                 HomeSidebarSkeletonRow(modifier = Modifier.padding(horizontal = HomeListRowHorizontalPadding))
                                             }
                                         }
-                                        if (channelsExpanded && !(displayedChannels.isEmpty() && !loadingSkeletonRowsShown)) item(key = "channels-list-bottom:$currentServerId") { HomeSidebarListEdge(HomeSidebarListEdgeInset) }
+                                        if (channelsExpanded && !(displayedChannels.isEmpty() && !showChannelsEmptyHint && !loadingSkeletonRowsShown)) item(key = "channels-list-bottom:$currentServerId") { HomeSidebarListEdge(HomeSidebarListEdgeInset) }
                                     }
 
                                     RaftHomeSidebarSection.DirectMessages -> {
@@ -3853,16 +3884,19 @@ private fun RaftStructuralHomeShellContent(
                             custom = false,
                             canCreateChannel = section == RaftHomeSortSection.Channels,
                             canCreateExternalChannel = section == RaftHomeSortSection.JointChannels && onCreateJointChannelClick != null,
+                            showJoinedChannelsOnlyOption = section == RaftHomeSortSection.Channels,
+                            joinedChannelsOnly = joinedChannelsOnly,
                         ),
                     selectedId = "",
                     onDismiss = { activeSystemSectionMenu = null },
                     onSelect = { actionId ->
-                        homeSectionMenuSidebarAction(actionId, hideEmptySections)?.let { action ->
+                        homeSectionMenuSidebarAction(actionId, hideEmptySections, joinedChannelsOnly)?.let { action ->
                             RaftProductEvents.sidebarActionSelected(action, RaftSidebarActionSurface.SectionMenu)
                         }
                         when {
                             actionId.startsWith("sort:") ->
                                 selectSystemSectionSortMode(section, RaftSidebarSortMode.fromWireValue(actionId.removePrefix("sort:")))
+                            actionId == "toggle-joined-only" -> onJoinedChannelsOnlyChange(!joinedChannelsOnly)
                             actionId == "toggle-hide-empty" -> onHideEmptySectionsChange(!hideEmptySections)
                             actionId == "create" ->
                                 sectionDialogTarget =
@@ -4855,6 +4889,8 @@ internal fun raftHomeSectionMenuItems(
     custom: Boolean = true,
     canCreateChannel: Boolean = false,
     canCreateExternalChannel: Boolean = false,
+    showJoinedChannelsOnlyOption: Boolean = false,
+    joinedChannelsOnly: Boolean = false,
 ): List<RaftBaseMenuItem> =
     buildList {
         RaftSidebarSortMode.entries.forEachIndexed { index, mode ->
@@ -4872,13 +4908,24 @@ internal fun raftHomeSectionMenuItems(
                 )
             )
         }
+        if (showJoinedChannelsOnlyOption) {
+            add(
+                RaftBaseMenuItem(
+                    id = "toggle-joined-only",
+                    label = labels.showJoinedChannelsOnly,
+                    checked = joinedChannelsOnly,
+                    dividerBefore = true,
+                    groupLabel = labels.displaySection
+                )
+            )
+        }
         add(
             RaftBaseMenuItem(
                 id = "toggle-hide-empty",
                 label = labels.hideEmptySections,
                 checked = hideEmptySections,
-                dividerBefore = true,
-                groupLabel = labels.displaySection
+                dividerBefore = !showJoinedChannelsOnlyOption,
+                groupLabel = if (showJoinedChannelsOnlyOption) null else labels.displaySection
             )
         )
         if (canCreateChannel) {
@@ -5320,6 +5367,31 @@ internal fun RaftHomeConversationItem.homeChannelSymbol(serverPublicPageLive: Bo
  */
 internal fun RaftHomeConversationItem.isHomeExternalSectionChannel(): Boolean =
     !isDirectMessageConversation() && isRaftExternalSectionChannel(homeChannelKind(), hasExternalRelation, bridgeProvider)
+
+/**
+ * Web `sidebarChannelVisibility.ts` `filterSidebarChannelsByMembership`: when "Joined channels
+ * only" is enabled, regular Channels list only joined channels.
+ */
+internal fun filterHomeSidebarRegularChannels(
+    channels: List<RaftHomeConversationItem>,
+    joinedChannelsOnly: Boolean,
+): List<RaftHomeConversationItem> =
+    if (joinedChannelsOnly) channels.filter { it.joined } else channels
+
+/**
+ * Web `useSidebarItems.ts` `orderedJointChannels`: when "Joined channels only" is enabled, an
+ * unjoined Slack-bridged channel is hidden while channels with external members (joint channels
+ * or channels with `hasExternalRelation`) stay visible.
+ */
+internal fun filterHomeSidebarExternalChannels(
+    channels: List<RaftHomeConversationItem>,
+    joinedChannelsOnly: Boolean,
+): List<RaftHomeConversationItem> =
+    if (joinedChannelsOnly) {
+        channels.filter { it.joined || isRaftExternalMembersChannel(it.homeChannelKind(), it.hasExternalRelation) }
+    } else {
+        channels
+    }
 
 /**
  * The same row glyph symbol for a Home snapshot channel row ([raftChannelKindGlyph]), so other

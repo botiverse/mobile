@@ -2877,8 +2877,11 @@
     <string name="home_section_menu_sort_title">並べ替え</string>
     <string name="home_section_menu_display_title">表示</string>
     <string name="home_section_hide_empty">空のセクションを隠す</string>
+    <string name="home_section_joined_channels_only">参加中のみ</string>
     <string name="home_section_create_channel">チャンネルを作成</string>
     <string name="home_section_empty">会話はありません</string>
+    <string name="home_channels_empty">チャンネルはまだありません</string>
+    <string name="home_channels_empty_joined_only">参加中のチャンネルはありません</string>
     <string name="home_section_pinned_empty">チャンネルや DM を長押ししてピン留め</string>
     <string name="home_action_add_channel">チャンネルを追加</string>
     <string name="home_state_no_servers">利用できるサーバーがありません</string>

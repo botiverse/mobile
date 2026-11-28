@@ -932,6 +932,9 @@ internal fun SharedHomeScreen(
             // Web "Hide Empty Sections": a device-local display preference, shared with
             // Settings > Appearance "Hide empty sidebar sections".
             val hideEmptySections = build.raft.app.data.RaftDisplayPreferenceRuntime.observeHideEmptySidebarSections()
+            // Web "Joined channels only": a per-server device-local display preference.
+            val joinedChannelsOnly =
+                build.raft.app.data.RaftDisplayPreferenceRuntime.observeJoinedChannelsOnly(snapshot.server.id.value)
             val channelAuthorityStore =
                 remember { build.raft.app.data.RaftDataStoreRegistry.currentOrNull()?.channelAuthorityStore }
             val channelAuthorityByChannel by
@@ -1004,6 +1007,7 @@ internal fun SharedHomeScreen(
                 sectionOrder = snapshot.sidebarOrder?.sectionOrder.orEmpty(),
                 sectionPlacements = snapshot.sidebarOrder?.sectionPlacements.orEmpty(),
                 hideEmptySections = hideEmptySections,
+                joinedChannelsOnly = joinedChannelsOnly,
                 canArchiveChannels = false,
                 channelAuthorityResolver =
                     if (channelAuthorityStore != null) {
@@ -1248,6 +1252,9 @@ internal fun SharedHomeScreen(
                 },
                 onHideEmptySectionsChange = { hide ->
                     build.raft.app.data.RaftDisplayPreferenceRuntime.setHideEmptySidebarSections(hide)
+                },
+                onJoinedChannelsOnlyChange = { joinedOnly ->
+                    build.raft.app.data.RaftDisplayPreferenceRuntime.setJoinedChannelsOnly(snapshot.server.id.value, joinedOnly)
                 },
                 onSidebarOrderChange = { target, order ->
                     onIntent(target.toReorderSidebarIntent(order))

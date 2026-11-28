@@ -2874,8 +2874,11 @@
     <string name="home_section_menu_sort_title">Ordenar</string>
     <string name="home_section_menu_display_title">Visualización</string>
     <string name="home_section_hide_empty">Ocultar secciones vacías</string>
+    <string name="home_section_joined_channels_only">Solo mis canales</string>
     <string name="home_section_create_channel">Crear canal</string>
     <string name="home_section_empty">No hay conversaciones</string>
+    <string name="home_channels_empty">Aún no hay canales</string>
+    <string name="home_channels_empty_joined_only">No te has unido a ningún canal</string>
     <string name="home_section_pinned_empty">Mantén presionado un canal o MD para fijarlo</string>
     <string name="home_action_add_channel">Agregar canal</string>
     <string name="home_state_no_servers">No hay servidores disponibles</string>
