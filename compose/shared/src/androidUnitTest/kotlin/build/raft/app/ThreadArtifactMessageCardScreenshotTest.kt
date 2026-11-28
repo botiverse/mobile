@@ -53,10 +53,11 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * The Artifact cards under a message (web `ArtifactMessageRefs.tsx` / `ArtifactMessageCard.tsx`,
  * botiverse/slock staging 84e41d9be; compact, #proj-mobile:#439), light and dark, on a fixed clock:
- *  1. an HTML card, settled, with news for the reader: the HTML type badge, the title, the Settled
- *     tag (the only status a card shows) and the accent New badge "Updated · 2 new comments" after
- *     it (Kirby, raft-design #1493), its description as the preview (2 lines), and the meta line "Lagoon · 2 hours
- *     ago · 3": the latest version says nothing of its version, and no channel tag;
+ *  1. an HTML card, settled, with news for the reader: the HTML type badge, the title and the Settled
+ *     tag (the only status a card shows) after it, its description as the preview (2 lines), and the
+ *     meta line "Lagoon · 2 hours ago [Updated] · [💬 3 · 2 new]": the news drawn into it as the
+ *     Artifacts home page draws it, accent, no taller than the line (artin via Kirby, #proj-mobile:#444);
+ *     the latest version says nothing of its version, and no channel tag;
  *  2. a PDF pinned at v2 of 4: its description, "Niko · 3 days ago · v2 · latest v4" (the only card
  *     naming its version), no server tag (a card names no scope anywhere);
  *  3. a deleted one: gray and dimmed, its title row and "Deleted by Martin 1 day ago" as its meta line.
