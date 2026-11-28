@@ -669,6 +669,8 @@ private fun SharedHomeIntent.toSharedHomeShellHomeIntentDiagnosticsLabel(): Stri
         is SharedHomeIntent.SetSurfaceVisible -> "patch:surface-visible:$visible"
         is SharedHomeIntent.TogglePinned -> "patch:pin:$conversationId"
         is SharedHomeIntent.CreateSidebarSection -> "patch:section-create:$name"
+        is SharedHomeIntent.BulkMoveSidebarItems -> "patch:section-bulk-move:${entries.size}"
+        is SharedHomeIntent.UndoBulkMoveSidebarItems -> "patch:section-bulk-undo:${undo.size}"
         is SharedHomeIntent.RenameSidebarSection -> "patch:section-rename:$sectionId"
         is SharedHomeIntent.DeleteSidebarSection -> "patch:section-delete:$sectionId"
         is SharedHomeIntent.MoveConversationToSection -> "patch:section-move:$conversationId"

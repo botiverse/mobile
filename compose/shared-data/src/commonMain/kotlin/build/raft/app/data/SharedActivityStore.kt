@@ -4499,17 +4499,16 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     }
 
     @RaftCoreInternalApi fun applyReadStateV1Projection(owner: ReadStateV1ProductionOwner, fact: ReadStateV1Fact) {
-        var reconcileJob: Job? = null
-        val accepted = synchronized(realtimeOwnerLock) {
+        val reconcileJob = synchronized(realtimeOwnerLock) {
             val current = _state.value
-            val serverId = current.ownerServerId ?: return@synchronized false
-            val userId = current.ownerUserId ?: return@synchronized false
+            val serverId = current.ownerServerId ?: return@synchronized null
+            val userId = current.ownerUserId ?: return@synchronized null
             val currentOwner =
                 readReceiptOwnerFactory
                     ?.invoke(serverId, userId)
                     ?.toReadStateV1ProductionOwner()
-                    ?: return@synchronized false
-            if (currentOwner != owner) return@synchronized false
+                    ?: return@synchronized null
+            if (currentOwner != owner) return@synchronized null
             diagnosticsLogger(
                 "activity_read_state_patch result=durable_v1_projection scopeId=${fact.channelId} " +
                     "version=${fact.readStateVersion} maxReadSeq=${fact.maxReadSeq}"
@@ -4518,46 +4517,48 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             // conversation's read seq, lower too.
             selectedReadFollowups[fact.channelId]?.readStateArrived = true
             rowPositions.setReadCursor(fact.channelId, fact.maxReadSeq.takeIf { it >= 0L }?.toString())
-            reconcileJob =
-                projectRemoteReadLocked(
-                    channelId = fact.channelId,
-                    maxReadSeq = fact.maxReadSeq,
-                    intent =
-                        SharedActivityIntent.ApplyRealtimeEvent(
-                            PerReceiverReadStateChanged(
-                                serverId = ServerId(serverId),
-                                scopes =
-                                    listOf(
-                                        PerReceiverReadStateScope(
-                                            scopeId = ChannelId(fact.channelId),
-                                            maxReadSeq = fact.maxReadSeq,
-                                            readStateVersion = fact.readStateVersion
-                                        )
+            projectRemoteReadLocked(
+                channelId = fact.channelId,
+                maxReadSeq = fact.maxReadSeq,
+                intent =
+                    SharedActivityIntent.ApplyRealtimeEvent(
+                        PerReceiverReadStateChanged(
+                            serverId = ServerId(serverId),
+                            scopes =
+                                listOf(
+                                    PerReceiverReadStateScope(
+                                        scopeId = ChannelId(fact.channelId),
+                                        maxReadSeq = fact.maxReadSeq,
+                                        readStateVersion = fact.readStateVersion
                                     )
-                            )
+                                )
                         )
-                )
-            true
+                    )
+            )
         }
+        // ReadStateV1ProductionCanary already fans every durable projection out directly to Home
+        // stores alongside Activity; calling onUnreadCountsChanged() here loops Home hydrates
+        // (`Current` -> completePreparedPublication -> Activity projection -> ForegroundRefresh).
         reconcileJob?.start()
-        if (accepted) onUnreadCountsChanged()
     }
 
     @RaftCoreInternalApi fun requestReadStateV1Rebaseline(owner: ReadStateV1ProductionOwner, channelId: String) {
-        val accepted = synchronized(realtimeOwnerLock) {
+        val reconcileJob = synchronized(realtimeOwnerLock) {
             val current = _state.value
-            val serverId = current.ownerServerId ?: return@synchronized false
-            val userId = current.ownerUserId ?: return@synchronized false
+            val serverId = current.ownerServerId ?: return@synchronized null
+            val userId = current.ownerUserId ?: return@synchronized null
             val currentOwner =
                 readReceiptOwnerFactory
                     ?.invoke(serverId, userId)
                     ?.toReadStateV1ProductionOwner()
-                    ?: return@synchronized false
-            if (currentOwner != owner) return@synchronized false
+                    ?: return@synchronized null
+            if (currentOwner != owner) return@synchronized null
             diagnosticsLogger("activity_read_state_patch result=rebaseline_requested scopeId=$channelId")
-            true
+            // Home receives SharedHomeIntent.ForegroundRefresh directly from onRebaseline; reconcile
+            // Activity's own inbox snapshot instead of bouncing onUnreadCountsChanged() back to Home.
+            scheduleRealtimeBackgroundReconcileLocked(InboxRefreshTrigger.Other)
         }
-        if (accepted) onUnreadCountsChanged()
+        reconcileJob?.start()
     }
 
     /**
