@@ -1268,9 +1268,28 @@ internal fun SharedHomeScreen(
                             name = request.name,
                             emoji = request.emoji,
                             moveConversationId = request.moveConversationId,
-                            insertBeforeSectionId = request.insertBeforeSectionId
+                            moveConversationIds = request.moveConversationIds,
+                            insertBeforeSectionId = request.insertBeforeSectionId,
+                            newSectionId = request.newSectionId,
                         )
                     )
+                },
+                onBulkMoveSidebarItems = { entries, target ->
+                    onIntent(SharedHomeIntent.BulkMoveSidebarItems(entries = entries, target = target))
+                },
+                onUndoBulkMoveSidebarItems = { undo, removeEmptySectionId, serverId ->
+                    onIntent(
+                        SharedHomeIntent.UndoBulkMoveSidebarItems(
+                            undo = undo,
+                            removeEmptySectionId = removeEmptySectionId,
+                            serverId = serverId,
+                        )
+                    )
+                },
+                onBulkLeaveChannels = { channelIds ->
+                    channelIds.forEach { channelId ->
+                        onIntent(SharedHomeIntent.LeaveChannel(channelId))
+                    }
                 },
                 onSidebarSectionRename = { sectionId, name, emoji ->
                     onIntent(SharedHomeIntent.RenameSidebarSection(sectionId, name, emoji))
