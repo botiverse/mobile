@@ -793,6 +793,19 @@ internal class RaftSharedStoreProvider private constructor(
     val artifactSummaryStore: SharedArtifactSummaryStore by artifactSummaryStoreLazy
 
     /**
+     * Workspace Artifacts: attachment-to-Artifact save lookup and Save as Artifact actions
+     * (`GET /api/artifacts/attachment-saves`, `POST /api/artifacts/save-attachment`, Parity #8).
+     */
+    private val artifactAttachmentSavesStoreLazy = lazy {
+        SharedArtifactAttachmentSavesStore(
+            api = NetworkRaftArtifactAttachmentSavesApi(networkClient),
+            scope = RaftStoreThreading.newScope(),
+            appHostsProvider = { clientConfigStore.appHosts.value },
+        )
+    }
+    val artifactAttachmentSavesStore: SharedArtifactAttachmentSavesStore by artifactAttachmentSavesStoreLazy
+
+    /**
      * Workspace Artifacts: the reader's own Follow / Unfollow answers shared across Artifacts Home
      * lists and message cards (`PUT`/`DELETE /api/artifacts/:id/subscription`, slock #16357).
      */
@@ -1070,6 +1083,7 @@ internal class RaftSharedStoreProvider private constructor(
                 if (appLinkPreviewStoreLazy.isInitialized()) appLinkPreviewStore.clearAll()
                 if (installedAppOriginsCacheLazy.isInitialized()) installedAppOriginsCache.clearAll()
                 if (artifactSummaryStoreLazy.isInitialized()) artifactSummaryStore.clearAll()
+                if (artifactAttachmentSavesStoreLazy.isInitialized()) artifactAttachmentSavesStore.clearAll()
                 if (artifactFollowStoreLazy.isInitialized()) artifactFollowStore.clearAll()
                 if (artifactScreenshotStoreLazy.isInitialized()) artifactScreenshotStore.clearAll()
                 artifactScreenshotDiskCache.clearAllAsync(threadSendScope)
@@ -2832,6 +2846,9 @@ internal class RaftSharedStoreProvider private constructor(
                 // (using the shared disk cache instance so in-flight writes are fenced even before store init).
                 if (artifactSummaryStoreLazy.isInitialized()) {
                     artifactSummaryStore.dropServer(grant.serverId)
+                }
+                if (artifactAttachmentSavesStoreLazy.isInitialized()) {
+                    artifactAttachmentSavesStore.dropServer(grant.serverId)
                 }
                 if (artifactFollowStoreLazy.isInitialized()) {
                     artifactFollowStore.dropServer(grant.serverId)

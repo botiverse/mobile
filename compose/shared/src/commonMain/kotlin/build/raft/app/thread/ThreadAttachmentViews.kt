@@ -180,6 +180,7 @@ internal fun ThreadMessageAttachments(
 
     val imageAttachments = remember(attachments) { attachments.filter { it.isImageAttachment() } }
     val fileAttachments = remember(attachments) { attachments.filterNot { it.isImageAttachment() } }
+    val artifactSaveBinding = rememberThreadAttachmentArtifactSaveBinding(attachments = attachments, pending = pending)
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -221,7 +222,8 @@ internal fun ThreadMessageAttachments(
                     openState = attachmentOpenStates[first.id],
                     onOpen = { onOpenAttachment(first.id) },
                     onDownload = { onDownloadAttachment(first.id) },
-                    pending = pending
+                    pending = pending,
+                    artifactSaveBinding = artifactSaveBinding,
                 )
             } else {
                 @OptIn(ExperimentalLayoutApi::class)
@@ -237,12 +239,18 @@ internal fun ThreadMessageAttachments(
                             openState = attachmentOpenStates[attachment.id],
                             onOpen = { onOpenAttachment(attachment.id) },
                             onDownload = { onDownloadAttachment(attachment.id) },
-                            pending = pending
+                            pending = pending,
+                            artifactSaveBinding = artifactSaveBinding,
                         )
                     }
                 }
             }
         }
+        ThreadSavedAttachmentArtifactLines(
+            attachments = attachments,
+            binding = artifactSaveBinding,
+            alignEnd = alignEnd,
+        )
     }
 }
 
@@ -402,7 +410,8 @@ private fun ThreadAttachmentChip(
     openState: ThreadAttachmentOpenUiState?,
     onOpen: () -> Unit,
     onDownload: () -> Unit = {},
-    pending: Boolean = false
+    pending: Boolean = false,
+    artifactSaveBinding: ThreadAttachmentArtifactSaveBinding? = null,
 ) {
     if (attachment.isPreviewableVideoAttachment()) {
         ThreadInlineVideoAttachmentCard(
@@ -455,6 +464,15 @@ private fun ThreadAttachmentChip(
             RaftLucideIconName.Download to "${stringResource(Res.string.file_preview_action_download)} ${attachment.name}"
         }
     val badge = threadFileTypeBadgeLabel(attachment.name)
+    val showArtifactSaveMenu =
+        shouldShowAttachmentArtifactSaveMenu(
+            attachment = attachment,
+            pending = pending,
+            binding = artifactSaveBinding,
+        )
+    val savingAsArtifact =
+        artifactSaveBinding?.slice?.attemptsByAttachmentId?.get(attachment.id) is
+            build.raft.app.data.ArtifactAttachmentSaveAttempt.Saving
     RaftMessageAttachmentCard(
         title = attachment.name,
         typeBadge = if (badge != null) ({ ThreadFileTypeBadge(label = badge, inline = true) }) else null,
@@ -465,8 +483,17 @@ private fun ThreadAttachmentChip(
         failed = centerLabel == null && effectiveOpenState.threadAttachmentOpenFailed(),
         onClick = if (isOpening) ({}) else onOpen
     ) {
-        RaftMessageAttachmentAction(onClick = onOpen, contentDescription = affordanceLabel) {
-            RaftSlotIcon(affordanceIcon, size = 16.dp)
+        if (showArtifactSaveMenu && artifactSaveBinding != null) {
+            ThreadAttachmentArtifactSaveMenu(
+                attachment = attachment,
+                saving = savingAsArtifact,
+                onDownload = onDownload,
+                onSaveAsArtifact = { artifactSaveBinding.onSave(attachment) },
+            )
+        } else {
+            RaftMessageAttachmentAction(onClick = onOpen, contentDescription = affordanceLabel) {
+                RaftSlotIcon(affordanceIcon, size = 16.dp)
+            }
         }
     }
 }

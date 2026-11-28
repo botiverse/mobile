@@ -7360,4 +7360,21 @@
     <string name="channel_add_members_remove_from_list">%1$s を追加リストから削除</string>
     <string name="channel_add_members_submit_one">%1$d 人のメンバーを追加</string>
     <string name="channel_add_members_submit_other">%1$d 人のメンバーを追加</string>
+    <string name="artifacts_attachment_more">%1$s のその他の操作</string>
+    <string name="artifacts_attachment_download">ダウンロード</string>
+    <string name="artifacts_attachment_save">Artifact として保存</string>
+    <string name="artifacts_attachment_saved_as">Artifact として保存済み</string>
+    <string name="artifacts_attachment_saved_as_unavailable">Artifact として保存済み</string>
+    <string name="artifacts_attachment_saved_as_unavailable_named">%1$s は Artifact として保存済み</string>
+    <string name="artifacts_attachment_saved_toast">Artifact「%1$s」として保存しました</string>
+    <string name="artifacts_attachment_existing_toast">すでに Artifact「%1$s」として保存されています</string>
+    <string name="artifacts_attachment_already_saved_hidden">この添付ファイルは、あなたが見られない Artifact としてすでに保存されています。</string>
+    <string name="artifacts_attachment_uploading">アップロードが終わってから保存してください。</string>
+    <string name="artifacts_attachment_too_large">このファイルは大きすぎて Artifact として保存できません。</string>
+    <string name="artifacts_attachment_not_found">この添付ファイルはもう利用できません。</string>
+    <string name="artifacts_attachment_save_failed">Artifact として保存できませんでした。</string>
+    <string name="artifacts_attachment_saving">Artifact として保存中…</string>
+    <string name="artifacts_attachment_saving_named">%1$s を Artifact として保存中…</string>
+    <string name="artifacts_attachment_failed_named">%1$s：%2$s</string>
+    <string name="artifacts_attachment_retry">再試行</string>
 </resources>

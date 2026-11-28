@@ -7359,4 +7359,21 @@
     <string name="channel_add_members_remove_from_list">Убрать %1$s из списка</string>
     <string name="channel_add_members_submit_one">Добавить %1$d участника</string>
     <string name="channel_add_members_submit_other">Добавить %1$d участников</string>
+    <string name="artifacts_attachment_more">Другие действия: %1$s</string>
+    <string name="artifacts_attachment_download">Скачать</string>
+    <string name="artifacts_attachment_save">Сохранить как Artifact</string>
+    <string name="artifacts_attachment_saved_as">Сохранено как Artifact</string>
+    <string name="artifacts_attachment_saved_as_unavailable">Сохранено как Artifact</string>
+    <string name="artifacts_attachment_saved_as_unavailable_named">%1$s: сохранено как Artifact</string>
+    <string name="artifacts_attachment_saved_toast">Сохранено как Artifact «%1$s»</string>
+    <string name="artifacts_attachment_existing_toast">Уже сохранено как Artifact «%1$s»</string>
+    <string name="artifacts_attachment_already_saved_hidden">Это вложение уже сохранено как Artifact, к которому у вас нет доступа.</string>
+    <string name="artifacts_attachment_uploading">Дождитесь окончания загрузки, затем сохраните.</string>
+    <string name="artifacts_attachment_too_large">Файл слишком большой, чтобы сохранить его как Artifact.</string>
+    <string name="artifacts_attachment_not_found">Это вложение больше недоступно.</string>
+    <string name="artifacts_attachment_save_failed">Не удалось сохранить как Artifact.</string>
+    <string name="artifacts_attachment_saving">Сохранение как Artifact…</string>
+    <string name="artifacts_attachment_saving_named">Сохранение файла %1$s как Artifact…</string>
+    <string name="artifacts_attachment_failed_named">%1$s: %2$s</string>
+    <string name="artifacts_attachment_retry">Повторить</string>
 </resources>

@@ -7359,4 +7359,21 @@
     <string name="channel_add_members_remove_from_list">추가 목록에서 %1$s 제거</string>
     <string name="channel_add_members_submit_one">멤버 %1$d명 추가</string>
     <string name="channel_add_members_submit_other">멤버 %1$d명 추가</string>
+    <string name="artifacts_attachment_more">%1$s 추가 작업</string>
+    <string name="artifacts_attachment_download">다운로드</string>
+    <string name="artifacts_attachment_save">Artifact로 저장</string>
+    <string name="artifacts_attachment_saved_as">Artifact로 저장됨</string>
+    <string name="artifacts_attachment_saved_as_unavailable">Artifact로 저장됨</string>
+    <string name="artifacts_attachment_saved_as_unavailable_named">%1$s Artifact로 저장됨</string>
+    <string name="artifacts_attachment_saved_toast">Artifact “%1$s”(으)로 저장했어요</string>
+    <string name="artifacts_attachment_existing_toast">이미 Artifact “%1$s”(으)로 저장되어 있어요</string>
+    <string name="artifacts_attachment_already_saved_hidden">이 첨부 파일은 이미 내가 볼 수 없는 Artifact로 저장되어 있어요.</string>
+    <string name="artifacts_attachment_uploading">업로드가 끝난 뒤 저장하세요.</string>
+    <string name="artifacts_attachment_too_large">파일이 너무 커서 Artifact로 저장할 수 없어요.</string>
+    <string name="artifacts_attachment_not_found">이 첨부 파일은 더 이상 사용할 수 없어요.</string>
+    <string name="artifacts_attachment_save_failed">Artifact로 저장하지 못했어요.</string>
+    <string name="artifacts_attachment_saving">Artifact로 저장 중…</string>
+    <string name="artifacts_attachment_saving_named">%1$s을(를) Artifact로 저장 중…</string>
+    <string name="artifacts_attachment_failed_named">%1$s: %2$s</string>
+    <string name="artifacts_attachment_retry">다시 시도</string>
 </resources>
