@@ -41,6 +41,7 @@ import kotlinx.cinterop.objcPtr
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.toKString
+import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -407,6 +408,7 @@ private const val IOS_REVEAL_CAP_SECONDS = 1.5
 private val IOS_SAFE_AREA_COLOR_COMMIT_DELAYS_SECONDS = doubleArrayOf(0.12)
 private val IOS_SAFE_AREA_COLOR_FINISH_DELAYS_SECONDS = doubleArrayOf(0.12, 0.75)
 private val IOS_SAFE_AREA_COLOR_SPA_DELAYS_SECONDS = doubleArrayOf(0.15, 0.60)
+private const val IOS_FOCUSED_INPUT_SCROLL_DELAY_SECONDS = 0.12
 
 internal class WebContainerIosContainerView(
     events: WebContainerEvents,
@@ -488,6 +490,8 @@ internal class WebContainerIosHost(
     private var jsbDispatcher: JsbDispatcher? = null
     private var boundController: WebContainerController? = null
     private val jsDialogTracker = WebJsDialogTracker()
+    private val imeViewportScrollTracker = WebContainerImeViewportScrollTracker()
+    private var focusedInputScrollTimer: NSTimer? = null
     internal var hasMicrophoneUsageDescription: () -> Boolean = {
         iosBundleHasUsageDescription(IOS_MICROPHONE_USAGE_DESCRIPTION_KEY)
     }
@@ -604,7 +608,12 @@ internal class WebContainerIosHost(
     }
 
     fun layout() {
-        webView?.setFrame(container.bounds)
+        val bounds = container.bounds
+        webView?.setFrame(bounds)
+        val (widthPt, heightPt) = bounds.useContents { size.width to size.height }
+        if (imeViewportScrollTracker.onLayout(widthPt, heightPt)) {
+            scheduleFocusedInputScrollIntoView()
+        }
     }
 
     fun onWindowAttachmentChanged(attached: Boolean) {
@@ -702,6 +711,8 @@ internal class WebContainerIosHost(
 
     internal fun detachForKeepAlive() {
         cancelSafeAreaColorProbeTimers()
+        cancelFocusedInputScrollTimer()
+        imeViewportScrollTracker.reset()
         jsDialogTracker.cancelActive()
         audioPermissionController.cancelAll("parked_for_keep_alive")
         boundController?.unbindDispatcher(this)
@@ -842,6 +853,8 @@ internal class WebContainerIosHost(
 
     private fun tearDownWebView() {
         cancelSafeAreaColorProbeTimers()
+        cancelFocusedInputScrollTimer()
+        imeViewportScrollTracker.reset()
         if (sampledSafeAreaColors != WebPageSafeAreaColors.Unspecified) {
             sampledSafeAreaColors = WebPageSafeAreaColors.Unspecified
             if (!disposed) {
@@ -1127,6 +1140,35 @@ internal class WebContainerIosHost(
             timer.invalidate()
         }
         safeAreaColorProbeTimers.clear()
+    }
+
+    private fun cancelFocusedInputScrollTimer() {
+        focusedInputScrollTimer?.invalidate()
+        focusedInputScrollTimer = null
+    }
+
+    private fun scheduleFocusedInputScrollIntoView() {
+        val cfg = config ?: return
+        if (disposed || parkedForKeepAlive || !cfg.allowScripts || !cfg.safeAreaPolicy.applyIme) return
+        val targetView = webView ?: return
+        val expectedGen = loadGeneration
+        cancelFocusedInputScrollTimer()
+        focusedInputScrollTimer =
+            NSTimer.scheduledTimerWithTimeInterval(IOS_FOCUSED_INPUT_SCROLL_DELAY_SECONDS, repeats = false) { _ ->
+                focusedInputScrollTimer = null
+                val activeCfg = config ?: return@scheduledTimerWithTimeInterval
+                if (disposed || parkedForKeepAlive || !activeCfg.allowScripts || !activeCfg.safeAreaPolicy.applyIme) {
+                    return@scheduledTimerWithTimeInterval
+                }
+                if (!isSameObjCObject(targetView, webView) || expectedGen != loadGeneration) {
+                    return@scheduledTimerWithTimeInterval
+                }
+                targetView.evaluateJavaScript(
+                    WEB_CONTAINER_SCROLL_FOCUSED_INPUT_SCRIPT,
+                    null,
+                    WKContentWorld.defaultClientWorld,
+                ) { _, _ -> }
+            }
     }
 
     private fun resetSampledSafeAreaColors() {

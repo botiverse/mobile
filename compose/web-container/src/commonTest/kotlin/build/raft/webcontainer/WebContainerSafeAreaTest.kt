@@ -228,4 +228,38 @@ class WebContainerSafeAreaTest {
             ),
         )
     }
+
+    @Test
+    fun imeViewportScrollTrackerDetectsInstantAndAnimatedKeyboardShrinkWithoutRotationFalsePositives() {
+        val tracker = WebContainerImeViewportScrollTracker()
+        // Zero / initial layout passes never fire.
+        assertFalse(tracker.onLayout(0.0, 0.0))
+        assertFalse(tracker.onLayout(402.0, 790.0))
+        assertFalse(tracker.onLayout(402.0, 790.0))
+
+        // Animated 60fps keyboard shrink accumulates against peakHeightPt and fires once >= 80pt.
+        assertFalse(tracker.onLayout(402.0, 760.0))
+        assertFalse(tracker.onLayout(402.0, 720.0))
+        assertTrue(tracker.onLayout(402.0, 700.0))
+        assertTrue(tracker.onLayout(402.0, 454.0))
+        // Repeated layout at settled shrunk height does not keep re-firing.
+        assertFalse(tracker.onLayout(402.0, 454.0))
+
+        // Keyboard dismiss grows height back to peak without firing.
+        assertFalse(tracker.onLayout(402.0, 620.0))
+        assertFalse(tracker.onLayout(402.0, 790.0))
+
+        // Instant single-step keyboard shrink fires immediately.
+        assertTrue(tracker.onLayout(402.0, 454.0))
+
+        // Orientation change (width changes) resets peak height and never fires.
+        assertFalse(tracker.onLayout(874.0, 360.0))
+        assertTrue(tracker.onLayout(874.0, 180.0))
+
+        // Reset clears previous peak so next layout acts as initial.
+        tracker.reset()
+        assertFalse(tracker.onLayout(402.0, 454.0))
+        assertTrue(WEB_CONTAINER_SCROLL_FOCUSED_INPUT_SCRIPT.contains("scrollIntoView"))
+        assertTrue(WEB_CONTAINER_SCROLL_FOCUSED_INPUT_SCRIPT.contains("activeElement"))
+    }
 }

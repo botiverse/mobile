@@ -336,20 +336,33 @@ enum RaftIosFrameMetricsHost {
     }
 }
 
-/// Applies the app theme choice (`RaftAppAppearanceRuntime`) to every window of the app.
+/// Applies the app theme choice (`RaftAppAppearanceRuntime`) to every app-owned window.
 enum RaftIosAppearanceHost {
     static func attach() {
         RaftAppAppearanceRuntime.shared.setHostListener { code in
             let style = UIUserInterfaceStyle(rawValue: Int(truncating: code)) ?? .unspecified
+            // While an explicit Light/Dark override was active on the window, Compose's
+            // `isSystemInDarkTheme()` observed the overridden window trait rather than the OS
+            // trait. Refresh the true OS dark state from `UIWindowScene.screen.traitCollection`
+            // (never affected by `window.overrideUserInterfaceStyle`) before resolving `canvasArgb`
+            // so switching Dark -> System immediately restores the real System canvas color.
+            if style == .unspecified {
+                let screenStyle = UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .first?
+                    .screen.traitCollection.userInterfaceStyle
+                if let screenStyle {
+                    _ = RaftAppAppearanceRuntime.shared.onSystemDarkChanged(dark: screenStyle == .dark)
+                }
+            }
             let canvas = UIColor(raftArgb: RaftAppAppearanceRuntime.shared.canvasArgb)
             for scene in UIApplication.shared.connectedScenes {
                 guard let windowScene = scene as? UIWindowScene else { continue }
-                for window in windowScene.windows {
-                    window.overrideUserInterfaceStyle = style
-                    if !(window is RaftIosToastOverlayWindow) {
-                        window.backgroundColor = canvas
-                    }
-                }
+                RaftIosAppearanceWindowPolicy.applyAppearance(
+                    style: style,
+                    canvas: canvas,
+                    to: windowScene.windows
+                )
             }
             NotificationCenter.default.post(name: didChangeNotification, object: nil)
         }

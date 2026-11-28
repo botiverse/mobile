@@ -99,4 +99,41 @@ final class RaftIosToastOverlayTests: XCTestCase {
         }
         XCTAssertFalse(window.isHidden, "stale fallback hide closure must not hide a newly shown toast")
     }
+
+    func testAppearanceWindowPolicySkipsSystemOverlayWindowsAndKeepsToastWindowClear() {
+        final class FakeRemoteKeyboardWindow: UIWindow {}
+        final class FakeTextEffectsWindow: UIWindow {}
+
+        let appWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        appWindow.windowLevel = .normal
+        let toastWindow = RaftIosToastOverlayWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let keyboardWindow = FakeRemoteKeyboardWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        keyboardWindow.windowLevel = UIWindow.Level(rawValue: 10_000_001)
+        keyboardWindow.backgroundColor = nil
+        let textEffectsWindow = FakeTextEffectsWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        textEffectsWindow.windowLevel = .normal
+        textEffectsWindow.backgroundColor = .clear
+
+        let darkCanvas = UIColor(red: 21.0 / 255.0, green: 31.0 / 255.0, blue: 39.0 / 255.0, alpha: 1.0)
+        let lightCanvas = UIColor.white
+        let windows: [UIWindow] = [appWindow, toastWindow, keyboardWindow, textEffectsWindow]
+
+        RaftIosAppearanceWindowPolicy.applyAppearance(style: .dark, canvas: darkCanvas, to: windows)
+        XCTAssertEqual(appWindow.overrideUserInterfaceStyle, .dark)
+        XCTAssertEqual(appWindow.backgroundColor, darkCanvas)
+        XCTAssertEqual(toastWindow.overrideUserInterfaceStyle, .dark)
+        XCTAssertEqual(toastWindow.backgroundColor, .clear, "toast overlay window must stay transparent")
+        XCTAssertEqual(keyboardWindow.overrideUserInterfaceStyle, .unspecified, "system keyboard window must not be mutated")
+        XCTAssertNil(keyboardWindow.backgroundColor, "system keyboard window must never receive an opaque canvas")
+        XCTAssertEqual(textEffectsWindow.overrideUserInterfaceStyle, .unspecified, "system overlay subclass must not be mutated")
+        XCTAssertEqual(textEffectsWindow.backgroundColor, .clear, "system overlay subclass must stay transparent")
+
+        RaftIosAppearanceWindowPolicy.applyAppearance(style: .unspecified, canvas: lightCanvas, to: windows)
+        XCTAssertEqual(appWindow.overrideUserInterfaceStyle, .unspecified)
+        XCTAssertEqual(appWindow.backgroundColor, lightCanvas)
+        XCTAssertEqual(toastWindow.overrideUserInterfaceStyle, .unspecified)
+        XCTAssertEqual(toastWindow.backgroundColor, .clear)
+        XCTAssertNil(keyboardWindow.backgroundColor)
+        XCTAssertEqual(textEffectsWindow.backgroundColor, .clear)
+    }
 }
