@@ -1,0 +1,381 @@
+package build.raft.app
+
+import build.raft.app.data.DataResult
+import build.raft.app.data.HomeNetworkResponse
+import build.raft.app.data.McpAccountKind
+import build.raft.app.data.McpAccountOption
+import build.raft.app.data.McpAgentAccountBlock
+import build.raft.app.data.McpAgentAccountChoice
+import build.raft.app.data.McpAgentAccountStep
+import build.raft.app.data.McpAgentAppRowState
+import build.raft.app.data.McpAgentConnectionMode
+import build.raft.app.data.McpAgentConnectionStatus
+import build.raft.app.data.McpAgentGrantKind
+import build.raft.app.data.McpConnectionAuthKind
+import build.raft.app.data.McpConnectionAuthorizationApp
+import build.raft.app.data.McpConnectionAuthorizationOptions
+import build.raft.app.data.McpConnectionAuthorizationView
+import build.raft.app.data.McpConnectionBinding
+import build.raft.app.data.McpConnectionCandidate
+import build.raft.app.data.McpConnectionStatus
+import build.raft.app.data.McpConnectionViewerRole
+import build.raft.app.data.McpCurrentAccountSummary
+import build.raft.app.data.McpPersonalAccountOptions
+import build.raft.app.data.McpSharedAccountOption
+import build.raft.app.data.McpSharedAccountOptions
+import build.raft.app.data.RaftManagedMcpConnectApi
+import build.raft.app.data.RaftManagedMcpConnectApiClient
+import build.raft.app.data.buildMcpAgentAssignmentBody
+import build.raft.app.data.mcpAgentAccountAfterSignIn
+import build.raft.app.data.mcpAgentAccountBlock
+import build.raft.app.data.mcpAgentAccountModel
+import build.raft.app.data.mcpAgentAccountSteps
+import build.raft.app.data.mcpAgentLegacyConnectionInitialChoice
+import build.raft.app.data.rowState
+import build.raft.app.data.runMcpAgentAccountSteps
+import build.raft.app.model.ServerId
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
+
+/**
+ * Unit tests for Agent Apps drawer MCP account choices, wire parsing, and write ordering
+ * (RFC 087 W6, parity with `botiverse/slock` `#16234`, `#16240`, `#16243`, `#wg-mobile-sync:#239`).
+ */
+class McpAgentAccountChoicesTest {
+    private val agentId = "ag-penny"
+    private val viewerId = "u-ada"
+
+    private fun sharedDefault(
+        id: String = "s-def",
+        status: McpConnectionStatus = McpConnectionStatus.Ready,
+    ) = McpSharedAccountOption(
+        connectionId = id,
+        name = "Team Default",
+        label = "team@acme.com",
+        status = status,
+        allAgents = true,
+        signedInByUserId = "u-admin",
+        signedInByDisplayName = "Admin",
+        signedInByPresent = true,
+    )
+
+    private fun sharedPin(
+        id: String = "s-ops",
+        status: McpConnectionStatus = McpConnectionStatus.Ready,
+    ) = McpSharedAccountOption(
+        connectionId = id,
+        name = "Ops Account",
+        label = "ops@acme.com",
+        status = status,
+        allAgents = false,
+    )
+
+    private fun personal(
+        id: String = "p-ada",
+        status: McpConnectionStatus = McpConnectionStatus.Ready,
+        agents: List<String> = emptyList(),
+    ) = McpAccountOption(
+        connectionId = id,
+        name = "Ada Notion",
+        label = "ada@acme.com",
+        status = status,
+        agentIds = agents,
+    )
+
+    @Test
+    fun adminSwitchingPersonalToTeamDefaultWritesAssignmentBeforeAtomicTakeBack() {
+        val own = personal("p-ada", agents = listOf(agentId))
+        val def = sharedDefault("s-def")
+        val pin = sharedPin("s-ops")
+        val view =
+            McpConnectionAuthorizationView(
+                viewerRole = McpConnectionViewerRole.ServerManager,
+                app = McpConnectionAuthorizationApp("Notion", McpConnectionAuthKind.OAuth),
+                options =
+                    McpConnectionAuthorizationOptions(
+                        personal = McpPersonalAccountOptions(listOf(own), canConnectPersonal = true),
+                        shared = McpSharedAccountOptions(listOf(def, pin), canConnectShared = true),
+                    ),
+                account = McpCurrentAccountSummary(McpAccountKind.Personal, "p-ada", "Ada Notion", "ada@acme.com", viewerId, "Ada"),
+            )
+
+        val model = mcpAgentAccountModel(view, agentId, viewerId, isOff = false)
+        assertTrue(model.canPin)
+        assertTrue(model.canEnable)
+        assertEquals("personal:p-ada", model.initial)
+        assertEquals(
+            listOf("default", "pin:s-ops", "personal:p-ada", "new:personal", "new:shared"),
+            model.choices.map { it.key },
+        )
+
+        val defaultChoice = model.choices.first { it.key == "default" }
+        assertNull(mcpAgentAccountBlock(defaultChoice, model, view, isOff = false))
+        assertEquals(
+            listOf(
+                McpAgentAccountStep.Assignment(includeConnectionId = true, connectionId = null, enabled = true),
+                McpAgentAccountStep.TakeBack("p-ada"),
+            ),
+            mcpAgentAccountSteps(defaultChoice, model, isOff = false),
+        )
+    }
+
+    @Test
+    fun nonAdminCreatorGetsSingleSharedRowNeverPinsAndTakesBackExpiredOwnAccount() {
+        // slock #16243: viewer's own personal grant expired -> admission fell back to shared account,
+        // but the expired grant stays in options.personal so viewer can take it back cleanly.
+        val expiredOwn = personal("p-old", status = McpConnectionStatus.Expired, agents = listOf(agentId))
+        val view =
+            McpConnectionAuthorizationView(
+                viewerRole = McpConnectionViewerRole.AgentManager,
+                app = McpConnectionAuthorizationApp("Linear", McpConnectionAuthKind.OAuth),
+                options =
+                    McpConnectionAuthorizationOptions(
+                        personal = McpPersonalAccountOptions(listOf(expiredOwn), canConnectPersonal = true),
+                        shared = null,
+                    ),
+                account = McpCurrentAccountSummary(McpAccountKind.Shared, name = null, label = null),
+                candidates = listOf(McpConnectionCandidate("s-def", "Team", isServerDefault = true, status = McpConnectionStatus.Ready)),
+                binding = McpConnectionBinding(present = false),
+            )
+
+        val model = mcpAgentAccountModel(view, agentId, viewerId, isOff = false)
+        assertFalse(model.canPin)
+        assertTrue(model.canEnable)
+        assertEquals("personal:p-old", model.initial)
+        assertEquals(listOf("shared", "personal:p-old", "new:personal"), model.choices.map { it.key })
+
+        // Current expired row is NOT blocked as NotReady (it is only where the viewer starts).
+        val ownChoice = model.choices.first { it.key == "personal:p-old" }
+        assertNull(mcpAgentAccountBlock(ownChoice, model, view, isOff = false))
+
+        // Picking Shared takes back the expired personal grant without naming a connectionId.
+        val sharedChoice = model.choices.first { it.key == "shared" }
+        assertNull(mcpAgentAccountBlock(sharedChoice, model, view, isOff = false))
+        assertEquals(
+            listOf(
+                McpAgentAccountStep.Assignment(includeConnectionId = false, enabled = true),
+                McpAgentAccountStep.TakeBack("p-old"),
+            ),
+            mcpAgentAccountSteps(sharedChoice, model, isOff = false),
+        )
+    }
+
+    @Test
+    fun otherMembersPersonalAccountBlocksAllSharedChoicesWithOwnerFirst() {
+        val view =
+            McpConnectionAuthorizationView(
+                viewerRole = McpConnectionViewerRole.ServerManager,
+                app = McpConnectionAuthorizationApp("Notion", McpConnectionAuthKind.OAuth),
+                options =
+                    McpConnectionAuthorizationOptions(
+                        personal = McpPersonalAccountOptions(emptyList(), canConnectPersonal = true),
+                        shared = McpSharedAccountOptions(listOf(sharedDefault()), canConnectShared = true),
+                    ),
+                account = McpCurrentAccountSummary(McpAccountKind.Personal, null, null, null, "u-bob", "Bob"),
+            )
+
+        val model = mcpAgentAccountModel(view, agentId, viewerId, isOff = false)
+        assertTrue(model.otherPersonalCurrent)
+        assertEquals("current", model.initial)
+        assertEquals(McpAgentAccountBlock.OwnerFirst, mcpAgentAccountBlock(model.choices.first { it.key == "default" }, model, view, false))
+        assertEquals(McpAgentAccountBlock.OwnerFirst, mcpAgentAccountBlock(model.choices.first { it.key == "new:shared" }, model, view, false))
+        assertNull(mcpAgentAccountBlock(model.choices.first { it.key == "new:personal" }, model, view, false))
+    }
+
+    @Test
+    fun offAppBlocksObserverAndAfterSignInEnablesAndTakesBackWhenShared() {
+        val own = personal("p-ada", agents = listOf(agentId))
+        val observerView =
+            McpConnectionAuthorizationView(
+                viewerRole = McpConnectionViewerRole.Observer,
+                app = McpConnectionAuthorizationApp("Linear", McpConnectionAuthKind.OAuth),
+                options = McpConnectionAuthorizationOptions(McpPersonalAccountOptions(listOf(own), true), shared = null),
+                account = null,
+            )
+        val obsModel = mcpAgentAccountModel(observerView, agentId, viewerId, isOff = true)
+        assertFalse(obsModel.canEnable)
+        assertNull(obsModel.initial)
+        assertEquals(McpAgentAccountBlock.CannotEnable, mcpAgentAccountBlock(obsModel.choices.first { it.key == "personal:p-ada" }, obsModel, observerView, isOff = true))
+
+        val adminView =
+            observerView.copy(
+                viewerRole = McpConnectionViewerRole.ServerManager,
+                options =
+                    McpConnectionAuthorizationOptions(
+                        personal = McpPersonalAccountOptions(listOf(own), true),
+                        shared = McpSharedAccountOptions(listOf(sharedDefault()), true),
+                    ),
+            )
+        val adminModel = mcpAgentAccountModel(adminView, agentId, viewerId, isOff = false)
+        assertEquals(
+            listOf(
+                McpAgentAccountStep.Assignment(includeConnectionId = false, enabled = true),
+                McpAgentAccountStep.TakeBack("p-ada"),
+            ),
+            mcpAgentAccountAfterSignIn(McpAccountKind.Shared, adminModel, isOff = false),
+        )
+        assertEquals(
+            listOf(McpAgentAccountStep.Assignment(includeConnectionId = false, enabled = true)),
+            mcpAgentAccountAfterSignIn(McpAccountKind.Personal, adminModel, isOff = true),
+        )
+    }
+
+    @Test
+    fun legacyInitialChoiceAndAssignmentBodyOmitUnsetFields() {
+        val view =
+            McpConnectionAuthorizationView(
+                viewerRole = McpConnectionViewerRole.ServerManager,
+                app = McpConnectionAuthorizationApp("Linear", McpConnectionAuthKind.OAuth),
+                candidates = listOf(McpConnectionCandidate("c-1", "Team", isServerDefault = true, status = McpConnectionStatus.Ready)),
+                binding = McpConnectionBinding(present = false),
+            )
+        assertEquals("default", mcpAgentLegacyConnectionInitialChoice(view, McpConnectionAuthKind.OAuth, isOff = false))
+        assertNull(mcpAgentLegacyConnectionInitialChoice(view, McpConnectionAuthKind.OAuth, isOff = true))
+
+        assertEquals("""{"enabled":false}""", buildMcpAgentAssignmentBody(includeConnectionId = false, enabled = false))
+        assertEquals("""{"connectionId":null,"enabled":true}""", buildMcpAgentAssignmentBody(includeConnectionId = true, connectionId = null, enabled = true))
+        assertEquals("""{"connectionId":"c-1"}""", buildMcpAgentAssignmentBody(includeConnectionId = true, connectionId = "c-1", enabled = null))
+    }
+
+    @Test
+    fun apiClientParsesAgentMcpCatalogSignedInByAndIgnores404OnTakeBack() = runTest {
+        val calls = mutableListOf<String>()
+        val fake =
+            object : RaftManagedMcpConnectApi {
+                override suspend fun getAgentMcpApps(agentId: String, serverIdOverride: ServerId?): HomeNetworkResponse {
+                    calls += "GET /mcp/agents/$agentId"
+                    return HomeNetworkResponse(
+                        code = 200,
+                        bodyText =
+                            """
+                            {
+                              "servers": [
+                                {
+                                  "id": "mcp-1",
+                                  "name": "Notion",
+                                  "description": "Team wiki",
+                                  "authMode": "oauth",
+                                  "enabled": true,
+                                  "toolCatalog": [{"name":"search"},{"name":"read"}],
+                                  "usage": {"lastInvokedAt": "2026-11-29T10:00:00Z"},
+                                  "agentConnection": {
+                                    "mode": "default",
+                                    "status": "ready",
+                                    "connectionName": "Team Notion",
+                                    "grant": "automatic",
+                                    "account": {
+                                      "kind": "personal",
+                                      "connectionId": "conn-1",
+                                      "name": "Ada Notion",
+                                      "label": "ada@acme.com",
+                                      "ownerUserId": "u-ada",
+                                      "ownerDisplayName": null
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                            """.trimIndent(),
+                    )
+                }
+
+                override suspend fun getConnectionAuthorization(appId: String, agentId: String, serverIdOverride: ServerId?): HomeNetworkResponse {
+                    return HomeNetworkResponse(
+                        code = 200,
+                        bodyText =
+                            """
+                            {
+                              "viewerRole": "server_manager",
+                              "app": {"name": "Notion", "authKind": "oauth"},
+                              "candidates": [{"connectionId":"s-def","name":"Team","isServerDefault":true,"status":"ready"}],
+                              "binding": {"present": true, "visibleToViewer": true, "connectionId": "s-ops"},
+                              "options": {
+                                "personal": {"connections": [], "canConnectPersonal": true},
+                                "shared": {
+                                  "connections": [{
+                                    "connectionId": "s-def",
+                                    "name": "Team",
+                                    "label": "team@acme.com",
+                                    "status": "ready",
+                                    "allAgents": true,
+                                    "signedInBy": {"userId": "u-old", "departed": true, "displayName": null}
+                                  }],
+                                  "canConnectShared": true
+                                }
+                              }
+                            }
+                            """.trimIndent(),
+                    )
+                }
+
+                override suspend fun addConnectionAgent(connectionId: String, agentId: String, serverIdOverride: ServerId?): HomeNetworkResponse {
+                    calls += "PUT /mcp/connections/$connectionId/agents/$agentId"
+                    return HomeNetworkResponse(code = 200, bodyText = "{}")
+                }
+
+                override suspend fun removeConnectionAgent(connectionId: String, agentId: String, serverIdOverride: ServerId?): HomeNetworkResponse {
+                    calls += "DELETE /mcp/connections/$connectionId/agents/$agentId"
+                    return HomeNetworkResponse(code = 404, bodyText = """{"code":"managed_mcp_connection_not_found"}""")
+                }
+
+                override suspend fun putAgentAssignment(agentId: String, appId: String, body: String, serverIdOverride: ServerId?): HomeNetworkResponse {
+                    calls += "PUT /mcp/agents/$agentId/assignments/$appId $body"
+                    return HomeNetworkResponse(code = 200, bodyText = "{}")
+                }
+
+                override suspend fun startConnectionOAuth(appId: String, body: String, serverIdOverride: ServerId?) =
+                    HomeNetworkResponse(code = 500, bodyText = null)
+
+                override suspend fun pollOAuthAttempt(attemptId: String, serverIdOverride: ServerId?) =
+                    HomeNetworkResponse(code = 500, bodyText = null)
+            }
+
+        val client = RaftManagedMcpConnectApiClient(fake)
+        val apps = assertIs<DataResult.Content<*>>(client.getAgentMcpApps(agentId)).data as List<*>
+        assertEquals(1, apps.size)
+        val app = apps.single() as build.raft.app.data.McpAgentAppView
+        assertEquals("Notion", app.name)
+        assertEquals(2, app.toolCount)
+        assertTrue(app.isGrantedToAgent())
+        assertEquals(McpAgentGrantKind.Automatic, app.effectiveGrant())
+        assertEquals(McpAgentAppRowState.Default, app.effectiveConnection().rowState())
+        assertTrue(app.effectiveConnection().account!!.ownerDeparted)
+        assertNull(app.effectiveConnection().account!!.ownerDisplayName)
+
+        val auth = assertIs<DataResult.Content<McpConnectionAuthorizationView>>(client.getConnectionAuthorization("mcp-1", agentId)).data
+        assertEquals(1, auth.candidates.size)
+        assertTrue(auth.binding.present)
+        assertEquals("s-ops", auth.binding.connectionId)
+        val shared = auth.options!!.shared!!.connections.single()
+        assertTrue(shared.signedInByPresent)
+        assertTrue(shared.signedInByDeparted)
+        assertEquals("u-old", shared.signedInByUserId)
+
+        // runMcpAgentAccountSteps ignores 404 on TakeBack and preserves Assignment-before-TakeBack order.
+        val stepRes =
+            runMcpAgentAccountSteps(
+                apiClient = client,
+                appId = "mcp-1",
+                agentId = agentId,
+                steps =
+                    listOf(
+                        McpAgentAccountStep.Assignment(includeConnectionId = true, connectionId = null, enabled = true),
+                        McpAgentAccountStep.TakeBack("p-deleted"),
+                    ),
+            )
+        assertIs<DataResult.Content<Unit>>(stepRes)
+        assertEquals(
+            listOf(
+                "GET /mcp/agents/$agentId",
+                """PUT /mcp/agents/$agentId/assignments/mcp-1 {"connectionId":null,"enabled":true}""",
+                "DELETE /mcp/connections/p-deleted/agents/$agentId",
+            ),
+            calls,
+        )
+    }
+}

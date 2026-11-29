@@ -9,6 +9,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 private val managedMcpConnectJson = Json {
     ignoreUnknownKeys = true
@@ -111,6 +115,8 @@ private val managedMcpConnectJson = Json {
     val allAgents: Boolean = false,
     val signedInByUserId: String? = null,
     val signedInByDisplayName: String? = null,
+    val signedInByDeparted: Boolean = false,
+    val signedInByPresent: Boolean = false,
 ) {
     fun toAccountOption(): McpAccountOption =
         McpAccountOption(
@@ -144,6 +150,21 @@ private val managedMcpConnectJson = Json {
     val label: String? = null,
     val ownerUserId: String? = null,
     val ownerDisplayName: String? = null,
+    /** True when the server explicitly returned `ownerDisplayName: null` (deleted/former member). */
+    val ownerDeparted: Boolean = false,
+)
+
+@RaftCoreInternalApi data class McpConnectionCandidate(
+    val connectionId: String,
+    val name: String?,
+    val isServerDefault: Boolean,
+    val status: McpConnectionStatus,
+)
+
+@RaftCoreInternalApi data class McpConnectionBinding(
+    val present: Boolean = false,
+    val visibleToViewer: Boolean = false,
+    val connectionId: String? = null,
 )
 
 @RaftCoreInternalApi data class McpConnectionAuthorizationView(
@@ -156,7 +177,108 @@ private val managedMcpConnectJson = Json {
     val canAuthorizeNew: Boolean = false,
     val canSetServerDefault: Boolean = false,
     val newConnectionPinnable: Boolean = false,
+    val candidates: List<McpConnectionCandidate> = emptyList(),
+    val binding: McpConnectionBinding = McpConnectionBinding(),
 )
+
+@RaftCoreInternalApi enum class McpAgentConnectionMode(val wire: String) {
+    Default("default"),
+    Pinned("pinned"),
+    Off("off");
+
+    companion object {
+        fun fromWire(raw: String?): McpAgentConnectionMode? =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
+@RaftCoreInternalApi enum class McpAgentConnectionStatus(val wire: String) {
+    Ready("ready"),
+    LoginRequired("login_required"),
+    AuthorizationExpired("authorization_expired"),
+    Disabled("disabled");
+
+    companion object {
+        fun fromWire(raw: String?): McpAgentConnectionStatus? =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
+@RaftCoreInternalApi enum class McpAgentGrantKind(val wire: String) {
+    Automatic("automatic"),
+    Person("person"),
+    Revoked("revoked"),
+    NotGranted("not_granted");
+
+    companion object {
+        fun fromWire(raw: String?): McpAgentGrantKind? =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
+@RaftCoreInternalApi enum class McpAgentAppRowState {
+    Default,
+    Pinned,
+    NoConnection,
+    LoginRequired,
+    AuthorizationExpired,
+    Disabled,
+    Off,
+}
+
+@RaftCoreInternalApi data class McpAgentAppConnectionView(
+    val mode: McpAgentConnectionMode = McpAgentConnectionMode.Default,
+    val status: McpAgentConnectionStatus = McpAgentConnectionStatus.Ready,
+    val connectionName: String? = null,
+    val connectionMissing: Boolean = false,
+    val grant: McpAgentGrantKind? = null,
+    val account: McpCurrentAccountSummary? = null,
+)
+
+@RaftCoreInternalApi data class McpAgentAppView(
+    val id: String,
+    val name: String,
+    val description: String? = null,
+    val authKind: McpConnectionAuthKind = McpConnectionAuthKind.OAuth,
+    val logoUrl: String? = null,
+    val homepageUrl: String? = null,
+    val toolCount: Int = 0,
+    val lastInvokedAt: String? = null,
+    val enabled: Boolean = true,
+    val assignmentEnabled: Boolean? = null,
+    val agentConnection: McpAgentAppConnectionView? = null,
+) {
+    fun effectiveConnection(): McpAgentAppConnectionView {
+        if (agentConnection != null) return agentConnection
+        return if (assignmentEnabled == false) {
+            McpAgentAppConnectionView(mode = McpAgentConnectionMode.Off, status = McpAgentConnectionStatus.Ready)
+        } else {
+            McpAgentAppConnectionView(mode = McpAgentConnectionMode.Default, status = McpAgentConnectionStatus.Ready)
+        }
+    }
+
+    fun effectiveGrant(): McpAgentGrantKind {
+        val conn = effectiveConnection()
+        return conn.grant
+            ?: if (conn.mode == McpAgentConnectionMode.Off) McpAgentGrantKind.Revoked else McpAgentGrantKind.Automatic
+    }
+
+    fun isGrantedToAgent(): Boolean {
+        val grant = effectiveGrant()
+        return grant == McpAgentGrantKind.Automatic || grant == McpAgentGrantKind.Person
+    }
+}
+
+@RaftCoreInternalApi fun McpAgentAppConnectionView.rowState(): McpAgentAppRowState =
+    when {
+        mode == McpAgentConnectionMode.Off -> McpAgentAppRowState.Off
+        status == McpAgentConnectionStatus.Disabled -> McpAgentAppRowState.Disabled
+        connectionMissing -> McpAgentAppRowState.NoConnection
+        status == McpAgentConnectionStatus.LoginRequired -> McpAgentAppRowState.LoginRequired
+        status == McpAgentConnectionStatus.AuthorizationExpired -> McpAgentAppRowState.AuthorizationExpired
+        mode == McpAgentConnectionMode.Pinned -> McpAgentAppRowState.Pinned
+        else -> McpAgentAppRowState.Default
+    }
 
 /**
  * Optional registered OAuth client parameters for `POST /api/mcp/apps/:appId/connections/oauth/start`
@@ -375,7 +497,7 @@ private val managedMcpConnectJson = Json {
         "managed_mcp_connection_request_invalid", "mcp_connection_request_invalid" -> McpAppErrorCode.ConnectionRequestInvalid
         "managed_mcp_header_names_unset", "mcp_header_names_unset" -> McpAppErrorCode.HeaderNamesUnset
         MCP_OAUTH_UNSAFE_URL_ERROR_CODE -> McpAppErrorCode.OAuthUnsafeUrl
-        "managed_mcp_forbidden", "http_403", "forbidden", "insufficient_role" -> McpAppErrorCode.Forbidden
+        "managed_mcp_forbidden", "managed_mcp_pin_forbidden", "http_403", "forbidden", "insufficient_role" -> McpAppErrorCode.Forbidden
         else -> McpAppErrorCode.Generic
     }
 }
@@ -437,6 +559,27 @@ private data class McpOAuthStartBody(
 @RaftCoreInternalApi fun buildMcpEnsureEnabledBody(): String =
     managedMcpConnectJson.encodeToString(McpEnsureEnabledAssignmentBody())
 
+/**
+ * Body of `PUT /api/mcp/agents/:agentId/assignments/:appId` with exact optional field presence:
+ * - [includeConnectionId] == true emits `"connectionId": null` (follow server default) or string (pin).
+ * - [includeConnectionId] == false omits `"connectionId"` so the existing binding is preserved.
+ * - [enabled] != null emits `"enabled": true/false`; null omits `"enabled"` so tool/grant state stays untouched.
+ */
+@RaftCoreInternalApi fun buildMcpAgentAssignmentBody(
+    includeConnectionId: Boolean = false,
+    connectionId: String? = null,
+    enabled: Boolean? = null,
+): String =
+    buildJsonObject {
+        if (includeConnectionId) {
+            val trimmed = connectionId?.trim()?.takeIf { it.isNotEmpty() }
+            put("connectionId", if (trimmed == null) JsonNull else JsonPrimitive(trimmed))
+        }
+        if (enabled != null) {
+            put("enabled", enabled)
+        }
+    }.toString()
+
 /** Body of `POST /api/mcp/apps/:appId/connections/oauth/start`. */
 @RaftCoreInternalApi fun buildMcpOAuthStartBody(request: McpOAuthStartRequest): String =
     managedMcpConnectJson.encodeToString(
@@ -474,6 +617,11 @@ private data class McpOAuthStartBody(
 // ── Transport & API Client ──
 
 @RaftCoreInternalApi interface RaftManagedMcpConnectApi {
+    suspend fun getAgentMcpApps(
+        agentId: String,
+        serverIdOverride: ServerId? = null,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
+
     suspend fun getConnectionAuthorization(
         appId: String,
         agentId: String,
@@ -485,6 +633,12 @@ private data class McpOAuthStartBody(
         agentId: String,
         serverIdOverride: ServerId? = null,
     ): HomeNetworkResponse
+
+    suspend fun removeConnectionAgent(
+        connectionId: String,
+        agentId: String,
+        serverIdOverride: ServerId? = null,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
 
     suspend fun putAgentAssignment(
         agentId: String,
@@ -508,6 +662,16 @@ private data class McpOAuthStartBody(
 @RaftCoreInternalApi class RaftManagedMcpConnectNetworkApi(
     private val networkClient: RaftNetworkClient,
 ) : RaftManagedMcpConnectApi {
+    override suspend fun getAgentMcpApps(
+        agentId: String,
+        serverIdOverride: ServerId?,
+    ): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Visible,
+            path = "mcp/agents/${encodeMcpPathSegment(agentId)}",
+            serverIdOverride = serverIdOverride,
+        )
+
     override suspend fun getConnectionAuthorization(
         appId: String,
         agentId: String,
@@ -530,6 +694,18 @@ private data class McpOAuthStartBody(
             path = "mcp/connections/${encodeMcpPathSegment(connectionId)}/agents/${encodeMcpPathSegment(agentId)}",
             method = "PUT",
             bodyText = "{}",
+            serverIdOverride = serverIdOverride,
+        )
+
+    override suspend fun removeConnectionAgent(
+        connectionId: String,
+        agentId: String,
+        serverIdOverride: ServerId?,
+    ): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Foreground,
+            path = "mcp/connections/${encodeMcpPathSegment(connectionId)}/agents/${encodeMcpPathSegment(agentId)}",
+            method = "DELETE",
             serverIdOverride = serverIdOverride,
         )
 
@@ -574,6 +750,24 @@ private data class McpOAuthStartBody(
 @RaftCoreInternalApi class RaftManagedMcpConnectApiClient(
     private val transport: RaftManagedMcpConnectApi,
 ) {
+    suspend fun getAgentMcpApps(
+        agentId: String,
+        serverIdOverride: ServerId? = null,
+    ): DataResult<List<McpAgentAppView>> {
+        val response = transport.getAgentMcpApps(agentId, serverIdOverride)
+        if (!response.isSuccessful) return response.toMcpFailure("mcp_agent_apps_failed")
+        val body =
+            response.bodyText?.takeIf { it.isNotBlank() }
+                ?: return DataResult.Error(ScreenError(code = "mcp_agent_apps_contract_mismatch", retryable = false, traceId = response.traceId))
+        val wire =
+            try {
+                managedMcpConnectJson.decodeFromString(McpAgentCatalogResponseDto.serializer(), body)
+            } catch (_: SerializationException) {
+                return DataResult.Error(ScreenError(code = "mcp_agent_apps_contract_mismatch", retryable = false, traceId = response.traceId))
+            }
+        return DataResult.Content(wire.servers.mapNotNull { it.toDomain() })
+    }
+
     suspend fun getConnectionAuthorization(
         appId: String,
         agentId: String,
@@ -603,6 +797,41 @@ private data class McpOAuthStartBody(
     ): DataResult<Unit> {
         val response = transport.addConnectionAgent(connectionId, agentId, serverIdOverride)
         return if (response.isSuccessful) DataResult.Content(Unit) else response.toMcpFailure("mcp_add_connection_agent_failed")
+    }
+
+    /**
+     * Atomic `DELETE /api/mcp/connections/:connectionId/agents/:agentId` (botiverse/slock `#16240`).
+     * When [ignoreNotFound] is true, a `404` counts as already taken back (connection or grant gone).
+     */
+    suspend fun removeConnectionAgent(
+        connectionId: String,
+        agentId: String,
+        ignoreNotFound: Boolean = false,
+        serverIdOverride: ServerId? = null,
+    ): DataResult<Unit> {
+        val response = transport.removeConnectionAgent(connectionId, agentId, serverIdOverride)
+        if (response.isSuccessful || (ignoreNotFound && response.code == 404)) {
+            return DataResult.Content(Unit)
+        }
+        return response.toMcpFailure("mcp_remove_connection_agent_failed")
+    }
+
+    suspend fun updateAgentAssignment(
+        appId: String,
+        agentId: String,
+        includeConnectionId: Boolean = false,
+        connectionId: String? = null,
+        enabled: Boolean? = null,
+        serverIdOverride: ServerId? = null,
+    ): DataResult<Unit> {
+        val body =
+            buildMcpAgentAssignmentBody(
+                includeConnectionId = includeConnectionId,
+                connectionId = connectionId,
+                enabled = enabled,
+            )
+        val response = transport.putAgentAssignment(agentId, appId, body, serverIdOverride)
+        return if (response.isSuccessful) DataResult.Content(Unit) else response.toMcpFailure("mcp_update_agent_assignment_failed")
     }
 
     suspend fun followDefaultAccount(
@@ -709,9 +938,13 @@ private data class McpConnectionAuthorizationAppDto(
     val authKind: String? = null,
 )
 
+private const val MCP_ABSENT_OWNER_NAME_SENTINEL: String = "\u0000__absent__"
+
 @Serializable
 private data class McpUserRefDto(
     val id: String? = null,
+    val userId: String? = null,
+    val departed: Boolean = false,
     val displayName: String? = null,
 )
 
@@ -760,7 +993,22 @@ private data class McpCurrentAccountSummaryDto(
     val name: String? = null,
     val label: String? = null,
     val ownerUserId: String? = null,
-    val ownerDisplayName: String? = null,
+    val ownerDisplayName: String? = MCP_ABSENT_OWNER_NAME_SENTINEL,
+)
+
+@Serializable
+private data class McpConnectionCandidateDto(
+    val connectionId: String? = null,
+    val name: String? = null,
+    val isServerDefault: Boolean = false,
+    val status: String? = null,
+)
+
+@Serializable
+private data class McpConnectionBindingDto(
+    val present: Boolean = false,
+    val visibleToViewer: Boolean = false,
+    val connectionId: String? = null,
 )
 
 @Serializable
@@ -772,6 +1020,53 @@ private data class McpConnectionAuthorizationViewDto(
     val canAuthorizeNew: Boolean = false,
     val canSetServerDefault: Boolean = false,
     val newConnectionPinnable: Boolean = false,
+    val candidates: List<McpConnectionCandidateDto> = emptyList(),
+    val binding: McpConnectionBindingDto? = null,
+)
+
+@Serializable
+private data class McpAgentAssignmentSummaryDto(
+    val enabled: Boolean = true,
+)
+
+@Serializable
+private data class McpAgentUsageSummaryDto(
+    val lastInvokedAt: String? = null,
+)
+
+@Serializable
+private data class McpAgentConnectionDto(
+    val mode: String? = null,
+    val status: String? = null,
+    val connectionName: String? = null,
+    val connectionMissing: Boolean = false,
+    val grant: String? = null,
+    val account: McpCurrentAccountSummaryDto? = null,
+)
+
+@Serializable
+private data class McpAgentToolCatalogItemDto(
+    val name: String? = null,
+)
+
+@Serializable
+private data class McpAgentServerDto(
+    val id: String? = null,
+    val name: String? = null,
+    val description: String? = null,
+    val authMode: String? = null,
+    val enabled: Boolean = true,
+    val toolCatalog: List<McpAgentToolCatalogItemDto> = emptyList(),
+    val assignment: McpAgentAssignmentSummaryDto? = null,
+    val usage: McpAgentUsageSummaryDto? = null,
+    val agentConnection: McpAgentConnectionDto? = null,
+    val logoUrl: String? = null,
+    val homepageUrl: String? = null,
+)
+
+@Serializable
+private data class McpAgentCatalogResponseDto(
+    val servers: List<McpAgentServerDto> = emptyList(),
 )
 
 @Serializable
@@ -826,8 +1121,11 @@ private fun McpConnectionAuthorizationViewDto.toDomain(): McpConnectionAuthoriza
                                 status = status,
                                 agentIds = conn.agentIds.map(String::trim).filter(String::isNotEmpty),
                                 allAgents = conn.allAgents,
-                                signedInByUserId = conn.signedInBy?.id?.trim()?.takeIf { it.isNotEmpty() },
+                                signedInByUserId =
+                                    (conn.signedInBy?.userId ?: conn.signedInBy?.id)?.trim()?.takeIf { it.isNotEmpty() },
                                 signedInByDisplayName = conn.signedInBy?.displayName?.trim()?.takeIf { it.isNotEmpty() },
+                                signedInByDeparted = conn.signedInBy?.departed == true,
+                                signedInByPresent = conn.signedInBy != null,
                             )
                         }
                     McpSharedAccountOptions(
@@ -844,18 +1142,26 @@ private fun McpConnectionAuthorizationViewDto.toDomain(): McpConnectionAuthoriza
                 shared = sharedOptions,
             )
         }
-    val mappedAccount =
-        account?.let { acc ->
-            val kind = McpAccountKind.fromWire(acc.kind) ?: return@let null
-            McpCurrentAccountSummary(
-                kind = kind,
-                connectionId = acc.connectionId?.trim()?.takeIf { it.isNotEmpty() },
-                name = acc.name?.takeIf { it.isNotBlank() },
-                label = acc.label?.takeIf { it.isNotBlank() },
-                ownerUserId = acc.ownerUserId?.trim()?.takeIf { it.isNotEmpty() },
-                ownerDisplayName = acc.ownerDisplayName?.trim()?.takeIf { it.isNotEmpty() },
+    val mappedAccount = account?.toDomain()
+    val mappedCandidates =
+        candidates.mapNotNull { candidate ->
+            val id = candidate.connectionId?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val status = McpConnectionStatus.fromWire(candidate.status) ?: return@mapNotNull null
+            McpConnectionCandidate(
+                connectionId = id,
+                name = candidate.name?.takeIf { it.isNotBlank() },
+                isServerDefault = candidate.isServerDefault,
+                status = status,
             )
         }
+    val mappedBinding =
+        binding?.let {
+            McpConnectionBinding(
+                present = it.present,
+                visibleToViewer = it.visibleToViewer,
+                connectionId = it.connectionId?.trim()?.takeIf { id -> id.isNotEmpty() },
+            )
+        } ?: McpConnectionBinding()
     return McpConnectionAuthorizationView(
         viewerRole = role,
         app = mappedApp,
@@ -864,6 +1170,57 @@ private fun McpConnectionAuthorizationViewDto.toDomain(): McpConnectionAuthoriza
         canAuthorizeNew = canAuthorizeNew,
         canSetServerDefault = canSetServerDefault,
         newConnectionPinnable = newConnectionPinnable,
+        candidates = mappedCandidates,
+        binding = mappedBinding,
+    )
+}
+
+private fun McpCurrentAccountSummaryDto.toDomain(): McpCurrentAccountSummary? {
+    val mappedKind = McpAccountKind.fromWire(kind) ?: return null
+    val explicitNullOwnerName = ownerDisplayName == null
+    val resolvedOwnerName =
+        ownerDisplayName
+            ?.takeIf { it != MCP_ABSENT_OWNER_NAME_SENTINEL }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    return McpCurrentAccountSummary(
+        kind = mappedKind,
+        connectionId = connectionId?.trim()?.takeIf { it.isNotEmpty() },
+        name = name?.takeIf { it.isNotBlank() },
+        label = label?.takeIf { it.isNotBlank() },
+        ownerUserId = ownerUserId?.trim()?.takeIf { it.isNotEmpty() },
+        ownerDisplayName = resolvedOwnerName,
+        ownerDeparted = explicitNullOwnerName,
+    )
+}
+
+private fun McpAgentServerDto.toDomain(): McpAgentAppView? {
+    val cleanId = id?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val cleanName = name?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val mappedAuthKind = McpConnectionAuthKind.fromWire(authMode) ?: McpConnectionAuthKind.OAuth
+    val mappedConnection =
+        agentConnection?.let { conn ->
+            McpAgentAppConnectionView(
+                mode = McpAgentConnectionMode.fromWire(conn.mode) ?: McpAgentConnectionMode.Default,
+                status = McpAgentConnectionStatus.fromWire(conn.status) ?: McpAgentConnectionStatus.Ready,
+                connectionName = conn.connectionName?.trim()?.takeIf { it.isNotEmpty() },
+                connectionMissing = conn.connectionMissing,
+                grant = McpAgentGrantKind.fromWire(conn.grant),
+                account = conn.account?.toDomain(),
+            )
+        }
+    return McpAgentAppView(
+        id = cleanId,
+        name = cleanName,
+        description = description?.trim()?.takeIf { it.isNotEmpty() },
+        authKind = mappedAuthKind,
+        logoUrl = logoUrl?.trim()?.takeIf { it.isNotEmpty() },
+        homepageUrl = homepageUrl?.trim()?.takeIf { it.isNotEmpty() },
+        toolCount = toolCatalog.size,
+        lastInvokedAt = usage?.lastInvokedAt?.trim()?.takeIf { it.isNotEmpty() },
+        enabled = enabled,
+        assignmentEnabled = assignment?.enabled,
+        agentConnection = mappedConnection,
     )
 }
 
