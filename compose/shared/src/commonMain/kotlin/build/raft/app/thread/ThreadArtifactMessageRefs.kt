@@ -459,6 +459,9 @@ internal const val ARTIFACT_CARD_HELD_PICTURE_MAX_MILLIS: Long = 10L * 60L * 100
 
 internal const val ArtifactCardCoverTestTag = "artifact-card-cover"
 internal const val ArtifactCardCoverPendingTestTag = "artifact-card-cover-pending"
+internal const val ArtifactCardLoadingTitleTestTag = "artifact-card-loading-title"
+internal const val ArtifactCardLoadingCoverTestTag = "artifact-card-loading-cover"
+internal const val ArtifactCardLoadingMetaTestTag = "artifact-card-loading-meta"
 internal val ArtifactCardCoverStateKey = SemanticsPropertyKey<String>("ArtifactCardCoverState")
 
 /** web `ArtifactCardPicture` for a screenshot: none, its place kept while it is read/held, or shown. */
@@ -622,6 +625,33 @@ internal fun artifactCardScreenshotMaxHeight(compact: Boolean): Dp =
 internal fun artifactCardScreenshotHeightPx(widthPx: Int, maxHeightPx: Int): Int = minOf((widthPx * 10f / 16f).roundToInt(), maxHeightPx)
 
 /**
+ * web `ArtifactCardCoverFrame` (`mt-2 border-y border-line-hairline`, slock #17429): shared 8dp top
+ * gap and edge-to-edge hairline rules reused by both loaded covers and loading placeholders so
+ * heights never drift.
+ */
+@Composable
+private fun ArtifactCardCoverFrame(content: @Composable () -> Unit) {
+    val hairline = RaftTheme.colors.lineHairline
+    Spacer(Modifier.height(8.dp))
+    RaftMessageEmbedContent {
+        Box(Modifier.fillMaxWidth().height(RaftStroke.Hairline).background(hairline))
+        content()
+        Box(Modifier.fillMaxWidth().height(RaftStroke.Hairline).background(hairline))
+    }
+}
+
+/**
+ * web `ArtifactCardCoverPending` (slock #17429): empty 16:10 `fillMuted` box capped at [maxHeight],
+ * edge to edge between hairline rules.
+ */
+@Composable
+private fun ArtifactCardCoverPending(maxHeight: Dp, modifier: Modifier = Modifier) {
+    ArtifactCardCoverFrame {
+        Box(Modifier.artifactCardScreenshotSize(maxHeight).background(RaftTheme.colors.fillMuted).then(modifier))
+    }
+}
+
+/**
  * web `ArtifactMessageCard`'s cover: edge to edge between the header and the footer, `object-cover
  * object-top` (cut from the bottom: the page's top and first screen), a `line-hairline` rule above
  * and under it; while it is read, the same box empty on `fill-muted`. At most [maxHeight] tall.
@@ -629,31 +659,9 @@ internal fun artifactCardScreenshotHeightPx(widthPx: Int, maxHeightPx: Int): Int
 @Composable
 internal fun ArtifactCardScreenshot(view: ArtifactCardScreenshotView, maxHeight: Dp = ArtifactCardScreenshotMaxHeight) {
     val colors = RaftTheme.colors
-    val coverState =
-        when (view) {
-            ArtifactCardScreenshotView.Pending -> "loading"
-            ArtifactCardScreenshotView.Held -> "held"
-            ArtifactCardScreenshotView.Unreadable -> "unreadable"
-            ArtifactCardScreenshotView.None, is ArtifactCardScreenshotView.Shown -> null
-        }
-    val boxModifier =
-        Modifier
-            .artifactCardScreenshotSize(maxHeight)
-            .background(colors.fillMuted)
-            .let { base ->
-                when {
-                    view is ArtifactCardScreenshotView.Shown -> base.testTag(ArtifactCardCoverTestTag)
-                    coverState != null ->
-                        base.testTag(ArtifactCardCoverPendingTestTag).semantics {
-                            this[ArtifactCardCoverStateKey] = coverState
-                        }
-                    else -> base
-                }
-            }
-    RaftMessageEmbedContent {
-        Box(Modifier.fillMaxWidth().height(RaftStroke.Hairline).background(colors.lineHairline))
-        Box(boxModifier) {
-            if (view is ArtifactCardScreenshotView.Shown) {
+    if (view is ArtifactCardScreenshotView.Shown) {
+        ArtifactCardCoverFrame {
+            Box(Modifier.artifactCardScreenshotSize(maxHeight).background(colors.fillMuted).testTag(ArtifactCardCoverTestTag)) {
                 val context = LocalPlatformContext.current
                 val request =
                     remember(view.cardId, view.fileId, view.bytes, context) {
@@ -671,8 +679,24 @@ internal fun ArtifactCardScreenshot(view: ArtifactCardScreenshotView, maxHeight:
                 )
             }
         }
-        Box(Modifier.fillMaxWidth().height(RaftStroke.Hairline).background(colors.lineHairline))
+        return
     }
+    val coverState =
+        when (view) {
+            ArtifactCardScreenshotView.Pending -> "loading"
+            ArtifactCardScreenshotView.Held -> "held"
+            ArtifactCardScreenshotView.Unreadable -> "unreadable"
+            ArtifactCardScreenshotView.None -> null
+        }
+    val pendingModifier =
+        if (coverState != null) {
+            Modifier.testTag(ArtifactCardCoverPendingTestTag).semantics {
+                this[ArtifactCardCoverStateKey] = coverState
+            }
+        } else {
+            Modifier
+        }
+    ArtifactCardCoverPending(maxHeight = maxHeight, modifier = pendingModifier)
 }
 
 private fun Modifier.artifactCardScreenshotSize(maxHeight: Dp): Modifier =
@@ -736,9 +760,9 @@ internal const val ArtifactTypeMarkTestTag = "artifact-card-type"
  * gap-1.5 whitespace-nowrap text-caption`, `px-3 pt-2 pb-3`): one line of details at the card's foot.
  */
 @Composable
-private fun ArtifactCardMetaLine(content: @Composable RowScope.() -> Unit) {
+private fun ArtifactCardMetaLine(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(start = RaftMessageEmbedDefaults.Inset, end = RaftMessageEmbedDefaults.Inset, top = 8.dp, bottom = RaftMessageEmbedDefaults.Inset),
+        modifier.fillMaxWidth().padding(start = RaftMessageEmbedDefaults.Inset, end = RaftMessageEmbedDefaults.Inset, top = 8.dp, bottom = RaftMessageEmbedDefaults.Inset),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
@@ -1124,11 +1148,8 @@ internal fun ArtifactMessageCard(
                 }
             }
             when {
-                screenshot != ArtifactCardScreenshotView.None -> {
-                    // web `mt-2 border-y`: 8dp under the title, edge to edge between hairlines.
-                    Spacer(Modifier.height(8.dp))
+                screenshot != ArtifactCardScreenshotView.None ->
                     ArtifactCardScreenshot(screenshot, artifactCardScreenshotMaxHeight(compact))
-                }
                 excerpt != null ->
                     // web `px-3 pt-2`: 12dp in, like the title, with no frame of its own.
                     Box(Modifier.fillMaxWidth().padding(start = RaftMessageEmbedDefaults.Inset, end = RaftMessageEmbedDefaults.Inset, top = 8.dp)) {
@@ -1334,31 +1355,42 @@ internal fun ArtifactDeletedCard(deleted: ArtifactDeletedShown, modifier: Modifi
 }
 
 /**
- * web `ArtifactMessageCardLoading`, in the card's shape: its title row (the icon and a line) and its
- * meta line, so a card without a preview replaces it at about its own height instead of growing
- * under the reader (#proj-mobile:#201). Whether the card will have a preview is not known before
- * its summary is read, so none is reserved here. Announced as loading.
+ * web `ArtifactMessageCardLoading` (slock #17429): matches the compact card's title row, reserves
+ * the 16:10 cover picture box via [ArtifactCardCoverPending], and finishes with the meta line so a
+ * card with a cover screenshot replaces it at the exact same height without jumping under the reader.
  */
 @Composable
-private fun ArtifactMessageCardLoading(animated: Boolean) {
+internal fun ArtifactMessageCardLoading(animated: Boolean) {
     val label = stringResource(Res.string.artifacts_card_loading)
-    val lineHeight = with(LocalDensity.current) { artifactCardTitleStyle().lineHeight.toDp() }
+    val density = LocalDensity.current
+    val compact = !raftWindowWide()
+    val titleLineHeight = with(density) { artifactCardTitleStyle().lineHeight.toDp() }
+    val metaLineHeight = with(density) { RaftTheme.typography.caption.lineHeight.toDp() }
     RaftMessageEmbed(Modifier.semantics { contentDescription = label }) {
         Row(
-            Modifier.fillMaxWidth().height(lineHeight + RaftMessageEmbedDefaults.Inset).padding(start = RaftMessageEmbedDefaults.Inset, end = RaftMessageEmbedDefaults.Inset, top = RaftMessageEmbedDefaults.Inset),
+            Modifier
+                .fillMaxWidth()
+                .padding(start = RaftMessageEmbedDefaults.Inset, end = RaftMessageEmbedDefaults.Inset, top = RaftMessageEmbedDefaults.Inset)
+                .testTag(ArtifactCardLoadingTitleTestTag),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
         ) {
-            RaftSkeleton(Modifier.size(ArtifactCardIconSize), animated = animated)
-            RaftSkeleton(Modifier.fillMaxWidth(0.6f), variant = RaftSkeletonVariant.Line, animated = animated)
+            Box(Modifier.height(titleLineHeight), contentAlignment = Alignment.Center) {
+                // web `h-3.5 w-7 rounded-sticker` (RaftSkeleton Block uses RaftRadius.Sticker).
+                RaftSkeleton(Modifier.size(width = 28.dp, height = 14.dp), animated = animated)
+            }
+            Box(Modifier.fillMaxWidth(0.6f).height(titleLineHeight), contentAlignment = Alignment.CenterStart) {
+                RaftSkeleton(Modifier.fillMaxWidth(), variant = RaftSkeletonVariant.Line, animated = animated)
+            }
         }
-        ArtifactCardMetaLine {
-            Box(Modifier.height(ArtifactCardLoadingMetaLine), contentAlignment = Alignment.Center) {
+        ArtifactCardCoverPending(
+            maxHeight = artifactCardScreenshotMaxHeight(compact),
+            modifier = Modifier.testTag(ArtifactCardLoadingCoverTestTag),
+        )
+        ArtifactCardMetaLine(Modifier.testTag(ArtifactCardLoadingMetaTestTag)) {
+            Box(Modifier.fillMaxWidth().height(metaLineHeight), contentAlignment = Alignment.CenterStart) {
                 RaftSkeleton(Modifier.fillMaxWidth(0.4f), variant = RaftSkeletonVariant.Line, animated = animated)
             }
         }
     }
 }
-
-/** The meta line's height (`text-caption`, 18dp on a phone). */
-private val ArtifactCardLoadingMetaLine: Dp = 18.dp
