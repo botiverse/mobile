@@ -2,15 +2,18 @@ package build.raft.app
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AgentDetailSummary
 import build.raft.app.data.AgentMigrationIntent
@@ -107,6 +110,52 @@ class AgentStatusRetryUiTest {
             showHero(status(AgentStatus.Error), onRetry = {}, retryInProgress = true)
             onNodeWithText("Restarting…").assertExists()
             onNodeWithTag(AgentStatusRetryTestTags.Retry).assertIsNotEnabled()
+        }
+
+    @Test
+    fun longStatusChipWrapsRetryWholeToNextLineOnNarrowWidth() =
+        runRobolectricComposeUiTest {
+            val state =
+                SharedServerMemberStatus(
+                    status = AgentStatus.Error,
+                    presence = AgentStatus.Error.presence,
+                    runtime = "codex",
+                    external = false,
+                    deliveryHold =
+                        build.raft.app.model.AgentDeliveryHold(
+                            reason = build.raft.app.model.AgentDeliveryHoldReason.ProviderLimit,
+                            providerLimitDetail = build.raft.app.model.AgentProviderLimitHoldKind.QuotaExhausted,
+                            since = 1_000L,
+                        ),
+                ).toRaftAgentStatusIndicatorState()
+            setContent {
+                RaftDesignSystemTheme {
+                    Column(Modifier.width(190.dp)) {
+                        MembersAgentProfileHeader(
+                            member = agent,
+                            summary = AgentDetailSummary(id = "agent-1", name = "ruby", runtime = "codex"),
+                            canEdit = false,
+                            agentStatusObservedState = state,
+                            agentStatusIndicatorState = state,
+                            onChangeAvatar = {},
+                            showActivityDetail = true,
+                            onRetry = {},
+                            retryInProgress = false,
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+            val chipBounds = onNodeWithTag(AgentReadinessTestTags.ProfileChip).getUnclippedBoundsInRoot()
+            val retryBounds = onNodeWithTag(AgentStatusRetryTestTags.Retry).getUnclippedBoundsInRoot()
+            assertTrue(
+                retryBounds.top >= chipBounds.bottom,
+                "Expected Retry ($retryBounds) to wrap below long status chip ($chipBounds) on narrow width",
+            )
+            assertTrue(
+                retryBounds.right <= 190.dp,
+                "Expected Retry ($retryBounds) to stay whole within container width 190.dp",
+            )
         }
 
     @Test

@@ -1008,34 +1008,40 @@ internal fun MembersAgentProfileStatus(
                     shape = RoundedCornerShape(RaftAppRadius.Control)
                 )
             if (runtimeSignIn?.offered == true) {
-                Row(
+                // Web `flex min-w-0 flex-wrap items-center gap-1.5` (botiverse/slock #17500):
+                // wrap the quiet action whole to the next line when the status chip is long.
+                FlowRow(
                     modifier = Modifier.padding(top = itemTop),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    statusChip(Modifier.weight(1f, fill = false).then(chipModifier))
+                    statusChip(chipModifier)
                     AgentRuntimeSignInAction(signIn = runtimeSignIn, testTag = AgentRuntimeSignInTestTags.ProfileAction)
                 }
             } else {
                 statusChip(Modifier.padding(top = itemTop).then(chipModifier))
             }
         } else if (runtimeSignIn?.offered == true) {
-            Row(
+            FlowRow(
                 modifier = Modifier.padding(top = itemTop),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                statusChip(Modifier.weight(1f, fill = false).then(chipDetailSemantics))
+                statusChip(chipDetailSemantics)
                 AgentRuntimeSignInAction(signIn = runtimeSignIn, testTag = AgentRuntimeSignInTestTags.ProfileAction)
             }
         } else if (showRetry && onRetry != null) {
-            // Web `flex items-center gap-1.5`: the quiet Retry right after the chip.
-            Row(
+            // Web `flex min-w-0 flex-wrap items-center gap-1.5` (botiverse/slock #17500):
+            // wrap Retry whole to the next line when the status chip is long.
+            FlowRow(
                 modifier = Modifier.padding(top = itemTop),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                statusChip(Modifier.weight(1f, fill = false).then(chipDetailSemantics))
+                statusChip(chipDetailSemantics)
                 AgentStatusRetryLink(inProgress = retryInProgress, onRetry = onRetry)
             }
         } else {
