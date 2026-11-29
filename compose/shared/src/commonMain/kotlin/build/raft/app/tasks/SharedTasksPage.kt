@@ -453,12 +453,14 @@ internal fun SharedTasksPanel(
 @Composable
 private fun SharedTasksHeader(
     subtitle: String? = null,
-    refreshing: Boolean = false
+    refreshing: Boolean = false,
+    startPadding: Dp = RaftMainTabHeaderStartPadding
 ) {
     RaftMainTabPageHeader(
         title = stringResource(Res.string.tasks_title),
         subtitle = subtitle ?: stringResource(Res.string.tasks_header_channel_tasks),
-        refreshing = refreshing
+        refreshing = refreshing,
+        contentStartPadding = startPadding
     )
 }
 
@@ -1179,7 +1181,9 @@ private fun SharedTasksLoadedBodyContent(
                             visibleTasks = visibleContent.filteredTasks.size
                         )
                     },
-                refreshing = tasksPullState.headerRefreshing(state.refreshing)
+                refreshing = tasksPullState.headerRefreshing(state.refreshing),
+                // Web TasksPage: head and toolbar in `px-4 @min-md/tasks:px-(--surface-inset)`.
+                startPadding = if (showChannelFilter && !narrowContainer) surfaceInset else RaftMainTabHeaderStartPadding
             )
         }
         Box(modifier = Modifier.weight(1f).background(RaftColor.SurfaceWhite)) {
@@ -1258,7 +1262,9 @@ private fun SharedTasksLoadedBodyContent(
                             createDialogOpen = true
                         }
                     },
-                    filterPicker = filterPicker
+                    filterPicker = filterPicker,
+                    horizontalPadding =
+                        if (showChannelFilter && !narrowContainer) surfaceInset else RaftFitToolbarDefaults.HorizontalPadding
                 )
                 // Task #363: the per-status Board seeds each column's first page
                 // (its rows AND cursor) once it becomes the active view. List mode

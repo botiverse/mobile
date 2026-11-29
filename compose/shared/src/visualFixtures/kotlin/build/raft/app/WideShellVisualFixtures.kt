@@ -62,6 +62,8 @@ import build.raft.app.thread.ThreadHeaderDisplayModel
 import build.raft.app.thread.ThreadMessageCard
 import build.raft.app.thread.ThreadPageHeader
 import build.raft.app.thread.ThreadSplitDetailEdgeInset
+import build.raft.app.thread.threadComposerBottomPadding
+import build.raft.app.thread.threadTimelineOuterInset
 import build.raft.app.thread.key
 import build.raft.app.thread.raftMessageBodyTextStyle
 import build.raft.designsystem.text.RaftText
@@ -407,7 +409,8 @@ private fun WideConversation(
 @Composable
 private fun WideMessages(modifier: Modifier, messages: List<RaftThreadMessageItem>, dateLabel: String? = null) {
     Column(
-        modifier.background(RaftColor.Canvas).padding(top = RaftAppSpacing.Sm),
+        // The timeline's side inset as ThreadMessagesList's contentPadding sets it.
+        modifier.background(RaftColor.Canvas).padding(top = RaftAppSpacing.Sm).padding(horizontal = threadTimelineOuterInset()),
         verticalArrangement = if (dateLabel != null) Arrangement.Bottom else Arrangement.Top,
     ) {
         dateLabel?.let { ThreadDateDivider(it) }
@@ -433,12 +436,17 @@ private fun WideMessages(modifier: Modifier, messages: List<RaftThreadMessageIte
 
 @Composable
 private fun WideComposer(placeholder: String, asTask: Boolean) {
-    // Every conversation here is a split's pane: the dock's edges as ThreadPageContent sets them there.
-    ThreadComposerDock(edgePadding = ThreadSplitDetailEdgeInset) {
+    // Every conversation here is a split's pane: the dock's edges as ThreadPageContent sets them there,
+    // and the bottom as the route's (no content padding; the resting threadComposerBottomPadding under it).
+    ThreadComposerDock(
+        edgePadding = ThreadSplitDetailEdgeInset,
+        composerModifier = Modifier.padding(bottom = threadComposerBottomPadding(keyboardInsetDp = 0f, bottomSafeArea = 0.dp)),
+    ) {
         ThreadComposerContent(
             payload = RaftThreadComposerPayload(instanceId = "wide-composer", placeholder = placeholder, showAsTaskToggle = asTask),
             onEvent = { _, _, _, _ -> },
             attachmentPreviewEnabled = false,
+            contentPaddingBottom = 0.dp,
         )
     }
 }

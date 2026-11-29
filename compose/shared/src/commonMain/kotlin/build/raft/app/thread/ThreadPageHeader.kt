@@ -15,6 +15,7 @@ import build.raft.app.visibleToolStuck
 import build.raft.app.whenLevelsSupported
 import build.raft.app.withRaftFontWeight
 import build.raft.app.withoutClearedLoginRequiredAttention
+import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.components.LocalRaftCopyHandler
@@ -251,6 +252,21 @@ private val ThreadHeaderEdgeInset: Dp
  * (`px-5`, composerHost.ts) for the composer frame, and the header title's start when Back is gone.
  */
 internal val ThreadSplitDetailEdgeInset = 20.dp
+
+/**
+ * The timeline's side inset outside each row's own 8dp (web `TIMELINE_ROW_INSET`, composerHost.ts:
+ * `px-3`, `md:pointer-fine:px-[calc(var(--page-inset)-8px)]`, around raft-ui MessageItem's `px-2`):
+ * 12 on the wide layout by touch, 8 under a mouse, so a message's ink starts 20 / 16 from the pane's
+ * edge as on the web. The phone keeps its rows' own 8.
+ */
+@Composable
+@ReadOnlyComposable
+internal fun threadTimelineOuterInset(): Dp =
+    when {
+        RaftTheme.scale != RaftScale.Wide -> 0.dp
+        RaftTheme.pointerInput == RaftPointerInput.Fine -> 8.dp
+        else -> 12.dp
+    }
 private val ThreadHeaderDmAgentActivityMaxWidth = 150.dp
 private val ThreadHeaderDmAgentActivityLeadingGap = RaftAppSpacing.Sm
 // React AgentDMStatus uses the canonical StatusDot default (`md`, 10px).

@@ -18,7 +18,6 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.shell.RaftAdaptiveListDetailSplit
 import build.raft.app.RaftAppSpacing
 import build.raft.app.RaftBackHandler
-import build.raft.app.RaftColor
 import build.raft.app.shell.RaftListPaneWidths
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
@@ -55,6 +54,14 @@ import androidx.compose.foundation.layout.size
  * under the wide top bar (no status-bar inset).
  */
 internal val LocalRaftSettingsWideDetail = staticCompositionLocalOf { false }
+
+/**
+ * A settings page's side padding: web SettingsPanel `px-4 md:px-(--surface-inset)`, so 16 on a
+ * phone and, in the wide detail pane, 20 by touch and 16 under a mouse.
+ */
+@Composable
+internal fun settingsPageHorizontalPadding(): Dp =
+    if (LocalRaftSettingsWideDetail.current && RaftTheme.pointerInput != RaftPointerInput.Fine) 20.dp else 16.dp
 
 /**
  * Inside the wide Settings detail pane: what "close this page" means for a section page there (it
@@ -264,7 +271,8 @@ internal fun SettingsWideSidebarList(
     // and 8dp bottom, counting RaftSidebarItem's own 1dp vertical margin on each side.
     val groupTopGap = if (RaftTheme.pointerInput == RaftPointerInput.Fine) 3.dp else 7.dp
     val groupBottomGap = 7.dp
-    Column(Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)) {
+    // Web SettingsSidebarList sits in the shell's `layer-sidebar` column.
+    Column(Modifier.fillMaxSize().background(RaftTheme.colors.layerSidebar)) {
         if (search != null) {
             // web: the field at the top of the sidebar, `px-2 pt-2 pb-1`, pinned as the list scrolls.
             SettingsSearchField(

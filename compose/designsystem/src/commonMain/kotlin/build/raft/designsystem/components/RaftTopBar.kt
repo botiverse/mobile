@@ -88,14 +88,13 @@ object RaftTopBarDefaults {
     val LeadingEndPadding: Dp = 8.dp
 
     /**
-     * The leading padding that puts the workspace avatar ([RaftWorkspaceButton]) on the centre
-     * line of the app rail's items under it, [railWidth] the rail without its seam: 3 over the
-     * 56 rail, so the avatar and the rail's icons share one column; 0 over the 48 compact rail,
-     * where it would be −1.
+     * The leading padding over an app rail (web AppTopBar `LEAD_PAD`:
+     * `(rail-width − 1px − rail-item) / 2 + 1px`): the workspace button's edge in line with the
+     * edge of the rail's items under it, [railWidth] the rail without its seam and [railItem] its
+     * item size: 9 over the 56 rail (40 items), 7 over the 48 compact rail (36 items).
      */
-    fun leadingStartPaddingOverRail(railWidth: Dp): Dp =
-        (railWidth / 2 - RaftWorkspaceButtonDefaults.ContentInset - RaftWorkspaceButtonDefaults.AvatarSize / 2)
-            .coerceAtLeast(0.dp)
+    fun leadingStartPaddingOverRail(railWidth: Dp, railItem: Dp): Dp =
+        ((railWidth - railItem) / 2 + 1.dp).coerceAtLeast(0.dp)
 
     /** The trailing region's padding: 8dp after the centre, 12dp on the outside. */
     val TrailingStartPadding: Dp = 8.dp
@@ -218,8 +217,8 @@ fun RaftTopBar(
     endInset: Dp = RaftTopBarDefaults.windowControlsEndInset(),
     /**
      * Before [leading]: [RaftTopBarDefaults.LeadingStartPadding], or over an app rail
-     * [RaftTopBarDefaults.leadingStartPaddingOverRail], so the workspace avatar lines up with
-     * the rail's icons.
+     * [RaftTopBarDefaults.leadingStartPaddingOverRail], so the workspace button lines up with
+     * the rail's items.
      */
     leadingStartPadding: Dp = RaftTopBarDefaults.LeadingStartPadding,
 ) {
