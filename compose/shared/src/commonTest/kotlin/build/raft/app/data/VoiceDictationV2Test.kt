@@ -1787,13 +1787,17 @@ class VoiceDictationV2Test {
               },
               "sessionId": "jti_0123456789abcdef",
               "traceId": "$upperTraceId",
-              "streamUrlSource": "raft_edge"
+              "streamUrlSource": "accel"
             }
             """.trimIndent()
         val enriched = assertNotNull(parseVoiceDictationV2Permit(enrichedJson))
         assertEquals("jti_0123456789abcdef", enriched.sessionId)
         assertEquals(upperTraceId.lowercase(), enriched.traceId)
-        assertEquals(VoiceStreamUrlSource.RaftEdge, enriched.streamUrlSource)
+        assertEquals(VoiceStreamUrlSource.Accel, enriched.streamUrlSource)
+
+        // Retired raft_edge wire value fails soft to null (slock#17491).
+        val retiredEdgeJson = enrichedJson.replace("\"accel\"", "\"raft_edge\"")
+        assertNull(assertNotNull(parseVoiceDictationV2Permit(retiredEdgeJson)).streamUrlSource)
 
         // Direct source parses cleanly; invalid traceId/sessionId/streamUrlSource fail soft to null (permit still valid).
         val invalidMetaJson =
@@ -1820,7 +1824,7 @@ class VoiceDictationV2Test {
         assertNull(invalidMeta.streamUrlSource)
 
         val directJson =
-            enrichedJson.replace("\"raft_edge\"", "\"direct\"")
+            enrichedJson.replace("\"accel\"", "\"direct\"")
         assertEquals(VoiceStreamUrlSource.Direct, assertNotNull(parseVoiceDictationV2Permit(directJson)).streamUrlSource)
 
         // Accel route & validated fallbackUrl (slock#17414 / #wg-live:#26); unsafe fallbackUrl fails soft to null.
@@ -2054,7 +2058,7 @@ class VoiceDictationV2Test {
                         defaultPermitOutcome(
                             sessionId = "jti_sent_asis",
                             traceId = "4bf92f3577b34da6a3ce929d0e0e4736",
-                            streamUrlSource = VoiceStreamUrlSource.RaftEdge,
+                            streamUrlSource = VoiceStreamUrlSource.Accel,
                         ),
                     ),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> ws1 },
@@ -2369,12 +2373,12 @@ class VoiceDictationV2Test {
         recorder.emitChunk(ByteArray(3_200) { 2 })
         recorder.emitChunk(ByteArray(3_200) { 3 })
 
-        // Permit resolves with streamUrlSource = raft_edge; transport becomes ready at +600 ms.
+        // Permit resolves with streamUrlSource = accel; transport becomes ready at +600 ms.
         fakeNowMs += 280L
         permitGate.complete(
             defaultPermitOutcome(
                 sessionId = "jti_session_telemetry",
-                streamUrlSource = VoiceStreamUrlSource.RaftEdge,
+                streamUrlSource = VoiceStreamUrlSource.Accel,
             ),
         )
         runCurrent()
@@ -2448,13 +2452,13 @@ class VoiceDictationV2Test {
         assertEquals(600L, summary.connectMs)
         assertEquals(1_100L, summary.firstPartialMs)
         assertEquals(950L, summary.finishingMs)
-        assertEquals(VoiceStreamUrlSource.RaftEdge, summary.streamUrlSource)
+        assertEquals(VoiceStreamUrlSource.Accel, summary.streamUrlSource)
         assertNull(summary.errorCode)
 
         val attrs = voiceDictationSessionTraceAttrs(summary)
         assertEquals("hold", attrs["mode"]?.jsonPrimitive?.content)
         assertEquals("button", attrs["stopped_by"]?.jsonPrimitive?.content)
-        assertEquals("raft_edge", attrs["stream_url_source"]?.jsonPrimitive?.content)
+        assertEquals("accel", attrs["stream_url_source"]?.jsonPrimitive?.content)
         assertEquals(10_000L, attrs["duration_ms"]?.jsonPrimitive?.long)
         assertEquals(950L, attrs["finishing_ms"]?.jsonPrimitive?.long)
         assertFalse("error_code" in attrs)
@@ -3837,7 +3841,7 @@ class VoiceDictationV2Test {
         recorder.emitChunk(ByteArray(3_200) { 1 })
         recorder.emitChunk(ByteArray(3_200) { 2 })
 
-        // Parallel permit finishes at +340 ms (with callerContextFallback = true, streamUrlSource = RaftEdge).
+        // Parallel permit finishes at +340 ms (with callerContextFallback = true, streamUrlSource = Accel).
         fakeNowMs += 315L
         permitGate.complete(
             VoiceDictationV2PermitOutcome.Issued(
@@ -3856,7 +3860,7 @@ class VoiceDictationV2Test {
                                 resetsAtIso = "2026-11-27T00:00:00.000Z",
                                 resetsAtEpochMs = 1_795_737_600_000L,
                             ),
-                        streamUrlSource = VoiceStreamUrlSource.RaftEdge,
+                        streamUrlSource = VoiceStreamUrlSource.Accel,
                     ),
                 usedCallerContextFallback = true,
             ),
@@ -3919,7 +3923,7 @@ class VoiceDictationV2Test {
                 " callerContextFallback=true" +
                 " preReadyQueued=2" +
                 " preReadySent=2" +
-                " streamSource=raft_edge" +
+                " streamSource=accel" +
                 " errorCode=none",
             line,
         )

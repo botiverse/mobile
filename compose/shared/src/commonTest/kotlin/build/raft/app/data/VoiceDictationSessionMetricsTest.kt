@@ -151,7 +151,7 @@ class VoiceDictationSessionMetricsTest {
     @Test
     fun snapshotAdvancingStableLenWithNewPartialCommitsPrefixAndOpensNextUtterance() {
         val metrics = VoiceDictationSessionMetrics(mode = VoiceDictationSessionMode.Hold, startedAtMs = 1_000L)
-        metrics.streamUrlSource = VoiceStreamUrlSource.RaftEdge
+        metrics.streamUrlSource = VoiceStreamUrlSource.Accel
 
         // First partial opens utterance 1.
         metrics.recordSnapshot("Hello", stableLen = 0, refined = false, timestampMs = 1_400L, isActiveSession = true)
@@ -179,7 +179,7 @@ class VoiceDictationSessionMetricsTest {
         assertEquals(350L, summary.maxMidSentenceGapMs)
         assertEquals(0L, summary.maxGapBetweenFinalsMs)
         assertEquals(400L, summary.firstPartialMs)
-        assertEquals(VoiceStreamUrlSource.RaftEdge, summary.streamUrlSource)
+        assertEquals(VoiceStreamUrlSource.Accel, summary.streamUrlSource)
     }
 
     @Test
@@ -473,7 +473,7 @@ class VoiceDictationSessionMetricsTest {
         val metrics = VoiceDictationSessionMetrics(mode = VoiceDictationSessionMode.Hold, startedAtMs = 1_000L)
         metrics.micReadyAtMs = 1_080L
         metrics.connectedAtMs = 1_300L
-        metrics.streamUrlSource = VoiceStreamUrlSource.RaftEdge
+        metrics.streamUrlSource = VoiceStreamUrlSource.Accel
         metrics.preReadyChunksQueued = 2
         metrics.preReadyChunksSent = 2
         val secretTranscript = "SECRET_SPOKEN_TRANSCRIPT_SHOULD_NEVER_LEAK"
@@ -509,7 +509,7 @@ class VoiceDictationSessionMetricsTest {
         assertEquals("web", event.surface)
         assertEquals("hold", event.attrs["mode"]?.jsonPrimitive?.content)
         assertEquals("button", event.attrs["stopped_by"]?.jsonPrimitive?.content)
-        assertEquals("raft_edge", event.attrs["stream_url_source"]?.jsonPrimitive?.content)
+        assertEquals("accel", event.attrs["stream_url_source"]?.jsonPrimitive?.content)
         assertEquals("ios", event.attrs["clientPlatform"]?.jsonPrimitive?.content)
         assertEquals("1.32.0", event.attrs["appVersion"]?.jsonPrimitive?.content)
 
