@@ -1,5 +1,7 @@
 package build.raft.app.thread
 
+import androidx.compose.runtime.Immutable
+
 import build.raft.app.data.RaftClientConfigAppHosts
 import build.raft.app.links.toParsedRaftPermalink
 import build.raft.app.messages
@@ -1552,7 +1554,8 @@ internal fun rememberThreadDeferredLoadingScaffoldSlots(
     )
 }
 
-internal class ThreadEventHandler(
+@Immutable
+internal data class ThreadEventHandler(
     private val dispatch: (
         action: String,
         itemId: String?,

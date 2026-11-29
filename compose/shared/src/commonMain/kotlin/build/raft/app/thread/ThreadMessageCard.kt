@@ -1,5 +1,8 @@
 package build.raft.app.thread
 
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+
 import build.raft.app.links.extractFirstQuotedRaftPermalink
 import build.raft.app.links.raftPermalinkHostnames
 import build.raft.app.data.RaftClientConfigAppHosts
@@ -568,6 +571,7 @@ private fun threadQuotedAttachmentLabel(attachments: List<RaftThreadAttachmentIt
  * the flat parameter list had to be grouped (Android dex verifier rejects the
  * un-minified giant composable frame on API 34/36 builds).
  */
+@Stable
 private data class ThreadMessageCardData(
     val message: RaftThreadMessageItem,
     val messageBodyTextStyle: TextStyle,
@@ -614,13 +618,14 @@ private data class ThreadMessageCardData(
     val selectedForShare: Boolean,
     val translation: ThreadMessageTranslationUi?,
     val longMessageCollapse: RaftLongMessageCollapseController?,
-    val longPressGestureInstanceKey: Any,
+    val longPressGestureInstanceKey: String,
     val outerPadding: androidx.compose.ui.unit.Dp,
     val hoverToolbar: ThreadMessageHoverToolbarActions? = null,
 )
 
 /** task #346: callback payload of [ThreadMessageCard]. See ThreadMessageCardData. */
-private class ThreadMessageCardCallbacks(
+@Immutable
+private data class ThreadMessageCardCallbacks(
     val diagnosticsLogger: (String) -> Unit,
     val onOpenSourceTask: (String) -> Unit = {},
     val agentStatusResolver: RaftAgentStatusResolver,
@@ -746,7 +751,7 @@ fun ThreadMessageCard(
     longMessageCollapse: RaftLongMessageCollapseController? = null,
     onToggleLongMessage: () -> Unit = {},
     onLongPressInputReady: ((String) -> Unit)? = null,
-    longPressGestureInstanceKey: Any = message.id,
+    longPressGestureInstanceKey: String = message.id,
     quotedPermalinkLoader: ThreadQuotedPermalinkLoader? = null,
     quotedPermalinkLookup: ThreadQuotedPermalinkLookup? = null,
     onShowAuthorDescription: ((String, RaftPopoverAnchor) -> Unit)? = null,
@@ -861,6 +866,7 @@ private fun ThreadMessageCardContent(
     data: ThreadMessageCardData,
     callbacks: ThreadMessageCardCallbacks,
 ) {
+    LocalThreadImeFrameRecompositionProbe.current?.onMessageCardComposition(data.message.id)
     val message = data.message
     val messageBodyTextStyle = data.messageBodyTextStyle
     val replyMetadata = data.replyMetadata

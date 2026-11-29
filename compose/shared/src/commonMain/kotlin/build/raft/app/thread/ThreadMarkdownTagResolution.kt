@@ -7,11 +7,13 @@ import build.raft.app.markdown.ThreadMarkdownTagKind
 import build.raft.app.members.LocalRaftMemberPreviewCardSource
 import build.raft.app.messages
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.NonRestartableComposable
 
 /** What ThreadPageContentContent resolves for markdown tags / links in its messages. Rebuilt every composition. */
-internal class ThreadMarkdownTagResolution(
+@Immutable
+internal data class ThreadMarkdownTagResolution(
     val activeMarkdownTagKey: String?,
     val openMarkdownTag: (ThreadMarkdownTag, String) -> Unit,
     val openMarkdownUrl: (String) -> Unit,

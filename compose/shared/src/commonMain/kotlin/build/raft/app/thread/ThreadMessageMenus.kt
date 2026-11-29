@@ -1,5 +1,7 @@
 package build.raft.app.thread
 
+import androidx.compose.runtime.Immutable
+
 import build.raft.designsystem.components.RaftConversationKindGlyph
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
@@ -1074,7 +1076,8 @@ internal data class ThreadQuickReactionBarRequest(
  * the message menu's capabilities ([threadMessageHoverToolbarActions]), so a button is there
  * exactly when its menu item is.
  */
-internal class ThreadMessageHoverToolbarActions(
+@Immutable
+internal data class ThreadMessageHoverToolbarActions(
     /** Add Reaction: the quick reactions under the button (web `canReact && !isSystem`). */
     val reaction: Boolean,
     /**

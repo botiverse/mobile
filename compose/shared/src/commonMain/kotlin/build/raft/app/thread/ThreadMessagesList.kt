@@ -1,5 +1,8 @@
 package build.raft.app.thread
 
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+
 import build.raft.app.nav.LocalRaftStackPageLeaving
 import build.raft.app.post
 import build.raft.app.shell.postAdaptiveTrace
@@ -109,11 +112,15 @@ internal val ThreadRepliesFocusMinBottomReserve = 96.dp
 /** Test-only composition observer for [ThreadMessagesListContent] (`#proj-mobile:#460`); null in production. */
 internal val LocalThreadMessagesListCompositionObserver =
     staticCompositionLocalOf<((threadInstanceKey: String) -> Unit)?> { null }
+internal val DefaultThreadComposerPixelProbe: suspend (Float, Float, Float, Float, Long) -> JSONObject? =
+    { _, _, _, _, _ -> null }
+
 /**
  * task #346: state payload of [ThreadMessagesList]. See RaftStructuralHomeShellData for why
  * the flat parameter list had to be grouped (Android dex verifier rejects the
  * un-minified giant composable frame on API 34/36 builds).
  */
+@Stable
 private data class ThreadMessagesListData(
     val threadInstanceKey: String,
     val routeActive: Boolean,
@@ -161,7 +168,8 @@ private data class ThreadMessagesListData(
 )
 
 /** task #346: callback payload of [ThreadMessagesList]. See ThreadMessagesListData. */
-private class ThreadMessagesListCallbacks(
+@Immutable
+private data class ThreadMessagesListCallbacks(
     val agentStatusResolver: RaftAgentStatusResolver,
     val memberAvatarResolver: RaftMemberAvatarResolver,
     val memberModelLabelResolver: RaftMemberModelLabelResolver,
@@ -233,7 +241,7 @@ internal fun ThreadMessagesList(
     quotedPermalinkLoader: ThreadQuotedPermalinkLoader? = null,
     diagnosticsLogger: (String) -> Unit = {},
     onComposerLayoutProbe: (phase: String, metadata: Map<String, String>) -> Unit = { _, _ -> },
-    onComposerPixelProbe: suspend (Float, Float, Float, Float, Long) -> JSONObject? = { _, _, _, _, _ -> null },
+    onComposerPixelProbe: suspend (Float, Float, Float, Float, Long) -> JSONObject? = DefaultThreadComposerPixelProbe,
     shareSelectionActive: Boolean = false,
     shareSelectionCaptureActive: Boolean = false,
     shareSelectionCaptureAnchorMessageId: String? = null,
@@ -340,7 +348,8 @@ private fun ThreadMessagesListContent(
     modifier: Modifier = Modifier,
     data: ThreadMessagesListData,
     callbacks: ThreadMessagesListCallbacks,
-) {
+): Unit {
+    LocalThreadImeFrameRecompositionProbe.current?.onMessagesListComposition(data.threadInstanceKey)
     val threadInstanceKey = data.threadInstanceKey
     LocalThreadMessagesListCompositionObserver.current?.invoke(threadInstanceKey)
     val routeActive = data.routeActive

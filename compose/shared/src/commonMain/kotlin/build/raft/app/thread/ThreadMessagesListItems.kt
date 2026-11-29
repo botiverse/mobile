@@ -1,5 +1,8 @@
 package build.raft.app.thread
 
+import build.raft.designsystem.theme.RaftPointerInput
+import build.raft.designsystem.theme.RaftTheme
+
 import build.raft.app.ThreadComposerQuoteInsert
 
 import androidx.compose.foundation.layout.Box
@@ -220,7 +223,8 @@ internal fun LazyListScope.threadMessageItems(
                         menuState.actionMessageId == originId || menuState.quickReactionBar?.messageId == originId
                     } == true,
                 hoverToolbar =
-                    renderPayload.originMessage?.let { origin ->
+                    if (RaftTheme.pointerInput == RaftPointerInput.Fine) {
+                        renderPayload.originMessage?.let { origin ->
                         val originCapabilities =
                             threadMessageMenuCapabilities(
                                 message = origin,
@@ -301,6 +305,9 @@ internal fun LazyListScope.threadMessageItems(
                                 }
                             },
                         )
+                    }
+                    } else {
+                        null
                     }
             )
         }
@@ -673,7 +680,7 @@ internal fun LazyListScope.threadMessageItems(
                             searchMatch = activeInlineSearchMessageId == message.id,
                             popupOpen = menuState.actionMessageId == message.id || menuState.quickReactionBar?.messageId == message.id,
                             hoverToolbar =
-                                run {
+                                if (RaftTheme.pointerInput == RaftPointerInput.Fine) {
                                     val hoverCapabilities =
                                         threadMessageMenuCapabilities(
                                             message = message,
@@ -761,6 +768,8 @@ internal fun LazyListScope.threadMessageItems(
                                             }
                                         }
                                     )
+                                } else {
+                                    null
                                 },
                             shareSelectionActive = shareSelectionActive,
                             selectedForShare = message.id in selectedShareMessageIds,

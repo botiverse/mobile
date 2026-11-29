@@ -1,5 +1,8 @@
 package build.raft.app.thread
 
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+
 import build.raft.app.links.ParsedRaftPermalink
 import build.raft.app.assistant.LocalThreadAssistantPanelEmbed
 import build.raft.app.assistant.threadForegroundBannerOnPage
@@ -1605,6 +1608,7 @@ private fun ThreadTopPageFocusEffect(
     }
 }
 
+@Stable
 internal data class SharedThreadRouteContentData(
     val initialPayload: RaftThreadScreenPayload,
     val timeContextProvider: RaftTimeContextProvider,
@@ -1627,7 +1631,8 @@ internal data class SharedThreadRouteContentData(
 )
 
 /** Callback payload of [SharedThreadRouteContent]. See SharedThreadRouteContentData. */
-private class SharedThreadRouteContentCallbacks(
+@Immutable
+private data class SharedThreadRouteContentCallbacks(
     val onBack: () -> Unit,
     val onOpenThreadPayload: (RaftThreadScreenPayload) -> Unit,
     val onReplaceThreadPayload: (RaftThreadScreenPayload) -> Unit,
@@ -4520,6 +4525,9 @@ private fun SharedThreadRouteContentContent(
                 ),
         )
     val threadRouteEventHandler = buildThreadRouteEventHandler()
+    val stableOnThreadEvent = rememberStableThreadEventHandler(threadRouteEventHandler)
+    val stableOnComposerEvent = rememberStableComposerEventHandler(threadRouteComposerActions)
+    val stableSuspendCallbacks = rememberStableThreadSuspendCallbacks(bridge = bridge, threadViewModel = threadViewModel)
     val foregroundBannerSlot =
         ThreadRouteForegroundBannerSlot(
             banner =
@@ -4977,9 +4985,7 @@ private fun SharedThreadRouteContentContent(
                     metadata = metadata
                 )
             },
-            onComposerPixelProbe = { x, y, width, height, generation ->
-                bridge.probeThreadViewportPixels(x, y, width, height, generation)
-            },
+            onComposerPixelProbe = stableSuspendCallbacks.onComposerPixelProbe,
             pendingActionCardIds = pendingActionCardIds,
             markdownReferencePendingActionId = markdownReferencePending.busyActionId,
             attachmentOpenStates = attachmentOpenStates,
@@ -5005,19 +5011,8 @@ private fun SharedThreadRouteContentContent(
                         }
                 )
             },
-            onExportShareImage = { rect ->
-                bridge.exportThreadShareImage(
-                    x = rect?.x,
-                    y = rect?.y,
-                    width = rect?.width,
-                    height = rect?.height,
-                    fragments = rect?.path,
-                    frame = rect?.frame ?: true
-                )
-            },
-            onSaveShareImage = { path ->
-                bridge.saveThreadShareImage(path)
-            },
+            onExportShareImage = stableSuspendCallbacks.onExportShareImage,
+            onSaveShareImage = stableSuspendCallbacks.onSaveShareImage,
             onFirstContentReady = {
                 threadViewModel.dispatch(SharedThreadIntent.FirstContentReady)
             },
@@ -5029,12 +5024,8 @@ private fun SharedThreadRouteContentContent(
             adaptiveEventBus = eventBus,
             // From values this lambda already captures (see the JVM-limit note above).
             incomingNavigation = sharedStores.foregroundBannerStore(storeScope).incomingNavigation,
-            onLoadNewer = {
-                threadViewModel.loadNewerPage()
-            },
-            onJumpToLatest = {
-                threadViewModel.jumpToLatest()
-            },
+            onLoadNewer = stableSuspendCallbacks.onLoadNewer,
+            onJumpToLatest = stableSuspendCallbacks.onJumpToLatest,
             onBack = onBack,
             onUpdateChannelProfile = { channelId, originalName, originalDescription, name, description ->
                 if (renderSlice.writeActionsEnabled) {
@@ -5078,8 +5069,8 @@ private fun SharedThreadRouteContentContent(
                     onOpenThreadPayload(bannerPayload)
                 }
             },
-            onThreadEvent = ThreadEventHandler(dispatch = threadRouteEventHandler::handle),
-            onComposerSendRequest = { request -> handleComposerSendRequest(request) },
+            onThreadEvent = stableOnThreadEvent,
+            onComposerSendRequest = { request -> latestHandleComposerSendRequestState.value(request) },
             onComposerDropFiles = { drop ->
                 // Files dragged onto the composer (web MessageInput handleDrop): the web's folder
                 // notice, then the host reads them as a File pick and the picker's admission
@@ -5109,9 +5100,7 @@ private fun SharedThreadRouteContentContent(
                     }
                 }
             },
-            onComposerEvent = { action, value, asTask, attachmentId ->
-                threadRouteComposerActions.onComposerEvent(action, value, asTask, attachmentId)
-            }
+            onComposerEvent = stableOnComposerEvent
             )
         }
     }
@@ -5120,6 +5109,65 @@ private fun SharedThreadRouteContentContent(
         loadingSlots = loadingSlotsBuilder,
         featureSlots = featureSlotsBuilder,
     )
+}
+
+@Composable
+private fun rememberStableThreadEventHandler(
+    handler: ThreadRouteEventHandler,
+): ThreadEventHandler {
+    val latestHandler by rememberUpdatedState(handler)
+    return remember {
+        ThreadEventHandler { action, itemId, attachmentId, tab, markdownActionId, threadChannelId ->
+            latestHandler.handle(action, itemId, attachmentId, tab, markdownActionId, threadChannelId)
+        }
+    }
+}
+
+@Immutable
+private data class ThreadStableSuspendCallbacks(
+    val onComposerPixelProbe: suspend (Float, Float, Float, Float, Long) -> JSONObject?,
+    val onExportShareImage: suspend (ThreadShareCaptureRect?) -> JSONObject?,
+    val onSaveShareImage: suspend (String) -> JSONObject?,
+    val onLoadNewer: suspend () -> ThreadNewerPageLoadOutcome,
+    val onJumpToLatest: suspend () -> ThreadLatestJumpOutcome,
+)
+
+@Composable
+private fun rememberStableThreadSuspendCallbacks(
+    bridge: build.raft.app.base.BridgeModule,
+    threadViewModel: SharedThreadViewModel,
+): ThreadStableSuspendCallbacks =
+    remember(bridge, threadViewModel) {
+        ThreadStableSuspendCallbacks(
+            onComposerPixelProbe = { x, y, width, height, generation ->
+                bridge.probeThreadViewportPixels(x, y, width, height, generation)
+            },
+            onExportShareImage = { rect ->
+                bridge.exportThreadShareImage(
+                    x = rect?.x,
+                    y = rect?.y,
+                    width = rect?.width,
+                    height = rect?.height,
+                    fragments = rect?.path,
+                    frame = rect?.frame ?: true,
+                )
+            },
+            onSaveShareImage = { path -> bridge.saveThreadShareImage(path) },
+            onLoadNewer = { threadViewModel.loadNewerPage() },
+            onJumpToLatest = { threadViewModel.jumpToLatest() },
+        )
+    }
+
+@Composable
+private fun rememberStableComposerEventHandler(
+    actions: ThreadRouteComposerActions,
+): (String, String?, Boolean?, String?) -> Unit {
+    val latestActions by rememberUpdatedState(actions)
+    return remember {
+        { action, value, asTask, attachmentId ->
+            latestActions.onComposerEvent(action, value, asTask, attachmentId)
+        }
+    }
 }
 
 private fun RaftThreadScreenPayload.threadComposerMentionScopeChannelId(): String? {
