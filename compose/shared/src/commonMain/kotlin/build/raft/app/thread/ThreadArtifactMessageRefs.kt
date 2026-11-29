@@ -127,7 +127,6 @@ import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftOpacity
-import build.raft.designsystem.tokens.RaftStroke
 import coil3.compose.LocalPlatformContext
 import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
@@ -625,24 +624,21 @@ internal fun artifactCardScreenshotMaxHeight(compact: Boolean): Dp =
 internal fun artifactCardScreenshotHeightPx(widthPx: Int, maxHeightPx: Int): Int = minOf((widthPx * 10f / 16f).roundToInt(), maxHeightPx)
 
 /**
- * web `ArtifactCardCoverFrame` (`mt-2 border-y border-line-hairline`, slock #17429): shared 8dp top
- * gap and edge-to-edge hairline rules reused by both loaded covers and loading placeholders so
+ * web `ArtifactCardCoverFrame` (`mt-2`, slock #17429; no top or bottom hairlines): shared 8dp top
+ * gap and edge-to-edge cover container reused by both loaded covers and loading placeholders so
  * heights never drift.
  */
 @Composable
 private fun ArtifactCardCoverFrame(content: @Composable () -> Unit) {
-    val hairline = RaftTheme.colors.lineHairline
     Spacer(Modifier.height(8.dp))
     RaftMessageEmbedContent {
-        Box(Modifier.fillMaxWidth().height(RaftStroke.Hairline).background(hairline))
         content()
-        Box(Modifier.fillMaxWidth().height(RaftStroke.Hairline).background(hairline))
     }
 }
 
 /**
- * web `ArtifactCardCoverPending` (slock #17429): empty 16:10 `fillMuted` box capped at [maxHeight],
- * edge to edge between hairline rules.
+ * web `ArtifactCardCoverPending` (slock #17429): empty 16:10 `fillMuted` box capped at
+ * [maxHeight], edge to edge with no top or bottom hairlines.
  */
 @Composable
 private fun ArtifactCardCoverPending(maxHeight: Dp, modifier: Modifier = Modifier) {
@@ -652,9 +648,9 @@ private fun ArtifactCardCoverPending(maxHeight: Dp, modifier: Modifier = Modifie
 }
 
 /**
- * web `ArtifactMessageCard`'s cover: edge to edge between the header and the footer, `object-cover
- * object-top` (cut from the bottom: the page's top and first screen), a `line-hairline` rule above
- * and under it; while it is read, the same box empty on `fill-muted`. At most [maxHeight] tall.
+ * web `ArtifactMessageCard`'s cover: edge to edge between the header and the footer with no top or
+ * bottom hairlines, `object-cover object-top` (cut from the bottom: the page's top and first
+ * screen); while it is read, the same box empty on `fill-muted`. At most [maxHeight] tall.
  */
 @Composable
 internal fun ArtifactCardScreenshot(view: ArtifactCardScreenshotView, maxHeight: Dp = ArtifactCardScreenshotMaxHeight) {
@@ -995,7 +991,7 @@ internal const val ArtifactMetaVersionTestTag = "artifact-card-version"
  *   kind without one), the title (2 lines), then the Settled tag. Nothing new-for-you by the title: it
  *   took a line of its own and made a card with news taller (artin via Kirby, #proj-mobile:#444).
  * - Preview: the publish check's screenshot or else the publisher's cover image
- *   ([ArtifactCardScreenshot]) edge to edge between hairlines, cut from the top, at most 192dp, 120dp
+ *   ([ArtifactCardScreenshot]) edge to edge without hairlines, cut from the top, at most 192dp, 120dp
  *   on a phone; a picture is the preview, so no excerpt beside it; else a Markdown version's excerpt
  *   ([ArtifactCardExcerpt]) 12dp in without its opening level-1 heading ([withoutLeadingTitle]), at
  *   most [maxExcerptLines] lines on a phone (4; a Server flag later, 2..8); else the description (2 lines); else nothing. The kind's facts and a
