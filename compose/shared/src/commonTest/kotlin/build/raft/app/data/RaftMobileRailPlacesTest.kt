@@ -625,10 +625,10 @@ class RaftMobileRailPlacesTest {
         assertEquals("artifacts", AppShellTabHistory().backTarget(current = "computers", roots = roots, primaryTab = "artifacts"))
         assertNull(AppShellTabHistory().backTarget(current = "artifacts", roots = roots, primaryTab = "artifacts"))
 
-        // Both Android and iOS unify on 4 place tabs + fixed Server = 5 tabs total; legacy maxPlaceTabs = 5 clamps to 4.
+        // Current default platform cap stays 4, while appShellDynamicPhoneTabKeys cleanly supports arbitrary caps (e.g. 5 places + Server).
         assertEquals(4, build.raft.app.shell.appShellPhoneMaxPlaceTabs(isAndroid = true))
         assertEquals(4, build.raft.app.shell.appShellPhoneMaxPlaceTabs(isAndroid = false))
-        val clampedFiveTabKeys =
+        val fiveTabKeys =
             appShellDynamicPhoneTabKeys(
                 enabled = true,
                 mobilePlaces = ordered,
@@ -637,17 +637,16 @@ class RaftMobileRailPlacesTest {
                 maxPlaceTabs = 5,
             )
         assertEquals(
-            listOf("artifacts", "computers", "members", "apps", AppShellServerTabKey),
-            clampedFiveTabKeys,
+            listOf("artifacts", "computers", "members", "apps", "home", AppShellServerTabKey),
+            fiveTabKeys,
         )
         assertEquals(
             listOf(
-                RaftServerMenuEntry.Home,
                 RaftServerMenuEntry.Activity,
                 RaftServerMenuEntry.Tasks,
                 RaftServerMenuEntry.Search,
             ),
-            appShellMobileServerMenuEntries(ordered, clampedFiveTabKeys, wide = false, guest = false, artifacts = true),
+            appShellMobileServerMenuEntries(ordered, fiveTabKeys, wide = false, guest = false, artifacts = true),
         )
 
         // Unfolding foldable while on a promoted phone page hands off to the wide rail's inline page.
