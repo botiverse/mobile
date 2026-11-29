@@ -1,14 +1,16 @@
 package build.raft.app
 
 import build.raft.app.thread.SheetCompactMaxFraction
+import build.raft.app.thread.SheetExitMillis
 import build.raft.app.thread.SheetExpandedFraction
 import build.raft.app.thread.SheetFullFraction
+import build.raft.app.thread.SheetSpatialSpringDampingRatio
+import build.raft.app.thread.SheetSpatialSpringStiffness
 import build.raft.app.thread.ThreadMessageSheetSettle
-import build.raft.app.thread.ThreadMessageSheetTapConfirmMillis
 import build.raft.app.thread.threadMessageActionSheetNaturalContentHeightDp
 import build.raft.app.thread.threadMessageSheetDetentHeights
+import build.raft.app.thread.threadMessageSheetExtentVelocity
 import build.raft.app.thread.threadMessageSheetSettle
-import build.raft.app.thread.threadMessageSheetTapConfirmDelayMillis
 import build.raft.app.thread.threadMessageUsesBottomSheet
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -207,48 +209,16 @@ class ThreadMessageActionSheetTest {
     }
 
     @Test
-    fun tapConfirmDelayHoldsBrieflyForDismissingActionsAndSkipsInPlaceOrReducedMotion() {
-        assertEquals(
-            ThreadMessageSheetTapConfirmMillis,
-            threadMessageSheetTapConfirmDelayMillis(
-                dismissOnSelect = true,
-                staysInSheet = false,
-                reducedMotion = false,
-            ),
-        )
-        assertEquals(
-            0L,
-            threadMessageSheetTapConfirmDelayMillis(
-                dismissOnSelect = false,
-                staysInSheet = false,
-                reducedMotion = false,
-            ),
-        )
-        assertEquals(
-            0L,
-            threadMessageSheetTapConfirmDelayMillis(
-                dismissOnSelect = true,
-                staysInSheet = true,
-                reducedMotion = false,
-            ),
-        )
-        assertEquals(
-            0L,
-            threadMessageSheetTapConfirmDelayMillis(
-                dismissOnSelect = true,
-                staysInSheet = false,
-                reducedMotion = true,
-            ),
-        )
-        assertEquals(
-            0L,
-            threadMessageSheetTapConfirmDelayMillis(
-                dismissOnSelect = true,
-                staysInSheet = false,
-                reducedMotion = false,
-                confirmDelayMillis = 0L,
-            ),
-        )
+    fun motionSpecsMatchMaterialDesign3CriticallyDampedSpringAndFastExit() {
+        // M3 standard fast-spatial spring: critically damped (no overshoot) and snappy stiffness.
+        assertEquals(1.0f, SheetSpatialSpringDampingRatio)
+        assertEquals(1400f, SheetSpatialSpringStiffness)
+        // M3 short3 accelerated exit (150ms) is brisk and never drags.
+        assertEquals(150, SheetExitMillis)
+        // Downward pointer velocity (> 0) shrinks extent (< 0); upward fling (< 0) expands extent (> 0).
+        assertEquals(-1200f, threadMessageSheetExtentVelocity(velocityDown = 1200f))
+        assertEquals(1200f, threadMessageSheetExtentVelocity(velocityDown = -1200f))
+        assertEquals(0f, threadMessageSheetExtentVelocity(velocityDown = 0f))
     }
 
     @Test

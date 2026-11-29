@@ -15,6 +15,7 @@ import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -33,7 +34,6 @@ import build.raft.app.thread.ThreadMessageActionSheetTag
 import build.raft.app.thread.ThreadMessageLinkMenuItem
 import build.raft.app.thread.ThreadMessageLinkMenuSection
 import build.raft.app.thread.ThreadMessageSheetRowPressedKey
-import build.raft.app.thread.ThreadMessageSheetTapConfirmMillis
 import build.raft.app.thread.threadMessageLinkMenuActions
 import build.raft.app.thread.toThreadReplyMetadata
 import kotlin.test.AfterTest
@@ -55,9 +55,9 @@ import org.robolectric.annotation.GraphicsMode
  *   oversized menus at 66%).
  * - Action rows show immediate touch-down press feedback on frame 0 (no 100ms scroll delay) and
  *   clear immediately when dragged past touchSlop so scrolling never sticks a highlight.
- * - Quick taps fire haptic feedback, latch the press highlight across the brief confirmation
- *   window, block rapid duplicate/cross-row taps, and execute once after confirmation (or
- *   immediately when reduced motion is enabled or the action morphs in-place inside the sheet).
+ * - Quick taps follow Material Design 3 / Apple HIG rules: fire tactile haptic feedback and
+ *   execute the action immediately with 0ms post-release delay, while synchronously blocking
+ *   duplicate dismiss taps and supporting in-place Select text morphs cleanly.
  */
 @OptIn(ExperimentalTestApi::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -273,7 +273,7 @@ class ThreadMessageActionSheetUiTest {
         }
 
     @Test
-    fun quickTapFiresHapticLatchesHighlightBlocksDuplicateTapsAndExecutesAfterConfirmWindow() =
+    fun quickTapFiresHapticExecutesImmediatelyWithZeroDelayAndBlocksDuplicateDismissTaps() =
         runRobolectricComposeUiTest {
             var copyClicks = 0
             var forwardClicks = 0
@@ -325,33 +325,27 @@ class ThreadMessageActionSheetUiTest {
             }
             advance(300)
 
-            // Quick tap on Copy Markdown: haptic fires immediately, row stays visibly latched during the 75ms window.
+            // Quick tap on Copy Markdown: haptic AND action execute immediately (0ms post-release delay).
             rowNode("Copy Markdown").performClick()
             advance(16)
             assertEquals(listOf(HapticFeedbackType.TextHandleMove), haptics, "tap must fire tactile haptic tick")
-            assertTrue(rowPressed("Copy Markdown"), "tapped row must stay latched during confirmation window")
-            assertEquals(0, copyClicks, "dismissing action waits for brief visual confirmation flash")
+            assertEquals(1, copyClicks, "dismissing action must execute immediately on release with 0ms delay")
+            assertFalse(rowPressed("Copy Markdown"), "row must not stay stuck highlighted after release")
 
-            // Rapid second tap on same row and another row during the confirmation window are ignored.
+            // Rapid second tap on same row or another row before sheet unmount is synchronously ignored.
             rowNode("Copy Markdown").performClick()
             rowNode("Forward").performClick()
             advance(16)
-            assertEquals(1, haptics.size, "duplicate taps during confirm window must not re-fire haptic")
-            assertFalse(rowPressed("Forward"), "second row must not highlight while first tap confirms")
-
-            // Once confirmation window elapses, Copy Markdown fires exactly once and Forward never fires.
-            advance(ThreadMessageSheetTapConfirmMillis + 25L)
-            assertEquals(1, copyClicks, "confirmed action must execute once")
+            assertEquals(1, haptics.size, "duplicate taps after dismiss dispatch must not re-fire haptic")
+            assertEquals(1, copyClicks, "action must execute strictly once")
             assertEquals(0, forwardClicks, "guarded cross-row tap must not execute")
-            assertFalse(rowPressed("Copy Markdown"), "latch clears cleanly after action execution")
         }
 
     @Test
-    fun reducedMotionAndInPlaceSelectTextExecuteImmediatelyWithoutDelay() =
+    fun inPlaceSelectTextMorphsImmediatelyWithoutLockingSheet() =
         runRobolectricComposeUiTest {
-            var copyClicks = 0
             var selectTextOpened = 0
-            var reducedMotion by mutableStateOf(true)
+            var copyClicks = 0
             mainClock.autoAdvance = false
 
             setContent {
@@ -385,25 +379,22 @@ class ThreadMessageActionSheetUiTest {
                     onCancel = {},
                     onDelete = {},
                     onSelectTextOpened = { selectTextOpened++ },
-                    reducedMotionOverride = reducedMotion,
+                    reducedMotionOverride = false,
                 )
             }
-            advance(32)
+            advance(300)
 
-            // Reduced motion: Copy Markdown fires immediately with 0ms delay.
-            rowNode("Copy Markdown").performClick()
-            advance(16)
-            assertEquals(1, copyClicks, "reduced motion skips confirmation delay")
-
-            // Normal motion + in-place sheet morph (Select text): opens immediately without confirmation delay.
-            runOnUiThread {
-                reducedMotion = false
-                Snapshot.sendApplyNotifications()
-            }
-            advance(32)
             rowNode("Select text").performClick()
             advance(16)
-            assertEquals(1, selectTextOpened, "in-place Select text morph must not wait for dismiss delay")
+            assertEquals(1, selectTextOpened, "in-place Select text morph must fire immediately")
             onNodeWithTag(ThreadMessageActionSheetSelectTextTag).assertIsDisplayed()
+
+            // Return to Actions and verify subsequent actions remain completely unlocked.
+            onNode(hasClickAction() and hasContentDescription("Back")).performClick()
+            advance(300)
+            onNodeWithTag(ThreadMessageActionSheetTag).assertIsDisplayed()
+            rowNode("Copy Markdown").performClick()
+            advance(16)
+            assertEquals(1, copyClicks, "returning from Select text must leave actions unlocked")
         }
 }
