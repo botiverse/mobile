@@ -5250,6 +5250,9 @@
     <string name="rail_places_more">더 보기</string>
     <string name="rail_places_more_places">항목 더 보기</string>
     <string name="rail_places_removed">내비게이션 바에서 ‘%1$s’ 항목을 제거했어요</string>
+    <string name="rail_places_remove">내비게이션 바에서 제거</string>
+    <string name="rail_places_app_details">앱 상세 정보</string>
+    <string name="mobile_app_tab_back_to_home">%1$s 홈 페이지로 돌아가기</string>
     <string name="rail_places_search_stays_first">검색은 항상 맨 앞에 있어요</string>
     <string name="rail_places_kept_stay_on_rail">채팅과 활동은 내비게이션 바에 항상 표시돼요</string>
     <string name="rail_places_drag_added">내비게이션 바에 ‘%1$s’ 항목을 추가했어요.</string>

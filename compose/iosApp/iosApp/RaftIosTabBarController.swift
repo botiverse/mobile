@@ -99,6 +99,8 @@ final class RaftIosTabBarController: UIViewController {
     private var systemTabs: AnyObject?
     private var serverAvatarSource: RaftNativeTabBarAvatar?
     private var serverAvatarImage: UIImage?
+    private var appAvatarSources: [String: RaftNativeTabBarAvatar] = [:]
+    private var appAvatarImages: [String: UIImage] = [:]
     /// Whether a touch at a point in [content]'s view is on content that keeps its touches from
     /// edge back gestures (the app rail; Kotlin `RaftIosPage.keepsEdgeTouches`).
     private let keepsEdgeTouches: (CGPoint) -> Bool
@@ -237,13 +239,14 @@ final class RaftIosTabBarController: UIViewController {
             )
         }
         let keys = specs.map(\.key)
+        let appImages = appAvatars(for: state.items)
         if #available(iOS 26.0, *) {
             // The system tabs; the server tab is a UISearchTab, UIKit's own round glass button.
             let tabs = (systemTabs as? RaftIosSystemTabs) ?? RaftIosSystemTabs()
             systemTabs = tabs
             let panelKey = specs.first(where: \.opensPanel)?.key
             let avatar = panelKey.flatMap { key in state.items.first { $0.key == key }?.avatar }
-            tabs.apply(specs, panelImage: serverAvatar(avatar), to: systemTabBarController)
+            tabs.apply(specs, panelImage: serverAvatar(avatar), appImages: appImages, to: systemTabBarController)
             tabs.select(state.selectedKey, in: systemTabBarController)
             applyVisibility(state.visible && !keys.isEmpty, animated: view.window != nil)
             return
@@ -260,7 +263,7 @@ final class RaftIosTabBarController: UIViewController {
             systemTabBarController.setViewControllers(controllers, animated: false)
         }
         for spec in specs {
-            slotsByKey[spec.key]?.apply(spec)
+            slotsByKey[spec.key]?.apply(spec, appImage: appImages[spec.key])
         }
         if let index = RaftIosTabBarItemMapping.selectedIndex(of: state.selectedKey, in: keys),
            systemTabBarController.selectedIndex != index {
@@ -269,17 +272,41 @@ final class RaftIosTabBarController: UIViewController {
         applyVisibility(state.visible && !keys.isEmpty, animated: view.window != nil)
     }
 
+    /// Decodes a shared ARGB avatar payload into a UIImage.
+    private static func decodeAvatar(_ avatar: RaftNativeTabBarAvatar) -> UIImage? {
+        let count = Int(avatar.argb.size)
+        let pixels = (0..<count).map { avatar.argb.get(index: Int32($0)) }
+        return RaftIosServerAvatarImage.image(argb: pixels, width: Int(avatar.width), height: Int(avatar.height))
+    }
+
     /// The server's decoded avatar, converted once per published image.
     private func serverAvatar(_ avatar: RaftNativeTabBarAvatar?) -> UIImage? {
         if avatar !== serverAvatarSource {
             serverAvatarSource = avatar
-            serverAvatarImage = avatar.flatMap { avatar in
-                let count = Int(avatar.argb.size)
-                let pixels = (0..<count).map { avatar.argb.get(index: Int32($0)) }
-                return RaftIosServerAvatarImage.image(argb: pixels, width: Int(avatar.width), height: Int(avatar.height))
-            }
+            serverAvatarImage = avatar.flatMap(Self.decodeAvatar)
         }
         return serverAvatarImage
+    }
+
+    /// Decoded App icons keyed by `app:<clientId>`, converted once per published image.
+    private func appAvatars(for items: [RaftNativeTabBarItem]) -> [String: UIImage] {
+        var activeKeys = Set<String>()
+        for item in items where item.isAppPlace {
+            activeKeys.insert(item.key)
+            let incoming = item.avatar
+            if incoming !== appAvatarSources[item.key] {
+                if let incoming = incoming {
+                    appAvatarSources[item.key] = incoming
+                    appAvatarImages[item.key] = Self.decodeAvatar(incoming)
+                } else {
+                    appAvatarSources.removeValue(forKey: item.key)
+                    appAvatarImages.removeValue(forKey: item.key)
+                }
+            }
+        }
+        appAvatarSources = appAvatarSources.filter { activeKeys.contains($0.key) }
+        appAvatarImages = appAvatarImages.filter { activeKeys.contains($0.key) }
+        return appAvatarImages
     }
 
     private func applyVisibility(_ visible: Bool, animated: Bool) {
@@ -389,7 +416,8 @@ private extension RaftIosTabBarItemSpec {
             imageAssetName: item.imageAssetName,
             opensPanel: item.opensPanel,
             accessibilityLabel: item.accessibilityLabel,
-            avatarFallbackLabel: item.avatarFallbackLabel
+            avatarFallbackLabel: item.avatarFallbackLabel,
+            isAppPlace: item.isAppPlace
         )
     }
 }
@@ -493,7 +521,7 @@ private final class RaftIosTabSlotViewController: UIViewController {
         self.view = view
     }
 
-    func apply(_ spec: RaftIosTabBarItemSpec) {
+    func apply(_ spec: RaftIosTabBarItemSpec, appImage: UIImage? = nil) {
         searchAction = spec.searchAction
         let item: UITabBarItem = tabBarItem
         if item.title != spec.title {
@@ -501,37 +529,19 @@ private final class RaftIosTabSlotViewController: UIViewController {
         }
         item.accessibilityLabel = spec.accessibilityLabel ?? spec.title
         item.accessibilityIdentifier = "raft-tab-\(spec.key)"
-        // The web's Lucide glyph (template asset, tinted by the bar) when the app ships it;
-        // Lucide has no filled variants, so selection is the tint alone. SF Symbols otherwise.
-        if let assetName = spec.imageAssetName,
-           let asset = UIImage(named: assetName)?.withRenderingMode(.alwaysTemplate) {
-            item.image = asset
-            item.selectedImage = asset
-        } else {
-            item.image = Self.symbol(RaftIosTabBarItemMapping.imageNameCandidates(preferred: spec.systemImageName))
-            item.selectedImage = Self.symbol(
-                RaftIosTabBarItemMapping.imageNameCandidates(
-                    preferred: spec.selectedSystemImageName,
-                    fallback: spec.systemImageName
-                )
-            )
-        }
-        // The system badge, counts only (a dot's count comes from shared; see the spec).
-        if item.badgeValue != spec.badgeValue {
-            item.badgeValue = spec.badgeValue
+        // Third-party App tabs draw their original-color rounded-square logo when loaded;
+        // built-in tabs (and App tabs before their logo loads) draw Lucide or SF Symbols.
+        let images = RaftIosTabIcon.images(for: spec, appImage: spec.isAppPlace ? appImage : nil)
+        item.image = images.normal
+        item.selectedImage = images.selected
+        // The system badge, counts only (a dot's count comes from shared; App tabs never badge).
+        let badge = spec.isAppPlace ? nil : spec.badgeValue
+        if item.badgeValue != badge {
+            item.badgeValue = badge
         }
         if item.isEnabled != spec.enabled {
             item.isEnabled = spec.enabled
         }
-    }
-
-    private static func symbol(_ names: [String]) -> UIImage? {
-        for name in names {
-            if let image = UIImage(systemName: name) {
-                return image
-            }
-        }
-        return nil
     }
 }
 

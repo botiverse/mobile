@@ -2,9 +2,11 @@ package build.raft.app.shell
 
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftServerSwitcherItem
+import build.raft.app.data.RaftRailAppPlacePrefix
 import build.raft.app.data.isAppUpdateHomeNotificationId
 import build.raft.app.data.raftComputerAttentionPairs
 import build.raft.app.data.raftComputerAttentionUnseen
+import build.raft.app.data.raftRailAppPlaceClientId
 import build.raft.app.homeHeaderServerIdentity
 import build.raft.app.homeServerSwitcherBadgePresentation
 import build.raft.app.homeServerSwitcherHasOtherUnread
@@ -79,6 +81,7 @@ internal fun appShellIsMoreChildTab(
     tab: String,
     phoneTabKeys: List<String> = AppShellPhoneBottomBarKeys,
 ): Boolean {
+    if (raftRailAppPlaceClientId(tab) != null) return false
     val retained = retainedAppShellSelectedTab(tab)
     if (retained == AppShellServerTabKey) return true
     if (retained in phoneTabKeys) return false
@@ -89,7 +92,15 @@ internal fun appShellIsMoreChildTab(
 internal fun appShellPhoneBottomBarSelectedKey(
     selectedTab: String,
     phoneTabKeys: List<String> = AppShellPhoneBottomBarKeys,
+    activeAppTabKey: String? = null,
+    clearSelection: Boolean = false,
 ): String {
+    if (clearSelection) return ""
+    if (activeAppTabKey != null) {
+        val canonical =
+            raftRailAppPlaceClientId(activeAppTabKey)?.let { "$RaftRailAppPlacePrefix$it" } ?: activeAppTabKey
+        return if (canonical in phoneTabKeys) canonical else ""
+    }
     val tab = retainedAppShellSelectedTab(selectedTab)
     if (tab == "dms") return tab
     if (tab in phoneTabKeys && tab != AppShellServerTabKey) return tab
@@ -136,6 +147,8 @@ internal fun appShellServerPageOrigin(
     currentOrigin: String?,
     phoneTabKeys: List<String> = AppShellPhoneBottomBarKeys,
 ): String? {
+    val appKey = raftRailAppPlaceClientId(selectedTab)?.let { "$RaftRailAppPlacePrefix$it" }
+    if (appKey != null) return appKey
     val tab = retainedAppShellSelectedTab(selectedTab)
     return if (appShellIsMoreChildTab(tab, phoneTabKeys)) currentOrigin else tab
 }

@@ -5483,6 +5483,9 @@
     <string name="rail_places_more">その他</string>
     <string name="rail_places_more_places">その他の場所</string>
     <string name="rail_places_removed">%1$s をナビゲーションバーから削除しました</string>
+    <string name="rail_places_remove">ナビゲーションバーから削除</string>
+    <string name="rail_places_app_details">アプリの詳細</string>
+    <string name="mobile_app_tab_back_to_home">%1$s のホームページに戻る</string>
     <string name="rail_places_search_stays_first">検索は常に先頭に表示されます</string>
     <string name="rail_places_kept_stay_on_rail">チャットとアクティビティはナビゲーションバーに残ります</string>
     <string name="rail_places_drag_added">%1$s をナビゲーションバーに追加しました。</string>

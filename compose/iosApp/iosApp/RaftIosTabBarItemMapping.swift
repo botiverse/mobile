@@ -25,6 +25,8 @@ struct RaftIosTabBarItemSpec: Equatable {
     let accessibilityLabel: String?
     /// The server's initial for the ink tile when there is no avatar image.
     let avatarFallbackLabel: String?
+    /// True when this tab is a third-party installed Raft App (`app:<clientId>`).
+    let isAppPlace: Bool
 
     init(
         key: String,
@@ -37,19 +39,21 @@ struct RaftIosTabBarItemSpec: Equatable {
         imageAssetName: String? = nil,
         opensPanel: Bool = false,
         accessibilityLabel: String? = nil,
-        avatarFallbackLabel: String? = nil
+        avatarFallbackLabel: String? = nil,
+        isAppPlace: Bool = false
     ) {
         self.key = key
         self.title = title
         self.systemImageName = systemImageName
         self.selectedSystemImageName = selectedSystemImageName
-        self.badgeValue = RaftIosTabBarItemMapping.badgeValue(fromShared: badgeValue)
+        self.badgeValue = isAppPlace ? nil : RaftIosTabBarItemMapping.badgeValue(fromShared: badgeValue)
         self.enabled = enabled
         self.searchAction = searchAction
         self.imageAssetName = imageAssetName
         self.opensPanel = opensPanel
         self.accessibilityLabel = accessibilityLabel
         self.avatarFallbackLabel = avatarFallbackLabel
+        self.isAppPlace = isAppPlace
     }
 }
 
@@ -243,10 +247,47 @@ enum RaftIosServerAvatarImage {
     }
 }
 
-/// A tab's icon: the web's Lucide glyph (template asset, tinted by the bar) when the app ships
+/// A third-party App tab's icon: its registered logo clipped to a crisp 24pt rounded square
+/// rendered in original color (`.alwaysOriginal`) so colored App logos stay colored on the
+/// iOS tab bar (matching `RaftConnectedAppLogo` and Kirby v10 §5).
+enum RaftIosAppTabIcon {
+    static let size: CGFloat = 24
+    static let cornerRadius: CGFloat = 6
+
+    static func roundedSquare(
+        _ source: UIImage,
+        size: CGFloat = Self.size,
+        cornerRadius: CGFloat = Self.cornerRadius
+    ) -> UIImage? {
+        guard size > 0, source.size.width > 0, source.size.height > 0 else { return nil }
+        let canvas = CGSize(width: size, height: size)
+        let bounds = CGRect(origin: .zero, size: canvas)
+        return UIGraphicsImageRenderer(size: canvas).image { _ in
+            UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius).addClip()
+            let scale = max(size / source.size.width, size / source.size.height)
+            let drawn = CGSize(width: source.size.width * scale, height: source.size.height * scale)
+            source.draw(in: CGRect(
+                x: (size - drawn.width) / 2,
+                y: (size - drawn.height) / 2,
+                width: drawn.width,
+                height: drawn.height
+            ))
+        }.withRenderingMode(.alwaysOriginal)
+    }
+}
+
+/// A tab's icon: for third-party App tabs, the App's original-color rounded-square logo when
+/// loaded; otherwise the web's Lucide glyph (template asset, tinted by the bar) when the app ships
 /// it, SF Symbols otherwise. Lucide has no filled variants, so selection is the tint alone.
 enum RaftIosTabIcon {
-    static func images(for spec: RaftIosTabBarItemSpec) -> (normal: UIImage?, selected: UIImage?) {
+    static func images(
+        for spec: RaftIosTabBarItemSpec,
+        appImage: UIImage? = nil
+    ) -> (normal: UIImage?, selected: UIImage?) {
+        if spec.isAppPlace, let appImage = appImage,
+           let rendered = RaftIosAppTabIcon.roundedSquare(appImage) {
+            return (rendered, rendered)
+        }
         if let assetName = spec.imageAssetName,
            let asset = UIImage(named: assetName)?.withRenderingMode(.alwaysTemplate) {
             return (asset, asset)
@@ -297,13 +338,18 @@ final class RaftIosSystemTabs {
     }
 
     /// Builds or updates [controller]'s tabs from [specs]; [panelImage] is the server's avatar
-    /// (nil = its initial tile).
+    /// (nil = its initial tile) and [appImages] maps `app:<clientId>` keys to decoded App logos.
     ///
     /// The server's UISearchTab is never changed in place: setting its title or image while the
     /// bar is not on screen leaves the bar's titles shrunk and truncated (iOS 26.5; CI probe).
     /// It is created configured, and replaced by a new one when its name or avatar changes.
     /// Page tabs are created with their icon and updated in place.
-    func apply(_ specs: [RaftIosTabBarItemSpec], panelImage: UIImage?, to controller: UITabBarController) {
+    func apply(
+        _ specs: [RaftIosTabBarItemSpec],
+        panelImage: UIImage?,
+        appImages: [String: UIImage] = [:],
+        to controller: UITabBarController
+    ) {
         let nextKeys = specs.map(\.key)
         var replace = nextKeys != keys
         for spec in specs {
@@ -347,12 +393,13 @@ final class RaftIosSystemTabs {
                     return existing
                 }
                 // A page tab gets its icon at creation: the bar lays the title out around it.
-                let tab = UITab(title: spec.title, image: RaftIosTabIcon.images(for: spec).normal, identifier: key) { _ in
+                let appImage = spec.isAppPlace ? appImages[key] : nil
+                let tab = UITab(title: spec.title, image: RaftIosTabIcon.images(for: spec, appImage: appImage).normal, identifier: key) { _ in
                     make(key)
                 }
                 tab.accessibilityLabel = spec.accessibilityLabel ?? spec.title
-                tab.badgeValue = spec.badgeValue
-                imageSourceByKey[key] = Self.imageSource(spec)
+                tab.badgeValue = spec.isAppPlace ? nil : spec.badgeValue
+                imageSourceByKey[key] = Self.imageSource(spec, appImage)
                 next[key] = tab
                 return tab
             }
@@ -366,12 +413,14 @@ final class RaftIosSystemTabs {
             if tab.title != spec.title { tab.title = spec.title }
             let label = spec.accessibilityLabel ?? spec.title
             if tab.accessibilityLabel != label { tab.accessibilityLabel = label }
-            let source = Self.imageSource(spec)
+            let appImage = spec.isAppPlace ? appImages[spec.key] : nil
+            let source = Self.imageSource(spec, appImage)
             if imageSourceByKey[spec.key] != source {
                 imageSourceByKey[spec.key] = source
-                tab.image = RaftIosTabIcon.images(for: spec).normal
+                tab.image = RaftIosTabIcon.images(for: spec, appImage: appImage).normal
             }
-            if tab.badgeValue != spec.badgeValue { tab.badgeValue = spec.badgeValue }
+            let badge = spec.isAppPlace ? nil : spec.badgeValue
+            if tab.badgeValue != badge { tab.badgeValue = badge }
         }
     }
 
@@ -381,8 +430,9 @@ final class RaftIosSystemTabs {
         return "\(spec.title)|\(spec.accessibilityLabel ?? "")|\(picture)"
     }
 
-    private static func imageSource(_ spec: RaftIosTabBarItemSpec) -> String {
-        "\(spec.imageAssetName ?? "")|\(spec.systemImageName)"
+    private static func imageSource(_ spec: RaftIosTabBarItemSpec, _ appImage: UIImage?) -> String {
+        let appPart = spec.isAppPlace ? (appImage.map { "app:\(ObjectIdentifier($0).hashValue)" } ?? "app:none") : ""
+        return "\(spec.imageAssetName ?? "")|\(spec.systemImageName)|\(appPart)"
     }
 
     /// Shows [key] as the selected page tab (programmatic: the delegate is not asked).

@@ -91,10 +91,12 @@ data class RaftNativeTabBarItem(
     val opensPanel: Boolean = false,
     /** Screen-reader label; null = [title]. */
     val accessibilityLabel: String? = null,
-    /** The server's avatar, loaded by the app's image loader; null = not loaded or none. */
+    /** The server's avatar or App tab icon, loaded by the app's image loader; null = not loaded or none. */
     val avatar: RaftNativeTabBarAvatar? = null,
     /** The server's initial for the app's ink tile when [avatar] is null. */
     val avatarFallbackLabel: String? = null,
+    /** True when this tab represents a third-party installed Raft App (`app:<clientId>`). */
+    val isAppPlace: Boolean = false,
 )
 
 /**
@@ -105,6 +107,9 @@ class RaftNativeTabBarAvatar(val width: Int, val height: Int, val argb: IntArray
 
 /** Decode bound (px) for the iOS 26 server button's avatar: a 40pt circle at 3x, rounded up. */
 internal const val RaftNativeTabBarAvatarDecodePx = 128
+
+/** Decode bound (px) for a third-party App tab icon: a 24pt rounded square at 3x, rounded up. */
+internal const val RaftNativeTabBarAppIconDecodePx = 96
 
 /** Largest avatar handed to the host; a larger decode keeps the initial tile instead. */
 internal const val RaftNativeTabBarAvatarMaxPixels = 512 * 512
@@ -357,7 +362,33 @@ internal fun RaftNativeTabBarPublisher(
     val avatarModel = avatarSource?.let { raftAvatarImageCandidates(it, apiBaseUrl).firstOrNull() }
     val avatarBitmap = rememberAsyncImageBitmap(avatarModel, RaftNativeTabBarAvatarDecodePx)
     val avatar = remember(avatarBitmap) { avatarBitmap?.let(::raftNativeTabBarAvatar) }
-    val state = remember(items, avatar) { raftNativeTabBarState(items, visible = true, panelAvatar = avatar) }
+    // Registered icons for third-party App tabs on the bottom bar (`tab_bar_apps_v0`), decoded via
+    // the shared image loader and bridged as ARGB bitmaps so iOS renders original-color logos.
+    val appAvatars = LinkedHashMap<String, RaftNativeTabBarAvatar>()
+    for (item in items) {
+        if (item.isAppPlace) {
+            androidx.compose.runtime.key("native-tab-app-icon:${item.key}") {
+                val model =
+                    item.avatarSource?.let { source ->
+                        raftAvatarImageCandidates(source, apiBaseUrl).firstOrNull()
+                    }
+                val bitmap = rememberAsyncImageBitmap(model, RaftNativeTabBarAppIconDecodePx)
+                val decoded = remember(bitmap) { bitmap?.let(::raftNativeTabBarAvatar) }
+                if (decoded != null) {
+                    appAvatars[item.key] = decoded
+                }
+            }
+        }
+    }
+    val state =
+        remember(items, avatar, appAvatars.toMap()) {
+            raftNativeTabBarState(
+                items = items,
+                visible = true,
+                panelAvatar = avatar,
+                appAvatars = appAvatars.toMap(),
+            )
+        }
     DisposableEffect(bridge, state) {
         bridge.publish(token, state, selectHandler)
         onDispose { }
@@ -371,10 +402,17 @@ internal fun raftNativeTabBarState(
     items: List<RaftBottomTabItemPayload>,
     visible: Boolean,
     panelAvatar: RaftNativeTabBarAvatar? = null,
+    appAvatars: Map<String, RaftNativeTabBarAvatar> = emptyMap(),
 ): RaftNativeTabBarState =
     RaftNativeTabBarState(
         items = items.map { item ->
-            raftNativeTabBarItem(item).let { if (item.opensPanel) it.copy(avatar = panelAvatar) else it }
+            raftNativeTabBarItem(item).let { mapped ->
+                when {
+                    item.opensPanel -> mapped.copy(avatar = panelAvatar)
+                    item.isAppPlace -> mapped.copy(avatar = appAvatars[item.key])
+                    else -> mapped
+                }
+            }
         },
         selectedKey = items.firstOrNull { it.selected }?.key,
         visible = visible,
@@ -383,20 +421,27 @@ internal fun raftNativeTabBarState(
 internal fun raftNativeTabBarItem(item: RaftBottomTabItemPayload): RaftNativeTabBarItem {
     val symbol = raftNativeTabBarSymbol(item.iconName)
     // UIKit has no small-dot badge: a dot with a known count shows the count, the native way.
-    val badgeCount = item.badgeCount.takeIf { it > 0 } ?: item.nativeBadgeCount.coerceAtLeast(0)
+    // Third-party App tabs never show unread counts or attention dots (Kirby v10 §5).
+    val badgeCount =
+        if (item.isAppPlace) {
+            0
+        } else {
+            item.badgeCount.takeIf { it > 0 } ?: item.nativeBadgeCount.coerceAtLeast(0)
+        }
     return RaftNativeTabBarItem(
         key = item.key,
         title = item.label,
         systemImageName = symbol.name,
         selectedSystemImageName = symbol.selectedName,
         badgeCount = badgeCount,
-        badgeValue = raftNativeTabBarBadgeValue(badgeCount),
+        badgeValue = if (item.isAppPlace) null else raftNativeTabBarBadgeValue(badgeCount),
         enabled = item.enabled,
-        attentionDot = item.attentionDot && badgeCount == 0,
+        attentionDot = !item.isAppPlace && item.attentionDot && badgeCount == 0,
         imageAssetName = raftNativeTabBarImageAssetName(item.iconName),
         opensPanel = item.opensPanel,
         accessibilityLabel = item.accessibilityLabel?.takeIf { it.isNotBlank() },
         avatarFallbackLabel = item.avatarFallbackLabel?.takeIf { it.isNotBlank() },
+        isAppPlace = item.isAppPlace,
     )
 }
 

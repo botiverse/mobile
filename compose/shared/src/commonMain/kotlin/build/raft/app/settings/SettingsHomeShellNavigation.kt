@@ -165,9 +165,19 @@ internal fun appShellPhoneBottomTabs(
     /** Usable App places indexed by canonical `app:<clientId>` key when `tab_bar_apps_v0` is ON. */
     appPlacesByKey: Map<String, RaftRailPlaceApp> = emptyMap(),
     resolveAppIconUrl: (String?) -> String? = { it },
+    /** Active top-level `app:<clientId>` tab key when `tab_bar_apps_v0` is ON, or null. */
+    activeAppTabKey: String? = null,
+    /** Clears tab selection on the phone bar (e.g. uninstalled active App empty state). */
+    clearSelection: Boolean = false,
 ): List<RaftBottomTabItemPayload> =
     appShellBottomTabs(
-        selectedKey = appShellPhoneBottomBarSelectedKey(selectedTab, orderedTabKeys),
+        selectedKey =
+            appShellPhoneBottomBarSelectedKey(
+                selectedTab = selectedTab,
+                phoneTabKeys = orderedTabKeys,
+                activeAppTabKey = activeAppTabKey,
+                clearSelection = clearSelection,
+            ),
         orderedTabKeys = orderedTabKeys,
         activityUnreadCount = activityUnreadCount,
         moreAttention = moreAttention,
