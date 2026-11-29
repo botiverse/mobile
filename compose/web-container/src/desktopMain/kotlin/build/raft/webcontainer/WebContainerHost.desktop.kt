@@ -59,26 +59,28 @@ internal actual fun WebContainerPlatformHost(
 
     val coroutineScope = rememberCoroutineScope()
     val normalizedKeepAliveKey = config.keepAliveKey?.trim()?.takeIf { it.isNotEmpty() }
+    val keepAliveEnabled = normalizedKeepAliveKey != null
     val sessionKey =
         remember(
-            normalizedKeepAliveKey,
-            config.url.takeIf { normalizedKeepAliveKey == null },
+            keepAliveEnabled,
+            config.url.takeUnless { keepAliveEnabled },
             config.isolationScope,
             config.isDarkTheme,
             config.allowScripts,
             config.navigationPolicy,
             config.jsbPolicy,
-            config.documentStartScripts,
+            config.documentStartScripts.takeUnless { keepAliveEnabled },
             config.offlineBundle,
         ) {
             listOf(
-                normalizedKeepAliveKey ?: config.url,
+                keepAliveEnabled,
+                config.url.takeUnless { keepAliveEnabled },
                 config.isolationScope,
                 config.isDarkTheme,
                 config.allowScripts,
                 config.navigationPolicy,
                 config.jsbPolicy,
-                config.documentStartScripts,
+                config.documentStartScripts.takeUnless { keepAliveEnabled },
                 config.offlineBundle,
             )
         }
@@ -141,10 +143,8 @@ internal actual fun WebContainerPlatformHost(
         LaunchedEffect(host, displayAllowed) {
             host.setDisplayAllowed(displayAllowed)
         }
-        LaunchedEffect(host, config.url) {
-            if (host.isStarted) {
-                host.applyUrlChangeIfNeeded(config)
-            }
+        LaunchedEffect(host, config.url, config.keepAliveKey, config.navigationPolicy) {
+            host.applyConfigUpdate(config)
         }
 
         val nativeComponent = host.component

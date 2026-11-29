@@ -133,9 +133,10 @@ class WebContainerDesktopKeepAliveTest {
                 nowMs = { nowMs },
             )
         host.start()
-        callbacks!!.onLoadStarted(config.url)
-        callbacks!!.onLoadCommit(config.url)
-        callbacks!!.onLoadFinished(config.url)
+        val cb = requireNotNull(callbacks)
+        cb.onLoadStarted(config.url)
+        cb.onLoadCommit(config.url)
+        cb.onLoadFinished(config.url)
         assertEquals(listOf(true), session.visibilityHistory)
 
         // Park when page disposes -> hides native WKWebView without disposing it.
@@ -201,9 +202,10 @@ class WebContainerDesktopKeepAliveTest {
         assertFalse(WebContainerDesktopKeepAlive.prewarm(config = warmConfig, engine = engine, scope = this))
 
         // Background warm load finishes while hidden.
-        callbacks!!.onLoadStarted(warmConfig.url)
-        callbacks!!.onLoadCommit(warmConfig.url)
-        callbacks!!.onLoadFinished(warmConfig.url)
+        val cb = requireNotNull(callbacks)
+        cb.onLoadStarted(warmConfig.url)
+        cb.onLoadCommit(warmConfig.url)
+        cb.onLoadFinished(warmConfig.url)
         assertTrue(session.visibilityHistory.none { it })
         assertTrue(WebContainerDesktopKeepAlive.keptDocument(prewarmKey)!!.loaded)
         assertTrue(WebContainerDesktopKeepAlive.hasAnyWithPrefix("artifact|origin|u1|s1|"))
@@ -250,17 +252,18 @@ class WebContainerDesktopKeepAliveTest {
         val evilOrigin = parseWebContainerOrigin("https://evil.example")!!
 
         // Still loading -> fail closed.
-        callbacks!!.onLoadStarted(cfg.url)
+        val cb = requireNotNull(callbacks)
+        cb.onLoadStarted(cfg.url)
         assertFalse(WebContainerDesktopKeepAlive.evaluateInKept(key, raftOrigin, "1+1"))
 
         // Finished -> wrong origin fails closed; matching origin succeeds.
-        callbacks!!.onLoadCommit(cfg.url)
-        callbacks!!.onLoadFinished(cfg.url)
+        cb.onLoadCommit(cfg.url)
+        cb.onLoadFinished(cfg.url)
         assertFalse(WebContainerDesktopKeepAlive.evaluateInKept(key, evilOrigin, "1+1"))
         assertTrue(WebContainerDesktopKeepAlive.evaluateInKept(key, raftOrigin, "1+1"))
 
         // URL drift under allowNavigation=false -> fail closed.
-        callbacks!!.onUrlChanged("https://app.raft.build/other-route")
+        cb.onUrlChanged("https://app.raft.build/other-route")
         assertFalse(WebContainerDesktopKeepAlive.evaluateInKept(key, raftOrigin, "1+1"))
         assertEquals(listOf("1+1"), session.evaluatedScripts)
     }
@@ -358,9 +361,10 @@ class WebContainerDesktopKeepAliveTest {
         val key = "artifact|origin|u1|s1|reload-test"
         val cfg1 = artifactConfig(url = "https://app.raft.build/artifacts/v1", keepAliveKey = key)
         assertTrue(WebContainerDesktopKeepAlive.prewarm(cfg1, engine1, scope = this))
-        callbacks1!!.onLoadStarted(cfg1.url)
-        callbacks1!!.onLoadCommit(cfg1.url)
-        callbacks1!!.onLoadFinished(cfg1.url)
+        val cb1 = requireNotNull(callbacks1)
+        cb1.onLoadStarted(cfg1.url)
+        cb1.onLoadCommit(cfg1.url)
+        cb1.onLoadFinished(cfg1.url)
 
         // Different URL on same keepAliveKey -> reuses session and navigates in place.
         val cfg2 = cfg1.copy(url = "https://app.raft.build/artifacts/v2")
@@ -391,5 +395,71 @@ class WebContainerDesktopKeepAliveTest {
             )
         assertNull(mismatch)
         assertTrue(session1.disposed)
+    }
+
+    @Test
+    fun prewarmReusesWhenDocumentStartScriptsDifferAndInPlaceKeepAliveKeyUpdateParksUnderNewSlot() = runTest {
+        val session = FakeKeepAliveSession()
+        var callbacks: DesktopWebSessionCallbacks? = null
+        val engine = DesktopWebEngine { _, cb ->
+            callbacks = cb
+            session
+        }
+        val origin = parseWebContainerOrigin("https://app.raft.build")!!
+        val prewarmKey = "artifact|origin|u1|s1|warm"
+        val slotA = "artifact|origin|u1|s1|art-a"
+        val slotB = "artifact|origin|u1|s1|art-b"
+        val warmConfig =
+            artifactConfig(url = "https://app.raft.build/artifacts/warm", keepAliveKey = prewarmKey).copy(
+                documentStartScripts =
+                    listOf(
+                        WebDocumentStartScript(
+                            id = "auth_seed",
+                            source = "window.__token='prewarm-nonce-1';",
+                            allowedOrigins = setOf(origin),
+                        ),
+                    ),
+            )
+
+        assertTrue(WebContainerDesktopKeepAlive.prewarm(warmConfig, engine, scope = this))
+        val cb = requireNotNull(callbacks)
+        cb.onLoadStarted(warmConfig.url)
+        cb.onLoadCommit(warmConfig.url)
+        cb.onLoadFinished(warmConfig.url)
+        assertTrue(WebContainerDesktopKeepAlive.promote(prewarmKey, slotA))
+
+        // Foreground Artifact viewer passes a fresh auth-binding document-start script (different nonce/token).
+        val foregroundConfig =
+            warmConfig.copy(
+                keepAliveKey = slotA,
+                coverActive = false,
+                documentStartScripts =
+                    listOf(
+                        WebDocumentStartScript(
+                            id = "auth_seed",
+                            source = "window.__token='foreground-nonce-2';",
+                            allowedOrigins = setOf(origin),
+                        ),
+                    ),
+            )
+        val adopted =
+            WebContainerDesktopKeepAlive.take(
+                key = WebContainerPoolKey(slotA, WebIsolationScope.Ephemeral, isDarkTheme = false),
+                events = WebContainerEvents(),
+                jsbRegistry = JsbRegistry.Empty,
+                telemetrySink = null,
+                scope = this,
+                onReadyChanged = {},
+                incomingConfig = foregroundConfig,
+            )
+        assertNotNull(adopted)
+        assertSame(session, adopted.session)
+        assertTrue(session.loadedUrls.isEmpty())
+
+        // User switches Artifact in-place (title menu): keepAliveKey moves slotA -> slotB without recreating session.
+        adopted.applyConfigUpdate(foregroundConfig.copy(keepAliveKey = slotB))
+        assertTrue(WebContainerDesktopKeepAlive.park(adopted))
+        assertNull(WebContainerDesktopKeepAlive.keptDocument(slotA))
+        assertNotNull(WebContainerDesktopKeepAlive.keptDocument(slotB))
     }
 }

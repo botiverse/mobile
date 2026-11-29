@@ -18,7 +18,6 @@ import build.raft.webcontainer.resilience.WebContainerWatchdogEvent
 import build.raft.webcontainer.resilience.WebNavigationStateRelay
 import kotlinx.coroutines.CoroutineScope
 import java.awt.Component
-import java.awt.Container
 import javax.swing.SwingUtilities
 
 /** Snapshot reported by a [DesktopWebSession] implementation. */
@@ -656,7 +655,6 @@ class DesktopWebContainerHostController(
             config.allowScripts == next.allowScripts &&
             config.navigationPolicy == next.navigationPolicy &&
             config.jsbPolicy == next.jsbPolicy &&
-            config.documentStartScripts == next.documentStartScripts &&
             config.offlineBundle == next.offlineBundle &&
             session?.isCompatibleWithAttachedWindow() == true
 
@@ -765,18 +763,24 @@ class DesktopWebContainerHostController(
         notifyNavigationState(force = true)
     }
 
-    internal fun applyUrlChangeIfNeeded(nextConfig: WebContainerConfig) {
-        if (disposed || !started) return
+    internal fun applyConfigUpdate(nextConfig: WebContainerConfig) {
+        if (disposed) return
+        val prevUrl = config.url.trim()
+        val nextKey = nextConfig.keepAliveKey?.trim()?.takeIf { it.isNotEmpty() }
+        activeKeepAliveKey = nextKey
+        config = nextConfig.copy(keepAliveKey = nextKey)
+        chainState.configureBudget(config.navigationPolicy.requestHeaderRule?.maxSameOriginReissues ?: 0)
+        if (!started) return
         val nextUrl = nextConfig.url.trim()
-        if (nextUrl.isEmpty() || nextUrl == config.url.trim()) return
-        config = nextConfig.copy(keepAliveKey = activeKeepAliveKey ?: nextConfig.keepAliveKey)
-        executeCommand(WebContainerCommand.LoadUrl(nextUrl))
+        if (nextUrl.isNotEmpty() && nextUrl != prevUrl) {
+            executeCommand(WebContainerCommand.LoadUrl(nextUrl))
+        }
     }
 
     private fun detachComponentFromSwingParent() {
         val comp = session?.component ?: return
         val detach = {
-            val parent = comp.parent as? Container
+            val parent = comp.parent
             if (parent != null) {
                 parent.remove(comp)
                 parent.revalidate()
