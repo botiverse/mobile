@@ -45,10 +45,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -57,6 +59,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.ui.PlayState
@@ -78,6 +81,9 @@ import build.raft.designsystem.tokens.RaftSpacing
 import build.raft.designsystem.tokens.RaftUiPalette
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+
+internal const val RaftAndroidVideoCenterButtonTestTag = "raft-android-video-center-button"
+internal const val RaftAndroidVideoScrubBarTestTag = "raft-android-video-scrub-bar"
 
 @Stable
 internal class RaftAndroidVideoUiState {
@@ -377,112 +383,9 @@ internal fun RaftAndroidVideoControlsOverlay(
                 }
             }
 
-            // Center visual feedback: horizontal scrub HUD, double-tap seek pill, buffering spinner,
-            // audio-only music emblem, or a single clean Play/Replay/Retry button when paused.
-            when {
-                surfaceDragState != null -> {
-                    val drag = surfaceDragState!!
-                    val deltaMs = drag.targetPositionMs - drag.startPositionMs
-                    RaftAndroidVideoCenterPill(modifier = Modifier.align(Alignment.Center)) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            RaftText(
-                                text =
-                                    "${raftAndroidVideoFormatTime(drag.targetPositionMs, effectiveDurationMs)} / " +
-                                        raftAndroidVideoFormatTime(effectiveDurationMs, effectiveDurationMs),
-                                style = RaftTheme.typography.monoMeta.copy(fontWeight = FontWeight.SemiBold),
-                                color = RaftUiPalette.white, // raft-color: scrub HUD text on dark pill
-                                maxLines = 1,
-                            )
-                            RaftText(
-                                text = raftAndroidVideoFormatSeekDelta(deltaMs),
-                                style = RaftTheme.typography.caption.copy(fontWeight = FontWeight.SemiBold),
-                                color = RaftUiPalette.info,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-                doubleTapFeedback != null -> {
-                    val feedback = doubleTapFeedback!!
-                    val alignment =
-                        if (feedback.zone == RaftAndroidVideoTapZone.Rewind) Alignment.CenterStart else Alignment.CenterEnd
-                    RaftAndroidVideoCenterPill(
-                        modifier =
-                            Modifier
-                                .align(alignment)
-                                .padding(horizontal = if (fullscreen) 48.dp else 20.dp),
-                    ) {
-                        RaftText(
-                            text = raftAndroidVideoFormatSeekDelta(feedback.deltaMs),
-                            style = RaftTheme.typography.callout.copy(fontWeight = FontWeight.SemiBold),
-                            color = RaftUiPalette.white, // raft-color: seek badge text on dark pill
-                            maxLines = 1,
-                        )
-                    }
-                }
-                state.isBuffering && (state.hasFirstFrame || state.playWhenReady || fullscreen || audioOnly) -> {
-                    RaftSpinner(
-                        size = RaftSpinnerSize.Md,
-                        color = RaftUiPalette.white, // raft-color: buffering spinner on dark video surface
-                        modifier = Modifier.align(Alignment.Center),
-                    )
-                }
-                audioOnly -> {
-                    RaftSlotIcon(
-                        name = RaftLucideIconName.FileMusic,
-                        size = 36.dp,
-                        color = RaftUiPalette.white.copy(alpha = 0.72f), // raft-color: audio emblem on dark surface
-                        modifier = Modifier.align(Alignment.Center).padding(bottom = 52.dp),
-                    )
-                }
-                controlsVisible &&
-                    !state.isPlaying &&
-                    barScrubFraction == null &&
-                    ((!state.hasError && (state.hasFirstFrame || state.isDormant || fullscreen)) || (state.hasError && fullscreen)) -> {
-                    val centerButtonSize = if (fullscreen) 56.dp else 48.dp
-                    val centerIconSize = if (fullscreen) 26.dp else 22.dp
-                    val centerIcon =
-                        when {
-                            state.hasError -> RaftLucideIconName.RotateCcw
-                            state.isEnded -> RaftLucideIconName.RotateCcw
-                            else -> RaftLucideIconName.Play
-                        }
-                    val centerLabel =
-                        stringResource(
-                            when {
-                                state.hasError -> Res.string.common_retry
-                                state.isEnded -> Res.string.video_player_replay
-                                else -> Res.string.common_play
-                            },
-                        )
-                    Box(
-                        modifier =
-                            Modifier
-                                .align(Alignment.Center)
-                                // Lift inline button completely clear of the 76dp bottom control bar
-                                // (40dp scrub bar + 32dp row + 4dp padding) so its hit box never
-                                // overlaps the scrub bar on compact 280dp-320dp chat cards.
-                                .padding(bottom = if (fullscreen) 0.dp else 72.dp)
-                                .size(centerButtonSize)
-                                .clip(CircleShape)
-                                .background(RaftUiPalette.black.copy(alpha = 0.56f)) // raft-color: translucent center play pill
-                                .clickable(role = Role.Button) {
-                                    interactionNonce += 1
-                                    if (state.hasError) latestActions.retryAfterError() else latestActions.togglePlayOrReplay()
-                                }
-                                .semantics { contentDescription = centerLabel },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        RaftSlotIcon(
-                            name = centerIcon,
-                            size = centerIconSize,
-                            color = RaftUiPalette.white, // raft-color: play icon on dark pill
-                        )
-                    }
-                }
-            }
-
             // Bottom control bar (or slim progress indicator during surface horizontal scrub when controls hidden).
+            // Composed before center feedback so the center Play/Replay/Retry button and HUD pills
+            // render cleanly above the top fade of the bottom scrim.
             if (controlsVisible || barScrubFraction != null || audioOnly) {
                 val bottomScrim =
                     Brush.verticalGradient(
@@ -492,6 +395,8 @@ internal fun RaftAndroidVideoControlsOverlay(
                                 RaftUiPalette.black.copy(alpha = 0.78f), // raft-color: bottom control gradient scrim
                             ),
                     )
+                val scrubBarTouchHeight =
+                    (if (fullscreen) RaftAndroidVideoFullscreenScrubBarHeightDp else RaftAndroidVideoInlineScrubBarHeightDp).dp
                 Column(
                     modifier =
                         Modifier
@@ -543,6 +448,7 @@ internal fun RaftAndroidVideoControlsOverlay(
                             interactionNonce += 1
                             latestActions.seekToUserTime(raftAndroidVideoScrubTargetMs(fraction, currentDurationMs))
                         },
+                        touchHeight = scrubBarTouchHeight,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(
@@ -687,6 +593,134 @@ internal fun RaftAndroidVideoControlsOverlay(
                     }
                 }
             }
+
+            // Center visual feedback: horizontal scrub HUD, double-tap seek pill, buffering spinner,
+            // audio-only music emblem, or a single clean Play/Replay/Retry button when paused.
+            when {
+                surfaceDragState != null -> {
+                    val drag = surfaceDragState!!
+                    val deltaMs = drag.targetPositionMs - drag.startPositionMs
+                    RaftAndroidVideoCenterPill(modifier = Modifier.align(Alignment.Center)) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            RaftText(
+                                text =
+                                    "${raftAndroidVideoFormatTime(drag.targetPositionMs, effectiveDurationMs)} / " +
+                                        raftAndroidVideoFormatTime(effectiveDurationMs, effectiveDurationMs),
+                                style = RaftTheme.typography.monoMeta.copy(fontWeight = FontWeight.SemiBold),
+                                color = RaftUiPalette.white, // raft-color: scrub HUD text on dark pill
+                                maxLines = 1,
+                            )
+                            RaftText(
+                                text = raftAndroidVideoFormatSeekDelta(deltaMs),
+                                style = RaftTheme.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                                color = RaftUiPalette.info,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                doubleTapFeedback != null -> {
+                    val feedback = doubleTapFeedback!!
+                    val alignment =
+                        if (feedback.zone == RaftAndroidVideoTapZone.Rewind) Alignment.CenterStart else Alignment.CenterEnd
+                    RaftAndroidVideoCenterPill(
+                        modifier =
+                            Modifier
+                                .align(alignment)
+                                .padding(horizontal = if (fullscreen) 48.dp else 20.dp),
+                    ) {
+                        RaftText(
+                            text = raftAndroidVideoFormatSeekDelta(feedback.deltaMs),
+                            style = RaftTheme.typography.callout.copy(fontWeight = FontWeight.SemiBold),
+                            color = RaftUiPalette.white, // raft-color: seek badge text on dark pill
+                            maxLines = 1,
+                        )
+                    }
+                }
+                state.isBuffering && (state.hasFirstFrame || state.playWhenReady || fullscreen || audioOnly) -> {
+                    RaftSpinner(
+                        size = RaftSpinnerSize.Md,
+                        color = RaftUiPalette.white, // raft-color: buffering spinner on dark video surface
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+                audioOnly -> {
+                    RaftSlotIcon(
+                        name = RaftLucideIconName.FileMusic,
+                        size = 36.dp,
+                        color = RaftUiPalette.white.copy(alpha = 0.72f), // raft-color: audio emblem on dark surface
+                        modifier = Modifier.align(Alignment.Center).padding(bottom = 52.dp),
+                    )
+                }
+                controlsVisible &&
+                    !state.isPlaying &&
+                    barScrubFraction == null &&
+                    ((!state.hasError && (state.hasFirstFrame || state.isDormant || fullscreen)) || (state.hasError && fullscreen)) -> {
+                    val centerButtonSize = if (fullscreen) 56.dp else 48.dp
+                    val centerIconSize = if (fullscreen) 26.dp else 22.dp
+                    val centerIcon =
+                        when {
+                            state.hasError -> RaftLucideIconName.RotateCcw
+                            state.isEnded -> RaftLucideIconName.RotateCcw
+                            else -> RaftLucideIconName.Play
+                        }
+                    val centerLabel =
+                        stringResource(
+                            when {
+                                state.hasError -> Res.string.common_retry
+                                state.isEnded -> Res.string.video_player_replay
+                                else -> Res.string.common_play
+                            },
+                        )
+                    Box(
+                        modifier =
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                // Center vertically in the video frame; on unusually short inline
+                                // cards, clamp cleanly above the 68dp bottom control bar without
+                                // expanding the clickable target beyond `centerButtonSize`.
+                                .layout { measurable, constraints ->
+                                    val placeable = measurable.measure(constraints)
+                                    val topPx =
+                                        if (constraints.hasBoundedHeight) {
+                                            raftAndroidVideoCenterButtonTopPx(
+                                                containerHeightPx = constraints.maxHeight,
+                                                buttonHeightPx = placeable.height,
+                                                fullscreen = fullscreen,
+                                                bottomBarClearancePx = RaftAndroidVideoInlineBottomBarClearanceDp.dp.roundToPx(),
+                                            )
+                                        } else {
+                                            0
+                                        }
+                                    val layoutHeight =
+                                        if (constraints.hasBoundedHeight) {
+                                            (topPx + placeable.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+                                        } else {
+                                            placeable.height
+                                        }
+                                    layout(placeable.width, layoutHeight) {
+                                        placeable.placeRelative(0, topPx)
+                                    }
+                                }
+                                .size(centerButtonSize)
+                                .clip(CircleShape)
+                                .background(RaftUiPalette.black.copy(alpha = 0.56f)) // raft-color: translucent center play pill
+                                .clickable(role = Role.Button) {
+                                    interactionNonce += 1
+                                    if (state.hasError) latestActions.retryAfterError() else latestActions.togglePlayOrReplay()
+                                }
+                                .testTag(RaftAndroidVideoCenterButtonTestTag)
+                                .semantics { contentDescription = centerLabel },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        RaftSlotIcon(
+                            name = centerIcon,
+                            size = centerIconSize,
+                            color = RaftUiPalette.white, // raft-color: play icon on dark pill
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -709,7 +743,7 @@ private fun RaftAndroidVideoCenterPill(
 }
 
 /**
- * High-target (40dp tall) touch-friendly video scrub bar.
+ * High-target (40dp tall in fullscreen, 32dp inline) touch-friendly video scrub bar.
  *
  * Claims pointer input immediately on `down` (unless the enclosing list is still flinging) and
  * registers with Android's system-gesture exclusion, Raft's back-swipe host, the thread time-reveal
@@ -730,6 +764,7 @@ private fun RaftAndroidVideoScrubBar(
     onScrubEnd: (Float) -> Unit,
     onScrubCancel: () -> Unit,
     onAccessibilitySeek: (Float) -> Unit,
+    touchHeight: Dp = RaftAndroidVideoFullscreenScrubBarHeightDp.dp,
     modifier: Modifier = Modifier,
 ) {
     val currentOnStart by rememberUpdatedState(onScrubStart)
@@ -779,7 +814,8 @@ private fun RaftAndroidVideoScrubBar(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .height(40.dp)
+                    .height(touchHeight)
+                    .testTag(RaftAndroidVideoScrubBarTestTag)
                     .onSizeChanged { barWidthPx = it.width }
                     .systemGestureExclusion()
                     .raftKeepsBackSwipe(enabled)
