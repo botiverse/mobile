@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -68,6 +69,7 @@ import build.raft.app.data.RaftRailPlace
 import build.raft.app.data.RaftRailPlaceApp
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.RaftShellStoreScope
+import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.raftRailAppPlaceClientId
 import build.raft.app.raftAppEntryContext
 import build.raft.app.raftAppEntryOriginOf
@@ -715,10 +717,153 @@ internal class AppShellMobileAppTabController(
 }
 
 /**
+ * Compact shell environment bundle passed from `SettingsHomePage` into top-level App tab effects,
+ * tap handlers, host, and action menu to keep `RaftAppShellReadyContent` well within its JVM
+ * method-size budget.
+ */
+@Stable
+internal class AppShellMobileAppTabShellEnv(
+    val controller: AppShellMobileAppTabController,
+    val mobilePlacesShell: AppShellMobilePlacesShellState,
+    val sharedStores: RaftSharedStoreProvider,
+    val storeScope: RaftShellStoreScope,
+    val pager: Pager,
+    val bridge: BridgeModule,
+    val linkNavigator: RaftLinkNavigator,
+    val accountId: String?,
+    val serverId: String?,
+    val serverName: String,
+)
+
+internal fun appShellResolveMobileAppTabServerName(
+    serverMenuModel: RaftServerMenuModel?,
+    readySession: StoredAuthSession?,
+    readyServerId: String?,
+): String =
+    serverMenuModel?.currentServer?.name?.takeIf(String::isNotBlank)
+        ?: readySession?.servers?.firstOrNull { it.id == readyServerId }?.name
+        ?: readySession?.currentServerSummary()?.name
+        ?: ""
+
+/**
+ * Handles the `app:<clientId>` branch inside `selectAppShellTab`. Returns the updated
+ * [AppShellTabHistory] when [nextTab] activated a top-level mobile App tab (so the caller returns
+ * immediately without changing built-in `selectedTab`), or null to fall through to built-in tab
+ * selection (after deactivating any App tab overlay).
+ */
+internal fun appShellTrySelectMobileAppTab(
+    nextTab: String,
+    previousVisibleTab: String,
+    navRail: Boolean,
+    source: AppShellTabSwitchSource,
+    currentHistory: AppShellTabHistory,
+    controller: AppShellMobileAppTabController,
+    mobilePlacesShell: AppShellMobilePlacesShellState,
+    readyServerId: String?,
+    bridge: BridgeModule,
+    onRecordUserPickedServer: (String?) -> Unit,
+): AppShellTabHistory? {
+    val appClientId = raftRailAppPlaceClientId(nextTab)
+    if (appClientId != null && mobilePlacesShell.appsEnabled) {
+        val canonicalAppKey = "$RaftRailAppPlacePrefix$appClientId"
+        val app = mobilePlacesShell.appPlacesByKey[canonicalAppKey]
+        val cleanServerId = readyServerId?.trim()?.takeIf { it.isNotEmpty() }
+        if (app != null && cleanServerId != null) {
+            if (source == AppShellTabSwitchSource.User) {
+                onRecordUserPickedServer(readyServerId)
+            }
+            val nextHistory =
+                when (source) {
+                    AppShellTabSwitchSource.User ->
+                        currentHistory.selected(
+                            from = previousVisibleTab,
+                            to = canonicalAppKey,
+                            roots = appShellTabHistoryRoots(navRail, mobilePlacesShell.activePhoneTabKeys),
+                        )
+                    AppShellTabSwitchSource.Back -> currentHistory.arrivedByBack(canonicalAppKey)
+                    AppShellTabSwitchSource.Programmatic -> AppShellTabHistory()
+                }
+            controller.openOrActivate(
+                serverId = cleanServerId,
+                app = app,
+                resolveIconUrl = mobilePlacesShell.resolveAppIconUrl,
+            )
+            bridge.log(
+                "app_shell_select_tab next=$canonicalAppKey from=$previousVisibleTab " +
+                    "mode=mobile_app_tab source=${source.name} history=${nextHistory.tabs.size}",
+            )
+            return nextHistory
+        }
+    }
+    controller.deactivateToBuiltInTab()
+    return null
+}
+
+internal enum class AppShellMobileAppBackResult { Handled, ExitApp, NotApplicable }
+
+/**
+ * Handles Android system Back for top-level mobile App tabs (action menu -> unavailable empty
+ * state -> WebView `goBack()` -> tab history / primary tab -> exit app on 1st tab).
+ */
+internal fun appShellHandleMobileAppTabBack(
+    controller: AppShellMobileAppTabController,
+    backNavRail: Boolean,
+    activePhoneTabKeys: List<String>,
+    tabHistory: AppShellTabHistory,
+    bridge: BridgeModule,
+    onSelectBackTarget: (String) -> Unit,
+): AppShellMobileAppBackResult {
+    val appState = controller.state
+    if (appState.actionMenuPlaceKey != null) {
+        controller.dismissActionMenu()
+        return AppShellMobileAppBackResult.Handled
+    }
+    if (appState.unavailableApp != null) {
+        val primary = if (backNavRail) "home" else appShellPhonePrimaryTabKey(activePhoneTabKeys)
+        onSelectBackTarget(primary)
+        return AppShellMobileAppBackResult.Handled
+    }
+    val activeKey = appState.activePlaceKey ?: return AppShellMobileAppBackResult.NotApplicable
+    if (controller.goBackActive()) {
+        return AppShellMobileAppBackResult.Handled
+    }
+    val target =
+        tabHistory.backTarget(
+            current = activeKey,
+            roots = appShellTabHistoryRoots(backNavRail, activePhoneTabKeys),
+            primaryTab = if (backNavRail) "home" else appShellPhonePrimaryTabKey(activePhoneTabKeys),
+        ) ?: return AppShellMobileAppBackResult.ExitApp
+    bridge.log("app_back_tab_history from=$activeKey to=$target history=${tabHistory.tabs.size}")
+    onSelectBackTarget(target)
+    return AppShellMobileAppBackResult.Handled
+}
+
+/**
  * Reconciles an already-remembered [AppShellMobileAppTabController] against active server,
  * flag state, live usable Apps (`appPlacesByKey`), phone bar membership, and overlay visibility.
  * Extracted outside `RaftAppShellReadyContent` to preserve its JVM method-size budget.
  */
+@Composable
+@NonRestartableComposable
+internal fun AppShellMobileAppTabEffects(
+    env: AppShellMobileAppTabShellEnv,
+    navRailActive: Boolean,
+    showBottomTabs: Boolean,
+    serverMenuOpen: Boolean,
+    onSelectFallbackAfterMovedOffPhoneBar: (String) -> Unit,
+) {
+    AppShellMobileAppTabEffects(
+        controller = env.controller,
+        mobilePlacesShell = env.mobilePlacesShell,
+        readyServerId = env.serverId,
+        readyServerName = env.serverName,
+        navRailActive = navRailActive,
+        showBottomTabs = showBottomTabs,
+        serverMenuOpen = serverMenuOpen,
+        onSelectFallbackAfterMovedOffPhoneBar = onSelectFallbackAfterMovedOffPhoneBar,
+    )
+}
+
 @Composable
 internal fun AppShellMobileAppTabEffects(
     controller: AppShellMobileAppTabController,
@@ -816,6 +961,30 @@ internal fun rememberAppShellMobileAppTabController(
     )
     return controller
 }
+
+/** Convenience overload delegating through [AppShellMobileAppTabShellEnv] to keep call sites small. */
+internal fun handleAppShellMobileAppTabTap(
+    key: String,
+    env: AppShellMobileAppTabShellEnv,
+    dismissServerMenu: () -> Unit,
+    dismissKeyboard: () -> Unit,
+    onBeforeActivateAppTab: (targetKey: String) -> Unit,
+    source: String,
+): Boolean =
+    handleAppShellMobileAppTabTap(
+        key = key,
+        controller = env.controller,
+        mobilePlacesShell = env.mobilePlacesShell,
+        sharedStores = env.sharedStores,
+        accountId = env.accountId,
+        serverId = env.serverId,
+        serverName = env.serverName,
+        dismissServerMenu = dismissServerMenu,
+        dismissKeyboard = dismissKeyboard,
+        onBeforeActivateAppTab = onBeforeActivateAppTab,
+        log = { env.bridge.log(it) },
+        source = source,
+    )
 
 /**
  * Handles tapping a top-level `app:<clientId>` tab on the phone bottom bar or native tablet rail
@@ -924,6 +1093,33 @@ internal fun AppShellBuiltInContentLayer(
  * Hosts up to [AppShellMobileAppTabKeepAliveCap] (3) kept-alive top-level App tabs and the
  * uninstalled/permission-lost empty state inside `RaftAppShellSurface`.
  */
+@Composable
+@NonRestartableComposable
+internal fun AppShellMobileAppTabHost(
+    env: AppShellMobileAppTabShellEnv,
+    pageVisible: Boolean,
+    showBottomTabs: Boolean,
+    bottomTabBarOverlaysContent: Boolean,
+    webViewBottomInset: Dp,
+    onGoToApps: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AppShellMobileAppTabHost(
+        controller = env.controller,
+        pager = env.pager,
+        bridge = env.bridge,
+        sharedStores = env.sharedStores,
+        storeScope = env.storeScope,
+        linkNavigator = env.linkNavigator,
+        pageVisible = pageVisible,
+        showBottomTabs = showBottomTabs,
+        bottomTabBarOverlaysContent = bottomTabBarOverlaysContent,
+        webViewBottomInset = webViewBottomInset,
+        onGoToApps = onGoToApps,
+        modifier = modifier,
+    )
+}
+
 @Composable
 internal fun AppShellMobileAppTabHost(
     controller: AppShellMobileAppTabController,
@@ -1893,6 +2089,33 @@ internal fun AppShellMobileAppTabActionMenuOverlay(
  * Shell-level wrapper for [AppShellMobileAppTabActionMenuOverlay] that binds controller, clipboard,
  * App details navigation, Remove + Undo, and Edit navigation bar outside `RaftAppShellReadyContent`.
  */
+@Composable
+@NonRestartableComposable
+internal fun AppShellMobileAppTabActionMenuHost(
+    env: AppShellMobileAppTabShellEnv,
+    navRailActive: Boolean,
+    bottomInset: Dp,
+    topInset: Dp,
+    onSwitchToTab: (String) -> Unit,
+    onEditNavigationBar: () -> Unit,
+) {
+    AppShellMobileAppTabActionMenuHost(
+        controller = env.controller,
+        mobilePlacesShell = env.mobilePlacesShell,
+        sharedStores = env.sharedStores,
+        storeScope = env.storeScope,
+        pager = env.pager,
+        bridge = env.bridge,
+        accountId = env.accountId,
+        serverId = env.serverId,
+        navRailActive = navRailActive,
+        bottomInset = bottomInset,
+        topInset = topInset,
+        onSwitchToTab = onSwitchToTab,
+        onEditNavigationBar = onEditNavigationBar,
+    )
+}
+
 @Composable
 internal fun AppShellMobileAppTabActionMenuHost(
     controller: AppShellMobileAppTabController,

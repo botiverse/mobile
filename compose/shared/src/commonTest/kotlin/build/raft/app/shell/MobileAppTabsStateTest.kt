@@ -356,7 +356,12 @@ class MobileAppTabsStateTest {
                 RaftBottomTabItemPayload("home", "Chat", RaftLucideIconName.House, selected = true),
                 RaftBottomTabItemPayload("activity", "Activity", RaftLucideIconName.Activity, selected = false),
             )
-        val snapshot = RaftMobilePlacesSnapshot(mobilePlaces = orderedWithStamp, placeableApps = listOf(stamp))
+        val snapshot =
+            RaftMobilePlacesSnapshot(
+                mobilePlaces = orderedWithStamp,
+                mobilePlacesVersion = 1,
+                placeableApps = listOf(stamp),
+            )
         val activeRail =
             appShellResolvedRailItems(
                 useNativeMobileRailPlaces = true,
@@ -381,7 +386,11 @@ class MobileAppTabsStateTest {
                 baseRailItems = builtInRail,
                 searchLabel = "Search",
                 railInlineSecondaryDestination = null,
-                mobilePlacesSnapshot = RaftMobilePlacesSnapshot(mobilePlaces = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn)),
+                mobilePlacesSnapshot =
+                    RaftMobilePlacesSnapshot(
+                        mobilePlaces = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn),
+                        mobilePlacesVersion = 2,
+                    ),
                 artifactsEnabled = true,
                 isGuest = false,
                 desktopRailPlacesSnapshot = null,

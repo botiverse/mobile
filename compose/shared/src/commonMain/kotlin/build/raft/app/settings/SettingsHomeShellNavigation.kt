@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.input.key.key
 import build.raft.app.data.RaftFreshnessTrigger
@@ -39,6 +40,8 @@ import build.raft.app.compat.json.JSONObject
 import androidx.lifecycle.Lifecycle
 import build.raft.app.ARTIFACTS_HOME_PAGE
 import build.raft.app.ASSISTANT_PAGE
+import build.raft.app.shell.AppShellMobileAppTabsState
+import build.raft.app.shell.AppShellMobilePlacesShellState
 import build.raft.app.shell.AppShellPhoneBottomBarKeys
 import build.raft.app.shell.AppShellSearchTabKey
 import build.raft.app.shell.AppShellServerTabKey
@@ -138,6 +141,69 @@ private fun appShellRailInlineListPane(railInlineSecondaryDestination: String?):
  * [selectedTab]. Search is a tab left of More; a page pushed from More (Members) and Settings
  * itself keep More selected.
  */
+/**
+ * Remembers the phone bottom bar payloads outside `RaftAppShellReadyContent` to preserve its JVM
+ * method-size budget.
+ */
+@Composable
+internal fun rememberAppShellPhoneBottomTabItems(
+    selectedTab: String,
+    phoneNavLabels: Map<String, String>,
+    railNavLabels: Map<String, String>,
+    activityUnreadCount: Int,
+    moreAttention: Set<RaftMoreAttention>,
+    serverMenuModel: RaftServerMenuModel?,
+    serverTabAccessibilityLabel: String?,
+    mobilePlacesShell: AppShellMobilePlacesShellState,
+    mobileAppTabState: AppShellMobileAppTabsState,
+): List<RaftBottomTabItemPayload> {
+    val homeLabel = phoneNavLabels.getValue(RaftAppDestination.Chat.id)
+    val activityLabel = phoneNavLabels.getValue(RaftAppDestination.Activity.id)
+    val searchLabel = phoneNavLabels.getValue(RaftAppDestination.Search.id)
+    val tasksLabel = phoneNavLabels.getValue(RaftAppDestination.Tasks.id)
+    val moreLabel = phoneNavLabels.getValue(RaftAppDestination.Server.id)
+    return remember(
+        selectedTab,
+        homeLabel,
+        tasksLabel,
+        activityLabel,
+        searchLabel,
+        moreLabel,
+        railNavLabels,
+        activityUnreadCount,
+        moreAttention,
+        serverMenuModel,
+        serverTabAccessibilityLabel,
+        mobilePlacesShell.activePhoneTabKeys,
+        mobilePlacesShell.appPlacesByKey,
+        mobilePlacesShell.resolveAppIconUrl,
+        mobileAppTabState.activePlaceKey,
+        mobileAppTabState.unavailableApp,
+    ) {
+        appShellPhoneBottomTabs(
+            selectedTab = selectedTab,
+            homeLabel = homeLabel,
+            activityLabel = activityLabel,
+            searchLabel = searchLabel,
+            tasksLabel = tasksLabel,
+            moreLabel = moreLabel,
+            activityUnreadCount = activityUnreadCount,
+            moreAttention = moreAttention,
+            serverTab = serverMenuModel,
+            serverTabAccessibilityLabel = serverTabAccessibilityLabel,
+            orderedTabKeys = mobilePlacesShell.activePhoneTabKeys,
+            artifactsLabel = railNavLabels.getValue(RaftAppDestination.Artifacts.id),
+            membersLabel = railNavLabels.getValue(RaftAppDestination.Members.id),
+            computersLabel = railNavLabels.getValue(RaftAppDestination.Computers.id),
+            appsLabel = railNavLabels.getValue(RaftAppDestination.Apps.id),
+            appPlacesByKey = mobilePlacesShell.appPlacesByKey,
+            resolveAppIconUrl = mobilePlacesShell.resolveAppIconUrl,
+            activeAppTabKey = mobileAppTabState.activePlaceKey,
+            clearSelection = mobileAppTabState.unavailableApp != null,
+        )
+    }
+}
+
 internal fun appShellPhoneBottomTabs(
     selectedTab: String,
     homeLabel: String,
