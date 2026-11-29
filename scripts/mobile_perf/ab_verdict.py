@@ -329,6 +329,7 @@ def evaluate_ab(
     max_noise_ratio: float = 0.15,
     lower_is_better: bool = True,
     filter_thermal: bool = True,
+    strict_thermal: bool = False,
 ) -> dict[str, Any]:
     """Evaluate paired interleaved A/B runs and emit a structured verdict dict."""
     if min_pairs < 1:
@@ -531,6 +532,28 @@ def evaluate_ab(
                 f"{u['ab_arm']}#{u['iteration']}({u['reason']})" for u in thermal_unverified_runs
             )
         )
+        if strict_thermal:
+            reasons.append(
+                f"strict_thermal gate rejected cohort: {len(thermal_unverified_runs)} run(s) lack verified thermal telemetry"
+            )
+            return {
+                "verdict": "invalid_cohort",
+                "primary_metric": metric,
+                "cohort_key": cohort_key,
+                "scenario": scenario,
+                "ab_session_id": ab_session_id,
+                "paired_count": 0,
+                "min_pairs": min_pairs,
+                "strict_thermal": True,
+                "unrecognized_arm_count": 0,
+                "unrecognized_arms": [],
+                "invalid_excluded_count": invalid_excluded,
+                "thermal_excluded_count": thermal_excluded,
+                "thermal_flags": thermal_flags,
+                "thermal_unverified_count": len(thermal_unverified_runs),
+                "thermal_unverified_runs": thermal_unverified_runs,
+                "reasons": reasons,
+            }
 
     # 3. Pair base & head by exact iteration index.
     paired_iters = sorted(set(base_by_iter.keys()) & set(head_by_iter.keys()))
@@ -703,6 +726,7 @@ def evaluate_calibration(
     min_pairs: int = 6,
     alpha: float = 0.05,
     filter_thermal: bool = True,
+    strict_thermal: bool = False,
 ) -> dict[str, Any]:
     """Verify harness sensitivity against synthetic latency or slow-frame injection.
 
@@ -948,6 +972,31 @@ def evaluate_calibration(
                 f"{u['group']}#{u['iteration']}({u['reason']})" for u in thermal_unverified_runs
             )
         )
+        if strict_thermal:
+            reasons.append(
+                f"strict_thermal gate rejected calibration: {len(thermal_unverified_runs)} run(s) lack verified thermal telemetry"
+            )
+            return {
+                "verdict": "invalid_cohort",
+                "passed": False,
+                "calibration_mode": resolved_mode,
+                "primary_metric": metric,
+                "cohort_key": cohort_keys[0],
+                "scenario": scenarios_seen[0],
+                "strict_thermal": True,
+                "injected_ms": float(injected_ms),
+                "injected_slow_frames": injected_slow_frames,
+                "expected_min_ms": round(injected_ms * (1.0 - tolerance_ratio), 3)
+                if resolved_mode == "latency_ms"
+                else None,
+                "expected_max_ms": round(injected_ms * (1.0 + tolerance_ratio), 3)
+                if resolved_mode == "latency_ms"
+                else None,
+                "thermal_flags": thermal_flags,
+                "thermal_unverified_count": len(thermal_unverified_runs),
+                "thermal_unverified_runs": thermal_unverified_runs,
+                "reasons": reasons,
+            }
 
     paired_iters = sorted(set(base_by_iter.keys()) & set(inj_by_iter.keys()))
     use_paired = len(paired_iters) >= min_pairs
