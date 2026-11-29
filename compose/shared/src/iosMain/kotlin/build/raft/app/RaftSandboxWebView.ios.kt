@@ -38,6 +38,7 @@ import kotlinx.cinterop.objcPtr
 import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
 import platform.CoreGraphics.CGColorGetAlpha
+import platform.CoreGraphics.CGPointMake
 import platform.CoreGraphics.CGRectMake
 // Foundation categories (NSHTTPURLRequest, NSMutableHTTPURLRequest) import as extensions.
 import platform.Foundation.*
@@ -237,6 +238,16 @@ internal class RaftIosSandboxWebView(
     private var pageFinished = false
     /** Reveals the page [RevealCapSeconds] after its commit if it has not been yet. */
     private var revealTimer: NSTimer? = null
+    /** #482: the page's zoom and pan, polled while it is up ([sampleViewport]). */
+    private var lastViewportSample: RaftWebViewViewportSample? = null
+    /** #482: where the page reloaded after its process was gone comes back to, and on which address. */
+    private var pendingViewportRestore: RaftWebViewViewportSample? = null
+    private var pendingViewportRestoreUrl: String = ""
+    /** #482: the restore steps in flight ([RaftWebViewViewportRestoreDelaysSeconds]). */
+    private var viewportRestoreTimer: NSTimer? = null
+    /** #482: the viewport the restore steps in flight are bringing back (null: none running). */
+    private var restoringViewport: RaftWebViewViewportSample? = null
+    private val viewportRestoreGuard = RaftWebViewViewportRestoreGuard()
     /** Host-initiated load URL awaiting its own [decideMainFramePolicy] callback (not a page link). */
     private var pendingHostLoadUrl: String? = null
     /** Whether [pendingHostLoadUrl] is a `Raft-Host` re-issue continuing the active navigation chain. */
@@ -618,12 +629,17 @@ internal class RaftIosSandboxWebView(
         audioPermissionController.cancelAll("webview_torn_down")
         revealTimer?.invalidate()
         revealTimer = null
+        cancelViewportRestore()
+        lastViewportSample = null
+        // A pending restore belongs to the rebuild after a process kill only (set after it).
+        pendingViewportRestore = null
         pendingHostLoadUrl = null
         pendingHostLoadIsReissue = false
         hostCancelledUrl = null
         navInFlight = false
         resetNavigationChain()
         val previous = webView ?: return
+        RaftIosSandboxWebViewCensus.live -= 1
         stopObserving(previous)
         previous.navigationDelegate = null
         previous.UIDelegate = null
@@ -718,6 +734,7 @@ internal class RaftIosSandboxWebView(
         next.allowsBackForwardNavigationGestures = allowsBackForwardNavigationGestures
         next.autoresizingMask = UIViewAutoresizingFlexibleWidth or UIViewAutoresizingFlexibleHeight
         webView = next
+        RaftIosSandboxWebViewCensus.live += 1
         pagePainted = false
         pageRevealed = false
         pageFinished = false
@@ -786,6 +803,9 @@ internal class RaftIosSandboxWebView(
         currentTitle = view.title ?: ""
         currentProgress = (view.estimatedProgress * 100.0 + 0.5).toInt().coerceIn(0, 100)
         currentLoading = view.loading
+        if (pageFinished && restoringViewport == null && pendingViewportRestore == null) {
+            lastViewportSample = sampleViewport(view)
+        }
         if ((pageFinished || pagePainted) && !currentLoading && currentURL != previousUrl && currentURL.isNotBlank()) {
             scheduleSafeAreaColorProbes(RaftIosSafeAreaColorSpaDelaysSeconds)
         }
@@ -1386,6 +1406,7 @@ internal class RaftIosSandboxWebView(
         currentLoading = false
         mainFrameLoadFailed = false
         diagnosticsInfo("page_finished url=${formatUrlForLog(currentURL)} ${loadElapsedField()}")
+        startViewportRestoreIfPending(source)
         events.onUrlChange(currentURL)
         notifyNavigationState(force = false)
         notifyLoadSuccess(currentURL)
@@ -1445,6 +1466,10 @@ internal class RaftIosSandboxWebView(
         currentURL = source.URL?.absoluteString ?: currentURL
         currentLoading = false
         mainFrameLoadFailed = true
+        if (pendingViewportRestore != null) {
+            diagnosticsInfo("viewport_restore result=dropped reason=load_failed")
+            pendingViewportRestore = null
+        }
         diagnosticsWarn("page_error code=${error.code} url=${formatUrlForLog(currentURL)} ${loadElapsedField()}")
         notifyNavigationState(force = false)
         notifyLoadFailure(error.localizedDescription)
@@ -1469,6 +1494,11 @@ internal class RaftIosSandboxWebView(
             }
             return
         }
+        // #482: read before the rebuild drops the old view (its scroll view outlives the process).
+        val atKill = sampleViewport(source)
+        // Killed again while coming back: the viewport still wanted is the one being restored.
+        val polled = pendingViewportRestore ?: restoringViewport ?: lastViewportSample
+        val census = liveWebViewCensus()
         events.onContentProcessGone("web_content_process_terminated")
         if (disposed) return
         lastSuccessfulURL = ""
@@ -1477,9 +1507,151 @@ internal class RaftIosSandboxWebView(
         // which the viewer would read as leaving its Artifact), if it may load here.
         val restoreUrl =
             raftWebViewRendererGoneRestoreUrl(src, currentURL, ::rendererGoneRestoreAllows)
-        diagnosticsInfo("content_process_gone_restore url=${formatUrlForLog(restoreUrl)} shown=${restoreUrl != src}")
+        val wanted = raftWebViewViewportPickRestoreSample(atKill, polled)
+        val restoreViewport =
+            wanted != null && viewportRestoreGuard.onProcessGone(viewportClockMs())
+        diagnosticsInfo(
+            "content_process_gone_restore url=${formatUrlForLog(restoreUrl)} shown=${restoreUrl != src} " +
+                "${atKill?.logFields() ?: "zoom=none"} ${polled?.logFields("last") ?: "lastzoom=none"} " +
+                "pinchZoom=$allowPinchZoom ${census.logFields()} " +
+                "viewportRestore=${if (wanted == null) "none" else if (restoreViewport) "pending" else "skipped_repeat"}"
+        )
         rebuildWebView(restoreUrl)
+        if (restoreViewport && wanted != null) {
+            pendingViewportRestore = wanted
+            pendingViewportRestoreUrl = restoreUrl
+        }
         notifyNavigationState(force = true)
+    }
+
+    /** #482: the scroll view's zoom, pan and sizes now; null when it reads as unusable. */
+    private fun sampleViewport(view: WKWebView): RaftWebViewViewportSample? {
+        val scroll = view.scrollView
+        val (offsetX, offsetY) = scroll.contentOffset.useContents { x to y }
+        val (contentWidth, contentHeight) = scroll.contentSize.useContents { width to height }
+        val (viewportWidth, viewportHeight) = scroll.bounds.useContents { size.width to size.height }
+        val insets = scroll.adjustedContentInset.useContents { doubleArrayOf(top, left, bottom, right) }
+        return RaftWebViewViewportSample(
+            zoomScale = scroll.zoomScale,
+            offsetX = offsetX,
+            offsetY = offsetY,
+            contentWidth = contentWidth,
+            contentHeight = contentHeight,
+            viewportWidth = viewportWidth,
+            viewportHeight = viewportHeight,
+            insetTop = insets[0],
+            insetLeft = insets[1],
+            insetBottom = insets[2],
+            insetRight = insets[3],
+        ).takeIf { it.isValid }
+    }
+
+    private fun liveWebViewCensus(): RaftWebViewLiveCensus {
+        val kept = RaftIosAppBrowserWebViewPool.size
+        return RaftWebViewLiveCensus(
+            shown = (RaftIosSandboxWebViewCensus.live - kept).coerceAtLeast(0),
+            keptAlive = kept,
+            spare = if (RaftIosWebViewSpare.hasSpare) 1 else 0,
+        )
+    }
+
+    private fun viewportClockMs(): Long = RaftIosSandboxWebViewCensus.clock.elapsedNow().inWholeMilliseconds
+
+    private fun cancelViewportRestore() {
+        viewportRestoreTimer?.invalidate()
+        viewportRestoreTimer = null
+        restoringViewport = null
+    }
+
+    /** #482: the reloaded page finished: bring back its zoom and pan in [RaftWebViewViewportRestoreDelaysSeconds] steps. */
+    private fun startViewportRestoreIfPending(view: WKWebView) {
+        val wanted = pendingViewportRestore ?: return
+        pendingViewportRestore = null
+        val finishedUrl = view.URL?.absoluteString ?: currentURL
+        if (!raftWebViewViewportRestoreSameDocument(pendingViewportRestoreUrl, finishedUrl)) {
+            diagnosticsInfo("viewport_restore result=dropped reason=other_document url=${formatUrlForLog(finishedUrl)}")
+            return
+        }
+        cancelViewportRestore()
+        restoringViewport = wanted
+        scheduleViewportRestoreStep(view, wanted, step = 0, applied = null, generation = loadGeneration)
+    }
+
+    private fun scheduleViewportRestoreStep(
+        view: WKWebView,
+        wanted: RaftWebViewViewportSample,
+        step: Int,
+        applied: Double?,
+        generation: Int,
+    ) {
+        val delays = RaftWebViewViewportRestoreDelaysSeconds
+        val previousAt = if (step == 0) 0.0 else delays[step - 1]
+        val wait = (delays[step] - previousAt).coerceAtLeast(0.0)
+        viewportRestoreTimer =
+            NSTimer.scheduledTimerWithTimeInterval(wait, repeats = false) { _ ->
+                viewportRestoreTimer = null
+                runViewportRestoreStep(view, wanted, step, applied, generation)
+            }
+    }
+
+    private fun runViewportRestoreStep(
+        view: WKWebView,
+        wanted: RaftWebViewViewportSample,
+        step: Int,
+        applied: Double?,
+        generation: Int,
+    ) {
+        if (disposed || parkedForKeepAlive || !raftIsSameObjCObject(view, webView) || generation != loadGeneration) {
+            restoringViewport = null
+            return
+        }
+        val scroll = view.scrollView
+        // The person moved the page themselves: theirs wins.
+        val userMoved = scroll.tracking || scroll.dragging || scroll.zooming || scroll.decelerating ||
+            (applied != null && kotlin.math.abs(scroll.zoomScale - applied) > RAFT_WEBVIEW_VIEWPORT_ZOOM_EPSILON)
+        if (userMoved) {
+            restoringViewport = null
+            diagnosticsInfo("viewport_restore result=yielded step=$step")
+            return
+        }
+        val current = sampleViewport(view)
+        val plan =
+            current?.let {
+                raftWebViewViewportRestorePlan(
+                    wanted = wanted,
+                    currentZoom = it.zoomScale,
+                    currentContentWidth = it.contentWidth,
+                    currentContentHeight = it.contentHeight,
+                    viewportWidth = it.viewportWidth,
+                    viewportHeight = it.viewportHeight,
+                    minZoom = scroll.minimumZoomScale,
+                    maxZoom = scroll.maximumZoomScale,
+                    insetTop = it.insetTop,
+                    insetLeft = it.insetLeft,
+                    insetBottom = it.insetBottom,
+                    insetRight = it.insetRight,
+                )
+            }
+        if (plan == null) {
+            restoringViewport = null
+            diagnosticsInfo("viewport_restore result=dropped reason=unreadable step=$step")
+            return
+        }
+        scroll.setZoomScale(plan.zoomScale, animated = false)
+        scroll.setContentOffset(CGPointMake(plan.offsetX, plan.offsetY), animated = false)
+        val appliedZoom = scroll.zoomScale
+        val last = step >= RaftWebViewViewportRestoreDelaysSeconds.size - 1
+        if (plan.complete || last) {
+            restoringViewport = null
+            viewportRestoreGuard.onRestoreApplied(viewportClockMs())
+            lastViewportSample = sampleViewport(view)
+            diagnosticsInfo(
+                "viewport_restore result=applied step=$step complete=${plan.complete} " +
+                    "${wanted.logFields("want")} ${lastViewportSample?.logFields() ?: "zoom=none"}"
+            )
+            return
+        }
+        scheduleViewportRestoreStep(view, wanted, step + 1, appliedZoom, generation)
     }
 
     internal fun createWindowBlocked(source: WKWebView, action: WKNavigationAction) {
@@ -2219,3 +2391,9 @@ internal actual fun rememberRaftArtifactWebViewInsetMode(): WebContainerAndroidI
  * its own `width=device-width` (the Artifact page) drew at ~0.3x in the top-left corner (1.19.2).
  */
 internal actual val raftWebViewDesktopModeViaViewportMeta: Boolean = true
+
+/** #482: WKWebViews held by [RaftIosSandboxWebView] hosts (shown or parked), for the process-gone census. Main thread only. */
+internal object RaftIosSandboxWebViewCensus {
+    var live: Int = 0
+    val clock = TimeSource.Monotonic.markNow()
+}
