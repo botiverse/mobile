@@ -534,7 +534,7 @@ internal fun MembersPageContent(
     }
     // [land] false: the external agent's two-step dialog stays open on its setup and lands it on Done.
     val createAgentProfile: suspend (SharedCreateAgentDialogSubmit, Boolean) -> DataResult<MemberProfile> =
-        remember(createAgentCoordinator, createAgentFormStore, serverId) {
+        remember(createAgentCoordinator, createAgentFormStore, serverId, membersCurrentUserId) {
             { submit, land ->
                 val result =
                     createAgentCoordinator
@@ -542,7 +542,7 @@ internal fun MembersPageContent(
                 var created: MemberProfile? = null
                 if (result is DataResult.Content) {
                     createAgentFormStore.rememberCreatedAgent(serverId, submit)
-                    val profile = createdAgentMemberProfile(result.data, submit, computersSlice.machines)
+                    val profile = createdAgentMemberProfile(result.data, submit, computersSlice.machines, currentUserId = membersCurrentUserId)
                     created = profile
                     optimisticMembers = optimisticMembers + profile
                     // Hand the created agent to the landing below ([CreatedAgentLanding]).

@@ -45,6 +45,7 @@ import build.raft.app.model.Presence
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
 import build.raft.app.model.RaftTimeContext
+import build.raft.app.model.hidesHumanDirectoryForViewer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.LaunchedEffect
@@ -412,7 +413,7 @@ internal fun SharedMembersScreen(
                 var created: MemberProfile? = null
                 if (result is DataResult.Content) {
                     createAgentFormStore.rememberCreatedAgent(serverId, submit)
-                    val profile = createdAgentMemberProfile(result.data, submit, computersSlice.machines)
+                    val profile = createdAgentMemberProfile(result.data, submit, computersSlice.machines, currentUserId = current.currentUserId)
                     created = profile
                     val nextState =
                         when (val latest = state) {
@@ -679,6 +680,7 @@ internal fun buildHostMembersPayload(
         // until the API exposes a dedicated capability.
         canCreateAgents = server.permissions.canManageSettings,
         canInviteHumans = server.permissions.canInviteMember,
+        showHumanDirectory = !server.hidesHumanDirectoryForViewer(),
         showGuests = membersShowGuests(server.role)
     )
 

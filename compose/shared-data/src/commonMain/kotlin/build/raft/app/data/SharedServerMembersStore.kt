@@ -5515,6 +5515,10 @@ private fun MemberProfile.mergeSeedProfile(seed: MemberProfile): MemberProfile {
         serverSlug = serverSlug ?: seed.serverSlug,
         servers = servers.mergeSeedServerRefs(seed.servers),
         inViewerServer = inViewerServer ?: seed.inViewerServer,
+        agentCreatorUserId = agentCreatorUserId ?: seed.agentCreatorUserId,
+        agentCreatorType = agentCreatorType ?: seed.agentCreatorType,
+        agentCreatorId = agentCreatorId ?: seed.agentCreatorId,
+        agentCreatorName = agentCreatorName ?: seed.agentCreatorName,
     )
 }
 
@@ -5604,6 +5608,10 @@ private fun MemberProfile.mergeAuthoritativeProfile(
             agentDeliveryHold = if (replaceReadiness) incoming.agentDeliveryHold else incoming.agentDeliveryHold ?: agentDeliveryHold,
             agentRunningWorkers = if (replaceReadiness) incoming.agentRunningWorkers else incoming.agentRunningWorkers ?: agentRunningWorkers,
             agentServiceTier = if (replaceReadiness) incoming.agentServiceTier else incoming.agentServiceTier ?: agentServiceTier,
+            agentCreatorUserId = incoming.agentCreatorUserId ?: agentCreatorUserId,
+            agentCreatorType = incoming.agentCreatorType ?: agentCreatorType,
+            agentCreatorId = incoming.agentCreatorId ?: agentCreatorId,
+            agentCreatorName = incoming.agentCreatorName ?: agentCreatorName,
         )
     val statusMerged =
         if (incoming.kind == MemberKind.Agent && incoming.agentStatus != null) {

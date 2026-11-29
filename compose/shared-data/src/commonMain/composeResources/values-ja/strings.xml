@@ -2669,6 +2669,9 @@
     <string name="members_agent_group_no_computer">外部・クラウド</string>
     <string name="members_group_none">グループなし</string>
     <string name="members_group_by_computer">コンピューター別</string>
+    <string name="members_group_by_creator">作成者別</string>
+    <string name="members_group_no_known_creator">作成者不明</string>
+    <string name="members_group_agent_creator">エージェント</string>
     <string name="members_group_trigger_label">エージェントのグループ化：%1$s</string>
     <string name="members_tab_all">すべて</string>
     <string name="members_search_label">メンバーを検索</string>

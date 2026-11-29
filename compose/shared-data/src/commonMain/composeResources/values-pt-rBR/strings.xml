@@ -2666,6 +2666,9 @@
     <string name="members_agent_group_no_computer">Externos e na nuvem</string>
     <string name="members_group_none">Sem agrupar</string>
     <string name="members_group_by_computer">Por computador</string>
+    <string name="members_group_by_creator">Por criador</string>
+    <string name="members_group_no_known_creator">Criador desconhecido</string>
+    <string name="members_group_agent_creator">Agente</string>
     <string name="members_group_trigger_label">Agrupar agentes: %1$s</string>
     <string name="members_tab_all">Todos</string>
     <string name="members_search_label">Pesquisar membros</string>

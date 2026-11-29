@@ -677,6 +677,12 @@ data class MemberProfile(
      * row menu reads it for the creator's rights (web `canViewAgentPrivateSurfaces`).
      */
     val agentCreatorUserId: String? = null,
+    /** Normalized creator kind (`"human"` or `"agent"`) from `GET /agents` `creator.type` / `creatorType`; null when absent. */
+    val agentCreatorType: String? = null,
+    /** Creator entity id (`creator.id` or `creatorId` on `GET /agents`); null when absent. */
+    val agentCreatorId: String? = null,
+    /** Creator display name (`creator.displayName ?: creator.name` from `GET /agents` `creator` summary); null when the server sent no summary. */
+    val agentCreatorName: String? = null,
     /**
      * App Bots only: the owning App's row id (`managedByApp.clientId`, which is `oauth_clients.id`,
      * NOT public `client_id`; botiverse/slock #14286). Used for `?installed_app=` links.

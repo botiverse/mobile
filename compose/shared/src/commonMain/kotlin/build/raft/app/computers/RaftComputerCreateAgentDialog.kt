@@ -90,7 +90,7 @@ internal fun RaftComputerCreateAgentDialog(
                 }
                 formStore.rememberCreatedAgent(owner.serverId, request)
                 val profile =
-                    createdAgentMemberProfile(result.data, request, picker.machines)
+                    createdAgentMemberProfile(result.data, request, picker.machines, currentUserId = owner.accountId)
                         .copy(serverId = ServerId(owner.serverId))
                 // Last: the caller's dismissal cancels this scope.
                 onCreated(createdAgentLanding(request, profile))
