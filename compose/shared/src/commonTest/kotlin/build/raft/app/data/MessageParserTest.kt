@@ -306,6 +306,30 @@ class MessageParserTest {
     }
 
     @Test
+    fun contextParsesServerIdWhenPresentAndLeavesNullWhenAbsent() {
+        val withServer =
+            parseSharedMessageContext(
+                """{"serverId":"server-b","channelId":"channel-b","targetMessageId":"m-1","messages":[]}""",
+                fallbackThreadId = ThreadId("channel-a"),
+            )
+        assertEquals("server-b", withServer.serverId?.value)
+
+        val blankServer =
+            parseSharedMessageContext(
+                """{"serverId":"  ","channelId":"channel-b","messages":[]}""",
+                fallbackThreadId = ThreadId("channel-a"),
+            )
+        assertEquals(null, blankServer.serverId)
+
+        val legacyWithoutServer =
+            parseSharedMessageContext(
+                """{"channelId":"channel-b","messages":[]}""",
+                fallbackThreadId = ThreadId("channel-a"),
+            )
+        assertEquals(null, legacyWithoutServer.serverId)
+    }
+
+    @Test
     fun parsesThreadSummaryIntoDomainMessageReplyMetadata() {
         val payload =
             parseSharedChannelMessages(

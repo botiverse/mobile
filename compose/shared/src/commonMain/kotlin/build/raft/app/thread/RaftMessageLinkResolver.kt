@@ -359,12 +359,18 @@ internal class RaftMessageLinkResolver(
     }
 
     /**
-     * botiverse/slock #12371 (web `useOtherServerMessageLink`): a link to a joint channel names the
-     * copy on the server it was copied from; a reader who takes part only through another of their
-     * servers can't read it there. Asks each other server of the account, one at a time, whether it
-     * can show the message (`GET /messages/context/:id?channelId`, as a link from another server is
-     * resolved) and opens the link on the first that can, with that server's copy of the channel
-     * and the thread. Null: none can (or the link is a DM, or names no message): not found.
+     * botiverse/slock #12371 + #17526 (web `otherServerMessageLink.ts` `askOtherServers`): a link
+     * to a joint channel names the copy on the server it was copied from; a reader who takes part
+     * only through another of their servers can't read it there. Asks each other server of the
+     * account, one at a time, whether it can show the message (`GET /messages/context/:id?channelId`,
+     * as a link from another server is resolved).
+     *
+     * Since slock #17207, a signed-in person's message context read takes its server from the
+     * message rather than `X-Server-Id`, so the first server asked may answer for another of the
+     * reader's servers. When the answer names `serverId` (slock #17526), open under that server
+     * directly (with nothing more asked) if it is among the reader's other servers, or treat an
+     * answer naming a server outside that list as a miss and keep asking. When `serverId` is absent
+     * (older servers), open under the asked server as before.
      */
     private suspend fun openThroughOtherServer(
         link: RaftMessageLink,
@@ -374,7 +380,8 @@ internal class RaftMessageLinkResolver(
         if (link.routeKind != ConversationKind.Channel) return null
         // What to look up: the message, or for a thread-only link its parent.
         val lookupId = link.focusMessageId ?: return null
-        for (other in servers.filter { it.id != linkServer.id }) {
+        val otherServers = servers.filter { it.id != linkServer.id }
+        for (other in otherServers) {
             val response =
                 request(
                     ServerId(other.id),
@@ -384,6 +391,11 @@ internal class RaftMessageLinkResolver(
             // Not readable from this server either (or it didn't answer): ask the next.
             if (response.linkOutcome() != RaftLinkProbeOutcome.Found) continue
             val context = parseSharedMessageContext(response?.bodyText.orEmpty(), ThreadId(link.channelId))
+            val resolvedServer =
+                when (val answeredServerId = context.serverId?.value?.takeIf { it.isNotBlank() }) {
+                    null -> other
+                    else -> otherServers.firstOrNull { it.id == answeredServerId } ?: continue
+                }
             val thread = context.canonicalTarget?.takeIf { it.kind == "thread" }
             val localChannelId = (if (thread != null) thread.channelId else context.channelId)?.value ?: continue
             // A thread-only link looked its parent up: take the full id for a short one (slock #15521).
@@ -397,14 +409,14 @@ internal class RaftMessageLinkResolver(
                 }
             val moved =
                 link.copy(
-                    serverSlug = other.slug ?: link.serverSlug,
+                    serverSlug = resolvedServer.slug ?: link.serverSlug,
                     channelId = localChannelId,
                     // A thread-only link moves without gaining a message.
                     messageId = link.messageId?.let { context.targetMessageId?.value ?: it },
                     threadParentMessageId = localThreadParentId,
                 )
             diagnosticsLogger("message_link_other_server result=found thread=${moved.isThread}")
-            return open(other.id, moved, link.routeKind, threadChannelId = thread?.threadChannelId?.value)
+            return open(resolvedServer.id, moved, link.routeKind, threadChannelId = thread?.threadChannelId?.value)
         }
         return null
     }

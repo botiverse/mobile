@@ -559,6 +559,92 @@ class RaftMessageLinkResolverTest {
         )
     }
 
+    @Test
+    fun otherServerLinkOpensUnderAnsweredServerIdWithoutAskingMoreServers() = runTest {
+        val serverA = StoredAuthServer(id = serverId, name = "Alpha", slug = slug)
+        val serverB = StoredAuthServer(id = otherServerId, name = "Beta", slug = "beta")
+        val serverCId = "5e7a0c1d-0000-4000-8000-00000000a009"
+        val serverC = StoredAuthServer(id = serverCId, name = "Gamma", slug = "gamma")
+        val channelOnC = "cccccccc-1111-4222-8333-444455556666"
+        val network =
+            FakeMessageLinkNetwork(
+                channel = HomeNetworkResponse(404, """{"error":"Not found"}"""),
+                contextResponses =
+                    listOf(
+                        // Link server's parallel probe fails; then asking Beta returns Gamma's serverId (slock #17526).
+                        HomeNetworkResponse(404, """{"error":"Not found"}"""),
+                        HomeNetworkResponse(
+                            200,
+                            """{"serverId":"$serverCId","channelId":"$channelOnC","targetMessageId":"$mid","messages":[]}""",
+                        ),
+                    ),
+            )
+
+        val open =
+            assertIs<RaftMessageLinkResolution.Open>(
+                RaftMessageLinkResolver(network).resolve(link(msg = mid), listOf(serverA, serverB, serverC))
+            )
+        assertEquals(serverCId, open.serverId)
+        assertEquals(channelOnC, open.sourceIdentity.channelId)
+        assertEquals(mid, open.sourceIdentity.messageId)
+        // Only link server + Beta were asked; Gamma was never probed separately.
+        val askedContextServers = network.requests.filter { it.path.startsWith("messages/context/") }.map { it.serverIdOverride?.value }
+        assertEquals(listOf(serverId, otherServerId), askedContextServers)
+    }
+
+    @Test
+    fun otherServerLinkFallsBackToAskedServerWhenServerIdAbsentAndSkipsUnknownServerId() = runTest {
+        val serverA = StoredAuthServer(id = serverId, name = "Alpha", slug = slug)
+        val serverB = StoredAuthServer(id = otherServerId, name = "Beta", slug = "beta")
+        val serverCId = "5e7a0c1d-0000-4000-8000-00000000a009"
+        val serverC = StoredAuthServer(id = serverCId, name = "Gamma", slug = "gamma")
+        val channelOnC = "cccccccc-1111-4222-8333-444455556666"
+        val threadOnC = "dddddddd-1111-4222-8333-444455556666"
+
+        // 1. Beta answers naming linkServer (not in otherServers) -> treated as miss; Gamma answers with no serverId (legacy) -> opens Gamma.
+        val legacyNetwork =
+            FakeMessageLinkNetwork(
+                channel = HomeNetworkResponse(404, """{"error":"Not found"}"""),
+                contextResponses =
+                    listOf(
+                        HomeNetworkResponse(404, """{"error":"Not found"}"""),
+                        HomeNetworkResponse(200, """{"serverId":"$serverId","channelId":"$cid","targetMessageId":"$mid","messages":[]}"""),
+                        HomeNetworkResponse(200, """{"channelId":"$channelOnC","targetMessageId":"$mid","messages":[]}"""),
+                    ),
+            )
+        val legacyOpen =
+            assertIs<RaftMessageLinkResolution.Open>(
+                RaftMessageLinkResolver(legacyNetwork).resolve(link(msg = mid), listOf(serverA, serverB, serverC))
+            )
+        assertEquals(serverCId, legacyOpen.serverId)
+        assertEquals(channelOnC, legacyOpen.sourceIdentity.channelId)
+        val askedServers = legacyNetwork.requests.filter { it.path.startsWith("messages/context/") }.map { it.serverIdOverride?.value }
+        assertEquals(listOf(serverId, otherServerId, serverCId), askedServers)
+
+        // 2. Beta answers naming Gamma for a thread reply -> opens thread on Gamma with Gamma's channel/parent/thread IDs.
+        val threadNetwork =
+            FakeMessageLinkNetwork(
+                channel = HomeNetworkResponse(404, """{"error":"Not found"}"""),
+                contextResponses =
+                    listOf(
+                        HomeNetworkResponse(404, """{"error":"Not found"}"""),
+                        HomeNetworkResponse(
+                            200,
+                            """{"serverId":"$serverCId","channelId":"$threadOnC","targetMessageId":"$mid","canonicalTarget":{"kind":"thread","channelId":"$channelOnC","threadParentMessageId":"$pid","threadChannelId":"$threadOnC"},"messages":[]}""",
+                        ),
+                    ),
+            )
+        val threadOpen =
+            assertIs<RaftMessageLinkResolution.Open>(
+                RaftMessageLinkResolver(threadNetwork).resolve(link(msg = mid), listOf(serverA, serverB, serverC))
+            )
+        assertEquals(serverCId, threadOpen.serverId)
+        assertEquals(channelOnC, threadOpen.sourceIdentity.parentChannelId)
+        assertEquals(pid, threadOpen.sourceIdentity.parentMessageId)
+        assertEquals(mid, threadOpen.sourceIdentity.messageId)
+        assertEquals(threadOnC, threadOpen.sourceIdentity.threadChannelId)
+    }
+
     private fun tasksListBody(
         id: String = taskId,
         channelType: String = "channel",

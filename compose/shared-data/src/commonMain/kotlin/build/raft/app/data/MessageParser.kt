@@ -29,6 +29,7 @@ import build.raft.app.model.providerLabel
 import build.raft.app.model.MessageType
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.model.Presence
+import build.raft.app.model.ServerId
 import build.raft.app.model.TaskId
 import build.raft.app.model.TaskSummary
 import build.raft.app.model.ThreadId
@@ -206,6 +207,7 @@ private data class MessagesWireChannelResponse(
 
 @Serializable
 private data class MessagesWireContextResponse(
+    val serverId: String? = null,
     val channelId: String? = null,
     val targetMessageId: String? = null,
     val canonicalTarget: MessagesWireCanonicalTarget? = null,
@@ -271,6 +273,8 @@ data class SharedMessagesPayload(
     val messages: List<Message>,
     val threadSummaries: ThreadReplySummariesSnapshot = ThreadReplySummariesSnapshot(emptyList()),
     val replySummariesAuthority: ThreadReplySummariesAuthority = ThreadReplySummariesAuthority.Unavailable,
+    /** `messages/context` only (slock #17526): the server owning the returned channel/target ids; null on older servers. */
+    val serverId: ServerId? = null,
     val channelId: ChannelId? = null,
     val targetMessageId: MessageId? = null,
     val canonicalTarget: SharedMessagesCanonicalTarget? = null,
@@ -434,6 +438,7 @@ fun parseSharedMessageContext(
     return SharedMessagesPayload(
         messages = wireRows.mapNotNull { it.toDomain(resolvedThreadId, diagnostics) },
         rawMessageCount = (responseRoot["messages"] as? JsonArray)?.size ?: 0,
+        serverId = response.serverId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId),
         channelId = response.channelId?.let(::ChannelId),
         targetMessageId = response.targetMessageId?.let(::MessageId),
         canonicalTarget = response.canonicalTarget?.toDomain(),
