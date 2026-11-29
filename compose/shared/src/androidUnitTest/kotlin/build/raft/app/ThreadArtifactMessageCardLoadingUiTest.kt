@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AppLocale
 import build.raft.app.data.ArtifactFacts
@@ -129,6 +130,18 @@ class ThreadArtifactMessageCardLoadingUiTest {
             val metaNode = onNodeWithTag(ArtifactCardLoadingMetaTestTag, useUnmergedTree = true).fetchSemanticsNode()
             assertTrue(titleNode.boundsInRoot.bottom <= coverNode.boundsInRoot.top)
             assertTrue(coverNode.boundsInRoot.bottom <= metaNode.boundsInRoot.top)
+            // No top or bottom hairlines on the cover frame (#proj-mobile:8518431c): 8dp gap above
+            // cover and 0px rule between cover and meta line.
+            assertEquals(
+                with(measuredDensity) { 8.dp.roundToPx() },
+                (coverNode.boundsInRoot.top - titleNode.boundsInRoot.bottom).roundToInt(),
+                "expected 8dp gap above cover with no top hairline",
+            )
+            assertEquals(
+                0,
+                (metaNode.boundsInRoot.top - coverNode.boundsInRoot.bottom).roundToInt(),
+                "expected no bottom hairline between cover and meta line",
+            )
 
             val loadingCardNode = onNodeWithTag("loading-card").fetchSemanticsNode()
             val loadedCardNode = onNodeWithTag("loaded-card").fetchSemanticsNode()
