@@ -43,12 +43,14 @@ private val syncChangesErrorJson = Json { ignoreUnknownKeys = true }
     private val networkClient: RaftNetworkClient,
     private val priority: DataRequestPriority = DataRequestPriority.Background,
     private val capabilities: (ServerId) -> Set<String> = { emptySet() },
+    private val requestTimeoutMillis: Long = SYNC_CHANGES_REQUEST_TIMEOUT_MILLIS,
 ) : RaftSyncChangesApi {
     override suspend fun changes(serverId: ServerId, since: String?, limit: Int): RaftSyncChangesFetch {
         val response =
-            networkClient.request(
+            networkClient.requestWithPerAttemptTimeout(
                 priority = priority,
                 path = "sync/changes",
+                perAttemptTimeoutMillis = requestTimeoutMillis,
                 query =
                     listOfNotNull(
                         since?.let { "since" to it },
@@ -63,6 +65,9 @@ private val syncChangesErrorJson = Json { ignoreUnknownKeys = true }
 
 @RaftCoreInternalApi fun syncChangesFetchOf(response: HomeNetworkResponse): RaftSyncChangesFetch {
     if (!response.isSuccessful) {
+        if (response.code == 0 && response.isSyncChangesTimeout()) {
+            return RaftSyncChangesFetch.Failed("timeout")
+        }
         if (response.code == 400) {
             val code =
                 response.errorBodyText?.let { body ->
@@ -76,4 +81,10 @@ private val syncChangesErrorJson = Json { ignoreUnknownKeys = true }
     val body = response.bodyText?.takeIf { it.isNotBlank() } ?: return RaftSyncChangesFetch.Failed("empty_body")
     val page = parseSyncChangesPage(body) ?: return RaftSyncChangesFetch.Failed("contract_mismatch")
     return RaftSyncChangesFetch.Page(page)
+}
+
+private fun HomeNetworkResponse.isSyncChangesTimeout(): Boolean {
+    val diag = transportDiagnostics?.lowercase().orEmpty()
+    val err = errorBodyText?.lowercase().orEmpty()
+    return "kind=timeout" in diag || err.startsWith("network_timeout")
 }

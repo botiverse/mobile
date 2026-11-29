@@ -248,6 +248,11 @@ private object MobileHttpTraceMonotonicClock {
         val startEpochMs = (endEpochMs - durationMs.coerceAtLeast(0L)).coerceAtLeast(0L)
         val normalizedMethod = method.trim().uppercase().takeIf { it.isNotEmpty() } ?: "UNKNOWN"
 
+        val reusedConnection = parseTransportFactBoolean(transportDiagnostics, "reusedConnection")
+        val ttfbMs =
+            parseTransportFactNonNegativeLong(transportDiagnostics, "ttfbMs")
+                ?: parseTransportFactNonNegativeLong(transportDiagnostics, "responseWaitMs")
+
         val attrs =
             buildMap<String, JsonPrimitive> {
                 put("method", JsonPrimitive(normalizedMethod))
@@ -255,6 +260,8 @@ private object MobileHttpTraceMonotonicClock {
                 put("status_bucket", JsonPrimitive(classification.statusBucket.wireValue))
                 put("status_code", JsonPrimitive(classification.statusCode))
                 classification.errorCode?.let { put("error_code", JsonPrimitive(it.wireValue)) }
+                reusedConnection?.let { put("reused_connection", JsonPrimitive(it)) }
+                ttfbMs?.let { put("ttfb_ms", JsonPrimitive(it)) }
                 put("suppressed_count", JsonPrimitive(suppressedCount))
                 put("sample_rate", JsonPrimitive(clampedRate))
             }
@@ -303,6 +310,35 @@ private object MobileHttpTraceMonotonicClock {
             )
         }
     }
+}
+
+private fun parseTransportFactBoolean(diagnostics: String?, key: String): Boolean? {
+    if (diagnostics.isNullOrBlank()) return null
+    val prefix = "$key="
+    val value =
+        diagnostics
+            .split(' ')
+            .lastOrNull { it.startsWith(prefix) }
+            ?.substring(prefix.length)
+            ?.lowercase()
+            ?: return null
+    return when (value) {
+        "true" -> true
+        "false" -> false
+        else -> null
+    }
+}
+
+private fun parseTransportFactNonNegativeLong(diagnostics: String?, key: String): Long? {
+    if (diagnostics.isNullOrBlank()) return null
+    val prefix = "$key="
+    val value =
+        diagnostics
+            .split(' ')
+            .lastOrNull { it.startsWith(prefix) }
+            ?.substring(prefix.length)
+            ?: return null
+    return value.toLongOrNull()?.takeIf { it >= 0L }
 }
 
 private fun resolveActiveHttpErrorTraceServerId(requestHeaders: Map<String, String>): String? {

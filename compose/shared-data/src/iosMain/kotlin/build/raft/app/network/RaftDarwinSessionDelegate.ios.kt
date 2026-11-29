@@ -160,7 +160,7 @@ import platform.darwin.NSObject
                 "transactions=${metrics.transactionMetrics.size}" +
                 (connectSetupMs?.let { " $RAFT_FACT_CONNECT_SETUP_MS=$it" } ?: "") +
                 (requestBodyMs?.let { " $RAFT_FACT_REQUEST_BODY_MS=$it" } ?: "") +
-                (responseWaitMs?.let { " $RAFT_FACT_RESPONSE_WAIT_MS=$it" } ?: "")
+                (responseWaitMs?.let { " $RAFT_FACT_RESPONSE_WAIT_MS=$it $RAFT_FACT_TTFB_MS=$it" } ?: "")
         synchronized(lock) {
             completed.remove(requestId)
             completed[requestId] = facts

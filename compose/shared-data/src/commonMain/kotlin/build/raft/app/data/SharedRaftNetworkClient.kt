@@ -74,6 +74,8 @@ import kotlin.time.TimeSource
     private val inFlightGets: RaftInFlightGetDedupe = RaftInFlightGetDedupe(),
     // Plain `GET channels/<uuid>` single-flight + short TTL coalescer (Hands 5abe9394); shared process-wide.
     private val channelDetailCoalescer: RaftChannelDetailGetCoalescer = RaftChannelDetailGetCoalescer(),
+    private val accessTokenClock: RaftAccessTokenClock = ProcessRaftAccessTokenClock,
+    private val nowMillis: () -> Long = { ProcessRaftDatetimeFoundationOwner.nowEpochMillis() },
 ) : RaftNetworkClient, AuthorityBoundRaftNetworkClient, ProgressiveAttachmentNetworkClient {
     override fun currentApiBaseUrl(): String = currentBaseUrl()
 
@@ -86,6 +88,8 @@ import kotlin.time.TimeSource
             criticalLogger = criticalWarningLogger,
             terminalAuthLossReporter = terminalAuthLossReporter,
             environmentIdProvider = { currentBaseUrl() },
+            accessTokenClock = accessTokenClock,
+            nowMillis = nowMillis,
         )
 
     override suspend fun request(
@@ -104,6 +108,26 @@ import kotlin.time.TimeSource
             serverIdOverride = serverIdOverride,
             bodyText = bodyText,
             expectedAuthority = null
+        )
+
+    override suspend fun requestWithPerAttemptTimeout(
+        priority: DataRequestPriority,
+        path: String,
+        perAttemptTimeoutMillis: Long,
+        method: String,
+        query: List<Pair<String, String>>,
+        serverIdOverride: ServerId?,
+        bodyText: String?,
+    ): HomeNetworkResponse =
+        requestInternal(
+            priority = priority,
+            path = path,
+            method = method,
+            query = query,
+            serverIdOverride = serverIdOverride,
+            bodyText = bodyText,
+            expectedAuthority = null,
+            perAttemptTimeoutMillis = perAttemptTimeoutMillis,
         )
 
     override suspend fun requestWithHeaders(
@@ -197,6 +221,8 @@ import kotlin.time.TimeSource
         extraHeaders: Map<String, String> = emptyMap(),
         /** The call's own whole budget (scheduler and transport); null: the ordinary 30 s. */
         totalTimeoutMillis: Long? = null,
+        /** Per-HTTP-attempt transport budget outside auth refresh; scheduler keeps its default 30 s. */
+        perAttemptTimeoutMillis: Long? = null,
         includeServerId: Boolean = true,
     ): HomeNetworkResponse {
         val session = sessionStore.readSession()
@@ -213,6 +239,7 @@ import kotlin.time.TimeSource
                 expectedAuthority = expectedAuthority,
                 extraHeaders = extraHeaders,
                 totalTimeoutMillis = totalTimeoutMillis,
+                perAttemptTimeoutMillis = perAttemptTimeoutMillis,
                 includeServerId = includeServerId,
             )
         }
@@ -307,6 +334,7 @@ import kotlin.time.TimeSource
         expectedAuthority: RaftExpectedAuthBinding?,
         extraHeaders: Map<String, String>,
         totalTimeoutMillis: Long?,
+        perAttemptTimeoutMillis: Long? = null,
         includeServerId: Boolean = true,
     ): HomeNetworkResponse {
         val startedAt = TimeSource.Monotonic.markNow()
@@ -365,8 +393,9 @@ import kotlin.time.TimeSource
                                     keys.removeAll { it.equals(HEADER_SERVER_ID, ignoreCase = true) }
                                 }
                             }
+                        val effectiveTransportTimeoutMillis = perAttemptTimeoutMillis ?: totalTimeoutMillis
                         val sent =
-                            if (totalTimeoutMillis == null) {
+                            if (effectiveTransportTimeoutMillis == null) {
                                 executor.execute(
                                     priority = priority.toNetworkPriority(),
                                     url = requestUrl,
@@ -376,7 +405,8 @@ import kotlin.time.TimeSource
                                     jsonBody = bodyText != null
                                 )
                             } else {
-                                // The transport waits as long as the scheduler does.
+                                // The transport enforces either the whole-call budget or the per-attempt
+                                // budget (leaving auth refresh outside the per-attempt HTTP timeout).
                                 executor.executeWithTotalTimeout(
                                     priority = priority.toNetworkPriority(),
                                     url = requestUrl,
@@ -384,7 +414,7 @@ import kotlin.time.TimeSource
                                     headers = requestHeaders,
                                     bodyText = bodyText,
                                     jsonBody = bodyText != null,
-                                    totalTimeoutMillis = totalTimeoutMillis,
+                                    totalTimeoutMillis = effectiveTransportTimeoutMillis,
                                 )
                             }
                         val response = sent.toHomeNetworkResponse()

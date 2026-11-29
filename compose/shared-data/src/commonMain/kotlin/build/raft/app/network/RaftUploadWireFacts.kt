@@ -50,6 +50,7 @@ import build.raft.app.RaftCoreInternalApi
 @RaftCoreInternalApi const val RAFT_FACT_REQUEST_BODY_MS = "requestBodyMs"
 @RaftCoreInternalApi const val RAFT_FACT_RESPONSE_WAIT_MS = "responseWaitMs"
 @RaftCoreInternalApi const val RAFT_FACT_REQUEST_BODY_PARTIAL_MS = "requestBodyPartialMs"
+@RaftCoreInternalApi const val RAFT_FACT_TTFB_MS = "ttfbMs"
 
 /**
  * Reads the upload times out of the engine's `key=value` facts. A missing, malformed or negative

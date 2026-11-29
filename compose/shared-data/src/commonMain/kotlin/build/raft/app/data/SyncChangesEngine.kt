@@ -8,7 +8,6 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.time.TimeSource
@@ -24,6 +23,13 @@ import kotlin.time.TimeSource
  * once (web client, Scout 10-27).
  */
 @RaftCoreInternalApi const val SYNC_CHANGES_REQUEST_TIMEOUT_MILLIS: Long = 5_000L
+
+/**
+ * Outer safety backstop for a single [RaftSyncChangesApi.changes] call when the API transport
+ * itself enforces [SYNC_CHANGES_REQUEST_TIMEOUT_MILLIS] per HTTP attempt (leaving room for a
+ * proactive or 401-triggered auth refresh outside the 5 s HTTP budget, `#proj-mobile:#269`).
+ */
+@RaftCoreInternalApi const val SYNC_CHANGES_OUTER_SAFETY_TIMEOUT_MILLIS: Long = 25_000L
 
 /**
  * Transient failures ([isTransientSyncChangesFailure]) in a row on the same cursor before it is
@@ -412,6 +418,7 @@ import kotlin.time.TimeSource
     private val requestTimeoutMillis: Long = SYNC_CHANGES_REQUEST_TIMEOUT_MILLIS,
     private val logger: (String) -> Unit = {},
     private val timeSource: TimeSource = TimeSource.Monotonic,
+    private val outerTimeoutMillis: Long = requestTimeoutMillis,
 ) {
     private val lock = SynchronizedObject()
     private val mutexes = mutableMapOf<RaftSyncScope, Mutex>()
@@ -436,21 +443,38 @@ import kotlin.time.TimeSource
         if (jitterPull) pullJitterDelay()
         val mutex = synchronized(lock) { mutexes.getOrPut(scope) { Mutex() } }
         val mutexWaitStarted = timeSource.markNow()
-        return mutex.withLock {
-            val mutexWaitMillis = mutexWaitStarted.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
+        mutex.lock()
+        var lockHeld = true
+        try {
+            var mutexWaitMillis = mutexWaitStarted.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
             val startedAt = timeSource.markNow()
             var snapshotJitterMillis = 0L
-            val awaitSnapshotJitter: suspend () -> Unit = {
+            // Release the scope mutex across the 0–20 s snapshot jitter sleep (#proj-mobile:#269)
+            // so a concurrent non-jittered foreground pull is never stalled behind a reconnect's
+            // jitter wait.
+            val awaitSnapshotJitterUnlocked: suspend () -> Unit = {
+                mutex.unlock()
+                lockHeld = false
+                var jitterError: Throwable? = null
                 val jitterStarted = timeSource.markNow()
                 try {
                     snapshotJitterDelay()
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (error: Throwable) {
+                    jitterError = error
                 } finally {
                     snapshotJitterMillis += jitterStarted.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
                 }
+                val relockStarted = timeSource.markNow()
+                mutex.lock()
+                lockHeld = true
+                mutexWaitMillis += relockStarted.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
+                if (jitterError != null) throw jitterError
             }
             val result =
                 try {
-                    pullLocked(scope, jitterSnapshots, awaitSnapshotJitter)
+                    pullLocked(scope, jitterSnapshots, awaitSnapshotJitterUnlocked)
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (error: Throwable) {
@@ -490,12 +514,14 @@ import kotlin.time.TimeSource
                     (if (snapshotJitterMillis > 0L) " snapshotJitterMs=$snapshotJitterMillis" else "") +
                     " durationMs=$pullDurationMillis"
             )
-            RaftSyncPullOutcome(result = result, timing = timing)
+            return RaftSyncPullOutcome(result = result, timing = timing)
+        } finally {
+            if (lockHeld) mutex.unlock()
         }
     }
 
     private suspend fun fetch(serverId: ServerId, since: String?): RaftSyncChangesFetch =
-        withTimeoutOrNull(requestTimeoutMillis) { api.changes(serverId, since = since, limit = pageLimit) }
+        withTimeoutOrNull(outerTimeoutMillis) { api.changes(serverId, since = since, limit = pageLimit) }
             ?: RaftSyncChangesFetch.Failed("timeout")
 
     /**
@@ -536,7 +562,7 @@ import kotlin.time.TimeSource
         // were applied already; applying by (entity, id) again is harmless.
         var stored = cursors.read(scope)
         var cursor = stored
-        val startCursor = stored
+        var startCursor = stored
         val rebootstrap = synchronized(lock) { scope in droppedAfterFailure }
 
         fun synced(truncated: Boolean): RaftSyncPullResult {
@@ -580,17 +606,30 @@ import kotlin.time.TimeSource
                 // Snapshots after the cursor was read: whatever changes during them comes again.
                 // A RE-connect, an invalid_cursor restart or a re-bootstrap after a failure: full lists
                 // every client may ask at once. Sign-in / server select take them at once.
-                if (jitterSnapshots || restarted || rebootstrap) awaitSnapshotJitter()
+                val waitedJitter = jitterSnapshots || restarted || rebootstrap
+                if (waitedJitter) awaitSnapshotJitter()
                 if (!isCurrent(scope)) return RaftSyncPullResult.Failed("scope_retired")
-                if (!sink.reloadSnapshots(scope, RaftSyncSnapshot.All, reason = "first_sync")) {
-                    return RaftSyncPullResult.Failed("snapshot_failed")
+                // Because `awaitSnapshotJitter` releases the scope mutex, a concurrent non-jittered
+                // pull (e.g. foreground return) may have already bootstrapped the scope while we
+                // slept. Adopt its cursor instead of running a duplicate full-snapshot reload or
+                // regressing the stored cursor.
+                val concurrentCursor = if (waitedJitter) cursors.read(scope) else null
+                if (concurrentCursor != null) {
+                    firstSync = false
+                    stored = concurrentCursor
+                    cursor = concurrentCursor
+                    startCursor = concurrentCursor
+                } else {
+                    if (!sink.reloadSnapshots(scope, RaftSyncSnapshot.All, reason = "first_sync")) {
+                        return RaftSyncPullResult.Failed("snapshot_failed")
+                    }
+                    if (!isCurrent(scope)) return RaftSyncPullResult.Failed("scope_retired")
+                    // Stored at once, unlike a page's: the snapshots hold everything up to it, so a
+                    // page failing next keeps it (and the snapshots just taken) instead of a full reload.
+                    cursors.write(scope, start.cursor)
+                    stored = start.cursor
+                    cursor = start.cursor
                 }
-                if (!isCurrent(scope)) return RaftSyncPullResult.Failed("scope_retired")
-                // Stored at once, unlike a page's: the snapshots hold everything up to it, so a
-                // page failing next keeps it (and the snapshots just taken) instead of a full reload.
-                cursors.write(scope, start.cursor)
-                stored = start.cursor
-                cursor = start.cursor
             }
             if (pages >= maxPagesPerPull) return synced(truncated = true)
             val page =
@@ -616,6 +655,17 @@ import kotlin.time.TimeSource
                 resetReason = reset.reason
                 awaitSnapshotJitter()
                 if (!isCurrent(scope)) return RaftSyncPullResult.Failed("scope_retired")
+                // If another pull already recovered and advanced the stored cursor while we slept
+                // outside the scope mutex, adopt that fresher cursor instead of redundantly
+                // reloading snapshots or regressing the cursor.
+                val concurrentCursor = cursors.read(scope)
+                if (concurrentCursor != null && concurrentCursor != stored) {
+                    resetReason = null
+                    stored = concurrentCursor
+                    cursor = concurrentCursor
+                    startCursor = concurrentCursor
+                    continue
+                }
                 if (!sink.reloadSnapshots(scope, reset.snapshots, reason = "reset_${reset.reason}")) {
                     return RaftSyncPullResult.Failed("snapshot_failed")
                 }
