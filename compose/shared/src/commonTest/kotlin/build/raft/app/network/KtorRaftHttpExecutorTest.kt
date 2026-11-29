@@ -13,10 +13,13 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -413,6 +416,46 @@ class KtorRaftHttpExecutorTest {
         assertEquals("PUT", recorded[1].method)
         assertEquals(500, recorded[1].statusCode)
         assertTrue(recorded[1].redactSensitive)
+    }
+
+    @Test
+    fun alreadyCancelledCoroutineFailsFastWithoutLoggingOrRecordingPhantomTimeoutSpan() = runBlocking {
+        val recorded = mutableListOf<String>()
+        val harness =
+            Harness(
+                recordHttpFailureTrace = { method, url, _, _, statusCode, _, _, durationMs, _ ->
+                    recorded += "$method $url status=$statusCode durationMs=$durationMs"
+                },
+            ) {
+                respond("should_not_run", HttpStatusCode.OK)
+            }
+
+        var secondAttemptError: Throwable? = null
+        withTimeoutOrNull(25L) {
+            try {
+                delay(1_000L)
+            } finally {
+                secondAttemptError =
+                    runCatching {
+                        harness.executor.execute(
+                            RaftRequestPriority.Foreground,
+                            "https://api.raft.test/api/servers/order",
+                            "GET",
+                            emptyMap(),
+                            null,
+                            false,
+                        )
+                    }.exceptionOrNull()
+            }
+        }
+
+        assertTrue(
+            secondAttemptError is TimeoutCancellationException,
+            "Expected immediate TimeoutCancellationException on already-timed-out coroutine, got $secondAttemptError",
+        )
+        assertTrue(harness.requests.isEmpty(), "HTTP engine must not be invoked on an already-cancelled coroutine")
+        assertTrue(harness.logs.isEmpty(), "No fake _start/_finish log should be written when already cancelled")
+        assertTrue(recorded.isEmpty(), "No phantom 0ms timeout span should be recorded when already cancelled")
     }
 
     private class Harness(
