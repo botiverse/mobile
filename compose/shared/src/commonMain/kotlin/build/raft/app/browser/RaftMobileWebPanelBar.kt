@@ -26,7 +26,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftSlotIcon
@@ -44,6 +43,7 @@ import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftMenuItem
 import build.raft.designsystem.components.RaftMenuSeparator
+import build.raft.designsystem.components.RaftSiteDomain
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.text.RaftText
@@ -74,40 +74,9 @@ internal const val RAFT_WEB_PANEL_HOST_LABEL_TAG = "raft_web_panel_host_label"
 internal const val RAFT_WEB_PANEL_APP_NAME_TAG = "raft_web_panel_app_name"
 internal const val RAFT_WEB_PANEL_SIGNED_IN_LABEL_TAG = "raft_web_panel_signed_in_label"
 
-/** Text layout policy for a site domain vs. ordinary title (botiverse/slock #16701 / #16703). */
-internal data class RaftSiteDomainTextSpec(
-    val overflow: TextOverflow,
-    val textDirection: TextDirection,
-    val maxLines: Int,
-    val softWrap: Boolean,
-)
-
 /**
- * Domains truncate from their START ([TextOverflow.StartEllipsis]) in left-to-right order so the
- * trailing registrable domain is never hidden (`accounts.google.com.….evil-example.net` displays
- * `…evil-example.net`, never `accounts.google.com…`).
- */
-internal fun raftSiteDomainTextSpec(isDomain: Boolean): RaftSiteDomainTextSpec =
-    if (isDomain) {
-        RaftSiteDomainTextSpec(
-            overflow = TextOverflow.StartEllipsis,
-            textDirection = TextDirection.Ltr,
-            maxLines = 1,
-            softWrap = false,
-        )
-    } else {
-        RaftSiteDomainTextSpec(
-            overflow = TextOverflow.Ellipsis,
-            textDirection = TextDirection.Unspecified,
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
-
-/**
- * Renders a site's domain where Raft tells the user which site a page is on (mirrors web
- * `SiteDomain.tsx`, botiverse/slock #16701 / #16703): single-line LTR text that truncates from the
- * start ([TextOverflow.StartEllipsis]) so the real trailing domain is never cut off.
+ * The design system's [RaftSiteDomain] (raft-ui SiteDomain, botiverse/slock #16701 / #16703) for the
+ * browser surfaces that still call it by this name (the floating mini window and the tab pill).
  */
 @Composable
 internal fun RaftSiteDomainText(
@@ -116,16 +85,7 @@ internal fun RaftSiteDomainText(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
-    val spec = raftSiteDomainTextSpec(isDomain = true)
-    RaftText(
-        text = host,
-        modifier = modifier,
-        style = style.copy(textDirection = spec.textDirection),
-        color = color,
-        maxLines = spec.maxLines,
-        softWrap = spec.softWrap,
-        overflow = spec.overflow,
-    )
+    RaftSiteDomain(host = host, modifier = modifier, style = style, color = color)
 }
 
 /**
@@ -224,7 +184,7 @@ internal fun RaftAppBrowserTopBar(
                         isFallbackHost = isFallbackHost,
                     )
                 } else if (displayHost.isNotBlank()) {
-                    RaftSiteDomainText(
+                    RaftSiteDomain(
                         host = displayHost,
                         modifier = Modifier.testTag(RAFT_WEB_PANEL_HOST_LABEL_TAG),
                         style = RaftTheme.typography.callout.copy(fontWeight = FontWeight.Medium),
@@ -421,7 +381,7 @@ private fun RaftMobileWebPanelAppIdentity(
                 size = RaftAvatarSize.Xs,
             )
             if (isFallbackHost) {
-                RaftSiteDomainText(
+                RaftSiteDomain(
                     host = appName,
                     modifier = Modifier.weight(1f, fill = false).testTag(RAFT_WEB_PANEL_APP_NAME_TAG),
                     style = RaftTheme.typography.callout.copy(fontWeight = FontWeight.SemiBold),
