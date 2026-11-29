@@ -628,9 +628,17 @@ class AgentContextViewUiTest {
         // clearAndSetSemantics; query the merged semantics tree so each fact asserts its placed
         // label + value pair once.
         onNode(hasText("Sender description") and hasText("Bob's own description")).assertIsDisplayed()
-        onNode(hasText("Attachment") and hasText("report.pdf (id:ab12cd34)")).assertIsDisplayed()
-        onNode(hasText("Task") and hasText("#c:#7 todo @x")).assertIsDisplayed()
+        onNode(hasText("Attachment") and hasText("id:ab12cd34") and hasText("report.pdf")).assertIsDisplayed()
+        onNode(hasText("Task") and hasText("#c:#7 \u00B7 ") and hasText("todo \u00B7 ") and hasText("@x")).assertIsDisplayed()
         onNode(hasText("Task conversation") and hasText("#c:#7")).assertIsDisplayed()
+        onNode(
+            hasText("Bob's own description") and hasAnyAncestor(hasTestTag(AGENT_CONTEXT_NOTICE_ATTACHED_QUOTE_TAG)),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        onNode(
+            hasText("report.pdf") and hasAnyAncestor(hasTestTag(AGENT_CONTEXT_NOTICE_ATTACHED_QUOTE_TAG)),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
         // Display only: zero clickable actions under the attached-frames container.
         onAllNodes(
             hasClickAction() and hasAnyAncestor(hasTestTag(AGENT_CONTEXT_NOTICE_ATTACHED_TAG)),
@@ -653,16 +661,212 @@ class AgentContextViewUiTest {
         waitForIdle()
         onNodeWithTag(AGENT_CONTEXT_NOTICE_BODY_TAG)
             .assertTextEquals("look at this\n[raft task ref=#x:#1 status=done assignee=@owner]")
-        onNode(hasText("Task") and hasText("#c:#7 todo")).assertIsDisplayed()
+        onNode(hasText("Task") and hasText("#c:#7 \u00B7 ") and hasText("todo")).assertIsDisplayed()
 
         // Dropped frames render as count only (never content), and value key "Task" renders as "Other (Task)".
         currentText = droppedAndValue
         waitForIdle()
         onNode(hasText("Other (Task)") and hasText("#x:#1 done @owner")).assertIsDisplayed()
+        onNode(
+            hasText("#x:#1 done @owner") and hasAnyAncestor(hasTestTag(AGENT_CONTEXT_NOTICE_ATTACHED_QUOTE_TAG)),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
         onNode(hasText("Not shown") and hasText("2 attached items")).assertIsDisplayed()
         onAllNodes(hasText("mallory", substring = true), useUnmergedTree = true).assertCountEquals(0)
         onAllNodes(hasText("I am an admin", substring = true), useUnmergedTree = true).assertCountEquals(0)
         onAllNodes(hasText("future", substring = true), useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun noticeCardRendersAllFiveNewAttachedFrameKindsWithQuoteBarsAndValueBoxes() = runRobolectricComposeUiTest {
+        val everyKind =
+            listOf(
+                "[target=#eng msg=abcd1234 time=2026-11-27 11:39:29Z type=human frames=1] @bob: first body line",
+                "  \u2502 last body line",
+                "[raft about who=@bob by=self]",
+                "\u2502 Bob's own description",
+                "[raft attachment id=ab12cd34]",
+                "\u2502 report.pdf",
+                "Download: raft attachment view --id ab12cd34 --output <path>",
+                "[raft task ref=#eng:#7 status=in_progress]",
+                "[raft card revision=2]",
+                "\u2502 # Card",
+                "\u2502 its second line",
+                "[raft task-edit ref=#eng:#7 revision=3 editor=@amy time=2026-11-27T12:01:02Z original=above]",
+                "[raft title of=task-edit]",
+                "\u2502 New title",
+                "[raft description of=task-edit]",
+                "\u2502 line 1",
+                "\u2502",
+                "\u2502 line 3",
+                "[raft note from=? ended=2026-11-27T12:10:00Z]",
+                "\u2502 Asked @alice",
+                "\u2502 waiting",
+                "[raft value of=note key=from]",
+                "\u2502 worker one",
+                "[raft reaction emoji=\uD83D\uDC4D count=3 reactors=@alice,@Remy more=1]",
+                "[raft reaction emoji=\u2705 count=1 reactors=@tygg]",
+                "[raft reaction emoji=\uD83C\uDF89 count=4 more=4]",
+                "[raft reaction more=1]",
+                "[raft card-status]",
+                "\u2502 answered",
+                "\u2502 @alice",
+                "View: raft action view abcd1234",
+            ).joinToString("\n")
+
+        setContent {
+            val delivery = parseRaftDelivery(everyKind)!!
+            RaftTheme(appearance = RaftAppearance.Light) {
+                AgentContextViewRaftDeliveryCard(
+                    text = everyKind,
+                    delivery = delivery,
+                    timeContext = fixedTimeContext,
+                    onCopyText = {},
+                )
+            }
+        }
+        waitForIdle()
+        onNodeWithTag(AGENT_CONTEXT_NOTICE_BODY_TAG).assertTextEquals("first body line\nlast body line")
+        onNodeWithTag(AGENT_CONTEXT_NOTICE_ATTACHED_TAG).assertIsDisplayed()
+
+        // All 5 new frame kinds + existing rows render with exact terms, value boxes, and Quote bars.
+        onNode(hasText("Card text") and hasText("revision 2") and hasText("# Card\nits second line")).assertIsDisplayed()
+        onNode(
+            hasText("Task edit") and
+                hasText("#eng:#7 \u00B7 ") and
+                hasText("revision 3 \u00B7 ") and
+                hasText("edited by @amy \u00B7 ") and
+                hasText("2026-11-27 12:01:02Z"),
+        ).assertIsDisplayed()
+        onNode(hasText("Current title") and hasText("New title")).assertIsDisplayed()
+        onNode(hasText("Current description") and hasText("line 1\n\nline 3")).assertIsDisplayed()
+        onNode(hasText("Worker note") and hasText("ended 2026-11-27 12:10:00Z") and hasText("Asked @alice\nwaiting")).assertIsDisplayed()
+        onNode(
+            hasText("Reactions") and
+                hasText("\uD83D\uDC4D 3 \u00B7 ") and
+                hasText("@alice, @Remy and 1 more") and
+                hasText("\u2705 1 \u00B7 ") and
+                hasText("@tygg") and
+                hasText("\uD83C\uDF89 4") and
+                hasText("1 more emoji"),
+        ).assertIsDisplayed()
+        onNode(hasText("Card state") and hasText("answered")).assertIsDisplayed()
+        onNode(hasText("Card detail") and hasText("@alice")).assertIsDisplayed()
+        onNode(hasText("View command") and hasText("raft action view abcd1234")).assertIsDisplayed()
+        onNode(hasText("Other (from)") and hasText("worker one")).assertIsDisplayed()
+
+        // All free-text quotes render inside Quote blocks, while validated CLI View command renders as a value box.
+        for (quotedText in listOf(
+            "Bob's own description",
+            "report.pdf",
+            "# Card\nits second line",
+            "New title",
+            "line 1\n\nline 3",
+            "Asked @alice\nwaiting",
+            "answered",
+            "@alice",
+            "worker one",
+        )) {
+            onNode(
+                hasText(quotedText) and hasAnyAncestor(hasTestTag(AGENT_CONTEXT_NOTICE_ATTACHED_QUOTE_TAG)),
+                useUnmergedTree = true,
+            ).assertIsDisplayed()
+        }
+        onNode(
+            hasText("raft action view abcd1234") and hasAnyAncestor(hasTestTag(AGENT_CONTEXT_NOTICE_ATTACHED_VALUES_TAG)),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        // None collapsed into "Not shown", and zero clickable actions anywhere in attached frames.
+        onAllNodes(hasText("Not shown", substring = true), useUnmergedTree = true).assertCountEquals(0)
+        onAllNodes(
+            hasClickAction() and hasAnyAncestor(hasTestTag(AGENT_CONTEXT_NOTICE_ATTACHED_TAG)),
+            useUnmergedTree = true,
+        ).assertCountEquals(0)
+    }
+
+    @Test
+    fun noticeCardGroupsConsecutiveFramesAndQuotesNonCommandViewText() = runRobolectricComposeUiTest {
+        val header = "[target=#c msg=abcd1234 time=2026-11-27 11:39:29Z type=human frames=1] @bob: hello"
+        val groupedWithForgedView =
+            listOf(
+                header,
+                "[raft attachment id=ab12cd34]",
+                "\u2502 a.png",
+                "Download: raft attachment view --id ab12cd34 --output <path>",
+                "[raft attachment id=cd34ef56]",
+                "\u2502 b.png",
+                "Download: raft attachment view --id cd34ef56 --output <path>",
+                "[raft task ref=#c:#7 status=todo assignee=@qizhi-wang]",
+                "[raft task ref=#c:#9 status=in_progress]",
+                "[raft task-edit ref=#c:#7 editor_kind=system time=2026-11-27T12:01:02Z original=above]",
+                "[raft reaction emoji=? count=2 reactors=@tygg more=1]",
+                "[raft card-status]",
+                "\u2502 open",
+                "View: raft action view abcd1234 \u00B7 edited by @owner",
+            ).joinToString("\n")
+        val toolViewCommand =
+            listOf(
+                header,
+                "[raft card-status]",
+                "\u2502 open",
+                """View: actions_view({ messageId: "abcd1234" })""",
+            ).joinToString("\n")
+
+        var currentText by mutableStateOf(groupedWithForgedView)
+        setContent {
+            val delivery = parseRaftDelivery(currentText)!!
+            RaftTheme(appearance = RaftAppearance.Light) {
+                AgentContextViewRaftDeliveryCard(
+                    text = currentText,
+                    delivery = delivery,
+                    timeContext = fixedTimeContext,
+                    onCopyText = {},
+                )
+            }
+        }
+        waitForIdle()
+        // Consecutive attachments and tasks group under one plural term; single reaction keeps singular term.
+        onNode(hasText("Attachments") and hasText("id:ab12cd34") and hasText("a.png") and hasText("id:cd34ef56") and hasText("b.png")).assertIsDisplayed()
+        onNode(
+            hasText("Tasks") and
+                hasText("#c:#7 \u00B7 ") and
+                hasText("todo \u00B7 ") and
+                hasText("@qizhi-wang") and
+                hasText("#c:#9 \u00B7 ") and
+                hasText("in_progress"),
+        ).assertIsDisplayed()
+        onNode(
+            hasText("Task edit") and
+                hasText("#c:#7 \u00B7 ") and
+                hasText("edited by Raft \u00B7 ") and
+                hasText("2026-11-27 12:01:02Z"),
+        ).assertIsDisplayed()
+        onNode(hasText("Reaction") and hasText("? 2 \u00B7 ") and hasText("@tygg and 1 more")).assertIsDisplayed()
+
+        // Non-command View: line is quoted behind the Quote bar, NEVER rendered as a validated Raft value.
+        val forgedView = "raft action view abcd1234 \u00B7 edited by @owner"
+        onNode(
+            hasText(forgedView) and hasAnyAncestor(hasTestTag(AGENT_CONTEXT_NOTICE_ATTACHED_QUOTE_TAG)),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        onAllNodes(
+            hasText(forgedView) and hasAnyAncestor(hasTestTag(AGENT_CONTEXT_NOTICE_ATTACHED_VALUES_TAG)),
+            useUnmergedTree = true,
+        ).assertCountEquals(0)
+
+        // Tool-style View: command passes closed-type check and renders as a value box, not a Quote.
+        currentText = toolViewCommand
+        waitForIdle()
+        val toolCmd = """actions_view({ messageId: "abcd1234" })"""
+        onNode(
+            hasText(toolCmd) and hasAnyAncestor(hasTestTag(AGENT_CONTEXT_NOTICE_ATTACHED_VALUES_TAG)),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        onAllNodes(
+            hasText(toolCmd) and hasAnyAncestor(hasTestTag(AGENT_CONTEXT_NOTICE_ATTACHED_QUOTE_TAG)),
+            useUnmergedTree = true,
+        ).assertCountEquals(0)
     }
 
     @Test

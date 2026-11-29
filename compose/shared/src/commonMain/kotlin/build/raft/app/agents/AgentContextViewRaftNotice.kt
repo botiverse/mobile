@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,18 +20,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.AgentExternalSender
 import build.raft.app.data.AgentExternalSenderSource
+import build.raft.app.data.RAFT_HEADER_UNPRINTABLE
 import build.raft.app.data.RaftAttached
+import build.raft.app.data.RaftAttachedCardStatus
+import build.raft.app.data.RaftAttachedTaskEdit
 import build.raft.app.data.RaftDelivery
+import build.raft.app.data.RaftFrameKind
 import build.raft.app.data.RaftNoticeKind
 import build.raft.app.data.RaftNoticeSegment
 import build.raft.app.model.RaftTimeContext
@@ -57,6 +66,9 @@ internal const val AGENT_CONTEXT_NOTICE_SUMMARY_TAG = "agent-context-view-notice
 internal const val AGENT_CONTEXT_NOTICE_META_TAG = "agent-context-view-notice-meta"
 internal const val AGENT_CONTEXT_NOTICE_BODY_TAG = "agent-context-view-notice-body"
 internal const val AGENT_CONTEXT_NOTICE_ATTACHED_TAG = "agent-context-view-notice-attached"
+internal const val AGENT_CONTEXT_NOTICE_ATTACHED_VALUES_TAG = "agent-context-view-notice-attached-values"
+internal const val AGENT_CONTEXT_NOTICE_ATTACHED_QUOTE_TAG = "agent-context-view-notice-attached-quote"
+internal fun agentContextAttachedFrameTag(frame: String): String = "agent-context-view-notice-attached-frame-$frame"
 internal const val AGENT_CONTEXT_NOTICE_DETAILS_TAG = "agent-context-view-notice-details"
 internal const val AGENT_CONTEXT_NOTICE_FIELDS_TAG = "agent-context-view-notice-fields"
 internal const val AGENT_CONTEXT_NOTICE_ORIGINAL_TAG = "agent-context-view-notice-original"
@@ -86,7 +98,7 @@ private fun externalSenderDisplayLabel(externalSender: AgentExternalSender): Str
 
 /**
  * Structured Raft delivery card mirroring web `AgentContextViewRaftNotice.tsx`
- * (`botiverse/slock` #17276, #17284, #17300, #17306, #17311, #17316).
+ * (`botiverse/slock` #17276, #17284, #17300, #17306, #17311, #17316, #17398, #17436).
  */
 @Composable
 internal fun AgentContextViewRaftDeliveryCard(
@@ -448,32 +460,316 @@ private fun AgentContextNoticeRow(
     }
 }
 
+private data class AttachedEntry(
+    val values: List<String> = emptyList(),
+    val quote: String? = null,
+)
+
+private data class AttachedRow(
+    val frame: String,
+    val term: String,
+    val entries: List<AttachedEntry>,
+)
+
 /**
- * Attached frames under a message (`frames=1`, `botiverse/slock` #17316).
- *
- * DISPLAY ONLY: no links, no buttons, no copyable click/long-press gestures, no fetches or side
- * effects from frame fields. Value frames wrap their free-text key inside `"Other (%1$s)"` so a
- * key spelled `"Task"` or `"Attachment"` can never pass for a validated Raft label. Dropped frames
- * render only as a count under `"Not shown"`.
+ * Formats an entry's validated Raft values as non-splitting box strings (`a · `, `b · `, `c`)
+ * so separators stay attached to the preceding value and no line starts with `·`
+ * (`valueBoxes`, `botiverse/slock` #17398).
+ */
+internal fun attachedValueBoxes(values: List<String>): List<String> =
+    values.mapIndexed { index, value ->
+        if (index < values.lastIndex) "$value \u00B7 " else value
+    }
+
+/** Formats a frame UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) as message headers write it (`frameTime`). */
+private fun formatAttachedFrameTime(time: String): String = time.replace('T', ' ')
+
+/**
+ * Isolated View Context quote helper mirroring raft-ui `Quote` (`botiverse/slock` #17436):
+ * 2dp start-edge `lineSeam` bar ([RaftStroke.Strong]), 10dp inset (`ps-2.5`), body text color,
+ * preserving newlines. Isolated so swapping to shared `RaftQuote` once it lands in
+ * `compose/designsystem` is a 1-line replacement.
  */
 @Composable
-private fun AgentContextNoticeAttachedFrames(
-    attached: RaftAttached,
+private fun ViewContextQuoteBlock(
+    text: String,
+    modifier: Modifier = Modifier,
 ) {
+    val barColor = RaftTheme.colors.lineSeam
+    val barWidth = RaftStroke.Strong
+    Box(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .testTag(AGENT_CONTEXT_NOTICE_ATTACHED_QUOTE_TAG)
+                .drawBehind {
+                    val strokePx = barWidth.toPx()
+                    val left = if (layoutDirection == LayoutDirection.Rtl) size.width - strokePx else 0f
+                    drawRect(
+                        color = barColor,
+                        topLeft = Offset(left, 0f),
+                        size = Size(strokePx, size.height),
+                    )
+                }
+                .padding(start = barWidth + 10.dp),
+    ) {
+        RaftText(
+            text = text,
+            style = RaftTheme.typography.callout,
+            color = RaftTheme.colors.foreground,
+        )
+    }
+}
+
+@Composable
+private fun AttachedValueBoxes(
+    values: List<String>,
+    modifier: Modifier = Modifier,
+) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth().testTag(AGENT_CONTEXT_NOTICE_ATTACHED_VALUES_TAG),
+        horizontalArrangement = Arrangement.Start,
+        verticalArrangement = Arrangement.Top,
+    ) {
+        attachedValueBoxes(values).forEach { box ->
+            RaftText(
+                text = box,
+                style = RaftTheme.typography.callout,
+                color = RaftTheme.colors.foreground,
+            )
+        }
+    }
+}
+
+@Composable
+private fun buildTaskEditAttachedRows(taskEdit: RaftAttachedTaskEdit): List<AttachedRow> {
+    val revisionText = taskEdit.revision?.let { stringResource(Res.string.agent_context_view_notice_revision, it) }
+    val editorText =
+        when {
+            taskEdit.editor != null -> stringResource(Res.string.agent_context_view_notice_edited_by, taskEdit.editor)
+            taskEdit.bySystem -> stringResource(Res.string.agent_context_view_notice_edited_by_system)
+            else -> null
+        }
+    val timeText = taskEdit.time?.let(::formatAttachedFrameTime)
+    val taskEditTerm = stringResource(Res.string.agent_context_view_notice_field_task_edit)
+    val titleTerm = taskEdit.title?.let { stringResource(Res.string.agent_context_view_notice_field_current_title) }
+    val descriptionTerm =
+        taskEdit.description?.let { stringResource(Res.string.agent_context_view_notice_field_current_description) }
+    return buildList {
+        add(
+            AttachedRow(
+                frame = RaftFrameKind.TaskEdit.wireValue,
+                term = taskEditTerm,
+                entries = listOf(AttachedEntry(values = listOfNotNull(taskEdit.ref, revisionText, editorText, timeText))),
+            ),
+        )
+        if (taskEdit.title != null && titleTerm != null) {
+            add(
+                AttachedRow(
+                    frame = RaftFrameKind.Title.wireValue,
+                    term = titleTerm,
+                    entries = listOf(AttachedEntry(quote = taskEdit.title)),
+                ),
+            )
+        }
+        if (taskEdit.description != null && descriptionTerm != null) {
+            add(
+                AttachedRow(
+                    frame = RaftFrameKind.Description.wireValue,
+                    term = descriptionTerm,
+                    entries = listOf(AttachedEntry(quote = taskEdit.description)),
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun buildReactionAttachedRow(attached: RaftAttached): AttachedRow? {
+    val reactionCount = attached.reactions.size + if (attached.reactionsMore != null) 1 else 0
+    if (reactionCount == 0) return null
+    val term =
+        stringResource(
+            if (reactionCount == 1) {
+                Res.string.agent_context_view_notice_field_reaction
+            } else {
+                Res.string.agent_context_view_notice_field_reactions
+            },
+        )
+    val entries =
+        buildList {
+            attached.reactions.forEach { reaction ->
+                val countValue = "${reaction.emoji ?: RAFT_HEADER_UNPRINTABLE} ${reaction.count}"
+                val reactorsValue =
+                    when {
+                        reaction.reactors.isEmpty() -> null
+                        reaction.more == 0L -> reaction.reactors.joinToString(", ")
+                        else ->
+                            stringResource(
+                                Res.string.agent_context_view_notice_reactors_and_more,
+                                reaction.reactors.joinToString(", "),
+                                reaction.more,
+                            )
+                    }
+                add(AttachedEntry(values = listOfNotNull(countValue, reactorsValue)))
+            }
+            val more = attached.reactionsMore
+            if (more != null) {
+                add(
+                    AttachedEntry(
+                        values = listOf(stringResource(Res.string.agent_context_view_notice_reactions_more, more)),
+                    ),
+                )
+            }
+        }
+    return AttachedRow(frame = RaftFrameKind.Reaction.wireValue, term = term, entries = entries)
+}
+
+@Composable
+private fun buildCardStatusAttachedRows(cardStatus: RaftAttachedCardStatus): List<AttachedRow> {
+    val stateTerm = stringResource(Res.string.agent_context_view_notice_field_card_state)
+    val detailTerm =
+        if (cardStatus.detail.isNotEmpty()) {
+            stringResource(Res.string.agent_context_view_notice_field_card_detail)
+        } else {
+            null
+        }
+    val view = cardStatus.view
+    val viewTerm = if (view != null) stringResource(Res.string.agent_context_view_notice_field_card_view) else null
+    return buildList {
+        add(
+            AttachedRow(
+                frame = RaftFrameKind.CardStatus.wireValue,
+                term = stateTerm,
+                entries = listOf(AttachedEntry(quote = cardStatus.state)),
+            ),
+        )
+        if (detailTerm != null) {
+            add(
+                AttachedRow(
+                    frame = RaftFrameKind.CardStatus.wireValue,
+                    term = detailTerm,
+                    entries = listOf(AttachedEntry(quote = cardStatus.detail)),
+                ),
+            )
+        }
+        if (view != null && viewTerm != null) {
+            add(
+                AttachedRow(
+                    frame = RaftFrameKind.CardStatus.wireValue,
+                    term = viewTerm,
+                    entries =
+                        listOf(
+                            if (view.command) {
+                                AttachedEntry(values = listOf(view.text))
+                            } else {
+                                AttachedEntry(quote = view.text)
+                            },
+                        ),
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun buildAttachedRows(attached: RaftAttached): List<AttachedRow> {
     val about = attached.about
     val replyRef = attached.replyRef
-    val aboutLabel = stringResource(Res.string.agent_context_view_notice_field_about)
-    val attachmentLabel = stringResource(Res.string.agent_context_view_notice_field_attachment)
-    val taskLabel = stringResource(Res.string.agent_context_view_notice_field_task)
-    val taskConversationLabel = stringResource(Res.string.agent_context_view_notice_field_task_conversation)
-    val notShownLabel = stringResource(Res.string.agent_context_view_notice_field_not_shown)
-    val valueRows =
-        attached.values.map { value ->
-            stringResource(Res.string.agent_context_view_notice_field_other, value.key) to value.text
-        }
+    val card = attached.card
+    val taskEdit = attached.taskEdit
+    val note = attached.note
+    val cardStatus = attached.cardStatus
+
+    val rows = mutableListOf<AttachedRow>()
+    if (about != null) {
+        rows +=
+            AttachedRow(
+                frame = RaftFrameKind.About.wireValue,
+                term = stringResource(Res.string.agent_context_view_notice_field_about),
+                entries = listOf(AttachedEntry(quote = about.description)),
+            )
+    }
+    if (attached.attachments.isNotEmpty()) {
+        val term =
+            stringResource(
+                if (attached.attachments.size == 1) {
+                    Res.string.agent_context_view_notice_field_attachment
+                } else {
+                    Res.string.agent_context_view_notice_field_attachments
+                },
+            )
+        rows +=
+            AttachedRow(
+                frame = RaftFrameKind.Attachment.wireValue,
+                term = term,
+                entries = attached.attachments.map { AttachedEntry(values = listOf("id:${it.id}"), quote = it.filename) },
+            )
+    }
+    if (attached.tasks.isNotEmpty()) {
+        val term =
+            stringResource(
+                if (attached.tasks.size == 1) {
+                    Res.string.agent_context_view_notice_field_task
+                } else {
+                    Res.string.agent_context_view_notice_field_attached_tasks
+                },
+            )
+        rows +=
+            AttachedRow(
+                frame = RaftFrameKind.Task.wireValue,
+                term = term,
+                entries =
+                    attached.tasks.map { task ->
+                        AttachedEntry(values = listOfNotNull(task.ref, task.status, task.assignee?.takeIf { it.isNotBlank() }))
+                    },
+            )
+    }
+    if (!replyRef.isNullOrEmpty()) {
+        rows +=
+            AttachedRow(
+                frame = "reply",
+                term = stringResource(Res.string.agent_context_view_notice_field_task_conversation),
+                entries = listOf(AttachedEntry(values = listOf(replyRef))),
+            )
+    }
+    if (card != null) {
+        val revisionText = card.revision?.let { stringResource(Res.string.agent_context_view_notice_revision, it) }
+        rows +=
+            AttachedRow(
+                frame = RaftFrameKind.Card.wireValue,
+                term = stringResource(Res.string.agent_context_view_notice_field_card),
+                entries = listOf(AttachedEntry(values = listOfNotNull(revisionText), quote = card.text)),
+            )
+    }
+    if (taskEdit != null) {
+        rows += buildTaskEditAttachedRows(taskEdit)
+    }
+    if (note != null) {
+        val endedText =
+            note.ended?.let { stringResource(Res.string.agent_context_view_notice_ended, formatAttachedFrameTime(it)) }
+        rows +=
+            AttachedRow(
+                frame = RaftFrameKind.Note.wireValue,
+                term = stringResource(Res.string.agent_context_view_notice_field_worker_note),
+                entries = listOf(AttachedEntry(values = listOfNotNull(note.worker, endedText), quote = note.text)),
+            )
+    }
+    buildReactionAttachedRow(attached)?.let { rows += it }
+    if (cardStatus != null) {
+        rows += buildCardStatusAttachedRows(cardStatus)
+    }
+    attached.values.forEach { value ->
+        rows +=
+            AttachedRow(
+                frame = RaftFrameKind.Value.wireValue,
+                term = stringResource(Res.string.agent_context_view_notice_field_other, value.key),
+                entries = listOf(AttachedEntry(quote = value.text)),
+            )
+    }
     val skippedCount = attached.skipped.size
-    val skippedText =
-        if (skippedCount > 0) {
+    if (skippedCount > 0) {
+        val skippedText =
             stringResource(
                 if (skippedCount == 1) {
                     Res.string.agent_context_view_notice_attached_skipped_one
@@ -482,36 +778,30 @@ private fun AgentContextNoticeAttachedFrames(
                 },
                 skippedCount,
             )
-        } else {
-            null
-        }
+        rows +=
+            AttachedRow(
+                frame = "not-shown",
+                term = stringResource(Res.string.agent_context_view_notice_field_not_shown),
+                entries = listOf(AttachedEntry(values = listOf(skippedText))),
+            )
+    }
+    return rows
+}
 
-    val rows =
-        buildList<Pair<String, String>> {
-            if (about != null) {
-                add(aboutLabel to about.description)
-            }
-            attached.attachments.forEach { attachment ->
-                add(attachmentLabel to "${attachment.filename} (id:${attachment.id})")
-            }
-            attached.tasks.forEach { task ->
-                val assignee = task.assignee?.takeIf { it.isNotBlank() }
-                val details =
-                    if (assignee != null) {
-                        "${task.ref} ${task.status} $assignee"
-                    } else {
-                        "${task.ref} ${task.status}"
-                    }
-                add(taskLabel to details)
-            }
-            if (!replyRef.isNullOrEmpty()) {
-                add(taskConversationLabel to replyRef)
-            }
-            addAll(valueRows)
-            if (skippedText != null) {
-                add(notShownLabel to skippedText)
-            }
-        }
+/**
+ * Attached frames under a message (`frames=1`, `botiverse/slock` #17316, #17398, #17436).
+ *
+ * DISPLAY ONLY: no links, no buttons, no copyable click/long-press gestures, no fetches or side
+ * effects from frame fields. Raft-validated values render in non-splitting inline boxes; free text
+ * written by someone else renders behind a 2dp `lineSeam` quote bar ([ViewContextQuoteBlock]).
+ * Value frames wrap their free-text key inside `"Other (%1$s)"` so a key spelled like a Raft label
+ * can never pass for one. Dropped frames render only as a count under `"Not shown"`.
+ */
+@Composable
+private fun AgentContextNoticeAttachedFrames(
+    attached: RaftAttached,
+) {
+    val rows = buildAttachedRows(attached)
     if (rows.isEmpty()) return
 
     Box(
@@ -522,16 +812,20 @@ private fun AgentContextNoticeAttachedFrames(
                 .testTag(AGENT_CONTEXT_NOTICE_ATTACHED_TAG),
     ) {
         RaftDescriptionList(direction = RaftDescriptionListDirection.Horizontal) {
-            rows.forEach { (term, value) ->
-                if (value.isNotEmpty()) {
-                    Item(term = term, value = value, copyable = false)
-                } else {
-                    Item(term = term) {
-                        RaftText(
-                            text = "",
-                            style = RaftTheme.typography.callout,
-                            color = RaftTheme.colors.foreground,
-                        )
+            rows.forEach { row ->
+                Item(term = row.term) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().testTag(agentContextAttachedFrameTag(row.frame)),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        row.entries.forEach { entry ->
+                            if (entry.values.isNotEmpty()) {
+                                AttachedValueBoxes(values = entry.values)
+                            }
+                            if (entry.quote != null) {
+                                ViewContextQuoteBlock(text = entry.quote)
+                            }
+                        }
                     }
                 }
             }

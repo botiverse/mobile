@@ -1,5 +1,7 @@
 package build.raft.app.data
 
+import build.raft.app.emoji.RaftEmojiData
+import build.raft.app.emoji.raftEmojiFromUnified
 import build.raft.app.isCanonicalIdentityHandle
 import build.raft.app.isRaftHandleCodePoint
 import build.raft.app.reportProjectionRowDropped
@@ -937,7 +939,7 @@ fun linesInsideRaftBlocks(lines: List<String>): BooleanArray {
 }
 
 // ---------------------------------------------------------------------------
-// Attached frames (botiverse/slock #17306, #17311, packages/shared/src/agentText/attachedFrames.ts)
+// Attached frames (botiverse/slock #17306, #17311, #17398, packages/shared/src/agentText/attachedFrames.ts)
 // ---------------------------------------------------------------------------
 
 /** Every character a universal-newline reader breaks a line on (`RAFT_FRAME_BREAKS`). */
@@ -945,6 +947,7 @@ val RAFT_FRAME_BREAKS: Set<Int> =
     setOf(0x0A, 0x0D, 0x0B, 0x0C, 0x1C, 0x1D, 0x1E, 0x85, 0x2028, 0x2029)
 
 private const val RAFT_FRAME_GUTTER_CHAR: Char = '\u2502'
+private const val MAX_SAFE_JS_INTEGER: Long = 9_007_199_254_740_991L
 
 private val RAFT_MESSAGE_HEADER_STRICT_RE =
     Regex(
@@ -960,6 +963,46 @@ private val RAFT_FRAME_ATTACHMENT_ID_RE =
     Regex("^(?:[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")
 private val RAFT_FRAME_TASK_STATUS_RE = Regex("^[a-z][a-z_]*$")
 private val RAFT_FRAME_DM_PEER_RE = Regex("^[A-Za-z0-9_.-]+(?:~(?:[Aa][Gg][Ee][Nn][Tt]|[Hh][Uu][Mm][Aa][Nn]))?$")
+private val RAFT_FRAME_WORKER_ID_RE = Regex("^w[0-9]+$")
+private val RAFT_FRAME_TIME_RE = Regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$")
+private val RAFT_FRAME_POSITIVE_INT_RE = Regex("^[1-9][0-9]{0,15}$")
+private val RAFT_FRAME_NAMED_EMOJI_RE = Regex("^:[a-z0-9_+-]{1,32}:$")
+private val RAFT_FRAME_VIEW_CLI_RE = Regex("^raft action view [0-9a-f]{8}$")
+private val RAFT_FRAME_VIEW_TOOL_RE = Regex("^actions_view\\(\\{ messageId: \"[0-9a-f]{8}\" \\}\\)$")
+
+private val RAFT_FRAME_SENTENCE_UNDER: Map<String, String> =
+    mapOf(
+        RaftFrameKind.Attachment.wireValue to RAFT_FRAME_DOWNLOAD_LABEL,
+        RaftFrameKind.CardStatus.wireValue to RAFT_FRAME_VIEW_LABEL,
+    )
+
+/**
+ * Closed set of Unicode RGI emoji from the bundled catalog ([RaftEmojiData], verified against
+ * Unicode `RGI_Emoji` with zero tag-sequence or multi-emoji entries).
+ */
+private val RAFT_FRAME_RGI_EMOJIS: Set<String> by lazy {
+    buildSet(RaftEmojiData.EmojiCount * 2) {
+        for (rows in RaftEmojiData.categoryRows()) {
+            for (row in rows) {
+                val firstTab = row.indexOf('\t')
+                if (firstTab <= 0) continue
+                add(raftEmojiFromUnified(row.substring(0, firstTab)))
+                val secondTab = row.indexOf('\t', startIndex = firstTab + 1)
+                if (secondTab < 0) continue
+                val thirdTab = row.indexOf('\t', startIndex = secondTab + 1)
+                if (thirdTab <= secondTab + 1) continue
+                val tones = row.substring(secondTab + 1, thirdTab)
+                if (tones.isNotEmpty()) {
+                    for (variant in tones.split(',')) {
+                        if (variant.isNotEmpty()) {
+                            add(raftEmojiFromUnified(variant))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 private const val RAFT_FRAME_REPLY_SENTENCE_PREFIX = "Reply: raft task reply \""
 
@@ -1079,6 +1122,27 @@ fun formatRaftFrameContentLine(line: String): String =
 fun isRaftFrameHandle(value: String): Boolean =
     value.startsWith("@") && value.substring(1).isCanonicalIdentityHandle()
 
+/**
+ * An emoji as a `reaction` frame names one: a `:name:` shortcode (`^:[a-z0-9_+-]{1,32}:$`) or
+ * one closed-set Unicode RGI emoji. Matches slock `isRaftFrameEmoji` (`#17398`).
+ */
+fun isRaftFrameEmoji(value: String): Boolean =
+    RAFT_FRAME_NAMED_EMOJI_RE.matches(value) || value in RAFT_FRAME_RGI_EMOJIS
+
+/**
+ * Whether [text] is the exact command printed after `View: ` for viewing one action card by its
+ * 8-hex id, in either CLI (`raft action view <id>`) or tool (`actions_view({ messageId: "<id>" })`)
+ * hint style, and nothing else (`isRaftFrameViewCommand`, `botiverse/slock` #17398).
+ */
+fun isRaftFrameViewCommand(text: String): Boolean =
+    RAFT_FRAME_VIEW_CLI_RE.matches(text) || RAFT_FRAME_VIEW_TOOL_RE.matches(text)
+
+private fun readPositiveInteger(value: String): Long? {
+    if (!RAFT_FRAME_POSITIVE_INT_RE.matches(value)) return null
+    val number = value.toLongOrNull() ?: return null
+    return number.takeIf { it in 1L..MAX_SAFE_JS_INTEGER }
+}
+
 private fun String.allCodePointsMatch(predicate: (Int) -> Boolean): Boolean {
     if (isEmpty()) return false
     var index = 0
@@ -1161,9 +1225,264 @@ fun startsRaftAttached(line: String): Boolean {
     return parseRaftFrameHeader(line) != null || parseRaftFrameReplySentenceRef(line) != null
 }
 
+private class AttachedFrameAccumulator(
+    into: RaftAttached?,
+) {
+    var about: RaftAttachedAbout? = into?.about
+    val attachments: MutableList<RaftAttachedAttachment> = into?.attachments?.toMutableList() ?: mutableListOf()
+    val tasks: MutableList<RaftAttachedTask> = into?.tasks?.toMutableList() ?: mutableListOf()
+    var replyRef: String? = into?.replyRef
+    val values: MutableList<RaftAttachedValue> = into?.values?.toMutableList() ?: mutableListOf()
+    var card: RaftAttachedCard? = into?.card
+    var taskEdit: RaftAttachedTaskEdit? = into?.taskEdit
+    var note: RaftAttachedNote? = into?.note
+    val reactions: MutableList<RaftAttachedReaction> = into?.reactions?.toMutableList() ?: mutableListOf()
+    var reactionsMore: Long? = into?.reactionsMore
+    var cardStatus: RaftAttachedCardStatus? = into?.cardStatus
+    val skipped: MutableList<String> = into?.skipped?.toMutableList() ?: mutableListOf()
+    // Never carried from an earlier run (`into`): a title parted from its task-edit by body lines is skipped.
+    var currentEditInRun: Boolean = false
+
+    fun readFrame(
+        header: RaftFrameHeader,
+        content: List<String>,
+        sender: String?,
+    ): Boolean {
+        val kind = RaftFrameKind.fromWire(header.kind) ?: return false
+        val read =
+            when (kind) {
+                RaftFrameKind.About -> readAbout(header, content, sender)
+                RaftFrameKind.Attachment -> readAttachment(header, content)
+                RaftFrameKind.Task -> readTask(header)
+                RaftFrameKind.Value -> readValue(header, content)
+                RaftFrameKind.Card -> readCard(header, content)
+                RaftFrameKind.TaskEdit -> readTaskEdit(header)
+                RaftFrameKind.Title -> readTaskEditTitle(header, content)
+                RaftFrameKind.Description -> readTaskEditDescription(header, content)
+                RaftFrameKind.Note -> readNote(header, content)
+                RaftFrameKind.Reaction -> readReaction(header, content)
+                RaftFrameKind.CardStatus -> readCardStatus(content)
+            }
+        if (kind == RaftFrameKind.TaskEdit) {
+            currentEditInRun = read
+        }
+        return read
+    }
+
+    private fun readAbout(
+        header: RaftFrameHeader,
+        content: List<String>,
+        sender: String?,
+    ): Boolean {
+        val who = header.fields["who"]
+        if (about != null || who == null || !isRaftFrameHandle(who) || who != sender || header.fields["by"] != "self") {
+            return false
+        }
+        about = RaftAttachedAbout(who = who, description = content.joinToString("\n"))
+        return true
+    }
+
+    private fun readAttachment(
+        header: RaftFrameHeader,
+        content: List<String>,
+    ): Boolean {
+        val id = header.fields["id"]
+        if (id == null || !RAFT_FRAME_ATTACHMENT_ID_RE.matches(id) || content.isEmpty()) return false
+        attachments += RaftAttachedAttachment(id = id, filename = content.joinToString("\n"))
+        return true
+    }
+
+    private fun readTask(header: RaftFrameHeader): Boolean {
+        val ref = header.fields["ref"]
+        val status = header.fields["status"]
+        val assignee = header.fields["assignee"]
+        if (
+            ref == null ||
+            !isRaftFrameTaskRef(ref) ||
+            status == null ||
+            !RAFT_FRAME_TASK_STATUS_RE.matches(status) ||
+            (assignee != null && !isRaftFrameHandle(assignee))
+        ) {
+            return false
+        }
+        tasks += RaftAttachedTask(ref = ref, status = status, assignee = assignee)
+        return true
+    }
+
+    private fun readValue(
+        header: RaftFrameHeader,
+        content: List<String>,
+    ): Boolean {
+        val key = header.fields["key"] ?: return false
+        values += RaftAttachedValue(key = key, text = content.joinToString("\n"))
+        return true
+    }
+
+    private fun readCard(
+        header: RaftFrameHeader,
+        content: List<String>,
+    ): Boolean {
+        val revisionRaw = header.fields["revision"]
+        val revision = if (revisionRaw == null) null else readPositiveInteger(revisionRaw)
+        if (card != null || (revisionRaw != null && revision == null)) return false
+        card = RaftAttachedCard(revision = revision, text = content.joinToString("\n"))
+        return true
+    }
+
+    private fun readTaskEdit(header: RaftFrameHeader): Boolean {
+        val ref = header.fields["ref"]
+        val revisionRaw = header.fields["revision"]
+        val editorRaw = header.fields["editor"]
+        val editorKind = header.fields["editor_kind"]
+        val time = header.fields["time"]
+        val revision = if (revisionRaw == null) null else readPositiveInteger(revisionRaw)
+        if (taskEdit != null || ref == null || !isRaftFrameTaskRef(ref)) return false
+        if (revisionRaw != null && revision == null) return false
+        if (editorRaw != null && editorRaw != RAFT_HEADER_UNPRINTABLE && !isRaftFrameHandle(editorRaw)) return false
+        if (editorKind != null && (editorKind != "system" || editorRaw != null)) return false
+        if (time != null && !RAFT_FRAME_TIME_RE.matches(time)) return false
+        taskEdit =
+            RaftAttachedTaskEdit(
+                ref = ref,
+                revision = revision,
+                editor = if (editorRaw == RAFT_HEADER_UNPRINTABLE) null else editorRaw,
+                bySystem = editorKind == "system",
+                time = time,
+                title = null,
+                description = null,
+            )
+        return true
+    }
+
+    private fun readTaskEditTitle(
+        header: RaftFrameHeader,
+        content: List<String>,
+    ): Boolean {
+        val activeEdit = taskEdit
+        if (
+            header.fields["of"] != RaftFrameKind.TaskEdit.wireValue ||
+            !currentEditInRun ||
+            activeEdit == null ||
+            activeEdit.title != null
+        ) {
+            return false
+        }
+        taskEdit = activeEdit.copy(title = content.joinToString("\n"))
+        return true
+    }
+
+    private fun readTaskEditDescription(
+        header: RaftFrameHeader,
+        content: List<String>,
+    ): Boolean {
+        val activeEdit = taskEdit
+        if (
+            header.fields["of"] != RaftFrameKind.TaskEdit.wireValue ||
+            !currentEditInRun ||
+            activeEdit == null ||
+            activeEdit.description != null
+        ) {
+            return false
+        }
+        taskEdit = activeEdit.copy(description = content.joinToString("\n"))
+        return true
+    }
+
+    private fun readNote(
+        header: RaftFrameHeader,
+        content: List<String>,
+    ): Boolean {
+        val from = header.fields["from"]
+        val ended = header.fields["ended"]
+        if (
+            note != null ||
+            from == null ||
+            (from != RAFT_HEADER_UNPRINTABLE && !RAFT_FRAME_WORKER_ID_RE.matches(from))
+        ) {
+            return false
+        }
+        if (ended != null && !RAFT_FRAME_TIME_RE.matches(ended)) return false
+        note =
+            RaftAttachedNote(
+                worker = if (from == RAFT_HEADER_UNPRINTABLE) null else from,
+                ended = ended,
+                text = content.joinToString("\n"),
+            )
+        return true
+    }
+
+    private fun readReaction(
+        header: RaftFrameHeader,
+        content: List<String>,
+    ): Boolean {
+        if (content.isNotEmpty()) return false
+        val emoji = header.fields["emoji"]
+        val countRaw = header.fields["count"]
+        val named = header.fields["reactors"]
+        val moreRaw = header.fields["more"]
+        val readMore = if (moreRaw == null) 0L else (readPositiveInteger(moreRaw) ?: return false)
+        if (emoji == null) {
+            if (countRaw != null || named != null || moreRaw == null || reactionsMore != null) return false
+            reactionsMore = readMore
+            return true
+        }
+        val reactors = if (named == null) emptyList() else named.split(',')
+        val readCount =
+            when (countRaw) {
+                null -> null
+                "0" -> 0L
+                else -> readPositiveInteger(countRaw)
+            }
+        if (
+            (emoji != RAFT_HEADER_UNPRINTABLE && !isRaftFrameEmoji(emoji)) ||
+            readCount == null ||
+            !reactors.all(::isRaftFrameHandle)
+        ) {
+            return false
+        }
+        if (readCount != reactors.size.toLong() + readMore) return false
+        reactions +=
+            RaftAttachedReaction(
+                emoji = if (emoji == RAFT_HEADER_UNPRINTABLE) null else emoji,
+                count = readCount,
+                reactors = reactors,
+                more = readMore,
+            )
+        return true
+    }
+
+    private fun readCardStatus(content: List<String>): Boolean {
+        if (cardStatus != null || content.isEmpty()) return false
+        cardStatus =
+            RaftAttachedCardStatus(
+                state = content[0],
+                detail = content.drop(1).joinToString("\n"),
+                view = null,
+            )
+        return true
+    }
+
+    fun toImmutable(): RaftAttached =
+        RaftAttached(
+            about = about,
+            attachments = attachments,
+            tasks = tasks,
+            replyRef = replyRef,
+            values = values,
+            card = card,
+            taskEdit = taskEdit,
+            note = note,
+            reactions = reactions,
+            reactionsMore = reactionsMore,
+            cardStatus = cardStatus,
+            skipped = skipped,
+        )
+}
+
 /**
  * Reads a contiguous run of attached frames and sentences starting at [from] (under a header with
- * `frames=1`), stopping at the first non-frame line or [until]. Mirrors `slock` `readRaftAttached`.
+ * `frames=1`), stopping at the first non-frame line or [until]. Mirrors `slock` `readRaftAttached`
+ * (`#17306`, `#17311`, `#17398`).
  */
 fun readRaftAttached(
     lines: List<String>,
@@ -1173,14 +1492,10 @@ fun readRaftAttached(
     into: RaftAttached? = null,
 ): RaftAttachedRun? {
     if (from >= until || !startsRaftAttached(lines[from])) return null
-    var about = into?.about
-    val attachments = into?.attachments?.toMutableList() ?: mutableListOf()
-    val tasks = into?.tasks?.toMutableList() ?: mutableListOf()
-    var replyRef = into?.replyRef
-    val values = into?.values?.toMutableList() ?: mutableListOf()
-    val skipped = into?.skipped?.toMutableList() ?: mutableListOf()
+    val acc = AttachedFrameAccumulator(into)
     val units = mutableListOf<RaftAttachedUnit>()
-    var attachmentAbove = false
+    var sentenceAbove: String? = null
+    var readAbove = false
     var at = from
     while (at < until) {
         val line = lines[at]
@@ -1190,17 +1505,25 @@ fun readRaftAttached(
             if (raftLineIsUnsafe(line)) break
             if (line.startsWith(RAFT_FRAME_REPLY_LABEL)) {
                 val reply = parseRaftFrameReplySentenceRef(line)
-                if (reply != null && isRaftFrameTaskRef(reply) && replyRef == null) {
-                    replyRef = reply
+                if (reply != null && isRaftFrameTaskRef(reply) && acc.replyRef == null) {
+                    acc.replyRef = reply
                 }
                 units += RaftAttachedUnit(start = at, end = at + 1)
-            } else if (attachmentAbove && line.startsWith(RAFT_FRAME_DOWNLOAD_LABEL)) {
+            } else if (sentenceAbove != null && line.startsWith(sentenceAbove)) {
                 val prev = units.last()
                 units[units.lastIndex] = prev.copy(end = at + 1)
+                val activeCardStatus = acc.cardStatus
+                if (sentenceAbove == RAFT_FRAME_VIEW_LABEL && readAbove && activeCardStatus != null) {
+                    val text = line.substring(RAFT_FRAME_VIEW_LABEL.length)
+                    acc.cardStatus =
+                        activeCardStatus.copy(
+                            view = RaftAttachedCardView(text = text, command = isRaftFrameViewCommand(text)),
+                        )
+                }
             } else {
                 break
             }
-            attachmentAbove = false
+            sentenceAbove = null
             at += 1
             continue
         }
@@ -1213,54 +1536,14 @@ fun readRaftAttached(
         }
         units += RaftAttachedUnit(start = at, end = next)
         at = next
-        attachmentAbove = header.kind == "attachment"
-        val who = header.fields["who"]
-        val id = header.fields["id"]
-        val ref = header.fields["ref"]
-        val status = header.fields["status"]
-        val assignee = header.fields["assignee"]
-        val key = header.fields["key"]
-        when {
-            header.kind == "about" &&
-                about == null &&
-                who != null &&
-                isRaftFrameHandle(who) &&
-                who == sender &&
-                header.fields["by"] == "self" -> {
-                about = RaftAttachedAbout(who = who, description = content.joinToString("\n"))
-            }
-            header.kind == "attachment" &&
-                id != null &&
-                RAFT_FRAME_ATTACHMENT_ID_RE.matches(id) &&
-                content.isNotEmpty() -> {
-                attachments += RaftAttachedAttachment(id = id, filename = content.joinToString("\n"))
-            }
-            header.kind == "task" &&
-                ref != null &&
-                isRaftFrameTaskRef(ref) &&
-                status != null &&
-                RAFT_FRAME_TASK_STATUS_RE.matches(status) &&
-                (assignee == null || isRaftFrameHandle(assignee)) -> {
-                tasks += RaftAttachedTask(ref = ref, status = status, assignee = assignee)
-            }
-            header.kind == "value" && key != null -> {
-                values += RaftAttachedValue(key = key, text = content.joinToString("\n"))
-            }
-            else -> {
-                skipped += header.kind
-            }
+        sentenceAbove = RAFT_FRAME_SENTENCE_UNDER[header.kind]
+        readAbove = acc.readFrame(header = header, content = content, sender = sender)
+        if (!readAbove) {
+            acc.skipped += header.kind
         }
     }
     return RaftAttachedRun(
-        attached =
-            RaftAttached(
-                about = about,
-                attachments = attachments,
-                tasks = tasks,
-                replyRef = replyRef,
-                values = values,
-                skipped = skipped,
-            ),
+        attached = acc.toImmutable(),
         units = units,
         end = at,
     )
@@ -1350,9 +1633,19 @@ private val DELIVERY_INBOX_OPENER_RE =
 private val DELIVERY_INBOX_OLDER_RE = Regex("^Older unread: (\\d+) messages? in (\\d+) targets?\\.")
 private val DELIVERY_INBOX_NOT_A_ROW_RE =
     Regex("^(?:Waiting on you, longest first:|Everything else, newest first:|\\d+ more conversations? where (?:a person is|people are) waiting: .*)$")
+private val DELIVERY_APP_ITEM_ADDRESS_RE = Regex("^app:\\S+$")
+private val DELIVERY_ROW_TEXT_LABEL_RE = Regex("^ {2}([a-z][A-Za-z ,]*):$")
+private val DELIVERY_ROW_OUTSIDE_SENDER_RE =
+    Regex("(?:^| \u00B7 )latest ($EXTERNAL_SOURCE_PATTERN) sender(?: |$| \u00B7 )")
+private val DELIVERY_QUOTED_BREAK_PREFIX_RE =
+    Regex(
+        "(\\r\\n|[\\n\\r\\u000B\\u000C\\u001C\\u001D\\u001E\\u0085\\u2028\\u2029])" +
+            Regex.escape(AGENT_BODY_CONTINUATION_PREFIX),
+    )
 private val DELIVERY_TASK_HEADER_RE =
     Regex("^\\[Raft task notice: (?:(\\d+) tasks? (?:is|are) waiting on you(?:; (\\d+) you created (?:has|have) no assignee)?|(\\d+) tasks? you created (?:has|have) no assignee)\\.")
 private val DELIVERY_TASK_LINE_RE = Regex("^(\\S*#\\d+) \\[([a-z_]+)\\] (.*?)(?: \u2014 (.*))?$")
+private val DELIVERY_TASK_LINE_FRAMED_RE = Regex("^(\\S*#\\d+) \\[([a-z_]+)\\] \u2014 (.*)$")
 private val DELIVERY_TASK_END_RE = Regex("no reply needed\\.\\]\\s*$")
 private val DELIVERY_MESSAGE_HEADER_RE = Regex("^\\[(target=[^\\]]*)\\] ?(.*)$")
 private val DELIVERY_SENDER_RE = Regex("^@([^\\s:]+)(?: \\([^)]*\\))?(?: \u2014 (.*)|: ?(.*))$")
@@ -1487,6 +1780,55 @@ private fun parseDeliveryInboxRowV2(line: String): MutableInboxTarget? {
     )
 }
 
+/**
+ * Removes the writer's continuation prefix after non-LF break characters inside a quoted row line
+ * so the text reads back as written (`quotedLineText`, `botiverse/slock` #17398).
+ */
+private fun quotedLineText(line: String): String =
+    line.substring(AGENT_BODY_CONTINUATION_PREFIX.length).replace(DELIVERY_QUOTED_BREAK_PREFIX_RE, "$1")
+
+/**
+ * Reads indented label + quoted lines (`  │ ...`) under an inbox row in the frames writing
+ * (`rowTextReader`, `botiverse/slock` #17383, #17398).
+ */
+private class DeliveryRowTextReader {
+    private var label: String? = null
+    private var outside: String? = null
+    private var outsideName: String? = null
+    private var quoted: Boolean = false
+
+    fun reset(rowLine: String? = null) {
+        label = null
+        quoted = false
+        outside = rowLine?.let { DELIVERY_ROW_OUTSIDE_SENDER_RE.find(it)?.groups?.get(1)?.value }
+        outsideName = null
+    }
+
+    fun take(text: String, row: MutableInboxTarget?): Boolean {
+        if (!text.startsWith(AGENT_BODY_CONTINUATION_PREFIX)) {
+            label = DELIVERY_ROW_TEXT_LABEL_RE.find(text)?.groups?.get(1)?.value
+            return false
+        }
+        val source = outside
+        if (row != null && label == "sender" && source != null) {
+            val line = text.substring(AGENT_BODY_CONTINUATION_PREFIX.length)
+            outsideName = if (outsideName == null) line else "$outsideName\n$line"
+            val sender = parseAgentExternalSender(source, outsideName)
+            if (sender != null) {
+                row.latestSender = null
+                row.latestExternalSender = sender
+            }
+            return true
+        }
+        if (row != null && (label == null || label == "preview") && (row.preview == null || quoted)) {
+            val line = quotedLineText(text)
+            row.preview = if (row.preview == null) line else "${row.preview}\n$line"
+            quoted = true
+        }
+        return true
+    }
+}
+
 private fun parseDeliveryInboxWithHeader(
     scan: DeliveryScan,
     index: Int,
@@ -1506,6 +1848,7 @@ private fun parseDeliveryInboxWithHeader(
     var older: RaftInboxOlderUnread? = null
     var localSection = false
     var current: MutableInboxTarget? = null
+    val rowTexts = DeliveryRowTextReader()
     for (at in index + 1 until close) {
         val text = lines[at].text
         if (text.trim { it.isJsWhitespace() }.isEmpty()) {
@@ -1513,6 +1856,7 @@ private fun parseDeliveryInboxWithHeader(
             continue
         }
         if (text.startsWith(" ")) {
+            if (rowTexts.take(text, current)) continue
             val active = current
             if (active != null) {
                 val preview = DELIVERY_INBOX_PREVIEW_V2_RE.find(text)?.groups?.get(1)?.value
@@ -1535,11 +1879,10 @@ private fun parseDeliveryInboxWithHeader(
             current = null
             continue
         }
+        val bare = !localSection || DELIVERY_APP_ITEM_ADDRESS_RE.matches(text)
         current =
             parseDeliveryInboxRowV2(text)
-                ?: if (localSection) {
-                    null
-                } else {
+                ?: if (bare) {
                     MutableInboxTarget(
                         target = text.removePrefix("task "),
                         pending = null,
@@ -1548,7 +1891,10 @@ private fun parseDeliveryInboxWithHeader(
                         preview = null,
                         mentioned = false,
                     )
+                } else {
+                    null
                 }
+        rowTexts.reset(text)
         if (current != null) targets += current
     }
     val reasonStr = opener.groups[1]?.value
@@ -1587,10 +1933,13 @@ private fun parseDeliveryInbox(scan: DeliveryScan, index: Int): DeliveryFound {
     val header = if (close == -1) null else DELIVERY_INBOX_HEADER_RE.find(lines.getOrNull(index + 1)?.text.orEmpty())
     if (close == -1 || header == null) return parseDeliveryGeneric(scan, index)
     val targets = mutableListOf<MutableInboxTarget>()
+    val rowTexts = DeliveryRowTextReader()
     for (at in index + 2 until close) {
         val lineText = lines[at].text
+        if (lineText.startsWith(" ") && rowTexts.take(lineText, targets.lastOrNull())) continue
         val row = DELIVERY_INBOX_ROW_RE.find(lineText)
         if (row != null) {
+            rowTexts.reset(lineText)
             val details = row.groups[3]?.value.orEmpty()
             val external = DELIVERY_INBOX_LATEST_EXTERNAL_RE.find(details)
             val latestExternal =
@@ -1618,6 +1967,7 @@ private fun parseDeliveryInbox(scan: DeliveryScan, index: Int): DeliveryFound {
         }
         val rowV2 = parseDeliveryInboxRowV2(lineText)
         if (rowV2 != null) {
+            rowTexts.reset(lineText)
             targets += rowV2
             continue
         }
@@ -1675,6 +2025,7 @@ private fun parseDeliveryTask(scan: DeliveryScan, index: Int): DeliveryFound {
     val limit = deliveryNoticeLimit(scan, index)
     var last = -1
     for (at in index..limit) {
+        if (lines[at].text.startsWith(AGENT_BODY_CONTINUATION_PREFIX)) continue
         if (DELIVERY_TASK_END_RE.containsMatchIn(lines[at].text)) {
             last = at
             break
@@ -1687,9 +2038,34 @@ private fun parseDeliveryTask(scan: DeliveryScan, index: Int): DeliveryFound {
     val header = DELIVERY_TASK_HEADER_RE.find(lines[index].text)
     val tasks = mutableListOf<RaftTaskItem>()
     if (last != -1) {
-        for (at in index + 1..last) {
-            val item = DELIVERY_TASK_LINE_RE.find(lines[at].text)
-            if (item != null) {
+        var at = index + 1
+        while (at <= last) {
+            val rowLine = lines[at].text
+            val item = DELIVERY_TASK_LINE_RE.find(rowLine)
+            if (item == null) {
+                at += 1
+                continue
+            }
+            val quoted = mutableListOf<String>()
+            while (at + 1 <= last && lines[at + 1].text.startsWith(AGENT_BODY_CONTINUATION_PREFIX)) {
+                at += 1
+                quoted += quotedLineText(lines[at].text)
+            }
+            val framed = DELIVERY_TASK_LINE_FRAMED_RE.find(rowLine)
+            val framedWhy = framed?.groups?.get(3)?.value
+            if (
+                framed != null &&
+                framedWhy != null &&
+                (quoted.isNotEmpty() || (!framedWhy.contains(" \u2014 ") && !framedWhy.startsWith("\u2014")))
+            ) {
+                tasks +=
+                    RaftTaskItem(
+                        ref = framed.groups[1]!!.value,
+                        status = framed.groups[2]!!.value,
+                        title = quoted.joinToString("\n"),
+                        why = framedWhy,
+                    )
+            } else {
                 tasks +=
                     RaftTaskItem(
                         ref = item.groups[1]!!.value,
@@ -1698,6 +2074,7 @@ private fun parseDeliveryTask(scan: DeliveryScan, index: Int): DeliveryFound {
                         why = item.groups[4]?.value,
                     )
             }
+            at += 1
         }
     }
     if (last == -1 || (header == null && tasks.isEmpty())) return parseDeliveryGeneric(scan, index)
