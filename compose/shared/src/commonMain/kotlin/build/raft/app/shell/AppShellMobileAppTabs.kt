@@ -2224,24 +2224,28 @@ internal fun executeRemoveMobileAppFromTabBarWithUndo(
 ): Boolean {
     val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
     val placeKey = "$RaftRailAppPlacePrefix${app.clientId.lowercase()}"
+    val activeSnapshot = mobilePlacesShell.activeSnapshot
+    val supportedSnapshot = activeSnapshot?.takeIf { it.serverSupportsMobileBarCount }
+    val serverSupportsBarCount = supportedSnapshot != null
     val plan =
         planRemoveMobileAppFromTabBar(
             placeKey = placeKey,
-            mobilePlaces = mobilePlacesShell.activeSnapshot?.mobilePlaces,
+            mobilePlaces = activeSnapshot?.mobilePlaces,
             artifactsEnabled = mobilePlacesShell.artifactsEnabled,
             isGuest = mobilePlacesShell.isGuest,
             appsEnabled = mobilePlacesShell.appsEnabled,
             currentTabBarCount = mobilePlacesShell.placeTabCount,
-            currentServerBarCount = mobilePlacesShell.activeSnapshot?.mobileBarCount,
-            maxTabBarCount = AppShellPhoneMaxPlaceTabs,
+            currentServerBarCount = supportedSnapshot?.mobileBarCount,
+            maxTabBarCount = mobilePlacesShell.maxPlaceTabs,
         ) ?: return false
 
-    sharedStores.mobilePhoneTabCountStore.setTabCount(
-        accountId = accountId,
-        serverId = cleanServerId,
-        count = plan.nextTabBarCount,
-        maxCount = AppShellPhoneMaxPlaceTabs,
-    )
+    if (!serverSupportsBarCount) {
+        sharedStores.mobilePhoneTabCountStore.setTabCount(
+            accountId = accountId,
+            serverId = cleanServerId,
+            count = plan.nextTabBarCount,
+        )
+    }
     scope.launch(start = CoroutineStart.UNDISPATCHED) {
         mobilePlacesShell.store.saveOrder(
             serverId = cleanServerId,
@@ -2257,28 +2261,27 @@ internal fun executeRemoveMobileAppFromTabBarWithUndo(
         content = removedToastTemplate,
         actionLabel = undoLabel,
         onAction = {
-            if (plan.undoServerBarCount != null) {
-                sharedStores.mobilePhoneTabCountStore.setTabCount(
-                    accountId = accountId,
-                    serverId = cleanServerId,
-                    count = plan.undoServerBarCount,
-                    maxCount = AppShellPhoneMaxPlaceTabs,
-                )
-            } else if (plan.undoLocalTabCount == AppShellPhoneDefaultPlaceTabs) {
+            val undoWireBarCount: Int? =
+                plan.undoServerBarCount
+                    ?: plan.undoLocalTabCount.takeIf { serverSupportsBarCount && it != AppShellPhoneDefaultPlaceTabs }
+            if (!serverSupportsBarCount) {
+                if (plan.undoLocalTabCount == AppShellPhoneDefaultPlaceTabs) {
+                    sharedStores.mobilePhoneTabCountStore.resetServer(accountId, cleanServerId)
+                } else {
+                    sharedStores.mobilePhoneTabCountStore.setTabCount(
+                        accountId = accountId,
+                        serverId = cleanServerId,
+                        count = plan.undoLocalTabCount,
+                    )
+                }
+            } else if (undoWireBarCount == null) {
                 sharedStores.mobilePhoneTabCountStore.resetServer(accountId, cleanServerId)
-            } else {
-                sharedStores.mobilePhoneTabCountStore.setTabCount(
-                    accountId = accountId,
-                    serverId = cleanServerId,
-                    count = plan.undoLocalTabCount,
-                    maxCount = AppShellPhoneMaxPlaceTabs,
-                )
             }
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 mobilePlacesShell.store.saveOrder(
                     serverId = cleanServerId,
                     keys = plan.undoFullKeys,
-                    mobileBarCount = MobilePlacesPatchField.Set(plan.undoServerBarCount),
+                    mobileBarCount = MobilePlacesPatchField.Set(undoWireBarCount),
                 )
             }
             if (wasActiveTab) {

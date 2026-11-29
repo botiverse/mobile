@@ -540,4 +540,40 @@ class MobilePlacesEditModelTest {
         assertEquals(listOf("chat", "activity", "tasks", "search"), guestWithApps.tabBarIds)
         assertEquals(emptyList(), guestWithApps.moreIds)
     }
+
+    @Test
+    fun editModelCleanlySupportsFiveTabCapAndClampsStoredFiveOnFourTabCap() {
+        // 5-cap device: default starts at 4, + grows 4 -> 5, next + bumps 5th to More[0], − shrinks 5 -> 4.
+        val fiveCapDefault =
+            MobilePlacesEditState.fromVisibleIds(
+                visibleIds = defaultVisibleAll,
+                maxTabBarCount = 5,
+                tabBarCount = 4,
+            )
+        assertEquals(4, fiveCapDefault.tabBarIds.size)
+        assertEquals(5, fiveCapDefault.maxTabBarCount)
+        assertEquals(4, fiveCapDefault.defaultTabBarCount)
+
+        val grownToFive = fiveCapDefault.addToTabBar("artifacts")
+        assertEquals(listOf("chat", "activity", "tasks", "search", "artifacts"), grownToFive.tabBarIds)
+        assertEquals(listOf("members", "computers", "apps"), grownToFive.moreIds)
+
+        val bumpedAtFive = grownToFive.addToTabBar("computers")
+        assertEquals(listOf("chat", "activity", "tasks", "search", "computers"), bumpedAtFive.tabBarIds)
+        assertEquals(listOf("artifacts", "members", "apps"), bumpedAtFive.moreIds)
+
+        val shrunkBackToFour = bumpedAtFive.removeFromTabBar("computers")
+        assertEquals(listOf("chat", "activity", "tasks", "search"), shrunkBackToFour.tabBarIds)
+        assertEquals(listOf("computers", "artifacts", "members", "apps"), shrunkBackToFour.moreIds)
+
+        // 4-cap device reading stored count = 5 displays first 4 in Tab bar and 5th ("artifacts") first in More.
+        val fourCapClamped =
+            MobilePlacesEditState.fromVisibleIds(
+                visibleIds = defaultVisibleAll,
+                maxTabBarCount = 4,
+                tabBarCount = 5,
+            )
+        assertEquals(listOf("chat", "activity", "tasks", "search"), fourCapClamped.tabBarIds)
+        assertEquals(listOf("artifacts", "members", "computers", "apps"), fourCapClamped.moreIds)
+    }
 }

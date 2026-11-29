@@ -47,10 +47,15 @@ import build.raft.app.shell.appShellServerPageOrigin
 import build.raft.app.shell.appShellTabBarAppsEnabled
 import build.raft.app.shell.appShellTabBarPlacesEnabled
 import build.raft.app.shell.appShellTabHistoryRoots
+import build.raft.app.shell.MobilePhoneTabCountRecord
+import build.raft.app.shell.MobilePhoneTabCountStore
 import build.raft.app.shell.buildMobileAppPlacesByKey
+import build.raft.app.shell.commitMobilePlacesEdit
+import build.raft.app.shell.decodeMobilePhoneTabCountRecord
+import build.raft.app.shell.encodeMobilePhoneTabCountRecord
 import build.raft.app.shell.reconcileLocalMobilePhoneTabCountFromSnapshot
 import build.raft.app.shell.resolveEffectiveMobilePhoneTabCount
-import build.raft.app.shell.syncLocalMobilePhoneTabCountFromServer
+import build.raft.app.shell.resolveMobileBarCountPatchForEdit
 import build.raft.app.data.realtime.RealtimeEventMapper
 import build.raft.app.data.realtime.RealtimeSocketEvents
 import build.raft.app.model.MobilePlacesUpdated
@@ -1129,60 +1134,94 @@ class RaftMobileRailPlacesTest {
     }
 
     @Test
-    fun mobilePhoneTabCountStoreDefaultsToFourPersistsOneThroughFourClampsLegacyFiveResetsAndDropsServer() {
+    fun mobilePhoneTabCountStorePersistsUnclampedPreferenceAndSyncedVersionAndClampsOnlyAtReadTime() {
         val prefs = InMemoryRaftKeyValueStore()
-        val firstSession = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 100L })
+        val firstSession = MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 100L })
         val androidMax = build.raft.app.shell.appShellPhoneMaxPlaceTabs(isAndroid = true)
         val iosMax = build.raft.app.shell.appShellPhoneMaxPlaceTabs(isAndroid = false)
         assertEquals(4, androidMax)
         assertEquals(4, iosMax)
 
-        // Both Android and iOS default to and cap at 4 place tabs (+ Server = 5 total).
+        // Default is 4 when nothing is stored.
         assertEquals(4, firstSession.tabCount("acc-1", "srv-1", maxCount = androidMax))
         assertEquals(4, firstSession.tabCount("acc-1", "srv-1", maxCount = iosMax))
+        assertNull(firstSession.storedCount("acc-1", "srv-1"))
+        assertNull(firstSession.syncedVersion("acc-1", "srv-1"))
 
         // Shrinking to 1, 2, or 3 persists cleanly across restart on both Android and iOS.
         for (reduced in listOf(3, 2, 1)) {
-            firstSession.setTabCount("acc-1", "srv-1", count = reduced, maxCount = androidMax)
-            val reopened = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 150L })
+            firstSession.setTabCount("acc-1", "srv-1", count = reduced)
+            val reopened = MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 150L })
+            assertEquals(reduced, reopened.storedCount("acc-1", "srv-1"))
             assertEquals(reduced, reopened.tabCount("acc-1", "srv-1", maxCount = androidMax))
             assertEquals(reduced, reopened.tabCount("acc-1", "srv-1", maxCount = iosMax))
             assertEquals(4, reopened.tabCount("acc-2", "srv-1", maxCount = iosMax))
         }
 
-        // Clamps values below 1 to 1 and values above 4 to 4.
-        firstSession.setTabCount("acc-1", "srv-1", count = 0, maxCount = androidMax)
-        assertEquals(1, build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 160L }).tabCount("acc-1", "srv-1", maxCount = androidMax))
-        firstSession.setTabCount("acc-1", "srv-1", count = 5, maxCount = androidMax)
-        assertEquals(4, build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 165L }).tabCount("acc-1", "srv-1", maxCount = androidMax))
+        // Clamps values below 1 to 1 and above wire max 50 to 50, while keeping 5 unclamped in storage!
+        firstSession.setTabCount("acc-1", "srv-1", count = 0)
+        assertEquals(1, MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 160L }).storedCount("acc-1", "srv-1"))
+        firstSession.setTabCount("acc-1", "srv-1", count = 5)
+        val afterFive = MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 165L })
+        assertEquals(5, afterFive.storedCount("acc-1", "srv-1"))
+        assertEquals(4, afterFive.tabCount("acc-1", "srv-1", maxCount = 4))
+        assertEquals(5, afterFive.tabCount("acc-1", "srv-1", maxCount = 5))
+        firstSession.setTabCount("acc-1", "srv-1", count = 99)
+        assertEquals(50, MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 168L }).storedCount("acc-1", "srv-1"))
 
-        // Legacy persisted count = 5 from an older Android build clamps safely to 4 on cold-start read.
+        // Backward-compatible v1 JSON codec: legacy {"v":1,"count":3/5} and new syncedVersion records.
+        assertEquals(
+            MobilePhoneTabCountRecord(count = 3, syncedVersion = null),
+            decodeMobilePhoneTabCountRecord("""{"v":1,"count":3}"""),
+        )
+        assertEquals(
+            MobilePhoneTabCountRecord(count = 5, syncedVersion = null),
+            decodeMobilePhoneTabCountRecord("""{"v":1,"count":5}"""),
+        )
+        assertEquals(
+            MobilePhoneTabCountRecord(count = 5, syncedVersion = 7),
+            decodeMobilePhoneTabCountRecord(encodeMobilePhoneTabCountRecord(MobilePhoneTabCountRecord(count = 5, syncedVersion = 7))),
+        )
+        assertEquals(
+            MobilePhoneTabCountRecord(count = null, syncedVersion = 8),
+            decodeMobilePhoneTabCountRecord(encodeMobilePhoneTabCountRecord(MobilePhoneTabCountRecord(count = null, syncedVersion = 8))),
+        )
+        assertNull(decodeMobilePhoneTabCountRecord("""{"v":2,"count":3}"""))
+        assertNull(decodeMobilePhoneTabCountRecord("""{"v":1,"count":0}"""))
+        assertNull(decodeMobilePhoneTabCountRecord("""{"v":1,"count":"5"}"""))
+
+        // Legacy persisted count = 5 from disk is preserved unclamped and clamped only at display/read time.
         prefs.putString(
             build.raft.app.shell.mobilePhoneTabCountStorageKey("acc-1", "srv-legacy"),
             build.raft.app.shell.encodeMobilePhoneTabCount(5),
         )
-        val afterLegacyUpgrade = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 170L })
-        assertEquals(4, afterLegacyUpgrade.tabCount("acc-1", "srv-legacy", maxCount = androidMax))
-        assertEquals(4, afterLegacyUpgrade.tabCount("acc-1", "srv-legacy", maxCount = iosMax))
-        assertEquals(4, afterLegacyUpgrade.tabCount("acc-1", "srv-legacy"))
+        val afterLegacyUpgrade = MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 170L })
+        assertEquals(5, afterLegacyUpgrade.storedCount("acc-1", "srv-legacy"))
+        assertNull(afterLegacyUpgrade.syncedVersion("acc-1", "srv-legacy"))
+        assertEquals(4, afterLegacyUpgrade.tabCount("acc-1", "srv-legacy", maxCount = 4))
+        assertEquals(5, afterLegacyUpgrade.tabCount("acc-1", "srv-legacy", maxCount = 5))
 
         // Persisting reduced counts per server survives restart, reset clears one server, dropServer clears the other.
-        afterLegacyUpgrade.setTabCount("acc-1", "srv-1", count = 2, maxCount = androidMax)
-        afterLegacyUpgrade.setTabCount("acc-1", "srv-2", count = 3, maxCount = androidMax)
-        val afterRestart = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 200L })
+        afterLegacyUpgrade.setTabCount("acc-1", "srv-1", count = 2)
+        afterLegacyUpgrade.setTabCount("acc-1", "srv-2", count = 3)
+        val afterRestart = MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 200L })
         assertEquals(2, afterRestart.tabCount("acc-1", "srv-1", maxCount = androidMax))
         assertEquals(3, afterRestart.tabCount("acc-1", "srv-2", maxCount = androidMax))
         assertEquals(4, afterRestart.tabCount("acc-2", "srv-1", maxCount = androidMax))
 
-        // Reset restores default 4 on disk and in memory without touching srv-2.
+        // Reset restores default 4 on disk and in memory without touching srv-2 (preserving syncedVersion if any).
+        afterRestart.syncFromServer("acc-1", "srv-1", count = 2, syncedVersion = 6)
         afterRestart.resetServer("acc-1", "srv-1")
-        val afterReset = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 300L })
+        val afterReset = MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 300L })
+        assertNull(afterReset.storedCount("acc-1", "srv-1"))
+        assertEquals(6, afterReset.syncedVersion("acc-1", "srv-1"))
         assertEquals(4, afterReset.tabCount("acc-1", "srv-1", maxCount = androidMax))
         assertEquals(3, afterReset.tabCount("acc-1", "srv-2", maxCount = androidMax))
 
-        // Dropping srv-2 wipes its stored tab count.
+        // Dropping srv-2 wipes its stored tab count and syncedVersion completely.
         afterReset.dropServer("srv-2", "acc-1")
-        val afterDrop = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 400L })
+        val afterDrop = MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 400L })
+        assertNull(afterDrop.record("acc-1", "srv-2"))
         assertEquals(4, afterDrop.tabCount("acc-1", "srv-2", maxCount = androidMax))
     }
 
@@ -1431,15 +1470,16 @@ class RaftMobileRailPlacesTest {
         assertNull(mapper.map(RealtimeSocketEvents.RailPlacesAppsChanged, """{"serverId":null}"""))
         assertNull(mapper.map(RealtimeSocketEvents.RailPlacesAppsChanged, """{}"""))
 
-        for (count in 1..4) {
+        // Any whole positive integer >= 1 is accepted (clamped to wire max 50, never dropped to null).
+        for ((wire, expected) in listOf(1 to 1, 4 to 4, 5 to 5, 12 to 12, 50 to 50, 51 to 50, 999 to 50)) {
             val mapped = assertIs<MobilePlacesUpdated>(
                 mapper.map(
                     RealtimeSocketEvents.MobilePlacesUpdated,
-                    """{"serverId":"srv-1","mobilePlacesVersion":4,"mobileBarCount":$count,"mobilePlaces":[{"kind":"built_in","key":"chat"}]}""",
+                    """{"serverId":"srv-1","mobilePlacesVersion":4,"mobileBarCount":$wire,"mobilePlaces":[{"kind":"built_in","key":"chat"}]}""",
                 ),
             )
-            assertEquals(count, mapped.mobileBarCount)
-            assertTrue(mapped.serverSupportsMobileBarCount)
+            assertEquals(expected, mapped.mobileBarCount, "Expected wire mobileBarCount=$wire to parse as $expected")
+            assertTrue(mapped.serverSupportsMobileBarCount, "Expected wire mobileBarCount=$wire to mark serverSupportsMobileBarCount=true")
         }
         val explicitNull = assertIs<MobilePlacesUpdated>(
             mapper.map(
@@ -1460,8 +1500,8 @@ class RaftMobileRailPlacesTest {
         assertNull(omittedBarCount.mobileBarCount)
         assertFalse(omittedBarCount.serverSupportsMobileBarCount)
 
-        // Invalid mobileBarCount values are ignored safely as null without dropping the event.
-        for (invalid in listOf("0", "5", "-1", "2.5", "\"3\"", "true", "{}")) {
+        // Invalid mobileBarCount values (<= 0, float, string, bool, object) are ignored safely as null without dropping the event.
+        for (invalid in listOf("0", "-1", "2.5", "5.0", "\"3\"", "\"5\"", "true", "{}")) {
             val mapped = assertIs<MobilePlacesUpdated>(
                 mapper.map(
                     RealtimeSocketEvents.MobilePlacesUpdated,
@@ -1478,16 +1518,50 @@ class RaftMobileRailPlacesTest {
     @Test
     fun mobileBarCountWirePatchConflictRollbackAppsChangedAndServerSwitchSync() =
         runTest {
+            // Direct helper checks for slock#17482 wire contract (min=1, default=4, wireMax=50).
+            assertEquals(1, RaftMobileBarCountMin)
+            assertEquals(4, RaftMobileBarCountDefault)
+            assertEquals(50, RaftMobileBarCountWireMax)
+            assertEquals(1, parseRaftMobileBarCountOrNull(Json.parseToJsonElement("1")))
+            assertEquals(4, parseRaftMobileBarCountOrNull(Json.parseToJsonElement("4")))
+            assertEquals(5, parseRaftMobileBarCountOrNull(Json.parseToJsonElement("5")))
+            assertEquals(50, parseRaftMobileBarCountOrNull(Json.parseToJsonElement("50")))
+            assertEquals(50, parseRaftMobileBarCountOrNull(Json.parseToJsonElement("51")))
+            assertEquals(50, parseRaftMobileBarCountOrNull(Json.parseToJsonElement("100000")))
+            assertNull(parseRaftMobileBarCountOrNull(Json.parseToJsonElement("0")))
+            assertNull(parseRaftMobileBarCountOrNull(Json.parseToJsonElement("-1")))
+            assertNull(parseRaftMobileBarCountOrNull(Json.parseToJsonElement("\"5\"")))
+            assertNull(parseRaftMobileBarCountOrNull(Json.parseToJsonElement("5.5")))
+            assertNull(parseRaftMobileBarCountOrNull(Json.parseToJsonElement("true")))
+            assertNull(parseRaftMobileBarCountOrNull(JsonNull))
+            assertNull(parseRaftMobileBarCountOrNull(null))
+            assertTrue(hasRaftMobileBarCountField(JsonNull))
+            assertTrue(hasRaftMobileBarCountField(Json.parseToJsonElement("1")))
+            assertTrue(hasRaftMobileBarCountField(Json.parseToJsonElement("5")))
+            assertTrue(hasRaftMobileBarCountField(Json.parseToJsonElement("50")))
+            assertTrue(hasRaftMobileBarCountField(Json.parseToJsonElement("51")))
+            assertFalse(hasRaftMobileBarCountField(null))
+            assertFalse(hasRaftMobileBarCountField(Json.parseToJsonElement("0")))
+            assertFalse(hasRaftMobileBarCountField(Json.parseToJsonElement("\"5\"")))
+
             // GET / 409 / PATCH wire contract for mobileBarCount.
             val getWithCount =
                 assertNotNull(
                     parseRaftMobilePlacesBody(
-                        """{"mobilePlacesVersion":3,"mobileBarCount":2,"mobilePlaces":[{"kind":"built_in","key":"chat"}]}""",
+                        """{"mobilePlacesVersion":3,"mobileBarCount":5,"mobilePlaces":[{"kind":"built_in","key":"chat"}]}""",
                     ),
                 )
-            assertEquals(2, getWithCount.mobileBarCount)
+            assertEquals(5, getWithCount.mobileBarCount)
             assertTrue(getWithCount.serverSupportsMobileBarCount)
-            assertEquals(2, getWithCount.confirmedMobileBarCount)
+            assertEquals(5, getWithCount.confirmedMobileBarCount)
+            val getClampedHigh =
+                assertNotNull(
+                    parseRaftMobilePlacesBody(
+                        """{"mobilePlacesVersion":3,"mobileBarCount":75,"mobilePlaces":[{"kind":"built_in","key":"chat"}]}""",
+                    ),
+                )
+            assertEquals(50, getClampedHigh.mobileBarCount)
+            assertTrue(getClampedHigh.serverSupportsMobileBarCount)
             val getExplicitNull =
                 assertNotNull(
                     parseRaftMobilePlacesBody(
@@ -1509,7 +1583,7 @@ class RaftMobileRailPlacesTest {
             val getInvalidCount =
                 assertNotNull(
                     parseRaftMobilePlacesBody(
-                        """{"mobilePlacesVersion":3,"mobileBarCount":5,"mobilePlaces":[{"kind":"built_in","key":"chat"}]}""",
+                        """{"mobilePlacesVersion":3,"mobileBarCount":0,"mobilePlaces":[{"kind":"built_in","key":"chat"}]}""",
                     ),
                 )
             assertNull(getInvalidCount.mobileBarCount)
@@ -1518,11 +1592,11 @@ class RaftMobileRailPlacesTest {
             val conflictWithCount =
                 assertNotNull(
                     parseRaftMobilePlacesConflictBody(
-                        """{"code":"MOBILE_PLACES_VERSION_CONFLICT","mobilePlacesVersion":9,"mobileBarCount":3,"mobilePlaces":[{"kind":"built_in","key":"tasks"}]}""",
+                        """{"code":"MOBILE_PLACES_VERSION_CONFLICT","mobilePlacesVersion":9,"mobileBarCount":5,"mobilePlaces":[{"kind":"built_in","key":"tasks"}]}""",
                     ),
                 )
             assertEquals(9, conflictWithCount.mobilePlacesVersion)
-            assertEquals(3, conflictWithCount.mobileBarCount)
+            assertEquals(5, conflictWithCount.mobileBarCount)
             assertTrue(conflictWithCount.serverSupportsMobileBarCount)
             val conflictOmittedCount =
                 assertNotNull(
@@ -1538,8 +1612,8 @@ class RaftMobileRailPlacesTest {
             assertTrue("mobilePlaces" in listOnly)
             assertFalse("mobileBarCount" in listOnly)
 
-            // Count-only PATCH omits mobilePlaces and clamps out-of-range counts to 1..4.
-            val countOnly =
+            // Count-only PATCH preserves 5 and clamps only at wire bounds 1..50.
+            val countOnlyFive =
                 Json.parseToJsonElement(
                     buildRaftMobilePlacesPatchBody(
                         mobilePlaces = MobilePlacesPatchField.Unchanged,
@@ -1547,9 +1621,18 @@ class RaftMobileRailPlacesTest {
                         mobilePlacesVersion = 2,
                     ),
                 ).jsonObject
-            assertFalse("mobilePlaces" in countOnly)
-            assertEquals("4", countOnly["mobileBarCount"].toString())
-            assertEquals("2", countOnly["mobilePlacesVersion"].toString())
+            assertFalse("mobilePlaces" in countOnlyFive)
+            assertEquals("5", countOnlyFive["mobileBarCount"].toString())
+            assertEquals("2", countOnlyFive["mobilePlacesVersion"].toString())
+
+            val clampedHigh =
+                Json.parseToJsonElement(
+                    buildRaftMobilePlacesPatchBody(
+                        mobileBarCount = MobilePlacesPatchField.Set(99),
+                        mobilePlacesVersion = 2,
+                    ),
+                ).jsonObject
+            assertEquals("50", clampedHigh["mobileBarCount"].toString())
 
             val clampedLow =
                 Json.parseToJsonElement(
@@ -1581,7 +1664,7 @@ class RaftMobileRailPlacesTest {
             assertEquals(2, both["mobilePlaces"]?.jsonArray?.size)
             assertEquals("3", both["mobileBarCount"].toString())
 
-            // Store behavior: count-only, combined write with clamping, conflict, rollback, reset, apps_changed, server switch.
+            // Store behavior: count-only, combined write preserving 5 (clamping >50 -> 50), conflict, rollback, reset, apps_changed, server switch.
             val stampApp = RaftRailPlaceApp(stampId, "Stamp", "/stamp.png", "https://stamp.build")
             val vaultApp = RaftRailPlaceApp(vaultId, "Vault", null, "https://vault.example.test")
             val enabledServers = mutableSetOf("srv-1", "srv-2")
@@ -1606,24 +1689,43 @@ class RaftMobileRailPlacesTest {
             )
             runCurrent()
 
-            // Combined list + count write clamps 5 -> 4 on wire and updates optimistically.
+            // Combined list + count write preserves 5 on wire and updates optimistically.
             val saveBoth = CompletableDeferred<MobilePlacesSaveWireResult>()
             source.saveQueue += saveBoth
             val saveBothJob = async { store.saveOrder("srv-1", listOf("tasks", "chat", "app:$stampId"), MobilePlacesPatchField.Set(5)) }
             runCurrent()
-            assertEquals(MobilePlacesPatchField.Set(4), source.saveCalls.last().mobileBarCount)
-            assertEquals(4, store.state.value.activeSnapshot?.mobileBarCount)
+            assertEquals(MobilePlacesPatchField.Set(5), source.saveCalls.last().mobileBarCount)
+            assertEquals(5, store.state.value.activeSnapshot?.mobileBarCount)
             saveBoth.complete(
                 MobilePlacesSaveWireResult.Saved(
                     RaftMobilePlacesSnapshot(
                         mobilePlaces = listOf(RaftRailPlace.builtIn("tasks"), RaftRailPlace.builtIn("chat"), RaftRailPlace.app(stampApp)),
                         mobilePlacesVersion = 3,
                         placeableApps = listOf(stampApp),
-                        mobileBarCount = 4,
+                        mobileBarCount = 5,
                     ),
                 ),
             )
             assertEquals(RailPlacesSaveOutcome.Saved, saveBothJob.await())
+            assertEquals(5, store.state.value.activeSnapshot?.mobileBarCount)
+
+            // Wire clamp caps counts > 50 to 50.
+            val saveClamped = CompletableDeferred<MobilePlacesSaveWireResult>()
+            source.saveQueue += saveClamped
+            val saveClampedJob = async { store.saveBarCount("srv-1", 60) }
+            runCurrent()
+            assertEquals(MobilePlacesPatchField.Set(50), source.saveCalls.last().mobileBarCount)
+            saveClamped.complete(
+                MobilePlacesSaveWireResult.Saved(
+                    RaftMobilePlacesSnapshot(
+                        mobilePlaces = listOf(RaftRailPlace.builtIn("tasks"), RaftRailPlace.builtIn("chat"), RaftRailPlace.app(stampApp)),
+                        mobilePlacesVersion = 4,
+                        placeableApps = listOf(stampApp),
+                        mobileBarCount = 50,
+                    ),
+                ),
+            )
+            assertEquals(RailPlacesSaveOutcome.Saved, saveClampedJob.await())
 
             // Count-only write sends Unchanged list + Set(2) barCount.
             val saveCount = CompletableDeferred<MobilePlacesSaveWireResult>()
@@ -1637,7 +1739,7 @@ class RaftMobileRailPlacesTest {
                 MobilePlacesSaveWireResult.Saved(
                     RaftMobilePlacesSnapshot(
                         mobilePlaces = listOf(RaftRailPlace.builtIn("tasks"), RaftRailPlace.builtIn("chat"), RaftRailPlace.app(stampApp)),
-                        mobilePlacesVersion = 4,
+                        mobilePlacesVersion = 5,
                         placeableApps = listOf(stampApp),
                         mobileBarCount = 2,
                     ),
@@ -1746,58 +1848,96 @@ class RaftMobileRailPlacesTest {
         }
 
     @Test
-    fun effectiveMobilePhoneTabCountAndServerSyncUseUnifiedFourTabCap() {
+    fun monotonicVersionSyncPreservesUnclampedPreferenceHandlesColdRestartResetAndRejectsStaleSnapshots() {
         val prefs = InMemoryRaftKeyValueStore()
-        val tabCountStore = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 100L })
+        val tabCountStore = MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 100L })
+        val defaultPlaces = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn)
 
-        // Server unset -> falls back to local default 4 or legacy local override (clamped to AppShellPhoneMaxPlaceTabs = 4).
-        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = null, localTabCount = 4))
-        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = null, localTabCount = 5))
-        tabCountStore.setTabCount("acc-1", "srv-1", count = 2, maxCount = 4)
-        assertEquals(2, resolveEffectiveMobilePhoneTabCount(serverBarCount = null, localTabCount = 2))
-        syncLocalMobilePhoneTabCountFromServer(tabCountStore, "acc-1", "srv-1", serverBarCount = null, previousServerBarCount = null)
+        fun snap(
+            version: Int,
+            barCount: Int?,
+            supportsBarCount: Boolean = true,
+            confirmedBarCount: Int? = if (supportsBarCount) barCount else null,
+        ): RaftMobilePlacesSnapshot =
+            RaftMobilePlacesSnapshot(
+                mobilePlaces = defaultPlaces,
+                mobilePlacesVersion = version,
+                mobileBarCount = barCount,
+                serverSupportsMobileBarCount = supportsBarCount,
+                confirmedMobileBarCount = confirmedBarCount,
+            )
+
+        // resolveEffectiveMobilePhoneTabCount clamps ONLY at display time (1..maxCount) and accepts 5 on wire.
+        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = null, localTabCount = 4, maxCount = 4))
+        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = null, localTabCount = 5, maxCount = 4))
+        assertEquals(5, resolveEffectiveMobilePhoneTabCount(serverBarCount = null, localTabCount = 5, maxCount = 5))
+        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = 5, localTabCount = 2, maxCount = 4))
+        assertEquals(5, resolveEffectiveMobilePhoneTabCount(serverBarCount = 5, localTabCount = 2, maxCount = 5))
+        assertEquals(3, resolveEffectiveMobilePhoneTabCount(serverBarCount = 3, localTabCount = 5, maxCount = 4))
+
+        // 1. Pre-migration local count (2) is preserved on first sync with #17449+ server returning null,
+        //    AND syncedVersion is recorded so a subsequent strictly newer null DOES trigger reset.
+        tabCountStore.setTabCount("acc-1", "srv-1", count = 2)
+        reconcileLocalMobilePhoneTabCountFromSnapshot(tabCountStore, "acc-1", "srv-1", snap(version = 3, barCount = null))
+        assertEquals(2, tabCountStore.storedCount("acc-1", "srv-1"))
+        assertEquals(3, tabCountStore.syncedVersion("acc-1", "srv-1"))
         assertEquals(2, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4))
 
-        // Server authoritative 1..3 overrides any stale local count (including legacy local 5) and mirrors to cache.
-        tabCountStore.setTabCount("acc-1", "srv-1", count = 5, maxCount = 5)
-        assertEquals(3, resolveEffectiveMobilePhoneTabCount(serverBarCount = 3, localTabCount = 5))
-        syncLocalMobilePhoneTabCountFromServer(tabCountStore, "acc-1", "srv-1", serverBarCount = 3, previousServerBarCount = null)
-        assertEquals(3, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4))
+        // Same or older version with null NEVER resets local count.
+        reconcileLocalMobilePhoneTabCountFromSnapshot(tabCountStore, "acc-1", "srv-1", snap(version = 3, barCount = null))
+        reconcileLocalMobilePhoneTabCountFromSnapshot(tabCountStore, "acc-1", "srv-1", snap(version = 2, barCount = null))
+        assertEquals(2, tabCountStore.storedCount("acc-1", "srv-1"))
+        assertEquals(3, tabCountStore.syncedVersion("acc-1", "srv-1"))
 
-        // Server 4 updates local 3 -> 4 and clamps any legacy local 5 -> 4 across both Android and iOS.
-        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = 4, localTabCount = 3))
-        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = 4, localTabCount = 5))
-        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = 4, localTabCount = 5, maxCount = 5))
-        syncLocalMobilePhoneTabCountFromServer(tabCountStore, "acc-1", "srv-1", serverBarCount = 4, previousServerBarCount = 3)
+        // Strictly newer version with null (remote reset) resets local count to default (null -> 4).
+        reconcileLocalMobilePhoneTabCountFromSnapshot(tabCountStore, "acc-1", "srv-1", snap(version = 4, barCount = null))
+        assertNull(tabCountStore.storedCount("acc-1", "srv-1"))
+        assertEquals(4, tabCountStore.syncedVersion("acc-1", "srv-1"))
         assertEquals(4, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4))
 
-        tabCountStore.setTabCount("acc-1", "srv-1", count = 5, maxCount = 5)
-        syncLocalMobilePhoneTabCountFromServer(tabCountStore, "acc-1", "srv-1", serverBarCount = 4, previousServerBarCount = 4, maxCount = 5)
+        // 2. Newer version with mobileBarCount = 5 stores unclamped 5 on disk (displays 4 on 4-cap, 5 on 5-cap).
+        reconcileLocalMobilePhoneTabCountFromSnapshot(tabCountStore, "acc-1", "srv-1", snap(version = 5, barCount = 5))
+        assertEquals(5, tabCountStore.storedCount("acc-1", "srv-1"))
+        assertEquals(5, tabCountStore.syncedVersion("acc-1", "srv-1"))
         assertEquals(4, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4))
+        assertEquals(5, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 5))
 
-        // Server reset (non-null -> null) clears local override back to default 4 when server supports mobileBarCount.
-        tabCountStore.setTabCount("acc-1", "srv-1", count = 2, maxCount = 4)
-        syncLocalMobilePhoneTabCountFromServer(
+        // Stale older snapshot (version 4 < 5) with non-null 3 NEVER regresses newer synced 5.
+        reconcileLocalMobilePhoneTabCountFromSnapshot(tabCountStore, "acc-1", "srv-1", snap(version = 4, barCount = 3))
+        assertEquals(5, tabCountStore.storedCount("acc-1", "srv-1"))
+        assertEquals(5, tabCountStore.syncedVersion("acc-1", "srv-1"))
+
+        // Optimistic write in flight (mobileBarCount != confirmedMobileBarCount) is ignored.
+        reconcileLocalMobilePhoneTabCountFromSnapshot(
             tabCountStore,
             "acc-1",
             "srv-1",
-            serverBarCount = null,
-            previousServerBarCount = 2,
-            serverSupportsBarCount = true,
+            snap(version = 6, barCount = 2, confirmedBarCount = 5),
         )
-        assertEquals(4, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4))
+        assertEquals(5, tabCountStore.storedCount("acc-1", "srv-1"))
+        assertEquals(5, tabCountStore.syncedVersion("acc-1", "srv-1"))
 
-        // Pre-#17449 server (serverSupportsBarCount = false) NEVER touches local tab count.
-        tabCountStore.setTabCount("acc-1", "srv-1", count = 2, maxCount = 4)
-        syncLocalMobilePhoneTabCountFromServer(
-            tabCountStore,
+        // 3. Cold restart after Android synced count = 2 at version 6, followed by remote Reset at version 7:
+        //    persisted syncedVersion = 6 detects the remote reset immediately after restart!
+        reconcileLocalMobilePhoneTabCountFromSnapshot(tabCountStore, "acc-1", "srv-1", snap(version = 6, barCount = 2))
+        val coldRestartStore = MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 200L })
+        assertEquals(2, coldRestartStore.storedCount("acc-1", "srv-1"))
+        assertEquals(6, coldRestartStore.syncedVersion("acc-1", "srv-1"))
+        reconcileLocalMobilePhoneTabCountFromSnapshot(coldRestartStore, "acc-1", "srv-1", snap(version = 7, barCount = null))
+        assertNull(coldRestartStore.storedCount("acc-1", "srv-1"))
+        assertEquals(7, coldRestartStore.syncedVersion("acc-1", "srv-1"))
+        assertEquals(4, coldRestartStore.tabCount("acc-1", "srv-1", maxCount = 4))
+
+        // 4. Pre-#17449 server (serverSupportsMobileBarCount = false) NEVER touches local store.
+        coldRestartStore.setTabCount("acc-1", "srv-old", count = 2)
+        reconcileLocalMobilePhoneTabCountFromSnapshot(
+            coldRestartStore,
             "acc-1",
-            "srv-1",
-            serverBarCount = null,
-            previousServerBarCount = 2,
-            serverSupportsBarCount = false,
+            "srv-old",
+            snap(version = 10, barCount = null, supportsBarCount = false),
         )
-        assertEquals(2, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4))
+        assertEquals(2, coldRestartStore.storedCount("acc-1", "srv-old"))
+        assertNull(coldRestartStore.syncedVersion("acc-1", "srv-old"))
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -1822,7 +1962,7 @@ class RaftMobileRailPlacesTest {
                 )
 
             val prefs = InMemoryRaftKeyValueStore()
-            val tabCountStore = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 100L })
+            val tabCountStore = MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 100L })
             val source = FakeMobilePlacesDataSource()
             val store =
                 SharedMobileRailPlacesStore(
@@ -1835,21 +1975,19 @@ class RaftMobileRailPlacesTest {
             store.setActiveServer("srv-prod")
 
             // 1. Pre-#17449 prod v1.45.0 server omits "mobileBarCount" on GET, PATCH, and socket push.
-            var previousConfirmed: Int? = null
             fun reconcile(): Int {
                 val snap = store.state.value.activeSnapshot
-                previousConfirmed =
-                    reconcileLocalMobilePhoneTabCountFromSnapshot(
-                        tabCountStore = tabCountStore,
-                        accountId = "acc-1",
-                        serverId = "srv-prod",
-                        snapshot = snap,
-                        previousConfirmedServerBarCount = previousConfirmed,
-                    )
+                reconcileLocalMobilePhoneTabCountFromSnapshot(
+                    tabCountStore = tabCountStore,
+                    accountId = "acc-1",
+                    serverId = "srv-prod",
+                    snapshot = snap,
+                )
                 val serverBarCount = if (snap?.serverSupportsMobileBarCount == true) snap.mobileBarCount else null
                 return resolveEffectiveMobilePhoneTabCount(
                     serverBarCount = serverBarCount,
                     localTabCount = tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4),
+                    maxCount = 4,
                 )
             }
 
@@ -1859,7 +1997,7 @@ class RaftMobileRailPlacesTest {
             assertEquals(4, reconcile())
 
             // Remove the 4th tab ("search") -> 4 -> 3 (flat orderedVisibleIds is unchanged!).
-            tabCountStore.setTabCount("acc-1", "srv-prod", count = 3, maxCount = 4)
+            tabCountStore.setTabCount("acc-1", "srv-prod", count = 3)
             val save3 = CompletableDeferred<MobilePlacesSaveWireResult>()
             source.saveQueue += save3
             val job3 = async { store.saveOrder("srv-prod", RaftMobileBuiltInPlaceIds, MobilePlacesPatchField.Set(3)) }
@@ -1877,7 +2015,7 @@ class RaftMobileRailPlacesTest {
 
             // Remove a middle tab ("chat") -> 3 -> 2, and prod also pushes mobile_places:updated without mobileBarCount.
             val afterRemoveChat = listOf("activity", "tasks", "chat", "search", "artifacts", "members", "computers", "apps")
-            tabCountStore.setTabCount("acc-1", "srv-prod", count = 2, maxCount = 4)
+            tabCountStore.setTabCount("acc-1", "srv-prod", count = 2)
             val save2 = CompletableDeferred<MobilePlacesSaveWireResult>()
             source.saveQueue += save2
             val job2 = async { store.saveOrder("srv-prod", afterRemoveChat, MobilePlacesPatchField.Set(2)) }
@@ -1900,7 +2038,7 @@ class RaftMobileRailPlacesTest {
 
             // Shrink 2 -> 1 ("tasks" removed) and confirm it persists at 1 without snapping back.
             val afterRemoveTasks = listOf("activity", "tasks", "chat", "search", "artifacts", "members", "computers", "apps")
-            tabCountStore.setTabCount("acc-1", "srv-prod", count = 1, maxCount = 4)
+            tabCountStore.setTabCount("acc-1", "srv-prod", count = 1)
             val save1 = CompletableDeferred<MobilePlacesSaveWireResult>()
             source.saveQueue += save1
             val job1 = async { store.saveOrder("srv-prod", afterRemoveTasks, MobilePlacesPatchField.Set(1)) }
@@ -1910,18 +2048,17 @@ class RaftMobileRailPlacesTest {
             assertEquals(1, reconcile())
             assertEquals(1, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
 
-            // 2. Upgrade transition: server upgrades from v1.45.0 to #17449+ and returns explicit "mobileBarCount": null.
-            // Local pre-migration count (1) must be preserved until user edits or resets.
+            // 2. Upgrade transition: server upgrades from v1.45.0 to #17449+ / #17482 and returns explicit "mobileBarCount": null at version 3.
+            //    Local pre-migration count (1) is preserved AND syncedVersion = 3 is recorded.
             store.applySidebarOrderSnapshot("srv-prod", v1460Snapshot(afterRemoveTasks, version = 3, barCountJson = "null"))
             assertTrue(store.state.value.activeSnapshot!!.serverSupportsMobileBarCount)
             assertNull(store.state.value.activeSnapshot!!.confirmedMobileBarCount)
             assertEquals(1, reconcile())
             assertEquals(1, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
-            assertNull(previousConfirmed)
+            assertEquals(3, tabCountStore.syncedVersion("acc-1", "srv-prod"))
 
-            // 3. Optimistic write on #17449+ server (while confirmed == null) never pollutes previousConfirmed:
-            // if the server answers 409 with explicit "mobileBarCount": null, local count is NOT falsely reset to 4.
-            tabCountStore.setTabCount("acc-1", "srv-prod", count = 2, maxCount = 4)
+            // 3. Server 409 conflict at strictly newer version 4 with explicit "mobileBarCount": null (remote reset)
+            //    authoritatively resets local count to default 4 and advances syncedVersion to 4.
             val conflictNullResp = CompletableDeferred<MobilePlacesSaveWireResult>()
             source.saveQueue += conflictNullResp
             val conflictNullJob = async { store.saveOrder("srv-prod", afterRemoveTasks, MobilePlacesPatchField.Set(2)) }
@@ -1929,7 +2066,7 @@ class RaftMobileRailPlacesTest {
             assertEquals(2, store.state.value.activeSnapshot?.mobileBarCount)
             assertNull(store.state.value.activeSnapshot?.confirmedMobileBarCount)
             assertEquals(2, reconcile())
-            assertNull(previousConfirmed)
+            assertEquals(1, tabCountStore.storedCount("acc-1", "srv-prod"))
             val parsedConflictNull =
                 assertNotNull(
                     parseRaftMobilePlacesConflictBody(
@@ -1938,11 +2075,11 @@ class RaftMobileRailPlacesTest {
                 )
             conflictNullResp.complete(MobilePlacesSaveWireResult.Conflict(parsedConflictNull, traceId = "t-conflict-null"))
             assertEquals(RailPlacesSaveOutcome.Conflict, conflictNullJob.await())
-            assertEquals(2, reconcile())
-            assertEquals(2, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
+            assertEquals(4, reconcile())
+            assertNull(tabCountStore.storedCount("acc-1", "srv-prod"))
+            assertEquals(4, tabCountStore.syncedVersion("acc-1", "srv-prod"))
 
             // 4. Server-confirmed write (3) followed by overlapping rapid saves (3 -> 2 -> 1) and failed rollback.
-            tabCountStore.setTabCount("acc-1", "srv-prod", count = 3, maxCount = 4)
             val confirm3 = CompletableDeferred<MobilePlacesSaveWireResult>()
             source.saveQueue += confirm3
             val confirm3Job = async { store.saveOrder("srv-prod", afterRemoveTasks, MobilePlacesPatchField.Set(3)) }
@@ -1950,18 +2087,16 @@ class RaftMobileRailPlacesTest {
             confirm3.complete(MobilePlacesSaveWireResult.Saved(v1460Snapshot(afterRemoveTasks, version = 5, barCountJson = "3")))
             assertEquals(RailPlacesSaveOutcome.Saved, confirm3Job.await())
             assertEquals(3, reconcile())
-            assertEquals(3, previousConfirmed)
-            assertEquals(3, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
+            assertEquals(3, tabCountStore.storedCount("acc-1", "srv-prod"))
+            assertEquals(5, tabCountStore.syncedVersion("acc-1", "srv-prod"))
 
             // Overlapping saves: 3 -> 2 (saveA) and 2 -> 1 (saveB) in flight simultaneously.
             val saveA = CompletableDeferred<MobilePlacesSaveWireResult>()
             val saveB = CompletableDeferred<MobilePlacesSaveWireResult>()
             source.saveQueue += saveA
             source.saveQueue += saveB
-            tabCountStore.setTabCount("acc-1", "srv-prod", count = 2, maxCount = 4)
             val jobA = async { store.saveOrder("srv-prod", afterRemoveTasks, MobilePlacesPatchField.Set(2)) }
             runCurrent()
-            tabCountStore.setTabCount("acc-1", "srv-prod", count = 1, maxCount = 4)
             val jobB = async { store.saveOrder("srv-prod", afterRemoveTasks, MobilePlacesPatchField.Set(1)) }
             runCurrent()
             // saveA finishes first while saveB is still in flight: confirmed updates to 2, optimistic stays 1.
@@ -1970,17 +2105,17 @@ class RaftMobileRailPlacesTest {
             assertEquals(1, store.state.value.activeSnapshot?.mobileBarCount)
             assertEquals(2, store.state.value.activeSnapshot?.confirmedMobileBarCount)
             assertEquals(1, reconcile())
-            assertEquals(1, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
-            // saveB fails (500): rolls back mobileBarCount to confirmed 2 and mirrors 2 to local cache.
+            assertEquals(3, tabCountStore.storedCount("acc-1", "srv-prod"))
+            // saveB fails (500): rolls back mobileBarCount to confirmed 2 and mirrors 2 to local cache at version 6.
             saveB.complete(MobilePlacesSaveWireResult.Failed(ScreenError("mobile_places_http_500", retryable = true, traceId = "t-500")))
             assertEquals(RailPlacesSaveOutcome.Failed, jobB.await())
             assertEquals(2, store.state.value.activeSnapshot?.mobileBarCount)
             assertEquals(2, store.state.value.activeSnapshot?.confirmedMobileBarCount)
             assertEquals(2, reconcile())
-            assertEquals(2, previousConfirmed)
-            assertEquals(2, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
+            assertEquals(2, tabCountStore.storedCount("acc-1", "srv-prod"))
+            assertEquals(6, tabCountStore.syncedVersion("acc-1", "srv-prod"))
 
-            // 5. True server-confirmed cross-device reset (confirmed 2 -> explicit "mobileBarCount": null) resets local cache to 4.
+            // 5. True server-confirmed cross-device reset (version 7 > 6, explicit "mobileBarCount": null) resets local cache to 4.
             val resetPush =
                 assertIs<MobilePlacesUpdated>(
                     mapper.map(
@@ -1990,8 +2125,253 @@ class RaftMobileRailPlacesTest {
                 )
             store.applyRealtimeUpdated(resetPush)
             assertEquals(4, reconcile())
-            assertNull(previousConfirmed)
+            assertNull(tabCountStore.storedCount("acc-1", "srv-prod"))
+            assertEquals(7, tabCountStore.syncedVersion("acc-1", "srv-prod"))
             assertEquals(4, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun fourCapDevicePreservesStoredFiveOnReadReorderAndAddAtCapAndWritesOnlyOnShrinkOrReset() =
+        runTest {
+            val prefs = InMemoryRaftKeyValueStore()
+            val tabCountStore = MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 100L })
+            val source = FakeMobilePlacesDataSource()
+            val store =
+                SharedMobileRailPlacesStore(
+                    dataSource = source,
+                    scope = backgroundScope,
+                    isServerEnabled = { true },
+                )
+            val places = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn)
+            store.setAccount("acc-1")
+            store.setSurfaceActive(true)
+            store.setActiveServer("srv-1")
+
+            // Android previously saved mobileBarCount = 5 at version 10.
+            store.applySidebarOrderSnapshot(
+                "srv-1",
+                RaftMobilePlacesSnapshot(
+                    mobilePlaces = places,
+                    mobilePlacesVersion = 10,
+                    mobileBarCount = 5,
+                    serverSupportsMobileBarCount = true,
+                ),
+            )
+            reconcileLocalMobilePhoneTabCountFromSnapshot(tabCountStore, "acc-1", "srv-1", store.state.value.activeSnapshot)
+
+            // 1. Reading on a 4-cap device (iPhone) displays 4 places + Server (5th place first in More) and NEVER writes back.
+            assertEquals(0, source.saveCalls.size)
+            assertEquals(5, tabCountStore.storedCount("acc-1", "srv-1"))
+            assertEquals(10, tabCountStore.syncedVersion("acc-1", "srv-1"))
+            val displayedCount =
+                resolveEffectiveMobilePhoneTabCount(
+                    serverBarCount = store.state.value.activeSnapshot?.mobileBarCount,
+                    localTabCount = tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4),
+                    maxCount = 4,
+                )
+            assertEquals(4, displayedCount)
+            val iosTabs =
+                appShellDynamicPhoneTabKeys(
+                    enabled = true,
+                    mobilePlaces = places,
+                    artifactsEnabled = true,
+                    isGuest = false,
+                    maxPlaceTabs = displayedCount,
+                )
+            assertEquals(listOf("home", "activity", "tasks", AppShellSearchTabKey, AppShellServerTabKey), iosTabs)
+            val iosMore = appShellMobileServerMenuEntries(places, iosTabs, wide = false, guest = false, artifacts = true)
+            assertEquals(RaftServerMenuEntry.Artifacts, iosMore.first())
+
+            // On a 5-cap device, appShellDynamicPhoneTabKeys cleanly yields 5 places + Server (6 tabs).
+            val fiveSlotTabs =
+                appShellDynamicPhoneTabKeys(
+                    enabled = true,
+                    mobilePlaces = places,
+                    artifactsEnabled = true,
+                    isGuest = false,
+                    maxPlaceTabs = 5,
+                )
+            assertEquals(listOf("home", "activity", "tasks", AppShellSearchTabKey, "artifacts", AppShellServerTabKey), fiveSlotTabs)
+
+            // 2. Reordering places on a 4-cap device sends mobileBarCount = Unchanged (server keeps 5!).
+            val reorderedKeys = listOf("activity", "chat", "tasks", "search", "artifacts", "members", "computers", "apps")
+            val reorderResp = CompletableDeferred<MobilePlacesSaveWireResult>()
+            source.saveQueue += reorderResp
+            val reorderPatch =
+                commitMobilePlacesEdit(
+                    serverId = "srv-1",
+                    accountId = "acc-1",
+                    visibleOrder = reorderedKeys,
+                    nextDisplayedTabBarCount = 4,
+                    maxTabBarCount = 4,
+                    store = store,
+                    tabCountStore = tabCountStore,
+                    scope = this,
+                )
+            assertEquals(MobilePlacesPatchField.Unchanged, reorderPatch)
+            assertEquals(MobilePlacesPatchField.Unchanged, source.saveCalls.last().mobileBarCount)
+            reorderResp.complete(
+                MobilePlacesSaveWireResult.Saved(
+                    RaftMobilePlacesSnapshot(
+                        mobilePlaces = reorderedKeys.map(RaftRailPlace::builtIn),
+                        mobilePlacesVersion = 11,
+                        mobileBarCount = 5,
+                        serverSupportsMobileBarCount = true,
+                    ),
+                ),
+            )
+            runCurrent()
+            reconcileLocalMobilePhoneTabCountFromSnapshot(tabCountStore, "acc-1", "srv-1", store.state.value.activeSnapshot)
+            assertEquals(5, store.state.value.activeSnapshot?.mobileBarCount)
+            assertEquals(5, tabCountStore.storedCount("acc-1", "srv-1"))
+            assertEquals(11, tabCountStore.syncedVersion("acc-1", "srv-1"))
+
+            // 3. Adding a place at full 4-slot cap (+ / drag More -> TabBar) displaces 4th place to More[0] and sends mobileBarCount = Unchanged!
+            val addedAtCapKeys = listOf("activity", "chat", "tasks", "computers", "search", "artifacts", "members", "apps")
+            val addAtCapResp = CompletableDeferred<MobilePlacesSaveWireResult>()
+            source.saveQueue += addAtCapResp
+            val addAtCapPatch =
+                commitMobilePlacesEdit(
+                    serverId = "srv-1",
+                    accountId = "acc-1",
+                    visibleOrder = addedAtCapKeys,
+                    nextDisplayedTabBarCount = 4,
+                    maxTabBarCount = 4,
+                    store = store,
+                    tabCountStore = tabCountStore,
+                    scope = this,
+                )
+            assertEquals(MobilePlacesPatchField.Unchanged, addAtCapPatch)
+            assertEquals(MobilePlacesPatchField.Unchanged, source.saveCalls.last().mobileBarCount)
+            addAtCapResp.complete(
+                MobilePlacesSaveWireResult.Saved(
+                    RaftMobilePlacesSnapshot(
+                        mobilePlaces = addedAtCapKeys.map(RaftRailPlace::builtIn),
+                        mobilePlacesVersion = 12,
+                        mobileBarCount = 5,
+                        serverSupportsMobileBarCount = true,
+                    ),
+                ),
+            )
+            runCurrent()
+            reconcileLocalMobilePhoneTabCountFromSnapshot(tabCountStore, "acc-1", "srv-1", store.state.value.activeSnapshot)
+            assertEquals(5, tabCountStore.storedCount("acc-1", "srv-1"))
+
+            // 4. Explicit shrink below displayed cap (−, 4 -> 3) DOES send mobileBarCount = Set(3).
+            val shrinkResp = CompletableDeferred<MobilePlacesSaveWireResult>()
+            source.saveQueue += shrinkResp
+            val shrinkPatch =
+                commitMobilePlacesEdit(
+                    serverId = "srv-1",
+                    accountId = "acc-1",
+                    visibleOrder = addedAtCapKeys,
+                    nextDisplayedTabBarCount = 3,
+                    maxTabBarCount = 4,
+                    store = store,
+                    tabCountStore = tabCountStore,
+                    scope = this,
+                )
+            assertEquals(MobilePlacesPatchField.Set(3), shrinkPatch)
+            assertEquals(MobilePlacesPatchField.Set(3), source.saveCalls.last().mobileBarCount)
+            assertEquals(3, store.state.value.activeSnapshot?.mobileBarCount)
+            shrinkResp.complete(
+                MobilePlacesSaveWireResult.Saved(
+                    RaftMobilePlacesSnapshot(
+                        mobilePlaces = addedAtCapKeys.map(RaftRailPlace::builtIn),
+                        mobilePlacesVersion = 13,
+                        mobileBarCount = 3,
+                        serverSupportsMobileBarCount = true,
+                    ),
+                ),
+            )
+            runCurrent()
+            reconcileLocalMobilePhoneTabCountFromSnapshot(tabCountStore, "acc-1", "srv-1", store.state.value.activeSnapshot)
+            assertEquals(3, tabCountStore.storedCount("acc-1", "srv-1"))
+            assertEquals(13, tabCountStore.syncedVersion("acc-1", "srv-1"))
+
+            // 5. Direct unit checks for resolveMobileBarCountPatchForEdit edge cases:
+            //    - Pre-migration local count (3) on #17449+ server with mobileBarCount = null migrates Set(3) on reorder
+            //      so the server's version bump with null cannot falsely reset it back to 4.
+            assertEquals(
+                MobilePlacesPatchField.Set(3),
+                resolveMobileBarCountPatchForEdit(
+                    previousDisplayedCount = 3,
+                    nextDisplayedCount = 3,
+                    platformMaxCount = 4,
+                    currentServerBarCount = null,
+                    serverSupportsMobileBarCount = true,
+                ),
+            )
+            //    - Default 4 on #17449+ server with mobileBarCount = null stays Unchanged on reorder.
+            assertEquals(
+                MobilePlacesPatchField.Unchanged,
+                resolveMobileBarCountPatchForEdit(
+                    previousDisplayedCount = 4,
+                    nextDisplayedCount = 4,
+                    platformMaxCount = 4,
+                    currentServerBarCount = null,
+                    serverSupportsMobileBarCount = true,
+                ),
+            )
+            //    - Growing 4 -> 5 on a 5-cap device writes Set(5).
+            assertEquals(
+                MobilePlacesPatchField.Set(5),
+                resolveMobileBarCountPatchForEdit(
+                    previousDisplayedCount = 4,
+                    nextDisplayedCount = 5,
+                    platformMaxCount = 5,
+                    currentServerBarCount = null,
+                    serverSupportsMobileBarCount = true,
+                ),
+            )
+
+            // 6. Failed shrink from null -> 3 (HTTP 500) on #17449+ server cleanly rolls back to default 4 without leaving dirty 3 in local store.
+            val resetResp = CompletableDeferred<MobilePlacesSaveWireResult>()
+            source.saveQueue += resetResp
+            val resetJob = async { store.reset("srv-1") }
+            runCurrent()
+            resetResp.complete(
+                MobilePlacesSaveWireResult.Saved(
+                    RaftMobilePlacesSnapshot(
+                        mobilePlaces = places,
+                        mobilePlacesVersion = 14,
+                        mobileBarCount = null,
+                        serverSupportsMobileBarCount = true,
+                    ),
+                ),
+            )
+            assertEquals(RailPlacesSaveOutcome.Saved, resetJob.await())
+            reconcileLocalMobilePhoneTabCountFromSnapshot(tabCountStore, "acc-1", "srv-1", store.state.value.activeSnapshot)
+            assertNull(tabCountStore.storedCount("acc-1", "srv-1"))
+            assertEquals(14, tabCountStore.syncedVersion("acc-1", "srv-1"))
+
+            val failShrinkResp = CompletableDeferred<MobilePlacesSaveWireResult>()
+            source.saveQueue += failShrinkResp
+            commitMobilePlacesEdit(
+                serverId = "srv-1",
+                accountId = "acc-1",
+                visibleOrder = RaftMobileBuiltInPlaceIds,
+                nextDisplayedTabBarCount = 3,
+                maxTabBarCount = 4,
+                store = store,
+                tabCountStore = tabCountStore,
+                scope = this,
+            )
+            assertEquals(3, store.state.value.activeSnapshot?.mobileBarCount)
+            failShrinkResp.complete(MobilePlacesSaveWireResult.Failed(ScreenError("mobile_places_http_500", retryable = true, traceId = "t-fail")))
+            runCurrent()
+            reconcileLocalMobilePhoneTabCountFromSnapshot(tabCountStore, "acc-1", "srv-1", store.state.value.activeSnapshot)
+            assertNull(store.state.value.activeSnapshot?.mobileBarCount)
+            assertNull(tabCountStore.storedCount("acc-1", "srv-1"))
+            assertEquals(
+                4,
+                resolveEffectiveMobilePhoneTabCount(
+                    serverBarCount = store.state.value.activeSnapshot?.mobileBarCount,
+                    localTabCount = tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4),
+                    maxCount = 4,
+                ),
+            )
         }
 
     @Test

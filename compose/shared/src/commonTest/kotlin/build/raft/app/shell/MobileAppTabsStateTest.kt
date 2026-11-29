@@ -264,6 +264,25 @@ class MobileAppTabsStateTest {
         assertEquals(places.map { it.key }, plan.undoFullKeys)
         assertEquals(4, plan.undoServerBarCount)
         assertEquals(4, plan.undoLocalTabCount)
+
+        // Removing Stamp on a 4-cap device when server holds mobileBarCount = 5 shrinks displayed 4 -> 3
+        // while preserving raw undoServerBarCount = 5 so Undo restores the full 5-tab count.
+        val planFromFive =
+            assertNotNull(
+                planRemoveMobileAppFromTabBar(
+                    placeKey = "app:$stampId",
+                    mobilePlaces = places,
+                    artifactsEnabled = true,
+                    isGuest = false,
+                    appsEnabled = true,
+                    currentTabBarCount = 4,
+                    currentServerBarCount = 5,
+                    maxTabBarCount = 4,
+                ),
+            )
+        assertEquals(3, planFromFive.nextTabBarCount)
+        assertEquals(5, planFromFive.undoServerBarCount)
+        assertEquals(4, planFromFive.undoLocalTabCount)
     }
 
     @Test
