@@ -37,13 +37,13 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * JVM screenshot of the agent profile hero for an agent held for an unusable sign-in (web
- * AgentStatusBadge, botiverse/slock #13276): the error light with "Sign-in needed for Codex CLI"
- * instead of Online, and the quiet Retry beside it. Light and dark; verify / record as
- * [RaftRobolectricScreenshot].
+ * AgentStatusBadge, botiverse/slock #13276, #17500): the error light with "Sign-in needed for
+ * Codex CLI" instead of Online, and the quiet Retry wrapping whole onto the next line when the
+ * chip is long. Light and dark; verify / record as [RaftRobolectricScreenshot].
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "w390dp-h200dp-xxhdpi")
+@Config(sdk = [34], qualifiers = "w390dp-h240dp-xxhdpi")
 class AgentCredentialHoldScreenshotTest {
     @get:Rule
     val activities = RobolectricComposeActivityRule()
