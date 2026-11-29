@@ -125,7 +125,7 @@ sealed interface SecondFactorManagementResult<out T> {
     data class Refused(val refusal: SecondFactorManagementRefusal) : SecondFactorManagementResult<Nothing>
 }
 
-/** Structured refusal parsed from `/api/auth/second-factor/*` error responses. */
+/** Structured refusal parsed from `api/auth/second-factor` error responses. */
 sealed interface SecondFactorManagementRefusal {
     val traceId: String?
     val serverMessage: String?

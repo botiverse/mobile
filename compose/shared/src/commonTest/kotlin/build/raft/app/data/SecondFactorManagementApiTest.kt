@@ -9,7 +9,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Wire-contract tests for `/api/auth/second-factor/*` management endpoints (`botiverse/slock`
+ * Wire-contract tests for `api/auth/second-factor` management endpoints (`botiverse/slock`
  * `routes/secondFactor.ts`, `services/secondFactor/management.ts`,
  * `services/secondFactor/passkeyManagement.ts`, `services/secondFactor/webauthn.ts`).
  */
