@@ -23,6 +23,9 @@ from typing import Any
 from .ab_verdict import is_thermal_throttled
 from .scenarios import DEFAULT_FIXTURE_TAG
 from .schema import (
+    FIXED_BUDGET_60HZ_MS,
+    FIXED_BUDGET_120HZ_MS,
+    FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
     SEGMENT_UNIT_SUFFIXES,
     TOOL_VERSION,
     make_diagnose_row,
@@ -394,6 +397,11 @@ def parse_xctrace_hitches_xml(
             "worst_frame_ms": None,
             "slow_frame_count": None,
             "slow_frame_ratio": None,
+            "slow_frames_gt_8_3ms_count": None,
+            "slow_frames_gt_8_3ms_ratio": None,
+            "slow_frames_gt_16_7ms_count": None,
+            "slow_frames_gt_16_7ms_ratio": None,
+            "fixed_budget_slow_frames_source": None,
             "frame_p50_ms": None,
             "frame_p95_ms": None,
             "frame_p99_ms": None,
@@ -446,18 +454,26 @@ def parse_xctrace_hitches_xml(
 
     if frame_durations_ms:
         sorted_frames = sorted(frame_durations_ms)
+        frame_count_n = len(sorted_frames)
         slow_count = sum(1 for d in sorted_frames if d > budget_ms + 1e-6)
+        slow_8_3_count = sum(1 for d in sorted_frames if d > FIXED_BUDGET_120HZ_MS + 1e-6)
+        slow_16_7_count = sum(1 for d in sorted_frames if d > FIXED_BUDGET_60HZ_MS + 1e-6)
         return {
             "hitch_count": hitch_count,
             "total_hitch_ms": round(total_hitch_ms, 3),
             "hitch_ms_per_s": hitch_ms_per_s,
             "worst_frame_ms": round(sorted_frames[-1], 3),
             "slow_frame_count": slow_count,
-            "slow_frame_ratio": round(slow_count / len(sorted_frames), 6),
+            "slow_frame_ratio": round(slow_count / frame_count_n, 6),
+            "slow_frames_gt_8_3ms_count": slow_8_3_count,
+            "slow_frames_gt_8_3ms_ratio": round(slow_8_3_count / frame_count_n, 6),
+            "slow_frames_gt_16_7ms_count": slow_16_7_count,
+            "slow_frames_gt_16_7ms_ratio": round(slow_16_7_count / frame_count_n, 6),
+            "fixed_budget_slow_frames_source": "xctrace_frame_duration",
             "frame_p50_ms": round(_percentile(sorted_frames, 50.0), 3),
             "frame_p95_ms": round(_percentile(sorted_frames, 95.0), 3),
             "frame_p99_ms": round(_percentile(sorted_frames, 99.0), 3),
-            "frame_samples": len(sorted_frames),
+            "frame_samples": frame_count_n,
         }
 
     # Hitch-only table: worst_frame_ms is worst hitch + one frame budget when hitches occurred.
@@ -469,6 +485,11 @@ def parse_xctrace_hitches_xml(
         "worst_frame_ms": worst_frame,
         "slow_frame_count": hitch_count if hitch_count > 0 else None,
         "slow_frame_ratio": None,
+        "slow_frames_gt_8_3ms_count": None,
+        "slow_frames_gt_8_3ms_ratio": None,
+        "slow_frames_gt_16_7ms_count": None,
+        "slow_frames_gt_16_7ms_ratio": None,
+        "fixed_budget_slow_frames_source": None,
         "frame_p50_ms": None,
         "frame_p95_ms": None,
         "frame_p99_ms": None,
@@ -676,6 +697,12 @@ def _extract_markers_from_text_lines(lines: Sequence[str]) -> dict[str, Any]:
     has_summary_shift = False
     shift_count_fallback = 0
     shift_dp_fallback = 0.0
+    ime_elapsed_ms_list: list[float] = []
+    ime_open_elapsed_ms_list: list[float] = []
+    ime_close_elapsed_ms_list: list[float] = []
+    ime_progress_frames_list: list[int] = []
+    ime_timeout_seen = False
+    ime_timeout_count = 0
 
     for raw_line in lines:
         line = raw_line.strip()
@@ -727,6 +754,39 @@ def _extract_markers_from_text_lines(lines: Sequence[str]) -> dict[str, Any]:
                 else:
                     reading_anchor_attempts += 1
 
+        elif "ime_animation_end" in line:
+            elapsed = kv.get("elapsedMs")
+            if elapsed is None:
+                elapsed = kv.get("elapsed_ms")
+            if (
+                isinstance(elapsed, (int, float))
+                and not isinstance(elapsed, bool)
+                and math.isfinite(float(elapsed))
+                and float(elapsed) > 0
+            ):
+                elapsed_val = float(elapsed)
+                ime_elapsed_ms_list.append(elapsed_val)
+                win_px = kv.get("windowImePx")
+                if isinstance(win_px, (int, float)) and not isinstance(win_px, bool):
+                    if float(win_px) > 0:
+                        ime_open_elapsed_ms_list.append(elapsed_val)
+                    elif float(win_px) == 0:
+                        ime_close_elapsed_ms_list.append(elapsed_val)
+            pf = kv.get("progressFrames")
+            if pf is None:
+                pf = kv.get("progress_frames")
+            if isinstance(pf, int) and not isinstance(pf, bool) and pf >= 0:
+                ime_progress_frames_list.append(pf)
+            raw_timed_out = kv.get("timedOut")
+            if isinstance(raw_timed_out, bool):
+                ime_timeout_seen = True
+                if raw_timed_out:
+                    ime_timeout_count += 1
+            elif isinstance(raw_timed_out, str) and raw_timed_out.strip().lower() in ("true", "false"):
+                ime_timeout_seen = True
+                if raw_timed_out.strip().lower() == "true":
+                    ime_timeout_count += 1
+
         else:
             if "reading_anchor" in line and "reading_anchor_attempt_count" not in kv:
                 attempt = kv.get("attempt") or kv.get("owner_attempt")
@@ -753,6 +813,22 @@ def _extract_markers_from_text_lines(lines: Sequence[str]) -> dict[str, Any]:
     if not has_summary_shift and shift_count_fallback > 0:
         segments.setdefault("shift_count", shift_count_fallback)
         segments.setdefault("visible_shift_dp", round(shift_dp_fallback, 2))
+    if ime_elapsed_ms_list:
+        sorted_ime = sorted(ime_elapsed_ms_list)
+        ime_p50 = round(_percentile(sorted_ime, 50.0), 3)
+        segments["ime_animation_count"] = len(sorted_ime)
+        segments["ime_animation_elapsed_p50_ms"] = ime_p50
+        segments["ime_animation_elapsed_p95_ms"] = round(_percentile(sorted_ime, 95.0), 3)
+        segments["ime_animation_elapsed_max_ms"] = round(sorted_ime[-1], 3)
+        segments.setdefault("ime_settle_ms", ime_p50)
+    if ime_open_elapsed_ms_list:
+        segments["ime_open_elapsed_p50_ms"] = round(_percentile(sorted(ime_open_elapsed_ms_list), 50.0), 3)
+    if ime_close_elapsed_ms_list:
+        segments["ime_close_elapsed_p50_ms"] = round(_percentile(sorted(ime_close_elapsed_ms_list), 50.0), 3)
+    if ime_progress_frames_list:
+        segments["ime_progress_frame_count"] = sum(ime_progress_frames_list)
+    if ime_timeout_seen:
+        segments["ime_animation_timeout_count"] = ime_timeout_count
 
     return {
         "duration_ms": duration_ms,
@@ -795,7 +871,14 @@ def parse_ios_signpost_or_log_markers(
                     if txt:
                         msg_parts.append(txt)
             if name and dur_ms is not None and dur_ms > 0:
-                if name in ("thread_open", "channel_switch", "composer_first_char", "webview_open", "foreground_resume"):
+                if name in (
+                    "thread_open",
+                    "channel_switch",
+                    "composer_first_char",
+                    "webview_open",
+                    "foreground_resume",
+                    "thread_reply_ime_toggle",
+                ):
                     duration_ms = round(dur_ms, 3)
                 elif name in ("cold_start", "ttfd"):
                     ttfd_ms = round(dur_ms, 3)
@@ -969,10 +1052,24 @@ def parse_xctrace_exports(
     segments: dict[str, Any] = dict(markers["segments"])
     if samples > 0:
         segments.setdefault("frame_count", samples)
+        for key in FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS:
+            val = hitches.get(key)
+            if val is not None:
+                segments[key] = val
     if hitches["hitch_count"] > 0:
         segments.setdefault("hitch_count", hitches["hitch_count"])
     if extra_segments:
         segments.update(extra_segments)
+
+    if (
+        resolved_duration_ms is None
+        and scenario == "thread_reply_ime_toggle"
+        and isinstance(segments.get("ime_animation_elapsed_p50_ms"), (int, float))
+        and not isinstance(segments.get("ime_animation_elapsed_p50_ms"), bool)
+        and math.isfinite(float(segments["ime_animation_elapsed_p50_ms"]))
+        and float(segments["ime_animation_elapsed_p50_ms"]) > 0
+    ):
+        resolved_duration_ms = float(segments["ime_animation_elapsed_p50_ms"])
 
     trace_sha256: str | None = None
     if trace_bytes is not None:
@@ -990,6 +1087,8 @@ def parse_xctrace_exports(
 
     extra_dict = dict(extra) if extra else {}
     extra_dict.setdefault("capture_mode", "xctrace")
+    if has_samples and hitches.get("fixed_budget_slow_frames_source"):
+        extra_dict["fixed_budget_slow_frames_source"] = hitches["fixed_budget_slow_frames_source"]
     if time_profile_xml is not None or time_prof["profile_sample_count"] > 0:
         extra_dict["time_profile_sample_count"] = time_prof["profile_sample_count"]
     if throttled and thermal_invalid_reason:

@@ -22,6 +22,9 @@ from typing import Any
 from .ab_verdict import is_thermal_throttled
 from .scenarios import ANDROID_PACKAGE, DEFAULT_FIXTURE_TAG
 from .schema import (
+    FIXED_BUDGET_60HZ_MS,
+    FIXED_BUDGET_120HZ_MS,
+    FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
     SEGMENT_UNIT_SUFFIXES,
     TOOL_VERSION,
     make_diagnose_row,
@@ -345,12 +348,18 @@ def _summarize_frame_durations(
             "worst_frame_ms": None,
             "slow_frame_count": None,
             "slow_frame_ratio": None,
+            "slow_frames_gt_8_3ms_count": None,
+            "slow_frames_gt_8_3ms_ratio": None,
+            "slow_frames_gt_16_7ms_count": None,
+            "slow_frames_gt_16_7ms_ratio": None,
         }
     budget_ms = 1000.0 / hz
     if jank_flags is not None and len(jank_flags) == len(durations_ms):
         slow_count = sum(1 for flag in jank_flags if flag)
     else:
         slow_count = sum(1 for d in valid_durs if d > budget_ms + 1e-6)
+    slow_8_3_count = sum(1 for d in valid_durs if d > FIXED_BUDGET_120HZ_MS + 1e-6)
+    slow_16_7_count = sum(1 for d in valid_durs if d > FIXED_BUDGET_60HZ_MS + 1e-6)
     samples = len(valid_durs)
     return {
         "samples": samples,
@@ -360,6 +369,10 @@ def _summarize_frame_durations(
         "worst_frame_ms": round(valid_durs[-1], 3),
         "slow_frame_count": slow_count,
         "slow_frame_ratio": round(slow_count / samples, 6),
+        "slow_frames_gt_8_3ms_count": slow_8_3_count,
+        "slow_frames_gt_8_3ms_ratio": round(slow_8_3_count / samples, 6),
+        "slow_frames_gt_16_7ms_count": slow_16_7_count,
+        "slow_frames_gt_16_7ms_ratio": round(slow_16_7_count / samples, 6),
     }
 
 
@@ -496,10 +509,16 @@ def parse_perfetto_query_results(
         "worst_frame_ms": None,
         "slow_frame_count": None,
         "slow_frame_ratio": None,
+        "slow_frames_gt_8_3ms_count": None,
+        "slow_frames_gt_8_3ms_ratio": None,
+        "slow_frames_gt_16_7ms_count": None,
+        "slow_frames_gt_16_7ms_ratio": None,
+        "fixed_budget_slow_frames_source": None,
         "window_ms": None,
         "ui_thread_ms": None,
         "render_thread_ms": None,
         "compose_recomp_count": None,
+        "recompose_ms": None,
         "mem_peak_mb": None,
         "top_hotspots": [],
     }
@@ -549,6 +568,8 @@ def parse_perfetto_query_results(
             jank_flags=jank_flags if has_jank_col else None,
         )
         result.update(frame_summary)
+        if frame_summary["samples"] > 0:
+            result["fixed_budget_slow_frames_source"] = "perfetto"
         if used_unknown_jank_fallback:
             result["perfetto_jank_source"] = "duration_over_expected_unknown_jank_fallback"
 
@@ -584,6 +605,14 @@ def parse_perfetto_query_results(
             cnt = recomp_rows[0].get("recomp_count")
             if isinstance(cnt, int) and not isinstance(cnt, bool) and cnt >= 0:
                 result["compose_recomp_count"] = cnt
+            tot = recomp_rows[0].get("total_ms")
+            if (
+                isinstance(tot, (int, float))
+                and not isinstance(tot, bool)
+                and math.isfinite(float(tot))
+                and float(tot) >= 0
+            ):
+                result["recompose_ms"] = round(float(tot), 3)
 
     if memory_raw:
         mem_rows = parse_trace_processor_output(memory_raw)
@@ -664,6 +693,7 @@ def parse_dumpsys_gfxinfo_framestats(
     """
     hz = _require_refresh_hz(refresh_hz)
     empty = _summarize_frame_durations([], refresh_hz=hz)
+    empty["fixed_budget_slow_frames_source"] = None
     empty["gfxinfo_profiledata_truncated"] = False
     empty["gfxinfo_profiledata_frame_count"] = 0
     if not text or not text.strip():
@@ -741,21 +771,22 @@ def parse_dumpsys_gfxinfo_framestats(
             if val > 0:
                 pcts[pct] = val
 
+        hist_line_match = _GFX_HISTOGRAM_LINE_RE.search(summary_text)
+        hist_buckets = (
+            [
+                (float(m.group(1)), int(m.group(2)))
+                for m in _GFX_HISTOGRAM_BUCKET_RE.finditer(hist_line_match.group(1))
+            ]
+            if hist_line_match
+            else []
+        )
+        hist_total = sum(cnt for _, cnt in hist_buckets)
+
         # Android 12+ virtual displays (e.g. redroid/Wuying where GpuCompleted=-1)
         # report `Janky frames: 0 (0.00%)` while recording real CPU frame times in
         # `HISTOGRAM:` and `Janky frames (legacy): N`. Recover refresh-rate-aware
         # slow frames from `HISTOGRAM:` (or `legacy` when `HISTOGRAM:` is absent).
         if slow_count is None or slow_count == 0:
-            hist_line_match = _GFX_HISTOGRAM_LINE_RE.search(summary_text)
-            hist_buckets = (
-                [
-                    (float(m.group(1)), int(m.group(2)))
-                    for m in _GFX_HISTOGRAM_BUCKET_RE.finditer(hist_line_match.group(1))
-                ]
-                if hist_line_match
-                else []
-            )
-            hist_total = sum(cnt for _, cnt in hist_buckets)
             if hist_total > 0:
                 hist_slow = sum(cnt for b_ms, cnt in hist_buckets if b_ms > budget_ms + 1e-6)
                 if slow_count is None or hist_slow > 0:
@@ -774,6 +805,25 @@ def parse_dumpsys_gfxinfo_framestats(
 
         slow_ratio = round(slow_count / summary_total_frames, 6) if slow_count is not None else None
 
+        if hist_total > 0:
+            slow_8_3_count: int | None = min(
+                sum(cnt for b_ms, cnt in hist_buckets if b_ms > FIXED_BUDGET_120HZ_MS + 1e-6),
+                summary_total_frames,
+            )
+            slow_16_7_count: int | None = min(
+                sum(cnt for b_ms, cnt in hist_buckets if b_ms > FIXED_BUDGET_60HZ_MS + 1e-6),
+                summary_total_frames,
+            )
+            slow_8_3_ratio: float | None = round(slow_8_3_count / summary_total_frames, 6)
+            slow_16_7_ratio: float | None = round(slow_16_7_count / summary_total_frames, 6)
+            fixed_budget_source: str | None = "gfxinfo_histogram"
+        else:
+            slow_8_3_count = None
+            slow_8_3_ratio = None
+            slow_16_7_count = None
+            slow_16_7_ratio = None
+            fixed_budget_source = None
+
         summary_metrics = {
             "samples": summary_total_frames,
             "frame_p50_ms": pcts.get(50),
@@ -782,6 +832,11 @@ def parse_dumpsys_gfxinfo_framestats(
             "worst_frame_ms": None,
             "slow_frame_count": slow_count,
             "slow_frame_ratio": slow_ratio,
+            "slow_frames_gt_8_3ms_count": slow_8_3_count,
+            "slow_frames_gt_8_3ms_ratio": slow_8_3_ratio,
+            "slow_frames_gt_16_7ms_count": slow_16_7_count,
+            "slow_frames_gt_16_7ms_ratio": slow_16_7_ratio,
+            "fixed_budget_slow_frames_source": fixed_budget_source,
             "gfxinfo_janky_source": janky_source,
             "gfxinfo_janky_legacy_count": legacy_count if janky_source is not None else None,
         }
@@ -796,6 +851,7 @@ def parse_dumpsys_gfxinfo_framestats(
 
     if profiledata_count > 0:
         out = _summarize_frame_durations(profiledata_durations, refresh_hz=hz)
+        out["fixed_budget_slow_frames_source"] = "gfxinfo_profiledata"
         out["gfxinfo_profiledata_truncated"] = False
         out["gfxinfo_profiledata_frame_count"] = profiledata_count
         return out
@@ -906,12 +962,14 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
 
     Recognizes:
     - ``open_trace_summary`` and ``open_trace_shift`` lines from ``ThreadOpenTrace.kt``
+    - ``SlockIme`` ``ime_animation_end`` lines from ``RaftCmpActivity.kt``
     - ``SlockPerf`` markers and ``operation_finish`` / ``operation_slow`` / ``jank_frame``
       lines from ``RaftPerformanceDiagnostics.kt``
     - ``ActivityTaskManager`` ``Displayed <package>/...: +NNNms`` -> ``segments["ttid_ms"]``
       and ``segments["compose_first_frame_ms"]`` (never ``ttfd_ms``)
     - ``ActivityTaskManager`` ``Fully drawn <package>/...: +NNNms`` -> ``ttfd_ms``
-    - Generic ``SLOCK_PERF_MARKER`` / ``mobile_perf`` key=value marker lines
+    - Generic ``SLOCK_PERF_MARKER`` / ``mobile_perf`` key=value marker lines (and
+      ``raft-diagnostics.jsonl`` JSON objects with ``tag``/``message``)
     """
     segments: dict[str, Any] = {}
     duration_ms: float | None = None
@@ -923,6 +981,12 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
     shift_count_fallback = 0
     has_summary_shift = False
     jank_log_count = 0
+    ime_elapsed_ms_list: list[float] = []
+    ime_open_elapsed_ms_list: list[float] = []
+    ime_close_elapsed_ms_list: list[float] = []
+    ime_progress_frames_list: list[int] = []
+    ime_timeout_seen = False
+    ime_timeout_count = 0
 
     if not text:
         return {"duration_ms": None, "ttfd_ms": None, "segments": {}}
@@ -935,7 +999,17 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
         rf"\bFully\s+drawn\s+{pkg_escaped}/\S+(?:\s+for\s+user\s+\d+)?:\s*\+(?:(\d+)s)?(\d+)ms"
     )
 
-    for line in text.splitlines():
+    for raw_line in text.splitlines():
+        line = raw_line
+        stripped = raw_line.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                obj = json.loads(stripped)
+                if isinstance(obj, Mapping) and isinstance(obj.get("message"), str):
+                    line = f"{obj.get('tag', '')} {obj['message']}"
+            except json.JSONDecodeError:
+                pass
+
         disp = displayed_re.search(line)
         if disp:
             secs = int(disp.group(1)) if disp.group(1) else 0
@@ -996,6 +1070,39 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
                 else:
                     reading_anchor_attempts += 1
 
+        elif "ime_animation_end" in line:
+            elapsed = kv.get("elapsedMs")
+            if elapsed is None:
+                elapsed = kv.get("elapsed_ms")
+            if (
+                isinstance(elapsed, (int, float))
+                and not isinstance(elapsed, bool)
+                and math.isfinite(float(elapsed))
+                and float(elapsed) > 0
+            ):
+                elapsed_val = float(elapsed)
+                ime_elapsed_ms_list.append(elapsed_val)
+                win_px = kv.get("windowImePx")
+                if isinstance(win_px, (int, float)) and not isinstance(win_px, bool):
+                    if float(win_px) > 0:
+                        ime_open_elapsed_ms_list.append(elapsed_val)
+                    elif float(win_px) == 0:
+                        ime_close_elapsed_ms_list.append(elapsed_val)
+            pf = kv.get("progressFrames")
+            if pf is None:
+                pf = kv.get("progress_frames")
+            if isinstance(pf, int) and not isinstance(pf, bool) and pf >= 0:
+                ime_progress_frames_list.append(pf)
+            raw_timed_out = kv.get("timedOut")
+            if isinstance(raw_timed_out, bool):
+                ime_timeout_seen = True
+                if raw_timed_out:
+                    ime_timeout_count += 1
+            elif isinstance(raw_timed_out, str) and raw_timed_out.strip().lower() in ("true", "false"):
+                ime_timeout_seen = True
+                if raw_timed_out.strip().lower() == "true":
+                    ime_timeout_count += 1
+
         elif any(tag in line for tag in ("SlockPerf", "SLOCK_PERF_MARKER", "mobile_perf", "reading_anchor")):
             if "jank_frame" in line:
                 jank_log_count += 1
@@ -1013,7 +1120,15 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
             elif "durationMs" in kv and isinstance(kv["durationMs"], (int, float)) and not isinstance(kv["durationMs"], bool) and float(kv["durationMs"]) > 0:
                 phase = str(kv.get("phase") or kv.get("operation") or "")
                 if (
-                    phase in ("thread_open", "channel_switch", "composer_first_char", "webview_open", "foreground_resume")
+                    phase
+                    in (
+                        "thread_open",
+                        "channel_switch",
+                        "composer_first_char",
+                        "webview_open",
+                        "foreground_resume",
+                        "thread_reply_ime_toggle",
+                    )
                     or "operation_finish" in line
                     or "operation_slow" in line
                 ):
@@ -1046,6 +1161,22 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
         segments.setdefault("visible_shift_dp", round(shift_dp_fallback, 2))
     if jank_log_count > 0:
         segments.setdefault("jank_log_count", jank_log_count)
+    if ime_elapsed_ms_list:
+        sorted_ime = sorted(ime_elapsed_ms_list)
+        ime_p50 = round(_percentile(sorted_ime, 50.0), 3)
+        segments["ime_animation_count"] = len(sorted_ime)
+        segments["ime_animation_elapsed_p50_ms"] = ime_p50
+        segments["ime_animation_elapsed_p95_ms"] = round(_percentile(sorted_ime, 95.0), 3)
+        segments["ime_animation_elapsed_max_ms"] = round(sorted_ime[-1], 3)
+        segments.setdefault("ime_settle_ms", ime_p50)
+    if ime_open_elapsed_ms_list:
+        segments["ime_open_elapsed_p50_ms"] = round(_percentile(sorted(ime_open_elapsed_ms_list), 50.0), 3)
+    if ime_close_elapsed_ms_list:
+        segments["ime_close_elapsed_p50_ms"] = round(_percentile(sorted(ime_close_elapsed_ms_list), 50.0), 3)
+    if ime_progress_frames_list:
+        segments["ime_progress_frame_count"] = sum(ime_progress_frames_list)
+    if ime_timeout_seen:
+        segments["ime_animation_timeout_count"] = ime_timeout_count
 
     ttfd_ms = (
         fully_drawn_ms
@@ -1155,6 +1286,7 @@ def parse_android_capture(
         if gfxinfo_text
         else {
             **_summarize_frame_durations([], refresh_hz=resolved_hz),
+            "fixed_budget_slow_frames_source": None,
             "gfxinfo_profiledata_truncated": False,
             "gfxinfo_profiledata_frame_count": 0,
         }
@@ -1175,8 +1307,30 @@ def parse_android_capture(
     segments: dict[str, Any] = dict(logcat_parsed["segments"])
     if frame_metrics["samples"] > 0:
         segments["frame_count"] = frame_metrics["samples"]
+        for key in FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS:
+            val = frame_metrics.get(key)
+            if val is not None:
+                segments[key] = val
+    if perfetto_metrics["ui_thread_ms"] is not None:
+        segments.setdefault("ui_thread_ms", perfetto_metrics["ui_thread_ms"])
+    if perfetto_metrics["render_thread_ms"] is not None:
+        segments.setdefault("render_thread_or_metal_ms", perfetto_metrics["render_thread_ms"])
+    if perfetto_metrics["compose_recomp_count"] is not None:
+        segments["compose_recomp_count"] = perfetto_metrics["compose_recomp_count"]
+    if perfetto_metrics["recompose_ms"] is not None:
+        segments["recompose_ms"] = perfetto_metrics["recompose_ms"]
     if extra_segments:
         segments.update(extra_segments)
+
+    if (
+        resolved_duration_ms is None
+        and scenario == "thread_reply_ime_toggle"
+        and isinstance(segments.get("ime_animation_elapsed_p50_ms"), (int, float))
+        and not isinstance(segments.get("ime_animation_elapsed_p50_ms"), bool)
+        and math.isfinite(float(segments["ime_animation_elapsed_p50_ms"]))
+        and float(segments["ime_animation_elapsed_p50_ms"]) > 0
+    ):
+        resolved_duration_ms = float(segments["ime_animation_elapsed_p50_ms"])
 
     trace_sha256: str | None = None
     if trace_bytes is not None:
@@ -1220,6 +1374,8 @@ def parse_android_capture(
         extra_dict["thermal_invalid_reason"] = thermal_invalid_reason
     if used_perfetto_frames and perfetto_metrics.get("perfetto_jank_source"):
         extra_dict["perfetto_jank_source"] = perfetto_metrics["perfetto_jank_source"]
+    if frame_metrics["samples"] > 0 and frame_metrics.get("fixed_budget_slow_frames_source"):
+        extra_dict["fixed_budget_slow_frames_source"] = frame_metrics["fixed_budget_slow_frames_source"]
     if not used_perfetto_frames and gfx_metrics.get("gfxinfo_profiledata_truncated"):
         extra_dict["gfxinfo_profiledata_truncated"] = True
         extra_dict["gfxinfo_profiledata_frame_count"] = gfx_metrics["gfxinfo_profiledata_frame_count"]

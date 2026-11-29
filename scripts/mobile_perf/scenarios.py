@@ -1,14 +1,28 @@
-"""Registry of first-batch mobile performance scenarios on fixture ``mobile-bench-v1``."""
+"""Registry of canonical mobile performance scenarios on fixture ``mobile-bench-v1``."""
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from .schema import FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS
+
 DEFAULT_FIXTURE_TAG = "mobile-bench-v1"
 ANDROID_PACKAGE = "build.raft.app"
 IOS_BUNDLE_ID = "build.raft.app"
 VALID_CALIBRATION_MODES: frozenset[str] = frozenset({"latency_ms", "slow_frames"})
+
+_IME_ANIMATION_OPTIONAL_SEGMENTS: tuple[str, ...] = (
+    "compose_recomp_count",
+    "ime_animation_count",
+    "ime_animation_elapsed_p50_ms",
+    "ime_animation_elapsed_p95_ms",
+    "ime_animation_elapsed_max_ms",
+    "ime_open_elapsed_p50_ms",
+    "ime_close_elapsed_p50_ms",
+    "ime_progress_frame_count",
+    "ime_animation_timeout_count",
+)
 
 
 @dataclass(frozen=True)
@@ -50,7 +64,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "auth_bootstrap_ms",
             "first_feed_render_ms",
         ),
-        optional_segments=("frame_count", "ttid_ms"),
+        optional_segments=("frame_count", "ttid_ms") + FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
         default_warm_state="cold",
         calibration_mode="latency_ms",
         calibration_metric="ttfd_ms",
@@ -91,7 +105,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "render_gpu_ms",
             "frame_count",
         ),
-        optional_segments=(),
+        optional_segments=FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS + ("compose_recomp_count",),
         default_warm_state="profile_warm",
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
@@ -131,7 +145,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "ime_settle_ms",
             "frame_count",
         ),
-        optional_segments=(),
+        optional_segments=FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS + _IME_ANIMATION_OPTIONAL_SEGMENTS,
         default_warm_state="profile_warm",
         calibration_mode="slow_frames",
         calibration_metric="slow_frame_ratio",
@@ -143,7 +157,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "gfxinfo_reset": True,
             "swipe_count": 6,
             "perfetto_categories": ("gfx", "view", "binder_driver", "am", "wm"),
-            "logcat_filter": "SlockPerf|thread_scroll|ime_settle",
+            "logcat_filter": "SlockPerf|SlockIme|thread_scroll|ime_settle|ime_animation_end",
             "calibration_mode": "slow_frames",
             "calibration_metric": "slow_frame_ratio",
         },
@@ -152,6 +166,57 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "duration_ms": 10000,
             "cold_launch": False,
             "swipe_count": 6,
+            "xctrace_templates": ("Animation Hitches", "Metal System Trace", "Time Profiler"),
+            "signpost_subsystem": "build.raft.app.perf",
+            "calibration_mode": "slow_frames",
+            "calibration_metric": "hitch_ms_per_s",
+        },
+    ),
+    "thread_reply_ime_toggle": ScenarioSpec(
+        name="thread_reply_ime_toggle",
+        online_events=("mobile.frames.ime_toggle", "SlockIme:ime_animation_end"),
+        description=(
+            "Repeated IME open/close toggles on a 2-layer stacked thread reply page "
+            "(AppShell -> Channel -> Thread reply with long Markdown messages) capturing "
+            "frame pacing, fixed-budget slow frames (>8.3ms / >16.7ms), recomposition, "
+            "and ime_animation_end elapsed duration."
+        ),
+        fixture_tag=DEFAULT_FIXTURE_TAG,
+        primary_kpi="frame_p95_ms",
+        ios_primary_kpi="hitch_ms_per_s",
+        secondary_kpis=("duration_ms", "frame_p50_ms", "frame_p99_ms", "slow_frame_ratio", "hitch_ms_per_s"),
+        required_segments=(
+            "ui_thread_ms",
+            "recompose_ms",
+            "render_thread_or_metal_ms",
+            "ime_settle_ms",
+            "frame_count",
+        ),
+        optional_segments=FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS + _IME_ANIMATION_OPTIONAL_SEGMENTS,
+        default_warm_state="profile_warm",
+        calibration_mode="slow_frames",
+        calibration_metric="slow_frame_ratio",
+        ios_calibration_metric="hitch_ms_per_s",
+        android_capture={
+            "package": ANDROID_PACKAGE,
+            "duration_ms": 12000,
+            "force_stop": False,
+            "gfxinfo_reset": True,
+            "stack_depth": 2,
+            "navigation_path": ("AppShell", "Channel", "ThreadReply"),
+            "ime_toggle_count": 6,
+            "perfetto_categories": ("gfx", "view", "binder_driver", "am", "wm"),
+            "logcat_filter": "SlockPerf|SlockIme|ime_animation_end|thread_reply_ime_toggle|ime_settle",
+            "calibration_mode": "slow_frames",
+            "calibration_metric": "slow_frame_ratio",
+        },
+        ios_capture={
+            "bundle_id": IOS_BUNDLE_ID,
+            "duration_ms": 12000,
+            "cold_launch": False,
+            "stack_depth": 2,
+            "navigation_path": ("AppShell", "Channel", "ThreadReply"),
+            "ime_toggle_count": 6,
             "xctrace_templates": ("Animation Hitches", "Metal System Trace", "Time Profiler"),
             "signpost_subsystem": "build.raft.app.perf",
             "calibration_mode": "slow_frames",
@@ -175,7 +240,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "draw_ms",
             "frame_count",
         ),
-        optional_segments=(),
+        optional_segments=FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS + ("compose_recomp_count",),
         default_warm_state="profile_warm",
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
@@ -216,7 +281,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "network_ms",
             "first_paint_ms",
         ),
-        optional_segments=("frame_count",),
+        optional_segments=("frame_count",) + FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
         default_warm_state="profile_warm",
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
@@ -257,7 +322,13 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "shift_count",
             "frame_count",
         ),
-        optional_segments=("first_frame_ms", "target_positioned_ms", "stable_ms"),
+        optional_segments=(
+            "first_frame_ms",
+            "target_positioned_ms",
+            "stable_ms",
+            "compose_recomp_count",
+        )
+        + FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
         default_warm_state="profile_warm",
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
@@ -299,7 +370,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "pss_mb",
             "frame_count",
         ),
-        optional_segments=(),
+        optional_segments=FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
         default_warm_state="profile_warm",
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
