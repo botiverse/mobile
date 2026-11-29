@@ -8,6 +8,8 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import build.raft.app.RaftCoreInternalApi
+import build.raft.app.data.AgentAppGrantRevokeOutcome
 import build.raft.app.data.AgentAppGrantsRevokeStore
 import build.raft.app.data.AgentAppLoginLoadState
 import build.raft.app.data.AgentAppLoginSnapshot
@@ -70,7 +72,7 @@ import org.robolectric.annotation.Config
  * Robolectric UI tests for Agent Apps drawer MCP App rows and account picker dialog
  * (`#wg-mobile-sync:#239`, RFC 087 W6, parity with `botiverse/slock` `#16234`, `#16240`, `#16243`).
  */
-@OptIn(ExperimentalTestApi::class)
+@OptIn(ExperimentalTestApi::class, RaftCoreInternalApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class MembersAgentMcpAppsUiTest {
@@ -142,7 +144,7 @@ class MembersAgentMcpAppsUiTest {
 
     private fun revokeStore(): AgentAppGrantsRevokeStore =
         AgentAppGrantsRevokeStore(
-            revokeGrant = { DataResult.Content(Unit) },
+            revokeGrant = { AgentAppGrantRevokeOutcome.Revoked },
             loadAppLogins = { DataResult.Content(AgentAppLoginSnapshot(agentId = agentId, loadState = AgentAppLoginLoadState.Content)) },
             applyToDetail = {},
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),

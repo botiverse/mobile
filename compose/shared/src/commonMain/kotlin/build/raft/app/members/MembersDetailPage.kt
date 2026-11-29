@@ -355,7 +355,8 @@ private fun rememberMemberDetailRouteProvider(
         agentsApiClient,
         runtimeAccountUsageStore,
         activityOverviewRepository,
-        agentControlsApi
+        agentControlsApi,
+        managedMcpConnectApiClient
     ) {
         MemberDetailRouteProvider(
             cacheScope = cacheScope,
@@ -387,6 +388,7 @@ private fun rememberMemberDetailRouteProvider(
             agentActivityOverviewCache = sharedStores.agentActivityOverviewCache,
             messageContextPageSink = sharedStores.messageContextPageSink(storeScope),
             agentControlsApi = agentControlsApi,
+            managedMcpConnectApiClient = managedMcpConnectApiClient,
             agentDetailCache = sharedStores.agentDetailCache,
             agentUpdatedSignals = sharedStores.agentUpdatedSignals,
             agentWorkersChangedSignals = sharedStores.agentWorkersChangedSignals,
@@ -1475,14 +1477,15 @@ internal fun MemberDetailPageContent(
                                     },
                                     mcpApps =
                                         remember(
-                                            managedMcpConnectApiClient,
+                                            provider.managedMcpConnectApiClient,
                                             current.currentUserId,
                                             current.server.id,
                                             current.accessMode.allowsPrivateAgentSurfaces,
                                         ) {
-                                            if (current.accessMode.allowsPrivateAgentSurfaces) {
+                                            val mcpApiClient = provider.managedMcpConnectApiClient
+                                            if (current.accessMode.allowsPrivateAgentSurfaces && mcpApiClient != null) {
                                                 ProductionMembersAgentMcpAppsHost(
-                                                    apiClient = managedMcpConnectApiClient,
+                                                    apiClient = mcpApiClient,
                                                     viewerUserId = current.currentUserId,
                                                     serverIdOverride = current.server.id,
                                                     onOpenUrl = { url -> bridge.openUrl(url, inBrowser = true) },

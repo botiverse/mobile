@@ -357,6 +357,7 @@ internal class MemberDetailRouteProvider(
     val agentActivityOverviewCache: build.raft.app.data.AgentActivityOverviewSnapshotCache? = null,
     val messageContextPageSink: build.raft.app.data.RaftMessageContextPageSink? = null,
     val agentControlsApi: RaftAgentControlsApi? = null,
+    val managedMcpConnectApiClient: build.raft.app.data.RaftManagedMcpConnectApiClient? = null,
     /** Data-layer plan step 5: last canonical agent details, keyed by account + server + agent. */
     val agentDetailCache: build.raft.app.data.RaftAgentDetailCache? = null,
     /** Realtime `agent:updated`: the open Profile re-reads its agent. */
