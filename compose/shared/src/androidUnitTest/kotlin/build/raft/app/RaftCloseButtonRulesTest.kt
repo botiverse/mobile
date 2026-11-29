@@ -140,6 +140,7 @@ class RaftCloseButtonRulesTest {
                 "app/server/ExternalInvitesUi.kt" to Allowed(1, "an invite's withdraw in its row"),
                 "app/settings/SettingsHomeSearchPanel.kt" to Allowed(1, "a recent search's remove, $Remove"),
                 "app/settings/SettingsStandaloneWebViewHost.kt" to Allowed(1, TextButton),
+                "app/shell/AppShellMobileAppTabs.kt" to Allowed(1, "Remove from navigation bar, $MenuRow"),
                 "app/shell/RaftForegroundBannerHost.kt" to Allowed(1, "an in-app banner's dismiss, $Dismiss"),
                 "app/shell/RaftRailPlacesEditDialog.kt" to Allowed(1, "a rail place row's remove, $Remove"),
                 "app/tasks/SharedTasksPage.kt" to Allowed(1, "Clear all, $Clear"),
