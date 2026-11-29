@@ -9,8 +9,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import build.raft.app.data.COMPOSER_LIVE_MARKDOWN_FEATURE_FLAG_KEY
 import build.raft.app.data.HomeNetworkResponse
 import build.raft.app.data.RaftFeatureFlagsApi
-import build.raft.app.data.ServerId
 import build.raft.app.data.SharedServerFeatureFlags
+import build.raft.app.model.ServerId
 import kotlinx.coroutines.test.runTest
 import org.intellij.markdown.MarkdownElementTypes
 import org.intellij.markdown.ast.ASTNode

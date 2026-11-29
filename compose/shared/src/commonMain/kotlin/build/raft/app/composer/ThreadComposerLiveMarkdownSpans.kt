@@ -96,192 +96,204 @@ internal fun threadComposerLiveMarkdownSpans(
 ): List<LiveMarkdownSpan> {
     if (source.isEmpty()) return emptyList()
     val spans = mutableListOf<LiveMarkdownSpan>()
-
-    fun visit(
-        node: ASTNode,
-        listContext: ListContext?,
-        inQuote: Boolean,
-        listItemIndex: Int,
-    ) {
-        val from = node.startOffset.coerceIn(0, source.length)
-        val to = node.endOffset.coerceIn(from, source.length)
-        when (node.type) {
-            MarkdownElementTypes.STRONG -> {
-                val marks = extractWrappingDelimiterMarks(source, node, MarkdownTokenTypes.EMPH, allowed = STRONG_DELIMITERS)
-                if (marks != null) {
-                    spans += LiveMarkdownSpan.Inline(LiveMarkdownInlineStyle.Strong, from, to, marks)
-                    visitChildrenInRange(node, marks[0].to, marks[1].from, listContext = null, inQuote = inQuote)
-                    return
-                }
-            }
-            MarkdownElementTypes.EMPH -> {
-                val marks = extractWrappingDelimiterMarks(source, node, MarkdownTokenTypes.EMPH, allowed = EMPH_DELIMITERS)
-                if (marks != null) {
-                    spans += LiveMarkdownSpan.Inline(LiveMarkdownInlineStyle.Emphasis, from, to, marks)
-                    visitChildrenInRange(node, marks[0].to, marks[1].from, listContext = null, inQuote = inQuote)
-                    return
-                }
-            }
-            GFMElementTypes.STRIKETHROUGH -> {
-                val marks = extractWrappingDelimiterMarks(source, node, GFMTokenTypes.TILDE, allowed = STRIKE_DELIMITERS)
-                if (marks != null) {
-                    spans += LiveMarkdownSpan.Inline(LiveMarkdownInlineStyle.Delete, from, to, marks)
-                    visitChildrenInRange(node, marks[0].to, marks[1].from, listContext = null, inQuote = inQuote)
-                    return
-                }
-            }
-            MarkdownElementTypes.CODE_SPAN -> {
-                val marks = extractCodeSpanMarks(source, node)
-                if (marks != null) {
-                    spans += LiveMarkdownSpan.Inline(LiveMarkdownInlineStyle.InlineCode, from, to, marks)
-                }
-                return
-            }
-            MarkdownElementTypes.INLINE_LINK -> {
-                val extracted = extractSafeInlineLink(source, node)
-                if (extracted != null) {
-                    spans += LiveMarkdownSpan.Inline(LiveMarkdownInlineStyle.Link, from, to, extracted.marks)
-                    // Recurse only into link label children, never destination/title URLs.
-                    visitChildrenInRange(
-                        extracted.linkTextNode,
-                        extracted.labelInnerFrom,
-                        extracted.labelInnerTo,
-                        listContext = null,
-                        inQuote = inQuote,
-                    )
-                }
-                return
-            }
-            MarkdownElementTypes.ATX_1,
-            MarkdownElementTypes.ATX_2,
-            MarkdownElementTypes.ATX_3,
-            MarkdownElementTypes.ATX_4,
-            MarkdownElementTypes.ATX_5,
-            MarkdownElementTypes.ATX_6 -> {
-                val depth = atxHeadingDepth(node.type)
-                val firstLineEnd = liveMarkdownLineEnd(source, from)
-                val match = ATX_HEADING_MARK_REGEX.find(source.substring(from, firstLineEnd))
-                if (match != null && match.value.trimEnd().length == depth) {
-                    spans += LiveMarkdownSpan.Heading(
-                        depth = depth,
-                        from = from,
-                        to = to,
-                        mark = LiveMarkdownSourceRange(from, from + match.value.length),
-                    )
-                }
-            }
-            MarkdownElementTypes.BLOCK_QUOTE -> {
-                if (!inQuote) {
-                    // A code fence inside a quote carries quote markers on its lines: leave whole quote as source.
-                    if (astContainsCodeFence(node)) return
-                    var cursor = liveMarkdownLineStart(source, from)
-                    while (cursor < to) {
-                        val end = liveMarkdownLineEnd(source, cursor)
-                        val match = QUOTE_PREFIX_REGEX.find(source.substring(cursor, end))
-                        if (match != null && match.value.isNotEmpty()) {
-                            spans += LiveMarkdownSpan.QuoteLine(
-                                from = cursor,
-                                to = end,
-                                mark = LiveMarkdownSourceRange(cursor, cursor + match.value.length),
-                            )
-                        }
-                        if (end >= source.length) break
-                        cursor = end + 1
-                    }
-                }
-                node.children.forEach { child -> visit(child, listContext = null, inQuote = true, listItemIndex = 0) }
-                return
-            }
-            MarkdownElementTypes.ORDERED_LIST,
-            MarkdownElementTypes.UNORDERED_LIST -> {
-                val ordered = node.type == MarkdownElementTypes.ORDERED_LIST
-                val startNumber = if (ordered) parseOrderedListStart(source, node) else 1
-                val ctx = ListContext(ordered = ordered, start = startNumber)
-                var itemIdx = 0
-                node.children.forEach { child ->
-                    if (child.type == MarkdownElementTypes.LIST_ITEM) {
-                        visit(child, listContext = ctx, inQuote = inQuote, listItemIndex = itemIdx++)
-                    } else {
-                        visit(child, listContext = null, inQuote = inQuote, listItemIndex = 0)
-                    }
-                }
-                return
-            }
-            MarkdownElementTypes.LIST_ITEM -> {
-                if (listContext != null && !listItemHasTaskCheckbox(node)) {
-                    val firstLineEnd = liveMarkdownLineEnd(source, from)
-                    val match = LIST_ITEM_MARKER_REGEX.find(source.substring(from, firstLineEnd))
-                    if (match != null) {
-                        val token = match.groupValues[1]
-                        val isOrderedMarker = token.any { it.isDigit() }
-                        if (isOrderedMarker == listContext.ordered) {
-                            spans += LiveMarkdownSpan.ListMarker(
-                                ordered = isOrderedMarker,
-                                number = listContext.start + listItemIndex,
-                                from = from,
-                                to = to,
-                                mark = LiveMarkdownSourceRange(from, from + match.value.length),
-                            )
-                        }
-                    }
-                }
-            }
-            MarkdownElementTypes.CODE_FENCE -> {
-                val firstLineEnd = liveMarkdownLineEnd(source, from)
-                val openMatch = CODE_FENCE_OPEN_REGEX.find(source.substring(from, firstLineEnd))
-                if (openMatch != null) {
-                    val fenceToken = openMatch.groupValues[1]
-                    val fenceChar = fenceToken.first()
-                    val fences = mutableListOf(LiveMarkdownSourceRange(from, firstLineEnd))
-                    val effectiveTo = trimTrailingNewlines(source, from, to)
-                    val lastLineStart = liveMarkdownLineStart(source, effectiveTo)
-                    if (lastLineStart > from) {
-                        val lastLine = source.substring(lastLineStart, effectiveTo)
-                        if (isClosingFenceLine(lastLine, fenceChar, fenceToken.length)) {
-                            fences += LiveMarkdownSourceRange(lastLineStart, effectiveTo)
-                        }
-                    }
-                    spans += LiveMarkdownSpan.CodeBlock(from = from, to = effectiveTo, fences = fences)
-                }
-                return
-            }
-            // Constructs the message renderer draws differently or leaves outside live preview: stay source.
-            MarkdownElementTypes.CODE_BLOCK,
-            MarkdownElementTypes.SETEXT_1,
-            MarkdownElementTypes.SETEXT_2,
-            MarkdownElementTypes.HTML_BLOCK,
-            MarkdownElementTypes.IMAGE,
-            MarkdownElementTypes.AUTOLINK,
-            MarkdownElementTypes.FULL_REFERENCE_LINK,
-            MarkdownElementTypes.SHORT_REFERENCE_LINK,
-            MarkdownTokenTypes.HTML_TAG,
-            MarkdownTokenTypes.HORIZONTAL_RULE,
-            GFMElementTypes.TABLE,
-            GFMElementTypes.INLINE_MATH,
-            GFMElementTypes.BLOCK_MATH -> return
-        }
-
-        node.children.forEach { child ->
-            visit(child, listContext = null, inQuote = inQuote, listItemIndex = 0)
-        }
-    }
-
-    fun visitChildrenInRange(
-        parent: ASTNode,
-        innerFrom: Int,
-        innerTo: Int,
-        listContext: ListContext?,
-        inQuote: Boolean,
-    ) {
-        parent.children.forEach { child ->
-            if (child.startOffset >= innerFrom && child.endOffset <= innerTo) {
-                visit(child, listContext = listContext, inQuote = inQuote, listItemIndex = 0)
-            }
-        }
-    }
-
-    visit(tree, listContext = null, inQuote = false, listItemIndex = 0)
+    visitLiveMarkdownNode(
+        source = source,
+        node = tree,
+        listContext = null,
+        inQuote = false,
+        listItemIndex = 0,
+        spans = spans,
+    )
     return spans.sortedWith(compareBy<LiveMarkdownSpan> { it.from }.thenByDescending { it.to })
+}
+
+private fun visitLiveMarkdownNode(
+    source: String,
+    node: ASTNode,
+    listContext: ListContext?,
+    inQuote: Boolean,
+    listItemIndex: Int,
+    spans: MutableList<LiveMarkdownSpan>,
+) {
+    val from = node.startOffset.coerceIn(0, source.length)
+    val to = node.endOffset.coerceIn(from, source.length)
+    when (node.type) {
+        MarkdownElementTypes.STRONG -> {
+            val marks = extractWrappingDelimiterMarks(source, node, MarkdownTokenTypes.EMPH, allowed = STRONG_DELIMITERS)
+            if (marks != null) {
+                spans += LiveMarkdownSpan.Inline(LiveMarkdownInlineStyle.Strong, from, to, marks)
+                visitLiveMarkdownChildrenInRange(source, node, marks[0].to, marks[1].from, inQuote, spans)
+                return
+            }
+        }
+        MarkdownElementTypes.EMPH -> {
+            val marks = extractWrappingDelimiterMarks(source, node, MarkdownTokenTypes.EMPH, allowed = EMPH_DELIMITERS)
+            if (marks != null) {
+                spans += LiveMarkdownSpan.Inline(LiveMarkdownInlineStyle.Emphasis, from, to, marks)
+                visitLiveMarkdownChildrenInRange(source, node, marks[0].to, marks[1].from, inQuote, spans)
+                return
+            }
+        }
+        GFMElementTypes.STRIKETHROUGH -> {
+            val marks = extractWrappingDelimiterMarks(source, node, GFMTokenTypes.TILDE, allowed = STRIKE_DELIMITERS)
+            if (marks != null) {
+                spans += LiveMarkdownSpan.Inline(LiveMarkdownInlineStyle.Delete, from, to, marks)
+                visitLiveMarkdownChildrenInRange(source, node, marks[0].to, marks[1].from, inQuote, spans)
+                return
+            }
+        }
+        MarkdownElementTypes.CODE_SPAN -> {
+            val marks = extractCodeSpanMarks(source, node)
+            if (marks != null) {
+                spans += LiveMarkdownSpan.Inline(LiveMarkdownInlineStyle.InlineCode, from, to, marks)
+            }
+            return
+        }
+        MarkdownElementTypes.INLINE_LINK -> {
+            val extracted = extractSafeInlineLink(source, node)
+            if (extracted != null) {
+                spans += LiveMarkdownSpan.Inline(LiveMarkdownInlineStyle.Link, from, to, extracted.marks)
+                // Recurse only into link label children, never destination/title URLs.
+                visitLiveMarkdownChildrenInRange(
+                    source = source,
+                    parent = extracted.linkTextNode,
+                    innerFrom = extracted.labelInnerFrom,
+                    innerTo = extracted.labelInnerTo,
+                    inQuote = inQuote,
+                    spans = spans,
+                )
+            }
+            return
+        }
+        MarkdownElementTypes.ATX_1,
+        MarkdownElementTypes.ATX_2,
+        MarkdownElementTypes.ATX_3,
+        MarkdownElementTypes.ATX_4,
+        MarkdownElementTypes.ATX_5,
+        MarkdownElementTypes.ATX_6 -> {
+            val depth = atxHeadingDepth(node.type)
+            val firstLineEnd = liveMarkdownLineEnd(source, from)
+            val match = ATX_HEADING_MARK_REGEX.find(source.substring(from, firstLineEnd))
+            if (match != null && match.value.trimEnd().length == depth) {
+                spans += LiveMarkdownSpan.Heading(
+                    depth = depth,
+                    from = from,
+                    to = to,
+                    mark = LiveMarkdownSourceRange(from, from + match.value.length),
+                )
+            }
+        }
+        MarkdownElementTypes.BLOCK_QUOTE -> {
+            if (!inQuote) {
+                // A code fence inside a quote carries quote markers on its lines: leave whole quote as source.
+                if (astContainsCodeFence(node)) return
+                var cursor = liveMarkdownLineStart(source, from)
+                while (cursor < to) {
+                    val end = liveMarkdownLineEnd(source, cursor)
+                    val match = QUOTE_PREFIX_REGEX.find(source.substring(cursor, end))
+                    if (match != null && match.value.isNotEmpty()) {
+                        spans += LiveMarkdownSpan.QuoteLine(
+                            from = cursor,
+                            to = end,
+                            mark = LiveMarkdownSourceRange(cursor, cursor + match.value.length),
+                        )
+                    }
+                    if (end >= source.length) break
+                    cursor = end + 1
+                }
+            }
+            node.children.forEach { child ->
+                visitLiveMarkdownNode(source, child, listContext = null, inQuote = true, listItemIndex = 0, spans = spans)
+            }
+            return
+        }
+        MarkdownElementTypes.ORDERED_LIST,
+        MarkdownElementTypes.UNORDERED_LIST -> {
+            val ordered = node.type == MarkdownElementTypes.ORDERED_LIST
+            val startNumber = if (ordered) parseOrderedListStart(source, node) else 1
+            val ctx = ListContext(ordered = ordered, start = startNumber)
+            var itemIdx = 0
+            node.children.forEach { child ->
+                if (child.type == MarkdownElementTypes.LIST_ITEM) {
+                    visitLiveMarkdownNode(source, child, listContext = ctx, inQuote = inQuote, listItemIndex = itemIdx++, spans = spans)
+                } else {
+                    visitLiveMarkdownNode(source, child, listContext = null, inQuote = inQuote, listItemIndex = 0, spans = spans)
+                }
+            }
+            return
+        }
+        MarkdownElementTypes.LIST_ITEM -> {
+            if (listContext != null && !listItemHasTaskCheckbox(node)) {
+                val firstLineEnd = liveMarkdownLineEnd(source, from)
+                val match = LIST_ITEM_MARKER_REGEX.find(source.substring(from, firstLineEnd))
+                if (match != null) {
+                    val token = match.groupValues[1]
+                    val isOrderedMarker = token.any { it.isDigit() }
+                    if (isOrderedMarker == listContext.ordered) {
+                        spans += LiveMarkdownSpan.ListMarker(
+                            ordered = isOrderedMarker,
+                            number = listContext.start + listItemIndex,
+                            from = from,
+                            to = to,
+                            mark = LiveMarkdownSourceRange(from, from + match.value.length),
+                        )
+                    }
+                }
+            }
+        }
+        MarkdownElementTypes.CODE_FENCE -> {
+            val firstLineEnd = liveMarkdownLineEnd(source, from)
+            val openMatch = CODE_FENCE_OPEN_REGEX.find(source.substring(from, firstLineEnd))
+            if (openMatch != null) {
+                val fenceToken = openMatch.groupValues[1]
+                val fenceChar = fenceToken.first()
+                val fences = mutableListOf(LiveMarkdownSourceRange(from, firstLineEnd))
+                val effectiveTo = trimTrailingNewlines(source, from, to)
+                val lastLineStart = liveMarkdownLineStart(source, effectiveTo)
+                if (lastLineStart > from) {
+                    val lastLine = source.substring(lastLineStart, effectiveTo)
+                    if (isClosingFenceLine(lastLine, fenceChar, fenceToken.length)) {
+                        fences += LiveMarkdownSourceRange(lastLineStart, effectiveTo)
+                    }
+                }
+                spans += LiveMarkdownSpan.CodeBlock(from = from, to = effectiveTo, fences = fences)
+            }
+            return
+        }
+        // Constructs the message renderer draws differently or leaves outside live preview: stay source.
+        MarkdownElementTypes.CODE_BLOCK,
+        MarkdownElementTypes.SETEXT_1,
+        MarkdownElementTypes.SETEXT_2,
+        MarkdownElementTypes.HTML_BLOCK,
+        MarkdownElementTypes.IMAGE,
+        MarkdownElementTypes.AUTOLINK,
+        MarkdownElementTypes.FULL_REFERENCE_LINK,
+        MarkdownElementTypes.SHORT_REFERENCE_LINK,
+        MarkdownTokenTypes.HTML_TAG,
+        MarkdownTokenTypes.HORIZONTAL_RULE,
+        GFMElementTypes.TABLE,
+        GFMElementTypes.INLINE_MATH,
+        GFMElementTypes.BLOCK_MATH -> return
+    }
+
+    node.children.forEach { child ->
+        visitLiveMarkdownNode(source, child, listContext = null, inQuote = inQuote, listItemIndex = 0, spans = spans)
+    }
+}
+
+private fun visitLiveMarkdownChildrenInRange(
+    source: String,
+    parent: ASTNode,
+    innerFrom: Int,
+    innerTo: Int,
+    inQuote: Boolean,
+    spans: MutableList<LiveMarkdownSpan>,
+) {
+    parent.children.forEach { child ->
+        if (child.startOffset >= innerFrom && child.endOffset <= innerTo) {
+            visitLiveMarkdownNode(source, child, listContext = null, inQuote = inQuote, listItemIndex = 0, spans = spans)
+        }
+    }
 }
 
 private data class ListContext(

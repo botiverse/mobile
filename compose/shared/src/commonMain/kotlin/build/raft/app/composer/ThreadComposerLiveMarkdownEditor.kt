@@ -33,8 +33,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
-import build.raft.app.data.ServerId
 import build.raft.app.data.SharedServerFeatureFlags
+import build.raft.app.model.ServerId
 
 internal const val ThreadComposerLiveMarkdownActiveTestTag = "composer-live-markdown-active"
 
