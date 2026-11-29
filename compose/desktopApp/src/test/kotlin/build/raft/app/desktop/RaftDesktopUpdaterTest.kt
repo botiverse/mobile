@@ -50,7 +50,7 @@ class RaftDesktopUpdaterTest {
     }
 
     private fun newTempDir(prefix: String): Path =
-        Files.createTempDirectory(prefix).also { tempDirs += it }
+        Files.createTempDirectory(prefix).also { tempDirs.add(it) }
 
     private fun sampleAvailable(
         version: String = "1.33.0",
