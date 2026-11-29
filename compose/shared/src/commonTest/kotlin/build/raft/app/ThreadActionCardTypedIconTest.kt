@@ -19,6 +19,7 @@ class ThreadActionCardTypedIconTest {
             "channel:create" to RaftLucideIconName.Hash,
             "agent:create" to RaftLucideIconName.Bot,
             "agent:migrate" to RaftLucideIconName.Bot,
+            "agent:migrate_batch" to RaftLucideIconName.Bot,
             "channel:add_member" to RaftLucideIconName.UserPlus,
             "channel:invite_external" to RaftLucideIconName.UserPlus,
             "integration:approve_agent_login" to RaftLucideIconName.KeyRound,

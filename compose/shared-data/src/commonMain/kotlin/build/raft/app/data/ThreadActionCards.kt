@@ -1254,6 +1254,15 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
     type.equals(AgentMigrateActionCardType, ignoreCase = true)
 
 /**
+ * `agent:migrate_batch`: confirmed on its web confirm page (schemaVersion 10, slock #17520), never
+ * by a generic inline execute or client mark-executed. The App keeps its button as "Open in web".
+ */
+@RaftCoreInternalApi const val AgentMigrateBatchActionCardType = "agent:migrate_batch"
+
+@RaftCoreInternalApi fun ThreadActionCard.isAgentMigrateBatchAction(): Boolean =
+    type.equals(AgentMigrateBatchActionCardType, ignoreCase = true)
+
+/**
  * `feedback:submit`: never executed inline (the server refuses a generic execute); it is sent from
  * the feedback form, which in the App is the native feedback form on the card's draft (see
  * `raftFeedbackCardEntryOrNull`).
@@ -1319,6 +1328,7 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
     type.isNotBlank() &&
         !type.equals("agent:create", ignoreCase = true) &&
         !isAgentMigrateAction() &&
+        !isAgentMigrateBatchAction() &&
         !type.equals("channel:create", ignoreCase = true) &&
         !type.equals("channel:add_member", ignoreCase = true) &&
         !isInviteExternalAction() &&
