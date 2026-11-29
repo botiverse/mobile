@@ -78,6 +78,7 @@ import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftMessageActionCardDefaults
+import build.raft.designsystem.components.RaftMessageActionCardHint
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.text.RaftText
@@ -396,8 +397,9 @@ internal const val ACTION_CARD_QUESTION_ANSWER_LABEL_TAG = "action_card_question
 private const val QUESTION_RECORD_WORD_JOINER = "\u2060"
 
 /**
- * A question card's reason (web `QuestionCardReason`, slock #17489): one hint line at the top of
- * the body, `footnote` `foregroundMuted`, with no "Reason" label and no quote rule.
+ * A question card's reason (web `QuestionCardReason`, slock #17489, #triage:#691): rendered via
+ * [RaftMessageActionCardHint] with its 2dp left bar (`lineSeam`, agent's note) and no "Reason"
+ * label.
  */
 @Composable
 internal fun QuestionCardReason(
@@ -405,11 +407,10 @@ internal fun QuestionCardReason(
     context: RaftCardTreeContext,
     modifier: Modifier = Modifier,
 ) {
-    RaftText(
+    RaftMessageActionCardHint(
         text = actionCardContentText(reason, context),
-        modifier = modifier.testTag(ACTION_CARD_QUESTION_REASON_TAG),
-        style = RaftTheme.typography.footnote,
-        color = RaftTheme.colors.foregroundMuted,
+        modifier = modifier.semantics(mergeDescendants = true) {}.testTag(ACTION_CARD_QUESTION_REASON_TAG),
+        label = null,
     )
 }
 

@@ -44,10 +44,10 @@ import org.robolectric.annotation.Config
 
 /**
  * Shape B question card frame behavior (botiverse/slock #17489, raft-design questions.md +
- * cards-in-messages.md): title is the question, description replaces the For row, reason sits as a
- * plain hint without a "Reason" label, answered cards with server `summary` fold by default with
- * no ✓ or arrow and time kept visible, and expanding shows only the answers without duplicating
- * `summary`.
+ * cards-in-messages.md): title is the question, description replaces the For row, reason renders
+ * through `RaftMessageActionCardHint` (with its 2dp left bar and no "Reason" label), answered cards
+ * with server `summary` fold by default with no ✓ or arrow and time kept visible, and expanding
+ * shows only the answers without duplicating `summary`.
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
