@@ -478,10 +478,12 @@ jobs:
       #     classes in :shared; compose/build.gradle.kts) and runs :designsystem:desktopTest (unit +
       #     Compose UI logic tests only) when run_designsystem_tests=true instead of
       #     verifyRoborazziDesktop. On android_unit_scope=jvm, -Praft.unitTest.skipRobolectric=true
-      #     skips Robolectric classes by default; when changed-file selection matches a bounded set
-      #     (<= 25) of non-screenshot behavioral Robolectric UI tests, -Praft.unitTest.allowSelectedRobolectric=true
-      #     runs only those explicitly selected non-screenshot Robolectric classes while keeping all
-      #     unselected Robolectric and screenshot golden classes excluded.
+      #     skips unselected Robolectric classes; when changed-file selection matches non-screenshot
+      #     behavioral Robolectric UI tests (prioritized top 25: directly edited UI tests first,
+      #     then closest Kotlin-diff hits), -Praft.unitTest.allowSelectedRobolectric=true +
+      #     -Praft.unitTest.allowedRobolectricClassesFile=<path> runs only those selected UI classes
+      #     (in both selection_mode=selected and selection_mode=full) while keeping all unselected
+      #     Robolectric and screenshot golden classes excluded.
       #   - run_roborazzi=true (main and release-* pushes, nightly schedule, full-ci PRs, scope=full,
       #     premerge into a release base, the merge-queue candidate, merge_group, record_screenshots):
       #     runs the whole suite and both golden sets (:designsystem:verifyRoborazziDesktop and
@@ -490,11 +492,13 @@ jobs:
       #   install the exact APKs without a second Gradle/Kotlin build. The visual fixture gives the
       #   regression a deterministic empty Thread composer.
       # On ordinary PRs (`android_unit_scope=jvm`, no connected APKs, no screenshot recording),
-      # narrow unit test execution to test classes impacted by changed files + the always-run smoke
-      # set (`scripts/ci/always_run_smoke_tests.txt`), include up to 25 impacted non-screenshot
-      # behavioral Robolectric UI tests, skip screenshot golden tests, and skip untouched leaf/upstream
-      # module test tasks. Strictly fail-closed to `mode=full` (plain JVM only, skipRobolectric=true)
-      # on any global/build/resource/deletion/wide-hub diff.
+      # narrow plain-JVM unit test execution to test classes impacted by changed files + the
+      # always-run smoke set (`scripts/ci/always_run_smoke_tests.txt`), include the prioritized
+      # top-25 impacted non-screenshot behavioral Robolectric UI tests (direct edits first, then
+      # closest Kotlin-diff hits — never dropping to 0 on cap overflow or `mode=full` when `.kt`
+      # files changed), skip screenshot golden tests, and skip untouched leaf/upstream module test
+      # tasks. Plain JVM selection fails closed to `mode=full` on any global/build/resource/
+      # deletion/wide-hub diff while still running the prioritized top-25 Robolectric UI set.
       - name: Select changed Android unit tests
         id: test_selection
         env:
@@ -518,6 +522,7 @@ jobs:
           selection_mode=full
           selection_reason=tier-runs-full-suite
           include_classes_file=
+          allowed_robolectric_classes_file=
           run_core_tests=true
           run_realtime_socket_tests=true
           run_ui_cmp_tests=true
@@ -568,6 +573,7 @@ jobs:
           SELECTION_MODE: ${{ steps.test_selection.outputs.selection_mode }}
           SELECTION_REASON: ${{ steps.test_selection.outputs.selection_reason }}
           INCLUDE_CLASSES_FILE: ${{ steps.test_selection.outputs.include_classes_file }}
+          ALLOWED_ROBOLECTRIC_CLASSES_FILE: ${{ steps.test_selection.outputs.allowed_robolectric_classes_file }}
           RUN_CORE_TESTS: ${{ steps.test_selection.outputs.run_core_tests }}
           RUN_REALTIME_SOCKET_TESTS: ${{ steps.test_selection.outputs.run_realtime_socket_tests }}
           RUN_UI_CMP_TESTS: ${{ steps.test_selection.outputs.run_ui_cmp_tests }}
@@ -653,8 +659,10 @@ jobs:
           # - run_roborazzi=false: PR CI never runs Roborazzi/vcase golden verification
           #   (-Praft.unitTest.skipScreenshots=true); run :designsystem:desktopTest (unit +
           #   Compose UI logic tests only) when selected. On scope=jvm, skipRobolectric=true
-          #   excludes unselected Robolectric classes, and allowSelectedRobolectric=true runs
-          #   only the PR-selected non-screenshot behavioral Robolectric UI classes when <= cap.
+          #   excludes unselected Robolectric classes, and allowSelectedRobolectric=true +
+          #   allowedRobolectricClassesFile runs the prioritized PR-selected non-screenshot
+          #   behavioral Robolectric UI classes (top 25) in both selection_mode=selected and
+          #   selection_mode=full.
           unit_tier=()
           if [ "$RECORD_SCREENSHOTS" = true ]; then
             test_tasks+=(:designsystem:recordRoborazziDesktop :shared:recordRoborazziDebug)
@@ -666,16 +674,23 @@ jobs:
               unit_tier+=(-Praft.unitTest.skipRobolectric=true)
               if [ "$SELECTION_MODE" = selected ] && [ -n "$INCLUDE_CLASSES_FILE" ]; then
                 unit_tier+=("-Praft.unitTest.includeClassesFile=${INCLUDE_CLASSES_FILE}")
-                if [ "$RUN_SELECTED_ROBOLECTRIC" = true ]; then
-                  unit_tier+=(-Praft.unitTest.allowSelectedRobolectric=true)
-                fi
+              fi
+              if [ "$RUN_SELECTED_ROBOLECTRIC" = true ] && [ -n "$ALLOWED_ROBOLECTRIC_CLASSES_FILE" ]; then
+                unit_tier+=(
+                  -Praft.unitTest.allowSelectedRobolectric=true
+                  "-Praft.unitTest.allowedRobolectricClassesFile=${ALLOWED_ROBOLECTRIC_CLASSES_FILE}"
+                )
               fi
             fi
             if [ "$RUN_DESIGNSYSTEM_TESTS" != false ]; then
               test_tasks+=(:designsystem:desktopTest)
             fi
           fi
-          echo "Android unit tier: ${ANDROID_UNIT_SCOPE} (selection: ${SELECTION_MODE}/${SELECTION_REASON}, jvm_selected: ${SELECTED_JVM_COUNT}, robolectric_ui: ${SELECTED_ROBOLECTRIC_COUNT}/${CANDIDATE_ROBOLECTRIC_COUNT} [${ROBOLECTRIC_REASON}], screenshots_skipped: ${SKIPPED_SCREENSHOT_COUNT}, design system tests: ${RUN_DESIGNSYSTEM_TESTS}, roborazzi: ${RUN_ROBORAZZI}) ${unit_tier[*]}"
+          jvm_desc="${SELECTED_JVM_COUNT}"
+          if [ "$SELECTION_MODE" = full ]; then
+            jvm_desc="all"
+          fi
+          echo "Android unit tier: ${ANDROID_UNIT_SCOPE} (selection: ${SELECTION_MODE}/${SELECTION_REASON}, jvm_selected: ${jvm_desc}, robolectric_ui: ${SELECTED_ROBOLECTRIC_COUNT}/${CANDIDATE_ROBOLECTRIC_COUNT} [${ROBOLECTRIC_REASON}], screenshots_skipped: ${SKIPPED_SCREENSHOT_COUNT}, design system tests: ${RUN_DESIGNSYSTEM_TESTS}, roborazzi: ${RUN_ROBORAZZI}) ${unit_tier[*]}"
           if [ "$BUILD_CONNECTED_APKS" != true ] && [ "$ANDROID_UNIT_SCOPE" = jvm ] && [ "$RECORD_SCREENSHOTS" != true ]; then
             # Ordinary PR tier (no connected APKs, no Roborazzi goldens): run compile and unit
             # tests in one Gradle invocation to skip a second cold JVM boot and 9-project
@@ -745,8 +760,8 @@ jobs:
         run: python3 scripts/ci/check_jvm_method_size.py compose/shared/build/tmp/kotlin-classes/debug
 
       # What the unit tier ran: test classes and cases per test task, from the JUnit XML reports
-      # (log and job summary). On the jvm tier :shared and :androidApp run selected plain JVM tests
-      # plus up to 25 selected non-screenshot behavioral Robolectric UI tests (when within cap);
+      # (log and job summary). On the jvm tier :shared and :androidApp run selected (or full)
+      # plain JVM tests plus up to 25 prioritized non-screenshot behavioral Robolectric UI tests;
       # when run_roborazzi=false :designsystem, :shared, and :androidApp list no screenshot golden class.
       - name: Summarize Android unit test results
         if: ${{ !cancelled() }}
@@ -782,6 +797,14 @@ jobs:
           if os.environ.get("SELECTION_MODE") == "selected":
               lines.append(
                   f"PR selection: **{os.environ.get('SELECTED_JVM_COUNT', '0')}** plain JVM classes, "
+                  f"**{os.environ.get('SELECTED_ROBOLECTRIC_COUNT', '0')}** behavioral Robolectric UI classes "
+                  f"(matched {os.environ.get('CANDIDATE_ROBOLECTRIC_COUNT', '0')}, `{os.environ.get('ROBOLECTRIC_REASON', 'unknown')}`), "
+                  f"**{os.environ.get('SKIPPED_SCREENSHOT_COUNT', '0')}** screenshot golden classes skipped."
+              )
+              lines.append("")
+          elif os.environ.get("ANDROID_UNIT_SCOPE") == "jvm" and os.environ.get("SELECTION_REASON") != "tier-runs-full-suite":
+              lines.append(
+                  f"PR selection: **all** plain JVM classes (`mode=full`), "
                   f"**{os.environ.get('SELECTED_ROBOLECTRIC_COUNT', '0')}** behavioral Robolectric UI classes "
                   f"(matched {os.environ.get('CANDIDATE_ROBOLECTRIC_COUNT', '0')}, `{os.environ.get('ROBOLECTRIC_REASON', 'unknown')}`), "
                   f"**{os.environ.get('SKIPPED_SCREENSHOT_COUNT', '0')}** screenshot golden classes skipped."

@@ -415,13 +415,18 @@ tests` runs:
   unselected Robolectric classes (found in the sources via `@RunWith` or
   inheritance; `compose/build.gradle.kts`). On pull requests with a readable
   diff, `scripts/ci/select_changed_tests.py` narrows `:shared` and `:androidApp`
-  to impacted test classes plus the fast smoke set (`always_run_smoke_tests.txt`),
-  skips untouched leaf module tests, and — when impacted non-screenshot
-  behavioral Robolectric UI tests are within the PR cap (`<= 25` classes) —
-  passes `-Praft.unitTest.allowSelectedRobolectric=true` so those selected UI
+  plain JVM tests to impacted test classes plus the fast smoke set
+  (`always_run_smoke_tests.txt`), skips untouched leaf module tests, and selects
+  up to 25 prioritized non-screenshot behavioral Robolectric UI classes (Tier 1:
+  directly added/modified UI test classes first; Tier 2: closest Kotlin-diff
+  hits by proximity/affinity). Whenever Kotlin changes match at least one
+  non-screenshot Robolectric UI class — including when >25 classes match
+  (truncated to top 25 rather than dropped to 0) or when plain JVM selection
+  falls back to `mode=full` (e.g. `plurals/*.json` or another global/resource
+  file) — `test.yml` passes `-Praft.unitTest.allowSelectedRobolectric=true` and
+  `-Praft.unitTest.allowedRobolectricClassesFile=<path>` so those prioritized UI
   tests run on the PR while screenshot goldens and unselected Robolectric
-  classes stay excluded (larger fan-out or `mode=full` keeps all Robolectric
-  skipped to preserve fast PR latency). When the change touches
+  classes stay excluded. When the change touches
   `compose/designsystem/` or has no readable diff (as on `scope=pr`),
   `:designsystem:desktopTest` runs its `commonTest` unit tests and `desktopTest`
   Compose UI logic/semantics/interaction tests without `DesignSystemVCases` or

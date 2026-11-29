@@ -613,16 +613,16 @@ listOf(":shared", ":androidApp").forEach { path ->
 // test.yml passes -Praft.unitTest.skipRobolectric=true (planner android_unit_scope=jvm): the unit-test
 // tasks of :shared and :androidApp then skip every test class JUnit runs on Robolectric, every :shared
 // screenshot test among them, and run the plain JVM classes. When test.yml also passes
-// -Praft.unitTest.allowSelectedRobolectric=true alongside -Praft.unitTest.includeClassesFile=<path>
-// (changed-file selection with <= cap non-screenshot Robolectric UI classes), explicitly selected
-// non-screenshot Robolectric classes in that include file are exempted from skipRobolectric while all
-// unselected Robolectric classes and all screenshot golden classes stay excluded. The classes come from
-// the test sources, so a new Robolectric test needs nothing extra: a top-level class whose @RunWith names
-// RobolectricTestRunner, ParameterizedRobolectricTestRunner or AndroidJUnit4 (Robolectric off a
-// device), or that extends a class or runner of these sources that does (@RunWith is inherited).
-// Comments and string literals do not count. The full tier (main and release-* pushes, nightly,
-// full-ci, scope=full, the merge queue, record_screenshots) and local runs never set the property;
-// without it nothing below runs. The other modules' host tests have no Robolectric on the classpath.
+// -Praft.unitTest.allowSelectedRobolectric=true alongside -Praft.unitTest.allowedRobolectricClassesFile=<path>
+// (or -Praft.unitTest.includeClassesFile=<path>), explicitly selected non-screenshot Robolectric classes
+// (up to the prioritized PR cap, in both selection_mode=selected and selection_mode=full) are exempted
+// from skipRobolectric while all unselected Robolectric classes and all screenshot golden classes stay
+// excluded. The classes come from the test sources, so a new Robolectric test needs nothing extra: a
+// top-level class whose @RunWith names RobolectricTestRunner, ParameterizedRobolectricTestRunner or
+// AndroidJUnit4 (Robolectric off a device), or that extends a class or runner of these sources that does
+// (@RunWith is inherited). Comments and string literals do not count. The full tier (main and release-*
+// pushes, nightly, full-ci, scope=full, the merge queue, record_screenshots) and local runs never set the
+// property; without it nothing below runs. The other modules' host tests have no Robolectric on the classpath.
 val raftSkipRobolectric =
     providers.gradleProperty("raft.unitTest.skipRobolectric")
         .map { it.equals("true", ignoreCase = true) }
@@ -640,6 +640,12 @@ val raftSkipScreenshots =
 
 val raftUnitTestIncludeClassesFile =
     providers.gradleProperty("raft.unitTest.includeClassesFile")
+        .orNull
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+
+val raftUnitTestAllowedRobolectricClassesFile =
+    providers.gradleProperty("raft.unitTest.allowedRobolectricClassesFile")
         .orNull
         ?.trim()
         ?.takeIf { it.isNotEmpty() }
@@ -810,33 +816,53 @@ fun raftScreenshotTestClasses(roots: List<File>): Set<String> {
     return skipped
 }
 
-// Parse raft.unitTest.includeClassesFile once up front so both skipRobolectric (when
-// allowSelectedRobolectric=true) and includeTestsMatching share the exact same validated class list.
+// Parse raft.unitTest.includeClassesFile and raft.unitTest.allowedRobolectricClassesFile once up
+// front so both skipRobolectric (when allowSelectedRobolectric=true, in either selection_mode=selected
+// or selection_mode=full) and includeTestsMatching share the exact same validated class lists.
+fun raftParseProjectClassListFile(propertyName: String, rawPath: String): Map<String, List<String>> {
+    raftRequestedRoborazziTask()?.let { roborazziTask ->
+        throw GradleException(
+            "$propertyName cannot be combined with Roborazzi task $roborazziTask"
+        )
+    }
+    val listFile = file(rawPath)
+    if (!listFile.isFile) {
+        throw GradleException("$propertyName does not exist: ${listFile.absolutePath}")
+    }
+    val classesByProject = linkedMapOf<String, MutableList<String>>()
+    listFile.readLines()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("#") }
+        .forEach { line ->
+            val sep = line.indexOf(':', startIndex = 1)
+            if (!line.startsWith(":") || sep <= 1 || sep == line.lastIndex) {
+                throw GradleException("Invalid $propertyName entry (expected :project:fqcn): $line")
+            }
+            val projectPath = line.substring(0, sep)
+            val fqcn = line.substring(sep + 1)
+            classesByProject.getOrPut(projectPath) { mutableListOf() }.add(fqcn)
+        }
+    return classesByProject
+}
+
 val raftIncludeClassesByProject: Map<String, List<String>> =
     if (raftUnitTestIncludeClassesFile != null) {
-        raftRequestedRoborazziTask()?.let { roborazziTask ->
+        raftParseProjectClassListFile("raft.unitTest.includeClassesFile", raftUnitTestIncludeClassesFile)
+    } else {
+        emptyMap()
+    }
+
+val raftAllowedRobolectricClassesByProject: Map<String, List<String>> =
+    if (raftUnitTestAllowedRobolectricClassesFile != null) {
+        if (!raftAllowSelectedRobolectric) {
             throw GradleException(
-                "raft.unitTest.includeClassesFile cannot be combined with Roborazzi task $roborazziTask"
+                "raft.unitTest.allowedRobolectricClassesFile requires raft.unitTest.allowSelectedRobolectric=true"
             )
         }
-        val includeFile = file(raftUnitTestIncludeClassesFile)
-        if (!includeFile.isFile) {
-            throw GradleException("raft.unitTest.includeClassesFile does not exist: ${includeFile.absolutePath}")
-        }
-        val classesByProject = linkedMapOf<String, MutableList<String>>()
-        includeFile.readLines()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("#") }
-            .forEach { line ->
-                val sep = line.indexOf(':', startIndex = 1)
-                if (!line.startsWith(":") || sep <= 1 || sep == line.lastIndex) {
-                    throw GradleException("Invalid raft.unitTest.includeClassesFile entry (expected :project:fqcn): $line")
-                }
-                val projectPath = line.substring(0, sep)
-                val fqcn = line.substring(sep + 1)
-                classesByProject.getOrPut(projectPath) { mutableListOf() }.add(fqcn)
-            }
-        classesByProject
+        raftParseProjectClassListFile(
+            "raft.unitTest.allowedRobolectricClassesFile",
+            raftUnitTestAllowedRobolectricClassesFile,
+        )
     } else {
         emptyMap()
     }
@@ -847,9 +873,9 @@ if (raftAllowSelectedRobolectric) {
             "raft.unitTest.allowSelectedRobolectric=true cannot be combined with Roborazzi task $roborazziTask"
         )
     }
-    if (raftUnitTestIncludeClassesFile == null) {
+    if (raftUnitTestIncludeClassesFile == null && raftUnitTestAllowedRobolectricClassesFile == null) {
         throw GradleException(
-            "raft.unitTest.allowSelectedRobolectric=true requires raft.unitTest.includeClassesFile"
+            "raft.unitTest.allowSelectedRobolectric=true requires raft.unitTest.includeClassesFile or raft.unitTest.allowedRobolectricClassesFile"
         )
     }
 }
@@ -863,13 +889,23 @@ if (raftSkipRobolectric) {
     raftAndroidUnitTestRoots.forEach { (path, roots) ->
         project(path) {
             val selectedClasses = raftIncludeClassesByProject[path].orEmpty().toSet()
+            val explicitAllowedRobolectric = raftAllowedRobolectricClassesByProject[path].orEmpty().toSet()
+            val candidateAllowedRobolectric =
+                when {
+                    raftUnitTestAllowedRobolectricClassesFile != null && raftUnitTestIncludeClassesFile != null ->
+                        explicitAllowedRobolectric intersect selectedClasses
+                    raftUnitTestAllowedRobolectricClassesFile != null ->
+                        explicitAllowedRobolectric
+                    else ->
+                        selectedClasses
+                }
             val skippedRobolectricClasses by lazy {
                 val sourceRoots = roots.map { file(it) }
                 val allRobolectric = raftRobolectricTestClasses(sourceRoots)
                 val allowedRobolectric =
-                    if (raftAllowSelectedRobolectric && selectedClasses.isNotEmpty()) {
+                    if (raftAllowSelectedRobolectric && candidateAllowedRobolectric.isNotEmpty()) {
                         val screenshotClasses = raftScreenshotTestClasses(sourceRoots)
-                        (allRobolectric intersect selectedClasses) - screenshotClasses
+                        (allRobolectric intersect candidateAllowedRobolectric) - screenshotClasses
                     } else {
                         emptySet()
                     }
@@ -959,12 +995,14 @@ if (raftSkipScreenshots) {
 
 // PR CI changed-file unit test selection (dm:@artin:#159): on ordinary PRs
 // (`android_unit_scope=jvm`), test.yml runs `scripts/ci/select_changed_tests.py` and passes
-// `-Praft.unitTest.includeClassesFile=<path>` listing `:<project>:<fqcn>` entries for impacted
-// test classes plus the always-run smoke set (`scripts/ci/always_run_smoke_tests.txt`).
-// Gradle intersects `includeTestsMatching` with `excludeTestsMatching`, so `skipScreenshots`
-// always excludes screenshot golden classes and `skipRobolectric` excludes all Robolectric
-// classes unless `allowSelectedRobolectric=true` explicitly exempts the selected non-screenshot
-// Robolectric UI classes listed in `includeClassesFile`.
+// `-Praft.unitTest.includeClassesFile=<path>` (when `selection_mode=selected`) listing
+// `:<project>:<fqcn>` entries for impacted test classes plus the always-run smoke set
+// (`scripts/ci/always_run_smoke_tests.txt`). Gradle intersects `includeTestsMatching` with
+// `excludeTestsMatching`, so `skipScreenshots` always excludes screenshot golden classes and
+// `skipRobolectric` excludes all Robolectric classes unless `allowSelectedRobolectric=true`
+// explicitly exempts the prioritized non-screenshot Robolectric UI classes listed in
+// `allowedRobolectricClassesFile` (working in both `selection_mode=selected` and
+// `selection_mode=full` where `includeClassesFile` is unset so all plain JVM tests run).
 // Unset on local runs, post-merge main/release pushes, nightly, merge queue, and full-tier PRs.
 if (raftUnitTestIncludeClassesFile != null) {
     raftIncludeClassesByProject.forEach { (projectPath, classes) ->
