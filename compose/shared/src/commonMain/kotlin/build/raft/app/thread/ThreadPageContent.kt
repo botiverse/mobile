@@ -1,6 +1,7 @@
 package build.raft.app.thread
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 
 import build.raft.app.assistant.LocalThreadAssistantPanelEmbed
 import build.raft.app.assistant.ThreadAssistantPanelMessagesReport
@@ -149,6 +150,7 @@ import kotlinx.coroutines.launch
  * for why the flat parameter list had to be grouped (Android dex verifier rejects the
  * un-minified giant composable frame on API 34/36 builds).
  */
+@Stable
 internal data class ThreadPageContentData(
     val lounge: ThreadPageLounge? = null,
     /** Raft Agent Voice: starts a voice call for an eligible 1:1 Agent DM; null elsewhere. */
@@ -359,7 +361,7 @@ fun rememberThreadPageContentScaffoldSlots(
     diagnosticsLogger: (String) -> Unit = {},
     onLayoutGeneration: (width: Int, height: Int) -> Unit = { _, _ -> },
     onComposerLayoutProbe: (phase: String, metadata: Map<String, String>) -> Unit = { _, _ -> },
-    onComposerPixelProbe: suspend (Float, Float, Float, Float, Long) -> JSONObject? = { _, _, _, _, _ -> null },
+    onComposerPixelProbe: suspend (Float, Float, Float, Float, Long) -> JSONObject? = DefaultThreadComposerPixelProbe,
     pendingActionCardIds: Set<String> = emptySet(),
     markdownReferencePendingActionId: String? = null,
     attachmentOpenStates: Map<String, ThreadAttachmentOpenUiState> = emptyMap(),

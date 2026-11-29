@@ -318,10 +318,24 @@ class ThreadImeFrameRecompositionTest {
                 probe.messagesListRecompositions[ReplyInstanceKey] ?: 0,
                 "Active reply ThreadMessagesListContent must not recompose across 54 IME frames",
             )
+            val coveredParentCards = probe.messageCardRecompositions.filterKeys { it.startsWith("parent-") }
             assertEquals(
                 0,
-                probe.messageCardRecompositions.values.sum(),
-                "Zero ThreadMessageCardContent rows may recompose across 54 IME frames, got=${probe.messageCardRecompositions}",
+                coveredParentCards.values.sum(),
+                "Covered parent ThreadMessageCardContent rows must not recompose across 54 IME frames, got=$coveredParentCards",
+            )
+            val alwaysVisibleBottomReplyId = replyMessages.last().id
+            assertEquals(
+                0,
+                probe.messageCardRecompositions[alwaysVisibleBottomReplyId] ?: 0,
+                "Always-visible bottom reply card ($alwaysVisibleBottomReplyId) must not recompose across 54 IME frames, got=${probe.messageCardRecompositions}",
+            )
+            // Rows above the shrunk viewport may be disposed by LazyColumn on open and re-mounted
+            // once on close, but must never recompose per-frame across the 54-frame animation.
+            val overComposedReplyCards = probe.messageCardRecompositions.filterValues { it > 1 }
+            assertTrue(
+                overComposedReplyCards.isEmpty(),
+                "Reply ThreadMessageCardContent rows must compose at most once on viewport re-entry (never per IME frame), got=${probe.messageCardRecompositions}",
             )
             assertEquals(0, pixelProbeCalls, "Production PixelCopy probe must stay disabled across IME frames")
             val decisionLogs = logs.filter { it.startsWith("thread_composer_layout_decision") }
@@ -368,6 +382,10 @@ class ThreadImeFrameRecompositionTest {
                 val timelineSlice = remember(payload) { payload.toThreadTimelineSlice() }
                 val linkedTasksProjection = remember { ThreadLinkedTasksProjection(authoritative = true, lookup = emptyMap()) }
                 val stableHandler = remember { ThreadEventHandler { _, _, _, _, _, _ -> } }
+                val stableOnLoadNewer: suspend () -> ThreadNewerPageLoadOutcome =
+                    remember { { ThreadNewerPageLoadOutcome.Empty } }
+                val stableOnJumpToLatest: suspend () -> ThreadLatestJumpOutcome =
+                    remember { { ThreadLatestJumpOutcome.Landed } }
                 CompositionLocalProvider(
                     LocalActivity provides RaftPageActivity(livePager),
                     LocalThreadReverseLayout provides true,
@@ -392,8 +410,8 @@ class ThreadImeFrameRecompositionTest {
                                 linkedTasksProjection = linkedTasksProjection,
                                 highlightedMentions = emptySet(),
                                 onThreadEvent = stableHandler,
-                                onLoadNewer = { ThreadNewerPageLoadOutcome.Empty },
-                                onJumpToLatest = { ThreadLatestJumpOutcome.Landed },
+                                onLoadNewer = stableOnLoadNewer,
+                                onJumpToLatest = stableOnJumpToLatest,
                                 onOpenMember = {},
                                 onMentionAuthor = {},
                                 onOpenMarkdownTag = { _, _ -> },
@@ -558,6 +576,20 @@ class ThreadImeFrameRecompositionTest {
         val memberSuggestionsFlow = remember { flowOf(SharedMembersMemberSuggestionSlice()) }
         val channelSuggestionsFlow = remember { flowOf(SharedMembersChannelSuggestionSlice()) }
         val stableThreadEventHandler = remember { ThreadEventHandler { _, _, _, _, _, _ -> } }
+        val stableComposerPixelProbe: suspend (Float, Float, Float, Float, Long) -> JSONObject? =
+            remember(onPixelProbe) {
+                { _, _, _, _, _ ->
+                    onPixelProbe()
+                    null
+                }
+            }
+        val stableExportShareImage: suspend (build.raft.app.thread.ThreadShareCaptureRect?) -> JSONObject? =
+            remember { { null } }
+        val stableSaveShareImage: suspend (String) -> JSONObject? = remember { { null } }
+        val stableOnLoadNewer: suspend () -> ThreadNewerPageLoadOutcome =
+            remember { { ThreadNewerPageLoadOutcome.Empty } }
+        val stableOnJumpToLatest: suspend () -> ThreadLatestJumpOutcome =
+            remember { { ThreadLatestJumpOutcome.Landed } }
         val slots =
             rememberThreadPageContentScaffoldSlots(
                 threadInstanceKey = payload.instanceId,
@@ -599,16 +631,13 @@ class ThreadImeFrameRecompositionTest {
                 onOpenMemberProfile = {},
                 highlightedMentions = emptySet(),
                 diagnosticsLogger = onLog,
-                onComposerPixelProbe = { _, _, _, _, _ ->
-                    onPixelProbe()
-                    null
-                },
-                onExportShareImage = { null },
-                onSaveShareImage = { null },
+                onComposerPixelProbe = stableComposerPixelProbe,
+                onExportShareImage = stableExportShareImage,
+                onSaveShareImage = stableSaveShareImage,
                 adaptiveStoreScope = RaftShellStoreScope.Legacy,
                 adaptiveEventBus = eventBus,
-                onLoadNewer = { ThreadNewerPageLoadOutcome.Empty },
-                onJumpToLatest = { ThreadLatestJumpOutcome.Landed },
+                onLoadNewer = stableOnLoadNewer,
+                onJumpToLatest = stableOnJumpToLatest,
                 onBack = {},
                 onThreadEvent = stableThreadEventHandler,
                 onComposerSendRequest = { ThreadComposerSendAdmission.Deferred },

@@ -1,6 +1,7 @@
 package build.raft.app.thread
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 
 import build.raft.app.links.extractFirstQuotedRaftPermalink
 import build.raft.app.links.raftPermalinkHostnames
@@ -570,6 +571,7 @@ private fun threadQuotedAttachmentLabel(attachments: List<RaftThreadAttachmentIt
  * the flat parameter list had to be grouped (Android dex verifier rejects the
  * un-minified giant composable frame on API 34/36 builds).
  */
+@Stable
 private data class ThreadMessageCardData(
     val message: RaftThreadMessageItem,
     val messageBodyTextStyle: TextStyle,

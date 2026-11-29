@@ -1,6 +1,7 @@
 package build.raft.app.thread
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
@@ -168,6 +169,7 @@ private fun RaftThreadFilesPayload.shouldFetchInitialFiles(): Boolean =
  * the flat parameter list had to be grouped (Android dex verifier rejects the
  * un-minified giant composable frame on API 34/36 builds).
  */
+@Stable
 private data class ThreadChatTabData(
     val threadInstanceKey: String,
     val routeActive: Boolean,
@@ -285,7 +287,7 @@ fun ThreadChatTab(
     quotedPermalinkLoader: ThreadQuotedPermalinkLoader? = null,
     diagnosticsLogger: (String) -> Unit = {},
     onComposerLayoutProbe: (phase: String, metadata: Map<String, String>) -> Unit = { _, _ -> },
-    onComposerPixelProbe: suspend (Float, Float, Float, Float, Long) -> JSONObject? = { _, _, _, _, _ -> null },
+    onComposerPixelProbe: suspend (Float, Float, Float, Float, Long) -> JSONObject? = DefaultThreadComposerPixelProbe,
     shareSelectionActive: Boolean = false,
     shareSelectionCaptureActive: Boolean = false,
     shareSelectionCaptureAnchorMessageId: String? = null,
