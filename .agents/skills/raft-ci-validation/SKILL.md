@@ -37,10 +37,13 @@ it reruns Android), the Android job compiles everything it needs, skips every
 Roborazzi / vcase screenshot golden class (`-Praft.unitTest.skipScreenshots=true`),
 and skips unselected Robolectric classes (`-Praft.unitTest.skipRobolectric=true`).
 On ordinary pull requests with a readable diff, `scripts/ci/select_changed_tests.py`
-narrows `:shared` / `:androidApp` to impacted classes plus the fast smoke set and,
-when `<= 25` impacted non-screenshot behavioral Robolectric UI classes match,
-passes `-Praft.unitTest.allowSelectedRobolectric=true` to run those UI tests on
-the PR (larger fan-out or `mode=full` keeps Robolectric skipped). `:designsystem:desktopTest`
+narrows `:shared` / `:androidApp` plain JVM tests to impacted classes plus the fast
+smoke set and selects up to 25 prioritized non-screenshot behavioral Robolectric UI
+classes (directly added/modified UI tests first, then closest Kotlin-diff hits —
+truncating to top 25 instead of dropping to 0 on cap overflow, and still running
+those selected UI tests alongside the full plain-JVM suite in `mode=full` whenever
+Kotlin changes exist), passing `-Praft.unitTest.allowSelectedRobolectric=true` and
+`-Praft.unitTest.allowedRobolectricClassesFile=<path>`. `:designsystem:desktopTest`
 (unit + Compose UI logic tests only, no `DesignSystemVCases` goldens) runs only when the
 PR touches `compose/designsystem/` (always on `scope=pr`, which has no diff).
 Ordinary build/deps PRs run the full non-screenshot suite (`android_unit_scope=all`,
