@@ -80,6 +80,7 @@ jobs:
             gnu-sed \
             libtool \
             m4 \
+            make \
             meson \
             nasm \
             ninja \
@@ -89,7 +90,11 @@ jobs:
             yasm \
             zstd
           # Provide Homebrew tools to buildMobileVLCKit.sh via VLC_PATH (keeping Apple /usr/bin/libtool intact).
-          echo "VLC_PATH=/opt/homebrew/opt/gnu-sed/libexec/gnubin:/opt/homebrew/opt/m4/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin" >> "$GITHUB_ENV"
+          # GNU Make 4.x (from brew make) uses FIFO jobserver mode and avoids macOS GNU Make 3.81's
+          # pipe EAGAIN crash when Kitware ninja runs under parallel contrib make.
+          vlc_path="/opt/homebrew/opt/make/libexec/gnubin:/opt/homebrew/opt/gnu-sed/libexec/gnubin:/opt/homebrew/opt/m4/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin"
+          echo "VLC_PATH=$vlc_path" >> "$GITHUB_ENV"
+          PATH="$vlc_path:$PATH" make --version | head -n 2
 
       - name: Fetch upstream VLCKit 3.7.5 and libvlc 6de05adc (verify commit SHAs)
         run: |
