@@ -1,0 +1,248 @@
+name: MobileVLCKit trimmed build (3.7.5-raft.1)
+
+# Builds a size-trimmed dynamic MobileVLCKit.xcframework (ios-arm64 + ios-arm64-simulator)
+# from upstream VideoLAN VLCKit 3.7.5 + libvlc 6de05adc with third_party/mobilevlckit-3.7.5/patch_vlckit.py.
+# See third_party/mobilevlckit-3.7.5/README.md. Manual only: never runs on push or pull_request.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Upload the verified archive to the patched-dependency Maven repository
+        type: boolean
+        default: false
+      runner:
+        description: macOS arm64 runner label
+        type: string
+        default: macos-26
+      xcode_app_path:
+        description: Optional explicit Xcode path (leave empty to use runner default via select_ios_xcode.sh)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobilevlckit-trimmed
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_VLCKIT_REPO: https://code.videolan.org/videolan/VLCKit.git
+  UPSTREAM_VLCKIT_TAG: "3.7.5"
+  UPSTREAM_VLCKIT_SHA: a213fd113c5c014556b40765966e77d439f0ddf9
+  UPSTREAM_VLC_REPO: https://code.videolan.org/videolan/vlc.git
+  UPSTREAM_VLC_BRANCH: 3.0.x
+  UPSTREAM_VLC_SHA: 6de05adcbaf2e8b85fe86aad4169393098628119
+  PATCHED_VERSION: 3.7.5-raft.1
+  MAVEN_GROUP: build.raft.third-party
+  MAVEN_ARTIFACT: mobilevlckit
+  PATCH_DIR: third_party/mobilevlckit-3.7.5
+
+jobs:
+  build:
+    name: Build and verify trimmed MobileVLCKit.xcframework
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 240
+    env:
+      VLCKIT_DIR: ${{ github.workspace }}/upstream-vlckit
+      STAGING_DIR: ${{ github.workspace }}/mobilevlckit-out/maven
+      ARCHIVE_STAGE_DIR: ${{ github.workspace }}/mobilevlckit-out/pkg
+    steps:
+      - name: Refuse to publish from a non-default branch
+        if: ${{ inputs.publish && github.ref_name != github.event.repository.default_branch }}
+        run: |
+          echo "::error::publish=true is only allowed from the default branch"
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode
+        env:
+          XCODE_APP_PATH: ${{ inputs.xcode_app_path }}
+        run: bash scripts/ci/select_ios_xcode.sh
+
+      - name: Install native build prerequisites
+        run: |
+          set -euo pipefail
+          brew update --quiet || true
+          brew install \
+            autoconf \
+            automake \
+            bison \
+            cmake \
+            coreutils \
+            flex \
+            gawk \
+            gnu-sed \
+            libtool \
+            m4 \
+            meson \
+            nasm \
+            ninja \
+            pkg-config \
+            wget \
+            xz \
+            yasm \
+            zstd
+          # Provide Homebrew tools to buildMobileVLCKit.sh via VLC_PATH (keeping Apple /usr/bin/libtool intact).
+          echo "VLC_PATH=/opt/homebrew/opt/gnu-sed/libexec/gnubin:/opt/homebrew/opt/m4/bin:/opt/homebrew/opt/bison/bin:/opt/homebrew/bin" >> "$GITHUB_ENV"
+
+      - name: Fetch upstream VLCKit 3.7.5 and libvlc 6de05adc (verify commit SHAs)
+        run: |
+          set -euo pipefail
+          git init -q "$VLCKIT_DIR"
+          cd "$VLCKIT_DIR"
+          git fetch --quiet --depth 1 --no-tags "$UPSTREAM_VLCKIT_REPO" "+refs/tags/$UPSTREAM_VLCKIT_TAG:refs/tags/$UPSTREAM_VLCKIT_TAG"
+          vlckit_sha="$(git rev-parse "refs/tags/$UPSTREAM_VLCKIT_TAG^{commit}")"
+          if [ "$vlckit_sha" != "$UPSTREAM_VLCKIT_SHA" ]; then
+            echo "::error::VLCKit $UPSTREAM_VLCKIT_TAG is $vlckit_sha, expected $UPSTREAM_VLCKIT_SHA"
+            exit 1
+          fi
+          git -c advice.detachedHead=false checkout --quiet "$vlckit_sha"
+
+          mkdir -p "$VLCKIT_DIR/libvlc"
+          git clone --quiet --branch "$UPSTREAM_VLC_BRANCH" --single-branch "$UPSTREAM_VLC_REPO" "$VLCKIT_DIR/libvlc/vlc"
+          cd "$VLCKIT_DIR/libvlc/vlc"
+          git -c advice.detachedHead=false checkout --quiet -B localBranch "$UPSTREAM_VLC_SHA"
+          vlc_sha="$(git rev-parse HEAD)"
+          if [ "$vlc_sha" != "$UPSTREAM_VLC_SHA" ]; then
+            echo "::error::vlc HEAD is $vlc_sha, expected $UPSTREAM_VLC_SHA"
+            exit 1
+          fi
+
+          git config user.name "Raft Build"
+          git config user.email "build@raft.build"
+          git am "$VLCKIT_DIR"/libvlc/patches/*.patch
+          echo "Checked out VLCKit $UPSTREAM_VLCKIT_TAG ($vlckit_sha) + libvlc ($vlc_sha) + $(ls "$VLCKIT_DIR"/libvlc/patches/*.patch | wc -l | tr -d ' ') upstream patches."
+
+      - name: Apply Raft trimming patches
+        run: |
+          set -euo pipefail
+          python3 -I "$PATCH_DIR/patch_vlckit.py" "$VLCKIT_DIR"
+          echo "=== VLCKit diff stat ==="
+          git -C "$VLCKIT_DIR" diff --stat
+          echo "=== libvlc ffmpeg rules.mak diff ==="
+          git -C "$VLCKIT_DIR/libvlc/vlc" diff contrib/src/ffmpeg/rules.mak
+
+      - name: Build trimmed MobileVLCKit.xcframework (ios-arm64 + ios-arm64-simulator)
+        working-directory: ${{ env.VLCKIT_DIR }}
+        run: |
+          set -euo pipefail
+          # -f builds dynamic MobileVLCKit.xcframework for device + simulator; -n skips re-cloning libvlc/vlc;
+          # -v prints full logs for diagnosing any contrib or configure issue.
+          MAKE_JOBS="$(sysctl -n hw.ncpu)" ./buildMobileVLCKit.sh -f -n -v
+
+      - name: Verify built MobileVLCKit.xcframework
+        run: |
+          set -euo pipefail
+          bash "$PATCH_DIR/verify_xcframework.sh" "$VLCKIT_DIR" "$GITHUB_WORKSPACE" 18
+
+      - name: Package and stage Maven artifacts
+        run: |
+          set -euo pipefail
+          group_path="${MAVEN_GROUP//.//}"
+          artifact_dir="$STAGING_DIR/$group_path/$MAVEN_ARTIFACT/$PATCHED_VERSION"
+          zip_name="${MAVEN_ARTIFACT}-${PATCHED_VERSION}.zip"
+          pom_name="${MAVEN_ARTIFACT}-${PATCHED_VERSION}.pom"
+
+          rm -rf "$STAGING_DIR" "$ARCHIVE_STAGE_DIR"
+          mkdir -p "$artifact_dir" "$ARCHIVE_STAGE_DIR"
+
+          cp -R "$VLCKIT_DIR/build/MobileVLCKit.xcframework" "$ARCHIVE_STAGE_DIR/MobileVLCKit.xcframework"
+          cp "$VLCKIT_DIR/COPYING" "$ARCHIVE_STAGE_DIR/COPYING.txt"
+
+          (
+            cd "$ARCHIVE_STAGE_DIR"
+            zip -y -r -9 "$artifact_dir/$zip_name" MobileVLCKit.xcframework COPYING.txt > /dev/null
+          )
+
+          cat > "$artifact_dir/$pom_name" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <project xmlns="http://maven.apache.org/POM/4.0.0"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>${MAVEN_GROUP}</groupId>
+            <artifactId>${MAVEN_ARTIFACT}</artifactId>
+            <version>${PATCHED_VERSION}</version>
+            <packaging>zip</packaging>
+            <name>MobileVLCKit (Raft trimmed iOS build)</name>
+            <description>Size-trimmed dynamic MobileVLCKit.xcframework built from VideoLAN VLCKit ${UPSTREAM_VLCKIT_TAG} (libvlc ${UPSTREAM_VLC_SHA}).</description>
+            <licenses>
+              <license>
+                <name>GNU Lesser General Public License v2.1 or later</name>
+                <url>https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html</url>
+              </license>
+            </licenses>
+          </project>
+          EOF
+
+          # Strip leading indentation from heredoc cleanly
+          python3 -I - "$artifact_dir/$pom_name" <<'PY'
+          import pathlib, sys, textwrap
+          p = pathlib.Path(sys.argv[1])
+          p.write_text(textwrap.dedent(p.read_text(encoding="utf-8")).lstrip(), encoding="utf-8")
+          PY
+
+          (
+            cd "$artifact_dir"
+            for f in "$zip_name" "$pom_name"; do
+              shasum -a 256 "$f" | awk '{print $1}' > "$f.sha256"
+              shasum -a 1 "$f" | awk '{print $1}' > "$f.sha1"
+            done
+          )
+
+          zip_bytes="$(stat -f %z "$artifact_dir/$zip_name")"
+          zip_mb="$(awk "BEGIN { printf \"%.2f\", $zip_bytes / 1048576 }")"
+          zip_sha256="$(cat "$artifact_dir/$zip_name.sha256")"
+
+          echo "=== Staged files ==="
+          find "$STAGING_DIR" -type f | sort | while IFS= read -r f; do
+            printf '%10d  %s  %s\n' "$(stat -f %z "$f")" "$(shasum -a 256 "$f" | cut -c1-16)" "${f#$STAGING_DIR/}"
+          done
+          echo ""
+          echo "Archive: $zip_name (${zip_mb} MB)"
+          echo "SHA-256: $zip_sha256"
+          echo "Published URL (when published): https://maven.artifacts.botiverse.dev/$group_path/$MAVEN_ARTIFACT/$PATCHED_VERSION/$zip_name"
+
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo ""
+              echo "### Packaged Archive"
+              echo ""
+              echo "- File: \`$zip_name\` (**${zip_mb} MB**, ${zip_bytes} bytes)"
+              echo "- SHA-256: \`$zip_sha256\`"
+              echo "- Maven path: \`$group_path/$MAVEN_ARTIFACT/$PATCHED_VERSION/$zip_name\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload staged Maven repository artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: mobilevlckit-${{ env.PATCHED_VERSION }}-maven
+          path: mobilevlckit-out/maven
+          if-no-files-found: error
+
+      - name: Publish to patched-dependency Maven repository
+        if: ${{ inputs.publish }}
+        env:
+          MAVEN_URL: ${{ secrets.COMPOSE_PATCH_MAVEN_URL }}
+          MAVEN_USER: ${{ secrets.COMPOSE_PATCH_MAVEN_USER }}
+          MAVEN_PASS: ${{ secrets.COMPOSE_PATCH_MAVEN_TOKEN }}
+        run: |
+          set -euo pipefail
+          bash third_party/compose-ui-1.12.2/upload_maven_dir.sh mobilevlckit-out/maven
+          # Verify unauthenticated public HTTPS read-back of the zip archive (as CocoaPods will fetch it).
+          group_path="${MAVEN_GROUP//.//}"
+          zip_rel="$group_path/$MAVEN_ARTIFACT/$PATCHED_VERSION/${MAVEN_ARTIFACT}-${PATCHED_VERSION}.zip"
+          local_sha="$(cat "$STAGING_DIR/$zip_rel.sha256")"
+          remote_sha="$(curl --fail --silent --show-error --location "${MAVEN_URL%/}/$zip_rel" | shasum -a 256 | awk '{print $1}')"
+          if [ "$remote_sha" != "$local_sha" ]; then
+            echo "::error::public read-back SHA-256 mismatch for $zip_rel (got $remote_sha, expected $local_sha)" >&2
+            exit 1
+          fi
+          echo "Verified public HTTPS read-back for $zip_rel (sha256=$remote_sha)"
