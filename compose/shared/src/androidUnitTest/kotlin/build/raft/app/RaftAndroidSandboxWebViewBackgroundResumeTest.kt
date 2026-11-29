@@ -224,4 +224,52 @@ class RaftAndroidSandboxWebViewBackgroundResumeTest {
         assertNotSame(initialWebView, recreated)
         assertEquals(artifactUrl, shadowOf(recreated).lastLoadedUrl)
     }
+
+    @Test
+    fun windowVisibilityAndKeepAliveParkPauseAndResumeWebView() {
+        val events = RaftWebViewEvents()
+        val (activity, host) = attachedHost(events)
+        val webView = host.getChildAt(0) as WebView
+        webView.finishLoading(artifactUrl)
+
+        assertFalse(host.isWebViewPaused, "visible foreground WebView must start unpaused")
+        assertFalse(shadowOf(webView).wasOnPauseCalled())
+
+        host.dispatchWindowVisibilityChanged(View.GONE)
+        assertTrue(host.isWebViewPaused, "View.GONE must pause WebView")
+        assertTrue(shadowOf(webView).wasOnPauseCalled())
+
+        host.dispatchWindowVisibilityChanged(View.VISIBLE)
+        assertFalse(host.isWebViewPaused, "View.VISIBLE must resume WebView")
+        assertTrue(shadowOf(webView).wasOnResumeCalled())
+
+        // Parking a finished WebView pauses it; taking and reattaching resumes it.
+        assertTrue(RaftAndroidWebViewKeepAlive.park(host))
+        assertTrue(host.isWebViewPaused, "parking a finished WebView must pause it")
+
+        val taken = RaftAndroidWebViewKeepAlive.take(keepAliveKey, activity, events)
+        assertTrue(taken === host)
+        activity.setContentView(host)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(host.isWebViewPaused, "reattaching a taken WebView to a visible window must resume it")
+    }
+
+    @Test
+    fun prewarmStaysUnpausedUntilFinishedThenPausesAndTapAheadResumes() {
+        val app = RuntimeEnvironment.getApplication()
+        RaftAndroidWebViewKeepAlive.prewarm(app, artifactConfig())
+        val parkedHost = assertNotNull(RaftAndroidWebViewKeepAlive.kept(keepAliveKey))
+        val parkedWebView = parkedHost.getChildAt(0) as WebView
+
+        assertTrue(parkedHost.isMainFrameLoadInFlight)
+        assertFalse(parkedHost.isWebViewPaused, "in-flight prewarm must stay unpaused until loaded")
+
+        parkedWebView.finishLoading(artifactUrl)
+        assertTrue(parkedHost.isWebViewPaused, "finished parked prewarm must pause WebView")
+        assertTrue(shadowOf(parkedWebView).wasOnPauseCalled())
+
+        assertTrue(parkedHost.evaluateInTopDocument(webOrigin, "window.__nav = 1;"))
+        assertFalse(parkedHost.isWebViewPaused, "evaluateInTopDocument must resume parked WebView for tap-ahead nav")
+        assertTrue(shadowOf(parkedWebView).wasOnResumeCalled())
+    }
 }

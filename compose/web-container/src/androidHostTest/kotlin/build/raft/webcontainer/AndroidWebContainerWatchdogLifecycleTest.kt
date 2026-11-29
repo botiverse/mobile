@@ -8,6 +8,7 @@ import android.view.View
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import build.raft.webcontainer.jsb.JsbRegistry
+import build.raft.webcontainer.pool.WebContainerPoolKey
 import build.raft.webcontainer.pool.WebContainerTelemetryEvent
 import build.raft.webcontainer.pool.WebContainerTelemetrySink
 import build.raft.webcontainer.resilience.WebContainerPhase
@@ -265,5 +266,123 @@ class AndroidWebContainerWatchdogLifecycleTest {
         assertTrue(WebContainerAndroidKeepAlive.keptDocument(config.keepAliveKey!!) == null)
         assertTrue(shadowOf(parkedView).wasDestroyCalled())
         assertTrue(terminalErrors.isEmpty())
+    }
+
+    @Test
+    fun windowVisibilityGonePausesWebViewAndVisibleResumes() {
+        val (_, host) = createAttachedHost(WebContainerEvents())
+        val webView = host.getChildAt(0) as WebView
+        val client = shadowOf(webView).webViewClient
+        client.onPageStarted(webView, "https://app.raft.build/oauth-handoff", null)
+        client.onPageFinished(webView, "https://app.raft.build/oauth-handoff")
+
+        assertFalse(host.isWebViewPaused, "foreground visible WebView must start unpaused")
+        assertFalse(shadowOf(webView).wasOnPauseCalled())
+
+        host.dispatchWindowVisibilityChanged(View.GONE)
+        assertTrue(host.isWebViewPaused, "View.GONE must pause WebView")
+        assertTrue(shadowOf(webView).wasOnPauseCalled())
+
+        host.dispatchWindowVisibilityChanged(View.VISIBLE)
+        assertFalse(host.isWebViewPaused, "View.VISIBLE must resume WebView")
+        assertTrue(shadowOf(webView).wasOnResumeCalled())
+
+        host.dispatchWindowVisibilityChanged(View.INVISIBLE)
+        assertTrue(host.isWebViewPaused, "View.INVISIBLE must pause WebView")
+
+        host.dispatchWindowVisibilityChanged(View.VISIBLE)
+        assertFalse(host.isWebViewPaused, "returning to View.VISIBLE must resume WebView again")
+    }
+
+    @Test
+    fun prewarmStaysUnpausedUntilFinishedThenPausesAndResumesOnTapAheadOrReattach() {
+        val url = "https://app.raft.build/artifacts/prewarm-1"
+        val key = "pause-prewarm-test"
+        val config =
+            WebContainerConfig(
+                url = url,
+                allowScripts = true,
+                keepAliveKey = key,
+                navigationPolicy =
+                    WebNavigationPolicy(
+                        allowNavigation = true,
+                        allowedSchemes = setOf("https"),
+                        lockedMainFrameOrigin = WebContainerOrigin("https", "app.raft.build"),
+                    ),
+            )
+        val controller = Robolectric.buildActivity(Activity::class.java).create()
+        val activity = controller.get()
+        controller.start().resume().visible()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(34))
+
+        // Verify prewarm stays unpaused while load is in flight, then pauses immediately on onPageFinished.
+        val host =
+            WebContainerAndroidView(
+                context = MutableContextWrapper(activity),
+                initialConfig = config.copy(keepAliveKey = "$key-direct"),
+                events = WebContainerEvents(),
+                jsbRegistry = JsbRegistry.Empty,
+                resourceInterceptor = null,
+                telemetrySink = null,
+                fileChooser = null,
+                nowMs = SystemClock::uptimeMillis,
+            )
+        createdHosts += host
+        val webView = host.getChildAt(0) as WebView
+        val client = shadowOf(webView).webViewClient
+
+        assertTrue(WebContainerAndroidKeepAlive.park(host))
+        assertTrue(host.isLoadInFlight(), "newly prewarmed parked view must still have load in flight")
+        assertFalse(host.isWebViewPaused, "in-flight parked prewarm must stay unpaused until loaded")
+
+        client.onPageStarted(webView, url, null)
+        assertFalse(host.isWebViewPaused, "prewarm must remain unpaused while main frame loads")
+        client.onPageFinished(webView, url)
+        assertTrue(host.isWebViewPaused, "parked prewarm must pause immediately after onPageFinished")
+        assertTrue(shadowOf(webView).wasOnPauseCalled())
+
+        // Tap-ahead evaluateInTopDocument resumes the parked WebView without pause/resume flicker on take.
+        assertTrue(
+            host.evaluateInTopDocument(
+                expectedOrigin = WebContainerOrigin("https", "app.raft.build"),
+                script = "window.__nav = 1;",
+            ),
+        )
+        assertFalse(host.isWebViewPaused, "evaluateInTopDocument must resume a paused parked WebView")
+        assertTrue(shadowOf(webView).wasOnResumeCalled())
+
+        // Parking a loaded view pauses it immediately; taking + reattaching resumes on attach.
+        val loadedKey = "$key-loaded"
+        val (reattachActivity, loadedHost) =
+            createAttachedHost(
+                events = WebContainerEvents(),
+                config = config.copy(keepAliveKey = loadedKey),
+            )
+        val loadedWebView = loadedHost.getChildAt(0) as WebView
+        val loadedClient = shadowOf(loadedWebView).webViewClient
+        loadedClient.onPageStarted(loadedWebView, url, null)
+        loadedClient.onPageFinished(loadedWebView, url)
+        assertFalse(loadedHost.isWebViewPaused)
+
+        assertTrue(WebContainerAndroidKeepAlive.park(loadedHost))
+        assertTrue(loadedHost.isWebViewPaused, "parking a finished WebView must pause immediately")
+        assertTrue(shadowOf(loadedWebView).wasOnPauseCalled())
+
+        val taken =
+            WebContainerAndroidKeepAlive.take(
+                key = WebContainerPoolKey(loadedKey, WebIsolationScope.Default, isDarkTheme = false),
+                hostContext = reattachActivity,
+                events = WebContainerEvents(),
+                jsbRegistry = JsbRegistry.Empty,
+                resourceInterceptor = null,
+                telemetrySink = null,
+                fileChooser = null,
+                incomingConfig = config.copy(keepAliveKey = loadedKey),
+            )
+        assertTrue(taken === loadedHost)
+        reattachActivity.setContentView(loadedHost)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(loadedHost.isWebViewPaused, "reattaching a taken WebView to a visible window must resume it")
+        assertTrue(shadowOf(loadedWebView).wasOnResumeCalled())
     }
 }

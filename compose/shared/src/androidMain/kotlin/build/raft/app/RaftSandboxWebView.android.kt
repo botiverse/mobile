@@ -229,6 +229,8 @@ internal class RaftAndroidSandboxWebView(
     /** [RaftWebViewConfig.diagnosticsSurface]; `_parked` is appended while kept alive without a page. */
     private var diagnosticsSurface: String = RAFT_WEBVIEW_SURFACE_DEFAULT
     private var parkedForKeepAlive: Boolean = false
+    private var webViewPaused: Boolean = false
+    internal val isWebViewPaused: Boolean get() = webViewPaused
     /**
      * The app's light/dark mode the WebView was built in. Its page reads `prefers-color-scheme`
      * from the construction context's theme, which follows the app's choice (androidApp
@@ -341,6 +343,7 @@ internal class RaftAndroidSandboxWebView(
         if (isForegroundWindowForRecovery(this)) {
             flushPendingRenderProcessRestore()
         }
+        syncWebViewPauseState()
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
@@ -354,6 +357,7 @@ internal class RaftAndroidSandboxWebView(
         if (isForegroundWindowForRecovery(this)) {
             flushPendingRenderProcessRestore()
         }
+        syncWebViewPauseState()
     }
 
     override fun onDetachedFromWindow() {
@@ -362,11 +366,52 @@ internal class RaftAndroidSandboxWebView(
         fullscreenController.hide()
         newWindowTransport.cancelAll()
         audioPermissionController.cancelAll()
+        if (!destroyed && !(parkedForKeepAlive && isMainFrameLoadInFlight)) {
+            pauseWebViewIfActive()
+        }
+        syncWebViewPauseState()
         super.onDetachedFromWindow()
     }
 
     private fun isForegroundWindow(): Boolean =
         isAttachedToWindow && latestWindowVisibility == View.VISIBLE
+
+    private fun shouldPauseWebView(): Boolean {
+        if (destroyed || webView == null) return false
+        if (!parkedForKeepAlive && isForegroundWindow()) return false
+        if (parkedForKeepAlive) return !isMainFrameLoadInFlight
+        if (isAttachedToWindow) return latestWindowVisibility != View.VISIBLE
+        return webViewPaused
+    }
+
+    private fun pauseWebViewIfActive() {
+        val activeWebView = webView ?: return
+        if (destroyed || webViewPaused) return
+        webViewPaused = true
+        runCatching { activeWebView.onPause() }
+    }
+
+    private fun resumeWebViewIfPaused() {
+        val activeWebView = webView ?: return
+        if (destroyed || !webViewPaused) return
+        webViewPaused = false
+        runCatching { activeWebView.onResume() }
+    }
+
+    private fun resumeWebViewIfEligibleForLoad() {
+        if (!isAttachedToWindow || latestWindowVisibility == View.VISIBLE) {
+            resumeWebViewIfPaused()
+        }
+    }
+
+    private fun syncWebViewPauseState() {
+        if (destroyed || webView == null) return
+        if (shouldPauseWebView()) {
+            pauseWebViewIfActive()
+        } else {
+            resumeWebViewIfPaused()
+        }
+    }
 
     private fun handleLegacyAndroidJsDialog(
         configuredWebView: WebView,
@@ -441,7 +486,10 @@ internal class RaftAndroidSandboxWebView(
         removeDocumentStartScript()
         pendingRuntimeJavaScript = ""
         val target = dead ?: webView
-        if (target === webView) webView = null
+        if (target === webView) {
+            webView = null
+            webViewPaused = false
+        }
         runCatching {
             target?.let {
                 ViewCompat.setOnApplyWindowInsetsListener(it, null)
@@ -592,6 +640,7 @@ internal class RaftAndroidSandboxWebView(
         removeDownloadSupport()
         removeDocumentStartScript()
         webView = null
+        webViewPaused = false
         runCatching {
             previous?.let {
                 ViewCompat.setOnApplyWindowInsetsListener(it, null)
@@ -665,6 +714,7 @@ internal class RaftAndroidSandboxWebView(
         val active = raftDocumentStartScriptOriginRule(activeWebView.url.orEmpty()) ?: return false
         if (active != expected || (mainFrameOrigin != null && active != mainFrameOrigin)) return false
         if (currentIsLoading || lastSuccessfulUrl.isBlank()) return false
+        resumeWebViewIfPaused()
         activeWebView.evaluateJavascript(script, null)
         return true
     }
@@ -737,6 +787,7 @@ internal class RaftAndroidSandboxWebView(
         boundController = null
         events = RaftWebViewEvents()
         parkedForKeepAlive = true
+        syncWebViewPauseState()
         (parent as? android.view.ViewGroup)?.removeView(this)
         (context as? MutableContextWrapper)?.baseContext = context.applicationContext
     }
@@ -747,6 +798,10 @@ internal class RaftAndroidSandboxWebView(
         parkedForKeepAlive = false
         events = nextEvents
         navigationStateRelay.reset()
+        if (isAttachedToWindow) {
+            latestWindowVisibility = windowVisibility
+        }
+        syncWebViewPauseState()
         notifyNavigationState(force = true)
         if (sampledSafeAreaColors.isSpecified) {
             events.onPageSafeAreaColorsChanged(sampledSafeAreaColors)
@@ -768,6 +823,7 @@ internal class RaftAndroidSandboxWebView(
         if (destroyed) return
         destroyed = true
         parkedForKeepAlive = false
+        webViewPaused = false
         mainFrameNavigationEpoch += 1
         shareMainHandler.removeCallbacks(speculativeLoadingTimeoutRunnable)
         cancelPendingSafeAreaColorProbes()
@@ -831,6 +887,7 @@ internal class RaftAndroidSandboxWebView(
         committedDocumentUrl = ""
         hasCommittedDocument = false
         resetNavigationChain()
+        webViewPaused = false
         val nextWebView = WebView(context)
         webView = nextWebView
         prepareWebViewProfile(nextWebView)
@@ -844,6 +901,7 @@ internal class RaftAndroidSandboxWebView(
         configureWebView(nextWebView)
         ViewCompat.requestApplyInsets(nextWebView)
         if (restoreCurrentDocument) restoreCurrentDocumentAfterRecreation(restoreUrl)
+        syncWebViewPauseState()
     }
 
     private fun restoreCurrentDocumentAfterRecreation(restoreUrl: String) {
@@ -1249,6 +1307,7 @@ internal class RaftAndroidSandboxWebView(
                                 }
                             }
                         }
+                        syncWebViewPauseState()
                         notifyUrlChange(target)
                         notifyNavigationState()
                     }
@@ -1539,6 +1598,7 @@ internal class RaftAndroidSandboxWebView(
         applyDesktopModeScale(active)
         if (!isolatedProfileUnavailable && active.url != null) {
             mainFrameLoadFailed = false
+            resumeWebViewIfEligibleForLoad()
             active.reload()
         }
     }
@@ -1674,6 +1734,7 @@ internal class RaftAndroidSandboxWebView(
                 mainFrameLoadFailed = false
                 currentProgress = 0
                 currentIsLoading = true
+                resumeWebViewIfEligibleForLoad()
                 active.reload()
             }
             RaftWebViewController.COMMAND_STOP -> {
@@ -1849,6 +1910,7 @@ internal class RaftAndroidSandboxWebView(
             val bootstrapDocumentUrl = raftInjectedJavaScriptBootstrapBaseUrl(documentUrl) ?: documentUrl
             bootstrapNavigationFence.begin(targetUrl = documentUrl)
             diagnosticsInfo("load_src bootstrap=true url=${documentUrl.formatUrlForLog()}")
+            resumeWebViewIfEligibleForLoad()
             activeWebView.loadDataWithBaseURL(
                 bootstrapDocumentUrl,
                 injectedJavaScriptBootstrapHtml(documentUrl),
@@ -1860,6 +1922,7 @@ internal class RaftAndroidSandboxWebView(
             bootstrapNavigationFence.reset()
             diagnosticsInfo("load_src bootstrap=false url=${documentUrl.formatUrlForLog()}")
             startHostNavigationChain(documentUrl)
+            resumeWebViewIfEligibleForLoad()
             loadUrlWithRaftHost(documentUrl, includeHeader = true)
         }
     }
@@ -1903,6 +1966,7 @@ internal class RaftAndroidSandboxWebView(
         currentIsLoading = true
         notifyNavigationState(force = true)
         startHostNavigationChain(target)
+        resumeWebViewIfEligibleForLoad()
         loadUrlWithRaftHost(target, includeHeader = true)
     }
 

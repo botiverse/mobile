@@ -662,6 +662,8 @@ internal class WebContainerAndroidView(
     internal val watchdogPhase: WebContainerPhase get() = watchdog.phase
     internal val isWatchdogBackgrounded: Boolean get() = watchdog.isBackgrounded
     internal val isWatchdogTickScheduled: Boolean get() = watchdogTickScheduled
+    private var webViewPaused: Boolean = false
+    internal val isWebViewPaused: Boolean get() = webViewPaused
     private val mainHandler = Handler(Looper.getMainLooper())
     private val hostScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -757,12 +759,50 @@ internal class WebContainerAndroidView(
         fullscreenController.hide()
         newWindowTransport.cancelAll()
         audioPermissionController.cancelAll()
+        if (!destroyed && !(parkedForKeepAlive && isLoadInFlight())) {
+            pauseWebViewIfActive()
+        }
         syncWatchdogLifecycle()
         super.onDetachedFromWindow()
     }
 
     private fun isWatchdogActive(): Boolean =
         !destroyed && !parkedForKeepAlive && isAttachedToWindow && lastWindowVisibility == View.VISIBLE
+
+    private fun shouldPauseWebView(): Boolean {
+        if (destroyed) return false
+        if (isWatchdogActive()) return false
+        if (parkedForKeepAlive) return !isLoadInFlight()
+        if (isAttachedToWindow) return lastWindowVisibility != View.VISIBLE
+        return webViewPaused
+    }
+
+    private fun pauseWebViewIfActive() {
+        if (destroyed || webViewPaused) return
+        webViewPaused = true
+        runCatching { webView.onPause() }
+    }
+
+    private fun resumeWebViewIfPaused() {
+        if (destroyed || !webViewPaused) return
+        webViewPaused = false
+        runCatching { webView.onResume() }
+    }
+
+    private fun resumeWebViewIfEligibleForLoad() {
+        if (!isAttachedToWindow || lastWindowVisibility == View.VISIBLE) {
+            resumeWebViewIfPaused()
+        }
+    }
+
+    private fun syncWebViewPauseState() {
+        if (destroyed) return
+        if (shouldPauseWebView()) {
+            pauseWebViewIfActive()
+        } else {
+            resumeWebViewIfPaused()
+        }
+    }
 
     private fun syncWatchdogLifecycle() {
         if (destroyed) {
@@ -776,6 +816,7 @@ internal class WebContainerAndroidView(
             watchdog.onEvent(WebContainerWatchdogEvent.Backgrounded, nowMs())
             cancelWatchdogTick()
         }
+        syncWebViewPauseState()
     }
 
     private fun scheduleWatchdogTickIfNeeded() {
@@ -820,6 +861,7 @@ internal class WebContainerAndroidView(
         if (!config.navigationPolicy.allowNavigation && !isSameDocumentIgnoringFragment(config.url.trim(), activeUrl)) {
             return false
         }
+        resumeWebViewIfPaused()
         webView.evaluateJavascript(script, null)
         return true
     }
@@ -969,6 +1011,7 @@ internal class WebContainerAndroidView(
             loadConfiguredUrl(overrideUrl = null)
         } else if (desktopModeChanged && !isolatedProfileUnavailable && webView.url != null) {
             mainFrameLoadFailed = false
+            resumeWebViewIfEligibleForLoad()
             webView.reload()
         } else if (colorSampleTriggerChanged && pagePainted) {
             if (next.safeAreaPolicy.wantsAutoPageColors) {
@@ -1051,6 +1094,7 @@ internal class WebContainerAndroidView(
         if (destroyed) return
         destroyed = true
         parkedForKeepAlive = false
+        webViewPaused = false
         advanceMainFrameNavigationEpoch()
         clearSpeculativeMainFrameLoading(stopLoadingState = false)
         jsDialogTracker.cancelActive()
@@ -1160,6 +1204,7 @@ internal class WebContainerAndroidView(
         desktopModeScaleRetryScheduled = false
         chainState.reset(clearCommitted = true)
         navigationStateRelay.reset()
+        webViewPaused = false
 
         webView = WebView(context)
         bindInitialProfileToWebView(webView, isolationScope)
@@ -1174,6 +1219,7 @@ internal class WebContainerAndroidView(
         if (loadAfterRecreate) {
             loadConfiguredUrl(overrideUrl = restoreUrl)
         }
+        syncWebViewPauseState()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -1615,6 +1661,7 @@ internal class WebContainerAndroidView(
                             WebContainerAndroidKeepAlive.onParkedLoadFinished(this@WebContainerAndroidView)
                         }
                     }
+                    syncWebViewPauseState()
                     events.onUrlChange(currentUrl)
                     notifyNavigationState()
                 }
@@ -2587,6 +2634,7 @@ internal class WebContainerAndroidView(
                     initialHop = target,
                 )
                 emitInAppBrowserNavTelemetry(action = "launch", rawUrl = target, carriesHeader = true)
+                resumeWebViewIfEligibleForLoad()
                 webView.loadUrl(target, mapOf(decision.headerName to decision.headerValue))
             }
             else -> {
@@ -2603,6 +2651,7 @@ internal class WebContainerAndroidView(
                     initialHop = target,
                 )
                 emitInAppBrowserNavTelemetry(action = "launch", rawUrl = target, carriesHeader = false)
+                resumeWebViewIfEligibleForLoad()
                 webView.loadUrl(target)
             }
         }
@@ -2637,6 +2686,7 @@ internal class WebContainerAndroidView(
                 mainFrameLoadFailed = false
                 emitInAppBrowserNavTelemetry(action = "cmd_reload", rawUrl = currentUrl)
                 startSpeculativeMainFrameLoading()
+                resumeWebViewIfEligibleForLoad()
                 webView.reload()
             }
             WebContainerCommand.Stop -> {
@@ -2682,6 +2732,7 @@ internal class WebContainerAndroidView(
                         ) {
                             startSpeculativeMainFrameLoading()
                         }
+                        resumeWebViewIfEligibleForLoad()
                         webView.loadUrl(target)
                     }
                     is WebNavigationDecision.ReissueWithHeader -> {
@@ -2693,6 +2744,7 @@ internal class WebContainerAndroidView(
                         ) {
                             startSpeculativeMainFrameLoading()
                         }
+                        resumeWebViewIfEligibleForLoad()
                         webView.loadUrl(decision.url, mapOf(decision.headerName to decision.headerValue))
                     }
                     is WebNavigationDecision.ReissueWithoutHeader -> {
@@ -2704,6 +2756,7 @@ internal class WebContainerAndroidView(
                         ) {
                             startSpeculativeMainFrameLoading()
                         }
+                        resumeWebViewIfEligibleForLoad()
                         webView.loadUrl(decision.url)
                     }
                     is WebNavigationDecision.Block -> {
