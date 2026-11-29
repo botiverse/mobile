@@ -293,4 +293,129 @@ class RaftInstalledAppOriginsCacheTest {
 
         assertEquals(listOf("second:fresh"), results)
     }
+
+    @Test
+    fun failedWarmRetriesWithBackoffUntilSuccessThenStops() = runTest {
+        var fetches = 0
+        val cache =
+            RaftInstalledAppOriginsCache(
+                fetchOrigins = {
+                    fetches += 1
+                    if (fetches < 3) {
+                        null
+                    } else {
+                        RaftInstalledAppOriginsFetchResult(
+                            origins = mapOf("https://stamp.build" to stampMatch),
+                            complete = true,
+                        )
+                    }
+                },
+                scope = backgroundScope,
+            )
+
+        cache.warm(scopeA)
+        runCurrent()
+        assertEquals(1, fetches)
+        assertEquals(RaftInstalledAppSyncLookup.NotLoaded, cache.lookupSync(scopeA, "https://stamp.build"))
+
+        // First retry fires after 2_000ms, not before.
+        advanceTimeBy(1_999L)
+        runCurrent()
+        assertEquals(1, fetches)
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(2, fetches)
+        assertEquals(RaftInstalledAppSyncLookup.NotLoaded, cache.lookupSync(scopeA, "https://stamp.build"))
+
+        // Second retry fires after 4_000ms and succeeds, populating cache & bumping revision.
+        advanceTimeBy(3_999L)
+        runCurrent()
+        assertEquals(2, fetches)
+
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(3, fetches)
+        assertEquals(
+            RaftInstalledAppSyncLookup.Matched(stampMatch, "srv-1"),
+            cache.lookupSync(scopeA, "https://stamp.build"),
+        )
+        assertEquals(1L, cache.revision.value)
+
+        // No further retries fire after success.
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertEquals(3, fetches)
+    }
+
+    @Test
+    fun exhaustedRetriesStopUntilNextManualWarmRestartsSchedule() = runTest {
+        var fetches = 0
+        val cache =
+            RaftInstalledAppOriginsCache(
+                fetchOrigins = {
+                    fetches += 1
+                    null
+                },
+                scope = backgroundScope,
+            )
+
+        cache.warm(scopeA)
+        runCurrent()
+        assertEquals(1, fetches)
+
+        for ((index, waitMs) in RAFT_INSTALLED_APP_ORIGINS_RETRY_DELAYS_MS.withIndex()) {
+            advanceTimeBy(waitMs - 1L)
+            runCurrent()
+            assertEquals(index + 1, fetches)
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(index + 2, fetches)
+        }
+        assertEquals(6, fetches)
+
+        // Exhausted: no further automatic retries fire even after a long wait.
+        advanceTimeBy(120_000L)
+        runCurrent()
+        assertEquals(6, fetches)
+
+        // A later manual warm starts the backoff schedule over from 2_000ms.
+        cache.warm(scopeA)
+        runCurrent()
+        assertEquals(7, fetches)
+        advanceTimeBy(2_000L)
+        runCurrent()
+        assertEquals(8, fetches)
+    }
+
+    @Test
+    fun dropServerAndScopeSwitchCancelPendingRetries() = runTest {
+        var fetches = 0
+        val cache =
+            RaftInstalledAppOriginsCache(
+                fetchOrigins = {
+                    fetches += 1
+                    null
+                },
+                scope = backgroundScope,
+            )
+
+        cache.warm(scopeA)
+        runCurrent()
+        assertEquals(1, fetches)
+
+        cache.dropServer("srv-1")
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertEquals(1, fetches)
+
+        cache.warm(scopeA)
+        runCurrent()
+        assertEquals(2, fetches)
+
+        cache.onAccountOrEnvironmentChanged(accountId = "acct-2", environmentKey = "prod")
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertEquals(2, fetches)
+    }
 }
