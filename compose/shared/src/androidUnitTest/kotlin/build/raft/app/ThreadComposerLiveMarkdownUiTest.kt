@@ -8,18 +8,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import build.raft.app.data.RaftAndroidSqlDatabaseContext
+import build.raft.app.data.RaftComposerSendKey
 import build.raft.app.shell.raftWindowWidth
+import build.raft.app.thread.ThreadComposerDock
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -29,6 +33,8 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w960dp-h720dp-xhdpi-keysexposed-qwerty")
 @OptIn(ExperimentalTestApi::class)
 class ThreadComposerLiveMarkdownUiTest {
+    @get:Rule
+    val activities = RobolectricComposeActivityRule()
 
     @Test
     fun flagOffStaysInactiveEvenWhenExpandedOnFinePointer() =
@@ -54,18 +60,16 @@ class ThreadComposerLiveMarkdownUiTest {
     fun flagOnExpandedFinePointerActivatesLiveMarkdownAndPreservesExactSourceBytes() =
         runRobolectricComposeUiTest {
             val events = showComposer(flagEnabled = true, finePointer = true)
+            val editor = onNode(hasSetTextAction())
             // Collapsed: live Markdown stays off.
             onNodeWithTag(ThreadComposerLiveMarkdownActiveTestTag, useUnmergedTree = true).assertDoesNotExist()
 
             // Expand: live Markdown activates.
             onNodeWithContentDescription("Expand").performClick()
             waitForIdle()
-            val editor = onNodeWithTag(ThreadComposerLiveMarkdownActiveTestTag, useUnmergedTree = true)
-            editor.assertExists()
+            onNodeWithTag(ThreadComposerLiveMarkdownActiveTestTag, useUnmergedTree = true).assertExists()
 
             // Typing Markdown keeps exact byte-for-byte source in change events.
-            editor.performClick()
-            waitForIdle()
             editor.performTextInput("a **bold** word")
             waitForIdle()
             assertEquals("a **bold** word", events.lastOrNull { it.first == "change" }?.second)
@@ -119,19 +123,20 @@ class ThreadComposerLiveMarkdownUiTest {
                         ) {
                             ThreadComposerContent(
                                 surface = surface,
-                                state =
-                                    ThreadComposerUiState(
-                                        instanceId = "live-md-ui-test",
-                                        placeholder = "Message",
-                                        enabled = true,
-                                    ),
+                                state = ThreadComposerUiState(instanceId = "live-md-ui-test"),
                                 onEvent = { action, value, _, _ -> events += action to value },
-                                onSendRequest = { ThreadComposerSendAdmission.Accepted },
                                 onKeyboardHeightChange = {},
+                                contentPaddingTop = 0.dp,
+                                contentPaddingBottom = 0.dp,
+                                composerSendKeyEnabled = true,
+                                composerSendKey = RaftComposerSendKey.Enter,
+                                hardwareKeyboardConnected = true,
+                                attachmentPreviewEnabled = true,
                             )
                         }
                     }
                 }
+                ThreadComposerSuggestionPortalHost(portal)
             }
         }
         waitForIdle()
