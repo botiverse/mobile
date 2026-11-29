@@ -6609,7 +6609,7 @@ internal class RaftBridgeModule(
                     )
 
     private suspend fun checkHandsUpdate(install: Boolean = true): Map<String, Any> {
-        val arch = handsUpdateArch()
+        val arch = handsUpdateArch(appContext)
         val updateRoute = handsUpdateRouteForRuntime(appContext)
         val deviceId = HandsDeviceId.get(appContext)
         val languageTag =
@@ -6646,8 +6646,8 @@ internal class RaftBridgeModule(
                 "SlockHandsUpdate",
                 "check status=ok mode=${updateRoute.mode} " +
                         "action=${if (install) "install" else "status"} " +
-                        "slug=${updateRoute.appSlug} channel=${updateRoute.channel} device_id=$deviceId " +
-                        "language=${languageTag} " +
+                        "slug=${updateRoute.appSlug} channel=${updateRoute.channel} arch=${arch ?: "-"} " +
+                        "device_id=$deviceId language=${languageTag} " +
                         "current=${BuildConfig.VERSION_CODE} " +
                         "latest=${response.latest?.version_code ?: response.latest_version_code ?: 0} available=$updateAvailable"
         )
@@ -6815,8 +6815,8 @@ internal class RaftBridgeModule(
         RaftAppLog.infoAlways(
                 "SlockHandsUpdate",
                 "check status=ok mode=${updateRoute.mode} action=${if (install) "install" else "status"} " +
-                        "slug=${updateRoute.appSlug} channel=${updateRoute.channel} device_id=$deviceId " +
-                        "language=$languageTag state=${decision.state.wireValue} " +
+                        "slug=${updateRoute.appSlug} channel=${updateRoute.channel} arch=${arch ?: "-"} " +
+                        "device_id=$deviceId language=$languageTag state=${decision.state.wireValue} " +
                         "current=$currentVersionCode latest=$latestVersionCode available=${decision.updateAvailable}"
         )
         if (decision.updateAvailable && latestVersionCode > 0L) {
@@ -6948,7 +6948,7 @@ internal class RaftBridgeModule(
                 handsDeltaUpdateChecker(
                         context = appContext,
                         updateRoute = updateRoute,
-                        arch = handsUpdateArch(),
+                        arch = handsUpdateArch(appContext),
                         deviceId = HandsDeviceId.get(appContext),
                         languageTag =
                                 handsUpdateLanguageTag(
@@ -10167,7 +10167,7 @@ internal class RaftBridgeModule(
                     handsDeltaUpdateChecker(
                             context = appContext,
                             updateRoute = updateRoute,
-                            arch = handsUpdateArch(),
+                            arch = handsUpdateArch(appContext),
                             deviceId = HandsDeviceId.get(appContext),
                             languageTag = null
                     )
@@ -10201,7 +10201,7 @@ internal class RaftBridgeModule(
         }
 
         /** The ABI an update is asked for; part of the Hands delta route's update authority. */
-        private fun handsUpdateArch(): String? = Build.SUPPORTED_ABIS.firstOrNull { it.isNotBlank() }
+        private fun handsUpdateArch(context: Context): String? = handsUpdateArchForRuntime(context)
 
         /**
          * The Hands delta route's [UpdateChecker] (Alpha, Preview, and Main). Every caller builds
