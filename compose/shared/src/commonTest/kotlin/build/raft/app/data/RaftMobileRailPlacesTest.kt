@@ -1819,8 +1819,8 @@ class RaftMobileRailPlacesTest {
                 appsEnabled = true,
             )
         assertEquals(listOf("app:$stampId", "home", "activity", "tasks", AppShellServerTabKey), step2Tabs)
-        // Primary built-in tab skips app:<clientId> in PR 1 so Back/landing lands on Home.
-        assertEquals("home", appShellPhonePrimaryTabKey(step2Tabs))
+        // Phase 2: an app:<clientId> in slot 0 is a true top-level destination and valid primary tab.
+        assertEquals("app:$stampId", appShellPhonePrimaryTabKey(step2Tabs))
 
         val appMap = buildMobileAppPlacesByKey(orderedWithApps)
         val phonePayloads =

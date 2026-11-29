@@ -232,5 +232,61 @@ final class RaftIosTabBarItemMappingTests: XCTestCase {
         XCTAssertNil(bar.controller.presentedViewController)
         XCTAssertEqual(platters(in: tabBar, to: bar.window), before)
     }
+
+    // MARK: - Third-party App tabs (tab_bar_apps_v0)
+
+    func testAppPlaceSpecSuppressesBadgesAndKeepsAppFlag() {
+        let appSpec = RaftIosTabBarItemSpec(
+            key: "app:11111111-1111-4111-8111-111111111111",
+            title: "Stamp",
+            systemImageName: "square.grid.2x2",
+            selectedSystemImageName: "square.grid.2x2.fill",
+            badgeValue: "7",
+            enabled: true,
+            imageAssetName: "lucide-blocks",
+            isAppPlace: true
+        )
+        XCTAssertTrue(appSpec.isAppPlace)
+        XCTAssertNil(appSpec.badgeValue)
+        XCTAssertEqual(appSpec.imageAssetName, "lucide-blocks")
+    }
+
+    func testAppTabIconRendersRoundedSquareInOriginalColorAndFallsBackWhenUnloaded() throws {
+        let appSpec = RaftIosTabBarItemSpec(
+            key: "app:11111111-1111-4111-8111-111111111111",
+            title: "Stamp",
+            systemImageName: "square.grid.2x2",
+            selectedSystemImageName: "square.grid.2x2.fill",
+            badgeValue: nil,
+            enabled: true,
+            imageAssetName: "lucide-blocks",
+            isAppPlace: true
+        )
+        let rawLogo = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48)).image { ctx in
+            UIColor.systemBlue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 48, height: 48))
+        }
+
+        let loaded = RaftIosTabIcon.images(for: appSpec, appImage: rawLogo)
+        let normal = try XCTUnwrap(loaded.normal)
+        let selected = try XCTUnwrap(loaded.selected)
+        XCTAssertEqual(normal.renderingMode, .alwaysOriginal)
+        XCTAssertEqual(selected.renderingMode, .alwaysOriginal)
+        XCTAssertEqual(normal.size, CGSize(width: RaftIosAppTabIcon.size, height: RaftIosAppTabIcon.size))
+
+        // Before the logo finishes loading, fallback symbol/asset renders instead of nil.
+        let fallback = RaftIosTabIcon.images(for: appSpec, appImage: nil)
+        XCTAssertNotNil(fallback.normal)
+    }
+
+    func testTapGateAdmitsRetapOnSelectedAppTabAcrossFreshTouches() {
+        var gate = RaftIosTabTapGate()
+        let appKey = "app:11111111-1111-4111-8111-111111111111"
+        // First tap activates the App tab; duplicate UIKit ask on the same touch is dropped.
+        XCTAssertTrue(gate.admit(key: appKey, now: 20.00, touchBeganAt: 19.95))
+        XCTAssertFalse(gate.admit(key: appKey, now: 20.01, touchBeganAt: 19.95))
+        // Re-tapping the already-selected App tab with a fresh finger-down opens its action menu.
+        XCTAssertTrue(gate.admit(key: appKey, now: 20.40, touchBeganAt: 20.38))
+    }
 }
 

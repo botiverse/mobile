@@ -5268,6 +5268,9 @@
     <string name="rail_places_more">Mais</string>
     <string name="rail_places_more_places">Mais lugares</string>
     <string name="rail_places_removed">%1$s foi removido da sua barra de navegação</string>
+    <string name="rail_places_remove">Remover da barra de navegação</string>
+    <string name="rail_places_app_details">Detalhes do app</string>
+    <string name="mobile_app_tab_back_to_home">Voltar para a página inicial de %1$s</string>
     <string name="rail_places_search_stays_first">A pesquisa fica sempre em primeiro lugar</string>
     <string name="rail_places_kept_stay_on_rail">Chat e Atividade ficam na barra de navegação</string>
     <string name="rail_places_drag_added">%1$s foi adicionado à sua barra de navegação.</string>

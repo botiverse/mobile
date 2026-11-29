@@ -5240,6 +5240,9 @@
     <string name="rail_places_more">Ещё</string>
     <string name="rail_places_more_places">Другие вкладки</string>
     <string name="rail_places_removed">Вкладка «%1$s» убрана с панели навигации</string>
+    <string name="rail_places_remove">Убрать с панели навигации</string>
+    <string name="rail_places_app_details">Сведения о приложении</string>
+    <string name="mobile_app_tab_back_to_home">Вернуться на главную страницу %1$s</string>
     <string name="rail_places_search_stays_first">Поиск всегда первый</string>
     <string name="rail_places_kept_stay_on_rail">Чат и активность всегда остаются на панели навигации</string>
     <string name="rail_places_drag_added">Вкладка «%1$s» добавлена на панель навигации.</string>

@@ -5502,6 +5502,9 @@
     <string name="rail_places_more">More</string>
     <string name="rail_places_more_places">More places</string>
     <string name="rail_places_removed">Removed %1$s from your navigation bar</string>
+    <string name="rail_places_remove">Remove from navigation bar</string>
+    <string name="rail_places_app_details">App details</string>
+    <string name="mobile_app_tab_back_to_home">Back to %1$s home page</string>
     <string name="rail_places_search_stays_first">Search stays first</string>
     <string name="rail_places_kept_stay_on_rail">Chat and Activity stay on the rail</string>
     <string name="rail_places_drag_added">Added %1$s to your navigation bar.</string>

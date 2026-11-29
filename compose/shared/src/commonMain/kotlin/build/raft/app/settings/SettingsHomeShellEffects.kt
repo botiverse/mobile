@@ -1319,6 +1319,7 @@ internal fun AppShellMobileRailPlacesEffects(
     retainedAppShellTabsState: MutableState<Set<String>>,
     userPickedTabServerIdState: MutableState<String?>,
     onSelectProgrammaticTab: (String) -> Unit,
+    mobileAppTabOverlayVisible: Boolean = false,
 ) {
     val mobileRailPlacesState by mobileRailPlacesStateState
     val accountId = readySession?.user?.id
@@ -1413,18 +1414,23 @@ internal fun AppShellMobileRailPlacesEffects(
         artifactsEnabled,
         isGuest,
         selectedTab,
+        mobileAppTabOverlayVisible,
     ) {
         if (!enabled || navRailActive) return@LaunchedEffect
         val serverId = readyServerId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         val primaryTab = appShellPhonePrimaryTabKey(activePhoneTabKeys)
         val retained = retainedAppShellSelectedTab(selectedTab)
-        val selectedUnavailable =
-            (retained == RaftAppDestination.Artifacts.id && !artifactsEnabled) ||
-                (isGuest && (retained == RaftAppDestination.Members.id || retained == RaftAppDestination.Computers.id || retained == RaftAppDestination.Apps.id))
-        if (selectedUnavailable && retained != primaryTab) {
-            latestOnSelectProgrammaticTab(primaryTab)
-            retainedAppShellTabs = retainedAppShellTabs + primaryTab
-            return@LaunchedEffect
+        if (!mobileAppTabOverlayVisible) {
+            val selectedUnavailable =
+                (retained == RaftAppDestination.Artifacts.id && !artifactsEnabled) ||
+                    (isGuest && (retained == RaftAppDestination.Members.id || retained == RaftAppDestination.Computers.id || retained == RaftAppDestination.Apps.id))
+            if (selectedUnavailable && retained != primaryTab) {
+                latestOnSelectProgrammaticTab(primaryTab)
+                if (build.raft.app.data.raftRailAppPlaceClientId(primaryTab) == null) {
+                    retainedAppShellTabs = retainedAppShellTabs + primaryTab
+                }
+                return@LaunchedEffect
+            }
         }
         if (
             build.raft.app.shell.appShellShouldApplyPhonePrimaryTabDefault(
@@ -1436,9 +1442,11 @@ internal fun AppShellMobileRailPlacesEffects(
             )
         ) {
             appliedDefaultServerId = serverId
-            if (retained != primaryTab) {
+            if (!mobileAppTabOverlayVisible && retained != primaryTab) {
                 latestOnSelectProgrammaticTab(primaryTab)
-                retainedAppShellTabs = retainedAppShellTabs + primaryTab
+                if (build.raft.app.data.raftRailAppPlaceClientId(primaryTab) == null) {
+                    retainedAppShellTabs = retainedAppShellTabs + primaryTab
+                }
             }
         }
     }

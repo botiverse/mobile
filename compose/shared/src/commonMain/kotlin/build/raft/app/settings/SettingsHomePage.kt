@@ -165,7 +165,18 @@ import build.raft.app.reduceRaftAdaptiveWorkspace
 import build.raft.app.rememberActivityArrivalVisits
 import build.raft.app.shell.rememberAppShellDesktopRailPlacesHost
 import build.raft.app.rememberAppShellHomeAssistantEntry
+import build.raft.app.shell.AppShellBuiltInContentLayer
+import build.raft.app.shell.AppShellMobileAppBackResult
+import build.raft.app.shell.AppShellMobileAppTabActionMenuHost
+import build.raft.app.shell.AppShellMobileAppTabController
+import build.raft.app.shell.AppShellMobileAppTabEffects
+import build.raft.app.shell.AppShellMobileAppTabHost
+import build.raft.app.shell.AppShellMobileAppTabShellEnv
+import build.raft.app.shell.appShellHandleMobileAppTabBack
+import build.raft.app.shell.appShellResolveMobileAppTabServerName
 import build.raft.app.shell.appShellTryOpenMobileAppTab
+import build.raft.app.shell.appShellTrySelectMobileAppTab
+import build.raft.app.shell.handleAppShellMobileAppTabTap
 import build.raft.app.shell.rememberAppShellMobilePlacesShellState
 import build.raft.app.rememberAuthRuntimeCapabilities
 import build.raft.app.rememberLiveRaftTimeContext
@@ -1828,6 +1839,7 @@ private fun RaftAppShellReadyContent(
             homeState = homeState,
             flagRevision = serverSetupFlagRevision,
         )
+    val mobileAppTabsController = remember(readySession?.user?.id) { AppShellMobileAppTabController() }
     val setupAdmissionHost =
         if (readySession != null && !readyServerId.isNullOrBlank()) {
             rememberServerSetupAdmissionHost(
@@ -2578,6 +2590,27 @@ private fun RaftAppShellReadyContent(
     ) {
         prewarmAdmissionGate.invalidate("tab_select:$nextTab")
         serverMenuState.dismiss()
+        val previousVisibleTab = mobileAppTabsController.state.activePlaceKey ?: selectedTab
+        val navRail =
+            raftAdaptiveNavRailActive(
+                desktopModeEnabled = desktopModeOnLargeScreen,
+                paneState = shellScope.adaptivePane
+            )
+        appShellTrySelectMobileAppTab(
+            nextTab = nextTab,
+            previousVisibleTab = previousVisibleTab,
+            navRail = navRail,
+            source = source,
+            currentHistory = appShellTabHistory,
+            controller = mobileAppTabsController,
+            mobilePlacesShell = mobilePlacesShell,
+            readyServerId = readyServerId,
+            bridge = bridge,
+            onRecordUserPickedServer = { userPickedTabServerIdState.value = it },
+        )?.let { updatedHistory ->
+            appShellTabHistory = updatedHistory
+            return
+        }
         val retainedTab = retainedAppShellSelectedTab(nextTab)
         if (source == AppShellTabSwitchSource.User) {
             userPickedTabServerIdState.value = readyServerId
@@ -2586,17 +2619,9 @@ private fun RaftAppShellReadyContent(
             when (source) {
                 AppShellTabSwitchSource.User ->
                     appShellTabHistory.selected(
-                        from = selectedTab,
+                        from = previousVisibleTab,
                         to = retainedTab,
-                        roots =
-                            appShellTabHistoryRoots(
-                                navRailActive =
-                                    raftAdaptiveNavRailActive(
-                                        desktopModeEnabled = desktopModeOnLargeScreen,
-                                        paneState = shellScope.adaptivePane
-                                    ),
-                                phoneTabKeys = mobilePlacesShell.activePhoneTabKeys,
-                            ),
+                        roots = appShellTabHistoryRoots(navRail, mobilePlacesShell.activePhoneTabKeys),
                     )
                 AppShellTabSwitchSource.Back -> appShellTabHistory.arrivedByBack(retainedTab)
                 AppShellTabSwitchSource.Programmatic -> AppShellTabHistory()
@@ -2604,7 +2629,7 @@ private fun RaftAppShellReadyContent(
         val nextEpoch = appShellNextChildTabSwitchEpoch(selectedTab, retainedTab, childTabSwitchEpoch)
         val direct = directChildSwitch && retainedTab in slackNavTabKeys
         bridge.log(
-            "app_shell_select_tab next=$nextTab retained=$retainedTab from=$selectedTab " +
+            "app_shell_select_tab next=$nextTab retained=$retainedTab from=$previousVisibleTab " +
                 "epoch=$childTabSwitchEpoch->$nextEpoch direct=$direct mode=single_child " +
                 "source=${source.name} history=${appShellTabHistory.tabs.size}"
         )
@@ -3417,6 +3442,31 @@ private fun RaftAppShellReadyContent(
             homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.DismissServerSwitcher))
             return true
         }
+        val backNavRail =
+            raftAdaptiveNavRailActive(
+                desktopModeEnabled = desktopModeOnLargeScreen,
+                paneState = shellScope.adaptivePane
+            )
+        when (
+            appShellHandleMobileAppTabBack(
+                controller = mobileAppTabsController,
+                backNavRail = backNavRail,
+                activePhoneTabKeys = mobilePlacesShell.activePhoneTabKeys,
+                tabHistory = appShellTabHistory,
+                bridge = bridge,
+                onSelectBackTarget = { target ->
+                    selectAppShellTab(target, directChildSwitch = true, source = AppShellTabSwitchSource.Back)
+                    if (build.raft.app.data.raftRailAppPlaceClientId(target) == null && isRetainedAppShellTab(target)) {
+                        retainedAppShellTabs = retainedAppShellTabs + target
+                    }
+                    if (target == "home") homeShellStore.dispatch(SharedHomeShellIntent.CloseSecondaryDestination)
+                },
+            )
+        ) {
+            AppShellMobileAppBackResult.Handled -> return true
+            AppShellMobileAppBackResult.ExitApp -> return false
+            AppShellMobileAppBackResult.NotApplicable -> Unit
+        }
         if (selectedTab == "members" && membersDetailSelection.value != null) {
             membersDetailSelection.value = null
             return true
@@ -3471,11 +3521,6 @@ private fun RaftAppShellReadyContent(
         }
         // A server page (Members, Settings) goes back to the page the server panel opened it
         // from, or Home after a deep link, on the phone layout; focus returns to the server tab.
-        val backNavRail =
-            raftAdaptiveNavRailActive(
-                desktopModeEnabled = desktopModeOnLargeScreen,
-                paneState = shellScope.adaptivePane
-            )
         appShellMoreChildBackTarget(
             selectedTab = selectedTab,
             navRailActive = backNavRail,
@@ -3483,7 +3528,9 @@ private fun RaftAppShellReadyContent(
             phoneTabKeys = mobilePlacesShell.activePhoneTabKeys,
         )?.let { target ->
             selectAppShellTab(target, directChildSwitch = true, source = AppShellTabSwitchSource.Back)
-            retainedAppShellTabs = retainedAppShellTabs + target
+            if (build.raft.app.data.raftRailAppPlaceClientId(target) == null) {
+                retainedAppShellTabs = retainedAppShellTabs + target
+            }
             serverTabFocusPending = true
             return true
         }
@@ -3498,7 +3545,9 @@ private fun RaftAppShellReadyContent(
                 ) ?: return false
             bridge.log("app_back_tab_history from=$selectedTab to=$target history=${appShellTabHistory.tabs.size}")
             selectAppShellTab(target, directChildSwitch = true, source = AppShellTabSwitchSource.Back)
-            if (isRetainedAppShellTab(target)) retainedAppShellTabs = retainedAppShellTabs + target
+            if (build.raft.app.data.raftRailAppPlaceClientId(target) == null && isRetainedAppShellTab(target)) {
+                retainedAppShellTabs = retainedAppShellTabs + target
+            }
             if (target == "home") homeShellStore.dispatch(SharedHomeShellIntent.CloseSecondaryDestination)
             return true
         }
@@ -3575,7 +3624,10 @@ private fun RaftAppShellReadyContent(
         searchTabQueryRequest = request
         when (target) {
             AppShellSearchHandoffTarget.SearchTab -> openSearchTab(source = "conversation_search_expand")
-            AppShellSearchHandoffTarget.RailInlineSearch -> railInlineSecondaryDestination = AppShellRailSearchKey
+            AppShellSearchHandoffTarget.RailInlineSearch -> {
+                mobileAppTabsController.deactivateToBuiltInTab()
+                railInlineSecondaryDestination = AppShellRailSearchKey
+            }
         }
         onSearchHandoffApplied()
     }
@@ -3594,7 +3646,10 @@ private fun RaftAppShellReadyContent(
         searchTabQueryRequest = RaftSearchTabQueryRequest(query.trim(), nonce = searchOverlayHandoffNonce)
         when (target) {
             AppShellSearchHandoffTarget.SearchTab -> openSearchTab(source = source)
-            AppShellSearchHandoffTarget.RailInlineSearch -> railInlineSecondaryDestination = AppShellRailSearchKey
+            AppShellSearchHandoffTarget.RailInlineSearch -> {
+                mobileAppTabsController.deactivateToBuiltInTab()
+                railInlineSecondaryDestination = AppShellRailSearchKey
+            }
         }
     }
 
@@ -4626,18 +4681,24 @@ private fun RaftAppShellReadyContent(
         val request = wideHistoryRequest ?: return@LaunchedEffect
         navigateWideHistory(request.direction, source = "host")
     }
+    val mobileAppTabState = mobileAppTabsController.state
+    val mobileAppTabOverlayVisible = mobileAppTabState.isOverlayVisible
     val showAppShellBottomTabs =
-        appShellBottomTabsVisible(
-            selectedTab = selectedTab,
-            selectedHomeDestination = selectedHomeDestination,
-            navRailActive = navRailActive,
-            phoneTabKeys = mobilePlacesShell.activePhoneTabKeys,
-        ) && !navRailActive &&
-            !appShellAdaptiveDetailCoversTabRoot(
-                desktopModeOnLargeScreen = desktopModeOnLargeScreen,
-                selectedTab = selectedTab,
-                presentation = adaptiveWorkspaceState?.presentation,
+        !navRailActive && (
+            mobileAppTabOverlayVisible || (
+                appShellBottomTabsVisible(
+                    selectedTab = selectedTab,
+                    selectedHomeDestination = selectedHomeDestination,
+                    navRailActive = navRailActive,
+                    phoneTabKeys = mobilePlacesShell.activePhoneTabKeys,
+                ) &&
+                    !appShellAdaptiveDetailCoversTabRoot(
+                        desktopModeOnLargeScreen = desktopModeOnLargeScreen,
+                        selectedTab = selectedTab,
+                        presentation = adaptiveWorkspaceState?.presentation,
+                    )
             )
+        )
     // Every navigation surface's labels come from its destinations (RaftAppDestinations.kt).
     val phoneNavLabels = raftNavLabels(RaftNavPresentation.PhoneBar)
     val railNavLabels = raftNavLabels(RaftNavPresentation.Rail)
@@ -4788,42 +4849,31 @@ private fun RaftAppShellReadyContent(
     )
     val serverTabAccessibilityLabel =
         serverMenuModel?.let { stringResource(Res.string.server_tab_a11y_label, it.currentServer.name) }
-    val appShellBottomTabItems = remember(
-        selectedTab,
-        homeTabLabel,
-        tasksTabLabel,
-        activityTabLabel,
-        searchTabLabel,
-        moreTabLabel,
-        railNavLabels,
-        activityTabUnreadCount,
-        moreAttention,
-        serverMenuModel,
-        serverTabAccessibilityLabel,
-        mobilePlacesShell.activePhoneTabKeys,
-        mobilePlacesShell.appPlacesByKey,
-        mobilePlacesShell.resolveAppIconUrl,
-    ) {
-        appShellPhoneBottomTabs(
+    val mobileAppTabEnv =
+        AppShellMobileAppTabShellEnv(
+            controller = mobileAppTabsController,
+            mobilePlacesShell = mobilePlacesShell,
+            sharedStores = sharedStores,
+            storeScope = storeScope,
+            pager = pager,
+            bridge = bridge,
+            linkNavigator = linkNavigator,
+            accountId = readySession?.user?.id,
+            serverId = readyServerId,
+            serverName = appShellResolveMobileAppTabServerName(serverMenuModel, readySession, readyServerId),
+        )
+    val appShellBottomTabItems =
+        rememberAppShellPhoneBottomTabItems(
             selectedTab = selectedTab,
-            homeLabel = homeTabLabel,
-            activityLabel = activityTabLabel,
-            searchLabel = searchTabLabel,
-            tasksLabel = tasksTabLabel,
-            moreLabel = moreTabLabel,
+            phoneNavLabels = phoneNavLabels,
+            railNavLabels = railNavLabels,
             activityUnreadCount = activityTabUnreadCount,
             moreAttention = moreAttention,
-            serverTab = serverMenuModel,
+            serverMenuModel = serverMenuModel,
             serverTabAccessibilityLabel = serverTabAccessibilityLabel,
-            orderedTabKeys = mobilePlacesShell.activePhoneTabKeys,
-            artifactsLabel = railNavLabels.getValue(RaftAppDestination.Artifacts.id),
-            membersLabel = railNavLabels.getValue(RaftAppDestination.Members.id),
-            computersLabel = railNavLabels.getValue(RaftAppDestination.Computers.id),
-            appsLabel = railNavLabels.getValue(RaftAppDestination.Apps.id),
-            appPlacesByKey = mobilePlacesShell.appPlacesByKey,
-            resolveAppIconUrl = mobilePlacesShell.resolveAppIconUrl,
+            mobilePlacesShell = mobilePlacesShell,
+            mobileAppTabState = mobileAppTabState,
         )
-    }
     // The wide rail keeps the web LeftRail entries (Direction A, #proj-mobile 10-30): Chat,
     // Activity, Tasks, Members, Computers, Apps; Members is a rail root there.
     val appShellRailTabItems = remember(selectedTab, railInlineSecondaryDestination, railNavLabels, activityTabUnreadCount, moreAttention, serverMenuArtifactsShown, railAssistantShown) {
@@ -4889,6 +4939,16 @@ private fun RaftAppShellReadyContent(
         retainedAppShellTabsState = retainedAppShellTabsState,
         userPickedTabServerIdState = userPickedTabServerIdState,
         onSelectProgrammaticTab = { tab -> selectAppShellTab(tab, directChildSwitch = true) },
+        mobileAppTabOverlayVisible = mobileAppTabOverlayVisible,
+    )
+    AppShellMobileAppTabEffects(
+        env = mobileAppTabEnv,
+        navRailActive = navRailActive,
+        showBottomTabs = showAppShellBottomTabs,
+        serverMenuOpen = serverMenuState.open,
+        onSelectFallbackAfterMovedOffPhoneBar = { nextPrimary ->
+            selectAppShellTab(nextPrimary, directChildSwitch = true)
+        },
     )
     var railPlacesEditOpen by remember { mutableStateOf(false) }
     var unavailableRailApp by remember { mutableStateOf<RaftUnavailableRailApp?>(null) }
@@ -5194,19 +5254,22 @@ private fun RaftAppShellReadyContent(
     val onAppShellTabSelected: (String) -> Unit = onBottomTabSelected@{
                 prewarmAdmissionGate.invalidate("bottom_tab_tap:$it")
                 val nextTab = retainedAppShellSelectedTab(it)
-                when (appShellBottomTabTapAction(selectedTab = selectedTab, tappedTab = nextTab)) {
-                    AppShellBottomTabTapAction.ScrollCurrentToTop -> {
-                        tabScrollToTopRequests = tabScrollToTopRequests.request(nextTab)
-                        return@onBottomTabSelected
+                val leavingMobileAppOverlay = mobileAppTabsController.state.isOverlayVisible
+                if (!leavingMobileAppOverlay) {
+                    when (appShellBottomTabTapAction(selectedTab = selectedTab, tappedTab = nextTab)) {
+                        AppShellBottomTabTapAction.ScrollCurrentToTop -> {
+                            tabScrollToTopRequests = tabScrollToTopRequests.request(nextTab)
+                            return@onBottomTabSelected
+                        }
+                        AppShellBottomTabTapAction.FocusSearchField -> {
+                            searchTabFocusInputRequest += 1
+                            return@onBottomTabSelected
+                        }
+                        AppShellBottomTabTapAction.Ignore -> return@onBottomTabSelected
+                        AppShellBottomTabTapAction.Select -> Unit
                     }
-                    AppShellBottomTabTapAction.FocusSearchField -> {
-                        searchTabFocusInputRequest += 1
-                        return@onBottomTabSelected
-                    }
-                    AppShellBottomTabTapAction.Ignore -> return@onBottomTabSelected
-                    AppShellBottomTabTapAction.Select -> Unit
+                    if (!shouldHandleAppShellTabSelection(selectedTab, nextTab)) return@onBottomTabSelected
                 }
-                if (!shouldHandleAppShellTabSelection(selectedTab, nextTab)) return@onBottomTabSelected
                 if (shouldDismissKeyboardOnAppShellTabSwitch(nextTab)) {
                     dismissAppShellKeyboard()
                 }
@@ -5254,6 +5317,7 @@ private fun RaftAppShellReadyContent(
         val current = serverMenuModel?.currentServer?.id.orEmpty()
         val plan = appShellServerMenuSwitchPlan(current, serverId, selectedTab) ?: return
         if (openServerInSeparateWindowIfEnabled(plan.serverId, source = "server_menu", keepTab = plan.tab)) return
+        mobileAppTabsController.clearAll()
         val homeServerId = appShellHomeListServerId(renderedServerId = renderedHomeServerId, readyServerId = readyServerId)
         pendingHomeServerSwitchId = plan.serverId.takeIf { it != homeServerId }
         observedHomeServerSwitchId = null
@@ -5323,9 +5387,10 @@ private fun RaftAppShellReadyContent(
     fun openServerMenuEntry(entry: RaftServerMenuEntry) {
         serverMenuState.dismiss()
         prewarmAdmissionGate.invalidate("server_menu_open:${entry.key}")
-        bridge.log("app_shell_server_menu_open row=${entry.key} from=$selectedTab")
+        val visibleOriginTab = mobileAppTabsController.state.activePlaceKey ?: selectedTab
+        bridge.log("app_shell_server_menu_open row=${entry.key} from=$visibleOriginTab")
         if (!navRailActive) {
-            serverPageOrigin = appShellServerPageOrigin(selectedTab, serverPageOrigin, mobilePlacesShell.activePhoneTabKeys)
+            serverPageOrigin = appShellServerPageOrigin(visibleOriginTab, serverPageOrigin, mobilePlacesShell.activePhoneTabKeys)
         }
         when (entry) {
             RaftServerMenuEntry.Home -> {
@@ -5475,6 +5540,7 @@ private fun RaftAppShellReadyContent(
             if (key == SettingsDestinationConnectedApps) {
                 // Settings › Applications was removed (botiverse/slock#17260); route links directly
                 // to the rail's Apps destination (`/s/<slug>/apps`) rather than into Settings.
+                mobileAppTabsController.deactivateToBuiltInTab()
                 railInlineSecondaryDestination = AppShellRailAppsKey
             } else {
                 railInlineSecondaryDestination = null
@@ -5751,31 +5817,42 @@ private fun RaftAppShellReadyContent(
             // The rail's Search: the inline Search over the current tab.
             serverMenuState.dismiss()
             appShellTopBar.bellOpen.value = false
+            mobileAppTabsController.deactivateToBuiltInTab()
             RaftProductEvents.navEntrySelected(
                 destination = appShellNavDestination(AppShellRailSearchKey),
                 surface = RaftNavSurface.Rail,
-                wasActive = railInlineSecondaryDestination == AppShellRailSearchKey,
+                wasActive = !mobileAppTabOverlayVisible && railInlineSecondaryDestination == AppShellRailSearchKey,
             )
-            if (railInlineSecondaryDestination == AppShellRailSearchKey) railInlineSearchFocusRequest += 1
+            if (!mobileAppTabOverlayVisible && railInlineSecondaryDestination == AppShellRailSearchKey) {
+                railInlineSearchFocusRequest += 1
+            }
             railInlineSecondaryDestination = AppShellRailSearchKey
             bridge.log("app_shell_rail_secondary_open destination=search from=rail")
         } else {
             railHelpOpen = false
             if (
                 useNativeMobileRailPlaces &&
-                appShellTryOpenMobileAppTab(
+                handleAppShellMobileAppTabTap(
                     key = key,
-                    mobilePlacesShell = mobilePlacesShell,
-                    sharedStores = sharedStores,
-                    accountId = readySession?.user?.id,
-                    serverId = readyServerId,
-                    linkNavigator = linkNavigator,
-                    log = { bridge.log(it) },
+                    env = mobileAppTabEnv,
+                    dismissServerMenu = {
+                        serverMenuState.dismiss()
+                        appShellTopBar.bellOpen.value = false
+                    },
+                    dismissKeyboard = dismissAppShellKeyboard,
+                    onBeforeActivateAppTab = { canonicalKey ->
+                        userPickedTabServerIdState.value = readyServerId
+                        appShellTabHistory =
+                            appShellTabHistory.selected(
+                                from = mobileAppTabsController.state.activePlaceKey ?: selectedTab,
+                                to = canonicalKey,
+                                roots = appShellTabHistoryRoots(navRailActive, mobilePlacesShell.activePhoneTabKeys),
+                            )
+                        railInlineSecondaryDestination = null
+                    },
                     source = "tablet_rail",
                 )
             ) {
-                serverMenuState.dismiss()
-                appShellTopBar.bellOpen.value = false
                 return@onSelectRailItem
             }
             val railAppClientId =
@@ -5834,6 +5911,7 @@ private fun RaftAppShellReadyContent(
                                 build.raft.app.data.raftComputerAttentionMarkSeen(computerAttentionSeen, currentComputerAttention)
                             )
                         }
+                        mobileAppTabsController.deactivateToBuiltInTab()
                         railInlineSecondaryDestination = inlinePage
                     }
                 } else {
@@ -5844,7 +5922,8 @@ private fun RaftAppShellReadyContent(
                         destination = appShellNavDestination(key),
                         surface = RaftNavSurface.Rail,
                         wasActive =
-                            railInlineSecondaryDestination == null &&
+                            !mobileAppTabOverlayVisible &&
+                                railInlineSecondaryDestination == null &&
                                 retainedAppShellSelectedTab(selectedTab) == key,
                     )
                     // Tapping a real rail item dismisses the inline secondary destination
@@ -5970,9 +6049,16 @@ private fun RaftAppShellReadyContent(
                 if (mobilePlacesShell.enabled && !mobilePlacesShell.isDesktopHost && raftPlatformIsAndroid() && serverMenuModel != null) {
                     { key ->
                         if (key != AppShellServerTabKey) {
-                            bridge.log("app_shell_bottom_tab_long_press_edit key=$key")
-                            serverMenuInitialEditMode = true
-                            serverMenuState.show()
+                            if (mobilePlacesShell.appsEnabled && build.raft.app.data.raftRailAppPlaceClientId(key) != null) {
+                                serverMenuState.dismiss()
+                                bridge.log("app_shell_mobile_app_tab_long_press_menu key=$key")
+                                mobileAppTabsController.openActionMenu(key)
+                            } else {
+                                mobileAppTabsController.dismissActionMenu()
+                                bridge.log("app_shell_bottom_tab_long_press_edit key=$key")
+                                serverMenuInitialEditMode = true
+                                serverMenuState.show()
+                            }
                         }
                     }
                 } else {
@@ -5981,6 +6067,7 @@ private fun RaftAppShellReadyContent(
             onBottomTabSelected = { key ->
                 if (key == AppShellServerTabKey && serverMenuModel != null) {
                     // The server tab opens the server panel, not a page (also the iOS system bar's tap).
+                    mobileAppTabsController.dismissActionMenu()
                     bridge.log("app_shell_server_menu_toggle open=${!serverMenuState.open}")
                     serverMenuInitialEditMode = false
                     serverMenuState.toggle()
@@ -5988,14 +6075,28 @@ private fun RaftAppShellReadyContent(
                 }
                 serverMenuState.dismiss()
                 if (
-                    appShellTryOpenMobileAppTab(
+                    handleAppShellMobileAppTabTap(
                         key = key,
-                        mobilePlacesShell = mobilePlacesShell,
-                        sharedStores = sharedStores,
-                        accountId = readySession?.user?.id,
-                        serverId = readyServerId,
-                        linkNavigator = linkNavigator,
-                        log = { bridge.log(it) },
+                        env = mobileAppTabEnv,
+                        dismissServerMenu = { serverMenuState.dismiss() },
+                        dismissKeyboard = dismissAppShellKeyboard,
+                        onBeforeActivateAppTab = { canonicalKey ->
+                            val fromTab = mobileAppTabsController.state.activePlaceKey ?: selectedTab
+                            userPickedTabServerIdState.value = readyServerId
+                            appShellTabHistory =
+                                appShellTabHistory.selected(
+                                    from = fromTab,
+                                    to = canonicalKey,
+                                    roots = appShellTabHistoryRoots(navRailActive, mobilePlacesShell.activePhoneTabKeys),
+                                )
+                            if (fromTab == "home") {
+                                homeFocusLossDismissEpoch += 1
+                                serverDrawerProgrammaticCloseFence?.invoke("bottom_tab")
+                                homeShellStore.dispatch(
+                                    SharedHomeShellIntent.Home(SharedHomeIntent.DismissServerSwitcher)
+                                )
+                            }
+                        },
                         source = "bottom_bar",
                     )
                 ) {
@@ -6004,7 +6105,13 @@ private fun RaftAppShellReadyContent(
                 RaftProductEvents.navEntrySelected(
                     destination = appShellNavDestination(key),
                     surface = RaftNavSurface.MobileTabBar,
-                    wasActive = appShellPhoneBottomBarSelectedKey(selectedTab, mobilePlacesShell.activePhoneTabKeys) == key,
+                    wasActive =
+                        appShellPhoneBottomBarSelectedKey(
+                            selectedTab = selectedTab,
+                            phoneTabKeys = mobilePlacesShell.activePhoneTabKeys,
+                            activeAppTabKey = mobileAppTabState.activePlaceKey,
+                            clearSelection = mobileAppTabState.unavailableApp != null,
+                        ) == key,
                 )
                 onAppShellTabSelected(key)
             },
@@ -6036,10 +6143,22 @@ private fun RaftAppShellReadyContent(
                         // web LeftRail footer: Help, then Settings. Computers has its own entry and
                         // dot now, so Settings dots only for an app update (Settings > About).
                         val railBottomItems =
-                            remember(railNavLabels, selectedTab, railInlineSecondaryDestination, moreAttention, railHelpOpen) {
+                            remember(
+                                railNavLabels,
+                                selectedTab,
+                                railInlineSecondaryDestination,
+                                moreAttention,
+                                railHelpOpen,
+                                mobileAppTabOverlayVisible,
+                            ) {
                                 appShellRailFooterTabs(
-                                    // An inline page (Computers, Apps) is the selection: Settings is not.
-                                    selectedTab = if (appShellRailInlinePageRailId(railInlineSecondaryDestination) != null) "" else selectedTab,
+                                    // An inline page (Computers, Apps) or active App tab is the selection: Settings is not.
+                                    selectedTab =
+                                        if (mobileAppTabOverlayVisible || appShellRailInlinePageRailId(railInlineSecondaryDestination) != null) {
+                                            ""
+                                        } else {
+                                            selectedTab
+                                        },
                                     labelFor = { key -> railNavLabels[key] ?: key },
                                     helpOpen = railHelpOpen,
                                     moreAttention = moreAttention,
@@ -6060,6 +6179,8 @@ private fun RaftAppShellReadyContent(
                                     icon?.let { build.raft.app.data.resolveAppLinkIconUrl(it, sharedStores.apiEnvironmentStore.current().apiBaseUrl) }
                                 },
                                 appsEnabled = mobilePlacesShell.appsEnabled,
+                                activeAppTabKey = mobileAppTabState.activePlaceKey,
+                                clearSelection = mobileAppTabState.unavailableApp != null,
                             )
                         if (railWithoutTopBar) {
                             // Without the top bar the system's side column holds the history's Back.
@@ -6297,6 +6418,16 @@ private fun RaftAppShellReadyContent(
                             onDismiss = { unavailableRailApp = null },
                             onGoToApps = { railInlineSecondaryDestination = AppShellRailAppsKey },
                         )
+                        if (useNativeMobileRailPlaces) {
+                            AppShellMobileAppTabActionMenuHost(
+                                env = mobileAppTabEnv,
+                                navRailActive = true,
+                                bottomInset = shellScope.bottomSafeArea,
+                                topInset = if (railWithoutTopBar) shellScope.topSafeArea else raftAppShellTopBarMenuTopInset(shellScope.topSafeArea),
+                                onSwitchToTab = { nextTab -> selectAppShellTab(nextTab, directChildSwitch = true) },
+                                onEditNavigationBar = {},
+                            )
+                        }
                     }
                 } else {
                     null
@@ -6305,7 +6436,25 @@ private fun RaftAppShellReadyContent(
                     // The wide top bar clears the status bar: the pages under it start at its seam.
                     @Suppress("NAME_SHADOWING")
                     val shellScope = if (navRailActive && !railWithoutTopBar) shellScope.copy(topSafeArea = 0.dp) else shellScope
-                    if (!navRailActive && showAppShellBottomTabs) serverMenuOverlay(false)
+                    if (!navRailActive && showAppShellBottomTabs) {
+                        serverMenuOverlay(false)
+                        AppShellMobileAppTabActionMenuHost(
+                            env = mobileAppTabEnv,
+                            navRailActive = false,
+                            bottomInset =
+                                if (shellScope.bottomTabBarOverlaysContent) {
+                                    shellScope.bottomTabBarContentInset - RaftAppSpacing.Lg
+                                } else {
+                                    0.dp
+                                },
+                            topInset = shellScope.topSafeArea,
+                            onSwitchToTab = { nextTab -> selectAppShellTab(nextTab, directChildSwitch = true) },
+                            onEditNavigationBar = {
+                                serverMenuInitialEditMode = true
+                                serverMenuState.show()
+                            },
+                        )
+                    }
                     RaftShellKeyboardShortcutsDialogHost(
                         open = railKeyboardShortcutsOpen,
                         apple = shortcutsUseCommand,
@@ -7577,7 +7726,9 @@ private fun RaftAppShellReadyContent(
                         appShellMoreChildBackTarget(selectedTab, navRailActive, serverPageOrigin, mobilePlacesShell.activePhoneTabKeys)?.let { target ->
                             {
                                 selectAppShellTab(target, directChildSwitch = true, source = AppShellTabSwitchSource.Back)
-                                retainedAppShellTabs = retainedAppShellTabs + target
+                                if (build.raft.app.data.raftRailAppPlaceClientId(target) == null) {
+                                    retainedAppShellTabs = retainedAppShellTabs + target
+                                }
                                 serverTabFocusPending = true
                             }
                         }
@@ -7953,6 +8104,8 @@ private fun RaftAppShellReadyContent(
                             AppShellRailDraftsKey -> HomeDestinationDrafts
                             else -> null
                         }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                    AppShellBuiltInContentLayer(visible = !mobileAppTabOverlayVisible) {
                     if (railInlineDestination != null) {
                         val searchListPane: @Composable (Boolean) -> Unit = { listActive ->
                             HomeSecondaryRouterContent(
@@ -8067,6 +8220,24 @@ private fun RaftAppShellReadyContent(
                             }
                         }
                     }
+                    }
+                    }
+                    AppShellMobileAppTabHost(
+                        env = mobileAppTabEnv,
+                        pageVisible = pageVisible,
+                        showBottomTabs = showAppShellBottomTabs,
+                        bottomTabBarOverlaysContent = shellScope.bottomTabBarOverlaysContent,
+                        webViewBottomInset = shellScope.embeddedChildBottomInset(showAppShellBottomTabs),
+                        onGoToApps = {
+                            mobileAppTabsController.deactivateToBuiltInTab()
+                            when {
+                                navRailActive -> railInlineSecondaryDestination = AppShellRailAppsKey
+                                RaftAppDestination.Apps.id in mobilePlacesShell.activePhoneTabKeys ->
+                                    selectAppShellTab(RaftAppDestination.Apps.id, directChildSwitch = true, source = AppShellTabSwitchSource.User)
+                                else -> pager.openSettingsMarketplacePage(storeScope)
+                            }
+                        },
+                    )
                     }
             Box(modifier = Modifier.fillMaxSize()) {
                 if (createChannelDialogOpen) {

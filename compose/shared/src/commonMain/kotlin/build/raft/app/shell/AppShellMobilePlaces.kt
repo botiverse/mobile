@@ -504,12 +504,12 @@ internal fun appShellDynamicPhoneTabKeys(
 }
 
 /**
- * First (primary) top-level built-in destination on the phone bottom bar: `"home"` when flag is
- * OFF or default order is active, otherwise the first built-in place tab in [phoneTabKeys]
- * (skipping `more` and `app:<clientId>` keys until top-level App tab rendering lands in PR 2).
+ * First (primary) top-level destination on the phone bottom bar: `"home"` when flag is OFF or
+ * default order is active, otherwise the first place tab in [phoneTabKeys] (skipping `more`),
+ * including an `app:<clientId>` tab when `tab_bar_apps_v0` is ON.
  */
 internal fun appShellPhonePrimaryTabKey(phoneTabKeys: List<String> = AppShellPhoneBottomBarKeys): String =
-    phoneTabKeys.firstOrNull { it != AppShellServerTabKey && raftRailAppPlaceClientId(it) == null }
+    phoneTabKeys.firstOrNull { it != AppShellServerTabKey }
         ?: RaftAppDestination.Chat.id
 
 /**
@@ -954,9 +954,11 @@ internal fun appShellResolvedRailItems(
     railTabOrder: List<String>,
     resolveIconUrl: (String?) -> String?,
     appsEnabled: Boolean = false,
+    activeAppTabKey: String? = null,
+    clearSelection: Boolean = false,
 ): List<RaftBottomTabItemPayload> {
     if (useNativeMobileRailPlaces) {
-        val searchOpen = railInlineSecondaryDestination == AppShellRailSearchKey
+        val searchOpen = !clearSelection && activeAppTabKey == null && railInlineSecondaryDestination == AppShellRailSearchKey
         val searchItem =
             RaftBottomTabItemPayload(
                 key = AppShellRailSearchKey,
@@ -974,10 +976,15 @@ internal fun appShellResolvedRailItems(
                 appsEnabled = appsEnabled,
                 resolveIconUrl = resolveIconUrl,
             )
-        return if (searchOpen) {
-            projected.map { if (it.key == AppShellRailSearchKey) it else it.copy(selected = false) }
-        } else {
-            projected
+        return when {
+            clearSelection -> projected.map { it.copy(selected = false) }
+            activeAppTabKey != null -> {
+                val canonicalActive =
+                    raftRailAppPlaceClientId(activeAppTabKey)?.let { "$RaftRailAppPlacePrefix$it" } ?: activeAppTabKey
+                projected.map { it.copy(selected = it.key == canonicalActive) }
+            }
+            searchOpen -> projected.map { if (it.key == AppShellRailSearchKey) it else it.copy(selected = false) }
+            else -> projected
         }
     }
     return desktopRailPlacesSnapshot?.let { placesSnapshot ->
