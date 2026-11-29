@@ -4934,6 +4934,7 @@
     <string name="agent_migration_target_no_matches">没有匹配项</string>
     <string name="agent_migration_target_memory_used">内存已用 %1$s</string>
     <string name="agent_migration_target_disk_used">磁盘已用 %1$s</string>
+    <string name="agent_migration_target_disk_low">磁盘空间不足：剩余 %1$s</string>
     <string name="agent_migration_target_agents_title">Agent</string>
     <string name="agent_migration_target_agents_none">没有 Agent</string>
     <string name="agent_migration_target_agents_one">%1$s 个 Agent</string>
@@ -5140,6 +5141,9 @@
     <string name="agent_migration_error_manifest_too_large_with_paths">工作区里的文件和文件夹太多，无法迁移。大部分位于：%1$s。请让 Agent 删除不再需要的目录，或把它们写进 .raftmigrateignore，然后重试。</string>
     <string name="agent_migration_error_insufficient_disk_with_sizes">目标计算机需要 %1$s 空闲空间来暂存并安装本次迁移，但当前只有 %2$s 可用。请释放磁盘空间后重试。</string>
     <string name="agent_migration_error_insufficient_disk">目标计算机没有足够的空闲磁盘空间来暂存并安装本次迁移。请释放磁盘空间后重试。</string>
+    <string name="agent_migration_error_target_disk_full">目标计算机的空闲磁盘空间不够完成本次迁移，也不够 agent 之后在那里继续工作。请先释放它的磁盘空间，或选择另一台计算机。</string>
+    <string name="agent_migration_error_target_disk_full_with_sizes">目标计算机只有 %1$s 空闲空间，但本次迁移至少需要 %2$s：工作区本身，加上 agent 继续工作所需的空间。请先释放它的磁盘空间，或选择另一台计算机。</string>
+    <string name="agent_migration_error_target_disk_full_named">%1$s 只有 %2$s 空闲空间，但本次迁移至少需要 %3$s：工作区本身，加上 agent 继续工作所需的空间。请先释放 %1$s 的磁盘空间，或选择另一台计算机。</string>
     <string name="agent_migration_error_key_path_unreadable">源电脑没有权限读取 MEMORY.md 或 notes/，这两项必须随 agent 一起迁移，所以迁移已停止，没有移动任何内容。请修正文件权限后重新开始迁移。</string>
     <string name="agent_migration_abort_prep_deadline">源计算机上的工作区准备在截止时间前停止了进展。请确认源计算机在线，然后重试。</string>
     <string name="agent_migration_abort_transfer_deadline">工作区传输未能在截止时间前完成。请确认两台计算机保持在线、且目标有足够空闲磁盘空间，然后重试。</string>

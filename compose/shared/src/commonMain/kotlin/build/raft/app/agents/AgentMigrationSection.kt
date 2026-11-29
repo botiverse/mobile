@@ -1308,12 +1308,12 @@ internal fun ColumnScope.AgentMigrationStartForm(
             }
         }
         state.startError?.let { error ->
-            val selectedTargetName = targets.firstOrNull { it.id == selected }?.name
+            val targetName = targets.firstOrNull { it.id == (error.targetMachineId ?: selected) }?.name
             val sourceName = inputs.computers.firstOrNull { it.id == inputs.sourceMachineId }?.name
             AgentMigrationActionErrorBanner(
                 error = error,
                 context = MigrationErrorContext.Start,
-                targetComputerName = selectedTargetName,
+                targetComputerName = targetName,
                 sourceComputerName = sourceName,
             )
         }

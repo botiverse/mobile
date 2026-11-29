@@ -4729,6 +4729,7 @@
     <string name="agent_migration_target_no_matches">Nenhum resultado</string>
     <string name="agent_migration_target_memory_used">RAM: %1$s usada</string>
     <string name="agent_migration_target_disk_used">Disco: %1$s usado</string>
+    <string name="agent_migration_target_disk_low">Pouco espaço: %1$s livres</string>
     <string name="agent_migration_target_agents_title">Agentes</string>
     <string name="agent_migration_target_agents_none">Nenhum agente</string>
     <string name="agent_migration_target_agents_one">%1$s agente</string>
@@ -4935,6 +4936,9 @@
     <string name="agent_migration_error_manifest_too_large_with_paths">O espaço de trabalho tem arquivos e pastas demais para migrar. A maioria está em %1$s. Peça ao agente para excluir as pastas de que não precisa mais ou listá-las no .raftmigrateignore e tente novamente.</string>
     <string name="agent_migration_error_insufficient_disk_with_sizes">O computador de destino precisa de %1$s livres para preparar e instalar esta migração, mas só há %2$s disponíveis. Libere espaço em disco e tente novamente.</string>
     <string name="agent_migration_error_insufficient_disk">O computador de destino não tem espaço livre em disco suficiente para preparar e instalar esta migração. Libere espaço em disco e tente novamente.</string>
+    <string name="agent_migration_error_target_disk_full">O computador de destino não tem espaço livre em disco suficiente para esta migração e para o agente continuar trabalhando nele. Libere espaço em disco ou escolha outro computador.</string>
+    <string name="agent_migration_error_target_disk_full_with_sizes">O computador de destino tem %1$s livres, mas esta migração precisa de pelo menos %2$s: o espaço de trabalho mais margem para o agente continuar trabalhando. Libere espaço em disco ou escolha outro computador.</string>
+    <string name="agent_migration_error_target_disk_full_named">%1$s tem %2$s livres, mas esta migração precisa de pelo menos %3$s: o espaço de trabalho mais margem para o agente continuar trabalhando. Libere espaço em %1$s ou escolha outro computador.</string>
     <string name="agent_migration_error_key_path_unreadable">O computador de origem não tem permissão para ler MEMORY.md ou notes/, que sempre são movidos com o agente, então a migração parou. Nada foi movido. Corrija as permissões dos arquivos e inicie a migração de novo.</string>
     <string name="agent_migration_abort_prep_deadline">A preparação do espaço de trabalho no computador de origem parou de avançar antes do prazo. Verifique se o computador de origem está online e tente novamente.</string>
     <string name="agent_migration_abort_transfer_deadline">A transferência do espaço de trabalho não terminou dentro do prazo. Verifique se os dois computadores continuam online e se o destino tem espaço livre em disco suficiente, depois tente novamente.</string>

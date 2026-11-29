@@ -4729,6 +4729,7 @@
     <string name="agent_migration_target_no_matches">Нет совпадений</string>
     <string name="agent_migration_target_memory_used">ОЗУ: занято %1$s</string>
     <string name="agent_migration_target_disk_used">Диск: занято %1$s</string>
+    <string name="agent_migration_target_disk_low">Мало места: свободно %1$s</string>
     <string name="agent_migration_target_agents_title">Агенты</string>
     <string name="agent_migration_target_agents_none">Нет агентов</string>
     <string name="agent_migration_target_agents_one">%1$s агент</string>
@@ -4935,6 +4936,9 @@
     <string name="agent_migration_error_manifest_too_large_with_paths">В рабочем пространстве слишком много файлов и папок для переноса. Больше всего их здесь: %1$s. Попросите агента удалить ненужные папки или добавить их в .raftmigrateignore, затем попробуйте ещё раз.</string>
     <string name="agent_migration_error_insufficient_disk_with_sizes">Целевому компьютеру нужно %1$s свободного места для подготовки и установки переноса, а доступно только %2$s. Освободите место на диске и попробуйте ещё раз.</string>
     <string name="agent_migration_error_insufficient_disk">На целевом компьютере недостаточно свободного места на диске для подготовки и установки переноса. Освободите место и попробуйте ещё раз.</string>
+    <string name="agent_migration_error_target_disk_full">На целевом компьютере недостаточно свободного места на диске для переноса и для дальнейшей работы агента. Освободите место на диске или выберите другой компьютер.</string>
+    <string name="agent_migration_error_target_disk_full_with_sizes">На целевом компьютере свободно %1$s, а для переноса нужно не меньше %2$s: рабочая область и запас, чтобы агент мог продолжать работу. Освободите место на диске или выберите другой компьютер.</string>
+    <string name="agent_migration_error_target_disk_full_named">На %1$s свободно %2$s, а для переноса нужно не меньше %3$s: рабочая область и запас, чтобы агент мог продолжать работу. Освободите место на %1$s или выберите другой компьютер.</string>
     <string name="agent_migration_error_key_path_unreadable">У исходного компьютера нет прав на чтение MEMORY.md или notes/, которые всегда переносятся вместе с агентом, поэтому миграция остановлена. Ничего не перенесено. Исправьте права доступа к файлам и запустите миграцию снова.</string>
     <string name="agent_migration_abort_prep_deadline">Подготовка рабочего пространства на исходном компьютере перестала продвигаться и не завершилась в срок. Убедитесь, что исходный компьютер в сети, и попробуйте ещё раз.</string>
     <string name="agent_migration_abort_transfer_deadline">Передача рабочего пространства не завершилась в срок. Убедитесь, что оба компьютера остаются в сети, а на целевом достаточно свободного места на диске, затем попробуйте ещё раз.</string>

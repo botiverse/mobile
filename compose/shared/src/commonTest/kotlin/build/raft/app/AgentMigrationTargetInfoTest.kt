@@ -54,4 +54,40 @@ class AgentMigrationTargetInfoTest {
         assertEquals(AgentMigrationDurationUnit.Days to 2, agentMigrationOfflineDuration("2026-10-21T12:00:00.000Z", now))
         assertEquals(null, agentMigrationOfflineDuration(null, now))
     }
+
+    @Test
+    fun lowDiskReplacesDiskPercentWithWarningAndOfflineStaysNull() {
+        val lowDisk = ComputerSizeStatus(availableBytes = 1_800_000_000.0, totalBytes = 228_000_000_000.0)
+        val healthyDisk = ComputerSizeStatus(availableBytes = 120 * gb, totalBytes = 500 * gb)
+        val memory = ComputerSizeStatus(12 * gb, 32 * gb)
+
+        val lowOnline = computer(online = true, memory = memory, disk = lowDisk, agents = 2)
+        assertEquals("2 agents · RAM 63% used", agentMigrationTargetInfoLine(lowOnline, en))
+        assertEquals("Low disk: 1.8 GB free", agentMigrationTargetDiskLowWarning(lowOnline, en))
+
+        val lowOnlineOnlyDisk = computer(online = true, disk = lowDisk)
+        assertEquals(null, agentMigrationTargetInfoLine(lowOnlineOnlyDisk, en))
+        assertEquals("Low disk: 1.8 GB free", agentMigrationTargetDiskLowWarning(lowOnlineOnlyDisk, en))
+
+        val healthyOnline = computer(online = true, disk = healthyDisk, agents = 1)
+        assertEquals("1 agent · Disk 76% used", agentMigrationTargetInfoLine(healthyOnline, en))
+        assertEquals(null, agentMigrationTargetDiskLowWarning(healthyOnline, en))
+
+        val lowOffline = computer(online = false, disk = lowDisk, agents = 2)
+        assertEquals("Offline · 2 agents", agentMigrationTargetInfoLine(lowOffline, en))
+        assertEquals(null, agentMigrationTargetDiskLowWarning(lowOffline, en))
+
+        // Threshold boundaries: requires BOTH < 10% AND < 20 GiB free.
+        val smallDiskHighPercent = computer(online = true, disk = ComputerSizeStatus(15 * gb, 100 * gb))
+        assertEquals("Disk 85% used", agentMigrationTargetInfoLine(smallDiskHighPercent, en))
+        assertEquals(null, agentMigrationTargetDiskLowWarning(smallDiskHighPercent, en))
+
+        val hugeDiskLowPercentRoomy = computer(online = true, disk = ComputerSizeStatus(25 * gb, 1000 * gb))
+        assertEquals("Disk 98% used", agentMigrationTargetInfoLine(hugeDiskLowPercentRoomy, en))
+        assertEquals(null, agentMigrationTargetDiskLowWarning(hugeDiskLowPercentRoomy, en))
+
+        val hugeDiskBelowBothThresholds = computer(online = true, disk = ComputerSizeStatus(19 * gb, 500 * gb))
+        assertEquals(null, agentMigrationTargetInfoLine(hugeDiskBelowBothThresholds, en))
+        assertEquals("Low disk: 20.4 GB free", agentMigrationTargetDiskLowWarning(hugeDiskBelowBothThresholds, en))
+    }
 }

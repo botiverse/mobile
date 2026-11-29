@@ -1,10 +1,12 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.format.RaftFormat
 
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 /**
  * Port of the web's migration error copy (botiverse/slock `agentMigration/errors.ts` and
@@ -84,6 +86,9 @@ import kotlinx.serialization.json.JsonPrimitive
     ErrorManifestTooLargeWithPaths,
     ErrorInsufficientDiskWithSizes,
     ErrorInsufficientDisk,
+    ErrorTargetDiskFull,
+    ErrorTargetDiskFullWithSizes,
+    ErrorTargetDiskFullNamed,
     ErrorKeyPathUnreadable,
     AbortPrepDeadline,
     AbortTransferDeadline,
@@ -176,6 +181,73 @@ private const val FIELD_PREFLIGHT_KIND = "migration_preflight_kind"
     )
 }
 
+/**
+ * #wg-agent-migration:#30 (`slock#17497`): `MIGRATION_TARGET_DISK_FULL`'s parsed sizes from the
+ * 409 start refusal's `details` or the source daemon's `MIGRATION_TARGET_DISK_FULL:…` wire message.
+ */
+@RaftCoreInternalApi data class MigrationTargetDiskShortfall(
+    val availableBytes: Long,
+    val requiredBytes: Long,
+    val workspaceBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+)
+
+private const val FIELD_DISK_FULL_AVAILABLE = "migration_target_disk_available_bytes"
+private const val FIELD_DISK_FULL_REQUIRED = "migration_target_disk_required_bytes"
+private const val FIELD_DISK_FULL_WORKSPACE = "migration_target_disk_workspace_bytes"
+private const val FIELD_DISK_FULL_TOTAL = "migration_target_disk_total_bytes"
+
+private fun JsonObject.safeNonNegativeLong(key: String): Long? {
+    val primitive = this[key] as? JsonPrimitive ?: return null
+    val parsed =
+        if (primitive.isString) {
+            primitive.content.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }?.toLongOrNull()
+        } else {
+            primitive.longOrNull
+        } ?: return null
+    return parsed.takeIf { it in 0L..MAX_SAFE_INTEGER }
+}
+
+/** Web `parseAgentMigrationTargetDiskShortfall` (`slock#17497`). */
+@RaftCoreInternalApi fun parseMigrationTargetDiskShortfall(
+    details: JsonElement? = null,
+    rawMessage: String? = null,
+): MigrationTargetDiskShortfall? {
+    val obj = details as? JsonObject
+    val wirePrefix = "${AgentMigrationErrorCodes.TargetDiskFull}:"
+    val wireSource = rawMessage?.takeIf { it.startsWith(wirePrefix) }
+    fun read(key: String): Long? = obj?.safeNonNegativeLong(key) ?: migrationWireInteger(wireSource, key)
+    val availableBytes = read("availableBytes") ?: return null
+    val requiredBytes = read("requiredBytes") ?: return null
+    return MigrationTargetDiskShortfall(
+        availableBytes = availableBytes,
+        requiredBytes = requiredBytes,
+        workspaceBytes = read("workspaceBytes") ?: 0L,
+        totalBytes = read("totalBytes") ?: 0L,
+    )
+}
+
+@RaftCoreInternalApi fun migrationTargetDiskFullFields(shortfall: MigrationTargetDiskShortfall): Map<String, String> =
+    mapOf(
+        FIELD_DISK_FULL_AVAILABLE to shortfall.availableBytes.toString(),
+        FIELD_DISK_FULL_REQUIRED to shortfall.requiredBytes.toString(),
+        FIELD_DISK_FULL_WORKSPACE to shortfall.workspaceBytes.toString(),
+        FIELD_DISK_FULL_TOTAL to shortfall.totalBytes.toString(),
+    )
+
+@RaftCoreInternalApi fun parseMigrationTargetDiskShortfallFromFields(fields: Map<String, String>): MigrationTargetDiskShortfall? {
+    val available = fields[FIELD_DISK_FULL_AVAILABLE]?.toLongOrNull()?.takeIf { it in 0L..MAX_SAFE_INTEGER } ?: return null
+    val required = fields[FIELD_DISK_FULL_REQUIRED]?.toLongOrNull()?.takeIf { it in 0L..MAX_SAFE_INTEGER } ?: return null
+    val workspace = fields[FIELD_DISK_FULL_WORKSPACE]?.toLongOrNull()?.takeIf { it in 0L..MAX_SAFE_INTEGER } ?: 0L
+    val total = fields[FIELD_DISK_FULL_TOTAL]?.toLongOrNull()?.takeIf { it in 0L..MAX_SAFE_INTEGER } ?: 0L
+    return MigrationTargetDiskShortfall(
+        availableBytes = available,
+        requiredBytes = required,
+        workspaceBytes = workspace,
+        totalBytes = total,
+    )
+}
+
 @RaftCoreInternalApi class MigrationErrorInput(
     val code: String? = null,
     val rawMessage: String? = null,
@@ -189,6 +261,7 @@ private const val FIELD_PREFLIGHT_KIND = "migration_preflight_kind"
     val transportLostAt: String? = null,
     val formatTimestamp: ((String) -> String?)? = null,
     val targetRuntimeNotReady: MigrationTargetRuntimeNotReady? = null,
+    val targetDiskFull: MigrationTargetDiskShortfall? = null,
     val runtimeDisplayName: (String) -> String = { it }
 )
 
@@ -427,6 +500,7 @@ private val MIGRATION_ERROR_COPY: Map<String, MigrationCopy> =
 private fun builtMessage(code: String, input: MigrationErrorInput): List<MigrationText>? =
     when (code) {
         "SOURCE_COMPUTER_OFFLINE" -> listOf(sourceOfflineMessage(input))
+        AgentMigrationErrorCodes.TargetDiskFull -> listOf(targetDiskFullMessage(input))
         "TARGET_RUNTIME_NOT_READY" -> listOf(targetRuntimeNotReadyMessage(input))
         "MIGRATION_OBJECT_STORE_BUNDLE_TOO_LARGE" -> listOf(bundleTooLarge(input.rawMessage))
         "MIGRATION_OBJECT_STORE_MANIFEST_TOO_LARGE" -> listOf(manifestTooLarge(input.rawMessage))
@@ -446,6 +520,20 @@ private fun sourceOfflineMessage(input: MigrationErrorInput): MigrationText {
         MigrationText(MigrationCopy.ErrorSourceOfflineNamed, listOf(computer))
     } else {
         MigrationText(MigrationCopy.ErrorSourceOffline)
+    }
+}
+
+/** Web `targetDiskFullMessage` (`slock#17497`): decimal GB sizes matching the picker's "Low disk: X free". */
+private fun targetDiskFullMessage(input: MigrationErrorInput): MigrationText {
+    val shortfall = input.targetDiskFull ?: parseMigrationTargetDiskShortfall(rawMessage = input.rawMessage)
+        ?: return MigrationText(MigrationCopy.ErrorTargetDiskFull)
+    val available = RaftFormat.diskBytes(shortfall.availableBytes)
+    val required = RaftFormat.diskBytes(shortfall.requiredBytes)
+    val computer = input.targetComputerName?.trim()?.takeIf { it.isNotEmpty() }
+    return if (computer != null) {
+        MigrationText(MigrationCopy.ErrorTargetDiskFullNamed, listOf(computer, available, required))
+    } else {
+        MigrationText(MigrationCopy.ErrorTargetDiskFullWithSizes, listOf(available, required))
     }
 }
 

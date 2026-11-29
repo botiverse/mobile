@@ -238,4 +238,87 @@ class AgentMigrationErrorCopyTest {
             )
         assertEquals(listOf(MigrationText(MigrationCopy.ErrorTargetRuntimeNotReady, listOf("", "Target"))), fallback.messageParts)
     }
+
+    @Test
+    fun targetDiskFullParsesDetailsAndWireMessageAndFormatsDecimalSizes() {
+        val details =
+            Json.parseToJsonElement(
+                """{"availableBytes":1800000000,"requiredBytes":6800000000,"workspaceBytes":1431290880,"totalBytes":228000000000}"""
+            )
+        val fromDetails = parseMigrationTargetDiskShortfall(details = details)!!
+        assertEquals(
+            MigrationTargetDiskShortfall(
+                availableBytes = 1_800_000_000L,
+                requiredBytes = 6_800_000_000L,
+                workspaceBytes = 1_431_290_880L,
+                totalBytes = 228_000_000_000L,
+            ),
+            fromDetails,
+        )
+        assertEquals(fromDetails, parseMigrationTargetDiskShortfallFromFields(migrationTargetDiskFullFields(fromDetails)))
+
+        val wire = "MIGRATION_TARGET_DISK_FULL:availableBytes=1800000000:requiredBytes=6800000000:workspaceBytes=1431290880:totalBytes=228000000000"
+        assertEquals(fromDetails, parseMigrationTargetDiskShortfall(rawMessage = wire))
+
+        // Start refusal with target computer name.
+        val named =
+            migrationErrorPresentation(
+                MigrationErrorInput(
+                    code = AgentMigrationErrorCodes.TargetDiskFull,
+                    context = MigrationErrorContext.Start,
+                    targetComputerName = "Studio Mac",
+                    targetDiskFull = fromDetails,
+                )
+            )
+        assertEquals(
+            listOf(MigrationText(MigrationCopy.ErrorTargetDiskFullNamed, listOf("Studio Mac", "1.8 GB", "6.8 GB"))),
+            named.messageParts,
+        )
+        assertEquals(AgentMigrationErrorCodes.TargetDiskFull, named.technicalCode)
+
+        // Start refusal without computer name falls back to WithSizes.
+        val unnamed =
+            migrationErrorPresentation(
+                MigrationErrorInput(
+                    code = AgentMigrationErrorCodes.TargetDiskFull,
+                    context = MigrationErrorContext.Start,
+                    targetDiskFull = fromDetails,
+                )
+            )
+        assertEquals(
+            listOf(MigrationText(MigrationCopy.ErrorTargetDiskFullWithSizes, listOf("1.8 GB", "6.8 GB"))),
+            unnamed.messageParts,
+        )
+
+        // Source early-size-walk failure carries the sizes in transportErrorMessage.
+        val fromSourceFailure =
+            migrationFailurePresentation(
+                failed(failureReason = AgentMigrationErrorCodes.TargetDiskFull, transportErrorMessage = wire),
+                computers,
+            )
+        assertEquals(
+            listOf(MigrationText(MigrationCopy.ErrorTargetDiskFullNamed, listOf("studio-mac", "1.8 GB", "6.8 GB"))),
+            fromSourceFailure.messageParts,
+        )
+        assertEquals(AgentMigrationErrorCodes.TargetDiskFull, fromSourceFailure.technicalCode)
+
+        // Malformed or incomplete inputs return null rather than fabricating sizes.
+        assertEquals(null, parseMigrationTargetDiskShortfall(details = Json.parseToJsonElement("""{"availableBytes":-1,"requiredBytes":100}""")))
+        assertEquals(null, parseMigrationTargetDiskShortfall(details = Json.parseToJsonElement("""{"availableBytes":1.5,"requiredBytes":100}""")))
+        assertEquals(null, parseMigrationTargetDiskShortfall(rawMessage = "MIGRATION_TARGET_DISK_FULL"))
+        assertEquals(null, parseMigrationTargetDiskShortfall(rawMessage = "MIGRATION_TARGET_DISK_FULL:availableBytes=1.5:requiredBytes=200"))
+        assertEquals(null, parseMigrationTargetDiskShortfall(rawMessage = "MIGRATION_TARGET_DISK_FULL:availableBytes=100"))
+        assertEquals(null, parseMigrationTargetDiskShortfall(rawMessage = "OTHER:availableBytes=100:requiredBytes=200"))
+
+        // Missing sizes falls back cleanly to plain ErrorTargetDiskFull.
+        val noSizes =
+            migrationErrorPresentation(
+                MigrationErrorInput(
+                    code = AgentMigrationErrorCodes.TargetDiskFull,
+                    context = MigrationErrorContext.Start,
+                    targetComputerName = "Studio Mac",
+                )
+            )
+        assertEquals(listOf(MigrationText(MigrationCopy.ErrorTargetDiskFull)), noSizes.messageParts)
+    }
 }

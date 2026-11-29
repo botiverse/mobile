@@ -4729,6 +4729,7 @@
     <string name="agent_migration_target_no_matches">일치하는 항목 없음</string>
     <string name="agent_migration_target_memory_used">메모리 %1$s 사용</string>
     <string name="agent_migration_target_disk_used">디스크 %1$s 사용</string>
+    <string name="agent_migration_target_disk_low">디스크 부족: %1$s 남음</string>
     <string name="agent_migration_target_agents_title">에이전트</string>
     <string name="agent_migration_target_agents_none">에이전트 없음</string>
     <string name="agent_migration_target_agents_one">에이전트 %1$s개</string>
@@ -4935,6 +4936,9 @@
     <string name="agent_migration_error_manifest_too_large_with_paths">워크스페이스에 파일과 폴더가 너무 많아서 옮길 수 없어요. 대부분 %1$s에 있어요. 에이전트에게 더 이상 필요 없는 폴더를 삭제하거나 .raftmigrateignore에 추가해 달라고 요청한 뒤 다시 시도해 주세요.</string>
     <string name="agent_migration_error_insufficient_disk_with_sizes">이 마이그레이션을 준비하고 설치하려면 대상 컴퓨터에 여유 공간이 %1$s 필요하지만 %2$s만 사용할 수 있어요. 디스크 공간을 확보한 뒤 다시 시도해 주세요.</string>
     <string name="agent_migration_error_insufficient_disk">대상 컴퓨터에 이 마이그레이션을 준비하고 설치할 디스크 여유 공간이 부족해요. 디스크 공간을 확보한 뒤 다시 시도해 주세요.</string>
+    <string name="agent_migration_error_target_disk_full">대상 컴퓨터에 이 마이그레이션과 이후 에이전트 작업에 필요한 디스크 여유 공간이 부족해요. 디스크 공간을 확보하거나 다른 컴퓨터를 선택해 주세요.</string>
+    <string name="agent_migration_error_target_disk_full_with_sizes">대상 컴퓨터의 여유 공간은 %1$s이지만 이 마이그레이션에는 최소 %2$s가 필요해요. 작업 공간과 에이전트가 계속 작업할 공간이 필요하기 때문이에요. 디스크 공간을 확보하거나 다른 컴퓨터를 선택해 주세요.</string>
+    <string name="agent_migration_error_target_disk_full_named">%1$s의 여유 공간은 %2$s이지만 이 마이그레이션에는 최소 %3$s가 필요해요. 작업 공간과 에이전트가 계속 작업할 공간이 필요하기 때문이에요. %1$s의 디스크 공간을 확보하거나 다른 컴퓨터를 선택해 주세요.</string>
     <string name="agent_migration_error_key_path_unreadable">원본 컴퓨터에 MEMORY.md 또는 notes/를 읽을 권한이 없어요. 이 둘은 항상 에이전트와 함께 옮겨야 하므로 마이그레이션을 중단했어요. 아무것도 옮기지 않았어요. 파일 권한을 고친 뒤 마이그레이션을 다시 시작하세요.</string>
     <string name="agent_migration_abort_prep_deadline">원본 컴퓨터의 워크스페이스 준비가 진행되지 않은 채 기한이 지났어요. 원본 컴퓨터가 온라인인지 확인한 뒤 다시 시도해 주세요.</string>
     <string name="agent_migration_abort_transfer_deadline">워크스페이스 전송이 기한 내에 끝나지 않았어요. 두 컴퓨터가 계속 온라인 상태인지, 대상 컴퓨터에 디스크 여유 공간이 충분한지 확인한 뒤 다시 시도해 주세요.</string>
