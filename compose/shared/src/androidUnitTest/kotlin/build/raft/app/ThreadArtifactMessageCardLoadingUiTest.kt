@@ -5,11 +5,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AppLocale
 import build.raft.app.data.ArtifactFacts
@@ -94,7 +97,9 @@ class ThreadArtifactMessageCardLoadingUiTest {
         runRobolectricComposeUiTest {
             val reader = pendingScreenshotReader()
             val summary = singleLineCardWithPendingScreenshot()
+            var measuredDensity = Density(1f)
             setContent {
+                measuredDensity = LocalDensity.current
                 CompositionLocalProvider(LocalArtifactScreenshotReader provides reader) {
                     RaftDesignSystemTheme {
                         Column {
@@ -128,7 +133,14 @@ class ThreadArtifactMessageCardLoadingUiTest {
             val loadedCoverNode = onNodeWithTag(ArtifactCardCoverPendingTestTag, useUnmergedTree = true).fetchSemanticsNode()
 
             assertEquals(loadedCoverNode.size.height, coverNode.size.height)
-            assertEquals(loadedCardNode.size.height, loadingCardNode.size.height)
+            // Allow at most 8dp font-metrics/includeFontPadding variance on the 2 text lines; without the
+            // reserved 16:10 cover box the jump is >= 128dp.
+            val maxTextTolerancePx = with(measuredDensity) { 8.dp.roundToPx() }
+            val compactDeltaPx = abs(loadedCardNode.size.height - loadingCardNode.size.height)
+            assertTrue(
+                compactDeltaPx <= maxTextTolerancePx,
+                "compact card height delta=$compactDeltaPx px exceeds ${maxTextTolerancePx}px (loaded=${loadedCardNode.size.height}, loading=${loadingCardNode.size.height})",
+            )
 
             val hasLoadingAnnouncement =
                 onNodeWithTag("loading-card", useUnmergedTree = true)
@@ -147,7 +159,9 @@ class ThreadArtifactMessageCardLoadingUiTest {
         runRobolectricComposeUiTest {
             val reader = pendingScreenshotReader()
             val summary = singleLineCardWithPendingScreenshot()
+            var measuredDensity = Density(1f)
             setContent {
+                measuredDensity = LocalDensity.current
                 CompositionLocalProvider(LocalArtifactScreenshotReader provides reader) {
                     RaftDesignSystemTheme {
                         Column {
@@ -176,7 +190,12 @@ class ThreadArtifactMessageCardLoadingUiTest {
             val loadedCardNode = onNodeWithTag("loaded-card").fetchSemanticsNode()
 
             assertEquals(loadedCoverNode.size.height, loadingCoverNode.size.height)
-            assertEquals(loadedCardNode.size.height, loadingCardNode.size.height)
+            val maxTextTolerancePx = with(measuredDensity) { 8.dp.roundToPx() }
+            val wideDeltaPx = abs(loadedCardNode.size.height - loadingCardNode.size.height)
+            assertTrue(
+                wideDeltaPx <= maxTextTolerancePx,
+                "wide card height delta=$wideDeltaPx px exceeds ${maxTextTolerancePx}px (loaded=${loadedCardNode.size.height}, loading=${loadingCardNode.size.height})",
+            )
             // Wide cap is 192dp (vs compact 120dp); at mdpi/1x+ density 192dp is strictly taller than 120dp.
             assertTrue(loadingCoverNode.size.height > 120, "wide loading cover should use 192dp cap, got ${loadingCoverNode.size.height}px")
         }
