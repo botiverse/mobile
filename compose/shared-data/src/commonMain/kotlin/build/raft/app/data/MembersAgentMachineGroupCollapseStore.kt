@@ -28,12 +28,12 @@ import build.raft.app.RaftCoreInternalApi
 }
 
 /**
- * How the Members page groups its agents (web `AgentsGrouping`, `agentsGroupingPreference.ts`):
- * not at all (the default since slock #14068) or by computer. The web's By creator needs each
- * agent's creator, which the app's member list does not carry yet.
+ * How the Members page groups its agents (web `AgentsGrouping`, `membersPageModel.ts`):
+ * not at all (the default since slock #14068), by creator, or by computer.
  */
 @RaftCoreInternalApi enum class MembersAgentsGrouping(val storageValue: String) {
     None("none"),
+    Creator("creator"),
     Computer("computer"),
     ;
 
@@ -46,6 +46,28 @@ import build.raft.app.RaftCoreInternalApi
             entries.firstOrNull { it.storageValue == value?.trim() } ?: Default
     }
 }
+
+/**
+ * Web `agentsGroupingOptions` (`membersPageModel.ts`): By creator names the people who made
+ * agents, so it is left out where the server hides its people from a member (`hideHumansFromMembers`).
+ */
+@RaftCoreInternalApi fun membersAgentsGroupingOptions(creatorsHidden: Boolean): List<MembersAgentsGrouping> =
+    if (creatorsHidden) {
+        MembersAgentsGrouping.entries.filter { it != MembersAgentsGrouping.Creator }
+    } else {
+        MembersAgentsGrouping.entries
+    }
+
+/** Web `effectiveAgentsGrouping` (`membersPageModel.ts`): stored By creator falls back to By computer while people are hidden. */
+@RaftCoreInternalApi fun effectiveMembersAgentsGrouping(
+    grouping: MembersAgentsGrouping,
+    creatorsHidden: Boolean,
+): MembersAgentsGrouping =
+    if (creatorsHidden && grouping == MembersAgentsGrouping.Creator) {
+        MembersAgentsGrouping.Computer
+    } else {
+        grouping
+    }
 
 @RaftCoreInternalApi const val MembersAgentMachineGroupNoMachineKey = "__no_machine__"
 

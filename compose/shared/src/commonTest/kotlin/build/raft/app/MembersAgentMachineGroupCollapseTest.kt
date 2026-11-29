@@ -4,15 +4,21 @@ import build.raft.app.data.InMemoryRaftKeyValueStore
 import build.raft.app.data.KeyValueMembersAgentMachineGroupCollapseStore
 import build.raft.app.data.MembersAgentMachineGroupNoMachineKey
 import build.raft.app.data.MembersAgentsGrouping
+import build.raft.app.data.effectiveMembersAgentsGrouping
+import build.raft.app.data.membersAgentsGroupingOptions
+import build.raft.app.members.MembersAgentCreatorGroupNoCreatorKey
 import build.raft.app.members.RaftMembersPayload
 import build.raft.app.members.forMembersRoute
 import build.raft.app.members.groupedAgentMembers
+import build.raft.app.members.groupedAgentMembersByCreator
 import build.raft.app.members.membersNoComputerGroupLabel
+import build.raft.app.members.membersNoKnownCreatorGroupLabel
 import build.raft.app.members.resolveAgentGroupCollapseToggle
 import build.raft.app.members.resolveAgentGroupCollapsed
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
+import build.raft.app.settings.buildHostMembersPayload
 import build.raft.app.thread.key
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -44,6 +50,25 @@ class MembersAgentMachineGroupCollapseTest {
     }
 
     @Test
+    fun hostMembersPayloadRespectsHideHumansFromMembersForViewer() {
+        fun hostPayload(role: String, hideHumans: Boolean) =
+            buildHostMembersPayload(
+                server =
+                    build.raft.app.model.ServerSummary(
+                        id = build.raft.app.model.ServerId("server-1"),
+                        name = "Raft",
+                        role = role,
+                        hideHumansFromMembers = hideHumans,
+                    ),
+                timeContext = null,
+            )
+        assertFalse(hostPayload(role = "member", hideHumans = true).showHumanDirectory)
+        assertTrue(hostPayload(role = "member", hideHumans = false).showHumanDirectory)
+        assertTrue(hostPayload(role = "owner", hideHumans = true).showHumanDirectory)
+        assertTrue(hostPayload(role = "admin", hideHumans = true).showHumanDirectory)
+    }
+
+    @Test
     fun agentsAreUngroupedUntilTheReaderPicksAGroupingWhichIsKeptPerUser() {
         // slock #14068: No grouping is the default; a choice is kept (web localStorage
         // `raft_members_agents_grouping`; here per signed-in user).
@@ -53,8 +78,99 @@ class MembersAgentMachineGroupCollapseTest {
         store.setAgentsGrouping("user-1", MembersAgentsGrouping.Computer)
         assertEquals(MembersAgentsGrouping.Computer, store.agentsGrouping("user-1"))
         assertEquals(MembersAgentsGrouping.None, store.agentsGrouping("user-2"))
-        // A value this build does not know (the web's "creator") reads as the default.
-        assertEquals(MembersAgentsGrouping.None, MembersAgentsGrouping.fromStorageValue("creator"))
+
+        store.setAgentsGrouping("user-1", MembersAgentsGrouping.Creator)
+        assertEquals(MembersAgentsGrouping.Creator, store.agentsGrouping("user-1"))
+        assertEquals(MembersAgentsGrouping.Creator, MembersAgentsGrouping.fromStorageValue("creator"))
+        // An unknown value from a future build falls back to the default.
+        assertEquals(MembersAgentsGrouping.None, MembersAgentsGrouping.fromStorageValue("future_grouping"))
+    }
+
+    @Test
+    fun creatorGroupingOptionsAndFallbackRespectHiddenHumans() {
+        assertEquals(
+            listOf(MembersAgentsGrouping.None, MembersAgentsGrouping.Creator, MembersAgentsGrouping.Computer),
+            membersAgentsGroupingOptions(creatorsHidden = false),
+        )
+        assertEquals(
+            listOf(MembersAgentsGrouping.None, MembersAgentsGrouping.Computer),
+            membersAgentsGroupingOptions(creatorsHidden = true),
+        )
+        assertEquals(MembersAgentsGrouping.Creator, effectiveMembersAgentsGrouping(MembersAgentsGrouping.Creator, creatorsHidden = false))
+        assertEquals(MembersAgentsGrouping.Computer, effectiveMembersAgentsGrouping(MembersAgentsGrouping.Creator, creatorsHidden = true))
+        assertEquals(MembersAgentsGrouping.None, effectiveMembersAgentsGrouping(MembersAgentsGrouping.None, creatorsHidden = true))
+        assertEquals(MembersAgentsGrouping.Computer, effectiveMembersAgentsGrouping(MembersAgentsGrouping.Computer, creatorsHidden = true))
+    }
+
+    @Test
+    fun groupedAgentMembersByCreatorOrdersSelfFirstThenAlphabeticalThenUnknown() {
+        fun agent(
+            id: String,
+            creatorType: String? = null,
+            creatorId: String? = null,
+            creatorName: String? = null,
+            creatorUserId: String? = null,
+        ) = MemberProfile(
+            id = MemberId(id),
+            displayName = id,
+            handle = id,
+            kind = MemberKind.Agent,
+            agentCreatorType = creatorType,
+            agentCreatorId = creatorId,
+            agentCreatorName = creatorName,
+            agentCreatorUserId = creatorUserId,
+        )
+
+        val agents =
+            listOf(
+                agent("a-unknown"),
+                agent("a-zoe", creatorType = "human", creatorId = "u-zoe", creatorName = "Zoe"),
+                agent("a-bot-creator", creatorType = "agent", creatorId = "ag-artin", creatorName = "artin"),
+                agent("a-lookup-human", creatorType = "user", creatorId = "u-alice"),
+                agent("a-mine-1", creatorType = "human", creatorId = "u-self", creatorName = "artin"),
+                agent("a-mine-2", creatorUserId = "u-self"),
+                agent("a-lookup-agent", creatorType = "agent", creatorId = "ag-helper"),
+                agent("a-missing-lookup", creatorType = "human", creatorId = "u-departed"),
+            )
+        val lookup: (String, String) -> String? = { type, id ->
+            when (type to id) {
+                "human" to "u-alice" -> "Alice"
+                "human" to "u-self" -> "artin"
+                "agent" to "ag-helper" -> "Helper"
+                else -> null
+            }
+        }
+
+        val groups = groupedAgentMembersByCreator(agents, selfUserId = "u-self", creatorNameLookup = lookup)
+        assertEquals(
+            listOf(
+                "creator:human:u-self",
+                "creator:human:u-alice",
+                "creator:agent:ag-artin",
+                "creator:agent:ag-helper",
+                "creator:human:u-zoe",
+                MembersAgentCreatorGroupNoCreatorKey,
+            ),
+            groups.map { it.key },
+        )
+
+        val selfGroup = groups[0]
+        assertEquals("artin", selfGroup.label)
+        assertTrue(selfGroup.self)
+        assertFalse(selfGroup.agentCreator)
+        assertEquals(listOf("a-mine-1", "a-mine-2"), selfGroup.members.map { it.id.value })
+
+        val agentArtin = groups[2]
+        assertEquals("artin", agentArtin.label)
+        assertFalse(agentArtin.self)
+        assertTrue(agentArtin.agentCreator)
+        assertEquals(listOf("a-bot-creator"), agentArtin.members.map { it.id.value })
+
+        val unknownGroup = groups.last()
+        assertEquals(membersNoKnownCreatorGroupLabel, unknownGroup.label)
+        assertFalse(unknownGroup.self)
+        assertFalse(unknownGroup.agentCreator)
+        assertEquals(listOf("a-unknown", "a-missing-lookup"), unknownGroup.members.map { it.id.value })
     }
 
     @Test

@@ -2667,6 +2667,9 @@
     <string name="members_agent_group_no_computer">外部与云端</string>
     <string name="members_group_none">不分组</string>
     <string name="members_group_by_computer">按计算机</string>
+    <string name="members_group_by_creator">按创建者</string>
+    <string name="members_group_no_known_creator">创建者未知</string>
+    <string name="members_group_agent_creator">Agent</string>
     <string name="members_group_trigger_label">Agent 分组：%1$s</string>
     <string name="members_tab_all">全部</string>
     <string name="members_search_label">搜索成员</string>

@@ -18,6 +18,9 @@ import androidx.compose.runtime.setValue
 import build.raft.app.components.raftCardSurface
 import build.raft.designsystem.components.RaftButton
 import build.raft.app.data.MembersAgentsGrouping
+import build.raft.app.data.effectiveMembersAgentsGrouping
+import build.raft.app.data.membersAgentsGroupingOptions
+import build.raft.app.data.normalizeAgentCreatorType
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.theme.LocalRaftContentColor
@@ -290,7 +293,31 @@ internal fun MembersListContent(
     val agents = remember(allAgents, membersQuery) { allAgents.filter { membersMatchesSearch(it, membersQuery) } }
     // Web `layout.sidebar.noMachineGroupLabel`: external and cloud agents share this group.
     val noComputerGroupLabel = stringResource(Res.string.members_agent_group_no_computer)
+    val noKnownCreatorGroupLabel = stringResource(Res.string.members_group_no_known_creator)
+    val creatorSelfSuffix = stringResource(Res.string.member_label_you_suffix)
+    val creatorAgentSuffix = stringResource(Res.string.members_group_agent_creator)
     val humans = remember(allHumans, membersQuery) { allHumans.filter { membersMatchesSearch(it, membersQuery) } }
+    // Web `creatorName` (MembersPage.tsx): fallback lookup across the full roster when an agent row carries no `creator` summary.
+    val creatorNameLookup: (type: String, id: String) -> String? = remember(payload.members) {
+        val humanNames =
+            payload.members
+                .asSequence()
+                .filter { it.kind == MemberKind.Human }
+                .associate { it.id.value.trim() to it.displayName.ifBlank { it.handle } }
+        val agentNames =
+            payload.members
+                .asSequence()
+                .filter { it.kind == MemberKind.Agent }
+                .associate { it.id.value.trim() to it.displayName.ifBlank { it.handle } }
+        val lookup: (String, String) -> String? = { type, id ->
+            when (type) {
+                "human" -> humanNames[id]
+                "agent" -> agentNames[id]
+                else -> null
+            }?.takeIf { it.isNotBlank() }
+        }
+        lookup
+    }
     // The computer an agent's runtime line names (web `machinesById.get(machineId)?.name`).
     fun agentMachineName(member: MemberProfile): String? =
         member.membersComputerId?.let { id -> createAgentMachines.firstOrNull { it.id == id }?.name?.takeIf { it.isNotBlank() } }
@@ -301,10 +328,13 @@ internal fun MembersListContent(
     val agentsExpanded = initialListState.agentsExpanded
     val humansExpanded = initialListState.humansExpanded
     val membersCurrentUserId = currentUserId?.trim().orEmpty()
-    // slock #14068: one list of agents by default; By computer once the reader picks it (kept per user).
+    // slock #14068: one list of agents by default; By creator or By computer once the reader picks it (kept per user).
     var agentsGrouping by remember(membersCurrentUserId, agentGroupCollapseStore) {
         mutableStateOf(agentGroupCollapseStore?.agentsGrouping(membersCurrentUserId) ?: MembersAgentsGrouping.Default)
     }
+    val creatorsHidden = !payload.showHumanDirectory
+    val effectiveGrouping = effectiveMembersAgentsGrouping(agentsGrouping, creatorsHidden = creatorsHidden)
+    val groupingOptions = membersAgentsGroupingOptions(creatorsHidden = creatorsHidden)
     var activeCreateAgentMode by remember(payload.instanceId) { mutableStateOf<MembersCreateAgentMode?>(null) }
     var createAgentSubmitting by remember { mutableStateOf(false) }
     var createAgentError by remember { mutableStateOf<String?>(null) }
@@ -401,7 +431,8 @@ internal fun MembersListContent(
                 query = membersQuery,
                 onQuery = { membersQuery = it },
                 // The Group menu is the Agents tab's only (web `tab === "agents"`).
-                grouping = agentsGrouping.takeIf { tab == MembersTab.Agents },
+                grouping = effectiveGrouping.takeIf { tab == MembersTab.Agents },
+                groupingOptions = groupingOptions,
                 onGrouping = { grouping ->
                     agentsGrouping = grouping
                     agentGroupCollapseStore?.setAgentsGrouping(membersCurrentUserId, grouping)
@@ -476,7 +507,7 @@ internal fun MembersListContent(
                         item("heading_agents") { MembersListGroupHeading(label = displayAgentsLabel, count = agents.size) }
                     }
                     // Grouping is the Agents tab's choice; the All tab lists them by name.
-                    if ((tab != MembersTab.Agents || agentsGrouping == MembersAgentsGrouping.None)) {
+                    if ((tab != MembersTab.Agents || effectiveGrouping == MembersAgentsGrouping.None)) {
                         items(agents.size, key = { "agent_${agents[it].id.value}" }) { index ->
                             val member = agents[index]
                             MembersListActionRow(
@@ -494,7 +525,44 @@ internal fun MembersListContent(
                             )
                         }
                     }
-                    if (tab == MembersTab.Agents && agentsGrouping == MembersAgentsGrouping.Computer) {
+                    if (tab == MembersTab.Agents && effectiveGrouping == MembersAgentsGrouping.Creator) {
+                        groupedAgentMembersByCreator(
+                            members = agents,
+                            selfUserId = membersCurrentUserId,
+                            noKnownCreatorLabel = noKnownCreatorGroupLabel,
+                            creatorNameLookup = creatorNameLookup,
+                        ).forEach { group ->
+                            item("group_${group.key}") {
+                                MembersListGroupHeading(
+                                    label = group.label,
+                                    count = group.members.size,
+                                    suffix =
+                                        when {
+                                            group.self -> creatorSelfSuffix
+                                            group.agentCreator -> creatorAgentSuffix
+                                            else -> null
+                                        },
+                                )
+                            }
+                            items(group.members.size, key = { "agent_${group.members[it].id.value}" }) { index ->
+                                val member = group.members[index]
+                                MembersListActionRow(
+                                    member = member,
+                                    rowActions = rowActions,
+                                    rowDialogs = rowDialogs,
+                                    machines = createAgentMachines,
+                                    selected = member.matchesMemberSelection(selectedIdentity, selectedLocalServerId),
+                                    // Web MemberPhoneRow (`agentsGrouping !== "computer"`): show computer on the runtime line.
+                                    runtimeLine = true,
+                                    machineName = agentMachineName(member),
+                                    agentStatusResolver = agentStatusResolver,
+                                    memberAvatarResolver = memberAvatarResolver,
+                                    onClick = { onOpenMember(member) }
+                                )
+                            }
+                        }
+                    }
+                    if (tab == MembersTab.Agents && effectiveGrouping == MembersAgentsGrouping.Computer) {
                         groupedAgentMembers(
                             agents,
                             // Web groupAgents: the reader's own computers first, then A-Z, no computer last.
@@ -740,6 +808,7 @@ private fun MembersToolbar(
     query: String,
     onQuery: (String) -> Unit,
     grouping: MembersAgentsGrouping?,
+    groupingOptions: List<MembersAgentsGrouping> = MembersAgentsGrouping.entries,
     onGrouping: (MembersAgentsGrouping) -> Unit,
     onInviteHuman: (() -> Unit)?,
     onCreateAgent: ((MembersCreateAgentMode) -> Unit)?,
@@ -753,6 +822,7 @@ private fun MembersToolbar(
     val groupingLabels =
         mapOf(
             MembersAgentsGrouping.None to stringResource(Res.string.members_group_none),
+            MembersAgentsGrouping.Creator to stringResource(Res.string.members_group_by_creator),
             MembersAgentsGrouping.Computer to stringResource(Res.string.members_group_by_computer),
         )
     val groupingLabel = groupingLabels.getValue(grouping ?: MembersAgentsGrouping.Default)
@@ -799,9 +869,9 @@ private fun MembersToolbar(
                     RaftFitToolbarChoice(
                         text = groupingLabel,
                         icon = { MembersToolbarIcon(RaftLucideIconName.Rows3) },
-                        options = MembersAgentsGrouping.entries.map { RaftFitToolbarOption(key = it.name, label = groupingLabels.getValue(it)) },
+                        options = groupingOptions.map { RaftFitToolbarOption(key = it.name, label = groupingLabels.getValue(it)) },
                         selectedKey = grouping.name,
-                        onSelect = { key -> MembersAgentsGrouping.entries.firstOrNull { it.name == key }?.let(onGrouping) },
+                        onSelect = { key -> groupingOptions.firstOrNull { it.name == key }?.let(onGrouping) },
                         heading = groupHeading,
                         contentDescription = groupingName,
                         // Filled `info-soft` while off its default, as an applied filter.
@@ -1290,11 +1360,17 @@ internal data class MembersAgentGroup(
      * Task #409: the persisted-collapse key — the machine's `computer-id:`
      * badge when present (stable across renames, same reason web keys by
      * `machineId`), otherwise the display name, otherwise the shared
-     * [build.raft.app.data.MembersAgentMachineGroupNoMachineKey] sentinel.
+     * [build.raft.app.data.MembersAgentMachineGroupNoMachineKey] sentinel;
+     * or `creator:<human|agent>:<id>` / [MembersAgentCreatorGroupNoCreatorKey]
+     * when grouped by creator.
      */
     val key: String,
     val label: String,
-    val members: List<MemberProfile>
+    val members: List<MemberProfile>,
+    /** By creator: the viewer's own group, marked "(you)" and listed first. */
+    val self: Boolean = false,
+    /** By creator: the creator is an agent, hinted so it never reads as a person of the same name. */
+    val agentCreator: Boolean = false,
 )
 
 /**
@@ -1368,7 +1444,11 @@ internal fun membersAgentGroupMachineOrder(machines: List<SharedCreateAgentMachi
  * a toggle: a group is always open.
  */
 @Composable
-private fun MembersListGroupHeading(label: String, count: Int) {
+private fun MembersListGroupHeading(
+    label: String,
+    count: Int,
+    suffix: String? = null,
+) {
     val colors = RaftTheme.colors
     Row(
         modifier = Modifier
@@ -1386,6 +1466,15 @@ private fun MembersListGroupHeading(label: String, count: Int) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false).alignByBaseline()
         )
+        if (!suffix.isNullOrBlank()) {
+            RaftText(
+                text = suffix,
+                style = RaftTheme.typography.footnote.copy(fontWeight = FontWeight.Normal),
+                color = colors.foregroundHint,
+                maxLines = 1,
+                modifier = Modifier.alignByBaseline()
+            )
+        }
         RaftText(
             text = count.toString(),
             style = RaftTheme.typography.monoMeta.copy(fontWeight = FontWeight.Normal),
@@ -1451,6 +1540,80 @@ internal fun groupedAgentMembers(
  */
 internal const val membersNoComputerGroupLabel = "External & cloud"
 
+internal const val MembersAgentCreatorGroupNoCreatorKey = "creator:none"
+
+internal const val membersNoKnownCreatorGroupLabel = "No known creator"
+
+/**
+ * Web `groupAgents` (`membersPageModel.ts`, `grouping === "creator"`): groups agents by their
+ * creator, with the viewer's own group first (`self = true`), other known creators A–Z by label
+ * (agent creators flagged with `agentCreator = true` so same-named people and agents stay
+ * distinct), and agents without a known creator last under [noKnownCreatorLabel].
+ */
+internal fun groupedAgentMembersByCreator(
+    members: List<MemberProfile>,
+    selfUserId: String? = null,
+    noKnownCreatorLabel: String = membersNoKnownCreatorGroupLabel,
+    creatorNameLookup: (type: String, id: String) -> String? = { _, _ -> null },
+): List<MembersAgentGroup> {
+    val cleanSelfId = selfUserId?.trim()?.takeIf { it.isNotEmpty() }
+    data class ResolvedCreator(val type: String, val id: String, val name: String)
+    fun creatorOf(member: MemberProfile): ResolvedCreator? {
+        val normalizedType = normalizeAgentCreatorType(member.agentCreatorType)
+        val cleanCreatorId = member.agentCreatorId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanCreatorUserId = member.agentCreatorUserId?.trim()?.takeIf { it.isNotEmpty() }
+        val (type, id) =
+            when {
+                normalizedType != null && cleanCreatorId != null -> normalizedType to cleanCreatorId
+                cleanCreatorUserId != null -> "human" to cleanCreatorUserId
+                else -> return null
+            }
+        val name =
+            member.agentCreatorName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: creatorNameLookup(type, id)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return null
+        return ResolvedCreator(type = type, id = id, name = name)
+    }
+    val groups = LinkedHashMap<String, MutableList<MemberProfile>>()
+    val meta = HashMap<String, Triple<String, Boolean, Boolean>>()
+    for (member in members) {
+        val creator = creatorOf(member)
+        val key: String
+        if (creator != null) {
+            key = "creator:${creator.type}:${creator.id}"
+            if (key !in meta) {
+                val isAgent = creator.type == "agent"
+                val isSelf = !isAgent && cleanSelfId != null && creator.id == cleanSelfId
+                meta[key] = Triple(creator.name, isSelf, isAgent)
+            }
+        } else {
+            key = MembersAgentCreatorGroupNoCreatorKey
+            if (key !in meta) {
+                meta[key] = Triple(noKnownCreatorLabel, false, false)
+            }
+        }
+        groups.getOrPut(key) { mutableListOf() }.add(member)
+    }
+    return groups.entries
+        .map { (key, list) ->
+            val (label, self, agentCreator) = meta.getValue(key)
+            MembersAgentGroup(
+                key = key,
+                label = label,
+                members = list,
+                self = self,
+                agentCreator = agentCreator,
+            )
+        }
+        .sortedWith(
+            compareBy<MembersAgentGroup>(
+                { if (it.key == MembersAgentCreatorGroupNoCreatorKey) 2 else if (it.self) 0 else 1 },
+                { if (it.key == MembersAgentCreatorGroupNoCreatorKey) "" else it.label.lowercase() },
+                { it.key },
+            )
+        )
+}
+
 /**
  * The Members page's list: the store's roster, then the rows this page added for just-created
  * agents that the roster doesn't have yet. An agent archived in this process ([archivedAgentIds],
@@ -1481,12 +1644,37 @@ internal fun membersPageMergedMembers(
 internal fun createdAgentMemberProfile(
     agent: build.raft.app.data.AgentSummary,
     submit: SharedCreateAgentDialogSubmit,
-    machines: List<SharedCreateAgentMachineOption>
+    machines: List<SharedCreateAgentMachineOption>,
+    currentUserId: String? = null,
 ): MemberProfile {
     val machineId = agent.machineId?.takeIf { it.isNotBlank() }
         ?: submit.machineId?.takeIf { it.isNotBlank() }
     val machineName = agent.machineName?.takeIf { it.isNotBlank() }
         ?: machineId?.let { id -> machines.firstOrNull { it.id == id }?.name?.takeIf { name -> name.isNotBlank() } }
+    val summaryCreator = agent.creator
+    val summaryCreatorType = normalizeAgentCreatorType(summaryCreator?.type)
+    val summaryCreatorId = summaryCreator?.id?.trim()?.takeIf { it.isNotEmpty() }
+    val summaryCreatorName =
+        summaryCreator?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: summaryCreator?.name?.trim()?.takeIf { it.isNotEmpty() }
+    val hasValidSummary =
+        summaryCreatorType != null && summaryCreatorId != null && !summaryCreatorName.isNullOrEmpty()
+    val cleanCurrentUserId = currentUserId?.trim()?.takeIf { it.isNotEmpty() }
+    val resolvedCreatorType =
+        if (hasValidSummary) {
+            summaryCreatorType
+        } else {
+            normalizeAgentCreatorType(agent.creatorType) ?: if (cleanCurrentUserId != null) "human" else null
+        }
+    val resolvedCreatorId =
+        if (hasValidSummary) {
+            summaryCreatorId
+        } else {
+            agent.creatorId?.trim()?.takeIf { it.isNotEmpty() && resolvedCreatorType != null }
+                ?: cleanCurrentUserId?.takeIf { resolvedCreatorType == "human" }
+        }
+    val resolvedCreatorName = if (hasValidSummary) summaryCreatorName else null
+    val resolvedCreatorUserId = resolvedCreatorId?.takeIf { resolvedCreatorType == "human" }
     return MemberProfile(
         id = MemberId(agent.id),
         displayName = agent.displayName?.takeIf { it.isNotBlank() } ?: agent.name,
@@ -1496,6 +1684,10 @@ internal fun createdAgentMemberProfile(
         roleDescription = agent.model,
         avatar = AvatarReference.fromWireValue(agent.avatarUrl),
         presence = Presence.Offline,
+        agentCreatorUserId = resolvedCreatorUserId,
+        agentCreatorType = resolvedCreatorType,
+        agentCreatorId = resolvedCreatorId,
+        agentCreatorName = resolvedCreatorName,
         permissionBadges = listOfNotNull(
             machineName?.let { "computer:$it" },
             machineId?.let { "computer-id:$it" }

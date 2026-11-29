@@ -1,10 +1,13 @@
 package build.raft.app
 
+import build.raft.app.data.AgentCreatorSummary
 import build.raft.app.data.AgentSummary
 import build.raft.app.members.createdAgentMemberProfile
 import build.raft.app.members.groupedAgentMembers
+import build.raft.app.members.groupedAgentMembersByCreator
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * Task #148 (HuaTuo 23bc896b): the members screen showed a just-created agent from a stand-in row
@@ -38,6 +41,34 @@ class CreatedAgentMemberProfileTest {
         // The machine list not loaded yet: still on the computer, shown by id.
         val unloaded = createdAgentMemberProfile(created("machine-1", null), submit(null), emptyList())
         assertEquals("machine-1", groupedAgentMembers(listOf(unloaded)).single().label)
+    }
+
+    @Test
+    fun aJustCreatedAgentCarriesCreatorOrFallsBackToCurrentUser() {
+        val withSummary =
+            created("machine-1", "daybed-earth").copy(
+                creatorType = "user",
+                creatorId = "user-1",
+                creator = AgentCreatorSummary(type = "human", id = "user-1", name = "artin", displayName = "Artin"),
+            )
+        val fromSummary = createdAgentMemberProfile(withSummary, submit(null), machines, currentUserId = "user-1")
+        assertEquals("human", fromSummary.agentCreatorType)
+        assertEquals("user-1", fromSummary.agentCreatorId)
+        assertEquals("Artin", fromSummary.agentCreatorName)
+        assertEquals("user-1", fromSummary.agentCreatorUserId)
+
+        val fromFallback = createdAgentMemberProfile(created("machine-1", null), submit(null), machines, currentUserId = "user-1")
+        assertEquals("human", fromFallback.agentCreatorType)
+        assertEquals("user-1", fromFallback.agentCreatorId)
+        assertEquals("user-1", fromFallback.agentCreatorUserId)
+        val group =
+            groupedAgentMembersByCreator(
+                members = listOf(fromFallback),
+                selfUserId = "user-1",
+                creatorNameLookup = { type, id -> if (type == "human" && id == "user-1") "Artin" else null },
+            ).single()
+        assertEquals("Artin", group.label)
+        assertTrue(group.self)
     }
 
     private fun submit(machineId: String?) = SharedCreateAgentDialogSubmit(name = "qa-148", description = null, machineId = machineId)

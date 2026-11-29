@@ -2670,6 +2670,9 @@
     <string name="members_agent_group_no_computer">External &amp; cloud</string>
     <string name="members_group_none">No grouping</string>
     <string name="members_group_by_computer">By computer</string>
+    <string name="members_group_by_creator">By creator</string>
+    <string name="members_group_no_known_creator">No known creator</string>
+    <string name="members_group_agent_creator">Agent</string>
     <string name="members_group_trigger_label">Group agents: %1$s</string>
     <string name="members_tab_all">All</string>
     <string name="members_search_label">Search members</string>

@@ -531,4 +531,72 @@ class MemberAgentParserTest {
         assertEquals(1, channelById.getValue("a-peer").agentRunningWorkers)
         assertEquals(false, channelById.getValue("a-peer").inViewerServer)
     }
+
+    @Test
+    fun agentsListParsesCreatorSummaryAndRawCreatorFields() {
+        val agents =
+            parseSharedSettingsAgentsAsMembers(
+                """
+                [
+                  {
+                    "id":"a-human-summary",
+                    "name":"reef",
+                    "status":"active",
+                    "creatorType":"user",
+                    "creatorId":"user-1",
+                    "creator":{"type":"human","id":"user-1","name":"artin","displayName":"Artin"}
+                  },
+                  {
+                    "id":"a-agent-summary",
+                    "name":"sub-worker",
+                    "status":"active",
+                    "creatorType":"agent",
+                    "creatorId":"agent-lead",
+                    "creator":{"type":"agent","id":"agent-lead","name":"Lagoon","displayName":null}
+                  },
+                  {
+                    "id":"a-raw-only",
+                    "name":"legacy-agent",
+                    "status":"active",
+                    "creatorType":"user",
+                    "creatorId":"user-2",
+                    "creator":null
+                  },
+                  {
+                    "id":"a-none",
+                    "name":"system-agent",
+                    "status":"active",
+                    "creatorType":null,
+                    "creatorId":null,
+                    "creator":null
+                  }
+                ]
+                """.trimIndent()
+            )
+        val byId = assertNotNull(agents).associateBy { it.id.value }
+
+        val humanSummary = byId.getValue("a-human-summary")
+        assertEquals("human", humanSummary.agentCreatorType)
+        assertEquals("user-1", humanSummary.agentCreatorId)
+        assertEquals("Artin", humanSummary.agentCreatorName)
+        assertEquals("user-1", humanSummary.agentCreatorUserId)
+
+        val agentSummary = byId.getValue("a-agent-summary")
+        assertEquals("agent", agentSummary.agentCreatorType)
+        assertEquals("agent-lead", agentSummary.agentCreatorId)
+        assertEquals("Lagoon", agentSummary.agentCreatorName)
+        assertNull(agentSummary.agentCreatorUserId)
+
+        val rawOnly = byId.getValue("a-raw-only")
+        assertEquals("human", rawOnly.agentCreatorType)
+        assertEquals("user-2", rawOnly.agentCreatorId)
+        assertNull(rawOnly.agentCreatorName)
+        assertEquals("user-2", rawOnly.agentCreatorUserId)
+
+        val none = byId.getValue("a-none")
+        assertNull(none.agentCreatorType)
+        assertNull(none.agentCreatorId)
+        assertNull(none.agentCreatorName)
+        assertNull(none.agentCreatorUserId)
+    }
 }

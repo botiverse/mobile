@@ -2666,6 +2666,9 @@
     <string name="members_agent_group_no_computer">Внешние и облачные</string>
     <string name="members_group_none">Без группировки</string>
     <string name="members_group_by_computer">По компьютеру</string>
+    <string name="members_group_by_creator">По создателю</string>
+    <string name="members_group_no_known_creator">Создатель неизвестен</string>
+    <string name="members_group_agent_creator">Агент</string>
     <string name="members_group_trigger_label">Группировка агентов: %1$s</string>
     <string name="members_tab_all">Все</string>
     <string name="members_search_label">Поиск участников</string>

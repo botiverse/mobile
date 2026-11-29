@@ -166,6 +166,7 @@ private data class WireAgent(
     val daemonVersion: String? = null,
     val creatorType: String? = null,
     val creatorId: String? = null,
+    val creator: WireAgentCreator? = null,
     val machineId: String? = null,
     val activity: String? = null,
     val activityKind: String? = null,
@@ -236,6 +237,24 @@ private data class WireAgentLastRuntimeError(
     val spawnFailureReason: String? = null,
     val message: String? = null,
 )
+
+/** slock `agentService.CreatorSummary` on `GET /agents`: `{ type: "human" | "agent", id, name, displayName, avatarUrl }`. */
+@Serializable
+private data class WireAgentCreator(
+    val type: String? = null,
+    val id: String? = null,
+    val name: String? = null,
+    val displayName: String? = null,
+    val avatarUrl: String? = null,
+)
+
+/** Normalizes server `creatorType` (`"user" | "agent"`) and `creator.type` (`"human" | "agent"`) into `"human"` or `"agent"`. */
+@RaftCoreInternalApi fun normalizeAgentCreatorType(raw: String?): String? =
+    when (raw?.trim()?.lowercase()) {
+        "user", "human" -> "human"
+        "agent" -> "agent"
+        else -> null
+    }
 
 /** slock `projectAssistantPause` `assistantPausedBy`: `{ id, name }`. */
 @Serializable
@@ -1143,6 +1162,23 @@ private fun WireChannelHuman.toMemberProfile(): MemberProfile {
 private fun WireAgent.toMemberProfile(): MemberProfile {
     val label = displayName?.takeIf { it.isNotBlank() } ?: name
     val agentStatus = normalizedAgentRuntimeStatus(activity = resolvedActivity, lifecycleStatus = status)
+    val summaryCreatorType = normalizeAgentCreatorType(creator?.type)
+    val summaryCreatorId = creator?.id?.trim()?.takeIf { it.isNotEmpty() }
+    val summaryCreatorName = firstNonBlank(creator?.displayName, creator?.name)?.trim()
+    val hasValidCreatorSummary =
+        summaryCreatorType != null && summaryCreatorId != null && !summaryCreatorName.isNullOrEmpty()
+    val resolvedCreatorType =
+        if (hasValidCreatorSummary) summaryCreatorType else normalizeAgentCreatorType(creatorType)
+    val resolvedCreatorId =
+        if (hasValidCreatorSummary) {
+            summaryCreatorId
+        } else {
+            creatorId?.trim()?.takeIf { it.isNotEmpty() && resolvedCreatorType != null }
+        }
+    val resolvedCreatorName = if (hasValidCreatorSummary) summaryCreatorName else null
+    val resolvedCreatorUserId =
+        creatorId?.trim()?.takeIf { it.isNotEmpty() && creatorType?.trim()?.lowercase() == "user" }
+            ?: resolvedCreatorId?.takeIf { resolvedCreatorType == "human" }
     return MemberProfile(
         id = MemberId(id),
         displayName = label,
@@ -1187,7 +1223,10 @@ private fun WireAgent.toMemberProfile(): MemberProfile {
         assistantOwnerUserId = assistantOwnerUserId?.trim()?.takeIf { it.isNotEmpty() },
         raftbenchService = raftbenchService,
         managedByAppInstallId = managedByAppInstallId?.takeIf { it.isNotBlank() },
-        agentCreatorUserId = creatorId?.trim()?.takeIf { it.isNotEmpty() && creatorType == "user" },
+        agentCreatorUserId = resolvedCreatorUserId,
+        agentCreatorType = resolvedCreatorType,
+        agentCreatorId = resolvedCreatorId,
+        agentCreatorName = resolvedCreatorName,
         managedByAppClientId = managedByApp?.clientId?.trim()?.takeIf { it.isNotBlank() },
         managedByAppName = managedByApp?.name?.takeIf { it.isNotBlank() },
         managedByAppLogoUrl = managedByApp?.logoUrl?.trim()?.takeIf { it.isNotBlank() },
