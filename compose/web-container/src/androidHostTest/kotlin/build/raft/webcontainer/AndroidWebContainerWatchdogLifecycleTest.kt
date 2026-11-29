@@ -301,8 +301,10 @@ class AndroidWebContainerWatchdogLifecycleTest {
         val config =
             WebContainerConfig(
                 url = url,
+                isolationScope = WebIsolationScope.Default,
                 allowScripts = true,
                 keepAliveKey = key,
+                isDarkTheme = false,
                 navigationPolicy =
                     WebNavigationPolicy(
                         allowNavigation = true,
