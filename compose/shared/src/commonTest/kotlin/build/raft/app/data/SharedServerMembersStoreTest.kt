@@ -271,6 +271,75 @@ class SharedServerMembersStoreTest {
     }
 
     @Test
+    fun authoritativeExplicitAgentPixelAvatarReplacesCachedPhotoUrl() = runBlocking {
+        // Personal assistant migration (`pixel:ottie`) or changing an agent from an uploaded photo
+        // to an explicit pixel avatar on web must replace a cached custom photo URL, while fallback
+        // `pixel:robot` and non-agent pixel values still cannot erase a concrete URL.
+        val serverId = ServerId("server-1")
+        val oldPhotoUrl = "https://cdn.raft.build/avatars/agents/old-photo.webp"
+        val store = SharedServerMembersStore(FakeMemberRepository())
+        store.seedProfiles(
+            serverId,
+            listOf(
+                member("agent-ottie", "Ottie").copy(kind = MemberKind.Agent, avatar = AvatarReference.Url(oldPhotoUrl)),
+                member("agent-pencil", "Edgar").copy(kind = MemberKind.Agent, avatar = AvatarReference.Url(oldPhotoUrl)),
+                member("agent-random", "Scout").copy(kind = MemberKind.Agent, avatar = AvatarReference.Url(oldPhotoUrl)),
+                member("agent-robot", "Bot").copy(kind = MemberKind.Agent, avatar = AvatarReference.Url(oldPhotoUrl)),
+                member("human-1", "Artea").copy(kind = MemberKind.Human, avatar = AvatarReference.Url(oldPhotoUrl)),
+            )
+        )
+
+        store.seedProfiles(
+            serverId,
+            listOf(
+                member("agent-ottie", "Ottie").copy(kind = MemberKind.Agent, avatar = AvatarReference.Pixel("ottie")),
+                member("agent-pencil", "Edgar").copy(kind = MemberKind.Agent, avatar = AvatarReference.Pixel("pencil")),
+                member("agent-random", "Scout").copy(kind = MemberKind.Agent, avatar = AvatarReference.Random("seed-42")),
+                member("agent-robot", "Bot").copy(kind = MemberKind.Agent, avatar = AvatarReference.Pixel("robot")),
+                member("human-1", "Artea").copy(kind = MemberKind.Human, avatar = AvatarReference.Pixel("ottie")),
+            )
+        )
+
+        assertEquals("pixel:ottie", store.memberProfileFlow(serverId, "agent-ottie").first()?.avatar?.wireValue)
+        assertEquals("pixel:pencil", store.memberProfileFlow(serverId, "agent-pencil").first()?.avatar?.wireValue)
+        assertEquals("pixel:random:seed-42", store.memberProfileFlow(serverId, "agent-random").first()?.avatar?.wireValue)
+        assertEquals(oldPhotoUrl, store.memberProfileFlow(serverId, "agent-robot").first()?.avatar?.wireValue)
+        assertEquals(oldPhotoUrl, store.memberProfileFlow(serverId, "human-1").first()?.avatar?.wireValue)
+    }
+
+    @Test
+    fun staleMessagePhotoSnapshotCannotPinOldAvatarOverAuthoritativeOttieRoster() = runBlocking {
+        val serverId = ServerId("server-1")
+        val oldPhotoUrl = "https://cdn.raft.build/avatars/agents/old-zmass.webp"
+        val ottie =
+            member("agent-ottie", "Ottie").copy(
+                kind = MemberKind.Agent,
+                avatar = AvatarReference.Pixel("ottie"),
+                serverId = serverId
+            )
+        val repository = FakeMemberRepository().apply { membersByServer[serverId.value] = listOf(ottie) }
+        val store = SharedServerMembersStore(repository)
+
+        // Cold start: older cached message snapshot seeds the pre-migration custom photo first.
+        store.seedProfileCandidates(
+            serverId,
+            listOf(ottie.copy(avatar = AvatarReference.Url(oldPhotoUrl)))
+        )
+        assertEquals(oldPhotoUrl, store.memberProfileFlow(serverId, "agent-ottie").first()?.avatar?.wireValue)
+
+        // Authoritative roster hydration brings `pixel:ottie` and must replace the stale photo.
+        assertTrue(store.refreshMembers(serverId, force = true) is DataResult.Content)
+        assertEquals("pixel:ottie", store.memberProfileFlow(serverId, "agent-ottie").first()?.avatar?.wireValue)
+
+        // A late stale message snapshot cannot revert `pixel:ottie` back to the old photo.
+        store.seedProfileCandidates(
+            serverId,
+            listOf(ottie.copy(avatar = AvatarReference.Url(oldPhotoUrl)))
+        )
+        assertEquals("pixel:ottie", store.memberProfileFlow(serverId, "agent-ottie").first()?.avatar?.wireValue)
+    }
+
+    @Test
     fun statusAndProfileReadsFailClosedWithoutServerScope() = runBlocking {
         val store = SharedServerMembersStore(FakeMemberRepository())
         store.seed(
