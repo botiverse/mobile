@@ -2,7 +2,6 @@ package build.raft.app.shared
 
 import android.app.Application
 import android.content.Context
-import android.os.Build
 import build.hands.update.HandsDeviceId
 import build.hands.update.internal.HandsClient
 import build.raft.app.BuildConfig
@@ -55,7 +54,7 @@ internal class RaftAndroidHandsInstallChannel(private val context: Context) : Ra
                     currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
                     productType = "android-apk",
                     platform = "android",
-                    arch = Build.SUPPORTED_ABIS.firstOrNull { it.isNotBlank() },
+                    arch = handsUpdateArchForRuntime(context),
                     filetype = "apk",
                     deviceId = HandsDeviceId.get(context),
                     languageTag =
