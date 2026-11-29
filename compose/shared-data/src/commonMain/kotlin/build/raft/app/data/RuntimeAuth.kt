@@ -119,7 +119,7 @@ import kotlinx.serialization.json.intOrNull
                 "qoder" -> Qoder
                 "qwen" -> Qwen
                 "antigravity" -> Antigravity
-                "pi" -> Pi
+                "pi", "pi-sdk" -> Pi
                 "grok" -> Grok
                 "opencode" -> Opencode
                 "dsh" -> Dsh

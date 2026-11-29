@@ -122,6 +122,79 @@ class RuntimePickerOptionsTest {
         assertEquals(RuntimePickerSuffix.NotInstalled, pi.suffix)
     }
 
+    @Test
+    fun piSdkIsHiddenForNewAgentsAndShownAsPlainPiWithoutDuplicateWhenCurrent() {
+        val catalogWithPiSdk =
+            catalog.copy(
+                runtimes =
+                    catalog.runtimes +
+                        entry("pi-sdk", "Pi", binary = "", deprecated = true)
+            )
+        // New agent: pi-sdk stays hidden (even with showAll) and is never creatable.
+        val createPicker =
+            runtimePickerRows(
+                catalog = catalogWithPiSdk,
+                machineRuntimeIds = listOf("claude", "pi", "pi-sdk"),
+                selectedRuntimeId = "claude",
+                showAll = true
+            )
+        assertTrue(createPicker.rows.none { it.id == "pi-sdk" })
+        assertTrue(createPicker.rows.any { it.id == "pi" })
+        assertFalse("pi-sdk" in catalogWithPiSdk.creatableRuntimeIds())
+
+        // Existing pi-sdk agent (catalog fallback): shown as Current plain "Pi", not deprecated,
+        // no duplicate "pi" row, and capability guidance is preserved.
+        val existingPicker =
+            runtimePickerRows(
+                catalog = catalogWithPiSdk,
+                machineRuntimeIds = listOf("claude", "pi", "pi-sdk"),
+                selectedRuntimeId = "pi-sdk",
+                showAll = true,
+                currentRuntimeId = "pi-sdk"
+            )
+        val piSdkRow = existingPicker.rows.single { it.id == "pi-sdk" }
+        assertEquals(RuntimePickerGroup.Current, piSdkRow.group)
+        assertEquals("Pi", piSdkRow.name)
+        assertTrue(piSdkRow.enabled)
+        assertFalse(piSdkRow.deprecated)
+        assertEquals(RuntimeCapabilityHint.NoSubagents, piSdkRow.guidance.hint)
+        assertTrue(existingPicker.rows.none { it.id == "pi" }, "duplicate pi row must be hidden pre-Phase-3")
+
+        val copy =
+            RuntimePickerCopy(
+                groupCurrent = "Current",
+                groupReady = "Ready",
+                groupNotAvailable = "Not available",
+                groupNeedsComputerUpdate = "Update",
+                groupNeedsAppUpdate = "App update",
+                groupNotInstalled = "Not installed",
+                suffixNotInstalled = " (not installed)",
+                suffixUpdateComputer = " (update)",
+                suffixComingSoon = " (coming soon)",
+                suffixDeprecated = " (deprecated)",
+                needsAppUpdate = "Update app",
+                recommended = "Recommended",
+                limited = "Limited"
+            )
+        val options = runtimePickerOptions(existingPicker.rows, copy).associateBy { it.value }
+        assertEquals("Pi", options.getValue("pi-sdk").label)
+        assertEquals("Pi", options.getValue("pi-sdk").triggerLabel)
+
+        // Even if a caller directly passes deprecated = true on a pi-sdk row, "(deprecated)" is suppressed,
+        // while a truly deprecated copilot row keeps "Copilot CLI (deprecated)".
+        val directOptions =
+            runtimePickerOptions(
+                listOf(
+                    RuntimePickerRow(id = "pi-sdk", name = "Pi", group = RuntimePickerGroup.Current, enabled = true, deprecated = true),
+                    RuntimePickerRow(id = "copilot", name = "Copilot CLI", group = RuntimePickerGroup.Current, enabled = true, deprecated = true),
+                ),
+                copy,
+            ).associateBy { it.value }
+        assertEquals("Pi", directOptions.getValue("pi-sdk").label)
+        assertEquals("Pi", directOptions.getValue("pi-sdk").triggerLabel)
+        assertEquals("Copilot CLI (deprecated)", directOptions.getValue("copilot").label)
+    }
+
     private fun entry(
         id: String,
         name: String,

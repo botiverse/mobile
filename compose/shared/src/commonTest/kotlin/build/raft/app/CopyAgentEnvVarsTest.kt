@@ -88,6 +88,8 @@ class CopyAgentEnvVarsTest {
 
         assertTrue(isControlledRuntimeEnvKey("pi", "DEEPSEEK_API_KEY"))
         assertFalse(isControlledRuntimeEnvKey("pi", "OPENAI_API_KEY"))
+        assertTrue(isControlledRuntimeEnvKey("pi-sdk", "DEEPSEEK_API_KEY"))
+        assertFalse(isControlledRuntimeEnvKey("pi-sdk", "OPENAI_API_KEY"))
 
         assertTrue(isControlledRuntimeEnvKey("builtin", "OPENAI_API_KEY"))
         assertTrue(isControlledRuntimeEnvKey("builtin", "ANTHROPIC_OAUTH_TOKEN"))

@@ -103,7 +103,10 @@ import build.raft.app.RaftUnifiedDialog
 import build.raft.app.SharedCreateAgentMachineOption
 import build.raft.app.SharedCreateAgentRuntimeModelCatalog
 import build.raft.app.data.AgentConfigApply
+import build.raft.app.data.isRuntimeDeprecatedOnServer
 import build.raft.app.data.runtimeCatalogIsDeprecated
+import build.raft.app.model.isRuntimeDeprecated
+import build.raft.app.model.isRuntimeShownAsDeprecated
 import build.raft.designsystem.components.LocalRaftToastHostState
 import build.raft.designsystem.components.RaftToastHostState
 import build.raft.designsystem.components.RaftToastIntent
@@ -570,8 +573,7 @@ internal fun MembersAgentRuntimeConfigSection(
         val runtimeDeprecated =
             canonicalRuntimeId?.let { id ->
                 runtimeDeprecatedForAgent(id, agentRuntimeOptions, runtimeCatalogServerId) { rt ->
-                    val normalized = rt.trim()
-                    (runtimeCatalog?.entry(normalized) ?: build.raft.app.data.BundledRuntimeCatalog.entry(normalized))?.deprecated == true
+                    isRuntimeDeprecatedOnServer(rt, runtimeCatalog)
                 }
             }
         val liveActivityStatus =
@@ -710,7 +712,12 @@ internal fun MembersAgentRuntimeConfigRows(
             machineId = machineId
         )
     // The label below brings [serverId]'s catalog in; this follows it when it lands.
-    val deprecated = runtimeDeprecated ?: runtimeCatalogIsDeprecated(runtimeId, serverId)
+    val deprecated =
+        if (isRuntimeDeprecated(runtimeId) && !isRuntimeShownAsDeprecated(runtimeId)) {
+            false
+        } else {
+            runtimeDeprecated ?: runtimeCatalogIsDeprecated(runtimeId, serverId)
+        }
     // Web: the same DescriptionList as Info.
     RaftDescriptionList(Modifier.fillMaxWidth(), RaftDescriptionListDirection.Horizontal) {
         MembersAgentInfoField(stringResource(Res.string.member_label_runtime)) {

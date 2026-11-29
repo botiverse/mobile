@@ -37,6 +37,7 @@ import build.raft.app.data.RuntimeAuthView
 import build.raft.app.data.SharedAppLoginsIntent
 import build.raft.app.data.SharedAppLoginsState
 import build.raft.app.data.stringDescLocaleType
+import build.raft.app.members.MEMBERS_RUNTIME_DEPRECATED_BANNER_TAG
 import build.raft.app.members.MembersAgentRuntimeConfigResolution
 import build.raft.app.members.MembersAgentRuntimeConfigRows
 import build.raft.app.model.RaftTimeContext
@@ -292,7 +293,7 @@ class WebParityPolish132UiTest {
                                         provider = provider,
                                         model = RuntimeModelConfig.Preset("deepseek/deepseek-v4-pro"),
                                         mode = RuntimeModeConfig.Default,
-                                        reasoningEffort = null,
+                                        reasoningEffort = "off",
                                         envVars = null,
                                     )
                                 ),
@@ -305,6 +306,11 @@ class WebParityPolish132UiTest {
             }
             waitForIdle()
 
+            onNodeWithText("Pi").assertIsDisplayed()
+            onNodeWithText("deprecated", substring = true, ignoreCase = true).assertDoesNotExist()
+            onNodeWithTag(MEMBERS_RUNTIME_DEPRECATED_BANNER_TAG).assertDoesNotExist()
+            onNodeWithText("Reasoning").assertIsDisplayed()
+            onNodeWithText("No reasoning").assertIsDisplayed()
             onNodeWithText("Provider").assertIsDisplayed()
             onNodeWithText("deepseek").assertIsDisplayed()
 

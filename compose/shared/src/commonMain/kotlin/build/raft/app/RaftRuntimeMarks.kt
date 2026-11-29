@@ -45,7 +45,7 @@ internal object RaftRuntimeMarks {
             "claude" -> "claude"
             "codex" -> "codex"
             "grok" -> "grok"
-            "builtin", "pi" -> "pi"
+            "builtin", "pi", "pi-sdk" -> "pi"
             "antigravity" -> "antigravity"
             "kimi", "kimi-sdk" -> "kimi"
             "cursor" -> "cursor"

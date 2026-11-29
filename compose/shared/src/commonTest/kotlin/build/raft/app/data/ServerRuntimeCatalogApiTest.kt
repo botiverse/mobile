@@ -217,6 +217,54 @@ class ServerRuntimeCatalogApiTest {
         assertFalse(names.entry("antigravity", " ")!!.deprecated)
     }
 
+    @Test
+    fun piSdkDeprecationIsSuppressedBeforeAndAfterServerCatalogLoad() {
+        // Production `/servers/:id/runtimes` includes pi-sdk with `deprecated: true` so machine
+        // chips and new-agent selectors stay hidden, while user-facing labels show plain "Pi"
+        // without "(deprecated)" (slock #17403, runtimeAvailabilityLabel.test.ts).
+        assertTrue(BundledRuntimeCatalog.entry("pi-sdk")!!.deprecated)
+        assertEquals("Pi", BundledRuntimeCatalog.entry("pi-sdk")!!.displayName)
+        assertFalse(BundledRuntimeCatalog.entry("pi-sdk")!!.creatableHere())
+
+        val fullServerCatalog = BundledRuntimeCatalog.copy(catalogVersion = 2, source = RuntimeCatalogSource.Server)
+        val catalogWithoutPiSdk =
+            fullServerCatalog.copy(runtimes = fullServerCatalog.runtimes.filterNot { it.id == "pi-sdk" })
+
+        assertFalse(isRuntimeDeprecatedOnServer("pi-sdk", fullServerCatalog))
+        assertFalse(isRuntimeDeprecatedOnServer("pi-sdk", catalogWithoutPiSdk))
+        assertFalse(isRuntimeDeprecatedOnServer("pi-sdk", null))
+
+        // Truly deprecated runtimes still report deprecated in, omitted from, or without a catalog.
+        assertTrue(isRuntimeDeprecatedOnServer("gemini", fullServerCatalog))
+        assertTrue(isRuntimeDeprecatedOnServer("gemini", fullServerCatalog.copy(runtimes = fullServerCatalog.runtimes.filterNot { it.id == "gemini" })))
+        assertTrue(isRuntimeDeprecatedOnServer("gemini", null))
+        assertTrue(isRuntimeDeprecatedOnServer("copilot", fullServerCatalog))
+        assertFalse(
+            isRuntimeDeprecatedOnServer(
+                "gemini",
+                fullServerCatalog.copy(
+                    runtimes = fullServerCatalog.runtimes.map { if (it.id == "gemini") it.copy(deprecated = false) else it }
+                )
+            )
+        )
+
+        // Registry-backed runtimeCatalogIsDeprecated mirrors isRuntimeDeprecatedOnServer before
+        // and after server catalog publish.
+        RaftRuntimeCatalogNames.clear()
+        try {
+            assertFalse(runtimeCatalogIsDeprecated("pi-sdk", "srv-pi"))
+            assertFalse(runtimeCatalogIsDeprecated("pi-sdk", null))
+            assertTrue(runtimeCatalogIsDeprecated("gemini", "srv-pi"))
+
+            RaftRuntimeCatalogNames.publish("srv-pi", fullServerCatalog)
+            assertFalse(runtimeCatalogIsDeprecated("pi-sdk", "srv-pi"))
+            assertTrue(runtimeCatalogIsDeprecated("gemini", "srv-pi"))
+            assertEquals("Pi", runtimeCatalogDisplayName("pi-sdk", "srv-pi"))
+        } finally {
+            RaftRuntimeCatalogNames.clear()
+        }
+    }
+
     // Regression for Hands 25b91174 (#proj-mobile-release:#35): a cold-start background thread
     // initializing the registry after the main thread's Recomposer has already opened a
     // MutableSnapshot must never cause SnapshotKt.readError when that snapshot reads the catalog.
