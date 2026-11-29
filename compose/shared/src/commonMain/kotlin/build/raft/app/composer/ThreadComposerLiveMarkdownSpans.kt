@@ -173,13 +173,16 @@ private fun visitLiveMarkdownNode(
         MarkdownElementTypes.ATX_6 -> {
             val depth = atxHeadingDepth(node.type)
             val firstLineEnd = liveMarkdownLineEnd(source, from)
-            val match = ATX_HEADING_MARK_REGEX.find(source.substring(from, firstLineEnd))
+            val rawLine = source.substring(from, firstLineEnd)
+            val leadingIndent = rawLine.indexOfFirst { it != ' ' && it != '\t' }.let { if (it < 0) rawLine.length else it }
+            val markerStart = from + leadingIndent
+            val match = ATX_HEADING_MARK_REGEX.find(source.substring(markerStart, firstLineEnd))
             if (match != null && match.value.trimEnd().length == depth) {
                 spans += LiveMarkdownSpan.Heading(
                     depth = depth,
-                    from = from,
+                    from = markerStart,
                     to = to,
-                    mark = LiveMarkdownSourceRange(from, from + match.value.length),
+                    mark = LiveMarkdownSourceRange(markerStart, markerStart + match.value.length),
                 )
             }
         }
@@ -225,7 +228,11 @@ private fun visitLiveMarkdownNode(
         MarkdownElementTypes.LIST_ITEM -> {
             if (listContext != null && !listItemHasTaskCheckbox(node)) {
                 val firstLineEnd = liveMarkdownLineEnd(source, from)
-                val match = LIST_ITEM_MARKER_REGEX.find(source.substring(from, firstLineEnd))
+                val rawLine = source.substring(from, firstLineEnd)
+                val leadingIndent =
+                    rawLine.indexOfFirst { it != ' ' && it != '\t' }.let { if (it < 0) rawLine.length else it }
+                val markerStart = from + leadingIndent
+                val match = LIST_ITEM_MARKER_REGEX.find(source.substring(markerStart, firstLineEnd))
                 if (match != null) {
                     val token = match.groupValues[1]
                     val isOrderedMarker = token.any { it.isDigit() }
@@ -233,9 +240,9 @@ private fun visitLiveMarkdownNode(
                         spans += LiveMarkdownSpan.ListMarker(
                             ordered = isOrderedMarker,
                             number = listContext.start + listItemIndex,
-                            from = from,
+                            from = markerStart,
                             to = to,
-                            mark = LiveMarkdownSourceRange(from, from + match.value.length),
+                            mark = LiveMarkdownSourceRange(markerStart, markerStart + match.value.length),
                         )
                     }
                 }
