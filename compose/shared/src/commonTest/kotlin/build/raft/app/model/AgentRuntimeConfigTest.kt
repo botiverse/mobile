@@ -119,12 +119,22 @@ class AgentRuntimeConfigTest {
             ),
             RUNTIME_MODELS.getValue("grok")
         )
-        // Built-in Pi: every Pi provider's models (slock PI_BUILTIN_PROVIDER_MODELS), all launchable.
+        // Built-in Pi: every Pi provider's models (slock PI_BUILTIN_PROVIDER_MODELS, Pi SDK 1.7.0 / OAR 0.141.1), all launchable.
         val builtin = RUNTIME_MODELS.getValue("builtin")
-        assertEquals(576, builtin.size)
-        assertEquals(builtin.size, builtin.map { it.id }.toSet().size)
+        val builtinIds = builtin.map { it.id }.toSet()
+        assertEquals(1173, builtin.size)
+        assertEquals(builtin.size, builtinIds.size)
         assertTrue(builtin.all { it.verified == "launchable" && it.label.isNotBlank() })
         assertEquals("DeepSeek V4.1 Flash", getModelLabel("builtin", "deepseek/deepseek-flash"))
+        assertTrue("ant-ling/Ling-3.1-flash" in builtinIds)
+        assertTrue("qwen-token-plan-individual/qwen4-max" in builtinIds)
+        assertTrue("qwen-token-plan-individual-cn/qwen4-max" in builtinIds)
+        assertEquals("Hy4 Flash", getModelLabel("builtin", "vercel-ai-gateway/tencent/hy4-flash"))
+        assertFalse("ant-ling/Ring-2.6-1T" in builtinIds)
+        assertFalse("ant-ling/Ling-2.6-1T" in builtinIds)
+        assertFalse("qwen-token-plan/qwen4-max-preview" in builtinIds)
+        assertFalse("openrouter/inclusionai/ling-3.2-flash:free" in builtinIds)
+        assertFalse("together/openai/gpt-oss-120b" in builtinIds)
         // OpenCode: slock formatRuntimeProviderModelLabel.
         assertEquals("Claude Opus 4.5 · Anthropic via OpenRouter", getModelLabel("opencode", "openrouter/anthropic/claude-opus-4.5"))
     }
