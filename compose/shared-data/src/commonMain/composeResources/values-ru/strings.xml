@@ -7411,9 +7411,9 @@
     <string name="home_sidebar_selection_moved_all_skipped">Не удалось переместить выбранные чаты в «%1$s»</string>
     <string name="home_sidebar_selection_moved_none">Уже в разделе «%1$s»</string>
     <string name="home_sidebar_selection_moved_one">1 чат перемещён в «%1$s»</string>
-    <string name="home_sidebar_selection_moved_other">%1$d чатов перемещено в «%2$s»</string>
+    <string name="home_sidebar_selection_moved_other">Перемещено в «%2$s» чатов: %1$d</string>
     <string name="home_sidebar_selection_moved_one_skipped">1 чат перемещён в «%1$s» (не удалось переместить: %2$d)</string>
-    <string name="home_sidebar_selection_moved_other_skipped">%1$d чатов перемещено в «%2$s» (не удалось переместить: %3$d)</string>
+    <string name="home_sidebar_selection_moved_other_skipped">Перемещено в «%2$s» чатов: %1$d (не удалось переместить: %3$d)</string>
     <string name="home_sidebar_selection_moved_home_none">Уже в разделах по умолчанию</string>
     <string name="home_sidebar_selection_moved_home_one">1 чат возвращён в раздел по умолчанию</string>
     <string name="home_sidebar_selection_moved_home_other">%1$d чатов возвращено в разделы по умолчанию</string>
