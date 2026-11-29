@@ -481,12 +481,16 @@ private fun ThreadComposerInsetBottomAnchorEffect(
                     "messageId=${focusedTargetMessageId.orEmpty()}"
             )
         }
-        // On a reversed list already parked at the rendered bottom with no active focused target,
-        // shrinking or growing the viewport keeps item 0 anchored at the bottom by construction.
-        // Skip per-frame epoch-retry flips, viewport commands, and diagnostic spam (#proj-mobile:#460).
+        // On a reversed list already parked at the rendered bottom with no active focused target
+        // (including threads entered via jump where the user later scrolled to bottom), shrinking
+        // or growing the viewport keeps item 0 anchored at the bottom by construction. Skip
+        // per-frame epoch-retry flips, viewport commands, and diagnostic spam (#proj-mobile:#460).
+        val focusedTargetInactive =
+            focusedTargetIdentity == null ||
+                focusedTargetIdentity == scrollInterruptedFocusedMessageAnchorIdentity
         val reversedParkedNoOp =
             listState.reverse &&
-                focusedTargetIdentity == null &&
+                focusedTargetInactive &&
                 viewportControllerState.intent == LazyViewportIntent.FollowingLatest &&
                 listState.isLatestItemAtRenderedBottom(
                     latestItemIndex,

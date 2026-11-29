@@ -46,6 +46,7 @@ import build.raft.app.data.SharedApiEnvironmentStore
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.nav.LocalRaftStackPageInMotion
 import build.raft.app.resources.StringDesc
+import build.raft.app.thread.LocalThreadMessagesListCompositionObserver
 import build.raft.app.thread.LocalThreadReverseLayout
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
@@ -204,6 +205,7 @@ class ThreadImeAnimationRecompositionUiTest {
             val logs = mutableListOf<String>()
             var pixelProbeCalls = 0
             var hostCompositions = 0
+            var internalListContentCompositions = 0
             val payload =
                 RaftThreadScreenPayload(
                     title = "#perf-thread",
@@ -240,6 +242,7 @@ class ThreadImeAnimationRecompositionUiTest {
                 CompositionLocalProvider(
                     LocalActivity provides RaftPageActivity(livePager),
                     LocalThreadReverseLayout provides true,
+                    LocalThreadMessagesListCompositionObserver provides { internalListContentCompositions += 1 },
                 ) {
                     RaftDesignSystemTheme {
                         SideEffect { hostCompositions += 1 }
@@ -279,6 +282,8 @@ class ThreadImeAnimationRecompositionUiTest {
             waitForIdle()
 
             val compositionsBeforeIme = hostCompositions
+            val internalListCompositionsBeforeIme = internalListContentCompositions
+            assertTrue(internalListCompositionsBeforeIme > 0, "Expected ThreadMessagesListContent to compose before IME")
             logs.clear()
 
             // Drive 20 keyboard open + close inset frames while parked at the rendered bottom
@@ -290,6 +295,11 @@ class ThreadImeAnimationRecompositionUiTest {
             }
 
             assertEquals(compositionsBeforeIme, hostCompositions, "Host scope must not recompose across keyboard inset frames")
+            assertEquals(
+                internalListCompositionsBeforeIme,
+                internalListContentCompositions,
+                "ThreadMessagesListContent itself must not recompose internally across keyboard viewport shrinks",
+            )
             assertEquals(0, pixelProbeCalls, "Reversed parked-bottom IME animation must not invoke pixel probe")
             val decisionLogs = logs.filter { it.startsWith("thread_composer_layout_decision") }
             assertTrue(

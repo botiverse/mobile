@@ -57,6 +57,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -104,6 +105,10 @@ import kotlin.time.TimeSource
 
 /** Unread-thread jump (task #73): the least space kept below the parent's replies summary block. */
 internal val ThreadRepliesFocusMinBottomReserve = 96.dp
+
+/** Test-only composition observer for [ThreadMessagesListContent] (`#proj-mobile:#460`); null in production. */
+internal val LocalThreadMessagesListCompositionObserver =
+    staticCompositionLocalOf<((threadInstanceKey: String) -> Unit)?> { null }
 /**
  * task #346: state payload of [ThreadMessagesList]. See RaftStructuralHomeShellData for why
  * the flat parameter list had to be grouped (Android dex verifier rejects the
@@ -337,6 +342,7 @@ private fun ThreadMessagesListContent(
     callbacks: ThreadMessagesListCallbacks,
 ) {
     val threadInstanceKey = data.threadInstanceKey
+    LocalThreadMessagesListCompositionObserver.current?.invoke(threadInstanceKey)
     val routeActive = data.routeActive
     val hostForeground = data.hostForeground
     val renderConfig = data.renderConfig
@@ -992,6 +998,12 @@ private fun ThreadMessagesListContent(
         )
     }
     val measuredThreadViewportHeightDpState = remember { mutableStateOf(0f) }
+    // Stable viewport height for lazy beyond-bounds / markdown preparse sizing (#proj-mobile:#460):
+    // opening the keyboard temporarily compresses height at the same width; shrinking the overscan
+    // window mid-animation would flip integer counts ~10 times and recompose ThreadMessagesListContent.
+    // Width changes (rotation, split-screen, fold) or height growth still update immediately.
+    val lazyWindowViewportHeightDpState = remember { mutableStateOf(0f) }
+    val lazyWindowViewportWidthPxState = remember { mutableIntStateOf(0) }
     val viewportMeasurementReady by remember(threadInstanceKey) {
         derivedStateOf { threadViewportMeasurementReady(measuredThreadViewportHeightDpState.value) }
     }
@@ -1002,7 +1014,7 @@ private fun ThreadMessagesListContent(
         val density = threadDensity.density
         var smoothedRowHeightPx = 0f
         snapshotFlow {
-            threadAverageVisibleRowHeightPx(listState.raw.layoutInfo.visibleItemsInfo) to measuredThreadViewportHeightDpState.value
+            threadAverageVisibleRowHeightPx(listState.raw.layoutInfo.visibleItemsInfo) to lazyWindowViewportHeightDpState.value
         }
             .distinctUntilChanged()
             .collect { (averageRowHeightPx, viewportHeightDp) ->
@@ -1020,7 +1032,7 @@ private fun ThreadMessagesListContent(
         derivedStateOf {
             threadLazyWindowConsumerCounts(
                 itemCount = lazyItemCount,
-                viewportHeightDp = measuredThreadViewportHeightDpState.value,
+                viewportHeightDp = lazyWindowViewportHeightDpState.value,
                 measuredListBeyondBoundsItems = measuredListBeyondBoundsItems
             )
         }
@@ -2284,6 +2296,13 @@ private fun ThreadMessagesListContent(
                         val heightDp = with(threadDensity) { size.height.toDp().value }
                         if (measuredThreadViewportHeightDpState.value != heightDp) {
                             measuredThreadViewportHeightDpState.value = heightDp
+                        }
+                        val widthChanged = size.width != lazyWindowViewportWidthPxState.intValue
+                        if (widthChanged || heightDp > lazyWindowViewportHeightDpState.value) {
+                            lazyWindowViewportWidthPxState.intValue = size.width
+                            if (lazyWindowViewportHeightDpState.value != heightDp) {
+                                lazyWindowViewportHeightDpState.value = heightDp
+                            }
                         }
                     }
                     .onGloballyPositioned { coordinates ->
