@@ -997,6 +997,15 @@ private fun ThreadMessagesListContent(
             source = "adaptive_detail_ready",
         )
     }
+    // task #990 kill-switch: the kill-switch gates run inside long-lived
+    // coroutines (the focused session's watch loop, the origin correction's
+    // layout waits) that outlive the recomposition which delivered a new inset.
+    // A captured Float parameter stays 0 forever inside them — which is exactly
+    // the incident timing, where the keyboard rises milliseconds after the
+    // session starts. The gates therefore read this state, whose value is live
+    // at every read, without registering a composition read on ThreadMessagesListContent.
+    val fallbackComposerKeyboardInsetDpState = rememberUpdatedState(composerKeyboardInsetDp)
+    val liveComposerKeyboardInsetDpState = composerKeyboardInsetDpState ?: fallbackComposerKeyboardInsetDpState
     val measuredThreadViewportHeightDpState = remember { mutableStateOf(0f) }
     // Stable viewport height for lazy beyond-bounds / markdown preparse sizing (#proj-mobile:#460):
     // opening the keyboard temporarily compresses height at the same width; shrinking the overscan
@@ -1009,15 +1018,27 @@ private fun ThreadMessagesListContent(
     }
     // Beyond-bounds budget of about one viewport, from the rows actually measured (0 = not yet).
     // Written only when the resulting item count changes, so scrolling does not churn this scope.
+    // Frozen once initialized while the keyboard compresses the viewport so rows sliding past the
+    // shrinking top edge do not nudge the average row height and flip the budget mid-animation.
     var measuredListBeyondBoundsItems by remember(threadInstanceKey) { mutableStateOf(0) }
     LaunchedEffect(threadInstanceKey, listState, threadDensity.density) {
         val density = threadDensity.density
         var smoothedRowHeightPx = 0f
         snapshotFlow {
-            threadAverageVisibleRowHeightPx(listState.raw.layoutInfo.visibleItemsInfo) to lazyWindowViewportHeightDpState.value
+            val imeCompressed =
+                liveComposerKeyboardInsetDpState.value > 0f ||
+                    (lazyWindowViewportHeightDpState.value > 0f &&
+                        measuredThreadViewportHeightDpState.value > 0f &&
+                        measuredThreadViewportHeightDpState.value + 0.5f < lazyWindowViewportHeightDpState.value)
+            if (imeCompressed && measuredListBeyondBoundsItems > 0) {
+                null
+            } else {
+                threadAverageVisibleRowHeightPx(listState.raw.layoutInfo.visibleItemsInfo) to lazyWindowViewportHeightDpState.value
+            }
         }
             .distinctUntilChanged()
-            .collect { (averageRowHeightPx, viewportHeightDp) ->
+            .collect { sample ->
+                val (averageRowHeightPx, viewportHeightDp) = sample ?: return@collect
                 if (averageRowHeightPx <= 0f || density <= 0f) return@collect
                 smoothedRowHeightPx = threadSmoothedRowHeightPx(smoothedRowHeightPx, averageRowHeightPx)
                 val next =
@@ -1328,15 +1349,6 @@ private fun ThreadMessagesListContent(
             if (holder != null) holder.captureAnchor = null
         }
     }
-    // task #990 kill-switch: the kill-switch gates run inside long-lived
-    // coroutines (the focused session's watch loop, the origin correction's
-    // layout waits) that outlive the recomposition which delivered a new inset.
-    // A captured Float parameter stays 0 forever inside them — which is exactly
-    // the incident timing, where the keyboard rises milliseconds after the
-    // session starts. The gates therefore read this state, whose value is live
-    // at every read, without registering a composition read on ThreadMessagesListContent.
-    val fallbackComposerKeyboardInsetDpState = rememberUpdatedState(composerKeyboardInsetDp)
-    val liveComposerKeyboardInsetDpState = composerKeyboardInsetDpState ?: fallbackComposerKeyboardInsetDpState
     val lastComposerKeyboardInsetDpState =
         remember(threadInstanceKey) {
             mutableStateOf(Snapshot.withoutReadObservation { liveComposerKeyboardInsetDpState.value })
@@ -2298,8 +2310,10 @@ private fun ThreadMessagesListContent(
                             measuredThreadViewportHeightDpState.value = heightDp
                         }
                         val widthChanged = size.width != lazyWindowViewportWidthPxState.intValue
-                        if (widthChanged || heightDp > lazyWindowViewportHeightDpState.value) {
+                        if (widthChanged) {
                             lazyWindowViewportWidthPxState.intValue = size.width
+                        }
+                        if (widthChanged || heightDp > lazyWindowViewportHeightDpState.value) {
                             if (lazyWindowViewportHeightDpState.value != heightDp) {
                                 lazyWindowViewportHeightDpState.value = heightDp
                             }
@@ -2885,6 +2899,7 @@ private fun ThreadMessagesListContent(
             renderConfig = renderConfig,
             duplicateMessageRandomIds = duplicateMessageRandomIds,
             listState = listState,
+            listWidthPxState = lazyWindowViewportWidthPxState,
             reverseLayout = reverseLayout,
             agentTyping = agentTyping,
             workerConversation = activeWorkerConversation,
