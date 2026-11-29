@@ -61,6 +61,7 @@ import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
 import build.raft.app.optBoolean
 import build.raft.app.optString
+import build.raft.app.shell.LocalRaftBottomTabLabelFit
 import build.raft.app.shell.raftShellStoreScope
 import build.raft.app.shell.rememberRaftAppShellScope
 import build.raft.app.model.RaftTimeContext
@@ -93,6 +94,7 @@ import androidx.compose.ui.layout.positionInRoot
 import build.raft.app.compat.pager.LocalActivity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import build.raft.app.shell.AppShellSearchTabKey
 import build.raft.app.shell.RaftAppBottomTabBarHost
@@ -423,11 +425,14 @@ internal fun BottomTabBarVisualContent() {
             modifier = Modifier.width(390.dp),
             serverTab = { tabModifier ->
                 val server = RaftServerSwitcherItem(id = "visual-server", name = "Raft Design", slug = "raft-design")
+                val rowLabelFit = LocalRaftBottomTabLabelFit.current
                 RaftMobileNavServerPopoverItem(
                     label = server.name,
                     state = serverState,
                     avatar = { size -> ServerSwitcherAvatarTile(server, size = size) },
                     modifier = tabModifier,
+                    showLabel = rowLabelFit?.showLabel ?: true,
+                    labelFontSize = rowLabelFit?.labelFontSize ?: TextUnit.Unspecified,
                 )
             },
         )

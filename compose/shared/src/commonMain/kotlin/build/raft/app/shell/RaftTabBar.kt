@@ -20,12 +20,17 @@ import build.raft.app.raftLegacyIconInk
 import build.raft.app.raftLogInfo
 import build.raft.app.raftPlatformDefaultAppTabBarRenderer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,6 +67,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -78,6 +84,8 @@ import build.raft.designsystem.components.RaftUnreadCount
 import build.raft.designsystem.components.RaftToastAvoidBottom
 import build.raft.designsystem.components.RaftMobileNavDefaults
 import build.raft.designsystem.components.RaftMobileNavItem
+import build.raft.designsystem.components.RaftMobileNavLabelFit
+import build.raft.designsystem.components.rememberRaftMobileNavLabelFit
 import build.raft.designsystem.components.RaftAppRailDefaults
 import build.raft.designsystem.components.RaftAppRailItem
 import build.raft.designsystem.components.RaftAppRail
@@ -338,6 +346,45 @@ internal fun RaftVerticalTabBar(
     }
 }
 
+/**
+ * Row-level uniform label sizing / icon-only fallback resolved by [RaftBottomTabBar] for 6+ slot
+ * phone bars (Kirby v12): null on 1..5 slot bars so each tab keeps its default sizing.
+ * Read by [RaftAppServerTab] and server-tab previews so the Server slot matches the place tabs.
+ */
+internal val LocalRaftBottomTabLabelFit = compositionLocalOf<RaftMobileNavLabelFit?> { null }
+
+/** Minimum total bottom-bar slots (5 places + Server) at which Kirby v12 uniform row fitting activates. */
+private const val RaftBottomTabBarUniformFitMinTabs: Int = 6
+
+@Composable
+private fun RaftBottomTabBarRowWithLabelFit(
+    items: List<RaftBottomTabItemPayload>,
+    rowContentWidthPx: Int,
+    content: @Composable (RaftMobileNavLabelFit?) -> Unit,
+) {
+    if (items.size < RaftBottomTabBarUniformFitMinTabs) {
+        content(null)
+        return
+    }
+    val density = LocalDensity.current
+    val placeLabels =
+        remember(items) {
+            items
+                .filter { !it.opensPanel && it.key != AppShellServerTabKey }
+                .map { it.label }
+        }
+    val cellWidth =
+        if (rowContentWidthPx > 0) {
+            with(density) { (rowContentWidthPx.toFloat() / items.size).toDp() }
+        } else {
+            Dp.Unspecified
+        }
+    RaftDesignSystemTheme {
+        val labelFit = rememberRaftMobileNavLabelFit(labels = placeLabels, cellWidth = cellWidth)
+        content(labelFit)
+    }
+}
+
 @Composable
 internal fun RaftBottomTabBar(
     items: List<RaftBottomTabItemPayload>,
@@ -364,60 +411,77 @@ internal fun RaftBottomTabBar(
     ) {
         val currentOnSelect by rememberUpdatedState(onSelect)
         val currentOnLongPress by rememberUpdatedState(onLongPress)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight()
-                .raftSafeAreaHorizontalPadding()
-                .padding(horizontal = RaftMobileNavDefaults.SidePadding)
-        ) {
-            items.forEach { item ->
-                val currentEnabled by rememberUpdatedState(item.enabled)
-                val itemLongPress = if (item.key == AppShellServerTabKey) null else onLongPress
-                // Expand each 45dp tab's effective tap area vertically across the bar's top 7dp
-                // (seam + TopPadding) and bottom 8dp (MinBottomPadding) while keeping the inner
-                // RaftMobileNavItem / server tab at its exact 45dp visual & semantics box. Taps
-                // landing inside the inner item are consumed there first so this never double-fires;
-                // taps in the system gesture safe area below 60dp stay guarded by raftTouchBlocker.
-                Box(
+        var rowContentWidthPx by remember { mutableIntStateOf(0) }
+        RaftBottomTabBarRowWithLabelFit(
+            items = items,
+            rowContentWidthPx = rowContentWidthPx,
+        ) { rowLabelFit ->
+            CompositionLocalProvider(LocalRaftBottomTabLabelFit provides rowLabelFit) {
+                val showLabel = rowLabelFit?.showLabel ?: true
+                val labelFontSize = rowLabelFit?.labelFontSize ?: TextUnit.Unspecified
+                Row(
                     modifier = Modifier
-                        .weight(1f)
+                        .fillMaxWidth()
                         .fillMaxHeight()
-                        .pointerInput(item.key, itemLongPress != null) {
-                            // raw-click: invisible vertical padding tap-forgiveness wrapper around the 45dp tab; inner DS item owns press/hover/a11y
-                            detectTapGestures(
-                                onLongPress =
-                                    if (itemLongPress != null) {
-                                        {
-                                            if (currentEnabled) {
-                                                currentOnLongPress?.invoke(item.key)
-                                            }
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                onTap = {
-                                    if (currentEnabled) {
-                                        currentOnSelect(item.key)
-                                    }
-                                },
-                            )
+                        .raftSafeAreaHorizontalPadding()
+                        .padding(horizontal = RaftMobileNavDefaults.SidePadding)
+                        .onSizeChanged { size ->
+                            if (rowContentWidthPx != size.width) {
+                                rowContentWidthPx = size.width
+                            }
                         }
-                        .padding(
-                            top = RaftAppStroke.Thin + RaftBottomTabBarSpec.TopPadding,
-                            bottom = RaftMobileNavDefaults.MinBottomPadding,
-                        )
                 ) {
-                    if (serverTab != null && item.key == AppShellServerTabKey) {
-                        // D1a: the current-server tab draws itself (avatar, name, long press).
-                        serverTab(Modifier.fillMaxSize())
-                    } else {
-                        RaftBottomTabItem(
-                            item = item,
-                            onSelect = onSelect,
-                            onLongPress = itemLongPress,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                    items.forEach { item ->
+                        val currentEnabled by rememberUpdatedState(item.enabled)
+                        val itemLongPress = if (item.key == AppShellServerTabKey) null else onLongPress
+                        // Expand each 45dp tab's effective tap area vertically across the bar's top 7dp
+                        // (seam + TopPadding) and bottom 8dp (MinBottomPadding) while keeping the inner
+                        // RaftMobileNavItem / server tab at its exact 45dp visual & semantics box. Taps
+                        // landing inside the inner item are consumed there first so this never double-fires;
+                        // taps in the system gesture safe area below 60dp stay guarded by raftTouchBlocker.
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .pointerInput(item.key, itemLongPress != null) {
+                                    // raw-click: invisible vertical padding tap-forgiveness wrapper around the 45dp tab; inner DS item owns press/hover/a11y
+                                    detectTapGestures(
+                                        onLongPress =
+                                            if (itemLongPress != null) {
+                                                {
+                                                    if (currentEnabled) {
+                                                        currentOnLongPress?.invoke(item.key)
+                                                    }
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                        onTap = {
+                                            if (currentEnabled) {
+                                                currentOnSelect(item.key)
+                                            }
+                                        },
+                                    )
+                                }
+                                .padding(
+                                    top = RaftAppStroke.Thin + RaftBottomTabBarSpec.TopPadding,
+                                    bottom = RaftMobileNavDefaults.MinBottomPadding,
+                                )
+                        ) {
+                            if (serverTab != null && item.key == AppShellServerTabKey) {
+                                // D1a: the current-server tab draws itself (avatar, name, long press).
+                                serverTab(Modifier.fillMaxSize())
+                            } else {
+                                RaftBottomTabItem(
+                                    item = item,
+                                    onSelect = onSelect,
+                                    onLongPress = itemLongPress,
+                                    showLabel = showLabel,
+                                    labelFontSize = labelFontSize,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -482,6 +546,8 @@ private fun RaftBottomTabItem(
     item: RaftBottomTabItemPayload,
     onSelect: (String) -> Unit,
     onLongPress: ((String) -> Unit)? = null,
+    showLabel: Boolean = true,
+    labelFontSize: TextUnit = TextUnit.Unspecified,
     modifier: Modifier = Modifier
 ) {
     // The design system's raft-ui MobileNavItem, as the server tab next to it: the 56x30 pill
@@ -526,15 +592,39 @@ private fun RaftBottomTabItem(
                     count = item.badgeCount,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .offset(x = RaftBottomTabBarSpec.BadgeOffsetX, y = RaftBottomTabBarSpec.BadgeOffsetY)
+                        .raftBottomTabBadgeOffset()
                         .wrapContentSize(align = Alignment.TopStart, unbounded = true)
                 )
             },
             onLongClick = onLongPress?.let { handler -> { handler(item.key) } },
             onLongClickLabel = longPressLabel,
+            showLabel = showLabel,
+            labelFontSize = labelFontSize,
         )
     }
 }
+
+/**
+ * Positions [RaftBottomTabCountBadge] at [RaftBottomTabBarSpec.BadgeOffsetX]/[RaftBottomTabBarSpec.BadgeOffsetY]
+ * on a full `56.dp` pill, shifting left by the exact pill narrowing when the cell is under `60.dp`
+ * (Kirby v12 6-slot bars) so the badge stays anchored to the pill's top-right corner rather than
+ * drifting into the adjacent tab. Placed before `wrapContentSize(unbounded = true)` so
+ * `constraints.maxWidth` reflects the actual narrowed pill width from `raftMobileNavPillSize()`.
+ */
+private fun Modifier.raftBottomTabBadgeOffset(): Modifier =
+    layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        val narrowedBy =
+            if (constraints.hasBoundedWidth) {
+                (RaftBottomTabBarSpec.PillWidth.roundToPx() - constraints.maxWidth).coerceAtLeast(0)
+            } else {
+                0
+            }
+        val x = (RaftBottomTabBarSpec.BadgeOffsetX.roundToPx() - narrowedBy).coerceAtLeast(0)
+        layout(placeable.width, placeable.height) {
+            placeable.placeRelative(x, RaftBottomTabBarSpec.BadgeOffsetY.roundToPx())
+        }
+    }
 
 /**
  * The tab's pink unread count (mockup `.badge.tb`): 18dp tall, min 20dp wide, 5dp side

@@ -50,6 +50,7 @@ import build.raft.app.data.RaftRailPlace
 import build.raft.app.data.RaftRailPlaceApp
 import build.raft.app.data.SharedMobileRailPlacesStore
 import build.raft.app.data.parseRaftMobilePlacesBody
+import build.raft.app.shell.AppShellPhoneAndroidMaxPlaceTabs
 import build.raft.app.shell.AppShellPhoneDefaultPlaceTabs
 import build.raft.app.shell.AppShellPhoneMaxPlaceTabs
 import build.raft.app.shell.AppShellServerTabKey
@@ -1875,5 +1876,251 @@ class MobilePlacesServerPopoverUiTest {
             assertEquals(3, serverBarCountState)
             assertEquals(3, tabCountStore.storedCount("acc-1", "s1"))
             onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("computers"), useUnmergedTree = true).assertIsDisplayed()
+        }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h760dp-xxhdpi")
+    fun androidFivePlaceEditModeGrowsFourToFiveDisplacesAtFiveAndShrinksToOne() =
+        runRobolectricComposeUiTest {
+            fun serverBody(keys: List<String>, barCount: Int?, version: Int): String {
+                val placesJson = keys.joinToString(prefix = "[", postfix = "]") { """{"kind":"built_in","key":"$it"}""" }
+                val barCountJson = barCount?.toString() ?: "null"
+                return """{"mobilePlacesVersion":$version,"mobilePlaces":$placesJson,"mobileBarCount":$barCountJson}"""
+            }
+
+            var serverKeys = RaftMobileBuiltInPlaceIds
+            var serverBarCountState: Int? = null
+            var serverVersion = 0
+            val recordedBarCounts = mutableListOf<MobilePlacesPatchField<Int?>>()
+            val recordedOrders = mutableListOf<List<String>>()
+            val dataSource =
+                object : MobilePlacesDataSource {
+                    override suspend fun readServerMobilePlaces(serverId: String): DataResult<RaftMobilePlacesSnapshot?> =
+                        DataResult.Content(parseRaftMobilePlacesBody(serverBody(serverKeys, serverBarCountState, serverVersion)))
+
+                    override suspend fun saveServerMobilePlaces(
+                        serverId: String,
+                        mobilePlaces: MobilePlacesPatchField<List<String>?>,
+                        mobileBarCount: MobilePlacesPatchField<Int?>,
+                        mobilePlacesVersion: Int,
+                    ): MobilePlacesSaveWireResult {
+                        recordedBarCounts += mobileBarCount
+                        if (mobilePlaces is MobilePlacesPatchField.Set) {
+                            serverKeys = mobilePlaces.value ?: RaftMobileBuiltInPlaceIds
+                            recordedOrders += serverKeys
+                        }
+                        if (mobileBarCount is MobilePlacesPatchField.Set) {
+                            serverBarCountState = mobileBarCount.value
+                        }
+                        serverVersion += 1
+                        val parsed =
+                            assertNotNull(parseRaftMobilePlacesBody(serverBody(serverKeys, serverBarCountState, serverVersion)))
+                        return MobilePlacesSaveWireResult.Saved(parsed)
+                    }
+                }
+            val initialSnapshot =
+                assertNotNull(parseRaftMobilePlacesBody(serverBody(serverKeys, serverBarCountState, serverVersion)))
+            val tabCountStore = MobilePhoneTabCountStore(preferenceStore = InMemoryRaftKeyValueStore(), nowMillis = { 100L })
+            val popoverState = RaftMobileNavServerPopoverState().apply { show() }
+            val maxPlaces = AppShellPhoneAndroidMaxPlaceTabs
+
+            setContent {
+                val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+                val scope = rememberCoroutineScope()
+                val mobilePlacesStore =
+                    remember(scope) {
+                        SharedMobileRailPlacesStore(
+                            dataSource = dataSource,
+                            scope = scope,
+                            isServerEnabled = { true },
+                        ).apply {
+                            setAccount("acc-1")
+                            applySidebarOrderSnapshot("s1", initialSnapshot)
+                            setActiveServer("s1")
+                            setSurfaceActive(true)
+                        }
+                    }
+                val storeState by mobilePlacesStore.state.collectAsState()
+                val tabCountMap by tabCountStore.state.collectAsState()
+                val activeSnapshot = storeState.activeSnapshot
+                val localTabCount =
+                    remember(tabCountMap) {
+                        tabCountStore.tabCount(
+                            accountId = "acc-1",
+                            serverId = "s1",
+                            defaultCount = AppShellPhoneDefaultPlaceTabs,
+                            maxCount = maxPlaces,
+                        )
+                    }
+                val supportedSnapshot = activeSnapshot?.takeIf { it.serverSupportsMobileBarCount }
+                val serverSupportsBarCount = supportedSnapshot != null
+                val serverBarCount = supportedSnapshot?.mobileBarCount
+                val confirmedServerBarCount = supportedSnapshot?.confirmedMobileBarCount
+                val snapshotVersion = activeSnapshot?.mobilePlacesVersion
+                LaunchedEffect(snapshotVersion, serverSupportsBarCount, confirmedServerBarCount, serverBarCount) {
+                    if (activeSnapshot == null) return@LaunchedEffect
+                    reconcileLocalMobilePhoneTabCountFromSnapshot(
+                        tabCountStore = tabCountStore,
+                        accountId = "acc-1",
+                        serverId = "s1",
+                        snapshot = activeSnapshot,
+                    )
+                }
+                val effectiveTabCount =
+                    remember(serverBarCount, localTabCount) {
+                        resolveEffectiveMobilePhoneTabCount(
+                            serverBarCount = serverBarCount,
+                            localTabCount = localTabCount,
+                            maxCount = maxPlaces,
+                        )
+                    }
+                val tabKeys =
+                    appShellDynamicPhoneTabKeys(
+                        enabled = true,
+                        mobilePlaces = activeSnapshot?.mobilePlaces,
+                        artifactsEnabled = true,
+                        isGuest = false,
+                        maxPlaceTabs = effectiveTabCount,
+                    )
+                val entries =
+                    appShellMobileServerMenuEntries(
+                        activeSnapshot?.mobilePlaces,
+                        tabKeys,
+                        wide = false,
+                        guest = false,
+                        artifacts = true,
+                    )
+
+                CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                    RaftDesignSystemTheme {
+                        Box(Modifier.fillMaxSize()) {
+                            RaftAppServerMenuOverlay(
+                                model = model,
+                                state = popoverState,
+                                anchor = RaftServerMenuAnchor.BottomBar,
+                                onPick = {},
+                                prefersChineseCommunity = false,
+                                onCreateServerClick = {},
+                                onInviteHumanClick = null,
+                                screenHeight = 760.dp,
+                                entries = entries,
+                                mobilePlacesConfig =
+                                    RaftServerMenuMobilePlacesConfig(
+                                        mobilePlaces = activeSnapshot?.mobilePlaces,
+                                        artifactsEnabled = true,
+                                        isGuest = false,
+                                        recentlyUsed = emptyList(),
+                                        resolveAppIconUrl = { it },
+                                        tabBarPlaceCount = effectiveTabCount,
+                                        maxTabBarPlaceCount = maxPlaces,
+                                        initialEditMode = true,
+                                        onPickRecent = {},
+                                        onSaveOrder = {},
+                                        onSaveEdit = { visibleOrder, nextCount ->
+                                            commitMobilePlacesEdit(
+                                                serverId = "s1",
+                                                accountId = "acc-1",
+                                                visibleOrder = visibleOrder,
+                                                nextDisplayedTabBarCount = nextCount,
+                                                maxTabBarCount = maxPlaces,
+                                                store = mobilePlacesStore,
+                                                tabCountStore = tabCountStore,
+                                                scope = scope,
+                                            )
+                                        },
+                                        onResetToDefault = {},
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            waitForIdle()
+            // Default mobileBarCount = null starts with 4 places in Tab bar even when Android 5th slot is enabled.
+            assertEquals(5, maxPlaces)
+            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("chat"), useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("search"), useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("artifacts"), useUnmergedTree = true).assertIsDisplayed()
+
+            // Tap + on artifacts: grows 4 -> 5 and sends mobileBarCount = Set(5).
+            onNodeWithTag(RaftMobilePlacesPopoverTags.addBadge("artifacts"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(listOf<MobilePlacesPatchField<Int?>>(MobilePlacesPatchField.Set(5)), recordedBarCounts)
+            assertEquals(5, serverBarCountState)
+            assertEquals(5, tabCountStore.storedCount("acc-1", "s1"))
+            val fiveTabIds = listOf("chat", "activity", "tasks", "search", "artifacts")
+            val fiveBounds =
+                fiveTabIds.map { placeId ->
+                    onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile(placeId), useUnmergedTree = true)
+                        .assertIsDisplayed()
+                        .getUnclippedBoundsInRoot()
+                }
+            for (i in 0 until fiveBounds.lastIndex) {
+                assertTrue(
+                    fiveBounds[i].right <= fiveBounds[i + 1].left + 0.5.dp,
+                    "5-column Tab bar tiles on 360dp must not overlap: ${fiveTabIds[i]}=${fiveBounds[i]}, ${fiveTabIds[i + 1]}=${fiveBounds[i + 1]}",
+                )
+            }
+            fiveTabIds.forEach { placeId ->
+                val tileBounds =
+                    onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile(placeId), useUnmergedTree = true)
+                        .getUnclippedBoundsInRoot()
+                val badgeBounds =
+                    onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge(placeId), useUnmergedTree = true)
+                        .assertIsDisplayed()
+                        .getUnclippedBoundsInRoot()
+                assertTrue(
+                    badgeBounds.right <= tileBounds.right + 0.5.dp && badgeBounds.left >= tileBounds.left,
+                    "Remove badge for $placeId must stay within its 5-column tile bounds: badge=$badgeBounds, tile=$tileBounds",
+                )
+            }
+
+            // Tap + on computers at full 5-slot cap: displaces 5th place ("artifacts") to More[0] and keeps 5 slots.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.addBadge("computers"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(
+                listOf<MobilePlacesPatchField<Int?>>(
+                    MobilePlacesPatchField.Set(5),
+                    MobilePlacesPatchField.Unchanged,
+                ),
+                recordedBarCounts,
+            )
+            assertEquals(5, serverBarCountState)
+            assertEquals(
+                listOf("chat", "activity", "tasks", "search", "computers", "artifacts", "members", "apps"),
+                recordedOrders.last(),
+            )
+            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("computers"), useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("artifacts"), useUnmergedTree = true).assertIsDisplayed()
+
+            // Tap − sequentially: shrinks 5 -> 4 -> 3 -> 2 -> 1 cleanly.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("computers"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(4, serverBarCountState)
+
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("search"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(3, serverBarCountState)
+
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("tasks"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(2, serverBarCountState)
+
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("activity"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(1, serverBarCountState)
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("chat"), useUnmergedTree = true).assertIsNotEnabled()
+            assertEquals(
+                listOf<MobilePlacesPatchField<Int?>>(
+                    MobilePlacesPatchField.Set(5),
+                    MobilePlacesPatchField.Unchanged,
+                    MobilePlacesPatchField.Set(4),
+                    MobilePlacesPatchField.Set(3),
+                    MobilePlacesPatchField.Set(2),
+                    MobilePlacesPatchField.Set(1),
+                ),
+                recordedBarCounts,
+            )
         }
 }

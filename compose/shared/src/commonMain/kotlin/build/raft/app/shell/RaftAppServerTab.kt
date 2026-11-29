@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.app.HomeServerSwitcherBadgeKind
@@ -142,6 +143,7 @@ internal fun RaftAppServerTab(
         if (attention) stringResource(Res.string.home_server_switcher_other_unread) else null
     val label = stringResource(Res.string.server_tab_a11y_label, server.name)
     val longPressLabel = stringResource(Res.string.server_tab_switch_action)
+    val rowLabelFit = LocalRaftBottomTabLabelFit.current
     RaftDesignSystemTheme {
         RaftMobileNavServerPopoverItem(
             label = server.name,
@@ -155,6 +157,8 @@ internal fun RaftAppServerTab(
             onHoldRelease = { key -> raftServerMenuPick(key)?.let(onPick) },
             compact = compact,
             focusRequester = focusRequester,
+            showLabel = rowLabelFit?.showLabel ?: true,
+            labelFontSize = rowLabelFit?.labelFontSize ?: TextUnit.Unspecified,
         )
     }
 }

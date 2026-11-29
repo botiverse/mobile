@@ -1294,6 +1294,10 @@ private fun MobilePlacesEditableTile(
     val canMoveRight = activeEditState.canMoveRight(placeId)
     val canRemove = inTabBar && activeEditState.canRemoveFromTabBar
 
+    val compactTile = inTabBar && activeEditState.maxTabBarCount >= AppShellPhoneAndroidMaxPlaceTabs
+    val badgeDiameter = if (compactTile) MobilePlacesEditCompactBadgeDiameter else MobilePlacesEditBadgeDiameter
+    val badgeInset = if (compactTile) 2.dp else 3.dp
+    val badgeGlyphSize = if (compactTile) 10.dp else 11.dp
     val shape = RoundedCornerShape(RaftRadius.Chip)
 
     Box(
@@ -1445,7 +1449,16 @@ private fun MobilePlacesEditableTile(
                 },
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (compactTile) {
+                            Modifier.padding(start = 2.dp, end = 2.dp, top = 12.dp, bottom = 10.dp)
+                        } else {
+                            Modifier.padding(horizontal = 4.dp, vertical = 10.dp)
+                        },
+                    ),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             MobilePlacesTileIcon(
@@ -1455,7 +1468,9 @@ private fun MobilePlacesEditableTile(
             Spacer(Modifier.height(4.dp))
             RaftText(
                 text = label,
-                style = RaftTheme.typography.footnote.copy(fontWeight = FontWeight.Medium),
+                style =
+                    (if (compactTile) RaftTheme.typography.caption else RaftTheme.typography.footnote)
+                        .copy(fontWeight = FontWeight.Medium),
                 color = colors.foreground,
                 maxLines = 1,
                 softWrap = false,
@@ -1469,8 +1484,8 @@ private fun MobilePlacesEditableTile(
                 Modifier
                     .testTag(badgeTestTag)
                     .align(Alignment.TopEnd)
-                    .padding(3.dp)
-                    .size(MobilePlacesEditBadgeDiameter)
+                    .padding(badgeInset)
+                    .size(badgeDiameter)
                     .background(
                         color = if (badgeEnabled) colors.layerPopover else colors.fillMuted,
                         shape = CircleShape,
@@ -1493,7 +1508,7 @@ private fun MobilePlacesEditableTile(
         ) {
             RaftGlyphIcon(
                 glyph = badgeGlyph,
-                size = 11.dp,
+                size = badgeGlyphSize,
                 color = if (badgeEnabled) colors.foreground else colors.foregroundDisabled,
             )
         }
@@ -1562,6 +1577,7 @@ private val MobilePlacesEditGridHorizontalPadding = 8.dp
 private val MobilePlacesEditGridVerticalPadding = 4.dp
 private val MobilePlacesEditGridBottomPadding = 8.dp
 private val MobilePlacesEditBadgeDiameter = 20.dp
+private val MobilePlacesEditCompactBadgeDiameter = 18.dp
 private val MobilePlacesEditDragStartDistance = 8.dp
 private val MobilePlacesEditOutsideCancelMargin = 40.dp
 private val MobilePlacesEditFallbackTileWidth = 76.dp
