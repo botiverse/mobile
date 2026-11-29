@@ -1685,37 +1685,39 @@ class RaftMobileRailPlacesTest {
         }
 
     @Test
-    fun effectiveMobilePhoneTabCountAndServerSyncHandleCrossDeviceAndAndroidCap() {
+    fun effectiveMobilePhoneTabCountAndServerSyncUseUnifiedFourTabCap() {
         val prefs = InMemoryRaftKeyValueStore()
         val tabCountStore = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 100L })
 
-        // Server unset -> falls back to local default 4 or legacy local override 2.
-        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = null, localTabCount = 4, maxCount = 4))
+        // Server unset -> falls back to local default 4 or legacy local override (clamped to AppShellPhoneMaxPlaceTabs = 4).
+        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = null, localTabCount = 4))
+        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = null, localTabCount = 5))
         tabCountStore.setTabCount("acc-1", "srv-1", count = 2, maxCount = 4)
-        assertEquals(2, resolveEffectiveMobilePhoneTabCount(serverBarCount = null, localTabCount = 2, maxCount = 4))
-        syncLocalMobilePhoneTabCountFromServer(tabCountStore, "acc-1", "srv-1", serverBarCount = null, previousServerBarCount = null, maxCount = 4)
+        assertEquals(2, resolveEffectiveMobilePhoneTabCount(serverBarCount = null, localTabCount = 2))
+        syncLocalMobilePhoneTabCountFromServer(tabCountStore, "acc-1", "srv-1", serverBarCount = null, previousServerBarCount = null)
         assertEquals(2, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4))
 
-        // Server authoritative 1..3 overrides local (including Android local 5) and mirrors to cache.
+        // Server authoritative 1..3 overrides any stale local count (including legacy local 5) and mirrors to cache.
         tabCountStore.setTabCount("acc-1", "srv-1", count = 5, maxCount = 5)
-        assertEquals(3, resolveEffectiveMobilePhoneTabCount(serverBarCount = 3, localTabCount = 5, maxCount = 5))
-        syncLocalMobilePhoneTabCountFromServer(tabCountStore, "acc-1", "srv-1", serverBarCount = 3, previousServerBarCount = null, maxCount = 5)
-        assertEquals(3, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 5))
+        assertEquals(3, resolveEffectiveMobilePhoneTabCount(serverBarCount = 3, localTabCount = 5))
+        syncLocalMobilePhoneTabCountFromServer(tabCountStore, "acc-1", "srv-1", serverBarCount = 3, previousServerBarCount = null)
+        assertEquals(3, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4))
 
-        // Server 4 updates local 3 -> 4 on both iOS and Android, while preserving an explicit Android 5.
-        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = 4, localTabCount = 3, maxCount = 5))
-        syncLocalMobilePhoneTabCountFromServer(tabCountStore, "acc-1", "srv-1", serverBarCount = 4, previousServerBarCount = 3, maxCount = 5)
-        assertEquals(4, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 5))
+        // Server 4 updates local 3 -> 4 and clamps any legacy local 5 -> 4 across both Android and iOS.
+        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = 4, localTabCount = 3))
+        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = 4, localTabCount = 5))
+        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = 4, localTabCount = 5, maxCount = 5))
+        syncLocalMobilePhoneTabCountFromServer(tabCountStore, "acc-1", "srv-1", serverBarCount = 4, previousServerBarCount = 3)
+        assertEquals(4, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4))
 
         tabCountStore.setTabCount("acc-1", "srv-1", count = 5, maxCount = 5)
-        assertEquals(5, resolveEffectiveMobilePhoneTabCount(serverBarCount = 4, localTabCount = 5, maxCount = 5))
-        assertEquals(4, resolveEffectiveMobilePhoneTabCount(serverBarCount = 4, localTabCount = 5, maxCount = 4))
         syncLocalMobilePhoneTabCountFromServer(tabCountStore, "acc-1", "srv-1", serverBarCount = 4, previousServerBarCount = 4, maxCount = 5)
-        assertEquals(5, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 5))
+        assertEquals(4, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4))
 
         // Server reset (non-null -> null) clears local override back to default 4.
-        syncLocalMobilePhoneTabCountFromServer(tabCountStore, "acc-1", "srv-1", serverBarCount = null, previousServerBarCount = 4, maxCount = 5)
-        assertEquals(4, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 5))
+        tabCountStore.setTabCount("acc-1", "srv-1", count = 2, maxCount = 4)
+        syncLocalMobilePhoneTabCountFromServer(tabCountStore, "acc-1", "srv-1", serverBarCount = null, previousServerBarCount = 2)
+        assertEquals(4, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4))
     }
 
     @Test

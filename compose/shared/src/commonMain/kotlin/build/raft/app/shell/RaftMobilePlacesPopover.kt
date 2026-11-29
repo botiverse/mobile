@@ -317,7 +317,8 @@ internal fun rememberRaftServerMenuMobilePlacesConfig(
                 sharedStores.mobilePhoneTabCountStore.setTabCount(
                     accountId = readyAccountId,
                     serverId = serverId,
-                    count = tabCount,
+                    count = clampWireRaftMobileBarCount(tabCount),
+                    maxCount = AppShellPhoneMaxPlaceTabs,
                 )
             }
         },
@@ -325,11 +326,12 @@ internal fun rememberRaftServerMenuMobilePlacesConfig(
             val serverId = readyServerId?.takeIf { it.isNotBlank() }
             if (serverId != null) {
                 val wireBarCount = clampWireRaftMobileBarCount(tabCount)
-                log("app_shell_mobile_places_edit_save serverId=$serverId count=${visibleOrder.size} barCount=$tabCount wireBarCount=$wireBarCount")
+                log("app_shell_mobile_places_edit_save serverId=$serverId count=${visibleOrder.size} barCount=$wireBarCount")
                 sharedStores.mobilePhoneTabCountStore.setTabCount(
                     accountId = readyAccountId,
                     serverId = serverId,
-                    count = tabCount,
+                    count = wireBarCount,
+                    maxCount = AppShellPhoneMaxPlaceTabs,
                 )
                 scope.launch {
                     mobilePlacesShell.store.saveOrder(

@@ -247,39 +247,30 @@ internal class MobilePhoneTabCountStore(
 }
 
 /**
- * Resolves the effective phone bottom-bar place tab count from server-backed [serverBarCount]
- * (`1..4`, or `null` when never saved on server) and local [localTabCount]
+ * Resolves the effective phone bottom-bar place tab count (`1..4`, matching
+ * [AppShellPhoneMaxPlaceTabs] and `slock#17449`'s `mobileBarCount`) from server-backed
+ * [serverBarCount] (`1..4`, or `null` when never saved on server) and local [localTabCount]
  * ([MobilePhoneTabCountStore]):
- * - When [serverBarCount] is null: falls back to [localTabCount] (default 4, clamped `1..maxCount`).
- * - When [serverBarCount] is in `1..3`: server is always authoritative (`serverBarCount`).
- * - When [serverBarCount] == 4: returns 4 on iOS (`maxCount == 4`); on Android (`maxCount == 5`),
- *   preserves an explicit local 5th-tab override (`localTabCount == 5`) because the wire contract
- *   caps `mobileBarCount` at `1..4`, otherwise returns 4.
+ * - When [serverBarCount] is valid (`1..4`): server is always authoritative, clamped to
+ *   `1..clampedMax`.
+ * - When [serverBarCount] is null or invalid: falls back to [localTabCount], clamped to
+ *   `1..clampedMax` (default 4).
  */
 internal fun resolveEffectiveMobilePhoneTabCount(
     serverBarCount: Int?,
     localTabCount: Int,
-    maxCount: Int = appShellPhoneMaxPlaceTabs(),
+    maxCount: Int = AppShellPhoneMaxPlaceTabs,
 ): Int {
-    val clampedMax = maxCount.coerceAtLeast(AppShellPhoneMinPlaceTabs)
-    val clampedLocal = localTabCount.coerceIn(AppShellPhoneMinPlaceTabs, clampedMax)
+    val clampedMax = maxCount.coerceIn(AppShellPhoneMinPlaceTabs, AppShellPhoneMaxPlaceTabs)
     val wire = serverBarCount?.takeIf { it in RaftMobileBarCountMin..RaftMobileBarCountMax }
-        ?: return clampedLocal
-    if (wire < AppShellPhoneMaxPlaceTabs) return wire.coerceAtMost(clampedMax)
-    return if (clampedMax > AppShellPhoneMaxPlaceTabs && clampedLocal > AppShellPhoneMaxPlaceTabs) {
-        clampedLocal
-    } else {
-        wire.coerceAtMost(clampedMax)
-    }
+    return (wire ?: localTabCount).coerceIn(AppShellPhoneMinPlaceTabs, clampedMax)
 }
 
 /**
- * Mirrors an authoritative server `mobileBarCount` snapshot into the local
+ * Mirrors an authoritative server `mobileBarCount` (`1..4`) into the local
  * [MobilePhoneTabCountStore] cache so cold-start / offline renders immediately match cross-device
  * edits:
- * - Server `1..3`: writes [serverBarCount] into local cache (overriding any stale local count).
- * - Server `4`: writes `4` (clears local override) unless local holds an Android-only `5`
- *   (`maxCount > 4 && currentLocal > 4`).
+ * - Server `1..4`: writes [serverBarCount] (clamped `1..clampedMax`) into local cache.
  * - Server `null` after a previously non-null server count (reset on another device): resets local
  *   cache back to default `4`.
  * - Server `null` when never previously non-null: preserves pre-migration local count until saved.
@@ -290,20 +281,18 @@ internal fun syncLocalMobilePhoneTabCountFromServer(
     serverId: String?,
     serverBarCount: Int?,
     previousServerBarCount: Int?,
-    maxCount: Int = appShellPhoneMaxPlaceTabs(),
+    maxCount: Int = AppShellPhoneMaxPlaceTabs,
 ) {
     if (accountId.isNullOrBlank() || serverId.isNullOrBlank()) return
-    val clampedMax = maxCount.coerceAtLeast(AppShellPhoneMinPlaceTabs)
+    val clampedMax = maxCount.coerceIn(AppShellPhoneMinPlaceTabs, AppShellPhoneMaxPlaceTabs)
     val wire = serverBarCount?.takeIf { it in RaftMobileBarCountMin..RaftMobileBarCountMax }
     if (wire != null) {
-        val currentLocal = tabCountStore.tabCount(accountId, serverId, maxCount = clampedMax)
-        val keepAndroidFifth =
-            wire == AppShellPhoneMaxPlaceTabs &&
-                clampedMax > AppShellPhoneMaxPlaceTabs &&
-                currentLocal > AppShellPhoneMaxPlaceTabs
-        if (!keepAndroidFifth) {
-            tabCountStore.setTabCount(accountId, serverId, count = wire, maxCount = clampedMax)
-        }
+        tabCountStore.setTabCount(
+            accountId = accountId,
+            serverId = serverId,
+            count = wire.coerceAtMost(clampedMax),
+            maxCount = clampedMax,
+        )
     } else if (previousServerBarCount != null) {
         tabCountStore.resetServer(accountId, serverId)
     }
@@ -779,21 +768,20 @@ internal fun rememberAppShellMobilePlacesShellState(
     val storeState = store.state.collectAsState()
     val stateValue by storeState
     val tabCountMap by sharedStores.mobilePhoneTabCountStore.state.collectAsState()
-    val maxPlaceTabs = remember { appShellPhoneMaxPlaceTabs() }
     val accountId = readySession?.user?.id
     val localPlaceTabCount =
-        remember(tabCountMap, accountId, readyServerId, maxPlaceTabs) {
+        remember(tabCountMap, accountId, readyServerId) {
             sharedStores.mobilePhoneTabCountStore.tabCount(
                 accountId = accountId,
                 serverId = readyServerId,
                 defaultCount = AppShellPhoneDefaultPlaceTabs,
-                maxCount = maxPlaceTabs,
+                maxCount = AppShellPhoneMaxPlaceTabs,
             )
         }
     val activeSnapshot = if (enabled) stateValue.activeSnapshot else null
     val serverBarCount = activeSnapshot?.mobileBarCount
     var previousServerBarCount by remember(accountId, readyServerId) { mutableStateOf<Int?>(null) }
-    LaunchedEffect(enabled, accountId, readyServerId, activeSnapshot != null, serverBarCount, maxPlaceTabs) {
+    LaunchedEffect(enabled, accountId, readyServerId, activeSnapshot != null, serverBarCount) {
         if (!enabled || activeSnapshot == null) return@LaunchedEffect
         syncLocalMobilePhoneTabCountFromServer(
             tabCountStore = sharedStores.mobilePhoneTabCountStore,
@@ -801,16 +789,16 @@ internal fun rememberAppShellMobilePlacesShellState(
             serverId = readyServerId,
             serverBarCount = serverBarCount,
             previousServerBarCount = previousServerBarCount,
-            maxCount = maxPlaceTabs,
+            maxCount = AppShellPhoneMaxPlaceTabs,
         )
         previousServerBarCount = serverBarCount
     }
     val placeTabCount =
-        remember(serverBarCount, localPlaceTabCount, maxPlaceTabs) {
+        remember(serverBarCount, localPlaceTabCount) {
             resolveEffectiveMobilePhoneTabCount(
                 serverBarCount = serverBarCount,
                 localTabCount = localPlaceTabCount,
-                maxCount = maxPlaceTabs,
+                maxCount = AppShellPhoneMaxPlaceTabs,
             )
         }
     val role =
