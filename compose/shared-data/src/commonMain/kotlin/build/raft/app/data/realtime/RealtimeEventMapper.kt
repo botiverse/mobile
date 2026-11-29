@@ -1357,11 +1357,14 @@ private fun JsonObject.parseMobilePlacesUpdatedOrNull(): build.raft.app.model.Mo
     val mobilePlacesVersion =
         versionPrimitive.intOrNull?.takeIf { it >= 0 && versionPrimitive.content == it.toString() }
             ?: return null
+    val barCountElement = this["mobileBarCount"]
+    val parsedBarCount = build.raft.app.data.parseRaftMobileBarCountOrNull(barCountElement)
     return build.raft.app.model.MobilePlacesUpdated(
         serverId = ServerId(serverId),
         mobilePlaces = build.raft.app.data.parseRaftMobilePlacesArray(placesArray),
         mobilePlacesVersion = mobilePlacesVersion,
-        mobileBarCount = build.raft.app.data.parseRaftMobileBarCountOrNull(this["mobileBarCount"]),
+        mobileBarCount = parsedBarCount,
+        serverSupportsMobileBarCount = build.raft.app.data.hasRaftMobileBarCountField(barCountElement),
     )
 }
 

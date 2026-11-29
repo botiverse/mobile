@@ -266,13 +266,16 @@ internal fun resolveEffectiveMobilePhoneTabCount(
 }
 
 /**
- * Mirrors an authoritative server `mobileBarCount` (`1..4`) into the local
- * [MobilePhoneTabCountStore] cache so cold-start / offline renders immediately match cross-device
- * edits:
- * - Server `1..4`: writes [serverBarCount] (clamped `1..clampedMax`) into local cache.
- * - Server `null` after a previously non-null server count (reset on another device): resets local
- *   cache back to default `4`.
- * - Server `null` when never previously non-null: preserves pre-migration local count until saved.
+ * Mirrors an authoritative server-confirmed `mobileBarCount` (`1..4` or explicit `null` on
+ * `slock#17449+` servers) into the local [MobilePhoneTabCountStore] cache so cold-start / offline
+ * renders immediately match cross-device edits:
+ * - Pre-`#17449` server (`serverSupportsBarCount == false`, `"mobileBarCount"` omitted from wire
+ *   JSON): no-op — never touches the local per-server tab count.
+ * - Server-confirmed `1..4`: writes [serverBarCount] (clamped `1..clampedMax`) into local cache.
+ * - Server-confirmed `null` after a previously server-confirmed non-null count (reset on another
+ *   device): resets local cache back to default `4`.
+ * - Server-confirmed `null` when never previously confirmed non-null: preserves pre-migration
+ *   local count until saved or reset.
  */
 internal fun syncLocalMobilePhoneTabCountFromServer(
     tabCountStore: MobilePhoneTabCountStore,
@@ -280,8 +283,10 @@ internal fun syncLocalMobilePhoneTabCountFromServer(
     serverId: String?,
     serverBarCount: Int?,
     previousServerBarCount: Int?,
+    serverSupportsBarCount: Boolean = true,
     maxCount: Int = AppShellPhoneMaxPlaceTabs,
 ) {
+    if (!serverSupportsBarCount) return
     if (accountId.isNullOrBlank() || serverId.isNullOrBlank()) return
     val clampedMax = maxCount.coerceIn(AppShellPhoneMinPlaceTabs, AppShellPhoneMaxPlaceTabs)
     val wire = serverBarCount?.takeIf { it in RaftMobileBarCountMin..RaftMobileBarCountMax }
@@ -295,6 +300,41 @@ internal fun syncLocalMobilePhoneTabCountFromServer(
     } else if (previousServerBarCount != null) {
         tabCountStore.resetServer(accountId, serverId)
     }
+}
+
+/**
+ * Reconciles a [RaftMobilePlacesSnapshot] into [tabCountStore] and returns the next tracked
+ * server-confirmed bar count (`previousConfirmedServerBarCount`):
+ * - Pre-`#17449` server (`!snapshot.serverSupportsMobileBarCount`): clears tracking to `null` and
+ *   leaves [tabCountStore] untouched so local tab-count edits never snap back when the server omits
+ *   `"mobileBarCount"`.
+ * - Optimistic write in flight (`snapshot.mobileBarCount != snapshot.confirmedMobileBarCount`):
+ *   defers mirroring and keeps [previousConfirmedServerBarCount] untouched until the server
+ *   confirms or rolls back.
+ * - Confirmed `#17449+` state: mirrors [RaftMobilePlacesSnapshot.confirmedMobileBarCount] via
+ *   [syncLocalMobilePhoneTabCountFromServer] and returns the new confirmed count.
+ */
+internal fun reconcileLocalMobilePhoneTabCountFromSnapshot(
+    tabCountStore: MobilePhoneTabCountStore,
+    accountId: String?,
+    serverId: String?,
+    snapshot: RaftMobilePlacesSnapshot?,
+    previousConfirmedServerBarCount: Int?,
+    maxCount: Int = AppShellPhoneMaxPlaceTabs,
+): Int? {
+    if (snapshot == null) return previousConfirmedServerBarCount
+    if (!snapshot.serverSupportsMobileBarCount) return null
+    if (snapshot.mobileBarCount != snapshot.confirmedMobileBarCount) return previousConfirmedServerBarCount
+    syncLocalMobilePhoneTabCountFromServer(
+        tabCountStore = tabCountStore,
+        accountId = accountId,
+        serverId = serverId,
+        serverBarCount = snapshot.confirmedMobileBarCount,
+        previousServerBarCount = previousConfirmedServerBarCount,
+        serverSupportsBarCount = true,
+        maxCount = maxCount,
+    )
+    return snapshot.confirmedMobileBarCount
 }
 
 /** Number of columns in the phone Server popover's overflow places grid (4-column grid; Settings lives in action rows). */
@@ -778,19 +818,29 @@ internal fun rememberAppShellMobilePlacesShellState(
             )
         }
     val activeSnapshot = if (enabled) stateValue.activeSnapshot else null
-    val serverBarCount = activeSnapshot?.mobileBarCount
-    var previousServerBarCount by remember(accountId, readyServerId) { mutableStateOf<Int?>(null) }
-    LaunchedEffect(enabled, accountId, readyServerId, activeSnapshot != null, serverBarCount) {
+    val serverSupportsBarCount = activeSnapshot?.serverSupportsMobileBarCount == true
+    val serverBarCount = if (serverSupportsBarCount) activeSnapshot?.mobileBarCount else null
+    val confirmedServerBarCount = if (serverSupportsBarCount) activeSnapshot?.confirmedMobileBarCount else null
+    var previousConfirmedServerBarCount by remember(accountId, readyServerId) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(
+        enabled,
+        accountId,
+        readyServerId,
+        activeSnapshot != null,
+        serverSupportsBarCount,
+        confirmedServerBarCount,
+        serverBarCount,
+    ) {
         if (!enabled || activeSnapshot == null) return@LaunchedEffect
-        syncLocalMobilePhoneTabCountFromServer(
-            tabCountStore = sharedStores.mobilePhoneTabCountStore,
-            accountId = accountId,
-            serverId = readyServerId,
-            serverBarCount = serverBarCount,
-            previousServerBarCount = previousServerBarCount,
-            maxCount = AppShellPhoneMaxPlaceTabs,
-        )
-        previousServerBarCount = serverBarCount
+        previousConfirmedServerBarCount =
+            reconcileLocalMobilePhoneTabCountFromSnapshot(
+                tabCountStore = sharedStores.mobilePhoneTabCountStore,
+                accountId = accountId,
+                serverId = readyServerId,
+                snapshot = activeSnapshot,
+                previousConfirmedServerBarCount = previousConfirmedServerBarCount,
+                maxCount = AppShellPhoneMaxPlaceTabs,
+            )
     }
     val placeTabCount =
         remember(serverBarCount, localPlaceTabCount) {

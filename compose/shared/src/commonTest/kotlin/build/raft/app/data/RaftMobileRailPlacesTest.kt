@@ -48,6 +48,7 @@ import build.raft.app.shell.appShellTabBarAppsEnabled
 import build.raft.app.shell.appShellTabBarPlacesEnabled
 import build.raft.app.shell.appShellTabHistoryRoots
 import build.raft.app.shell.buildMobileAppPlacesByKey
+import build.raft.app.shell.reconcileLocalMobilePhoneTabCountFromSnapshot
 import build.raft.app.shell.resolveEffectiveMobilePhoneTabCount
 import build.raft.app.shell.syncLocalMobilePhoneTabCountFromServer
 import build.raft.app.data.realtime.RealtimeEventMapper
@@ -1438,6 +1439,7 @@ class RaftMobileRailPlacesTest {
                 ),
             )
             assertEquals(count, mapped.mobileBarCount)
+            assertTrue(mapped.serverSupportsMobileBarCount)
         }
         val explicitNull = assertIs<MobilePlacesUpdated>(
             mapper.map(
@@ -1446,6 +1448,17 @@ class RaftMobileRailPlacesTest {
             ),
         )
         assertNull(explicitNull.mobileBarCount)
+        assertTrue(explicitNull.serverSupportsMobileBarCount)
+
+        // Pre-#17449 server omits "mobileBarCount" completely.
+        val omittedBarCount = assertIs<MobilePlacesUpdated>(
+            mapper.map(
+                RealtimeSocketEvents.MobilePlacesUpdated,
+                """{"serverId":"srv-1","mobilePlacesVersion":5,"mobilePlaces":[{"kind":"built_in","key":"chat"}]}""",
+            ),
+        )
+        assertNull(omittedBarCount.mobileBarCount)
+        assertFalse(omittedBarCount.serverSupportsMobileBarCount)
 
         // Invalid mobileBarCount values are ignored safely as null without dropping the event.
         for (invalid in listOf("0", "5", "-1", "2.5", "\"3\"", "true", "{}")) {
@@ -1456,6 +1469,7 @@ class RaftMobileRailPlacesTest {
                 ),
             )
             assertNull(mapped.mobileBarCount, "Expected invalid mobileBarCount=$invalid to parse as null")
+            assertFalse(mapped.serverSupportsMobileBarCount, "Expected invalid mobileBarCount=$invalid to mark serverSupportsMobileBarCount=false")
             assertEquals(listOf("tasks"), mapped.mobilePlaces.map { it.key })
         }
     }
@@ -1472,6 +1486,26 @@ class RaftMobileRailPlacesTest {
                     ),
                 )
             assertEquals(2, getWithCount.mobileBarCount)
+            assertTrue(getWithCount.serverSupportsMobileBarCount)
+            assertEquals(2, getWithCount.confirmedMobileBarCount)
+            val getExplicitNull =
+                assertNotNull(
+                    parseRaftMobilePlacesBody(
+                        """{"mobilePlacesVersion":3,"mobileBarCount":null,"mobilePlaces":[{"kind":"built_in","key":"chat"}]}""",
+                    ),
+                )
+            assertNull(getExplicitNull.mobileBarCount)
+            assertTrue(getExplicitNull.serverSupportsMobileBarCount)
+            assertNull(getExplicitNull.confirmedMobileBarCount)
+            val getOmittedCount =
+                assertNotNull(
+                    parseRaftMobilePlacesBody(
+                        """{"mobilePlacesVersion":3,"mobilePlaces":[{"kind":"built_in","key":"chat"}]}""",
+                    ),
+                )
+            assertNull(getOmittedCount.mobileBarCount)
+            assertFalse(getOmittedCount.serverSupportsMobileBarCount)
+            assertNull(getOmittedCount.confirmedMobileBarCount)
             val getInvalidCount =
                 assertNotNull(
                     parseRaftMobilePlacesBody(
@@ -1479,6 +1513,7 @@ class RaftMobileRailPlacesTest {
                     ),
                 )
             assertNull(getInvalidCount.mobileBarCount)
+            assertFalse(getInvalidCount.serverSupportsMobileBarCount)
 
             val conflictWithCount =
                 assertNotNull(
@@ -1488,6 +1523,15 @@ class RaftMobileRailPlacesTest {
                 )
             assertEquals(9, conflictWithCount.mobilePlacesVersion)
             assertEquals(3, conflictWithCount.mobileBarCount)
+            assertTrue(conflictWithCount.serverSupportsMobileBarCount)
+            val conflictOmittedCount =
+                assertNotNull(
+                    parseRaftMobilePlacesConflictBody(
+                        """{"code":"MOBILE_PLACES_VERSION_CONFLICT","mobilePlacesVersion":9,"mobilePlaces":[{"kind":"built_in","key":"tasks"}]}""",
+                    ),
+                )
+            assertNull(conflictOmittedCount.mobileBarCount)
+            assertFalse(conflictOmittedCount.serverSupportsMobileBarCount)
 
             // List-only PATCH omits mobileBarCount.
             val listOnly = Json.parseToJsonElement(buildRaftMobilePlacesUpdateBody(listOf("chat", "tasks"), 2)).jsonObject
@@ -1640,6 +1684,7 @@ class RaftMobileRailPlacesTest {
             val resetJob = async { store.reset("srv-1") }
             runCurrent()
             assertNull(store.state.value.activeSnapshot?.mobileBarCount)
+            assertEquals(3, store.state.value.activeSnapshot?.confirmedMobileBarCount)
             resetResp.complete(
                 MobilePlacesSaveWireResult.Saved(
                     RaftMobilePlacesSnapshot(
@@ -1647,11 +1692,14 @@ class RaftMobileRailPlacesTest {
                         mobilePlacesVersion = 7,
                         placeableApps = listOf(stampApp),
                         mobileBarCount = null,
+                        serverSupportsMobileBarCount = true,
                     ),
                 ),
             )
             assertEquals(RailPlacesSaveOutcome.Saved, resetJob.await())
             assertNull(store.state.value.activeSnapshot?.mobileBarCount)
+            assertTrue(store.state.value.activeSnapshot?.serverSupportsMobileBarCount == true)
+            assertNull(store.state.value.activeSnapshot?.confirmedMobileBarCount)
 
             // mobile_places:updated applies mobileBarCount live.
             store.applyRealtimeUpdated(
@@ -1727,11 +1775,224 @@ class RaftMobileRailPlacesTest {
         syncLocalMobilePhoneTabCountFromServer(tabCountStore, "acc-1", "srv-1", serverBarCount = 4, previousServerBarCount = 4, maxCount = 5)
         assertEquals(4, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4))
 
-        // Server reset (non-null -> null) clears local override back to default 4.
+        // Server reset (non-null -> null) clears local override back to default 4 when server supports mobileBarCount.
         tabCountStore.setTabCount("acc-1", "srv-1", count = 2, maxCount = 4)
-        syncLocalMobilePhoneTabCountFromServer(tabCountStore, "acc-1", "srv-1", serverBarCount = null, previousServerBarCount = 2)
+        syncLocalMobilePhoneTabCountFromServer(
+            tabCountStore,
+            "acc-1",
+            "srv-1",
+            serverBarCount = null,
+            previousServerBarCount = 2,
+            serverSupportsBarCount = true,
+        )
         assertEquals(4, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4))
+
+        // Pre-#17449 server (serverSupportsBarCount = false) NEVER touches local tab count.
+        tabCountStore.setTabCount("acc-1", "srv-1", count = 2, maxCount = 4)
+        syncLocalMobilePhoneTabCountFromServer(
+            tabCountStore,
+            "acc-1",
+            "srv-1",
+            serverBarCount = null,
+            previousServerBarCount = 2,
+            serverSupportsBarCount = false,
+        )
+        assertEquals(2, tabCountStore.tabCount("acc-1", "srv-1", maxCount = 4))
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun pre17449ProdServerShrinkNeverSnapsBackAndUpgradePreservesLocalCount() =
+        runTest {
+            fun builtInJsonArray(keys: List<String>): String =
+                keys.joinToString(prefix = "[", postfix = "]") { """{"kind":"built_in","key":"$it"}""" }
+
+            fun prodV1450Snapshot(keys: List<String>, version: Int): RaftMobilePlacesSnapshot =
+                assertNotNull(
+                    parseRaftMobilePlacesBody(
+                        """{"mobilePlacesVersion":$version,"mobilePlaces":${builtInJsonArray(keys)}}""",
+                    ),
+                )
+
+            fun v1460Snapshot(keys: List<String>, version: Int, barCountJson: String): RaftMobilePlacesSnapshot =
+                assertNotNull(
+                    parseRaftMobilePlacesBody(
+                        """{"mobilePlacesVersion":$version,"mobileBarCount":$barCountJson,"mobilePlaces":${builtInJsonArray(keys)}}""",
+                    ),
+                )
+
+            val prefs = InMemoryRaftKeyValueStore()
+            val tabCountStore = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 100L })
+            val source = FakeMobilePlacesDataSource()
+            val store =
+                SharedMobileRailPlacesStore(
+                    dataSource = source,
+                    scope = backgroundScope,
+                    isServerEnabled = { true },
+                )
+            store.setAccount("acc-1")
+            store.setSurfaceActive(true)
+            store.setActiveServer("srv-prod")
+
+            // 1. Pre-#17449 prod v1.45.0 server omits "mobileBarCount" on GET, PATCH, and socket push.
+            var previousConfirmed: Int? = null
+            fun reconcile(): Int {
+                val snap = store.state.value.activeSnapshot
+                previousConfirmed =
+                    reconcileLocalMobilePhoneTabCountFromSnapshot(
+                        tabCountStore = tabCountStore,
+                        accountId = "acc-1",
+                        serverId = "srv-prod",
+                        snapshot = snap,
+                        previousConfirmedServerBarCount = previousConfirmed,
+                    )
+                val serverBarCount = if (snap?.serverSupportsMobileBarCount == true) snap.mobileBarCount else null
+                return resolveEffectiveMobilePhoneTabCount(
+                    serverBarCount = serverBarCount,
+                    localTabCount = tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4),
+                )
+            }
+
+            store.applySidebarOrderSnapshot("srv-prod", prodV1450Snapshot(RaftMobileBuiltInPlaceIds, version = 0))
+            assertFalse(store.state.value.activeSnapshot!!.serverSupportsMobileBarCount)
+            assertNull(store.state.value.activeSnapshot!!.confirmedMobileBarCount)
+            assertEquals(4, reconcile())
+
+            // Remove the 4th tab ("search") -> 4 -> 3 (flat orderedVisibleIds is unchanged!).
+            tabCountStore.setTabCount("acc-1", "srv-prod", count = 3, maxCount = 4)
+            val save3 = CompletableDeferred<MobilePlacesSaveWireResult>()
+            source.saveQueue += save3
+            val job3 = async { store.saveOrder("srv-prod", RaftMobileBuiltInPlaceIds, MobilePlacesPatchField.Set(3)) }
+            runCurrent()
+            // Optimistic update on pre-#17449 server never pollutes snapshot.mobileBarCount or confirmedMobileBarCount.
+            assertNull(store.state.value.activeSnapshot?.mobileBarCount)
+            assertNull(store.state.value.activeSnapshot?.confirmedMobileBarCount)
+            assertFalse(store.state.value.activeSnapshot!!.serverSupportsMobileBarCount)
+            assertEquals(3, reconcile())
+            // Prod v1.45.0 responds 200 OK without "mobileBarCount".
+            save3.complete(MobilePlacesSaveWireResult.Saved(prodV1450Snapshot(RaftMobileBuiltInPlaceIds, version = 1)))
+            assertEquals(RailPlacesSaveOutcome.Saved, job3.await())
+            assertEquals(3, reconcile())
+            assertEquals(3, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
+
+            // Remove a middle tab ("chat") -> 3 -> 2, and prod also pushes mobile_places:updated without mobileBarCount.
+            val afterRemoveChat = listOf("activity", "tasks", "chat", "search", "artifacts", "members", "computers", "apps")
+            tabCountStore.setTabCount("acc-1", "srv-prod", count = 2, maxCount = 4)
+            val save2 = CompletableDeferred<MobilePlacesSaveWireResult>()
+            source.saveQueue += save2
+            val job2 = async { store.saveOrder("srv-prod", afterRemoveChat, MobilePlacesPatchField.Set(2)) }
+            runCurrent()
+            assertEquals(2, reconcile())
+            save2.complete(MobilePlacesSaveWireResult.Saved(prodV1450Snapshot(afterRemoveChat, version = 2)))
+            assertEquals(RailPlacesSaveOutcome.Saved, job2.await())
+            assertEquals(2, reconcile())
+            val mapper = RealtimeEventMapper()
+            val prodPush =
+                assertIs<MobilePlacesUpdated>(
+                    mapper.map(
+                        RealtimeSocketEvents.MobilePlacesUpdated,
+                        """{"serverId":"srv-prod","mobilePlacesVersion":2,"mobilePlaces":${builtInJsonArray(afterRemoveChat)}}""",
+                    ),
+                )
+            store.applyRealtimeUpdated(prodPush)
+            assertEquals(2, reconcile())
+            assertEquals(2, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
+
+            // Shrink 2 -> 1 ("tasks" removed) and confirm it persists at 1 without snapping back.
+            val afterRemoveTasks = listOf("activity", "tasks", "chat", "search", "artifacts", "members", "computers", "apps")
+            tabCountStore.setTabCount("acc-1", "srv-prod", count = 1, maxCount = 4)
+            val save1 = CompletableDeferred<MobilePlacesSaveWireResult>()
+            source.saveQueue += save1
+            val job1 = async { store.saveOrder("srv-prod", afterRemoveTasks, MobilePlacesPatchField.Set(1)) }
+            runCurrent()
+            save1.complete(MobilePlacesSaveWireResult.Saved(prodV1450Snapshot(afterRemoveTasks, version = 3)))
+            assertEquals(RailPlacesSaveOutcome.Saved, job1.await())
+            assertEquals(1, reconcile())
+            assertEquals(1, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
+
+            // 2. Upgrade transition: server upgrades from v1.45.0 to #17449+ and returns explicit "mobileBarCount": null.
+            // Local pre-migration count (1) must be preserved until user edits or resets.
+            store.applySidebarOrderSnapshot("srv-prod", v1460Snapshot(afterRemoveTasks, version = 3, barCountJson = "null"))
+            assertTrue(store.state.value.activeSnapshot!!.serverSupportsMobileBarCount)
+            assertNull(store.state.value.activeSnapshot!!.confirmedMobileBarCount)
+            assertEquals(1, reconcile())
+            assertEquals(1, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
+            assertNull(previousConfirmed)
+
+            // 3. Optimistic write on #17449+ server (while confirmed == null) never pollutes previousConfirmed:
+            // if the server answers 409 with explicit "mobileBarCount": null, local count is NOT falsely reset to 4.
+            tabCountStore.setTabCount("acc-1", "srv-prod", count = 2, maxCount = 4)
+            val conflictNullResp = CompletableDeferred<MobilePlacesSaveWireResult>()
+            source.saveQueue += conflictNullResp
+            val conflictNullJob = async { store.saveOrder("srv-prod", afterRemoveTasks, MobilePlacesPatchField.Set(2)) }
+            runCurrent()
+            assertEquals(2, store.state.value.activeSnapshot?.mobileBarCount)
+            assertNull(store.state.value.activeSnapshot?.confirmedMobileBarCount)
+            assertEquals(2, reconcile())
+            assertNull(previousConfirmed)
+            val parsedConflictNull =
+                assertNotNull(
+                    parseRaftMobilePlacesConflictBody(
+                        """{"code":"MOBILE_PLACES_VERSION_CONFLICT","mobilePlacesVersion":4,"mobileBarCount":null,"mobilePlaces":${builtInJsonArray(afterRemoveTasks)}}""",
+                    ),
+                )
+            conflictNullResp.complete(MobilePlacesSaveWireResult.Conflict(parsedConflictNull, traceId = "t-conflict-null"))
+            assertEquals(RailPlacesSaveOutcome.Conflict, conflictNullJob.await())
+            assertEquals(2, reconcile())
+            assertEquals(2, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
+
+            // 4. Server-confirmed write (3) followed by overlapping rapid saves (3 -> 2 -> 1) and failed rollback.
+            tabCountStore.setTabCount("acc-1", "srv-prod", count = 3, maxCount = 4)
+            val confirm3 = CompletableDeferred<MobilePlacesSaveWireResult>()
+            source.saveQueue += confirm3
+            val confirm3Job = async { store.saveOrder("srv-prod", afterRemoveTasks, MobilePlacesPatchField.Set(3)) }
+            runCurrent()
+            confirm3.complete(MobilePlacesSaveWireResult.Saved(v1460Snapshot(afterRemoveTasks, version = 5, barCountJson = "3")))
+            assertEquals(RailPlacesSaveOutcome.Saved, confirm3Job.await())
+            assertEquals(3, reconcile())
+            assertEquals(3, previousConfirmed)
+            assertEquals(3, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
+
+            // Overlapping saves: 3 -> 2 (saveA) and 2 -> 1 (saveB) in flight simultaneously.
+            val saveA = CompletableDeferred<MobilePlacesSaveWireResult>()
+            val saveB = CompletableDeferred<MobilePlacesSaveWireResult>()
+            source.saveQueue += saveA
+            source.saveQueue += saveB
+            tabCountStore.setTabCount("acc-1", "srv-prod", count = 2, maxCount = 4)
+            val jobA = async { store.saveOrder("srv-prod", afterRemoveTasks, MobilePlacesPatchField.Set(2)) }
+            runCurrent()
+            tabCountStore.setTabCount("acc-1", "srv-prod", count = 1, maxCount = 4)
+            val jobB = async { store.saveOrder("srv-prod", afterRemoveTasks, MobilePlacesPatchField.Set(1)) }
+            runCurrent()
+            // saveA finishes first while saveB is still in flight: confirmed updates to 2, optimistic stays 1.
+            saveA.complete(MobilePlacesSaveWireResult.Saved(v1460Snapshot(afterRemoveTasks, version = 6, barCountJson = "2")))
+            assertEquals(RailPlacesSaveOutcome.Saved, jobA.await())
+            assertEquals(1, store.state.value.activeSnapshot?.mobileBarCount)
+            assertEquals(2, store.state.value.activeSnapshot?.confirmedMobileBarCount)
+            assertEquals(1, reconcile())
+            assertEquals(1, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
+            // saveB fails (500): rolls back mobileBarCount to confirmed 2 and mirrors 2 to local cache.
+            saveB.complete(MobilePlacesSaveWireResult.Failed(ScreenError("mobile_places_http_500", retryable = true, traceId = "t-500")))
+            assertEquals(RailPlacesSaveOutcome.Failed, jobB.await())
+            assertEquals(2, store.state.value.activeSnapshot?.mobileBarCount)
+            assertEquals(2, store.state.value.activeSnapshot?.confirmedMobileBarCount)
+            assertEquals(2, reconcile())
+            assertEquals(2, previousConfirmed)
+            assertEquals(2, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
+
+            // 5. True server-confirmed cross-device reset (confirmed 2 -> explicit "mobileBarCount": null) resets local cache to 4.
+            val resetPush =
+                assertIs<MobilePlacesUpdated>(
+                    mapper.map(
+                        RealtimeSocketEvents.MobilePlacesUpdated,
+                        """{"serverId":"srv-prod","mobilePlacesVersion":7,"mobileBarCount":null,"mobilePlaces":${builtInJsonArray(RaftMobileBuiltInPlaceIds)}}""",
+                    ),
+                )
+            store.applyRealtimeUpdated(resetPush)
+            assertEquals(4, reconcile())
+            assertNull(previousConfirmed)
+            assertEquals(4, tabCountStore.tabCount("acc-1", "srv-prod", maxCount = 4))
+        }
 
     @Test
     fun tabBarAppsTwoFlagGateRequiresTabBarPlacesAndNeverEnablesOnDesktop() =

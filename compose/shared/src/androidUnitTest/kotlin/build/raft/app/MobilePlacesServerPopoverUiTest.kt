@@ -4,9 +4,12 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -36,13 +39,24 @@ import build.raft.app.compat.pager.PageData
 import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.DataResult
+import build.raft.app.data.InMemoryRaftKeyValueStore
+import build.raft.app.data.MobilePlacesDataSource
+import build.raft.app.data.MobilePlacesPatchField
+import build.raft.app.data.MobilePlacesSaveWireResult
 import build.raft.app.data.RaftMobileBuiltInPlaceIds
+import build.raft.app.data.RaftMobilePlacesSnapshot
 import build.raft.app.data.RaftRailPlace
 import build.raft.app.data.RaftRailPlaceApp
+import build.raft.app.data.SharedMobileRailPlacesStore
+import build.raft.app.data.clampWireRaftMobileBarCount
+import build.raft.app.data.parseRaftMobilePlacesBody
 import build.raft.app.shell.AppShellPhoneDefaultPlaceTabs
+import build.raft.app.shell.AppShellPhoneMaxPlaceTabs
 import build.raft.app.shell.AppShellServerTabKey
 import build.raft.app.shell.MOBILE_RECENTLY_USED_MAX_ENTRIES
 import build.raft.app.shell.MOBILE_RECENTLY_USED_VISIBLE_ROWS
+import build.raft.app.shell.MobilePhoneTabCountStore
 import build.raft.app.shell.MobileRecentlyUsedEntry
 import build.raft.app.shell.MobileRecentlyUsedStore
 import build.raft.app.shell.RaftAppServerMenuOverlay
@@ -57,6 +71,8 @@ import build.raft.app.shell.RaftServerMenuPick
 import build.raft.app.shell.appShellDynamicPhoneTabKeys
 import build.raft.app.shell.appShellMobileServerMenuEntries
 import build.raft.app.shell.raftServerMenuEntriesFor
+import build.raft.app.shell.reconcileLocalMobilePhoneTabCountFromSnapshot
+import build.raft.app.shell.resolveEffectiveMobilePhoneTabCount
 import build.raft.designsystem.components.RaftMobileNavServerPopoverState
 import coil3.annotation.ExperimentalCoilApi
 import coil3.asImage
@@ -66,10 +82,13 @@ import coil3.compose.LocalAsyncImagePreviewHandler
 import coil3.compose.asPainter
 import coil3.request.ErrorResult
 import coil3.request.SuccessResult
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
@@ -327,30 +346,28 @@ class MobilePlacesServerPopoverUiTest {
             onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_BUTTON, useUnmergedTree = true).performClick()
             waitForIdle()
             onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_SURFACE, useUnmergedTree = true).assertIsDisplayed()
-            // Section headers render Kirby's right-aligned annotations without "Settings stays last".
-            val tabBarTitleBounds =
-                onNodeWithText("Tab bar", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
-            val tabBarNoteBounds =
-                onNodeWithText("Up to 4 · your server stays last", useUnmergedTree = true)
-                    .assertIsDisplayed()
-                    .getUnclippedBoundsInRoot()
-            val moreTitleBounds =
-                onNodeWithText("More", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
-            val moreNoteBounds =
-                onNodeWithText("In this order", useUnmergedTree = true)
-                    .assertIsDisplayed()
-                    .getUnclippedBoundsInRoot()
-            val tabBarTitleCenterY = (tabBarTitleBounds.top.value + tabBarTitleBounds.bottom.value) / 2f
-            val tabBarNoteCenterY = (tabBarNoteBounds.top.value + tabBarNoteBounds.bottom.value) / 2f
-            assertTrue(
-                tabBarNoteBounds.left >= tabBarTitleBounds.right && abs(tabBarNoteCenterY - tabBarTitleCenterY) <= 4f,
-                "Expected Tab bar note right-aligned on the same row as Tab bar title, got title=$tabBarTitleBounds note=$tabBarNoteBounds",
+            // Design v11: only section headings ("Tab bar", "More") plus Reset and Done — zero side notes or bottom drag hint.
+            onNodeWithText("Tab bar", useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithText("More", useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_RESET_BUTTON, useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_DONE_BUTTON, useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(
+                0,
+                onAllNodesWithText("Up to 4", substring = true, useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .size,
             )
-            val moreTitleCenterY = (moreTitleBounds.top.value + moreTitleBounds.bottom.value) / 2f
-            val moreNoteCenterY = (moreNoteBounds.top.value + moreNoteBounds.bottom.value) / 2f
-            assertTrue(
-                moreNoteBounds.left >= moreTitleBounds.right && abs(moreNoteCenterY - moreTitleCenterY) <= 4f,
-                "Expected More note right-aligned on the same row as More title, got title=$moreTitleBounds note=$moreNoteBounds",
+            assertEquals(
+                0,
+                onAllNodesWithText("In this order", substring = true, useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .size,
+            )
+            assertEquals(
+                0,
+                onAllNodesWithText("Drag to reorder", substring = true, useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .size,
             )
             assertEquals(
                 0,
@@ -1441,5 +1458,212 @@ class MobilePlacesServerPopoverUiTest {
             onNodeWithText("Stamp").performTouchInput { longClick() }
             waitForIdle()
             assertEquals(listOf("app:$stampId"), longPressedKeys)
+        }
+
+    @Test
+    fun prodV1450ServerWithoutMobileBarCountShrinksFourToOneWithoutSnapBack() =
+        runRobolectricComposeUiTest {
+            fun prodV1450Body(keys: List<String>, version: Int): String {
+                val placesJson = keys.joinToString(prefix = "[", postfix = "]") { """{"kind":"built_in","key":"$it"}""" }
+                return """{"mobilePlacesVersion":$version,"mobilePlaces":$placesJson}"""
+            }
+
+            var prodKeys = RaftMobileBuiltInPlaceIds
+            var prodVersion = 0
+            val saveGates = ArrayDeque<CompletableDeferred<Unit>>()
+            val recordedBarCounts = mutableListOf<MobilePlacesPatchField<Int?>>()
+            val dataSource =
+                object : MobilePlacesDataSource {
+                    override suspend fun readServerMobilePlaces(serverId: String): DataResult<RaftMobilePlacesSnapshot?> =
+                        DataResult.Content(parseRaftMobilePlacesBody(prodV1450Body(prodKeys, prodVersion)))
+
+                    override suspend fun saveServerMobilePlaces(
+                        serverId: String,
+                        mobilePlaces: MobilePlacesPatchField<List<String>?>,
+                        mobileBarCount: MobilePlacesPatchField<Int?>,
+                        mobilePlacesVersion: Int,
+                    ): MobilePlacesSaveWireResult {
+                        recordedBarCounts += mobileBarCount
+                        saveGates.removeFirst().await()
+                        val nextKeys =
+                            when (mobilePlaces) {
+                                MobilePlacesPatchField.Unchanged -> prodKeys
+                                is MobilePlacesPatchField.Set -> mobilePlaces.value ?: RaftMobileBuiltInPlaceIds
+                            }
+                        prodKeys = nextKeys
+                        prodVersion += 1
+                        val parsed = assertNotNull(parseRaftMobilePlacesBody(prodV1450Body(prodKeys, prodVersion)))
+                        return MobilePlacesSaveWireResult.Saved(parsed)
+                    }
+                }
+            val initialSnapshot = assertNotNull(parseRaftMobilePlacesBody(prodV1450Body(prodKeys, prodVersion)))
+            val tabCountStore = MobilePhoneTabCountStore(preferenceStore = InMemoryRaftKeyValueStore(), nowMillis = { 100L })
+            val popoverState = RaftMobileNavServerPopoverState().apply { show() }
+            var observedSnapshot: RaftMobilePlacesSnapshot? = null
+
+            setContent {
+                val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+                val scope = rememberCoroutineScope()
+                val mobilePlacesStore =
+                    remember(scope) {
+                        SharedMobileRailPlacesStore(
+                            dataSource = dataSource,
+                            scope = scope,
+                            isServerEnabled = { true },
+                        ).apply {
+                            setAccount("acc-1")
+                            applySidebarOrderSnapshot("s1", initialSnapshot)
+                            setActiveServer("s1")
+                            setSurfaceActive(true)
+                        }
+                    }
+                val storeState by mobilePlacesStore.state.collectAsState()
+                val tabCountMap by tabCountStore.state.collectAsState()
+                val activeSnapshot = storeState.activeSnapshot
+                observedSnapshot = activeSnapshot
+                val localTabCount =
+                    remember(tabCountMap) {
+                        tabCountStore.tabCount(
+                            accountId = "acc-1",
+                            serverId = "s1",
+                            defaultCount = AppShellPhoneDefaultPlaceTabs,
+                            maxCount = AppShellPhoneMaxPlaceTabs,
+                        )
+                    }
+                val serverSupportsBarCount = activeSnapshot?.serverSupportsMobileBarCount == true
+                val serverBarCount = if (serverSupportsBarCount) activeSnapshot?.mobileBarCount else null
+                val confirmedServerBarCount = if (serverSupportsBarCount) activeSnapshot?.confirmedMobileBarCount else null
+                var previousConfirmed by remember { mutableStateOf<Int?>(null) }
+                LaunchedEffect(activeSnapshot != null, serverSupportsBarCount, confirmedServerBarCount, serverBarCount) {
+                    if (activeSnapshot == null) return@LaunchedEffect
+                    previousConfirmed =
+                        reconcileLocalMobilePhoneTabCountFromSnapshot(
+                            tabCountStore = tabCountStore,
+                            accountId = "acc-1",
+                            serverId = "s1",
+                            snapshot = activeSnapshot,
+                            previousConfirmedServerBarCount = previousConfirmed,
+                            maxCount = AppShellPhoneMaxPlaceTabs,
+                        )
+                }
+                val effectiveTabCount =
+                    remember(serverBarCount, localTabCount) {
+                        resolveEffectiveMobilePhoneTabCount(
+                            serverBarCount = serverBarCount,
+                            localTabCount = localTabCount,
+                            maxCount = AppShellPhoneMaxPlaceTabs,
+                        )
+                    }
+                val tabKeys =
+                    appShellDynamicPhoneTabKeys(
+                        enabled = true,
+                        mobilePlaces = activeSnapshot?.mobilePlaces,
+                        artifactsEnabled = true,
+                        isGuest = false,
+                        maxPlaceTabs = effectiveTabCount,
+                    )
+                val entries =
+                    appShellMobileServerMenuEntries(
+                        activeSnapshot?.mobilePlaces,
+                        tabKeys,
+                        wide = false,
+                        guest = false,
+                        artifacts = true,
+                    )
+
+                CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                    RaftDesignSystemTheme {
+                        Box(Modifier.fillMaxSize()) {
+                            RaftAppServerMenuOverlay(
+                                model = model,
+                                state = popoverState,
+                                anchor = RaftServerMenuAnchor.BottomBar,
+                                onPick = {},
+                                prefersChineseCommunity = false,
+                                onCreateServerClick = {},
+                                onInviteHumanClick = null,
+                                screenHeight = 844.dp,
+                                entries = entries,
+                                mobilePlacesConfig =
+                                    RaftServerMenuMobilePlacesConfig(
+                                        mobilePlaces = activeSnapshot?.mobilePlaces,
+                                        artifactsEnabled = true,
+                                        isGuest = false,
+                                        recentlyUsed = emptyList(),
+                                        resolveAppIconUrl = { it },
+                                        tabBarPlaceCount = effectiveTabCount,
+                                        initialEditMode = true,
+                                        onPickRecent = {},
+                                        onSaveOrder = {},
+                                        onSaveEdit = { visibleOrder, nextCount ->
+                                            val wireBarCount = clampWireRaftMobileBarCount(nextCount)
+                                            tabCountStore.setTabCount(
+                                                accountId = "acc-1",
+                                                serverId = "s1",
+                                                count = wireBarCount,
+                                                maxCount = AppShellPhoneMaxPlaceTabs,
+                                            )
+                                            scope.launch {
+                                                mobilePlacesStore.saveOrder(
+                                                    serverId = "s1",
+                                                    keys = visibleOrder,
+                                                    mobileBarCount = MobilePlacesPatchField.Set(wireBarCount),
+                                                )
+                                            }
+                                        },
+                                        onResetToDefault = {},
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            waitForIdle()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_SURFACE, useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("search"), useUnmergedTree = true).assertIsDisplayed()
+
+            // Shrink 4 -> 3 by removing 4th tab ("search"): flat order unchanged; prod v1.45.0 200 OK omits mobileBarCount.
+            val gate1 = CompletableDeferred<Unit>().also { saveGates += it }
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("search"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(3, tabCountStore.tabCount("acc-1", "s1", maxCount = 4))
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("search"), useUnmergedTree = true).assertIsDisplayed()
+            gate1.complete(Unit)
+            waitForIdle()
+            assertEquals(1, observedSnapshot?.mobilePlacesVersion)
+            assertFalse(observedSnapshot?.serverSupportsMobileBarCount == true)
+            assertEquals(3, tabCountStore.tabCount("acc-1", "s1", maxCount = 4))
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("search"), useUnmergedTree = true).assertIsDisplayed()
+
+            // Shrink 3 -> 2 ("tasks") and confirm no snap-back after prod v1.45.0 200 OK.
+            val gate2 = CompletableDeferred<Unit>().also { saveGates += it }
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("tasks"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            gate2.complete(Unit)
+            waitForIdle()
+            assertEquals(2, observedSnapshot?.mobilePlacesVersion)
+            assertEquals(2, tabCountStore.tabCount("acc-1", "s1", maxCount = 4))
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("tasks"), useUnmergedTree = true).assertIsDisplayed()
+
+            // Shrink 2 -> 1 ("activity") and confirm stays at 1 with − disabled on the final tab.
+            val gate3 = CompletableDeferred<Unit>().also { saveGates += it }
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("activity"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            gate3.complete(Unit)
+            waitForIdle()
+            assertEquals(3, observedSnapshot?.mobilePlacesVersion)
+            assertEquals(1, tabCountStore.tabCount("acc-1", "s1", maxCount = 4))
+            assertEquals(
+                listOf(
+                    MobilePlacesPatchField.Set(3),
+                    MobilePlacesPatchField.Set(2),
+                    MobilePlacesPatchField.Set(1),
+                ),
+                recordedBarCounts,
+            )
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("activity"), useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("chat"), useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("chat"), useUnmergedTree = true).assertIsNotEnabled()
         }
 }
