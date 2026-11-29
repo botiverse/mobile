@@ -134,6 +134,8 @@ internal actual fun raftPlatformPreservesEncodedFontWeightForFallback(): Boolean
 
 internal actual fun raftReleaseNotesAppSlug(): String = "raft-ios"
 
+internal actual suspend fun raftRefreshReleaseNotesDocument(url: String): Boolean = false
+
 internal actual fun raftPlatformHasStorageInfo(): Boolean = true
 
 internal actual fun raftPlatformProductName(): String = "iOS"

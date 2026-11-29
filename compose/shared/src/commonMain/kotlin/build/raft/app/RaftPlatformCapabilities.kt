@@ -236,6 +236,13 @@ internal expect fun raftPlatformPreservesEncodedFontWeightForFallback(): Boolean
 internal expect fun raftReleaseNotesAppSlug(): String
 
 /**
+ * Revalidates a disk-cached release-notes HTML document in the background after the page opens.
+ * Returns `true` only when the server returned different HTML bytes and updated the local cache,
+ * signaling the active WebView to reload and display the updated page.
+ */
+internal expect suspend fun raftRefreshReleaseNotesDocument(url: String): Boolean
+
+/**
  * Whether this host reports local storage (the `loadStorage` settings capability). Settings ›
  * Storage is listed only where it does ([settingsStorageAvailable]); a host without it has no row.
  */

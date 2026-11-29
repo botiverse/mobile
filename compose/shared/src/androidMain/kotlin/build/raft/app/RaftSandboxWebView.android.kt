@@ -86,10 +86,16 @@ object RaftAndroidWebViewHooks {
     /**
      * Serves main-frame GET documents from a host cache (release notes: androidApp
      * `RaftReleaseNotesDocumentCache.loadForWebView`, called off the main thread).
-     * TODO(cmp-switch): installed by the Android host (group 6); null = always network.
      */
     @Volatile
     var mainDocumentProvider: ((url: String) -> RaftWebViewDocument?)? = null
+
+    /**
+     * Revalidates a host-cached release-notes document in the background after open.
+     * Returns `true` only when the server returned different HTML and the cache was updated.
+     */
+    @Volatile
+    var releaseNotesRefresher: (suspend (url: String) -> Boolean)? = null
 }
 
 @Composable
@@ -2774,7 +2780,14 @@ internal class RaftAndroidSandboxWebView(
             "host_main_document source=${document.source} bytes=${document.bytes.size} " +
                 "durationMs=${System.currentTimeMillis() - startedAt} url=${target.formatUrlForLog()}"
         )
-        return WebResourceResponse(document.mimeType, "utf-8", ByteArrayInputStream(document.bytes))
+        return WebResourceResponse(
+            document.mimeType,
+            "utf-8",
+            200,
+            "OK",
+            mapOf("Cache-Control" to "no-store"),
+            ByteArrayInputStream(document.bytes),
+        )
     }
 
     private companion object {

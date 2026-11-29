@@ -110,8 +110,9 @@ private fun AppUpdateScreen(pageVisibleResumeTick: Int, pageVisible: Boolean) {
     val refreshGate = remember { AppUpdateRefreshGate() }
     val unavailableMessage = stringResource(Res.string.app_update_unavailable)
     val errorStrings = localizedErrorPresentationStrings()
-    var snapshot by remember { mutableStateOf<SharedSettingsUpdateCheckSnapshot?>(null) }
-    var loading by remember { mutableStateOf(true) }
+    val initialSnapshot = remember { RaftAppUpdates.coordinator.state.value.snapshot }
+    var snapshot by remember { mutableStateOf(initialSnapshot) }
+    var loading by remember { mutableStateOf(initialSnapshot == null) }
     var actionRunning by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableStateOf<SharedUpdateDownloadProgress?>(null) }
@@ -122,7 +123,7 @@ private fun AppUpdateScreen(pageVisibleResumeTick: Int, pageVisible: Boolean) {
         scope.launch {
             if (!refreshGate.tryStart()) return@launch
             try {
-                loading = true
+                if (snapshot == null) loading = true
                 do {
                     val result = environment.settingsCapabilities.checkHandsUpdateStatus()
                     val projection = result.toAppUpdateResultProjection(snapshot, unavailableMessage, errorStrings)
@@ -221,7 +222,10 @@ private fun AppUpdateScreen(pageVisibleResumeTick: Int, pageVisible: Boolean) {
         RaftWebPageLoadLineHost(modifier = Modifier.weight(1f).fillMaxWidth()) {
             val versionCode = snapshot?.latestVersionCode?.takeIf { it > 0L }?.toString().orEmpty()
             if (versionCode.isNotBlank()) {
-                ReleaseNotesWebViewBody(versionCode)
+                ReleaseNotesWebViewBody(
+                    versionCode = versionCode,
+                    refreshTrigger = pageVisibleResumeTick,
+                )
             } else {
                 ReleaseNotesLoadingCover()
             }

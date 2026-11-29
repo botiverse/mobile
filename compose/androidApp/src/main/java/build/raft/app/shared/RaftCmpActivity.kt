@@ -31,6 +31,7 @@ import build.raft.app.data.RaftServicesPrivacyGate
 import build.raft.app.data.RaftTelemetryPrivacy
 import build.raft.app.settings.RaftScreenshotFeedbackRuntime
 import build.raft.app.settings.extractScreenshotFeedbackPageContext
+import build.raft.app.settings.raftReleaseNotesUrlForVersion
 import build.raft.app.RaftWindowFocusScope
 import build.raft.app.RaftDatabaseLaunchReadiness
 import build.raft.designsystem.focus.RaftFocusCoordinator
@@ -5676,6 +5677,12 @@ internal class RaftBridgeModule(
                     }
                 val response =
                     if (playResult != null) {
+                        if (playResult["updateAvailable"] == true &&
+                            handsUpdateRequestAllowed(action, RaftServicesPrivacyGate.allowsAutomatic())
+                        ) {
+                            val latestVersionCode = (playResult["latestVersionCode"] as? Number)?.toLong() ?: 0L
+                            prefetchReleaseNotesForVersion(latestVersionCode, reason = "play_$action")
+                        }
                         loadSettingsDeveloper() + playResult
                     } else {
                         handsApkUpdateDisabledResponse()
@@ -5821,7 +5828,7 @@ internal class RaftBridgeModule(
             val scope = (activity as? ComponentActivity)?.lifecycleScope ?: CoroutineScope(Dispatchers.IO)
             scope.launch(Dispatchers.IO) {
                 val startedAt = System.currentTimeMillis()
-                val cached = RaftReleaseNotesDocumentCache(appContext).prefetch(url)
+                val cached = RaftReleaseNotesDocumentCache.shared(appContext).prefetch(url)
                 RaftAppLog.record(
                         "SlockReleaseNotes",
                         "prefetch_result cached=$cached durationMs=${System.currentTimeMillis() - startedAt} " +
@@ -6609,6 +6616,13 @@ internal class RaftBridgeModule(
                 } else {
                     updateAvailable
                 }
+        val latestVersionCode = response.latest?.version_code ?: response.latest_version_code ?: 0L
+        if (updateAvailable && latestVersionCode > 0L) {
+            prefetchReleaseNotesForVersion(
+                versionCode = latestVersionCode,
+                reason = if (install) "hands_install" else "hands_status",
+            )
+        }
         if (!install && updateAvailable) {
             maybeStartHandsFullApkWifiPreload(
                     response = response,
@@ -6752,6 +6766,12 @@ internal class RaftBridgeModule(
                         "language=$languageTag state=${decision.state.wireValue} " +
                         "current=$currentVersionCode latest=$latestVersionCode available=${decision.updateAvailable}"
         )
+        if (decision.updateAvailable && latestVersionCode > 0L) {
+            prefetchReleaseNotesForVersion(
+                versionCode = latestVersionCode,
+                reason = if (install) "hands_delta_install" else "hands_delta_status",
+            )
+        }
         if (!install && decision.updateAvailable) {
             handsDeltaSilentPrepareIfSupported(
                     checker = checker,
@@ -7047,8 +7067,32 @@ internal class RaftBridgeModule(
                                 "state=${prepared.state.wireValue} target=${prepared.targetVersionCode ?: 0L} " +
                                 "error=${prepared.errorCode.orEmpty()}"
                 )
+                prefetchReleaseNotesForVersion(
+                    versionCode = prepared.targetVersionCode ?: latestVersionCode,
+                    reason = "hands_delta_preload_done",
+                )
                 emitHandsUpdateStatusEvent()
             }
+        }
+    }
+
+    private fun prefetchReleaseNotesForVersion(versionCode: Long, reason: String) {
+        if (versionCode <= 0L) return
+        val url =
+            raftReleaseNotesUrlForVersion(
+                versionCode = versionCode.toString(),
+                systemLanguageTag = Locale.getDefault().toLanguageTag(),
+            )
+        if (!RaftReleaseNotesDocumentCache.isReleaseNotesUrl(url)) return
+        handsDownloadCompleteScope.launch {
+            val startedAt = System.currentTimeMillis()
+            val cached = RaftReleaseNotesDocumentCache.shared(appContext).prefetch(url)
+            RaftAppLog.record(
+                "SlockReleaseNotes",
+                "update_prefetch_result reason=$reason versionCode=$versionCode cached=$cached " +
+                    "durationMs=${System.currentTimeMillis() - startedAt} " +
+                    binaryDownloadUrlDiagnostics(url)
+            )
         }
     }
 

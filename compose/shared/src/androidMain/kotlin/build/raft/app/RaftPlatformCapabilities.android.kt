@@ -149,6 +149,9 @@ internal actual fun raftPlatformPreservesEncodedFontWeightForFallback(): Boolean
 
 internal actual fun raftReleaseNotesAppSlug(): String = "raft-android"
 
+internal actual suspend fun raftRefreshReleaseNotesDocument(url: String): Boolean =
+    RaftAndroidWebViewHooks.releaseNotesRefresher?.invoke(url) ?: false
+
 internal actual fun raftPlatformHasStorageInfo(): Boolean = true
 
 internal actual fun raftPlatformProductName(): String = "Android"

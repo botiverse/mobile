@@ -7,10 +7,13 @@ import build.raft.app.data.SharedSettingsAboutSnapshot
 import build.raft.app.settings.ReleaseNotesAboutResolution
 import build.raft.app.settings.releaseNotesAboutResolution
 import build.raft.app.settings.releaseNotesLocaleTag
+import build.raft.app.settings.releaseNotesShouldReloadAfterRefresh
 import build.raft.app.settings.sharedSettingsReleaseNotesUrlForLocale
 import build.raft.app.settings.sharedSettingsReleaseNotesUrlForLocaleWithSlug
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class ReleaseNotesPageTest {
     @Test
@@ -81,5 +84,20 @@ class ReleaseNotesPageTest {
         )
         assertEquals("", sharedSettingsReleaseNotesUrlForLocale("1.7.0", "en"))
         assertEquals("", sharedSettingsReleaseNotesUrlForLocale("", "en"))
+    }
+
+    @Test
+    fun refreshReloadGuardAllowsSameDocumentAndBlocksOtherPages() {
+        val target = "https://hands.build/notes/raft-android?version_code=13200007&lang=zh-CN"
+        assertTrue(releaseNotesShouldReloadAfterRefresh(targetUrl = target, currentUrl = target))
+        assertTrue(releaseNotesShouldReloadAfterRefresh(targetUrl = target, currentUrl = "$target#v13200007"))
+        assertTrue(releaseNotesShouldReloadAfterRefresh(targetUrl = target, currentUrl = ""))
+        assertFalse(
+            releaseNotesShouldReloadAfterRefresh(
+                targetUrl = target,
+                currentUrl = "https://hands.build/notes/raft-android?version_code=13200008&lang=zh-CN",
+            )
+        )
+        assertFalse(releaseNotesShouldReloadAfterRefresh(targetUrl = "", currentUrl = target))
     }
 }

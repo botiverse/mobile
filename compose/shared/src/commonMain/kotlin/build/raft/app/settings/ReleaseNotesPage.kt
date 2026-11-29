@@ -30,6 +30,7 @@ import build.raft.app.data.raftSharedPreferenceStore
 import build.raft.app.iconName
 import build.raft.app.members.iconName
 import build.raft.app.optString
+import build.raft.app.raftRefreshReleaseNotesDocument
 import build.raft.app.raftReleaseNotesAppSlug
 import build.raft.app.raftWebOriginOf
 import build.raft.app.raftWebViewUrlForLog
@@ -66,7 +67,7 @@ const val RELEASE_NOTES_PAGE = "compose_release_notes"
 internal class ComposeReleaseNotesPage : AuthenticatedProductPager(AuthenticatedProductRoute.ReleaseNotes) {
     override fun willInit() {
         super.willInit()
-        setAuthenticatedContent { ReleaseNotesScreen() }
+        setAuthenticatedContent { ReleaseNotesScreen(refreshTrigger = raftPageVisibleResumeTick) }
     }
 }
 
@@ -97,7 +98,7 @@ internal fun Pager.openReleaseNotesPage(
 // viewport and a clean lifecycle. The shared WebView scaffold preserves the
 // native first-frame header, measured attach, navigation/back, and retry contract.
 @Composable
-internal fun ReleaseNotesScreen() {
+internal fun ReleaseNotesScreen(refreshTrigger: Int = 0) {
     RememberKmmResourceLocaleSeedFromLocalActivity()
     val pager = LocalActivity.current.getPager() as Pager
     val launchVersionCode =
@@ -119,12 +120,14 @@ internal fun ReleaseNotesScreen() {
                 versionCode = launchVersionCode,
                 controller = controller,
                 handlesPageBack = false,
+                refreshTrigger = refreshTrigger,
                 onNavigationStateChange = onNavigationStateChange,
             )
         } else {
             ReleaseNotesScreenBody(
                 pager = pager,
                 controller = controller,
+                refreshTrigger = refreshTrigger,
                 onNavigationStateChange = onNavigationStateChange,
             )
         }
@@ -135,6 +138,7 @@ internal fun ReleaseNotesScreen() {
 private fun ReleaseNotesScreenBody(
     pager: Pager,
     controller: RaftWebViewController,
+    refreshTrigger: Int,
     onNavigationStateChange: (SettingsWebViewNavigationUpdate) -> Unit,
 ) {
     val bridge = remember(pager.pagerId) { Utils.bridgeModule(pager.pagerId) }
@@ -157,6 +161,7 @@ private fun ReleaseNotesScreenBody(
                 versionCode = resolution.versionCode,
                 controller = controller,
                 handlesPageBack = false,
+                refreshTrigger = refreshTrigger,
                 onNavigationStateChange = onNavigationStateChange,
             )
         ReleaseNotesAboutResolution.Failure ->
@@ -197,20 +202,38 @@ internal fun releaseNotesSanitizeVersionCode(value: String): String =
 
 /**
  * The public Hands history page is the release-notes source of truth. Keep the
- * URL contract in shared code so Android's document cache and every platform's
- * WebView receive the same platform/version/locale identity.
+ * URL contract in shared code so Android's document cache, update preloader, and
+ * every platform's WebView receive the exact same platform/version/locale identity.
  */
-internal fun sharedSettingsReleaseNotesUrl(versionCode: String): String {
+fun raftReleaseNotesUrlForVersion(
+    versionCode: String,
+    systemLanguageTag: String? = null,
+): String {
     val localeTag =
         try {
             val locale = KeyValueLocalePreferenceStore(raftSharedPreferenceStore()).readLocaleSync()
-            releaseNotesLocaleTag(locale, androidx.compose.ui.text.intl.Locale.current.toLanguageTag())
+            val resolvedSystemTag =
+                systemLanguageTag ?: androidx.compose.ui.text.intl.Locale.current.toLanguageTag()
+            releaseNotesLocaleTag(locale, resolvedSystemTag)
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (_: Throwable) {
             AppLocale.Default.kmmResourceLocaleTag
         }
     return sharedSettingsReleaseNotesUrlForLocale(versionCode, localeTag)
+}
+
+internal fun sharedSettingsReleaseNotesUrl(versionCode: String): String =
+    raftReleaseNotesUrlForVersion(versionCode)
+
+internal fun releaseNotesShouldReloadAfterRefresh(
+    targetUrl: String,
+    currentUrl: String,
+): Boolean {
+    val normalizedTarget = targetUrl.trim().substringBefore('#')
+    if (normalizedTarget.isEmpty()) return false
+    val normalizedCurrent = currentUrl.trim().substringBefore('#')
+    return normalizedCurrent.isEmpty() || normalizedCurrent == normalizedTarget
 }
 
 /**
@@ -321,6 +344,7 @@ internal fun ReleaseNotesWebViewBody(
     versionCode: String,
     controller: RaftWebViewController = rememberRaftWebViewController(),
     handlesPageBack: Boolean = true,
+    refreshTrigger: Int = 0,
     onNavigationStateChange: (SettingsWebViewNavigationUpdate) -> Unit = {},
 ) {
     if (versionCode.isBlank()) {
@@ -331,8 +355,6 @@ internal fun ReleaseNotesWebViewBody(
     val bridge = remember(pager.pagerId) { Utils.bridgeModule(pager.pagerId) }
     val linkNavigator = LocalRaftLinkNavigator.current
     val uriHandler = LocalUriHandler.current
-    // Match the pre-native WebView contract: an explicit app language is sent
-    // as `lang`; system language is left to the browser's Accept-Language.
     val url = remember(versionCode) { sharedSettingsReleaseNotesUrl(versionCode) }
     var navigationState by
         remember(url) {
@@ -343,6 +365,27 @@ internal fun ReleaseNotesWebViewBody(
                 )
             )
         }
+    var initialDocumentCommitted by remember(url) { mutableStateOf(false) }
+    var lastRevalidatedTrigger by remember(url) { mutableStateOf(-1) }
+
+    LaunchedEffect(url, initialDocumentCommitted, refreshTrigger) {
+        if (!initialDocumentCommitted || url.isBlank() || lastRevalidatedTrigger == refreshTrigger) {
+            return@LaunchedEffect
+        }
+        lastRevalidatedTrigger = refreshTrigger
+        val updated =
+            try {
+                raftRefreshReleaseNotesDocument(url)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Throwable) {
+                false
+            }
+        if (updated && releaseNotesShouldReloadAfterRefresh(targetUrl = url, currentUrl = navigationState.url)) {
+            bridge.log("release_notes_cache_revalidated action=reload versionCode=$versionCode")
+            controller.reload()
+        }
+    }
 
     fun closePage() {
         pager.acquireModule<build.raft.app.compat.module.RouterModule>(
@@ -371,7 +414,11 @@ internal fun ReleaseNotesWebViewBody(
         mainFrameOrigin = raftWebOriginOf(url),
         controller = controller,
         onLoadCommit = {
+            initialDocumentCommitted = true
             bridge.log("release_notes_load_commit renderer=webview versionCode=$versionCode")
+        },
+        onLoadSuccess = {
+            initialDocumentCommitted = true
         },
         onLoadFailure = { reason ->
             bridge.logWarn(
