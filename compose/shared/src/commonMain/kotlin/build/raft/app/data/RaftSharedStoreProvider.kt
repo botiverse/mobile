@@ -1542,6 +1542,7 @@ internal class RaftSharedStoreProvider private constructor(
                     )
                 )
             },
+            outerTimeoutMillis = SYNC_CHANGES_OUTER_SAFETY_TIMEOUT_MILLIS,
             logger = sharedInfoLogger("SlockSync", "sync_changes"),
         )
     }

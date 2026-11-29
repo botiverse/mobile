@@ -1,6 +1,11 @@
 package build.raft.app.data
 
 import build.raft.app.model.ServerId
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -677,6 +682,169 @@ class RaftNetworkAuthMiddlewareTest {
                     StoredAuthServer(id = "server-2", name = "Other", slug = "other"),
                 ),
         )
+
+    @Test
+    fun proactivelyRefreshesExpiredJwtOnceAcrossConcurrentCallersAvoiding401Burst() = runBlocking {
+        val nowMs = 1_800_000_000_000L
+        val expiredJwt = testJwt(iatSec = (nowMs / 1_000L) - 1_200L, expSec = (nowMs / 1_000L) - 300L)
+        val freshJwt = testJwt(iatSec = nowMs / 1_000L, expSec = (nowMs / 1_000L) + 900L)
+        val clock = RaftAccessTokenClock()
+        clock.learnFromFreshToken(expiredJwt, nowMs - 1_200_000L)
+        val store = InMemoryRaftAuthSessionStore(sampleSession(accessToken = expiredJwt, refreshToken = "refresh-1"))
+        var refreshCalls = 0
+        val api =
+            FakeAuthApi(
+                refreshTokenAssertion = "refresh-1",
+                refreshResult = AuthApiResult.Success(AuthRefreshResponse(freshJwt, "refresh-2")),
+                beforeRefresh = {
+                    refreshCalls += 1
+                    delay(20)
+                },
+            )
+        val middleware =
+            RaftNetworkAuthMiddleware(
+                sessionStore = store,
+                authApi = api,
+                accessTokenClock = clock,
+                nowMillis = { nowMs },
+            )
+        val seenHeaders = mutableListOf<String>()
+        val responses =
+            (1..6)
+                .map {
+                    async {
+                        middleware.request(serverIdOverride = ServerId("server-1")) { auth ->
+                            seenHeaders += auth.authorization
+                            HomeNetworkResponse(code = 200, bodyText = """{"ok":true}""")
+                        }
+                    }
+                }
+                .awaitAll()
+
+        assertEquals(1, refreshCalls)
+        assertEquals(6, responses.size)
+        assertEquals(List(6) { 200 }, responses.map { it.code })
+        assertEquals(List(6) { "Bearer $freshJwt" }, seenHeaders)
+    }
+
+    @Test
+    fun proactiveRefreshSkipsBoundExpectedAuthorityRequests() = runBlocking {
+        val nowMs = 1_800_000_000_000L
+        val expiredJwt = testJwt(iatSec = (nowMs / 1_000L) - 1_200L, expSec = (nowMs / 1_000L) - 300L)
+        val freshJwt = testJwt(iatSec = nowMs / 1_000L, expSec = (nowMs / 1_000L) + 900L)
+        val clock = RaftAccessTokenClock()
+        clock.learnFromFreshToken(expiredJwt, nowMs - 1_200_000L)
+        val session = sampleSession(accessToken = expiredJwt, refreshToken = "refresh-1")
+        val store = InMemoryRaftAuthSessionStore(session)
+        var refreshCalls = 0
+        val middleware =
+            RaftNetworkAuthMiddleware(
+                sessionStore = store,
+                authApi =
+                    FakeAuthApi(
+                        refreshTokenAssertion = "refresh-1",
+                        refreshResult = AuthApiResult.Success(AuthRefreshResponse(freshJwt, "refresh-2")),
+                        beforeRefresh = { refreshCalls += 1 },
+                    ),
+                accessTokenClock = clock,
+                nowMillis = { nowMs },
+            )
+        var blockCalls = 0
+        val response =
+            middleware.request(
+                serverIdOverride = ServerId("server-1"),
+                expectedAuthority = session.expectedBinding(),
+            ) {
+                blockCalls += 1
+                HomeNetworkResponse(code = 401, bodyText = null, errorBodyText = """{"error":"expiredToken"}""")
+            }
+
+        assertEquals(409, response.code)
+        assertEquals(1, blockCalls)
+        assertEquals(1, refreshCalls)
+    }
+
+    @Test
+    fun proactiveRefreshFailureOnUncalibratedClockFallsThroughOnceWithoutLooping() = runBlocking {
+        val nowMs = 1_800_000_000_000L
+        val skewedJwt = testJwt(iatSec = (nowMs / 1_000L) - 1_200L, expSec = (nowMs / 1_000L) - 300L)
+        val uncalibratedClock = RaftAccessTokenClock()
+        val store = InMemoryRaftAuthSessionStore(sampleSession(accessToken = skewedJwt, refreshToken = "refresh-1"))
+        var refreshCalls = 0
+        val middleware =
+            RaftNetworkAuthMiddleware(
+                sessionStore = store,
+                authApi =
+                    FakeAuthApi(
+                        refreshTokenAssertion = "refresh-1",
+                        refreshResult = AuthApiResult.Failure(code = 503, errorBodyText = "unavailable"),
+                        beforeRefresh = { refreshCalls += 1 },
+                    ),
+                accessTokenClock = uncalibratedClock,
+                nowMillis = { nowMs },
+            )
+        var blockCalls = 0
+        val first =
+            middleware.request(serverIdOverride = ServerId("server-1")) {
+                blockCalls += 1
+                HomeNetworkResponse(code = 200, bodyText = """{"ok":true}""")
+            }
+        val second =
+            middleware.request(serverIdOverride = ServerId("server-1")) {
+                blockCalls += 1
+                HomeNetworkResponse(code = 200, bodyText = """{"ok":true}""")
+            }
+
+        assertEquals(200, first.code)
+        assertEquals(200, second.code)
+        assertEquals(2, blockCalls)
+        assertEquals(1, refreshCalls)
+    }
+
+    @Test
+    fun proactiveRefreshSkipsNoIatTokenOnUncalibratedFastClock() = runBlocking {
+        val nowMs = 1_800_000_000_000L
+        val noIatExpiredJwt = testJwtWithoutIat(expSec = (nowMs / 1_000L) - 300L)
+        val uncalibratedClock = RaftAccessTokenClock()
+        val store = InMemoryRaftAuthSessionStore(sampleSession(accessToken = noIatExpiredJwt, refreshToken = "refresh-1"))
+        var refreshCalls = 0
+        val middleware =
+            RaftNetworkAuthMiddleware(
+                sessionStore = store,
+                authApi =
+                    FakeAuthApi(
+                        refreshTokenAssertion = "refresh-1",
+                        refreshResult = AuthApiResult.Success(AuthRefreshResponse(noIatExpiredJwt, "refresh-2")),
+                        beforeRefresh = { refreshCalls += 1 },
+                    ),
+                accessTokenClock = uncalibratedClock,
+                nowMillis = { nowMs },
+            )
+        var blockCalls = 0
+        val response =
+            middleware.request(serverIdOverride = ServerId("server-1")) {
+                blockCalls += 1
+                HomeNetworkResponse(code = 200, bodyText = """{"ok":true}""")
+            }
+
+        assertEquals(200, response.code)
+        assertEquals(1, blockCalls)
+        assertEquals(0, refreshCalls)
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private fun testJwt(iatSec: Long, expSec: Long): String {
+        val header = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode("""{"alg":"HS256","typ":"JWT"}""".encodeToByteArray())
+        val payload = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode("""{"sub":"user-1","iat":$iatSec,"exp":$expSec}""".encodeToByteArray())
+        return "$header.$payload.sig"
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private fun testJwtWithoutIat(expSec: Long): String {
+        val header = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode("""{"alg":"HS256","typ":"JWT"}""".encodeToByteArray())
+        val payload = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode("""{"sub":"user-1","exp":$expSec}""".encodeToByteArray())
+        return "$header.$payload.sig"
+    }
 
     private fun StoredAuthSession.expectedBinding(): RaftExpectedAuthBinding =
         RaftExpectedAuthBinding(

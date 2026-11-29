@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 import kotlin.time.TimeSource
@@ -372,13 +373,39 @@ import kotlin.time.TimeSource
             )
             response
         } catch (cancellation: CancellationException) {
-            // The caller went away (screen closed, gap catch-up abandoned, scope cancelled). Log a
-            // finish like curl did, so a cancel never looks like a hang in diagnostics.
-            warningLogger(
-                "${spec.logPrefix}_finish $common responseBytes=0 errorBytes=0 code=0 " +
-                    "clientRequestId=$clientRequestId durationMs=${startedAt.elapsedNow().inWholeMilliseconds} " +
-                    "engine=$engineLabel status=none kind=CANCELLED rawCode=CANCELED detail=caller_cancelled"
-            )
+            val durationMs = startedAt.elapsedNow().inWholeMilliseconds
+            if (cancellation is TimeoutCancellationException) {
+                // Caller-side coroutine timeout (`withTimeout`/`withTimeoutOrNull`): emit
+                // `mobile.http.client` (`error_code=timeout`) with transport facts so timed-out
+                // requests are never invisible in observability (#proj-mobile:#269).
+                val facts = transportFacts(clientRequestId)
+                val diagnostics =
+                    "engine=$engineLabel status=none kind=TIMEOUT rawCode=CANCELED detail=caller_timeout" +
+                        (facts?.let { " $it" } ?: "")
+                recordHttpFailureTrace(
+                    spec.method,
+                    spec.url,
+                    spec.headers,
+                    spec.headers.raftSentTraceIdOrNull(),
+                    0,
+                    "network_timeout: caller_timeout",
+                    diagnostics,
+                    durationMs,
+                    spec.redactSensitive,
+                )
+                warningLogger(
+                    "${spec.logPrefix}_finish $common responseBytes=0 errorBytes=0 code=0 " +
+                        "clientRequestId=$clientRequestId durationMs=$durationMs $diagnostics"
+                )
+            } else {
+                // The caller went away (screen closed, gap catch-up abandoned, scope cancelled). Log a
+                // finish like curl did, so a cancel never looks like a hang in diagnostics.
+                warningLogger(
+                    "${spec.logPrefix}_finish $common responseBytes=0 errorBytes=0 code=0 " +
+                        "clientRequestId=$clientRequestId durationMs=$durationMs " +
+                        "engine=$engineLabel status=none kind=CANCELLED rawCode=CANCELED detail=caller_cancelled"
+                )
+            }
             throw cancellation
         } catch (error: Exception) {
             val durationMs = startedAt.elapsedNow().inWholeMilliseconds

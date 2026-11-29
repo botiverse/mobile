@@ -13,9 +13,11 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 
 class MobileHttpClientErrorTraceTest {
     private val sentTraceId = "4bf92f3577b34da6a3ce929d0e0e4736"
@@ -399,5 +401,72 @@ class MobileHttpClientErrorTraceTest {
                 redactSensitive = false,
             ),
         )
+    }
+
+    @Test
+    fun recordsReusedConnectionAndTtfbMsAndClassifiesCallerTimeout() {
+        val callerTimeout =
+            classifyMobileHttpFailure(
+                statusCode = 0,
+                errorBodyText = "network_timeout: caller_timeout",
+                transportDiagnostics =
+                    "engine=ktor_okhttp status=none kind=TIMEOUT rawCode=CANCELED detail=caller_timeout reusedConnection=true",
+            )
+        assertNotNull(callerTimeout)
+        assertEquals(MobileHttpStatusBucket.NetworkError, callerTimeout.statusBucket)
+        assertEquals(MobileHttpErrorCode.Timeout, callerTimeout.errorCode)
+
+        val emitted = mutableListOf<RaftWebSpanRecord>()
+        val recorder =
+            MobileHttpClientErrorTraceRecorder(
+                nowEpochMs = { baseEpochMs },
+                nowMonotonicMs = { 5_000L },
+                resolveServerId = { "srv-1" },
+                resolveSampleRate = { 1.0 },
+                newSpanIds = { fallbackTraceId to spanId },
+                emitSpan = { _, span -> emitted += span },
+            )
+
+        // Dead pooled connection timeout: reused_connection=true, no response headers -> ttfb_ms omitted.
+        assertTrue(
+            recorder.recordFailure(
+                method = "GET",
+                url = "https://api.raft.build/api/sync/changes?since=c1.1.1",
+                requestHeaders = mapOf(HEADER_SERVER_ID to "srv-1"),
+                sentTraceId = sentTraceId,
+                statusCode = 0,
+                errorBodyText = "network_timeout: Request timeout has expired",
+                transportDiagnostics =
+                    "engine=ktor_okhttp status=none kind=TIMEOUT rawCode=none detail=timeout reusedConnection=true connectionAttempts=0 dnsMs=0",
+                durationMs = 5_004L,
+                redactSensitive = false,
+            ),
+        )
+        // Slow server 503 on a fresh connection: reused_connection=false and ttfb_ms=420 recorded.
+        assertTrue(
+            recorder.recordFailure(
+                method = "GET",
+                url = "https://api.raft.build/api/sync/changes?since=c1.1.1",
+                requestHeaders = mapOf(HEADER_SERVER_ID to "srv-1"),
+                sentTraceId = sentTraceId,
+                statusCode = 503,
+                errorBodyText = """{"error":"unavailable"}""",
+                transportDiagnostics =
+                    "engine=ktor_okhttp status=503 kind=none reusedConnection=false connectSetupMs=110 ttfbMs=420",
+                durationMs = 540L,
+                redactSensitive = false,
+            ),
+        )
+
+        assertEquals(2, emitted.size)
+        val timeoutSpan = emitted[0]
+        assertEquals("timeout", timeoutSpan.str("error_code"))
+        assertEquals(true, timeoutSpan.attrs.getValue("reused_connection").jsonPrimitive.boolean)
+        assertNull(timeoutSpan.attrs["ttfb_ms"])
+
+        val serverSpan = emitted[1]
+        assertEquals("5xx", serverSpan.str("status_bucket"))
+        assertEquals(false, serverSpan.attrs.getValue("reused_connection").jsonPrimitive.boolean)
+        assertEquals(420L, serverSpan.attrs.getValue("ttfb_ms").jsonPrimitive.long)
     }
 }

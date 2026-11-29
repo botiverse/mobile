@@ -80,6 +80,31 @@ interface RaftNetworkClient {
     ): HomeNetworkResponse
 
     /**
+     * [request] with a per-attempt HTTP transport timeout ([perAttemptTimeoutMillis]).
+     * Auth refresh (proactive or reactive 401) runs outside this budget so a slow wake-up
+     * token refresh never starves the HTTP request itself, and a transport timeout returns a
+     * structured timeout response (emitting `mobile.http.client`) instead of a silent
+     * coroutine cancellation (`#proj-mobile:#269`).
+     */
+    suspend fun requestWithPerAttemptTimeout(
+        priority: DataRequestPriority,
+        path: String,
+        perAttemptTimeoutMillis: Long,
+        method: String = "GET",
+        query: List<Pair<String, String>> = emptyList(),
+        serverIdOverride: ServerId? = null,
+        bodyText: String? = null,
+    ): HomeNetworkResponse =
+        request(
+            priority = priority,
+            path = path,
+            method = method,
+            query = query,
+            serverIdOverride = serverIdOverride,
+            bodyText = bodyText,
+        )
+
+    /**
      * [request] with extra request headers (e.g. `Accept-Language`). Auth and server-binding headers
      * still come from the client and win over a same-named extra header. Clients that cannot send
      * extra headers fall back to the plain request.

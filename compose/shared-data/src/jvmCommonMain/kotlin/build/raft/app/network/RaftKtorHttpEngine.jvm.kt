@@ -234,10 +234,12 @@ private val RaftJvmTransportErrorNames =
         private var tlsVersion: String? = null
         private var setupStartNs = 0L
         private var setupMs = -1L
+        private var requestHeadersEndNs = 0L
         private var requestBodyStartNs = 0L
         private var requestBodyEndNs = 0L
         private var requestBodyMs = -1L
         private var responseWaitMs = -1L
+        private var ttfbMs = -1L
 
         @Synchronized
         override fun dnsStart(call: Call, domainName: String) {
@@ -283,6 +285,16 @@ private val RaftJvmTransportErrorNames =
             protocol = connection.protocol().toString()
         }
 
+        @Synchronized
+        override fun requestHeadersEnd(call: Call, request: okhttp3.Request) {
+            requestHeadersEndNs = System.nanoTime()
+            requestBodyStartNs = 0L
+            requestBodyEndNs = 0L
+            requestBodyMs = -1L
+            responseWaitMs = -1L
+            ttfbMs = -1L
+        }
+
         // The body's send time and the wait after its last byte, for uploads. A body sent again on
         // the same call (a follow-up request) starts over, so the last send is the one reported.
         @Synchronized
@@ -291,6 +303,7 @@ private val RaftJvmTransportErrorNames =
             requestBodyEndNs = 0L
             requestBodyMs = -1L
             responseWaitMs = -1L
+            ttfbMs = -1L
         }
 
         @Synchronized
@@ -302,8 +315,16 @@ private val RaftJvmTransportErrorNames =
 
         @Synchronized
         override fun responseHeadersStart(call: Call) {
-            if (requestBodyEndNs == 0L || responseWaitMs >= 0L) return
-            responseWaitMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - requestBodyEndNs)
+            val now = System.nanoTime()
+            if (requestBodyEndNs != 0L && responseWaitMs < 0L) {
+                responseWaitMs = TimeUnit.NANOSECONDS.toMillis(now - requestBodyEndNs)
+            }
+            if (ttfbMs < 0L) {
+                val waitOriginNs = if (requestBodyEndNs != 0L) requestBodyEndNs else requestHeadersEndNs
+                if (waitOriginNs != 0L) {
+                    ttfbMs = TimeUnit.NANOSECONDS.toMillis(now - waitOriginNs).coerceAtLeast(0L)
+                }
+            }
         }
 
         override fun callEnd(call: Call) = publishFacts()
@@ -324,6 +345,7 @@ private val RaftJvmTransportErrorNames =
                     (if (!reused && setupMs >= 0L) " $RAFT_FACT_CONNECT_SETUP_MS=$setupMs" else "") +
                     (if (requestBodyMs >= 0L) " $RAFT_FACT_REQUEST_BODY_MS=$requestBodyMs" else "") +
                     (if (responseWaitMs >= 0L) " $RAFT_FACT_RESPONSE_WAIT_MS=$responseWaitMs" else "") +
+                    (if (ttfbMs >= 0L) " $RAFT_FACT_TTFB_MS=$ttfbMs" else "") +
                     // The call ended (failed, timed out, cancelled) with its body still going out.
                     (if (requestBodyStartNs != 0L && requestBodyEndNs == 0L) {
                         " $RAFT_FACT_REQUEST_BODY_PARTIAL_MS=${elapsedMs(requestBodyStartNs)}"

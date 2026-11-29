@@ -51,9 +51,25 @@ import kotlin.io.encoding.ExperimentalEncodingApi
     private val lock = SynchronizedObject()
     private var deviceMinusServerMs: Long? = null
     private val firstSeenAt = LinkedHashMap<String, Long>()
+    private val uncalibratedProactiveFailed = LinkedHashSet<String>()
 
     /** Whether the device-server offset was learned in this run. */
     val offsetKnown: Boolean get() = synchronized(lock) { deviceMinusServerMs != null }
+
+    /** Whether a cold-start uncalibrated proactive refresh already failed transiently for [token]. */
+    fun hasUncalibratedProactiveFailure(token: String): Boolean =
+        synchronized(lock) { token in uncalibratedProactiveFailed }
+
+    /** Records a transient failure of a cold-start uncalibrated proactive refresh for [token]. */
+    fun recordUncalibratedProactiveFailure(token: String) {
+        synchronized(lock) {
+            uncalibratedProactiveFailed.remove(token)
+            uncalibratedProactiveFailed.add(token)
+            while (uncalibratedProactiveFailed.size > maxRemembered) {
+                uncalibratedProactiveFailed.remove(uncalibratedProactiveFailed.first())
+            }
+        }
+    }
 
     /** The server's time at [deviceNowMs]; the device's own while the offset is unknown (scheduling only). */
     fun serverNow(deviceNowMs: Long): Long = synchronized(lock) { deviceNowMs - (deviceMinusServerMs ?: 0L) }

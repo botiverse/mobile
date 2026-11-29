@@ -9,6 +9,8 @@ import build.raft.app.network.RaftHttpExecutor
 import build.raft.app.network.RaftHttpExecutorResponse
 import build.raft.app.network.RaftRequestPriority
 import build.raft.app.network.RaftRequestScheduler
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -45,6 +47,7 @@ class SharedRaftNetworkClientTest {
         private val respond: suspend (url: String) -> RaftHttpExecutorResponse
     ) : RaftHttpExecutor {
         val requests = mutableListOf<RecordedRequest>()
+        val totalTimeouts = mutableListOf<Long?>()
         val multiparts = mutableListOf<RecordedMultipart>()
 
         override suspend fun execute(
@@ -56,6 +59,21 @@ class SharedRaftNetworkClientTest {
             jsonBody: Boolean
         ): RaftHttpExecutorResponse {
             requests += RecordedRequest(priority, url, method, headers, bodyText)
+            totalTimeouts += null
+            return respond(url)
+        }
+
+        override suspend fun executeWithTotalTimeout(
+            priority: RaftRequestPriority,
+            url: String,
+            method: String,
+            headers: Map<String, String>,
+            bodyText: String?,
+            jsonBody: Boolean,
+            totalTimeoutMillis: Long,
+        ): RaftHttpExecutorResponse {
+            requests += RecordedRequest(priority, url, method, headers, bodyText)
+            totalTimeouts += totalTimeoutMillis
             return respond(url)
         }
 
@@ -237,6 +255,69 @@ class SharedRaftNetworkClientTest {
         val request = executor.requests.single()
         assertEquals("https://api.slock.test/api/sync/changes?since=c1.1.1&limit=500", request.url)
         assertEquals("server-2", request.headers[HEADER_SERVER_ID])
+        assertEquals(listOf<Long?>(SYNC_CHANGES_REQUEST_TIMEOUT_MILLIS), executor.totalTimeouts)
+    }
+
+    @Test
+    fun syncChangesPullMapsTransportTimeoutResponseToTimeoutFailure() = runBlocking {
+        val executor =
+            RecordingExecutor {
+                RaftHttpExecutorResponse(
+                    code = 0,
+                    bodyText = null,
+                    errorBodyText = "network_timeout: Request timeout has expired",
+                    transportDiagnostics = "engine=ktor_okhttp status=none kind=TIMEOUT rawCode=none detail=timeout reusedConnection=true",
+                )
+            }
+        val client =
+            SharedRaftNetworkClient(
+                sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                baseUrl = "https://api.slock.test/api",
+                executor = executor
+            )
+
+        val fetch = RaftSyncChangesNetworkApi(client).changes(ServerId("server-2"), since = "c1.1.1", limit = 500)
+
+        assertEquals(RaftSyncChangesFetch.Failed("timeout"), fetch)
+        assertEquals(listOf<Long?>(SYNC_CHANGES_REQUEST_TIMEOUT_MILLIS), executor.totalTimeouts)
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    @Test
+    fun proactiveRefreshFailureOnUncalibratedFastClockDoesNotLoopAcrossRequests() = runBlocking {
+        val nowMs = 1_800_000_000_000L
+        val header = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode("""{"alg":"HS256","typ":"JWT"}""".encodeToByteArray())
+        val payload = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode("""{"sub":"user-1","iat":${(nowMs / 1_000L) - 1_200L},"exp":${(nowMs / 1_000L) - 300L}}""".encodeToByteArray())
+        val skewedJwt = "$header.$payload.sig"
+        val session = sampleSession().copy(accessToken = skewedJwt)
+        val uncalibratedClock = RaftAccessTokenClock()
+        var refreshRequests = 0
+        val executor =
+            RecordingExecutor { url ->
+                if (url.endsWith("/auth/refresh")) {
+                    refreshRequests += 1
+                    RaftHttpExecutorResponse(code = 503, bodyText = null, errorBodyText = "unavailable")
+                } else {
+                    ok("""{"ok":true}""")
+                }
+            }
+        val client =
+            SharedRaftNetworkClient(
+                sessionStore = InMemoryRaftAuthSessionStore(session),
+                baseUrl = "https://api.slock.test/api",
+                executor = executor,
+                accessTokenClock = uncalibratedClock,
+                nowMillis = { nowMs },
+            )
+
+        val first = client.request(DataRequestPriority.Visible, path = "channels")
+        val second = client.request(DataRequestPriority.Visible, path = "channels")
+
+        assertEquals(200, first.code)
+        assertEquals(200, second.code)
+        // Shared RaftAccessTokenClock remembers the failed uncalibrated refresh across per-request
+        // RaftNetworkAuthMiddleware instances, so only the first request tries proactive refresh.
+        assertEquals(1, refreshRequests)
     }
 
     @Test

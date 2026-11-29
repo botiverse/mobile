@@ -492,4 +492,93 @@ class SyncChangesEngineTest {
         assertEquals(3_000L, outcome.timing.snapshotJitterMillis)
         assertEquals(3_200L, outcome.timing.pullDurationMillis)
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `foreground pull does not block behind reconnect snapshot jitter and reconnect adopts bootstrapped cursor`() = runTest {
+        val clock = TestTimeSource()
+        val reconnectJitterEntered = CompletableDeferred<Unit>()
+        val releaseReconnectJitter = CompletableDeferred<Unit>()
+        var calls = 0
+        val api =
+            RaftSyncChangesApi { _, since, _ ->
+                calls += 1
+                when {
+                    since == null && calls == 1 -> syncPage(syncChangesBody("c1.10.100"))
+                    since == null -> syncPage(syncChangesBody("c1.12.100"))
+                    else -> syncPage(syncChangesBody(since))
+                }
+            }
+        val sink = RecordingSyncChangesSink()
+        val engine =
+            RaftSyncChangesEngine(
+                api = api,
+                cursors = cursors,
+                sink = sink,
+                snapshotJitterDelay = {
+                    reconnectJitterEntered.complete(Unit)
+                    releaseReconnectJitter.await()
+                    clock += 14_000.milliseconds
+                },
+                timeSource = clock,
+            )
+
+        val reconnect = async { engine.pullWithOutcome(syncTestScope, trigger = "reconnect", jitterSnapshots = true) }
+        reconnectJitterEntered.await()
+
+        // While reconnect is parked in its 14 s snapshot jitter sleep, foreground must acquire the
+        // scope mutex immediately and finish first-sync bootstrap without waiting.
+        val foregroundOutcome = engine.pullWithOutcome(syncTestScope, trigger = "foreground", jitterSnapshots = false)
+        assertIs<RaftSyncPullResult.Synced>(foregroundOutcome.result)
+        assertEquals(0L, foregroundOutcome.timing.mutexWaitMillis)
+        assertEquals(0L, foregroundOutcome.timing.snapshotJitterMillis)
+        assertEquals("c1.12.100", cursors.read(syncTestScope))
+        assertEquals(1, sink.snapshotReloads.size)
+
+        releaseReconnectJitter.complete(Unit)
+        val reconnectOutcome = reconnect.await()
+        val reconnectSynced = assertIs<RaftSyncPullResult.Synced>(reconnectOutcome.result)
+        assertFalse(reconnectSynced.firstSync)
+        assertEquals(14_000L, reconnectOutcome.timing.snapshotJitterMillis)
+        // Reconnect adopted foreground's bootstrapped cursor instead of duplicating All snapshots or regressing cursor.
+        assertEquals(1, sink.snapshotReloads.size)
+        assertEquals("c1.12.100", cursors.read(syncTestScope))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `cancelling a pull parked in snapshot jitter releases scope mutex cleanly`() = runTest {
+        cursors.write(syncTestScope, "c1.1.1")
+        val jitterEntered = CompletableDeferred<Unit>()
+        val neverRelease = CompletableDeferred<Unit>()
+        var calls = 0
+        val api =
+            RaftSyncChangesApi { _, _, _ ->
+                calls += 1
+                if (calls == 1) {
+                    syncPage(syncChangesBody("c1.5.1", reset = """{"reason":"too_old","snapshots":["agents"]}"""))
+                } else {
+                    syncPage(syncChangesBody("c1.2.1"))
+                }
+            }
+        val engine =
+            RaftSyncChangesEngine(
+                api = api,
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+                snapshotJitterDelay = {
+                    jitterEntered.complete(Unit)
+                    neverRelease.await()
+                },
+            )
+
+        val cancelledPull = async { engine.pullWithOutcome(syncTestScope, trigger = "reconnect") }
+        jitterEntered.await()
+        cancelledPull.cancel()
+        runCurrent()
+
+        val nextOutcome = engine.pullWithOutcome(syncTestScope, trigger = "foreground")
+        assertIs<RaftSyncPullResult.Synced>(nextOutcome.result)
+        assertEquals("c1.2.1", cursors.read(syncTestScope))
+    }
 }
