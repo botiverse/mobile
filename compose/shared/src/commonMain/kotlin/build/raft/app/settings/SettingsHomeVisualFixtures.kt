@@ -595,6 +595,7 @@ private fun settingsVisualLoginSecurity(): SettingsAccountLoginSecurityUi =
         state =
             build.raft.app.data.SharedAccountLoginSecurityState(
                 security = build.raft.app.data.AccountLoginSecurity(twoStepEnabled = false, passkeyCount = 0),
+                passkeysLoaded = true,
             ),
         onOpen = {},
         onRetry = {},

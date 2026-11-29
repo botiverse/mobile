@@ -10,11 +10,13 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AccountLoginSecurity
+import build.raft.app.data.AccountPasskeySummary
 import build.raft.app.data.ScreenError
 import build.raft.app.data.SecondFactorStepUpBanner
 import build.raft.app.data.SecondFactorStepUpDialogState
 import build.raft.app.data.SecondFactorStepUpMethod
 import build.raft.app.data.SharedAccountLoginSecurityState
+import build.raft.app.model.RaftTimeContext
 import build.raft.app.settings.RaftSettingsAccountPayload
 import build.raft.app.settings.RaftSettingsAccountProfile
 import build.raft.app.settings.RaftSettingsConnectedAccount
@@ -22,6 +24,7 @@ import build.raft.app.settings.SettingsAccountContent
 import build.raft.app.settings.SettingsAccountDeletionUi
 import build.raft.app.settings.SettingsAccountLoginSecurityUi
 import kotlin.test.Test
+import kotlin.time.Instant
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -121,7 +124,7 @@ class SettingsAccountScreenshotTest {
                     payload = accountFixture,
                     applyTopSafeArea = false,
                     accountDeletion = SettingsAccountDeletionUi {},
-                    loginSecurity = loginSecurity?.let { SettingsAccountLoginSecurityUi(it, onOpen = {}, onRetry = {}) },
+                    loginSecurity = loginSecurity?.let { SettingsAccountLoginSecurityUi(it, onOpen = {}, onRetry = {}, timeContext = loginSecurityFixedClock) },
                     onEvent = { _, _ -> },
                 )
             }
@@ -137,8 +140,40 @@ class SettingsAccountScreenshotTest {
     }
 }
 
+private val loginSecurityFixedClock =
+    RaftTimeContext(
+        localOffsetMinutes = 0,
+        nowEpochMillis = Instant.parse("2026-11-29T12:00:00Z").toEpochMilliseconds(),
+    )
+
 private val loginSecurityOn =
-    SharedAccountLoginSecurityState(security = AccountLoginSecurity(twoStepEnabled = true, passkeyCount = 2))
+    SharedAccountLoginSecurityState(
+        security =
+            AccountLoginSecurity(
+                twoStepEnabled = true,
+                passkeyCount = 2,
+                totpConfigured = true,
+                backupCodesRemaining = 8,
+            ),
+        passkeys =
+            listOf(
+                AccountPasskeySummary(
+                    id = "pk-1",
+                    name = "iCloud Keychain",
+                    createdAt = "2026-10-12T09:00:00Z",
+                    lastUsedAt = "2026-11-28T15:30:00Z",
+                    synced = true,
+                ),
+                AccountPasskeySummary(
+                    id = "pk-2",
+                    name = "Pixel 9 Pro",
+                    createdAt = "2026-11-18T11:00:00Z",
+                    lastUsedAt = null,
+                    synced = false,
+                ),
+            ),
+        passkeysLoaded = true,
+    )
 
 private val stepUpCode =
     SecondFactorStepUpDialogState(

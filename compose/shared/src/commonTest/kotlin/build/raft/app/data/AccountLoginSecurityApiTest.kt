@@ -6,11 +6,9 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 
 /**
- * GET /api/auth/second-factor/status against the server's shape, botiverse/slock staging
- * a26a8ea487bd19e196e04684f0183f71c379cc5e: routes/secondFactor.ts (`GET /status`, 404 for every
- * route while `auth_second_factor_v1` is off), services/secondFactor/management.ts
- * `getSecondFactorStatus` / `getSessionSecondFactorStatus`; the bodies are the ones
- * routes/secondFactor.api.test.ts and routes/secondFactorPasskeys.api.test.ts assert.
+ * GET /api/auth/second-factor/status against the server's shape (`botiverse/slock`
+ * `routes/secondFactor.ts`, `services/secondFactor/management.ts` `getSecondFactorStatus` /
+ * `getSessionSecondFactorStatus`).
  */
 class AccountLoginSecurityApiTest {
     private val traceId = "0af7651916cd43dd8448eb211c80319c"
@@ -20,18 +18,70 @@ class AccountLoginSecurityApiTest {
         for ((body, expected) in listOf(
             // secondFactor.api.test.ts: off, nothing set up.
             """{"enabled":false,"methods":{"totp":false,"passkeys":0,"backupCodesRemaining":0},"sessionVerified":false,"recovery":null}"""
-                to AccountLoginSecurity(twoStepEnabled = false, passkeyCount = 0),
+                to AccountLoginSecurity(
+                    twoStepEnabled = false,
+                    passkeyCount = 0,
+                    totpConfigured = false,
+                    backupCodesRemaining = 0,
+                    sessionVerified = false,
+                    recovery = null,
+                ),
             // secondFactor.api.test.ts: on with an authenticator app.
             """{"enabled":true,"methods":{"totp":true,"passkeys":0,"backupCodesRemaining":10},"sessionVerified":true,"recovery":null}"""
-                to AccountLoginSecurity(twoStepEnabled = true, passkeyCount = 0),
+                to AccountLoginSecurity(
+                    twoStepEnabled = true,
+                    passkeyCount = 0,
+                    totpConfigured = true,
+                    backupCodesRemaining = 10,
+                    sessionVerified = true,
+                    recovery = null,
+                ),
             // secondFactorPasskeys.api.test.ts: a passkey, two-step verification off, then on.
             """{"enabled":false,"methods":{"totp":false,"passkeys":1,"backupCodesRemaining":0},"sessionVerified":false,"recovery":null}"""
-                to AccountLoginSecurity(twoStepEnabled = false, passkeyCount = 1),
+                to AccountLoginSecurity(
+                    twoStepEnabled = false,
+                    passkeyCount = 1,
+                    totpConfigured = false,
+                    backupCodesRemaining = 0,
+                    sessionVerified = false,
+                    recovery = null,
+                ),
             """{"enabled":true,"methods":{"totp":false,"passkeys":1,"backupCodesRemaining":10},"sessionVerified":true,"recovery":null}"""
-                to AccountLoginSecurity(twoStepEnabled = true, passkeyCount = 1),
+                to AccountLoginSecurity(
+                    twoStepEnabled = true,
+                    passkeyCount = 1,
+                    totpConfigured = false,
+                    backupCodesRemaining = 10,
+                    sessionVerified = true,
+                    recovery = null,
+                ),
             // Web behaviour tests' fixture: an older server without sessionVerified / recovery.
             """{"enabled":true,"methods":{"totp":true,"passkeys":3,"backupCodesRemaining":8}}"""
-                to AccountLoginSecurity(twoStepEnabled = true, passkeyCount = 3),
+                to AccountLoginSecurity(
+                    twoStepEnabled = true,
+                    passkeyCount = 3,
+                    totpConfigured = true,
+                    backupCodesRemaining = 8,
+                    sessionVerified = false,
+                    recovery = null,
+                ),
+            // Pending email recovery reset attached to status.
+            """{"enabled":true,"methods":{"totp":true,"passkeys":1,"backupCodesRemaining":4},"sessionVerified":true,"recovery":{"status":"waiting","requestedAt":"2026-11-29T01:00:00.000Z","eligibleAt":"2026-12-02T01:00:00.000Z","expiresAt":"2026-12-09T01:00:00.000Z","firstFactorRequired":"set_password"}}"""
+                to AccountLoginSecurity(
+                    twoStepEnabled = true,
+                    passkeyCount = 1,
+                    totpConfigured = true,
+                    backupCodesRemaining = 4,
+                    sessionVerified = true,
+                    recovery =
+                        SecondFactorRecovery(
+                            status = SecondFactorRecoveryStatus.Waiting,
+                            requestedAt = "2026-11-29T01:00:00.000Z",
+                            eligibleAt = "2026-12-02T01:00:00.000Z",
+                            expiresAt = "2026-12-09T01:00:00.000Z",
+                            setPasswordFirst = true,
+                        ),
+                ),
         )) {
             assertEquals(expected, assertIs<DataResult.Content<AccountLoginSecurity?>>(parseSharedSecondFactorStatusResponse(200, body)).data, body)
         }
