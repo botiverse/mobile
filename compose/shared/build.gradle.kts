@@ -506,3 +506,16 @@ fun getLinkerArgs(): List<String> {
 tasks.matching { it.name == "desktopTest" || it.name == "compileTestKotlinDesktop" }.configureEach {
     enabled = false
 }
+
+// iOS release framework only: Kotlin/Native smallBinary (#wg-mobile-sync:#220). Keeps MobileVLCKit
+// intact while trimming the Release Kotlin/Native binary (~16.5 MB / -8.5% IPA reduction measured
+// on 1.27.90 probe run 44896007464 with unchanged link time). Debug frameworks keep the default so
+// local and PR CI iteration stay unchanged. The link probe's raft.iosLinkProbe.smallBinary property
+// (top of file) still applies to any build type when explicitly passed.
+kotlin {
+    targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget>().configureEach {
+        binaries.withType<org.jetbrains.kotlin.gradle.plugin.mpp.Framework>()
+            .matching { it.buildType == org.jetbrains.kotlin.gradle.plugin.mpp.NativeBuildType.RELEASE }
+            .configureEach { binaryOption("smallBinary", "true") }
+    }
+}
