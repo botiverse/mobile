@@ -1172,7 +1172,16 @@
     {
       "id": "ds.scroll-area.mask-fade-x",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ScrollAreaCases.kt:75",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ScrollAreaCases.kt:76",
+      "fixture": null,
+      "axes": {},
+      "parity": [],
+      "divergences": []
+    },
+    {
+      "id": "ds.scroll-area.mask-fade-y",
+      "kind": "component",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ScrollAreaCases.kt:103",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1181,7 +1190,7 @@
     {
       "id": "ds.scroll-area.scrollbar",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ScrollAreaCases.kt:37",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/ScrollAreaCases.kt:38",
       "fixture": null,
       "axes": {},
       "parity": [],

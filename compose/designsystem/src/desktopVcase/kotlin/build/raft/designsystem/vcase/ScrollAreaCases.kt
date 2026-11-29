@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.designsystem.components.RaftScrollbarSize
 import build.raft.designsystem.components.RaftScrollbarTrigger
 import build.raft.designsystem.components.raftMaskFadeX
+import build.raft.designsystem.components.raftMaskFadeY
 import build.raft.designsystem.components.raftScrollbar
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -87,6 +88,31 @@ fun ScrollAreaMaskFadeX() {
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 repeat(16) { Row(Modifier.size(28.dp).clip(CircleShape).background(RaftUiPalette.info)) {} }
+            }
+        }
+    }
+}
+
+/**
+ * raft-ui `mask-fade-y` / `mask-fade-b-edge` on vertical strips of dots, light and dark: bottom
+ * edge only (`top = false, bottom = true`), both edges (`top = true, bottom = true`) and top edge
+ * only (`top = true, bottom = false`).
+ */
+@VCase("ds.scroll-area.mask-fade-y")
+@Composable
+fun ScrollAreaMaskFadeY() {
+    val colors = RaftTheme.colors
+    Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        listOf(false to true, true to true, true to false).forEach { (top, bottom) ->
+            Column(
+                Modifier
+                    .height(132.dp)
+                    .background(colors.layerCard)
+                    .raftMaskFadeY(top = top, bottom = bottom)
+                    .padding(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                repeat(4) { Row(Modifier.size(28.dp).clip(CircleShape).background(RaftUiPalette.info)) {} }
             }
         }
     }

@@ -5,13 +5,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import build.raft.designsystem.components.RaftMaskFadeLength
+import build.raft.designsystem.theme.RaftTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import build.raft.app.components.RaftDesignSystemTheme
@@ -58,16 +64,19 @@ class ThreadArtifactMessageCardLoadingUiTest {
     val activities = RobolectricComposeActivityRule()
 
     private var previousLocale = StringDesc.localeType
+    private var previousAppearance = RaftAppThemeState.appearance
 
     @BeforeTest
     fun setUpLocale() {
         previousLocale = StringDesc.localeType
+        previousAppearance = RaftAppThemeState.appearance
         StringDesc.localeType = AppLocale.English.stringDescLocaleType
     }
 
     @AfterTest
     fun tearDownLocale() {
         StringDesc.localeType = previousLocale
+        RaftAppThemeState.apply(previousAppearance)
     }
 
     private fun pendingScreenshotReader(): ArtifactScreenshotReader {
@@ -214,4 +223,64 @@ class ThreadArtifactMessageCardLoadingUiTest {
             // Wide cap is 192dp (vs compact 120dp); at mdpi/1x+ density 192dp is strictly taller than 120dp.
             assertTrue(loadingCoverNode.size.height > 120, "wide loading cover should use 192dp cap, got ${loadingCoverNode.size.height}px")
         }
+
+    @Test
+    fun coverFrameFadesBottom24dpToCardBackgroundInLightTheme() = verifyCoverFrameBottomFade(RaftAppAppearance.Light)
+
+    @Test
+    fun coverFrameFadesBottom24dpToCardBackgroundInDarkTheme() = verifyCoverFrameBottomFade(RaftAppAppearance.Dark)
+
+    private fun verifyCoverFrameBottomFade(appearance: RaftAppAppearance) =
+        runRobolectricComposeUiTest {
+            RaftAppThemeState.apply(appearance)
+            var measuredDensity = Density(1f)
+            var fillMuted = Color.Unspecified
+            var layerCard = Color.Unspecified
+            setContent {
+                measuredDensity = LocalDensity.current
+                RaftDesignSystemTheme {
+                    fillMuted = RaftTheme.colors.fillMuted
+                    layerCard = RaftTheme.colors.layerCard
+                    Box(Modifier.width(360.dp)) {
+                        ThreadArtifactMessageRefsContent(
+                            view = ThreadArtifactMessageRefsView.Loading,
+                            onOpen = {},
+                            skeletonAnimated = false,
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+
+            val coverBounds = onNodeWithTag(ArtifactCardLoadingCoverTestTag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            val pixels = onRoot().captureToImage().toPixelMap()
+            val sampleX = coverBounds.center.x.roundToInt()
+            val fadePx = with(measuredDensity) { RaftMaskFadeLength.toPx() }
+            val topY = (coverBounds.top + with(measuredDensity) { 2.dp.toPx() }).roundToInt()
+            val aboveFadeY = (coverBounds.bottom - fadePx - with(measuredDensity) { 2.dp.toPx() }).roundToInt()
+            val midFadeY = (coverBounds.bottom - fadePx / 2f).roundToInt()
+            val bottomY = coverBounds.bottom.roundToInt() - 1
+
+            assertColorClose(fillMuted, pixels[sampleX, topY], 0.008f, "$appearance top edge must stay opaque (no top fade)")
+            assertColorClose(fillMuted, pixels[sampleX, aboveFadeY], 0.008f, "$appearance cover body above bottom 24dp must stay opaque")
+
+            val midPixel = pixels[sampleX, midFadeY]
+            val lowRed = minOf(fillMuted.red, layerCard.red)
+            val highRed = maxOf(fillMuted.red, layerCard.red)
+            assertTrue(
+                midPixel.red > lowRed + 0.01f && midPixel.red < highRed - 0.01f,
+                "$appearance midpoint of bottom 24dp fade should blend fillMuted ($fillMuted) into layerCard ($layerCard), got $midPixel",
+            )
+            assertColorClose(layerCard, pixels[sampleX, bottomY], 0.01f, "$appearance bottom edge must fade to card background ($layerCard)")
+        }
+
+    private fun assertColorClose(expected: Color, actual: Color, tolerance: Float, label: String) {
+        val dr = abs(expected.red - actual.red)
+        val dg = abs(expected.green - actual.green)
+        val db = abs(expected.blue - actual.blue)
+        assertTrue(
+            dr <= tolerance && dg <= tolerance && db <= tolerance,
+            "$label: expected $expected (tol=$tolerance), got $actual",
+        )
+    }
 }

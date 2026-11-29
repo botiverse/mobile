@@ -248,7 +248,7 @@ private fun DrawScope.drawRaftThumb(
     drawRoundRect(color, topLeft = Offset(x, thumb.offset), size = Size(thickness, thumb.length), cornerRadius = CornerRadius(r, r))
 }
 
-/** raft-ui `mask-fade-x`: how far in from the edge the content fades out. */
+/** raft-ui `mask-fade-x` / `mask-fade-y`: how far in from the edge the content fades out. */
 val RaftMaskFadeLength: Dp = 24.dp
 
 /**
@@ -285,6 +285,42 @@ fun Modifier.raftMaskFadeX(start: Boolean, end: Boolean, length: Dp = RaftMaskFa
 /** [raftMaskFadeX] for a [ScrollState] scrolled sideways: a fade on each side that has more. */
 fun Modifier.raftMaskFadeX(state: ScrollState, length: Dp = RaftMaskFadeLength): Modifier =
     raftMaskFadeX(start = state.value > 0, end = state.value < state.maxValue, length = length)
+
+/**
+ * raft-ui `mask-fade-y` / `mask-fade-b-edge` (vertical counterpart of [raftMaskFadeX]): content
+ * fades out over [length] at the [top] and/or [bottom] edge using an offscreen `DstIn` alpha mask,
+ * so whatever background sits underneath shows through in any theme. With neither edge enabled,
+ * nothing is drawn differently (no offscreen layer). Put it after the container's own background so
+ * only the content fades.
+ */
+fun Modifier.raftMaskFadeY(top: Boolean, bottom: Boolean, length: Dp = RaftMaskFadeLength): Modifier =
+    if ((!top && !bottom) || length <= 0.dp) {
+        this
+    } else {
+        // Offscreen, so DstIn masks only this content, not what is under it.
+        graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                val cap = if (top && bottom) size.height / 2f else size.height
+                val fade = length.toPx().coerceAtMost(cap)
+                if (fade <= 0f || size.width <= 0f) return@drawWithContent
+                if (top) {
+                    drawRect(
+                        Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = 0f, endY = fade),
+                        size = Size(size.width, fade),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+                if (bottom) {
+                    drawRect(
+                        Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = size.height - fade, endY = size.height),
+                        topLeft = Offset(0f, size.height - fade),
+                        size = Size(size.width, fade),
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
+            }
+    }
 
 /**
  * raft-ui ScrollArea `fade` (`--r-scroll-area-fade-top` / `-bottom`): how far the content fades
