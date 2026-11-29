@@ -51,6 +51,9 @@ internal object RaftIosAppBrowserWebViewPool {
     private const val LOG_TAG = "SlockWebViewKeepAlive"
     private val pool = LinkedHashMap<String, RaftIosSandboxWebViewContainer>()
 
+    /** Parked containers (each holds a live WKWebView): the process-gone census. */
+    val size: Int get() = pool.size
+
     fun take(key: String, events: RaftWebViewEvents): RaftIosSandboxWebViewContainer? {
         if (!NSThread.isMainThread || !key.startsWith(RAFT_APP_BROWSER_KEEP_ALIVE_PREFIX)) return null
         dropIfOtherThemeMode()
@@ -375,6 +378,9 @@ internal object RaftIosWebViewSpare {
     private var warmupDelegate: RaftIosWebViewSpareWarmupDelegate? = null
     private var timer: NSTimer? = null
     private var installed = false
+
+    /** Whether a spare WKWebView exists (warming up or ready): the process-gone census. */
+    val hasSpare: Boolean get() = !slot.isEmpty
 
     /** Makes the spare shortly after launch, once the app is active. Idempotent. */
     fun schedule() {
