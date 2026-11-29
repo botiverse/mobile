@@ -543,18 +543,21 @@ private fun AttachedValueBoxes(
 
 @Composable
 private fun buildTaskEditAttachedRows(taskEdit: RaftAttachedTaskEdit): List<AttachedRow> {
+    val editor = taskEdit.editor
+    val title = taskEdit.title
+    val description = taskEdit.description
     val revisionText = taskEdit.revision?.let { stringResource(Res.string.agent_context_view_notice_revision, it) }
     val editorText =
         when {
-            taskEdit.editor != null -> stringResource(Res.string.agent_context_view_notice_edited_by, taskEdit.editor)
+            editor != null -> stringResource(Res.string.agent_context_view_notice_edited_by, editor)
             taskEdit.bySystem -> stringResource(Res.string.agent_context_view_notice_edited_by_system)
             else -> null
         }
     val timeText = taskEdit.time?.let(::formatAttachedFrameTime)
     val taskEditTerm = stringResource(Res.string.agent_context_view_notice_field_task_edit)
-    val titleTerm = taskEdit.title?.let { stringResource(Res.string.agent_context_view_notice_field_current_title) }
+    val titleTerm = title?.let { stringResource(Res.string.agent_context_view_notice_field_current_title) }
     val descriptionTerm =
-        taskEdit.description?.let { stringResource(Res.string.agent_context_view_notice_field_current_description) }
+        description?.let { stringResource(Res.string.agent_context_view_notice_field_current_description) }
     return buildList {
         add(
             AttachedRow(
@@ -563,21 +566,21 @@ private fun buildTaskEditAttachedRows(taskEdit: RaftAttachedTaskEdit): List<Atta
                 entries = listOf(AttachedEntry(values = listOfNotNull(taskEdit.ref, revisionText, editorText, timeText))),
             ),
         )
-        if (taskEdit.title != null && titleTerm != null) {
+        if (title != null && titleTerm != null) {
             add(
                 AttachedRow(
                     frame = RaftFrameKind.Title.wireValue,
                     term = titleTerm,
-                    entries = listOf(AttachedEntry(quote = taskEdit.title)),
+                    entries = listOf(AttachedEntry(quote = title)),
                 ),
             )
         }
-        if (taskEdit.description != null && descriptionTerm != null) {
+        if (description != null && descriptionTerm != null) {
             add(
                 AttachedRow(
                     frame = RaftFrameKind.Description.wireValue,
                     term = descriptionTerm,
-                    entries = listOf(AttachedEntry(quote = taskEdit.description)),
+                    entries = listOf(AttachedEntry(quote = description)),
                 ),
             )
         }
