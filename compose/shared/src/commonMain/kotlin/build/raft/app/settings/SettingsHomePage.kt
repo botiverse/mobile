@@ -5889,7 +5889,7 @@ private fun RaftAppShellReadyContent(
                         serverMenuState.dismiss()
                         appShellTopBar.bellOpen.value = false
                     },
-                    dismissKeyboard = ::dismissAppShellKeyboard,
+                    dismissKeyboard = dismissAppShellKeyboard,
                     onBeforeActivateAppTab = { canonicalKey ->
                         userPickedTabServerIdState.value = readyServerId
                         appShellTabHistory =
@@ -6135,7 +6135,7 @@ private fun RaftAppShellReadyContent(
                         serverId = readyServerId,
                         serverName = mobileAppTabServerName,
                         dismissServerMenu = { serverMenuState.dismiss() },
-                        dismissKeyboard = ::dismissAppShellKeyboard,
+                        dismissKeyboard = dismissAppShellKeyboard,
                         onBeforeActivateAppTab = { canonicalKey ->
                             val fromTab = mobileAppTabsController.state.activePlaceKey ?: selectedTab
                             userPickedTabServerIdState.value = readyServerId

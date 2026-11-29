@@ -1289,7 +1289,8 @@ private fun AppShellMobileAppTabWebView(
     fun goBackInWebView(): Boolean {
         if (!navigationState.canGoBack) return false
         loadError = null
-        return webController.goBack()
+        webController.goBack()
+        return true
     }
 
     val actionsHandle =
