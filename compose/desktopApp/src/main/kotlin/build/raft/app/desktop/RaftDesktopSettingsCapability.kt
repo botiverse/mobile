@@ -33,9 +33,10 @@ import kotlinx.serialization.json.JsonPrimitive
  * directory ([storagePayload]; clearing is not offered yet); `loadDiagnostics` / `shareDiagnostics`
  * read and reveal the log file ([RaftDesktopFileLog]) and expose process-local diagnostic feature
  * flag overrides (`setDiagnosticFeatureFlagOverride`) strictly when entitled via
- * [DESKTOP_DEBUG_PROPERTY] or [DESKTOP_DIAGNOSTIC_OVERRIDES_PROPERTY]. TODO(desktop): every other
- * action (about, developer environment, notifications, account linking) answers "not implemented"
- * and the shared pages fall back as for an unsupported host action.
+ * [DESKTOP_DEBUG_PROPERTY] or [DESKTOP_DIAGNOSTIC_OVERRIDES_PROPERTY]; `loadAbout`, `loadDeveloper`,
+ * and `hands*` / `setHandsUpdateChannel` drive the Hands desktop auto-updater ([RaftDesktopUpdater]).
+ * TODO(desktop): remaining actions (notifications, account linking) answer "not implemented" and the
+ * shared pages fall back as for an unsupported host action.
  */
 object RaftDesktopSettingsCapability {
     /**
@@ -61,6 +62,24 @@ object RaftDesktopSettingsCapability {
 
     fun handle(command: JsonObject, callback: ((String?) -> Unit)?) {
         val action = command.string("action")
+        if (action == "loadAbout") {
+            callback?.invoke(RaftDesktopUpdater.aboutPayload().toRaftJsonString())
+            return
+        }
+        if (action == "loadDeveloper") {
+            callback?.invoke(RaftDesktopUpdater.developerPayload().toRaftJsonString())
+            return
+        }
+        if (
+            action == "handsUpdateStatus" ||
+            action == "handsUpdateCheck" ||
+            action == "handsUpdateInstall" ||
+            action == "handsDownloadProgress" ||
+            action == "setHandsUpdateChannel"
+        ) {
+            RaftDesktopUpdater.handleUpdateAction(action, command, callback)
+            return
+        }
         if (action == "loadStorage") {
             callback?.invoke(storagePayload(RaftDesktopPaths.databaseDir, RaftDesktopPaths.cacheDir, RaftDesktopPaths.dataDir).toRaftJsonString())
             return

@@ -759,7 +759,13 @@ internal fun SharedSettingsUpdateCheckSnapshot.withLocalDownloadTerminal(
     progress: SharedUpdateDownloadProgress?
 ): SharedSettingsUpdateCheckSnapshot {
     if (progress == null || progress.active || progress.token != downloadProgressToken) return this
-    if (transactionState == SharedSettingsUpdateTransactionState.InstallerOpened || errorCode.startsWith("install_")) return this
+    if (
+        transactionState == SharedSettingsUpdateTransactionState.InstallerOpened ||
+        transactionState == SharedSettingsUpdateTransactionState.ReadyToRestart ||
+        errorCode.startsWith("install_")
+    ) {
+        return this
+    }
     return when (progress.phase) {
         "ready" -> copy(
             transactionState = SharedSettingsUpdateTransactionState.ReadyToInstall,
