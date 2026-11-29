@@ -1325,6 +1325,7 @@ private fun FeedbackTicketDetail(
         if (detail.canClose && ticket?.status == FeedbackTicketStatus.Resolved) {
             RaftPanelNotice(
                 message = stringResource(Res.string.settings_feedback_tickets_resolved_notice),
+                modifier = Modifier.testTag(SettingsFeedbackTicketsResolvedNoticeTag),
                 status = RaftBannerStatus.Success,
                 actions = {
                     RaftButton(
@@ -2035,6 +2036,7 @@ internal suspend fun raftSaveFeedbackAttachment(
 
 internal const val SettingsFeedbackTicketsNewFeedbackTag = "settings_feedback_tickets_new_feedback"
 internal const val SettingsFeedbackTicketsPrivacyNoticeTag = "settings_feedback_tickets_privacy_notice"
+internal const val SettingsFeedbackTicketsResolvedNoticeTag = "settings_feedback_tickets_resolved_notice"
 
 /** Why the list does not offer New Feedback under [mode] (null when privacy mode is off and it does). */
 @Composable

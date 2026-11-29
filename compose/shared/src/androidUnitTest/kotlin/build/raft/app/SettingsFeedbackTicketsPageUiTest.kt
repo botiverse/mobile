@@ -19,6 +19,7 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -73,6 +74,7 @@ import build.raft.app.settings.SettingsFeedbackTicketsActions
 import build.raft.app.settings.SettingsFeedbackTicketsListTag
 import build.raft.app.settings.SettingsFeedbackTicketsNewFeedbackTag
 import build.raft.app.settings.SettingsFeedbackTicketsPrivacyNoticeTag
+import build.raft.app.settings.SettingsFeedbackTicketsResolvedNoticeTag
 import build.raft.app.settings.SettingsFeedbackTicketsScreen
 import build.raft.app.settings.settingsFeedbackAttachmentLoadingTag
 import build.raft.app.settings.settingsFeedbackAttachmentRowTag
@@ -80,10 +82,13 @@ import build.raft.app.settings.settingsFeedbackTicketsPageData
 import build.raft.app.settings.toFeedbackAttachmentSaveRequest
 import build.raft.app.settings.toFeedbackImagePreviewPayload
 import build.raft.app.thread.key
+import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftPanelNotice
 import build.raft.designsystem.components.RaftTextarea
 import build.raft.designsystem.gesture.LocalRaftBackSwipeRegions
 import build.raft.designsystem.gesture.RaftBackSwipeRegions
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -800,6 +805,85 @@ class SettingsFeedbackTicketsPageUiTest {
             onNodeWithContentDescription("Dismiss").performClick()
             waitForIdle()
             onAllNodesWithText("The attachment could not be opened. Try again.").assertCountEquals(0)
+        }
+    }
+
+    @Test
+    fun resolvedTicketNoticeVerticallyCentersCloseButton() {
+        val resolvedTicket = crash.copy(status = FeedbackTicketStatus.Resolved)
+        val detail =
+            FeedbackTicketDetail(
+                ticket = resolvedTicket,
+                comments = emptyList(),
+                attachments = emptyList(),
+                nextCommentCursor = null,
+                unreadTotal = 0,
+            )
+        val repository = FakeRepository(list = pageOf(resolvedTicket), details = mapOf(resolvedTicket.id to detail))
+        runRobolectricComposeUiTest {
+            setContent { Page(repository = repository) }
+            waitForIdle()
+            onNodeWithText("Crash on launch").performClick()
+            waitForIdle()
+
+            val noticeBounds = onNodeWithTag(SettingsFeedbackTicketsResolvedNoticeTag).getUnclippedBoundsInRoot()
+            val buttonBounds = onNodeWithText("Close ticket").getUnclippedBoundsInRoot()
+            val noticeCenterY = (noticeBounds.top.value + noticeBounds.bottom.value) / 2f
+            val buttonCenterY = (buttonBounds.top.value + buttonBounds.bottom.value) / 2f
+
+            assertTrue(
+                abs(buttonCenterY - noticeCenterY) <= 1f,
+                "expected Close ticket button center ($buttonCenterY) to match notice center ($noticeCenterY) in $noticeBounds",
+            )
+        }
+    }
+
+    @Test
+    fun panelNoticeCentersActionAcrossMultiLineAndKeepsSingleLineCompact() {
+        runRobolectricComposeUiTest {
+            setContent {
+                Host {
+                    Column {
+                        RaftPanelNotice(
+                            message = "Line one of the notice.\nLine two of the notice.",
+                            modifier = Modifier.testTag("multi_line_panel_notice"),
+                            status = RaftBannerStatus.Success,
+                            actions = { RaftButton(text = "Close ticket", onClick = {}) },
+                        )
+                        RaftPanelNotice(
+                            message = "Saved.",
+                            modifier = Modifier.testTag("single_line_panel_notice"),
+                            status = RaftBannerStatus.Success,
+                            actions = { RaftButton(text = "Undo", onClick = {}) },
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+
+            val multiNoticeBounds = onNodeWithTag("multi_line_panel_notice").getUnclippedBoundsInRoot()
+            val multiButtonBounds = onNodeWithText("Close ticket").getUnclippedBoundsInRoot()
+            val multiHeight = multiNoticeBounds.bottom.value - multiNoticeBounds.top.value
+            val multiNoticeCenterY = (multiNoticeBounds.top.value + multiNoticeBounds.bottom.value) / 2f
+            val multiButtonCenterY = (multiButtonBounds.top.value + multiButtonBounds.bottom.value) / 2f
+
+            assertTrue(multiHeight >= 56f, "expected 2-line notice height ~60dp, got $multiHeight")
+            assertTrue(
+                abs(multiButtonCenterY - multiNoticeCenterY) <= 1f,
+                "expected multi-line action center ($multiButtonCenterY) to match notice center ($multiNoticeCenterY) in $multiNoticeBounds",
+            )
+
+            val singleNoticeBounds = onNodeWithTag("single_line_panel_notice").getUnclippedBoundsInRoot()
+            val singleButtonBounds = onNodeWithText("Undo").getUnclippedBoundsInRoot()
+            val singleHeight = singleNoticeBounds.bottom.value - singleNoticeBounds.top.value
+            val singleNoticeCenterY = (singleNoticeBounds.top.value + singleNoticeBounds.bottom.value) / 2f
+            val singleButtonCenterY = (singleButtonBounds.top.value + singleButtonBounds.bottom.value) / 2f
+
+            assertTrue(singleHeight <= 42f, "expected single-line notice height ~40dp without action inflation, got $singleHeight")
+            assertTrue(
+                abs(singleButtonCenterY - singleNoticeCenterY) <= 1f,
+                "expected single-line action center ($singleButtonCenterY) to match notice center ($singleNoticeCenterY) in $singleNoticeBounds",
+            )
         }
     }
 
