@@ -5765,6 +5765,7 @@
     <string name="settings_feedback_tickets_reply_placeholder">답장을 입력하세요…</string>
     <string name="settings_feedback_tickets_attachment_open_error">첨부 파일을 열지 못했어요. 다시 시도해 주세요.</string>
     <string name="settings_feedback_tickets_open_attachment">첨부 파일 %1$s 열기</string>
+    <string name="settings_feedback_tickets_download_attachment">첨부 파일 %1$s 다운로드</string>
     <string name="screenshot_feedback_prompt_action">문제가 있나요? 피드백 보내기</string>
     <string name="screenshot_feedback_sheet_title">빠른 피드백</string>
     <string name="screenshot_feedback_note_placeholder">어떤 문제가 있었나요? 간단히 적어 주세요…</string>

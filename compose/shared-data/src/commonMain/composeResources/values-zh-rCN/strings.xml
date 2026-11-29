@@ -5975,6 +5975,7 @@
     <string name="settings_feedback_tickets_reply_placeholder">写下回复…</string>
     <string name="settings_feedback_tickets_attachment_open_error">无法打开附件，请重试。</string>
     <string name="settings_feedback_tickets_open_attachment">打开附件 %1$s</string>
+    <string name="settings_feedback_tickets_download_attachment">下载附件 %1$s</string>
     <string name="screenshot_feedback_prompt_action">遇到问题？反馈</string>
     <string name="screenshot_feedback_sheet_title">快速反馈</string>
     <string name="screenshot_feedback_note_placeholder">遇到了什么问题？写一句说明…</string>

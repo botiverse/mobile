@@ -66,7 +66,7 @@ data class FeedbackTicketDetailState(
     val replyError: FeedbackErrorKind? = null,
     val closing: Boolean = false,
     val closeError: FeedbackErrorKind? = null,
-    /** An attachment is being read for the image viewer. */
+    /** An attachment is being read or exported (image preview or file save). */
     val openingAttachmentId: String? = null,
     val attachmentError: Boolean = false,
 ) {
@@ -88,7 +88,7 @@ data class SettingsFeedbackTicketsState(
     val showAgentHint: Boolean = false,
 )
 
-/** An attachment read for the image viewer, handed to the page once. */
+/** An attachment read from the server, handed to the page once (image viewer or file save). */
 data class FeedbackOpenedAttachment(val attachment: FeedbackAttachment, val bytes: FeedbackAttachmentBytes)
 
 /**
@@ -637,8 +637,13 @@ class SettingsFeedbackTicketsStore(
         updateDetail(mutableState.value.detail?.ticketId ?: return) { it.copy(closeError = null) }
     }
 
-    /** Reads [attachment] and hands it to [onOpened] (the image viewer); a failure says so on the page. */
-    fun openAttachment(attachment: FeedbackAttachment, onOpened: (FeedbackOpenedAttachment) -> Unit) {
+    /**
+     * Reads [attachment] and hands it to [onOpened] (image preview viewer for images, or device
+     * save/export for non-image files such as diagnostics `.zip`); a failure says so on the page.
+     * Keeps [FeedbackTicketDetailState.openingAttachmentId] set while [onOpened] suspends so the
+     * row shows loading state and rejects duplicate taps until export completes.
+     */
+    fun openAttachment(attachment: FeedbackAttachment, onOpened: suspend (FeedbackOpenedAttachment) -> Unit) {
         val detail = mutableState.value.detail ?: return
         val ticketId = detail.ticketId
         val source = detail.ticket?.source
@@ -650,8 +655,13 @@ class SettingsFeedbackTicketsStore(
                 val stillOpen = mutableState.value.detail?.ticketId == ticketId
                 when (result) {
                     is FeedbackResult.Ok -> {
-                        updateDetail(ticketId) { it.copy(openingAttachmentId = null) }
-                        if (stillOpen) onOpened(FeedbackOpenedAttachment(attachment, result.value))
+                        try {
+                            if (stillOpen) onOpened(FeedbackOpenedAttachment(attachment, result.value))
+                        } finally {
+                            updateDetail(ticketId) {
+                                if (it.openingAttachmentId == attachment.id) it.copy(openingAttachmentId = null) else it
+                            }
+                        }
                     }
                     is FeedbackResult.Failed -> {
                         logger("settings_feedback_tickets_attachment_failed kind=${result.failure.kind}")

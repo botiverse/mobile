@@ -903,6 +903,8 @@ internal class BridgeModule : Module() {
                             return@toNative
                         }
                         completed = true
+                        AttachmentDownloadSessionHeaders.forget(resolvedDownloadId)
+                        AttachmentDownloadLocalBytes.forget(resolvedDownloadId)
                         callbackRef?.let { removeCallback(it) }
                         continuation.resume(payload)
                     },

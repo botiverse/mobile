@@ -15,7 +15,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -32,6 +35,7 @@ import build.raft.app.compat.pager.PageData
 import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.FeedbackAttachment
 import build.raft.app.data.FeedbackAttachmentBytes
 import build.raft.app.data.FeedbackAuthorType
 import build.raft.app.data.FeedbackClient
@@ -39,6 +43,7 @@ import build.raft.app.data.FeedbackComment
 import build.raft.app.data.FeedbackErrorKind
 import build.raft.app.data.FeedbackFailure
 import build.raft.app.data.FeedbackLatestComment
+import build.raft.app.data.FeedbackOpenedAttachment
 import build.raft.app.data.FeedbackReporterCloseReason
 import build.raft.app.data.FeedbackResult
 import build.raft.app.data.FeedbackTicket
@@ -69,7 +74,11 @@ import build.raft.app.settings.SettingsFeedbackTicketsListTag
 import build.raft.app.settings.SettingsFeedbackTicketsNewFeedbackTag
 import build.raft.app.settings.SettingsFeedbackTicketsPrivacyNoticeTag
 import build.raft.app.settings.SettingsFeedbackTicketsScreen
+import build.raft.app.settings.settingsFeedbackAttachmentLoadingTag
+import build.raft.app.settings.settingsFeedbackAttachmentRowTag
 import build.raft.app.settings.settingsFeedbackTicketsPageData
+import build.raft.app.settings.toFeedbackAttachmentSaveRequest
+import build.raft.app.settings.toFeedbackImagePreviewPayload
 import build.raft.app.thread.key
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftTextarea
@@ -126,9 +135,12 @@ class SettingsFeedbackTicketsPageUiTest {
         var list: FeedbackResult<FeedbackTicketListRead>,
         val details: Map<String, FeedbackTicketDetail> = emptyMap(),
         val listGate: CompletableDeferred<FeedbackResult<FeedbackTicketListRead>>? = null,
+        val attachmentHandler: suspend (ticketId: String, attachmentId: String, source: String?) -> FeedbackResult<FeedbackAttachmentBytes> =
+            { _, _, _ -> FeedbackResult.Failed(FeedbackFailure(FeedbackErrorKind.Unavailable, "x")) },
     ) : SettingsFeedbackTicketsRepository {
         val replies = mutableListOf<Pair<String, String>>()
         val extraComments = mutableListOf<FeedbackComment>()
+        val attachmentReads = mutableListOf<Pair<String, String>>()
 
         override suspend fun listTickets(cursor: String?, limit: Int) = listGate?.await() ?: list
 
@@ -146,8 +158,10 @@ class SettingsFeedbackTicketsPageUiTest {
 
         override suspend fun close(ticketId: String, reason: FeedbackReporterCloseReason, source: String?) = FeedbackResult.Ok(Unit)
 
-        override suspend fun attachment(ticketId: String, attachmentId: String, source: String?): FeedbackResult<FeedbackAttachmentBytes> =
-            FeedbackResult.Failed(FeedbackFailure(FeedbackErrorKind.Unavailable, "x"))
+        override suspend fun attachment(ticketId: String, attachmentId: String, source: String?): FeedbackResult<FeedbackAttachmentBytes> {
+            attachmentReads += ticketId to attachmentId
+            return attachmentHandler(ticketId, attachmentId, source)
+        }
     }
 
     private fun pageOf(vararg tickets: FeedbackTicket): FeedbackResult<FeedbackTicketListRead> =
@@ -161,6 +175,7 @@ class SettingsFeedbackTicketsPageUiTest {
         agentDraftSent: kotlinx.coroutines.flow.Flow<Boolean> = kotlinx.coroutines.flow.flowOf(true),
         ownClient: FeedbackClient? = FeedbackClient.Android,
         privacyMode: RaftPrivacyMode = RaftPrivacyMode.Off,
+        onOpenedAttachment: suspend (FeedbackOpenedAttachment) -> Unit = {},
         onStoreReady: (SettingsFeedbackTicketsStore) -> Unit = {},
     ) {
         val scope = rememberCoroutineScope()
@@ -180,6 +195,8 @@ class SettingsFeedbackTicketsPageUiTest {
                         onOpenTicket = store::openTicket,
                         onReplyChange = store::setReplyDraft,
                         onSendReply = store::sendReply,
+                        onOpenAttachment = { attachment -> store.openAttachment(attachment) { onOpenedAttachment(it) } },
+                        onDismissAttachmentError = store::dismissAttachmentError,
                         onCopyTicketLink = onCopyTicketLink,
                     ),
                 ownClient = ownClient,
@@ -646,6 +663,144 @@ class SettingsFeedbackTicketsPageUiTest {
         assertTrue(stack.back())
         assertEquals(2, stack.pages.size)
         assertEquals(SETTINGS_FEEDBACK_TICKETS_PAGE, stack.pages.last().key.pageName)
+    }
+
+    @Test
+    fun nonImageZipAttachmentRowIsClickableShowsLoadingAndRoutesToSaveWhileImageOpensViewer() {
+        val imageAttachment =
+            FeedbackAttachment(
+                id = "aaaaaaaa-1111-4222-8333-444444444444",
+                filename = "screenshot.png",
+                contentType = "image/png",
+                sizeBytes = 12_288L,
+                createdAt = now - 3_600_000L,
+            )
+        val zipAttachment =
+            FeedbackAttachment(
+                id = "bbbbbbbb-1111-4222-8333-444444444444",
+                filename = "computer-diagnostics.zip",
+                contentType = "application/octet-stream",
+                sizeBytes = 2_097_152L,
+                createdAt = now - 3_600_000L,
+            )
+        val ticketWithFiles = crash.copy(attachmentCount = 2)
+        val detail =
+            FeedbackTicketDetail(
+                ticket = ticketWithFiles,
+                comments = emptyList(),
+                attachments = listOf(imageAttachment, zipAttachment),
+                nextCommentCursor = null,
+                unreadTotal = 0,
+            )
+        val zipExportGate = CompletableDeferred<Unit>()
+        val savedRequests = mutableListOf<String>()
+        val openedImagePayloads = mutableListOf<String>()
+        val repository =
+            FakeRepository(
+                list = pageOf(ticketWithFiles),
+                details = mapOf(ticketWithFiles.id to detail),
+                attachmentHandler = { _, attachmentId, _ ->
+                    when (attachmentId) {
+                        imageAttachment.id ->
+                            FeedbackResult.Ok(FeedbackAttachmentBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47), "image/png"))
+                        zipAttachment.id ->
+                            FeedbackResult.Ok(FeedbackAttachmentBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04), "application/octet-stream"))
+                        else -> FeedbackResult.Failed(FeedbackFailure(FeedbackErrorKind.NotFound, "not_found"))
+                    }
+                },
+            )
+        runRobolectricComposeUiTest {
+            setContent {
+                Page(
+                    repository = repository,
+                    onOpenedAttachment = { opened ->
+                        val imagePayload = opened.toFeedbackImagePreviewPayload()
+                        if (imagePayload != null) {
+                            openedImagePayloads += imagePayload.name
+                        } else {
+                            val saveRequest = opened.toFeedbackAttachmentSaveRequest()
+                            savedRequests += "${saveRequest.fileName}|${saveRequest.mimeType}|${saveRequest.localUrl}"
+                            zipExportGate.await()
+                        }
+                    },
+                )
+            }
+            waitForIdle()
+            onNodeWithText("Crash on launch").performClick()
+            waitForIdle()
+
+            // Both attachments are displayed with filename, formatted size, and clickable semantics.
+            onNodeWithText("screenshot.png").assertIsDisplayed()
+            onNodeWithText("computer-diagnostics.zip").assertIsDisplayed()
+            onNodeWithText("2.0 MB").assertIsDisplayed()
+            onNodeWithContentDescription("Open attachment screenshot.png").assertHasClickAction().assertIsEnabled()
+            onNodeWithContentDescription("Download attachment computer-diagnostics.zip").assertHasClickAction().assertIsEnabled()
+
+            // Tapping the diagnostics .zip downloads & routes to save/export (NOT image viewer),
+            // keeping the row in loading/disabled state until export finishes.
+            onNodeWithTag(settingsFeedbackAttachmentRowTag(zipAttachment.id)).performClick()
+            waitForIdle()
+            assertEquals(listOf(ticketWithFiles.id to zipAttachment.id), repository.attachmentReads)
+            assertEquals(
+                listOf("computer-diagnostics.zip|application/zip|raft-local://download/feedback-${zipAttachment.id}"),
+                savedRequests,
+            )
+            assertTrue(openedImagePayloads.isEmpty())
+            onNodeWithTag(settingsFeedbackAttachmentLoadingTag(zipAttachment.id)).assertIsDisplayed()
+            onNodeWithTag(settingsFeedbackAttachmentRowTag(zipAttachment.id)).assertIsNotEnabled()
+
+            // Completing export clears the loading spinner and re-enables the row.
+            zipExportGate.complete(Unit)
+            waitForIdle()
+            onAllNodesWithTag(settingsFeedbackAttachmentLoadingTag(zipAttachment.id)).assertCountEquals(0)
+            onNodeWithTag(settingsFeedbackAttachmentRowTag(zipAttachment.id)).assertIsEnabled()
+
+            // Tapping the image attachment still opens the image preview viewer payload.
+            onNodeWithTag(settingsFeedbackAttachmentRowTag(imageAttachment.id)).performClick()
+            waitForIdle()
+            assertEquals(listOf("screenshot.png"), openedImagePayloads)
+            assertEquals(1, savedRequests.size)
+        }
+    }
+
+    @Test
+    fun failedNonImageAttachmentDownloadShowsDismissibleErrorBanner() {
+        val zipAttachment =
+            FeedbackAttachment(
+                id = "cccccccc-1111-4222-8333-444444444444",
+                filename = "computer-diagnostics.zip",
+                contentType = "application/zip",
+                sizeBytes = 512_000L,
+                createdAt = now - 3_600_000L,
+            )
+        val detail =
+            FeedbackTicketDetail(
+                ticket = crash,
+                comments = emptyList(),
+                attachments = listOf(zipAttachment),
+                nextCommentCursor = null,
+                unreadTotal = 0,
+            )
+        val repository =
+            FakeRepository(
+                list = pageOf(crash),
+                details = mapOf(crash.id to detail),
+                attachmentHandler = { _, _, _ -> FeedbackResult.Failed(FeedbackFailure(FeedbackErrorKind.Unavailable, "feedback_transport")) },
+            )
+        runRobolectricComposeUiTest {
+            setContent { Page(repository = repository) }
+            waitForIdle()
+            onNodeWithText("Crash on launch").performClick()
+            waitForIdle()
+
+            onNodeWithTag(settingsFeedbackAttachmentRowTag(zipAttachment.id)).performClick()
+            waitForIdle()
+
+            onNodeWithText("The attachment could not be opened. Try again.").assertIsDisplayed()
+            onNodeWithContentDescription("Dismiss").performClick()
+            waitForIdle()
+            onAllNodesWithText("The attachment could not be opened. Try again.").assertCountEquals(0)
+        }
     }
 
     private companion object {

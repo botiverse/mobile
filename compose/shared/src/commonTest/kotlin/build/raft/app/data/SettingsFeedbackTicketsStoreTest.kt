@@ -542,6 +542,54 @@ class SettingsFeedbackTicketsStoreTest {
     }
 
     @Test
+    fun suspendingAttachmentExportKeepsOpeningStateUntilDoneAndDoesNotClobberReplacementTap() = runTest {
+        val repository = FakeRepository()
+        val a = ticket("a")
+        repository.listAnswers += page(a)
+        repository.ticketAnswers += detail(a)
+        repository.attachmentAnswer =
+            FeedbackResult.Ok(FeedbackAttachmentBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04), "application/octet-stream"))
+        val store = store(repository)
+        store.start("a")
+        runCurrent()
+
+        val zipAttachment = FeedbackAttachment("f-zip", "computer-diagnostics.zip", "application/zip", 2_048, 0)
+        val imageAttachment = FeedbackAttachment("f-img", "screenshot.png", "image/png", 512, 0)
+
+        val saveGate = CompletableDeferred<Unit>()
+        var zipDelivered = false
+        store.openAttachment(zipAttachment) { opened ->
+            assertEquals("f-zip", opened.attachment.id)
+            zipDelivered = true
+            saveGate.await()
+        }
+        runCurrent()
+        // Bytes fetched and handed to export; openingAttachmentId stays active while export suspends.
+        assertTrue(zipDelivered)
+        assertEquals("f-zip", store.state.value.detail!!.openingAttachmentId)
+
+        saveGate.complete(Unit)
+        runCurrent()
+        assertNull(store.state.value.detail!!.openingAttachmentId)
+
+        // Switching to a second attachment while the first export is still suspended must not let
+        // the cancelled first coroutine clear the second attachment's openingAttachmentId.
+        val firstGate = CompletableDeferred<Unit>()
+        val secondGate = CompletableDeferred<Unit>()
+        store.openAttachment(zipAttachment) { firstGate.await() }
+        runCurrent()
+        assertEquals("f-zip", store.state.value.detail!!.openingAttachmentId)
+
+        store.openAttachment(imageAttachment) { secondGate.await() }
+        runCurrent()
+        assertEquals("f-img", store.state.value.detail!!.openingAttachmentId)
+
+        secondGate.complete(Unit)
+        runCurrent()
+        assertNull(store.state.value.detail!!.openingAttachmentId)
+    }
+
+    @Test
     fun detailOnlyModeSkipsListFetchesAndSyncsMutationsBackToListStore() = runTest {
         val a = ticket("a", unread = true, comments = 0, createdAt = 1_000)
         val b = ticket("b", unread = false, comments = 0, createdAt = 2_000)

@@ -5765,6 +5765,7 @@
     <string name="settings_feedback_tickets_reply_placeholder">寫下回覆…</string>
     <string name="settings_feedback_tickets_attachment_open_error">無法開啟附件，請再試一次。</string>
     <string name="settings_feedback_tickets_open_attachment">開啟附件 %1$s</string>
+    <string name="settings_feedback_tickets_download_attachment">下載附件 %1$s</string>
     <string name="screenshot_feedback_prompt_action">遇到問題？回報</string>
     <string name="screenshot_feedback_sheet_title">快速意見回饋</string>
     <string name="screenshot_feedback_note_placeholder">遇到了什麼問題？寫一句說明…</string>
