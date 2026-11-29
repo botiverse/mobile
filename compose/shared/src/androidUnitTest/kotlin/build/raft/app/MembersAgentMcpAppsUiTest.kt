@@ -1,5 +1,9 @@
 package build.raft.app
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -8,6 +12,7 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.data.AgentAppGrantRevokeOutcome
 import build.raft.app.data.AgentAppGrantsRevokeStore
@@ -75,7 +80,7 @@ import org.robolectric.annotation.Config
  */
 @OptIn(ExperimentalTestApi::class, RaftCoreInternalApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w411dp-h915dp")
 class MembersAgentMcpAppsUiTest {
     @get:Rule
     val activities = RobolectricComposeActivityRule()
@@ -204,15 +209,17 @@ class MembersAgentMcpAppsUiTest {
 
         setContent {
             RaftTheme(appearance = RaftAppearance.Light) {
-                MembersAgentAppsTab(
-                    agentId = agentId,
-                    detail = detailSnapshot(),
-                    timeContext = timeContext,
-                    onOpenUrl = {},
-                    appEventsLoader = null,
-                    appEventLoader = null,
-                    appAccess = MembersAgentAppAccessBinding(store = revokeStore(), canManage = { true }, mcpApps = host),
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    MembersAgentAppsTab(
+                        agentId = agentId,
+                        detail = detailSnapshot(),
+                        timeContext = timeContext,
+                        onOpenUrl = {},
+                        appEventsLoader = null,
+                        appEventLoader = null,
+                        appAccess = MembersAgentAppAccessBinding(store = revokeStore(), canManage = { true }, mcpApps = host),
+                    )
+                }
             }
         }
         waitForIdle()
@@ -223,8 +230,8 @@ class MembersAgentMcpAppsUiTest {
         onNodeWithTag(membersAgentMcpSubtitleTag("mcp-linear")).assertTextContains("Bob's account")
         onNodeWithText("Secret Name", substring = true).assertDoesNotExist()
 
-        onNodeWithTag(membersAgentMcpSubtitleTag("mcp-github")).assertTextContains("Team account · team@acme.com")
-        onNodeWithTag(membersAgentMcpBehaviorTag("mcp-github")).assertIsDisplayed()
+        onNodeWithTag(membersAgentMcpSubtitleTag("mcp-github")).performScrollTo().assertTextContains("Team account · team@acme.com")
+        onNodeWithTag(membersAgentMcpBehaviorTag("mcp-github")).performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -362,7 +369,7 @@ class MembersAgentMcpAppsUiTest {
 
         onNodeWithTag(membersAgentMcpChoiceTag("shared")).assertIsNotEnabled()
         onNodeWithTag(membersAgentMcpReasonTag("shared")).assertTextContains("Bob's account comes first. Only Bob can take it back from Penny.")
-        onNodeWithTag(MembersAgentMcpDialogOwnerOnlyTag).assertIsDisplayed()
-        onNodeWithTag(MembersAgentMcpDialogAdminsPinTag).assertIsDisplayed()
+        onNodeWithTag(MembersAgentMcpDialogOwnerOnlyTag).performScrollTo().assertIsDisplayed()
+        onNodeWithTag(MembersAgentMcpDialogAdminsPinTag).performScrollTo().assertIsDisplayed()
     }
 }

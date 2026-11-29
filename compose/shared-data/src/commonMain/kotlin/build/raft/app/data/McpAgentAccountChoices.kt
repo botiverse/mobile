@@ -102,7 +102,7 @@ import build.raft.app.model.ServerId
             !(viewerUserId != null && account.ownerUserId == viewerUserId)
 
     val choices = buildList {
-        if (canPin && sharedOptions != null) {
+        if (canPin) {
             for (option in sharedOptions.connections) {
                 add(if (option.allAgents) McpAgentAccountChoice.Default(option) else McpAgentAccountChoice.Pin(option))
             }
@@ -116,7 +116,7 @@ import build.raft.app.model.ServerId
         if (oauth && options.personal.canConnectPersonal) {
             add(McpAgentAccountChoice.New(McpAccountKind.Personal))
         }
-        if (oauth && canPin && sharedOptions != null && sharedOptions.canConnectShared) {
+        if (oauth && canPin && sharedOptions.canConnectShared) {
             add(McpAgentAccountChoice.New(McpAccountKind.Shared))
         }
     }
