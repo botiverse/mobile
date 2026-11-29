@@ -1,5 +1,7 @@
 package build.raft.app.thread
 
+import androidx.compose.runtime.Immutable
+
 import build.raft.app.assistant.LocalThreadAssistantPanelEmbed
 import build.raft.app.available
 import build.raft.designsystem.theme.RaftControlMetrics
@@ -2294,7 +2296,8 @@ private fun ThreadHeaderIconButton(
 }
 
 /** Task v2's header toggles ([ThreadPageHeader]); [cards] are the page's open cards. */
-internal class ThreadHeaderSideCardToggles(
+@Immutable
+internal data class ThreadHeaderSideCardToggles(
     val tasksAvailable: Boolean,
     val cards: ConversationSideCardsState,
     val onToggle: (ConversationSideCard) -> Unit,

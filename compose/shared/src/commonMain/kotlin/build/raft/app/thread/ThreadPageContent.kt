@@ -1,5 +1,7 @@
 package build.raft.app.thread
 
+import androidx.compose.runtime.Immutable
+
 import build.raft.app.assistant.LocalThreadAssistantPanelEmbed
 import build.raft.app.assistant.ThreadAssistantPanelMessagesReport
 import build.raft.app.resources.*
@@ -235,7 +237,8 @@ internal data class ThreadPageContentData(
 )
 
 /** task #346: callback payload of [rememberThreadPageContentScaffoldSlots]. See ThreadPageContentData. */
-internal class ThreadPageContentCallbacks(
+@Immutable
+internal data class ThreadPageContentCallbacks(
     val onSelectedTabChanged: (RaftThreadTab) -> Unit,
     val onSuggestionDemandChanged: (ThreadComposerSuggestionDemand) -> Unit,
     val onToggleActivityMute: (() -> Unit)?,
@@ -533,6 +536,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
     onToggleFocusMode: (() -> Unit)? = null,
     focusModeActive: Boolean = false,
 ): ThreadRouteScaffoldSlots {
+    LocalThreadImeFrameRecompositionProbe.current?.onPageContentComposition(data.threadInstanceKey)
     val threadInstanceKey = data.threadInstanceKey
     val routeActive = data.routeActive
     val hostForeground = data.hostForeground

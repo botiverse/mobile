@@ -189,6 +189,7 @@ internal fun RaftAppShellSurface(
     onBottomTabLongPress: ((String) -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
+    build.raft.app.thread.LocalThreadImeFrameRecompositionProbe.current?.onAppShellSurfaceComposition()
     val ownedModalHostState = rememberRaftUnifiedDialogHostState()
     // Jasper 2026-10-20: the bottom bar steps aside while the keyboard is open (it would ride
     // on top of the keyboard or cover the focused field otherwise).

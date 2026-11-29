@@ -1,5 +1,7 @@
 package build.raft.app.thread
 
+import androidx.compose.runtime.Immutable
+
 import build.raft.app.links.ParsedRaftPermalink
 import build.raft.app.assistant.LocalThreadAssistantPanelEmbed
 import build.raft.app.assistant.threadForegroundBannerOnPage
@@ -1627,7 +1629,8 @@ internal data class SharedThreadRouteContentData(
 )
 
 /** Callback payload of [SharedThreadRouteContent]. See SharedThreadRouteContentData. */
-private class SharedThreadRouteContentCallbacks(
+@Immutable
+private data class SharedThreadRouteContentCallbacks(
     val onBack: () -> Unit,
     val onOpenThreadPayload: (RaftThreadScreenPayload) -> Unit,
     val onReplaceThreadPayload: (RaftThreadScreenPayload) -> Unit,
@@ -4520,6 +4523,8 @@ private fun SharedThreadRouteContentContent(
                 ),
         )
     val threadRouteEventHandler = buildThreadRouteEventHandler()
+    val stableOnThreadEvent = rememberStableThreadEventHandler(threadRouteEventHandler)
+    val stableOnComposerEvent = rememberStableComposerEventHandler(threadRouteComposerActions)
     val foregroundBannerSlot =
         ThreadRouteForegroundBannerSlot(
             banner =
@@ -5078,8 +5083,8 @@ private fun SharedThreadRouteContentContent(
                     onOpenThreadPayload(bannerPayload)
                 }
             },
-            onThreadEvent = ThreadEventHandler(dispatch = threadRouteEventHandler::handle),
-            onComposerSendRequest = { request -> handleComposerSendRequest(request) },
+            onThreadEvent = stableOnThreadEvent,
+            onComposerSendRequest = { request -> latestHandleComposerSendRequestState.value(request) },
             onComposerDropFiles = { drop ->
                 // Files dragged onto the composer (web MessageInput handleDrop): the web's folder
                 // notice, then the host reads them as a File pick and the picker's admission
@@ -5109,9 +5114,7 @@ private fun SharedThreadRouteContentContent(
                     }
                 }
             },
-            onComposerEvent = { action, value, asTask, attachmentId ->
-                threadRouteComposerActions.onComposerEvent(action, value, asTask, attachmentId)
-            }
+            onComposerEvent = stableOnComposerEvent
             )
         }
     }
@@ -5120,6 +5123,30 @@ private fun SharedThreadRouteContentContent(
         loadingSlots = loadingSlotsBuilder,
         featureSlots = featureSlotsBuilder,
     )
+}
+
+@Composable
+private fun rememberStableThreadEventHandler(
+    handler: ThreadRouteEventHandler,
+): ThreadEventHandler {
+    val latestHandler by rememberUpdatedState(handler)
+    return remember {
+        ThreadEventHandler { action, itemId, attachmentId, tab, markdownActionId, threadChannelId ->
+            latestHandler.handle(action, itemId, attachmentId, tab, markdownActionId, threadChannelId)
+        }
+    }
+}
+
+@Composable
+private fun rememberStableComposerEventHandler(
+    actions: ThreadRouteComposerActions,
+): (String, String?, Boolean?, String?) -> Unit {
+    val latestActions by rememberUpdatedState(actions)
+    return remember {
+        { action, value, asTask, attachmentId ->
+            latestActions.onComposerEvent(action, value, asTask, attachmentId)
+        }
+    }
 }
 
 private fun RaftThreadScreenPayload.threadComposerMentionScopeChannelId(): String? {

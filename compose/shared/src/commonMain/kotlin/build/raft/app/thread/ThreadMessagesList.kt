@@ -1,5 +1,7 @@
 package build.raft.app.thread
 
+import androidx.compose.runtime.Immutable
+
 import build.raft.app.nav.LocalRaftStackPageLeaving
 import build.raft.app.post
 import build.raft.app.shell.postAdaptiveTrace
@@ -161,7 +163,8 @@ private data class ThreadMessagesListData(
 )
 
 /** task #346: callback payload of [ThreadMessagesList]. See ThreadMessagesListData. */
-private class ThreadMessagesListCallbacks(
+@Immutable
+private data class ThreadMessagesListCallbacks(
     val agentStatusResolver: RaftAgentStatusResolver,
     val memberAvatarResolver: RaftMemberAvatarResolver,
     val memberModelLabelResolver: RaftMemberModelLabelResolver,
@@ -340,7 +343,8 @@ private fun ThreadMessagesListContent(
     modifier: Modifier = Modifier,
     data: ThreadMessagesListData,
     callbacks: ThreadMessagesListCallbacks,
-) {
+): Unit {
+    LocalThreadImeFrameRecompositionProbe.current?.onMessagesListComposition(data.threadInstanceKey)
     val threadInstanceKey = data.threadInstanceKey
     LocalThreadMessagesListCompositionObserver.current?.invoke(threadInstanceKey)
     val routeActive = data.routeActive

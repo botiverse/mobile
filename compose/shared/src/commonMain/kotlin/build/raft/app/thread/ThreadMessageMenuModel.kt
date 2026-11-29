@@ -1,5 +1,7 @@
 package build.raft.app.thread
 
+import androidx.compose.runtime.Immutable
+
 import build.raft.app.resources.*
 import build.raft.app.components.RaftMetrics
 import build.raft.app.data.AgentContextViewMenuEntryState
@@ -100,7 +102,8 @@ internal val ThreadNewMessageMenuSecondaryToolOrder =
     )
 
 /** One message's Compact menu actions: reactions plus the tool callbacks. */
-internal class ThreadNewMessageMenuMessageActions(
+@Immutable
+internal data class ThreadNewMessageMenuMessageActions(
     val onReact: (String) -> Unit,
     val tools: ThreadNewMessageMenuToolCallbacks,
 )

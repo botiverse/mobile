@@ -138,7 +138,7 @@ internal fun threadTaskHandoffTimeline(messages: List<RaftThreadMessageItem>): M
  * in the conversation list (web `TaskHandoffCard` `reasonMarkdown`, botiverse/slock #15339).
  * Without it (a share image, a thread's origin) the reason stays plain text, as on the web.
  */
-internal class ThreadTaskHandoffReasonMarkdown(
+internal data class ThreadTaskHandoffReasonMarkdown(
     val highlightedMentions: Set<String>,
     val isTagValid: (ThreadMarkdownTag) -> Boolean,
     val resolveTagLabel: ((ThreadMarkdownTag) -> String)?,

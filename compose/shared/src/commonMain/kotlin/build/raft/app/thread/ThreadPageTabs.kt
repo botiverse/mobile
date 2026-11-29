@@ -1,5 +1,7 @@
 package build.raft.app.thread
 
+import androidx.compose.runtime.Immutable
+
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
 import build.raft.app.sharedTaskStatusChipMeta
@@ -211,7 +213,8 @@ private data class ThreadChatTabData(
 )
 
 /** task #346: callback payload of [ThreadChatTab]. See ThreadChatTabData. */
-private class ThreadChatTabCallbacks(
+@Immutable
+private data class ThreadChatTabCallbacks(
     val agentStatusResolver: RaftAgentStatusResolver,
     val memberAvatarResolver: RaftMemberAvatarResolver,
     val memberModelLabelResolver: RaftMemberModelLabelResolver,
