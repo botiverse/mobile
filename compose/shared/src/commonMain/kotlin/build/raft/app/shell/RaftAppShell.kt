@@ -1,6 +1,8 @@
 package build.raft.app.shell
 
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.ime
 import build.raft.designsystem.components.raftConsumeSafeAreaHorizontal
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.focus.LocalRaftFocusInteractionObserverInstalled
@@ -21,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
+import build.raft.app.compat.ui.LocalRaftHostImeInsets
 import build.raft.app.compat.ui.raftImeBottomPx
 import build.raft.designsystem.components.RaftStatusBarBackdropClaim
 import build.raft.designsystem.components.RaftLaidAside
@@ -408,9 +411,20 @@ internal val RaftAppShellBottomBarLeave: ExitTransition = ExitTransition.None
 /**
  * True while a software keyboard covers part of the window: `WindowInsets.ime`, or the host's own
  * report when no platform animation drives it (see `RaftHostImeInsets`).
+ *
+ * Derived on the `0 <-> >0` edge so intermediate IME animation heights do not invalidate callers
+ * such as `RaftAppShellSurface` on every frame (`#proj-mobile:#460`).
  */
 @Composable
-internal fun raftImeVisible(): Boolean = raftImeBottomPx(LocalDensity.current) > 0
+internal fun raftImeVisible(): Boolean {
+    val ime = WindowInsets.ime
+    val hostIme = LocalRaftHostImeInsets.current
+    val density = LocalDensity.current
+    val visible by remember(ime, hostIme, density) {
+        derivedStateOf { raftImeBottomPx(ime, hostIme, density) > 0 }
+    }
+    return visible
+}
 
 // task #23/#45: the left navigation rail owns tab selection whenever the user's
 // desktop-mode setting is on and the window is in the dual-pane (flat, >=768dp)

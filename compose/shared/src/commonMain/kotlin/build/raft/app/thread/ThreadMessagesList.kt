@@ -1035,7 +1035,10 @@ private fun ThreadMessagesListContent(
     val firstViewportProbe = remember(threadInstanceKey) {
         ThreadFirstViewportProbe(threadRowProbeSessionMarker)
     }
-    val imeTailDrawProbe = remember(threadInstanceKey) { ThreadImeTailDrawProbe() }
+    val imeTailDiagnosticsEnabled = LocalThreadImeTailDiagnosticsEnabled.current
+    val imeTailDrawProbe = remember(threadInstanceKey, imeTailDiagnosticsEnabled) {
+        ThreadImeTailDrawProbe(enabled = imeTailDiagnosticsEnabled)
+    }
     val viewportPixelProbeBounds = remember(threadInstanceKey) { ThreadViewportPixelProbeBounds() }
     val firstViewportProbeActiveState = remember(threadInstanceKey) { mutableStateOf(true) }
     val postFirstFrameBeyondBoundsEnabledRef = remember(threadInstanceKey) { ThreadMutableBooleanRef(false) }
@@ -2261,7 +2264,7 @@ private fun ThreadMessagesListContent(
                     .weight(1f)
                     .fillMaxWidth()
                     .onGloballyPositioned { coordinates ->
-                        viewportPixelProbeBounds.update(coordinates)
+                        if (imeTailDrawProbe.enabled) viewportPixelProbeBounds.update(coordinates)
                     }
         ) {
             LaunchedEffect(threadInstanceKey, maxHeight) {

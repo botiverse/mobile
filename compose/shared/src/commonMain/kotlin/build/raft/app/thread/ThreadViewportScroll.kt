@@ -13,6 +13,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.State
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -106,7 +107,17 @@ internal class ThreadFirstViewportProbe(
             "visibleMessageRange=${stats.firstVisibleMessage}..${stats.lastVisibleMessage}"
 }
 
-internal class ThreadImeTailDrawProbe {
+/**
+ * Enables per-row IME tail draw/pixel diagnostic probes (`imeTailDrawProbe` and
+ * `probeThreadViewportPixels`). Off by default in production so keyboard settlement never
+ * allocates a full-viewport `ARGB_8888` bitmap or invokes `PixelCopy` (`#proj-mobile:#460`);
+ * targeted diagnostic harnesses and tests can opt in via `CompositionLocalProvider`.
+ */
+internal val LocalThreadImeTailDiagnosticsEnabled = staticCompositionLocalOf { false }
+
+internal class ThreadImeTailDrawProbe(
+    val enabled: Boolean = true,
+) {
     private var nextGeneration: Long = 0L
     private var activeGeneration: Long = 0L
     private var targetMessageId: String? = null
@@ -115,6 +126,7 @@ internal class ThreadImeTailDrawProbe {
     private var pixelProbeClaimedGeneration: Long = 0L
 
     fun beginOrContinue(targetMessageId: String?): Long {
+        if (!enabled) return 0L
         if (activeGeneration == 0L || this.targetMessageId != targetMessageId) {
             nextGeneration += 1L
             activeGeneration = nextGeneration
@@ -127,10 +139,12 @@ internal class ThreadImeTailDrawProbe {
     }
 
     fun recordPlaced(messageId: String) {
+        if (!enabled) return
         if (messageId == targetMessageId && activeGeneration > 0L) placedCount += 1
     }
 
     fun recordDraw(messageId: String) {
+        if (!enabled) return
         if (messageId == targetMessageId && activeGeneration > 0L) drawCount += 1
     }
 
@@ -142,12 +156,15 @@ internal class ThreadImeTailDrawProbe {
             drawCount = drawCount
         )
 
-    fun claimPixelProbe(): Long? =
-        activeGeneration.takeIf { generation ->
+    fun claimPixelProbe(): Long? {
+        if (!enabled) return null
+        return activeGeneration.takeIf { generation ->
             generation > 0L && pixelProbeClaimedGeneration != generation
         }?.also { generation -> pixelProbeClaimedGeneration = generation }
+    }
 
     fun finish() {
+        if (!enabled) return
         activeGeneration = 0L
         targetMessageId = null
         placedCount = 0

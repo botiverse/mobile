@@ -539,13 +539,19 @@ internal fun LazyListScope.threadMessageItems(
                     .zIndex(if (raisedForHoverToolbar) 1f else 0f)
                     .onGloballyPositioned { coordinates ->
                         recordMessageItemHeight(message.id, coordinates.size.height)
-                        imeTailDrawProbe.recordPlaced(message.id)
+                        if (imeTailDrawProbe.enabled) imeTailDrawProbe.recordPlaced(message.id)
                         alignInitialFocusedAfterLayout()
                         keepReadingAnchorAfterLayout()
                     }
-                    .drawWithContent {
-                        imeTailDrawProbe.recordDraw(message.id)
-                        drawContent()
+                    .let { baseModifier ->
+                        if (imeTailDrawProbe.enabled) {
+                            baseModifier.drawWithContent {
+                                imeTailDrawProbe.recordDraw(message.id)
+                                drawContent()
+                            }
+                        } else {
+                            baseModifier
+                        }
                     }
         ) {
             dateDividerDay?.let { day ->

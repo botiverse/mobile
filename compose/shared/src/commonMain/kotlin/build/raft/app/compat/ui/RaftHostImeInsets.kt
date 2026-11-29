@@ -6,10 +6,13 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.Density
@@ -42,21 +45,74 @@ import build.raft.designsystem.components.RaftToastBottomInsetProvider
  * Hosts that publish nothing (desktop, tests) keep reading `WindowInsets.ime` alone.
  */
 
-/** IME geometry reported by the native host for its window. Written on the main thread. */
+/**
+ * IME geometry reported by the native host for its window. Written on the main thread.
+ *
+ * When constructed with a [delegate] (per stack entry in `RaftMobilePageStackDisplay`), setting
+ * [active] to `false` short-circuits [effectiveImeBottomPx] to `0` without reading [delegate]'s
+ * snapshot state, so covered stack pages register zero snapshot subscriptions and never invalidate
+ * during IME animation frames on the top page (`#proj-mobile:#460`). While [active] is `true`,
+ * reads forward synchronously to [delegate] with zero coroutine frame lag.
+ */
 @Stable
-class RaftHostImeInsets {
+class RaftHostImeInsets(
+    private val delegate: RaftHostImeInsets? = null,
+) {
     /** Bottom IME inset of the window in px, driven directly by the native host. */
     var imeBottomPx: Int by mutableIntStateOf(0)
 
     /**
-     * When `true`, `WindowInsets.ime` is used instead of [imeBottomPx]. Both Android and iOS keep
-     * this `false` so [imeBottomPx] remains the single authoritative inset source.
+     * Whether this instance forwards [delegate]'s live IME state. Inactive proxies return `0` /
+     * `false` without reading [delegate].
+     */
+    var active: Boolean by mutableStateOf(true)
+
+    /**
+     * When `true`, `WindowInsets.ime` is used instead of [effectiveImeBottomPx]. Both Android and
+     * iOS keep this `false` so the host remains the single authoritative inset source.
      */
     var imeAnimationRunning: Boolean by mutableStateOf(false)
+
+    /** Synchronous effective IME bottom inset in px; reads [delegate] only while [active]. */
+    val effectiveImeBottomPx: Int
+        get() = if (!active) 0 else delegate?.effectiveImeBottomPx ?: imeBottomPx
+
+    /** Synchronous effective IME animation flag; reads [delegate] only while [active]. */
+    val effectiveImeAnimationRunning: Boolean
+        get() = if (!active) false else delegate?.effectiveImeAnimationRunning ?: imeAnimationRunning
 }
 
 /** The host's IME report for this composition's window; null where the host reports none. */
 val LocalRaftHostImeInsets = staticCompositionLocalOf<RaftHostImeInsets?> { null }
+
+/**
+ * Provides a stable per-page proxy [RaftHostImeInsets] scoped to [LocalRaftHostImeInsets].
+ *
+ * The proxy instance never changes across push/pop transitions (avoiding `staticCompositionLocalOf`
+ * subtree recomposition); only [RaftHostImeInsets.active] toggles, disconnecting covered pages from
+ * the window's live IME snapshot writes while keeping the top page synchronously wired.
+ */
+@Composable
+internal fun RaftProvideStackPageHostImeInsets(
+    active: Boolean,
+    content: @Composable () -> Unit,
+) {
+    val parentHostIme = LocalRaftHostImeInsets.current
+    if (parentHostIme == null) {
+        content()
+        return
+    }
+    val proxy =
+        remember(parentHostIme) {
+            RaftHostImeInsets(delegate = parentHostIme).apply { this.active = active }
+        }
+    SideEffect {
+        if (proxy.active != active) {
+            proxy.active = active
+        }
+    }
+    CompositionLocalProvider(LocalRaftHostImeInsets provides proxy, content = content)
+}
 
 /**
  * Wraps one page's content with the platform's own keyboard report, where the platform needs one.
@@ -90,15 +146,19 @@ internal fun resolveRaftImeBottomPx(
     }.coerceAtLeast(0)
 
 /**
- * Reads [resolveRaftImeBottomPx] for [host] against [ime]. State reads happen in the caller's
- * phase, so call it from a layout block to keep keyboard frames out of composition.
+ * Reads the active keyboard bottom inset for [host] against [ime]. State reads happen in the
+ * caller's phase, so call it from a layout block to keep keyboard frames out of composition.
+ *
+ * Short-circuits before reading [ime] when [host] owns the inset (`host != null &&
+ * !host.effectiveImeAnimationRunning`) so callers do not subscribe to both `WindowInsets.ime` and
+ * [RaftHostImeInsets] simultaneously (`#proj-mobile:#460`).
  */
-internal fun raftImeBottomPx(ime: WindowInsets, host: RaftHostImeInsets?, density: Density): Int =
-    resolveRaftImeBottomPx(
-        composeImeBottomPx = ime.getBottom(density),
-        hostImeBottomPx = host?.imeBottomPx,
-        hostImeAnimationRunning = host?.imeAnimationRunning ?: false,
-    )
+internal fun raftImeBottomPx(ime: WindowInsets, host: RaftHostImeInsets?, density: Density): Int {
+    if (host != null && !host.effectiveImeAnimationRunning) {
+        return host.effectiveImeBottomPx.coerceAtLeast(0)
+    }
+    return ime.getBottom(density).coerceAtLeast(0)
+}
 
 /** The current keyboard bottom inset in px for this window (see [resolveRaftImeBottomPx]). */
 @Composable
