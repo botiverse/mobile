@@ -35,6 +35,14 @@ def patch_build_script(path: Path) -> None:
         "buildMobileVLCKit.sh: SDK_MIN",
     )
 
+    # 1b. Clear PKG_CONFIG_LIBDIR alongside PKG_CONFIG_PATH between platform builds.
+    text = replace_once(
+        text,
+        '    export PKG_CONFIG_PATH=""\n',
+        '    export PKG_CONFIG_PATH=""\n    unset PKG_CONFIG_LIBDIR\n',
+        "buildMobileVLCKit.sh: unset PKG_CONFIG_LIBDIR in cleantheenvironment",
+    )
+
     # 2. Build arm64-only simulator slice (no x86_64 Intel simulator bloat).
     text = replace_once(
         text,
@@ -221,7 +229,9 @@ def patch_build_script(path: Path) -> None:
         --disable-addonmanagermodules \\
         --disable-mad > ${out}'''
 
-    new_vlc_configure = '''    ${VLCROOT}/configure \\
+    new_vlc_configure = '''    # Isolate pkg-config to the iOS contrib tree so host macOS Homebrew .pc files (gnutls, ncursesw, etc.) never leak in.
+    export PKG_CONFIG_LIBDIR="${VLCROOT}/contrib/${OSSTYLE}${PLATFORM_IDENTIFIER}-${HOST_TRIPLET}-${ARCH}/lib/pkgconfig"
+    ${VLCROOT}/configure \\
         --prefix="${PREFIX}" \\
         --host="${HOST_TRIPLET}" \\
         --with-contrib="${VLCROOT}/contrib/${OSSTYLE}${PLATFORM_IDENTIFIER}-${HOST_TRIPLET}-${ARCH}" \\
@@ -231,10 +241,11 @@ def patch_build_script(path: Path) -> None:
         ${SCARYFLAG} \\
         --enable-avformat \\
         --enable-swscale \\
-        --with-dvbpsi \\
         --enable-matroska \\
         --enable-dav1d \\
         --enable-opus \\
+        --disable-gnutls \\
+        --disable-ncurses \\
         --disable-sout \\
         --disable-vlm \\
         --disable-lua \\
@@ -261,7 +272,6 @@ def patch_build_script(path: Path) -> None:
         --disable-projectm \\
         --disable-goom \\
         --disable-smb2 \\
-        --without-dsm \\
         --disable-sftp \\
         --disable-nfs \\
         --disable-upnp \\
@@ -303,7 +313,6 @@ def patch_build_script(path: Path) -> None:
         --disable-mad \\
         --disable-mpg123 \\
         --disable-postproc \\
-        --disable-schroedinger \\
         --disable-libmpeg2 \\
         --disable-png \\
         --disable-jpeg \\
@@ -453,6 +462,18 @@ endif''',
     path.write_text(text, encoding="utf-8")
 
 
+def patch_dolt_m4(path: Path) -> None:
+    """Allow doltlibtool to handle --tag=OBJC/--tag=OBJCXX emitted by automake 1.20+."""
+    text = path.read_text(encoding="utf-8")
+    text = replace_once(
+        text,
+        "        --tag=CC|--tag=CXX) tagok=true ;;\n",
+        "        --tag=CC|--tag=CXX|--tag=OBJC|--tag=OBJCXX) tagok=true ;;\n",
+        "m4/dolt.m4: accept OBJC/OBJCXX tags",
+    )
+    path.write_text(text, encoding="utf-8")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -464,6 +485,7 @@ def main() -> int:
 
     build_script = args.vlckit_dir / "buildMobileVLCKit.sh"
     ffmpeg_rules = args.vlckit_dir / "libvlc/vlc/contrib/src/ffmpeg/rules.mak"
+    dolt_m4 = args.vlckit_dir / "libvlc/vlc/m4/dolt.m4"
 
     if not build_script.is_file():
         print(f"ERROR: missing {build_script}", file=sys.stderr)
@@ -471,11 +493,16 @@ def main() -> int:
     if not ffmpeg_rules.is_file():
         print(f"ERROR: missing {ffmpeg_rules}", file=sys.stderr)
         return 1
+    if not dolt_m4.is_file():
+        print(f"ERROR: missing {dolt_m4}", file=sys.stderr)
+        return 1
 
     patch_build_script(build_script)
     patch_ffmpeg_rules(ffmpeg_rules)
+    patch_dolt_m4(dolt_m4)
     print(f"Patched {build_script}")
     print(f"Patched {ffmpeg_rules}")
+    print(f"Patched {dolt_m4}")
     return 0
 
 
