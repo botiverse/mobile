@@ -119,7 +119,7 @@ internal fun raftBadgeLook(
                         },
                     ink = RaftUiPalette.stickerInk,
                     edge = RaftUiPalette.stickerInk,
-                    // A labeled sticker under 24dp: the 1dp edge (Kirby 9c4dcedf, ahead of raft-ui).
+                    // A labeled sticker under 24dp: the 1dp edge (raft-ui 0.107.3).
                     edgeWidth = RaftStroke.StickerLabel,
                     outerRing = colors.stickerEdge,
                     // `accent` is the unread count: `font-mono text-mono-meta`, still bold.
