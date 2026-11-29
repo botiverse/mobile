@@ -237,7 +237,8 @@ private fun SettingsAccountPasskeysSection(
                     )
                 }
             }
-            if (state.passkeysError != null && passkeys.isEmpty()) {
+            val passkeysError = state.passkeysError
+            if (passkeysError != null && passkeys.isEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     RaftBanner(
                         description = stringResource(Res.string.settings_account_passkeys_load_failed),
@@ -253,7 +254,7 @@ private fun SettingsAccountPasskeysSection(
                             )
                         },
                     )
-                    RaftTraceIdNote(state.passkeysError.traceId)
+                    RaftTraceIdNote(passkeysError.traceId)
                 }
             }
             state.passkeyNotice?.let { notice ->
@@ -668,12 +669,13 @@ internal fun LoginSecurityBannerView(
     val dateContext = timeContext ?: currentRaftEffectiveDateTimeContext()
     when (banner) {
         is LoginSecurityBanner.Locked -> {
+            val lockedUntil = banner.lockedUntilEpochMillis
             val text =
                 when {
-                    banner.reauth && banner.lockedUntilEpochMillis != null ->
-                        stringResource(Res.string.settings_reauth_locked_until, dateContext.formatClock(banner.lockedUntilEpochMillis))
-                    banner.lockedUntilEpochMillis != null ->
-                        stringResource(Res.string.settings_step_up_locked_until, dateContext.formatClock(banner.lockedUntilEpochMillis))
+                    banner.reauth && lockedUntil != null ->
+                        stringResource(Res.string.settings_reauth_locked_until, dateContext.formatClock(lockedUntil))
+                    lockedUntil != null ->
+                        stringResource(Res.string.settings_step_up_locked_until, dateContext.formatClock(lockedUntil))
                     else -> stringResource(Res.string.settings_step_up_locked)
                 }
             LoginSecurityTracedBanner(text, banner.traceId)
