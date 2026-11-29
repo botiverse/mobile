@@ -309,13 +309,14 @@ internal fun MembersListContent(
                 .asSequence()
                 .filter { it.kind == MemberKind.Agent }
                 .associate { it.id.value.trim() to it.displayName.ifBlank { it.handle } }
-        { type, id ->
+        val lookup: (String, String) -> String? = { type, id ->
             when (type) {
                 "human" -> humanNames[id]
                 "agent" -> agentNames[id]
                 else -> null
             }?.takeIf { it.isNotBlank() }
         }
+        lookup
     }
     // The computer an agent's runtime line names (web `machinesById.get(machineId)?.name`).
     fun agentMachineName(member: MemberProfile): String? =
