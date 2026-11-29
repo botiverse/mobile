@@ -5765,6 +5765,7 @@
     <string name="settings_feedback_tickets_reply_placeholder">Escreva uma resposta…</string>
     <string name="settings_feedback_tickets_attachment_open_error">Não foi possível abrir o anexo. Tente novamente.</string>
     <string name="settings_feedback_tickets_open_attachment">Abrir o anexo %1$s</string>
+    <string name="settings_feedback_tickets_download_attachment">Baixar o anexo %1$s</string>
     <string name="screenshot_feedback_prompt_action">Algo errado? Enviar feedback</string>
     <string name="screenshot_feedback_sheet_title">Feedback rápido</string>
     <string name="screenshot_feedback_note_placeholder">O que deu errado? Adicione uma nota breve…</string>

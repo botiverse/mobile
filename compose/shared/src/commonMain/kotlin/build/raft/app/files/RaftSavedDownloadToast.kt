@@ -29,6 +29,26 @@ internal val raftSavedDownloadToastOpenScope: CoroutineScope by lazy {
 }
 
 /**
+ * Resolves the localized toast text for a host `saveAttachment` completion payload using only
+ * structured status fields (never raw host diagnostic `message`). Android answers a file already
+ * committed to Downloads with `alreadySaved`, and a newly published Downloads copy with `cached`;
+ * iOS Files picker sets `savedTo == "files"`; desktop and other saves use [saved].
+ */
+internal fun raftSavedDownloadToastMessage(
+    result: JSONObject?,
+    saved: String,
+    savedToDownloads: String,
+    alreadySaved: String,
+    savedToFiles: String,
+): String =
+    when {
+        result?.optBoolean("alreadySaved") == true -> alreadySaved
+        result?.optBoolean("cached") == true -> savedToDownloads
+        result?.optString("savedTo") == "files" -> savedToFiles
+        else -> saved
+    }
+
+/**
  * Resolves the saved download's display name from the host's save payload when available (e.g., an
  * Artifact download named by `Content-Disposition`), falling back to [fallbackFileName].
  */

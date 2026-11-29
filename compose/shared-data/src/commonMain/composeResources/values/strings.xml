@@ -5976,6 +5976,7 @@
     <string name="settings_feedback_tickets_reply_placeholder">Write a reply…</string>
     <string name="settings_feedback_tickets_attachment_open_error">The attachment could not be opened. Try again.</string>
     <string name="settings_feedback_tickets_open_attachment">Open attachment %1$s</string>
+    <string name="settings_feedback_tickets_download_attachment">Download attachment %1$s</string>
     <string name="screenshot_feedback_prompt_action">Something wrong? Send feedback</string>
     <string name="screenshot_feedback_sheet_title">Quick feedback</string>
     <string name="screenshot_feedback_note_placeholder">What went wrong? Add a quick note…</string>

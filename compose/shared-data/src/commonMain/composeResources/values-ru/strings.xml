@@ -5765,6 +5765,7 @@
     <string name="settings_feedback_tickets_reply_placeholder">Напишите ответ…</string>
     <string name="settings_feedback_tickets_attachment_open_error">Не удалось открыть вложение. Попробуйте ещё раз.</string>
     <string name="settings_feedback_tickets_open_attachment">Открыть вложение %1$s</string>
+    <string name="settings_feedback_tickets_download_attachment">Скачать вложение %1$s</string>
     <string name="screenshot_feedback_prompt_action">Что-то не так? Отправить отзыв</string>
     <string name="screenshot_feedback_sheet_title">Быстрый отзыв</string>
     <string name="screenshot_feedback_note_placeholder">Что пошло не так? Добавьте короткую заметку…</string>

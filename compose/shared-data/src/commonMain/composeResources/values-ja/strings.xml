@@ -5975,6 +5975,7 @@
     <string name="settings_feedback_tickets_reply_placeholder">返信を入力…</string>
     <string name="settings_feedback_tickets_attachment_open_error">添付ファイルを開けませんでした。もう一度お試しください。</string>
     <string name="settings_feedback_tickets_open_attachment">添付ファイル %1$s を開く</string>
+    <string name="settings_feedback_tickets_download_attachment">添付ファイル %1$s をダウンロード</string>
     <string name="screenshot_feedback_prompt_action">問題がありますか？フィードバック</string>
     <string name="screenshot_feedback_sheet_title">クイックフィードバック</string>
     <string name="screenshot_feedback_note_placeholder">どのような問題がありましたか？ひとこと入力してください…</string>

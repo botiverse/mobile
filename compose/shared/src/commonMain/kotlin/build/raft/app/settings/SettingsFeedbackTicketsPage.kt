@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -30,6 +31,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -42,8 +44,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.ActivityMonthResources
+import build.raft.app.AttachmentOwnerLease
 import build.raft.app.AuthenticatedProductPager
 import build.raft.app.AuthenticatedProductRoute
+import build.raft.app.ProcessAttachmentAuthScopes
+import build.raft.app.RaftAttachmentOpenResultTerms
 import build.raft.app.shell.RAFT_SHELL_INSTANCE_ID
 import build.raft.app.shell.RAFT_SHELL_SERVER_ID
 import build.raft.app.RaftAppSpacing
@@ -61,6 +66,7 @@ import build.raft.app.ThreadComposerEditorOwner
 import build.raft.app.ThreadComposerSurface
 import build.raft.app.ThreadComposerUiState
 import build.raft.app.activityDayLabel
+import build.raft.app.base.BridgeModule
 import build.raft.app.base.Utils
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.module.RouterModule
@@ -69,9 +75,19 @@ import build.raft.app.compat.pager.Page
 import build.raft.app.compat.pager.Pager
 import build.raft.app.components.RaftIconSpinner
 import build.raft.app.components.RaftStorePullToRefreshBox
+import build.raft.app.currentAttachmentOwnerLease
 import build.raft.app.currentRaftDateTimeContext
 import build.raft.app.currentRaftEffectiveDateTimeContext
 import build.raft.app.data.RaftFeedbackAgentDraftSent
+import build.raft.app.downloads.RaftShareFileName
+import build.raft.app.network.AttachmentDownloadLocalBytes
+import build.raft.app.raftFileTypeIconName
+import build.raft.app.raftPlatformSavedFileHost
+import build.raft.app.raftSavedDownloadTargetFromResult
+import build.raft.app.raftSavedDownloadToastMessage
+import build.raft.app.raftSavedDownloadToastOpenScope
+import build.raft.app.raftShowSavedDownloadToast
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import build.raft.app.data.BridgeSettingsPlatformCapabilities
@@ -502,11 +518,15 @@ private fun SettingsFeedbackTicketsRoute(resumeTick: Int, pageVisible: Boolean =
                 }
             }
         }
-    val openViewer by rememberUpdatedState<(FeedbackOpenedAttachment) -> Unit>({ opened ->
-        val payload = opened.toFeedbackImagePreviewPayload()
-        if (payload == null || !pager.openRaftFilePreviewPage(payload, sourceStoreScope = storeScope)) {
-            bridge.logWarn("settings_feedback_tickets_attachment_viewer_rejected")
-        }
+    val attachmentSaveStrings = rememberFeedbackAttachmentSaveStrings()
+    val openAttachment by rememberUpdatedState<suspend (FeedbackOpenedAttachment) -> Unit>({ opened ->
+        raftHandleOpenedFeedbackAttachment(
+            opened = opened,
+            bridge = bridge,
+            owner = currentAttachmentOwnerLease(storeScope),
+            strings = attachmentSaveStrings,
+            openImageViewer = { payload -> pager.openRaftFilePreviewPage(payload, sourceStoreScope = storeScope) },
+        )
     })
     CompositionLocalProvider(LocalThreadVoiceDictationHost provides voiceDictationHost) {
         SettingsFeedbackTicketsScreen(
@@ -551,7 +571,7 @@ private fun SettingsFeedbackTicketsRoute(resumeTick: Int, pageVisible: Boolean =
                     onSendReply = store::sendReply,
                     onCloseTicket = store::closeTicket,
                     onClearCloseError = store::clearCloseError,
-                    onOpenAttachment = { attachment -> store.openAttachment(attachment) { openViewer(it) } },
+                    onOpenAttachment = { attachment -> store.openAttachment(attachment) { openAttachment(it) } },
                     onDismissAttachmentError = store::dismissAttachmentError,
                     onCopyTicketLink = copyTicketLink,
                 ),
@@ -1554,34 +1574,72 @@ private fun FeedbackClient.iconName(): RaftLucideIconName =
     }
 
 /**
- * One of the ticket's files: an image opens in the image viewer (it is read through the server
- * first, authenticated); another file is listed by name and size only, as the App cannot open it.
+ * One of the ticket's files: an image opens in the image viewer, and any other file (such as a
+ * Computer diagnostics `.zip`, slock #17377) downloads through the authenticated server proxy and
+ * saves/exports to the device.
  */
 @Composable
 private fun FeedbackAttachmentRow(attachment: FeedbackAttachment, opening: Boolean, onOpen: () -> Unit) {
     val colors = RaftTheme.colors
-    val openLabel = stringResource(Res.string.settings_feedback_tickets_open_attachment, attachment.filename)
+    val actionLabel =
+        stringResource(
+            if (attachment.isImage) {
+                Res.string.settings_feedback_tickets_open_attachment
+            } else {
+                Res.string.settings_feedback_tickets_download_attachment
+            },
+            attachment.filename,
+        )
+    val rowShape = RoundedCornerShape(8.dp)
     Row(
         Modifier
             .fillMaxWidth()
-            .background(colors.layerCard, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
-            .then(if (attachment.isImage) Modifier.raftClickable(onClick = onOpen, enabled = !opening, onClickLabel = openLabel) else Modifier)
-            .semantics { contentDescription = openLabel }
+            .clip(rowShape)
+            .background(colors.layerCard, rowShape)
+            .raftClickable(onClick = onOpen, enabled = !opening, onClickLabel = actionLabel)
+            .semantics { contentDescription = actionLabel }
+            .testTag(settingsFeedbackAttachmentRowTag(attachment.id))
             .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (opening) {
-            RaftIconSpinner(size = 16.dp, color = colors.foregroundMuted)
+            Box(Modifier.testTag(settingsFeedbackAttachmentLoadingTag(attachment.id))) {
+                RaftIconSpinner(size = 16.dp, color = colors.foregroundMuted)
+            }
         } else {
-            RaftLucideIcon(if (attachment.isImage) RaftLucideIconName.Image else RaftLucideIconName.File, modifier = Modifier.size(16.dp), color = raftArgbHex(colors.foregroundMuted))
+            RaftLucideIcon(
+                feedbackAttachmentIconName(attachment),
+                modifier = Modifier.size(16.dp),
+                color = raftArgbHex(colors.foregroundMuted),
+            )
         }
         RaftText(attachment.filename, modifier = Modifier.weight(1f), style = RaftTheme.typography.callout, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (attachment.sizeBytes > 0) {
             RaftText(build.raft.app.format.RaftFormat.bytes(attachment.sizeBytes), style = RaftTheme.typography.footnote, color = colors.foregroundMuted, maxLines = 1)
         }
+        if (!attachment.isImage && !opening) {
+            RaftLucideIcon(
+                RaftLucideIconName.Download,
+                modifier = Modifier.size(16.dp),
+                color = raftArgbHex(colors.foregroundMuted),
+            )
+        }
     }
 }
+
+internal fun settingsFeedbackAttachmentRowTag(attachmentId: String): String =
+    "settings_feedback_ticket_attachment_$attachmentId"
+
+internal fun settingsFeedbackAttachmentLoadingTag(attachmentId: String): String =
+    "settings_feedback_ticket_attachment_loading_$attachmentId"
+
+internal fun feedbackAttachmentIconName(attachment: FeedbackAttachment): RaftLucideIconName =
+    if (attachment.isImage) {
+        RaftLucideIconName.Image
+    } else {
+        raftFileTypeIconName(fileName = attachment.filename, mimeType = attachment.contentType)
+    }
 
 @Composable
 private fun FeedbackSystemMessage(comment: FeedbackComment, timeContext: RaftTimeContext?) {
@@ -1737,11 +1795,13 @@ private fun SettingsFeedbackThreadReplyComposer(
 /**
  * The image viewer's payload for an attachment read into memory: a `data:` URI the image loader
  * decodes itself (Coil's base64 data fetcher), so nothing is written to disk. Null for a file
- * that is not an image.
+ * that is not an image (such as a Computer diagnostics `.zip`, which routes to
+ * [raftSaveFeedbackAttachment] instead of opening an image viewer).
  */
 @OptIn(ExperimentalEncodingApi::class)
 internal fun FeedbackOpenedAttachment.toFeedbackImagePreviewPayload(): RaftFilePreviewPayload? {
-    val mime = (bytes.contentType ?: attachment.contentType).lowercase().takeIf { it.startsWith("image/") } ?: return null
+    val rawMime = bytes.contentType?.takeIf { it.isNotBlank() } ?: attachment.contentType
+    val mime = RaftShareFileName.normalizedMimeType(rawMime)?.takeIf { it.startsWith("image/") } ?: return null
     val name = attachment.filename
     return RaftFilePreviewPayload(
         kind = "image",
@@ -1756,6 +1816,221 @@ internal fun FeedbackOpenedAttachment.toFeedbackImagePreviewPayload(): RaftFileP
         externalMimeType = mime,
         attachmentId = attachment.id,
     )
+}
+
+internal class FeedbackAttachmentSaveRequest(
+    val attachmentId: String,
+    val fileName: String,
+    val mimeType: String,
+    val localUrl: String,
+    val bytes: ByteArray,
+)
+
+internal data class FeedbackAttachmentSaveStrings(
+    val saved: String,
+    val savedToDownloads: String,
+    val alreadySaved: String,
+    val savedToFiles: String,
+    val failed: String,
+    val openError: String,
+    val openAction: String,
+    val openResultTerms: RaftAttachmentOpenResultTerms,
+)
+
+internal enum class FeedbackAttachmentDispatchOutcome {
+    OpenedImageViewer,
+    Saved,
+    Cancelled,
+    Failed,
+}
+
+@Composable
+private fun rememberFeedbackAttachmentSaveStrings(): FeedbackAttachmentSaveStrings {
+    val failed = stringResource(Res.string.file_preview_error_download_attachment)
+    return FeedbackAttachmentSaveStrings(
+        saved = stringResource(Res.string.file_preview_private_download_saved),
+        savedToDownloads = stringResource(Res.string.file_preview_download_saved),
+        alreadySaved = stringResource(Res.string.file_preview_download_already_saved),
+        savedToFiles = stringResource(Res.string.file_preview_export_saved),
+        failed = failed,
+        openError = stringResource(Res.string.settings_feedback_tickets_attachment_open_error),
+        openAction = stringResource(Res.string.file_preview_action_open),
+        openResultTerms =
+            RaftAttachmentOpenResultTerms(
+                downloadStopped = stringResource(Res.string.file_preview_download_stopped),
+                unableToDownloadAttachment = failed,
+                noAppCanOpenFile = stringResource(Res.string.file_preview_error_no_app),
+                storageUnavailable = stringResource(Res.string.file_preview_error_storage_unavailable),
+                downloadFailed = stringResource(Res.string.file_preview_download_failed),
+                unableToOpenAttachment = stringResource(Res.string.file_preview_error_open_attachment),
+            ),
+    )
+}
+
+/** Stable, URL-safe and filesystem-safe download identity for a feedback ticket attachment. */
+internal fun feedbackAttachmentDownloadId(attachmentId: String): String {
+    val safe =
+        buildString(attachmentId.length) {
+            attachmentId.trim().forEach { ch ->
+                if (ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '-' || ch == '_') {
+                    append(ch)
+                }
+            }
+        }
+    if (safe.isNotEmpty()) {
+        return "feedback-${safe.take(64)}"
+    }
+    var hash = -0x340d631b7bdddcdbL // FNV-1a 64 offset basis
+    for (byte in attachmentId.encodeToByteArray()) {
+        hash = hash xor (byte.toLong() and 0xff)
+        hash *= 0x100000001b3L
+    }
+    return "feedback-" + hash.toULong().toString(16).padStart(16, '0')
+}
+
+/**
+ * Resolves the MIME type to pass when exporting a non-image ticket attachment. Never promotes a
+ * claimed `image/` metadata type over a server `application/octet-stream` response, while
+ * restoring `application/zip` for diagnostics `.zip` archives served as `application/octet-stream`
+ * (slock #17377).
+ */
+internal fun FeedbackOpenedAttachment.resolvedNonImageMimeType(): String {
+    val responseMime = RaftShareFileName.normalizedMimeType(bytes.contentType)
+    if (responseMime != null && !RaftShareFileName.isGenericMimeType(responseMime)) {
+        return responseMime
+    }
+    val metaMime = RaftShareFileName.normalizedMimeType(attachment.contentType)
+    if (metaMime != null && !RaftShareFileName.isGenericMimeType(metaMime) && !metaMime.startsWith("image/")) {
+        return metaMime
+    }
+    return when (RaftShareFileName.extensionOf(attachment.filename)?.lowercase()) {
+        "zip" -> "application/zip"
+        else -> responseMime ?: metaMime ?: "application/octet-stream"
+    }
+}
+
+internal fun FeedbackOpenedAttachment.toFeedbackAttachmentSaveRequest(): FeedbackAttachmentSaveRequest {
+    val mimeType = resolvedNonImageMimeType()
+    val downloadAttachmentId = feedbackAttachmentDownloadId(attachment.id)
+    val fallbackExtension = if (mimeType == "application/zip") "zip" else null
+    val rawName = attachment.filename.takeIf { it.isNotBlank() } ?: "feedback-attachment-${attachment.id}"
+    val safeFileName = RaftShareFileName.sanitize(rawName, fallbackExtension = fallbackExtension)
+    return FeedbackAttachmentSaveRequest(
+        attachmentId = downloadAttachmentId,
+        fileName = safeFileName,
+        mimeType = mimeType,
+        localUrl = "${AttachmentDownloadLocalBytes.SCHEME}://download/$downloadAttachmentId",
+        bytes = bytes.bytes,
+    )
+}
+
+/**
+ * Dispatches an authenticated feedback ticket attachment read from the server (slock #17377):
+ * `image/` MIME responses open in the in-app image preview viewer; any other file (e.g. Computer
+ * diagnostics `.zip`, often served as `application/octet-stream`) saves/exports through the host's
+ * `saveAttachment` path with a localized completion toast and mobile Open/Share action.
+ */
+internal suspend fun raftHandleOpenedFeedbackAttachment(
+    opened: FeedbackOpenedAttachment,
+    bridge: BridgeModule,
+    owner: AttachmentOwnerLease?,
+    strings: FeedbackAttachmentSaveStrings,
+    openImageViewer: (RaftFilePreviewPayload) -> Boolean,
+    hasDesktopDownloadBar: Boolean = raftPlatformSavedFileHost() != null,
+    openScope: CoroutineScope = raftSavedDownloadToastOpenScope,
+): FeedbackAttachmentDispatchOutcome {
+    val imagePayload = opened.toFeedbackImagePreviewPayload()
+    if (imagePayload != null) {
+        return if (openImageViewer(imagePayload)) {
+            FeedbackAttachmentDispatchOutcome.OpenedImageViewer
+        } else {
+            bridge.logWarn("settings_feedback_tickets_attachment_viewer_rejected")
+            bridge.errorToast(strings.openError)
+            FeedbackAttachmentDispatchOutcome.Failed
+        }
+    }
+    return raftSaveFeedbackAttachment(
+        opened = opened,
+        bridge = bridge,
+        owner = owner,
+        strings = strings,
+        hasDesktopDownloadBar = hasDesktopDownloadBar,
+        openScope = openScope,
+    )
+}
+
+internal suspend fun raftSaveFeedbackAttachment(
+    opened: FeedbackOpenedAttachment,
+    bridge: BridgeModule,
+    owner: AttachmentOwnerLease?,
+    strings: FeedbackAttachmentSaveStrings,
+    hasDesktopDownloadBar: Boolean = raftPlatformSavedFileHost() != null,
+    openScope: CoroutineScope = raftSavedDownloadToastOpenScope,
+): FeedbackAttachmentDispatchOutcome {
+    if (owner == null || !ProcessAttachmentAuthScopes.allows(owner)) {
+        bridge.logWarn("settings_feedback_tickets_attachment_save_failed reason=no_owner")
+        bridge.errorToast(strings.failed)
+        return FeedbackAttachmentDispatchOutcome.Failed
+    }
+    val request = opened.toFeedbackAttachmentSaveRequest()
+    if (request.bytes.isEmpty() || !AttachmentDownloadLocalBytes.isLocal(request.localUrl)) {
+        bridge.logWarn("settings_feedback_tickets_attachment_save_failed reason=invalid_payload")
+        bridge.errorToast(strings.failed)
+        return FeedbackAttachmentDispatchOutcome.Failed
+    }
+    bridge.log("settings_feedback_tickets_attachment_save bytes=${request.bytes.size} mime=${request.mimeType}")
+    val result =
+        bridge.saveAttachment(
+            url = request.localUrl,
+            attachmentId = request.attachmentId,
+            fileName = request.fileName,
+            owner = owner,
+            mimeType = request.mimeType,
+            localBytes = AttachmentDownloadLocalBytes.Source(request.bytes, request.fileName, request.mimeType),
+        )
+    return when (val status = result?.optString("status").orEmpty()) {
+        "saved", "exported" -> {
+            bridge.log("settings_feedback_tickets_attachment_save_result status=$status")
+            val toastMessage =
+                raftSavedDownloadToastMessage(
+                    result = result,
+                    saved = strings.saved,
+                    savedToDownloads = strings.savedToDownloads,
+                    alreadySaved = strings.alreadySaved,
+                    savedToFiles = strings.savedToFiles,
+                )
+            val openTarget =
+                raftSavedDownloadTargetFromResult(
+                    attachmentId = request.attachmentId,
+                    fallbackFileName = request.fileName,
+                    owner = owner,
+                    mimeType = request.mimeType,
+                    result = result,
+                )
+            raftShowSavedDownloadToast(
+                bridge = bridge,
+                message = toastMessage,
+                openLabel = strings.openAction,
+                target = openTarget,
+                openResultTerms = strings.openResultTerms,
+                hasDesktopDownloadBar = hasDesktopDownloadBar,
+                openScope = openScope,
+            )
+            FeedbackAttachmentDispatchOutcome.Saved
+        }
+        "cancelled" -> {
+            bridge.log("settings_feedback_tickets_attachment_save_result status=cancelled")
+            FeedbackAttachmentDispatchOutcome.Cancelled
+        }
+        else -> {
+            bridge.logWarn(
+                "settings_feedback_tickets_attachment_save_failed status=${status.ifBlank { "none" }} " +
+                    "errorKind=${result?.optString("errorKind").orEmpty().ifBlank { "none" }}",
+            )
+            bridge.errorToast(strings.failed)
+            FeedbackAttachmentDispatchOutcome.Failed
+        }
+    }
 }
 
 internal const val SettingsFeedbackTicketsNewFeedbackTag = "settings_feedback_tickets_new_feedback"
