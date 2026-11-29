@@ -4728,6 +4728,7 @@
     <string name="agent_migration_target_no_matches">沒有相符項目</string>
     <string name="agent_migration_target_memory_used">記憶體已用 %1$s</string>
     <string name="agent_migration_target_disk_used">磁碟已用 %1$s</string>
+    <string name="agent_migration_target_disk_low">磁碟空間不足：剩餘 %1$s</string>
     <string name="agent_migration_target_agents_title">Agent</string>
     <string name="agent_migration_target_agents_none">沒有 Agent</string>
     <string name="agent_migration_target_agents_one">%1$s 個 Agent</string>
@@ -4934,6 +4935,9 @@
     <string name="agent_migration_error_manifest_too_large_with_paths">工作區中的檔案和資料夾太多，無法遷移。大部分位於：%1$s。請讓 Agent 刪除不再需要的資料夾，或將它們列入 .raftmigrateignore，然後再試一次。</string>
     <string name="agent_migration_error_insufficient_disk_with_sizes">目標電腦需要 %1$s 的可用空間來暫存並安裝這次遷移，但目前只有 %2$s 可用。請釋放磁碟空間，然後再試一次。</string>
     <string name="agent_migration_error_insufficient_disk">目標電腦沒有足夠的可用磁碟空間來暫存並安裝這次遷移。請釋放磁碟空間，然後再試一次。</string>
+    <string name="agent_migration_error_target_disk_full">目標電腦的可用磁碟空間不足以完成這次遷移，也不足以讓 agent 之後在那裡繼續工作。請先釋放它的磁碟空間，或選擇另一台電腦。</string>
+    <string name="agent_migration_error_target_disk_full_with_sizes">目標電腦只有 %1$s 可用空間，但這次遷移至少需要 %2$s：工作區本身，加上 agent 繼續工作所需的空間。請先釋放它的磁碟空間，或選擇另一台電腦。</string>
+    <string name="agent_migration_error_target_disk_full_named">%1$s 只有 %2$s 可用空間，但這次遷移至少需要 %3$s：工作區本身，加上 agent 繼續工作所需的空間。請先釋放 %1$s 的磁碟空間，或選擇另一台電腦。</string>
     <string name="agent_migration_error_key_path_unreadable">來源電腦沒有權限讀取 MEMORY.md 或 notes/，這兩項必須隨 agent 一起遷移，所以遷移已停止，沒有移動任何內容。請修正檔案權限後重新開始遷移。</string>
     <string name="agent_migration_abort_prep_deadline">來源電腦上的工作區準備作業在期限前就停止進展。請確認來源電腦已上線，然後再試一次。</string>
     <string name="agent_migration_abort_transfer_deadline">工作區傳輸未能在期限內完成。請確認兩台電腦都保持上線，且目標電腦有足夠的可用磁碟空間，然後再試一次。</string>

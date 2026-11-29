@@ -4934,6 +4934,7 @@
     <string name="agent_migration_target_no_matches">No matches</string>
     <string name="agent_migration_target_memory_used">RAM %1$s used</string>
     <string name="agent_migration_target_disk_used">Disk %1$s used</string>
+    <string name="agent_migration_target_disk_low">Low disk: %1$s free</string>
     <string name="agent_migration_target_agents_title">Agents</string>
     <string name="agent_migration_target_agents_none">No agents</string>
     <string name="agent_migration_target_agents_one">%1$s agent</string>
@@ -5140,6 +5141,9 @@
     <string name="agent_migration_error_manifest_too_large_with_paths">The workspace has too many files and folders to move. Most are in %1$s. Ask the agent to delete folders it no longer needs, or to list them in .raftmigrateignore, then try again.</string>
     <string name="agent_migration_error_insufficient_disk_with_sizes">The target computer needs %1$s free to stage and install this migration, but only %2$s is available. Free disk space and try again.</string>
     <string name="agent_migration_error_insufficient_disk">The target computer does not have enough free disk space to stage and install this migration. Free disk space and try again.</string>
+    <string name="agent_migration_error_target_disk_full">The target computer doesn't have enough free disk space for this move and for the agent to keep working there. Free up disk space on it, or choose another computer.</string>
+    <string name="agent_migration_error_target_disk_full_with_sizes">The target computer has %1$s free, but this move needs at least %2$s: the workspace plus room for the agent to keep working. Free up disk space on it, or choose another computer.</string>
+    <string name="agent_migration_error_target_disk_full_named">%1$s has %2$s free, but this move needs at least %3$s: the workspace plus room for the agent to keep working. Free up disk space on %1$s, or choose another computer.</string>
     <string name="agent_migration_error_key_path_unreadable">The source computer has no permission to read MEMORY.md or notes/, which always move with the agent, so the migration stopped. Nothing was moved. Fix the file permissions and start the migration again.</string>
     <string name="agent_migration_abort_prep_deadline">Preparing the workspace on the source computer stopped making progress before the deadline. Make sure the source is online, then try again.</string>
     <string name="agent_migration_abort_transfer_deadline">The workspace transfer did not finish before the deadline. Make sure both computers stay online and the target has enough free disk space, then try again.</string>

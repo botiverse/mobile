@@ -205,6 +205,39 @@ class AgentMigrationStoreTest {
     }
 
     @Test
+    fun targetDiskFullRefusalPopulatesShortfallAndTargetMachineId() = runTest {
+        val network = ScriptedAgentControlsNetworkClient()
+        network.respond("GET", statusPath, 200, """{"migration":null}""")
+        network.respond("GET", "billing/subscription", 200, """{"plan":"pro","subscription":null,"stripeConfigured":true,"permissions":{"canReadBillingSummary":true,"canManageBilling":true}}""")
+        network.respond(
+            "POST",
+            "agents/${agentId.value}/migrate",
+            409,
+            """{"error":"Target computer does not have enough free disk space","code":"MIGRATION_TARGET_DISK_FULL","details":{"failureReason":"MIGRATION_TARGET_DISK_FULL","availableBytes":1932735283,"totalBytes":244813135872,"workspaceBytes":0,"requiredBytes":12240656794}}"""
+        )
+        val store = AgentMigrationStore(RaftAgentControlsApi(network), backgroundScope)
+        store.dispatch(AgentMigrationIntent.Watch(agentId))
+        runCurrent()
+
+        store.dispatch(AgentMigrationIntent.Start(AgentMigrationTarget.Computer("m-low-disk")))
+        runCurrent()
+
+        val error = store.state.value.startError
+        assertEquals(AgentMigrationErrorCodes.TargetDiskFull, error?.code)
+        assertEquals(
+            MigrationTargetDiskShortfall(
+                availableBytes = 1_932_735_283L,
+                requiredBytes = 12_240_656_794L,
+                workspaceBytes = 0L,
+                totalBytes = 244_813_135_872L,
+            ),
+            error?.targetDiskFull,
+        )
+        assertEquals("m-low-disk", error?.targetMachineId)
+        assertNull(store.state.value.notReadyTargetId)
+    }
+
+    @Test
     fun unverifiedPreflightIsPreservedOnStartResultAndPrepareStartSkipsPolling() = runTest {
         val network = ScriptedAgentControlsNetworkClient()
         network.respond("GET", "billing/subscription", 200, """{"plan":"pro","subscription":null,"stripeConfigured":true,"permissions":{"canReadBillingSummary":true,"canManageBilling":true}}""")

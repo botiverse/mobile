@@ -129,6 +129,13 @@ internal fun agentMigrationAgentsByMachine(members: List<MemberProfile>): Map<St
 internal fun agentMigrationResourceUsedPercent(status: ComputerSizeStatus): Int =
     kotlin.math.floor((1.0 - status.availableBytes / status.totalBytes) * 100.0 + 0.5).toInt()
 
+/** Web `isMachineDiskLow` (`slock#17497`): under both 10% and 20 GiB free. */
+internal fun ComputerSizeStatus.isLowDisk(): Boolean =
+    totalBytes > 0.0 &&
+        availableBytes >= 0.0 &&
+        availableBytes < RAFT_COMPUTER_DISK_LOW_MAX_AVAILABLE_BYTES &&
+        availableBytes / totalBytes * 100.0 < RAFT_COMPUTER_DISK_LOW_FREE_PERCENT
+
 /** The words of a computer's own line ([agentMigrationTargetInfoLine]). */
 internal class AgentMigrationTargetInfoCopy(
     val offline: String,
@@ -136,24 +143,40 @@ internal class AgentMigrationTargetInfoCopy(
     val memoryUsed: (percent: String) -> String,
     /** "Disk 76% used": ("76%"). */
     val diskUsed: (percent: String) -> String,
+    /** "Low disk: 1.8 GB free": ("1.8 GB"). */
+    val diskLow: (free: String) -> String = { "Low disk: $it free" },
     val agents: (count: Int) -> String
 )
 
 /**
- * Web `targetComputerInfoLine` (botiverse/slock #11086, #11855): "Offline" first for an offline
- * computer, then its agents (what people compare by, so never the part a narrow row cuts off),
- * how much of its memory is used (older Computers report none: left out) and of its disk, joined
- * by " · " ("3 agents · RAM 63% used · Disk 76% used"): what is used, as the Computers rack says
- * it (stdrc 10-29); the details have the free sizes. Memory and disk only while online.
- * Knowing nothing, there is no line.
+ * Web `targetComputerInfoLine` (botiverse/slock #11086, #11855, #17497): "Offline" first for an
+ * offline computer, then its agents (what people compare by, so never the part a narrow row cuts
+ * off), how much of its memory is used (older Computers report none: left out) and of its disk
+ * (omitted when low on disk, where [agentMigrationTargetDiskLowWarning] takes its place), joined
+ * by " · ". Memory and disk only while online. Knowing nothing, there is no line.
  */
 internal fun agentMigrationTargetInfoLine(computer: AgentMigrationComputer, copy: AgentMigrationTargetInfoCopy): String? {
     val parts = mutableListOf<String>()
     if (computer.offline) parts += copy.offline
     computer.agentCount?.let { parts += copy.agents(it) }
     computer.liveMemoryStatus()?.let { parts += copy.memoryUsed("${agentMigrationResourceUsedPercent(it)}%") }
-    computer.liveDiskStatus()?.let { parts += copy.diskUsed("${agentMigrationResourceUsedPercent(it)}%") }
+    computer.liveDiskStatus()?.takeUnless { it.isLowDisk() }?.let {
+        parts += copy.diskUsed("${agentMigrationResourceUsedPercent(it)}%")
+    }
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+/**
+ * Web `targetComputerDiskLowWarning` (`slock#17497`): warning for an online target low on disk
+ * (same `isMachineDiskLow` rule as Computers' "Low disk" chip): "Low disk: 1.8 GB free". Takes
+ * the place of "Disk N% used" in the info line; the row stays selectable.
+ */
+internal fun agentMigrationTargetDiskLowWarning(
+    computer: AgentMigrationComputer,
+    copy: AgentMigrationTargetInfoCopy,
+): String? {
+    val disk = computer.liveDiskStatus()?.takeIf { it.isLowDisk() } ?: return null
+    return copy.diskLow(RaftFormat.diskBytes(disk.availableBytes))
 }
 
 /** The unit of a coarse offline duration (web `offlineDuration`). */
@@ -181,14 +204,16 @@ private fun rememberAgentMigrationTargetInfoCopy(): AgentMigrationTargetInfoCopy
     val offline = stringResource(Res.string.agent_migration_target_offline)
     val memory = stringResource(Res.string.agent_migration_target_memory_used, "\u0001")
     val disk = stringResource(Res.string.agent_migration_target_disk_used, "\u0001")
+    val diskLow = stringResource(Res.string.agent_migration_target_disk_low, "\u0001")
     val none = stringResource(Res.string.agent_migration_target_agents_none)
     val one = stringResource(Res.string.agent_migration_target_agents_one, "\u0001")
     val other = stringResource(Res.string.agent_migration_target_agents_other, "\u0001")
-    return remember(offline, memory, disk, none, one, other) {
+    return remember(offline, memory, disk, diskLow, none, one, other) {
         AgentMigrationTargetInfoCopy(
             offline = offline,
             memoryUsed = { memory.replace("\u0001", it) },
             diskUsed = { disk.replace("\u0001", it) },
+            diskLow = { diskLow.replace("\u0001", it) },
             agents = { count ->
                 when (count) {
                     0 -> none
@@ -197,6 +222,25 @@ private fun rememberAgentMigrationTargetInfoCopy(): AgentMigrationTargetInfoCopy
                 }
             }
         )
+    }
+}
+
+/**
+ * Composes a target computer's info line with an optional bold `warningStrong` low-disk warning
+ * (web `TargetComputerList.tsx`, `slock#17497`).
+ */
+@Composable
+private fun agentMigrationTargetInfoAnnotatedLine(info: String?, diskLow: String?): AnnotatedString? {
+    if (info.isNullOrBlank() && diskLow.isNullOrBlank()) return null
+    val warning = RaftTheme.colors.warningStrong
+    return buildAnnotatedString {
+        if (!info.isNullOrBlank()) append(info)
+        if (!info.isNullOrBlank() && !diskLow.isNullOrBlank()) append(" · ")
+        if (!diskLow.isNullOrBlank()) {
+            withStyle(SpanStyle(color = warning, fontWeight = FontWeight.Bold)) {
+                append(diskLow)
+            }
+        }
     }
 }
 
@@ -218,17 +262,17 @@ private fun agentMigrationQuotaLine(parts: List<RuntimeQuotaLinePart>): Annotate
  */
 internal fun agentMigrationCombinedUsageAndInfoLine(
     usageLine: AnnotatedString?,
-    infoLine: String?,
+    infoLine: AnnotatedString?,
 ): AnnotatedString? =
     when {
-        usageLine != null && !infoLine.isNullOrBlank() ->
+        usageLine != null && infoLine != null && infoLine.text.isNotBlank() ->
             buildAnnotatedString {
                 append(usageLine)
                 append(" · ")
                 append(infoLine)
             }
         usageLine != null -> usageLine
-        !infoLine.isNullOrBlank() -> AnnotatedString(infoLine)
+        infoLine != null && infoLine.text.isNotBlank() -> infoLine
         else -> null
     }
 
@@ -238,7 +282,7 @@ private data class AgentMigrationWrappingTargetRow(
     val enabled: Boolean,
     val description: String?,
     val usageLine: AnnotatedString?,
-    val infoLine: String?,
+    val infoLine: AnnotatedString?,
 )
 
 /**
@@ -293,7 +337,10 @@ internal fun AgentMigrationTargetList(
                     descriptions =
                         listOfNotNull(
                             quotaLines[computer.id]?.let { agentMigrationQuotaLine(it) },
-                            agentMigrationTargetInfoLine(computer, infoCopy)?.let(::AnnotatedString)
+                            agentMigrationTargetInfoAnnotatedLine(
+                                info = agentMigrationTargetInfoLine(computer, infoCopy),
+                                diskLow = agentMigrationTargetDiskLowWarning(computer, infoCopy),
+                            ),
                         )
                 )
             } + listOfNotNull(hostedOption?.let { RaftChoiceListItem(value = HOSTED_TARGET_CHOICE, label = it) })
@@ -329,7 +376,11 @@ internal fun AgentMigrationTargetList(
                     enabled = computer.online,
                     description = computer.description?.trim()?.takeIf { it.isNotEmpty() },
                     usageLine = quotaLines[computer.id]?.let { agentMigrationQuotaLine(it) },
-                    infoLine = agentMigrationTargetInfoLine(computer, infoCopy),
+                    infoLine =
+                        agentMigrationTargetInfoAnnotatedLine(
+                            info = agentMigrationTargetInfoLine(computer, infoCopy),
+                            diskLow = agentMigrationTargetDiskLowWarning(computer, infoCopy),
+                        ),
                 )
             } +
                 listOfNotNull(

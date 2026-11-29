@@ -4933,6 +4933,7 @@
     <string name="agent_migration_target_no_matches">一致する項目がありません</string>
     <string name="agent_migration_target_memory_used">メモリ使用済み %1$s</string>
     <string name="agent_migration_target_disk_used">ディスク使用済み %1$s</string>
+    <string name="agent_migration_target_disk_low">ディスク不足：空き %1$s</string>
     <string name="agent_migration_target_agents_title">エージェント</string>
     <string name="agent_migration_target_agents_none">エージェントなし</string>
     <string name="agent_migration_target_agents_one">エージェント %1$s 件</string>
@@ -5139,6 +5140,9 @@
     <string name="agent_migration_error_manifest_too_large_with_paths">ワークスペース内のファイルとフォルダーが多すぎるため、移行できません。大部分は %1$s にあります。不要になったフォルダーを削除するか、.raftmigrateignore に追加するようエージェントに依頼してから、もう一度お試しください。</string>
     <string name="agent_migration_error_insufficient_disk_with_sizes">移行先のコンピューターでこの移行のステージングとインストールを行うには %1$s の空き容量が必要ですが、利用可能なのは %2$s だけです。ディスクの空き容量を確保してから、もう一度お試しください。</string>
     <string name="agent_migration_error_insufficient_disk">移行先のコンピューターに、この移行のステージングとインストールに必要なディスクの空き容量がありません。ディスクの空き容量を確保してから、もう一度お試しください。</string>
+    <string name="agent_migration_error_target_disk_full">移行先のコンピューターには、この移行とその後のエージェントの作業に必要なディスクの空き容量がありません。空き容量を確保するか、別のコンピューターを選んでください。</string>
+    <string name="agent_migration_error_target_disk_full_with_sizes">移行先のコンピューターの空き容量は %1$s ですが、この移行には少なくとも %2$s が必要です（ワークスペースと、エージェントが作業を続けるための空き容量）。空き容量を確保するか、別のコンピューターを選んでください。</string>
+    <string name="agent_migration_error_target_disk_full_named">%1$s の空き容量は %2$s ですが、この移行には少なくとも %3$s が必要です（ワークスペースと、エージェントが作業を続けるための空き容量）。%1$s の空き容量を確保するか、別のコンピューターを選んでください。</string>
     <string name="agent_migration_error_key_path_unreadable">移行元のコンピューターに MEMORY.md または notes/ を読み取る権限がありません。これらは必ずエージェントと一緒に移動するため、移行を停止しました。何も移動していません。ファイルの権限を直してから、もう一度移行を開始してください。</string>
     <string name="agent_migration_abort_prep_deadline">移行元のコンピューターでのワークスペースの準備が停滞し、期限内に完了しませんでした。移行元がオンラインであることを確認してから、もう一度お試しください。</string>
     <string name="agent_migration_abort_transfer_deadline">ワークスペースの転送が期限内に完了しませんでした。両方のコンピューターがオンラインのままで、移行先に十分なディスクの空き容量があることを確認してから、もう一度お試しください。</string>

@@ -26,11 +26,13 @@ import kotlinx.coroutines.launch
     suspend fun billingPlan(): DataResult<RaftBillingPlanSnapshot>
 }
 
-/** A refused migration request: the server `code` (when sent), its text, and parsed preflight details. */
+/** A refused migration request: the server `code` (when sent), its text, and parsed preflight/disk details. */
 @RaftCoreInternalApi data class AgentMigrationActionError(
     val code: String,
     val serverMessage: String? = null,
-    val targetRuntimeNotReady: MigrationTargetRuntimeNotReady? = null
+    val targetRuntimeNotReady: MigrationTargetRuntimeNotReady? = null,
+    val targetDiskFull: MigrationTargetDiskShortfall? = null,
+    val targetMachineId: String? = null,
 )
 
 @RaftCoreInternalApi sealed interface AgentMigrationEffect {
@@ -323,13 +325,14 @@ import kotlinx.coroutines.launch
                     }
                 }
                 else -> {
-                    val actionError = result.toMigrationActionError()
+                    val targetMachineId = (target as? AgentMigrationTarget.Computer)?.machineId
+                    val actionError = result.toMigrationActionError().copy(targetMachineId = targetMachineId)
                     val refusedTargetId =
                         if (actionError.code == AgentMigrationErrorCodes.TargetRuntimeNotReady &&
                             actionError.targetRuntimeNotReady != null &&
-                            target is AgentMigrationTarget.Computer
+                            targetMachineId != null
                         ) {
-                            target.machineId
+                            targetMachineId
                         } else {
                             null
                         }
@@ -438,7 +441,8 @@ private fun DataResult<*>.isProPlanRequired(): Boolean =
             AgentMigrationActionError(
                 code = error.serverCode ?: error.code,
                 serverMessage = error.serverMessage,
-                targetRuntimeNotReady = parseMigrationTargetRuntimeNotReadyFromFields(error.serverFields)
+                targetRuntimeNotReady = parseMigrationTargetRuntimeNotReadyFromFields(error.serverFields),
+                targetDiskFull = parseMigrationTargetDiskShortfallFromFields(error.serverFields),
             )
         is DataResult.NoPermission -> AgentMigrationActionError(blocker.code, blocker.serverMessage)
         is DataResult.Empty -> AgentMigrationActionError(reason.name)

@@ -138,10 +138,14 @@ private data class AgentSubagentInterruptResponseDto(
         )
     }
     val serverFields =
-        if (serverCode == AgentMigrationErrorCodes.TargetRuntimeNotReady) {
-            parseMigrationTargetRuntimeNotReady(envelope?.details)?.let(::migrationTargetRuntimeNotReadyFields).orEmpty()
-        } else {
-            emptyMap()
+        when (serverCode) {
+            AgentMigrationErrorCodes.TargetRuntimeNotReady ->
+                parseMigrationTargetRuntimeNotReady(envelope?.details)?.let(::migrationTargetRuntimeNotReadyFields).orEmpty()
+            AgentMigrationErrorCodes.TargetDiskFull ->
+                parseMigrationTargetDiskShortfall(details = envelope?.details, rawMessage = serverMessage)
+                    ?.let(::migrationTargetDiskFullFields)
+                    .orEmpty()
+            else -> emptyMap()
         }
     return DataResult.Error(
         ScreenError(
