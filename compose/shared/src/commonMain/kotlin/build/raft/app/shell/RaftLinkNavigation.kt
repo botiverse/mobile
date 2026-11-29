@@ -438,6 +438,10 @@ internal class RaftLinkNavigator(
      * own Raft destination/web page, or installed Raft App) is opened (`#proj-mobile:#443`).
      */
     private val onExternalLinkOpened: ((url: String, title: String?, faviconUrl: String?) -> Unit)? = null,
+    /**
+     * Called when an installed Raft App entry successfully opens via [openAppEntry] (`#proj-mobile:#452`).
+     */
+    private val onAppEntryOpened: ((url: String, request: RaftAppEntryRequest) -> Unit)? = null,
 ) {
     internal fun installedAppRevisionFlow(): StateFlow<Long>? = installedAppRevision?.invoke()
 
@@ -526,6 +530,7 @@ internal class RaftLinkNavigator(
             openInAppBrowserWithEntryRequest?.invoke(decision.url, token, scopedRequest)
                 ?: openInAppBrowserWithEntry(decision.url, token)
         if (opened) {
+            onAppEntryOpened?.invoke(decision.url, scopedRequest)
             return RaftLinkOpenDecision(RaftLinkOpenTarget.InAppBrowser, decision.url)
         }
         clearPendingWebPanelSource()
@@ -599,6 +604,8 @@ internal class RaftLinkNavigator(
                                     appName = sync.match.appName,
                                     preferredServerId = sync.serverId,
                                     appLogoUrl = sync.match.logoUrl,
+                                    appClientId = sync.match.clientId,
+                                    appHomepageUrl = sync.match.homepageUrl,
                                 ),
                             )
                         }
@@ -617,6 +624,8 @@ internal class RaftLinkNavigator(
                                                 appName = matched.appName,
                                                 preferredServerId = serverId,
                                                 appLogoUrl = matched.logoUrl,
+                                                appClientId = matched.clientId,
+                                                appHomepageUrl = matched.homepageUrl,
                                             ),
                                         )
                                     } else {
@@ -925,23 +934,10 @@ internal fun rememberRaftLinkNavigator(
             },
             lookupInstalledAppSync = { candidateOrigin ->
                 val sharedStores = RaftSharedStoreRegistry.get(bridge)
-                fun railPlacesMatch(serverId: String): RaftInstalledAppSyncLookup.Matched? {
-                    if (!appShellRailPlacesEnabled(sharedStores.serverFeatureFlags, serverId)) return null
-                    val railApp = sharedStores.railPlacesStore.usableAppOn(serverId, candidateOrigin) ?: return null
-                    val logoUrl =
-                        railApp.iconUrl?.let { icon ->
-                            build.raft.app.data.resolveAppLinkIconUrl(icon, sharedStores.apiEnvironmentStore.current().apiBaseUrl)
-                        }
-                    return RaftInstalledAppSyncLookup.Matched(
-                        match =
-                            RaftInstalledAppOriginMatch(
-                                origin = candidateOrigin,
-                                appName = railApp.name,
-                                logoUrl = logoUrl,
-                            ),
-                        serverId = serverId,
-                    )
-                }
+                fun placesMatch(serverId: String): RaftInstalledAppSyncLookup.Matched? =
+                    sharedStores.installedAppOriginMatchFromPlaces(serverId, candidateOrigin)?.let { match ->
+                        RaftInstalledAppSyncLookup.Matched(match = match, serverId = serverId)
+                    }
                 if (cleanInstalledAppServerId != null) {
                     val scope = sharedStores.currentInstalledAppScopeSync(cleanInstalledAppServerId)
                     val cached =
@@ -951,13 +947,14 @@ internal fun rememberRaftLinkNavigator(
                             sharedStores.installedAppOriginsCache.lookupSync(scope, candidateOrigin)
                         }
                     if (cached is RaftInstalledAppSyncLookup.Matched) {
-                        cached
+                        cached.copy(match = sharedStores.enrichInstalledAppOriginMatch(cached.serverId, cached.match))
                     } else {
-                        railPlacesMatch(cleanInstalledAppServerId) ?: cached
+                        placesMatch(cleanInstalledAppServerId) ?: cached
                     }
                 } else {
                     val activeServerId =
-                        sharedStores.railPlacesStore.state.value.activeServerId
+                        sharedStores.mobileRailPlacesStore.state.value.activeServerId?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: sharedStores.railPlacesStore.state.value.activeServerId?.trim()?.takeIf { it.isNotEmpty() }
                             ?: runCatching { sharedStores.authStore.readCommittedSessionSnapshot()?.currentServerId }
                                 .getOrNull()
                                 ?.trim()
@@ -966,9 +963,9 @@ internal fun rememberRaftLinkNavigator(
                         val scope = sharedStores.currentInstalledAppScopeSync(activeServerId)
                         val cached = scope?.let { sharedStores.installedAppOriginsCache.lookupSync(it, candidateOrigin) }
                         if (cached is RaftInstalledAppSyncLookup.Matched) {
-                            cached
+                            cached.copy(match = sharedStores.enrichInstalledAppOriginMatch(cached.serverId, cached.match))
                         } else {
-                            railPlacesMatch(activeServerId) ?: RaftInstalledAppSyncLookup.KnownNotInstalled
+                            placesMatch(activeServerId) ?: RaftInstalledAppSyncLookup.KnownNotInstalled
                         }
                     } else {
                         RaftInstalledAppSyncLookup.KnownNotInstalled
@@ -996,7 +993,9 @@ internal fun rememberRaftLinkNavigator(
                                         sharedStores.installedAppOriginsCache.lookup(
                                             appScope = scope,
                                             targetOrigin = candidateOrigin,
-                                        )
+                                        )?.let { found ->
+                                            sharedStores.enrichInstalledAppOriginMatch(scope.serverId, found)
+                                        }
                                     } else {
                                         null
                                     }
@@ -1027,6 +1026,7 @@ internal fun rememberRaftLinkNavigator(
                 val accountId = session?.user?.id?.trim()?.takeIf { it.isNotEmpty() }
                 val serverId =
                     cleanInstalledAppServerId
+                        ?: sharedStores.mobileRailPlacesStore.state.value.activeServerId?.trim()?.takeIf { it.isNotEmpty() }
                         ?: sharedStores.railPlacesStore.state.value.activeServerId?.trim()?.takeIf { it.isNotEmpty() }
                         ?: session?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
                 sharedStores.mobileRecentlyUsedStore.recordLink(
@@ -1035,6 +1035,22 @@ internal fun rememberRaftLinkNavigator(
                     url = url,
                     title = title,
                     faviconUrl = faviconUrl,
+                )
+            },
+            onAppEntryOpened = { url, request ->
+                val sharedStores = RaftSharedStoreRegistry.get(bridge)
+                val session = runCatching { sharedStores.authStore.readCommittedSessionSnapshot() }.getOrNull()
+                val serverId =
+                    request.preferredServerId?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: cleanInstalledAppServerId
+                        ?: sharedStores.mobileRailPlacesStore.state.value.activeServerId?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: sharedStores.railPlacesStore.state.value.activeServerId?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: session?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
+                sharedStores.recordOpenedInstalledApp(
+                    accountId = session?.user?.id,
+                    serverId = serverId,
+                    url = url,
+                    request = request,
                 )
             },
         )

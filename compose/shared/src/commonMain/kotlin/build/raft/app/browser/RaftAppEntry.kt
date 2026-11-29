@@ -35,6 +35,8 @@ internal data class RaftAppEntryRequest(
     val appName: String? = null,
     val preferredServerId: String? = null,
     val appLogoUrl: String? = null,
+    val appClientId: String? = null,
+    val appHomepageUrl: String? = null,
 )
 
 /** `Raft-Host: [value]` on the main frame's GET navigations to [origin], and nowhere else: what the WebView is given. */

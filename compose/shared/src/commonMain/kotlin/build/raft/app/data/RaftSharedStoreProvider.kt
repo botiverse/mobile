@@ -731,6 +731,96 @@ internal class RaftSharedStoreProvider private constructor(
         }
     }
 
+    internal fun usableInstalledAppPlaceOn(
+        serverId: String,
+        originOrUrl: String,
+    ): RaftRailPlaceApp? {
+        val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return null
+        val fromMobile =
+            if (build.raft.app.shell.appShellTabBarPlacesEnabled(serverFeatureFlags, cleanServerId)) {
+                mobileRailPlacesStore.usableAppOn(cleanServerId, originOrUrl)
+            } else {
+                null
+            }
+        if (fromMobile != null) return fromMobile
+        return if (build.raft.app.shell.appShellRailPlacesEnabled(serverFeatureFlags, cleanServerId)) {
+            railPlacesStore.usableAppOn(cleanServerId, originOrUrl)
+        } else {
+            null
+        }
+    }
+
+    internal fun enrichInstalledAppOriginMatch(
+        serverId: String,
+        match: build.raft.app.RaftInstalledAppOriginMatch,
+    ): build.raft.app.RaftInstalledAppOriginMatch {
+        val placeApp = usableInstalledAppPlaceOn(serverId, match.origin) ?: return match
+        val resolvedPlaceLogo =
+            placeApp.iconUrl?.let { icon ->
+                resolveAppLinkIconUrl(icon, apiEnvironmentStore.current().apiBaseUrl)
+            }
+        return match.copy(
+            appName = match.appName?.trim()?.takeIf { it.isNotEmpty() } ?: placeApp.name,
+            logoUrl = match.logoUrl?.trim()?.takeIf { it.isNotEmpty() } ?: resolvedPlaceLogo,
+            clientId = build.raft.app.shell.pickCanonicalInstalledAppClientId(placeApp.clientId, match.clientId),
+            homepageUrl = match.homepageUrl?.trim()?.takeIf { it.isNotEmpty() } ?: placeApp.homepageUrl,
+        )
+    }
+
+    internal fun installedAppOriginMatchFromPlaces(
+        serverId: String,
+        candidateOrigin: String,
+    ): build.raft.app.RaftInstalledAppOriginMatch? {
+        val placeApp = usableInstalledAppPlaceOn(serverId, candidateOrigin) ?: return null
+        val logoUrl =
+            placeApp.iconUrl?.let { icon ->
+                resolveAppLinkIconUrl(icon, apiEnvironmentStore.current().apiBaseUrl)
+            }
+        return build.raft.app.RaftInstalledAppOriginMatch(
+            origin = candidateOrigin,
+            appName = placeApp.name,
+            logoUrl = logoUrl,
+            clientId = placeApp.clientId,
+            homepageUrl = placeApp.homepageUrl,
+        )
+    }
+
+    internal fun recordOpenedInstalledApp(
+        accountId: String?,
+        serverId: String?,
+        url: String,
+        request: build.raft.app.RaftAppEntryRequest,
+    ) {
+        val resolvedAccountId = accountId?.trim()?.takeIf { it.isNotEmpty() } ?: currentInstalledAppAccountIdSync() ?: return
+        val resolvedServerId =
+            request.preferredServerId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: serverId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: runCatching { authStore.readCommittedSessionSnapshot()?.currentServerId }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return
+        val scopeOrigin =
+            build.raft.app.raftAppEntryOriginOf(request.scopeOrigin)?.takeIf { it == request.scopeOrigin }
+                ?: build.raft.app.raftAppEntryOriginOf(url)
+                ?: return
+        val placeApp = usableInstalledAppPlaceOn(resolvedServerId, scopeOrigin)
+        val cachedMatch =
+            if (installedAppOriginsCacheLazy.isInitialized()) {
+                currentInstalledAppScopeSync(resolvedServerId)?.let { appScope ->
+                    (installedAppOriginsCache.lookupSync(appScope, scopeOrigin) as? build.raft.app.RaftInstalledAppSyncLookup.Matched)?.match
+                }
+            } else {
+                null
+            }
+        build.raft.app.shell.recordOpenedInstalledAppRecentlyUsed(
+            store = mobileRecentlyUsedStore,
+            accountId = resolvedAccountId,
+            serverId = resolvedServerId,
+            url = url,
+            request = request,
+            placeApp = placeApp,
+            cachedMatch = cachedMatch,
+        )
+    }
+
     internal fun threadInstalledAppOriginResolver(
         accountId: String,
         serverId: String,
@@ -745,7 +835,15 @@ internal class RaftSharedStoreProvider private constructor(
                         environmentKey = currentInstalledAppEnvironmentKey(),
                         serverId = cleanServerId,
                     )
-                installedAppOriginsCache.lookupSync(scope, origin)
+                val cached = installedAppOriginsCache.lookupSync(scope, origin)
+                when (cached) {
+                    is build.raft.app.RaftInstalledAppSyncLookup.Matched ->
+                        cached.copy(match = enrichInstalledAppOriginMatch(cached.serverId, cached.match))
+                    else ->
+                        installedAppOriginMatchFromPlaces(cleanServerId, origin)?.let { match ->
+                            build.raft.app.RaftInstalledAppSyncLookup.Matched(match = match, serverId = cleanServerId)
+                        } ?: cached
+                }
             },
             lookupAsync = { origin ->
                 val scope =
@@ -754,7 +852,9 @@ internal class RaftSharedStoreProvider private constructor(
                         environmentKey = currentInstalledAppEnvironmentKey(),
                         serverId = cleanServerId,
                     )
-                installedAppOriginsCache.lookup(scope, origin)
+                installedAppOriginsCache.lookup(scope, origin)?.let { matched ->
+                    enrichInstalledAppOriginMatch(cleanServerId, matched)
+                } ?: installedAppOriginMatchFromPlaces(cleanServerId, origin)
             },
         )
     }

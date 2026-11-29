@@ -608,13 +608,19 @@ internal fun openThreadAppLinkAddress(
     val cardOrigin = if (card.connectUrl == null) raftAppEntryOriginOf(card.url) else null
     val addressOrigin = if (card.connectUrl == null) raftAppEntryOriginOf(address) else null
     if (cardOrigin != null && addressOrigin == cardOrigin) {
+        val matchedOrigin =
+            (lookupInstalledApp?.invoke(cardOrigin) as? RaftInstalledAppSyncLookup.Matched)
+                ?.match
+                ?.takeIf { it.origin == cardOrigin }
         openAppEntry(
             address,
             RaftAppEntryRequest(
                 scopeOrigin = cardOrigin,
-                appName = cardAppName,
+                appName = cardAppName ?: matchedOrigin?.appName,
                 preferredServerId = cleanServerId,
-                appLogoUrl = cardAppLogoUrl,
+                appLogoUrl = cardAppLogoUrl ?: matchedOrigin?.logoUrl,
+                appClientId = matchedOrigin?.clientId,
+                appHomepageUrl = matchedOrigin?.homepageUrl,
             ),
         )
         return
@@ -630,6 +636,8 @@ internal fun openThreadAppLinkAddress(
                             appName = sync.match.appName ?: cardAppName,
                             preferredServerId = cleanServerId,
                             appLogoUrl = sync.match.logoUrl ?: cardAppLogoUrl,
+                            appClientId = sync.match.clientId,
+                            appHomepageUrl = sync.match.homepageUrl,
                         ),
                     )
                     return
@@ -649,6 +657,8 @@ internal fun openThreadAppLinkAddress(
                                         appName = matched.appName ?: cardAppName,
                                         preferredServerId = cleanServerId,
                                         appLogoUrl = matched.logoUrl ?: cardAppLogoUrl,
+                                        appClientId = matched.clientId,
+                                        appHomepageUrl = matched.homepageUrl,
                                     ),
                                 )
                             } else {

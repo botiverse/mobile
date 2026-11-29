@@ -12,6 +12,7 @@ import build.raft.app.shell.MOBILE_RECENTLY_USED_MAX_ENTRIES
 import build.raft.app.shell.MOBILE_RECENTLY_USED_VISIBLE_ROWS
 import build.raft.app.shell.MobileRecentlyUsedEntry
 import build.raft.app.shell.MobileRecentlyUsedStore
+import build.raft.app.shell.RaftArtifactRecentlyUsedSessionRecorder
 import build.raft.app.shell.RecentlyUsedLinkFaviconPainterEvent
 import build.raft.app.shell.RecentlyUsedLinkFaviconState
 import build.raft.app.shell.decodeMobileRecentlyUsedEntries
@@ -25,6 +26,7 @@ import build.raft.app.shell.normalizeMobileRecentlyUsedLinkUrl
 import build.raft.app.shell.recentlyUsedLinkShowsFallbackIcon
 import build.raft.app.shell.recentlyUsedLinkShowsFaviconImage
 import build.raft.app.shell.reduceRecentlyUsedLinkFaviconState
+import build.raft.app.shell.sanitizeArtifactRecentlyUsedTitle
 import coil3.compose.AsyncImagePainter
 import build.raft.app.shell.RaftBottomTabItemPayload
 import build.raft.app.RaftLucideIconName
@@ -1183,6 +1185,176 @@ class RaftMobileRailPlacesTest {
                 hasExplicitInitialTab = true,
                 userPickedTabServerId = null,
             ),
+        )
+    }
+
+    @Test
+    fun mobileRailPlacesStoreUsableAppOnResolvesInstalledAppByOriginOnlyWhenEnabled() = runTest {
+        val stampApp = RaftRailPlaceApp(stampId, "Stamp", "/api/integration-logos/stamp.webp", "https://stamp.build/home")
+        val dataSource = FakeMobilePlacesDataSource()
+        var enabled = true
+        val store =
+            SharedMobileRailPlacesStore(
+                dataSource = dataSource,
+                scope = backgroundScope,
+                isServerEnabled = { enabled },
+            )
+        store.setAccount("acc-1")
+        store.setActiveServer("srv-1")
+        store.applySidebarOrderSnapshot(
+            serverId = "srv-1",
+            snapshot =
+                RaftMobilePlacesSnapshot(
+                    mobilePlaces = listOf(RaftRailPlace.builtIn("chat")),
+                    mobilePlacesVersion = 1,
+                    placeableApps = listOf(stampApp),
+                ),
+        )
+
+        assertEquals(stampApp, store.usableAppOn("srv-1", "https://stamp.build"))
+        assertEquals(stampApp, store.usableAppOn("srv-1", "HTTPS://STAMP.BUILD:443/pulls/42"))
+        assertNull(store.usableAppOn("srv-1", "https://other.example"))
+        assertNull(store.usableAppOn("srv-2", "https://stamp.build"))
+
+        enabled = false
+        assertNull(store.usableAppOn("srv-1", "https://stamp.build"))
+    }
+
+    @Test
+    fun artifactRecentlyUsedSessionRecorderHandlesLateTitlesPlaceholdersAndDeduplicatesImmediateOpens() {
+        val shortId = "2QthvfPeGfDnqwr7LG6itx"
+        val canonicalId = "pt_0b6f1c2e-5d4a-4c3b-9a8e-7f6d5c4b3a21"
+        val store = MobileRecentlyUsedStore()
+        val recorder = RaftArtifactRecentlyUsedSessionRecorder()
+        val placeholders = listOf("未命名的 Artifact", "Artifacts")
+
+        // Placeholder and blank titles are always rejected by sanitizeArtifactRecentlyUsedTitle.
+        listOf(null, "", "   ", "Untitled", "UNTITLED", "Untitled Artifact", "Artifacts", "未命名的 Artifact").forEach { bad ->
+            assertNull(sanitizeArtifactRecentlyUsedTitle(bad, placeholders), "Expected null for $bad")
+            assertFalse(
+                recorder.observeTitle(
+                    store = store,
+                    accountId = "acc-1",
+                    serverId = "srv-1",
+                    artifactId = shortId,
+                    rawTitle = bad,
+                    placeholderTitles = placeholders,
+                ),
+            )
+        }
+        assertEquals(emptyList(), store.recentItems("acc-1", "srv-1"))
+
+        // Bare link / null-initial-header open: once real summary title resolves, records canonical Artifact once.
+        assertTrue(
+            recorder.observeTitle(
+                store = store,
+                accountId = "acc-1",
+                serverId = "srv-1",
+                artifactId = shortId,
+                rawTitle = "  Q4 Design Spec  ",
+                placeholderTitles = placeholders,
+            ),
+        )
+        assertEquals(
+            listOf(MobileRecentlyUsedEntry.Artifact(id = canonicalId, title = "Q4 Design Spec")),
+            store.recentItems("acc-1", "srv-1"),
+        )
+
+        // Another item is opened elsewhere -> recomposing or re-observing the same Artifact title must NOT re-bump it.
+        store.recordArtifact("acc-1", "srv-1", "art-other", "Other Artifact")
+        assertFalse(
+            recorder.observeTitle(
+                store = store,
+                accountId = "acc-1",
+                serverId = "srv-1",
+                artifactId = canonicalId,
+                rawTitle = "Q4 Design Spec",
+                placeholderTitles = placeholders,
+            ),
+        )
+        assertEquals(
+            listOf("artifact:art-other", "artifact:$canonicalId"),
+            store.recentItems("acc-1", "srv-1").map { it.placeKey },
+        )
+
+        // If a fresher real title resolves in the same viewer session, updates title in place without re-bumping order.
+        assertTrue(
+            recorder.observeTitle(
+                store = store,
+                accountId = "acc-1",
+                serverId = "srv-1",
+                artifactId = canonicalId,
+                rawTitle = "Q4 Design Spec — Final",
+                placeholderTitles = placeholders,
+            ),
+        )
+        assertEquals(
+            listOf(
+                MobileRecentlyUsedEntry.Artifact(id = "art-other", title = "Other Artifact"),
+                MobileRecentlyUsedEntry.Artifact(id = canonicalId, title = "Q4 Design Spec — Final"),
+            ),
+            store.recentItems("acc-1", "srv-1"),
+        )
+
+        // Blank or placeholder title after a real title never overwrites the stored title.
+        assertFalse(
+            recorder.observeTitle(
+                store = store,
+                accountId = "acc-1",
+                serverId = "srv-1",
+                artifactId = canonicalId,
+                rawTitle = "Untitled",
+                placeholderTitles = placeholders,
+            ),
+        )
+        assertEquals(
+            "Q4 Design Spec — Final",
+            assertIs<MobileRecentlyUsedEntry.Artifact>(store.recentItems("acc-1", "srv-1")[1]).title,
+        )
+
+        // Switching to another Artifact in place within the same viewer session records the newly shown Artifact.
+        assertTrue(
+            recorder.observeTitle(
+                store = store,
+                accountId = "acc-1",
+                serverId = "srv-1",
+                artifactId = "art-switched",
+                rawTitle = "Architecture Diagram",
+                placeholderTitles = placeholders,
+            ),
+        )
+        assertEquals(
+            listOf("artifact:art-switched", "artifact:art-other", "artifact:$canonicalId"),
+            store.recentItems("acc-1", "srv-1").map { it.placeKey },
+        )
+
+        // Immediate header-title open (at tap time) + new viewer session observing the same Artifact deduplicates cleanly.
+        val immediateStore = MobileRecentlyUsedStore()
+        immediateStore.recordArtifact("acc-1", "srv-1", shortId, "Roadmap Draft")
+        val viewerRecorder = RaftArtifactRecentlyUsedSessionRecorder()
+        assertTrue(
+            viewerRecorder.observeTitle(
+                store = immediateStore,
+                accountId = "acc-1",
+                serverId = "srv-1",
+                artifactId = canonicalId,
+                rawTitle = "Roadmap Draft",
+                placeholderTitles = placeholders,
+            ),
+        )
+        assertTrue(
+            viewerRecorder.observeTitle(
+                store = immediateStore,
+                accountId = "acc-1",
+                serverId = "srv-1",
+                artifactId = canonicalId,
+                rawTitle = "Roadmap Approved",
+                placeholderTitles = placeholders,
+            ),
+        )
+        assertEquals(
+            listOf(MobileRecentlyUsedEntry.Artifact(id = canonicalId, title = "Roadmap Approved")),
+            immediateStore.recentItems("acc-1", "srv-1"),
         )
     }
 

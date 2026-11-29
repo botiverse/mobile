@@ -352,21 +352,25 @@ class RaftBrowserSignInApiTest {
             ]
             """.trimIndent()
 
-        // Active server-local app matches by exact origin and carries logoUrl.
+        // Active server-local app matches by exact origin and carries logoUrl, clientId, and homepageUrl.
         assertEquals(
             RaftInstalledAppOriginMatch(
                 origin = "https://local.example.com",
                 appName = "Local Tool",
                 logoUrl = "/api/logos/local.png",
+                clientId = "c1",
+                homepageUrl = "https://local.example.com/start",
             ),
             matchInstalledAppHomepageOrigin("https://local.example.com", clientsBody, marketplaceBody),
         )
-        // Active installed marketplace app matches by exact origin and carries logoUrl.
+        // Active installed marketplace app matches by exact origin and carries logoUrl, clientId, and homepageUrl.
         assertEquals(
             RaftInstalledAppOriginMatch(
                 origin = "https://stamp.build",
                 appName = "Stamp",
                 logoUrl = "https://api.raft.build/logos/stamp.webp",
+                clientId = "m1",
+                homepageUrl = "https://stamp.build/docs",
             ),
             matchInstalledAppHomepageOrigin("https://stamp.build", clientsBody, marketplaceBody),
         )
@@ -411,6 +415,8 @@ class RaftBrowserSignInApiTest {
                 origin = "https://local.example.com",
                 appName = "Local Tool",
                 logoUrl = "https://api.raft.build/api/logos/local.png",
+                clientId = "c1",
+                homepageUrl = "https://local.example.com/start",
             ),
             fetched.origins["https://local.example.com"],
         )
@@ -419,6 +425,8 @@ class RaftBrowserSignInApiTest {
                 origin = "https://stamp.build",
                 appName = "Stamp",
                 logoUrl = "https://api.raft.build/logos/stamp.webp",
+                clientId = "m1",
+                homepageUrl = "https://stamp.build/docs",
             ),
             api.findInstalledAppByOrigin(serverId = "srv-1", targetOrigin = "https://stamp.build"),
         )
@@ -838,6 +846,86 @@ class RaftBrowserSignInApiTest {
                 "srv-2" to RaftBrowserSignInLookupResult.Failed(traceId),
             ),
             outage.results,
+        )
+    }
+
+    @Test
+    fun installedAppOriginParsingPreservesCanonicalClientIdAndHomepageUrlAcrossClientsAndMarketplace() {
+        val localUuid = "11111111-2222-4333-8444-555555555555"
+        val stampUuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        val uuidClientOnly = "99999999-8888-4777-8666-555555555555"
+        val clientsBody =
+            """
+            [
+              {"id":"$localUuid","clientId":"local-tool","name":"Local Tool","homepageUrl":"  https://local.example.com/start  ","logoUrl":"/api/logos/local.png","installStatus":null},
+              {"clientId":"slug-only-app","name":"Slug Only","homepageUrl":"https://slug.example.com/home","installStatus":null},
+              {"id":"row-1","clientId":"$uuidClientOnly","name":"Uuid In ClientId","homepageUrl":"https://uuid-client.example.com/app","installStatus":null}
+            ]
+            """.trimIndent()
+        val marketplaceBody =
+            """
+            [
+              {"id":"$stampUuid","clientId":"stamp","name":"Stamp","homepageUrl":"https://stamp.build/home","logoUrl":"/api/integration-logos/stamp.webp","installationId":"inst-1","installStatus":"active"},
+              {"clientId":"market-slug","name":"Market Slug","homepageUrl":"https://market-slug.example.com/dashboard","installationId":"inst-2","installStatus":"active"}
+            ]
+            """.trimIndent()
+
+        val origins =
+            parseInstalledAppHomepageOrigins(
+                clientsBody = clientsBody,
+                marketplaceBody = marketplaceBody,
+                resolveLogoUrl = { logo -> if (logo.startsWith("/")) "https://api.raft.build$logo" else logo },
+            )
+
+        assertEquals(
+            RaftInstalledAppOriginMatch(
+                origin = "https://local.example.com",
+                appName = "Local Tool",
+                logoUrl = "https://api.raft.build/api/logos/local.png",
+                clientId = localUuid,
+                homepageUrl = "https://local.example.com/start",
+            ),
+            origins["https://local.example.com"],
+        )
+        assertEquals(
+            RaftInstalledAppOriginMatch(
+                origin = "https://slug.example.com",
+                appName = "Slug Only",
+                logoUrl = null,
+                clientId = "slug-only-app",
+                homepageUrl = "https://slug.example.com/home",
+            ),
+            origins["https://slug.example.com"],
+        )
+        assertEquals(
+            RaftInstalledAppOriginMatch(
+                origin = "https://uuid-client.example.com",
+                appName = "Uuid In ClientId",
+                logoUrl = null,
+                clientId = uuidClientOnly,
+                homepageUrl = "https://uuid-client.example.com/app",
+            ),
+            origins["https://uuid-client.example.com"],
+        )
+        assertEquals(
+            RaftInstalledAppOriginMatch(
+                origin = "https://stamp.build",
+                appName = "Stamp",
+                logoUrl = "https://api.raft.build/api/integration-logos/stamp.webp",
+                clientId = stampUuid,
+                homepageUrl = "https://stamp.build/home",
+            ),
+            origins["https://stamp.build"],
+        )
+        assertEquals(
+            RaftInstalledAppOriginMatch(
+                origin = "https://market-slug.example.com",
+                appName = "Market Slug",
+                logoUrl = null,
+                clientId = "market-slug",
+                homepageUrl = "https://market-slug.example.com/dashboard",
+            ),
+            origins["https://market-slug.example.com"],
         )
     }
 }

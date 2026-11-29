@@ -237,6 +237,8 @@ internal fun rememberRaftServerMenuMobilePlacesConfig(
                                 appName = entry.name,
                                 preferredServerId = serverId,
                                 appLogoUrl = resolveAppIconUrl(entry.iconUrl),
+                                appClientId = entry.clientId,
+                                appHomepageUrl = entry.homepageUrl,
                             ),
                         )
                     } else {

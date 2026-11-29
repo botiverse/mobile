@@ -148,12 +148,39 @@ private data class RaftBrowserSignInErrorWireDto(
 @Serializable
 private data class RaftInstalledAppWireDto(
     val id: String? = null,
+    val clientId: String? = null,
     val name: String? = null,
     val homepageUrl: String? = null,
     val logoUrl: String? = null,
     val installationId: String? = null,
     val installStatus: String? = null,
 )
+
+private val RAFT_INSTALLED_APP_UUID_REGEX =
+    Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", RegexOption.IGNORE_CASE)
+
+/**
+ * Picks the canonical App client ID from an `integrations/clients` or `integrations/marketplace`
+ * row: prefers the OAuth client row UUID (`id`, matching `placeableApps[].clientId` and
+ * `app:<uuid>`), falling back to `clientId` when `id` is absent (or when `clientId` is a UUID
+ * while `id` is not).
+ */
+internal fun resolveInstalledAppCanonicalClientId(
+    id: String?,
+    clientId: String?,
+): String? {
+    val cleanId = id?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanClientId = clientId?.trim()?.takeIf { it.isNotEmpty() }
+    return when {
+        cleanId != null && cleanClientId != null ->
+            if (!RAFT_INSTALLED_APP_UUID_REGEX.matches(cleanId) && RAFT_INSTALLED_APP_UUID_REGEX.matches(cleanClientId)) {
+                cleanClientId
+            } else {
+                cleanId
+            }
+        else -> cleanId ?: cleanClientId
+    }
+}
 
 /** One Server's verified scope-validation summary from `GET oauth/clients/lookup`. */
 internal data class RaftBrowserSignInScopeValidation(
@@ -265,6 +292,8 @@ internal data class RaftInstalledAppOriginMatch(
     val origin: String,
     val appName: String?,
     val logoUrl: String? = null,
+    val clientId: String? = null,
+    val homepageUrl: String? = null,
 )
 
 /**
@@ -873,26 +902,32 @@ internal fun parseInstalledAppHomepageOrigins(
     val ownClients = decodeInstalledAppList(clientsBody)
     for (app in ownClients) {
         if (app.installStatus == "suspended") continue
-        val origin = app.homepageUrl?.let(::raftAppEntryOriginOf) ?: continue
+        val homepageUrl = app.homepageUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val origin = homepageUrl?.let(::raftAppEntryOriginOf) ?: continue
         if (origin !in result) {
             result[origin] =
                 RaftInstalledAppOriginMatch(
                     origin = origin,
                     appName = app.name?.trim()?.takeIf { it.isNotEmpty() },
                     logoUrl = app.logoUrl?.trim()?.takeIf { it.isNotEmpty() }?.let(resolveLogoUrl)?.trim()?.takeIf { it.isNotEmpty() },
+                    clientId = resolveInstalledAppCanonicalClientId(app.id, app.clientId),
+                    homepageUrl = homepageUrl,
                 )
         }
     }
     val marketplaceClients = decodeInstalledAppList(marketplaceBody)
     for (app in marketplaceClients) {
         if (app.installationId.isNullOrBlank() || app.installStatus == "suspended") continue
-        val origin = app.homepageUrl?.let(::raftAppEntryOriginOf) ?: continue
+        val homepageUrl = app.homepageUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val origin = homepageUrl?.let(::raftAppEntryOriginOf) ?: continue
         if (origin !in result) {
             result[origin] =
                 RaftInstalledAppOriginMatch(
                     origin = origin,
                     appName = app.name?.trim()?.takeIf { it.isNotEmpty() },
                     logoUrl = app.logoUrl?.trim()?.takeIf { it.isNotEmpty() }?.let(resolveLogoUrl)?.trim()?.takeIf { it.isNotEmpty() },
+                    clientId = resolveInstalledAppCanonicalClientId(app.id, app.clientId),
+                    homepageUrl = homepageUrl,
                 )
         }
     }

@@ -513,6 +513,20 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
         return snapshot.placeableApps.firstOrNull { it.clientId.lowercase() == target }
     }
 
+    /**
+     * The usable App on [serverId] (from `placeableApps` or `mobilePlaces`) whose homepage is on
+     * [url]'s origin, or null (`#proj-mobile:#452`).
+     */
+    fun usableAppOn(serverId: String, url: String): RaftRailPlaceApp? {
+        if (!isServerEnabled(serverId)) return null
+        val origin = raftRailPlaceOriginOf(url) ?: return null
+        val snapshot = mutableState.value.byServer[serverId]?.snapshot ?: return null
+        return snapshot.placeableApps.firstOrNull { app -> raftRailPlaceOriginOf(app.homepageUrl) == origin }
+            ?: snapshot.mobilePlaces.firstNotNullOfOrNull { place ->
+                place.app?.takeIf { app -> raftRailPlaceOriginOf(app.homepageUrl) == origin }
+            }
+    }
+
     fun reloadAsync(serverId: String) {
         if (!isServerEnabled(serverId)) return
         scope.launch { reload(serverId) }
