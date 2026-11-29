@@ -363,6 +363,7 @@ class ThreadImeFrameRecompositionTest {
         runRobolectricComposeUiTest {
             val probe = ThreadImeFrameRecompositionProbe()
             var parentTick by mutableIntStateOf(0)
+            var parentHostCompositions = 0
             val payload =
                 RaftThreadScreenPayload(
                     instanceId = "skip-${pointerInput.name}",
@@ -377,7 +378,7 @@ class ThreadImeFrameRecompositionTest {
                 )
 
             setContent {
-                val tick = parentTick
+                val activity = remember(livePager) { RaftPageActivity(livePager) }
                 val renderConfig = remember(payload) { payload.toThreadTimelineRenderConfig() }
                 val timelineSlice = remember(payload) { payload.toThreadTimelineSlice() }
                 val linkedTasksProjection = remember { ThreadLinkedTasksProjection(authoritative = true, lookup = emptyMap()) }
@@ -387,36 +388,37 @@ class ThreadImeFrameRecompositionTest {
                 val stableOnJumpToLatest: suspend () -> ThreadLatestJumpOutcome =
                     remember { { ThreadLatestJumpOutcome.Landed } }
                 CompositionLocalProvider(
-                    LocalActivity provides RaftPageActivity(livePager),
+                    LocalActivity provides activity,
                     LocalThreadReverseLayout provides true,
                     LocalThreadImeFrameRecompositionProbe provides probe,
                 ) {
                     RaftTheme(appearance = RaftAppearance.Light, pointerInput = pointerInput) {
                         Box(Modifier.fillMaxSize()) {
-                            // Read `tick` in this parent scope to force parent recomposition while
-                            // passing structurally equal inputs & callbacks into ThreadMessagesList.
-                            @Suppress("UNUSED_VARIABLE")
-                            val forceParentRecomposition = tick
-                            ThreadMessagesList(
-                                threadInstanceKey = payload.instanceId,
-                                routeActive = true,
-                                hostForeground = true,
-                                renderConfig = renderConfig,
-                                messageBodyTextStyle = TextStyle.Default,
-                                timelineSlice = timelineSlice,
-                                replyMetadataByParentId = emptyMap(),
-                                activeReplyDraftParentMessageIds = emptySet(),
-                                composerKeyboardInsetDp = 0f,
-                                linkedTasksProjection = linkedTasksProjection,
-                                highlightedMentions = emptySet(),
-                                onThreadEvent = stableHandler,
-                                onLoadNewer = stableOnLoadNewer,
-                                onJumpToLatest = stableOnJumpToLatest,
-                                onOpenMember = {},
-                                onMentionAuthor = {},
-                                onOpenMarkdownTag = { _, _ -> },
-                                onOpenMarkdownUrl = {},
-                            )
+                            RecomposeTriggerHost(readTick = { parentTick }) { tick ->
+                                @Suppress("UNUSED_VARIABLE")
+                                val activeTick = tick
+                                parentHostCompositions += 1
+                                ThreadMessagesList(
+                                    threadInstanceKey = payload.instanceId,
+                                    routeActive = true,
+                                    hostForeground = true,
+                                    renderConfig = renderConfig,
+                                    messageBodyTextStyle = TextStyle.Default,
+                                    timelineSlice = timelineSlice,
+                                    replyMetadataByParentId = emptyMap(),
+                                    activeReplyDraftParentMessageIds = emptySet(),
+                                    composerKeyboardInsetDp = 0f,
+                                    linkedTasksProjection = linkedTasksProjection,
+                                    highlightedMentions = emptySet(),
+                                    onThreadEvent = stableHandler,
+                                    onLoadNewer = stableOnLoadNewer,
+                                    onJumpToLatest = stableOnJumpToLatest,
+                                    onOpenMember = {},
+                                    onMentionAuthor = {},
+                                    onOpenMarkdownTag = { _, _ -> },
+                                    onOpenMarkdownUrl = {},
+                                )
+                            }
                         }
                     }
                 }
@@ -430,12 +432,18 @@ class ThreadImeFrameRecompositionTest {
                 "Expected ThreadMessageCardContent to mount for $pointerInput",
             )
             probe.reset()
+            val parentCompositionsBefore = parentHostCompositions
 
             repeat(10) {
                 runOnIdle { parentTick += 1 }
                 waitForIdle()
             }
 
+            assertEquals(
+                10,
+                parentHostCompositions - parentCompositionsBefore,
+                "Parent host must have actually recomposed 10 times",
+            )
             assertEquals(
                 0,
                 probe.messagesListRecompositions[payload.instanceId] ?: 0,
@@ -452,56 +460,61 @@ class ThreadImeFrameRecompositionTest {
         runRobolectricComposeUiTest {
             val probe = ThreadImeFrameRecompositionProbe()
             var parentTick by mutableIntStateOf(0)
+            var parentHostCompositions = 0
             val message = longMarkdownMessages(prefix = "card-${pointerInput.name}", count = 1).single()
 
             setContent {
-                val tick = parentTick
+                val activity = remember(livePager) { RaftPageActivity(livePager) }
                 CompositionLocalProvider(
-                    LocalActivity provides RaftPageActivity(livePager),
+                    LocalActivity provides activity,
                     LocalThreadImeFrameRecompositionProbe provides probe,
                 ) {
                     RaftTheme(appearance = RaftAppearance.Light, pointerInput = pointerInput) {
                         Box(Modifier.fillMaxSize()) {
-                            @Suppress("UNUSED_VARIABLE")
-                            val forceParentRecomposition = tick
-                            // Construct a fresh String key and inline hoverToolbar on every parent
-                            // recomposition — exactly as ThreadMessagesListItems does — to prove
-                            // ThreadMessageCardCallbacks, ThreadMessageHoverToolbarActions, and
-                            // longPressGestureInstanceKey: String all preserve Strong Skipping.
-                            val freshGestureKey = buildString { append("thread-page:"); append(message.id) }
-                            val hoverToolbar =
-                                if (pointerInput == RaftPointerInput.Fine) {
-                                    ThreadMessageHoverToolbarActions(
-                                        reaction = true,
-                                        reply = true,
-                                        quote = true,
-                                        forward = true,
-                                        save = true,
-                                        saved = false,
-                                        more = true,
-                                        onShowReactions = {},
-                                        onQuote = {},
-                                        onForward = {},
-                                        onToggleSave = {},
-                                    )
-                                } else {
-                                    null
-                                }
-                            ThreadMessageCard(
-                                message = message,
-                                messageBodyTextStyle = TextStyle.Default,
-                                onShowActions = {},
-                                onOpenMember = {},
-                                onOpenThread = {},
-                                onOpenTask = {},
-                                onOpenTaskStatusMenu = {},
-                                onToggleReaction = {},
-                                onOpenAttachment = {},
-                                onOpenMarkdownTag = { _, _ -> },
-                                onOpenMarkdownUrl = {},
-                                longPressGestureInstanceKey = freshGestureKey,
-                                hoverToolbar = hoverToolbar,
-                            )
+                            RecomposeTriggerHost(readTick = { parentTick }) { tick ->
+                                @Suppress("UNUSED_VARIABLE")
+                                val activeTick = tick
+                                parentHostCompositions += 1
+                                // Construct a fresh String key and inline hoverToolbar on every parent
+                                // recomposition — exactly as ThreadMessagesListItems does — to prove
+                                // ThreadMessageCardData, ThreadMessageCardCallbacks,
+                                // ThreadMessageHoverToolbarActions, and longPressGestureInstanceKey: String
+                                // all preserve Strong Skipping.
+                                val freshGestureKey = buildString { append("thread-page:"); append(message.id) }
+                                val hoverToolbar =
+                                    if (pointerInput == RaftPointerInput.Fine) {
+                                        ThreadMessageHoverToolbarActions(
+                                            reaction = true,
+                                            reply = true,
+                                            quote = true,
+                                            forward = true,
+                                            save = true,
+                                            saved = false,
+                                            more = true,
+                                            onShowReactions = {},
+                                            onQuote = {},
+                                            onForward = {},
+                                            onToggleSave = {},
+                                        )
+                                    } else {
+                                        null
+                                    }
+                                ThreadMessageCard(
+                                    message = message,
+                                    messageBodyTextStyle = TextStyle.Default,
+                                    onShowActions = {},
+                                    onOpenMember = {},
+                                    onOpenThread = {},
+                                    onOpenTask = {},
+                                    onOpenTaskStatusMenu = {},
+                                    onToggleReaction = {},
+                                    onOpenAttachment = {},
+                                    onOpenMarkdownTag = { _, _ -> },
+                                    onOpenMarkdownUrl = {},
+                                    longPressGestureInstanceKey = freshGestureKey,
+                                    hoverToolbar = hoverToolbar,
+                                )
+                            }
                         }
                     }
                 }
@@ -510,6 +523,7 @@ class ThreadImeFrameRecompositionTest {
 
             assertEquals(1, probe.messageCardRecompositions[message.id] ?: 0)
             probe.reset()
+            val parentCompositionsBefore = parentHostCompositions
 
             repeat(10) {
                 runOnIdle { parentTick += 1 }
@@ -517,11 +531,24 @@ class ThreadImeFrameRecompositionTest {
             }
 
             assertEquals(
+                10,
+                parentHostCompositions - parentCompositionsBefore,
+                "Parent host must have actually recomposed 10 times",
+            )
+            assertEquals(
                 0,
                 probe.messageCardRecompositions[message.id] ?: 0,
                 "ThreadMessageCardContent must skip on $pointerInput with inline hoverToolbar and fresh String key",
             )
         }
+
+    @Composable
+    private fun RecomposeTriggerHost(
+        readTick: () -> Int,
+        content: @Composable (Int) -> Unit,
+    ) {
+        content(readTick())
+    }
 
     @Composable
     private fun ThreadPageStackFixture(
