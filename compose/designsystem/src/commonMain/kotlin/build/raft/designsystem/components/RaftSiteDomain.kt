@@ -1,18 +1,31 @@
 package build.raft.designsystem.components
 
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.text.forCjkLineBox
+import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
 
 /**
@@ -93,27 +106,41 @@ fun RaftSiteDomain(
         )
         return
     }
+    // Skia path: measure in layout (not BoxWithConstraints, whose subcomposition throws under the
+    // intrinsic sizing a menu or table asks for) and draw the kept end.
+    val ink =
+        when {
+            color.isSpecified -> color
+            lineStyle.color.isSpecified -> lineStyle.color
+            else -> LocalRaftContentColor.current
+        }
+    val drawStyle = lineStyle.merge(TextStyle(color = ink)).forCjkLineBox(host)
     val measurer = rememberTextMeasurer()
-    BoxWithConstraints(modifier.clearAndSetSemantics { text = AnnotatedString(host) }) {
-        val room = constraints.maxWidth
-        val bounded = constraints.hasBoundedWidth
-        val shown =
-            remember(host, lineStyle, room, bounded, measurer) {
-                if (!bounded) {
-                    host
-                } else {
-                    raftStartEllipsized(host) {
-                        measurer.measure(it, lineStyle, maxLines = 1, softWrap = false).size.width <= room
+    val shown = remember { RaftSiteDomainLine() }
+    Box(
+        modifier
+            .clearAndSetSemantics { text = AnnotatedString(host) }
+            .layout { measurable, constraints ->
+                fun measure(line: String) = measurer.measure(line, drawStyle, maxLines = 1, softWrap = false)
+                val room = constraints.maxWidth
+                val line =
+                    if (!constraints.hasBoundedWidth) {
+                        host
+                    } else {
+                        raftStartEllipsized(host) { measure(it).size.width <= room }
                     }
-                }
-            }
-        RaftText(
-            text = shown,
-            style = lineStyle,
-            color = color,
-            maxLines = RaftSiteDomainSpec.MAX_LINES,
-            softWrap = RaftSiteDomainSpec.SOFT_WRAP,
-            overflow = TextOverflow.Clip,
-        )
-    }
+                val result = measure(line)
+                shown.result = result
+                val placeable = measurable.measure(Constraints.fixed(0, 0))
+                layout(
+                    constraints.constrainWidth(result.size.width),
+                    constraints.constrainHeight(result.size.height),
+                ) { placeable.place(0, 0) }
+            }.drawBehind { shown.result?.let { drawText(it) } },
+    )
+}
+
+/** The line [RaftSiteDomain] measured last; state, so a new line redraws even at the same size. */
+private class RaftSiteDomainLine {
+    var result: TextLayoutResult? by mutableStateOf(null)
 }
