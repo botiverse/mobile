@@ -20,6 +20,9 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from scripts.mobile_perf import (  # noqa: E402
+    FIXED_BUDGET_60HZ_MS,
+    FIXED_BUDGET_120HZ_MS,
+    FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
     MOBILE_DIAGNOSE_RUNS_COLUMNS,
     MOBILE_RUNS_COLUMNS,
     SCENARIOS,
@@ -103,6 +106,7 @@ def _make_ab_row(
     calibration_injected_ms: float | None = None,
     run_kind: str = "ab",
     ab_session_id: str | None = "ab-20261128-test",
+    segments: dict | None = None,
     extra: dict | None = None,
 ) -> dict:
     is_ios = project == "raft-ios"
@@ -144,7 +148,11 @@ def _make_ab_row(
         slow_frame_ratio=eff_sfr,
         hitch_ms_per_s=hitch_ms_per_s,
         mem_peak_mb=300.0,
-        segments={"cache_rows_shown_ms": 200, "network_applied_ms": 420},
+        segments=(
+            dict(segments)
+            if segments is not None
+            else {"cache_rows_shown_ms": 200, "network_applied_ms": 420}
+        ),
         extra=extra or {},
     )
 
@@ -334,8 +342,65 @@ class TestSchemaContract(unittest.TestCase):
             self.assertEqual(validate_jsonl_file(path, "run"), [])
 
 
+    def test_validates_fixed_budget_slow_frame_segment_invariants(self) -> None:
+        self.assertAlmostEqual(FIXED_BUDGET_120HZ_MS, 1000.0 / 120.0, places=9)
+        self.assertAlmostEqual(FIXED_BUDGET_60HZ_MS, 1000.0 / 60.0, places=9)
+
+        # Valid fixed-budget metrics pass on both run and diagnose rows.
+        ok_row = _make_ab_row(
+            samples=100,
+            segments={
+                "frame_count": 100,
+                "slow_frames_gt_8_3ms_count": 40,
+                "slow_frames_gt_8_3ms_ratio": 0.4,
+                "slow_frames_gt_16_7ms_count": 15,
+                "slow_frames_gt_16_7ms_ratio": 0.15,
+            },
+        )
+        self.assertEqual(validate_run_row(ok_row), [])
+
+        # Monotonicity violation (gt_16_7 > gt_8_3) rejected.
+        bad_mono_count = _make_ab_row(
+            samples=100,
+            segments={
+                "slow_frames_gt_8_3ms_count": 10,
+                "slow_frames_gt_16_7ms_count": 12,
+            },
+        )
+        self.assertTrue(any("slow_frames_gt_16_7ms_count" in e for e in validate_run_row(bad_mono_count)))
+
+        bad_mono_ratio = _make_ab_row(
+            samples=100,
+            segments={
+                "slow_frames_gt_8_3ms_ratio": 0.1,
+                "slow_frames_gt_16_7ms_ratio": 0.2,
+            },
+        )
+        self.assertTrue(any("slow_frames_gt_16_7ms_ratio" in e for e in validate_run_row(bad_mono_ratio)))
+
+        # Out-of-bounds count (> samples, negative, bool) or ratio (> 1.0, < 0.0) rejected.
+        bad_exceed = _make_ab_row(samples=50, segments={"slow_frames_gt_8_3ms_count": 51})
+        self.assertTrue(any("must be <= samples" in e for e in validate_run_row(bad_exceed)))
+
+        bad_ratio = _make_ab_row(samples=50, segments={"slow_frames_gt_8_3ms_ratio": 1.2})
+        self.assertTrue(any("[0.0, 1.0]" in e for e in validate_run_row(bad_ratio)))
+
+        bad_bool = _make_ab_row(samples=50, segments={"slow_frames_gt_8_3ms_count": True})
+        self.assertTrue(any("non-negative integer" in e for e in validate_run_row(bad_bool)))
+
+        # Zero-sample row MUST omit fixed-budget keys (never fabricate 0).
+        bad_zero = _make_ab_row(
+            samples=0,
+            valid=False,
+            segments={"slow_frames_gt_8_3ms_count": 0, "slow_frames_gt_8_3ms_ratio": 0.0},
+        )
+        zero_errs = validate_run_row(bad_zero)
+        self.assertTrue(any("slow_frames_gt_8_3ms_count" in e and "samples == 0" in e for e in zero_errs))
+        self.assertTrue(any("slow_frames_gt_8_3ms_ratio" in e and "samples == 0" in e for e in zero_errs))
+
+
 class TestScenariosRegistry(unittest.TestCase):
-    def test_seven_registered_scenarios_on_mobile_bench_v1(self) -> None:
+    def test_eight_registered_scenarios_on_mobile_bench_v1(self) -> None:
         expected_segments = {
             "cold_start": (
                 "process_init_ms",
@@ -351,6 +416,13 @@ class TestScenariosRegistry(unittest.TestCase):
                 "frame_count",
             ),
             "thread_scroll_ime": (
+                "ui_thread_ms",
+                "recompose_ms",
+                "render_thread_or_metal_ms",
+                "ime_settle_ms",
+                "frame_count",
+            ),
+            "thread_reply_ime_toggle": (
                 "ui_thread_ms",
                 "recompose_ms",
                 "render_thread_or_metal_ms",
@@ -399,22 +471,36 @@ class TestScenariosRegistry(unittest.TestCase):
             self.assertIn(spec.calibration_metric, MOBILE_RUNS_COLUMNS)
             self.assertIn(spec.ios_calibration_metric, MOBILE_RUNS_COLUMNS)
             self.assertEqual(spec.required_segments, expected_segments[spec.name])
+            for fb_key in FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS:
+                self.assertIn(fb_key, spec.optional_segments)
             for seg in spec.required_segments + spec.optional_segments:
                 self.assertTrue(seg.endswith(SEGMENT_UNIT_SUFFIXES), f"{spec.name}: {seg}")
 
-        # Per-scenario calibration configs: 6 latency_ms + thread_scroll_ime slow_frames.
+        # Per-scenario calibration configs: 6 latency_ms + 2 slow_frames (thread_scroll_ime & thread_reply_ime_toggle).
         self.assertEqual(scenarios.get_calibration_config("cold_start"), ("latency_ms", "ttfd_ms"))
         self.assertEqual(scenarios.get_calibration_config("cold_start", project="raft-ios"), ("latency_ms", "ttfd_ms"))
         for sc_name in ("channel_switch", "composer_first_char", "webview_open", "thread_open", "foreground_resume"):
             self.assertEqual(scenarios.get_calibration_config(sc_name), ("latency_ms", "duration_ms"))
-        self.assertEqual(
-            scenarios.get_calibration_config("thread_scroll_ime", project="raft-android"),
-            ("slow_frames", "slow_frame_ratio"),
-        )
-        self.assertEqual(
-            scenarios.get_calibration_config("thread_scroll_ime", project="raft-ios"),
-            ("slow_frames", "hitch_ms_per_s"),
-        )
+        for sc_name in ("thread_scroll_ime", "thread_reply_ime_toggle"):
+            self.assertEqual(
+                scenarios.get_calibration_config(sc_name, project="raft-android"),
+                ("slow_frames", "slow_frame_ratio"),
+            )
+            self.assertEqual(
+                scenarios.get_calibration_config(sc_name, project="raft-ios"),
+                ("slow_frames", "hitch_ms_per_s"),
+            )
+
+        # Verify 2-layer stacked navigation metadata on thread_reply_ime_toggle.
+        reply_ime = scenarios.get_scenario("thread_reply_ime_toggle")
+        self.assertEqual(reply_ime.android_capture["stack_depth"], 2)
+        self.assertEqual(reply_ime.android_capture["navigation_path"], ("AppShell", "Channel", "ThreadReply"))
+        self.assertEqual(reply_ime.android_capture["ime_toggle_count"], 6)
+        self.assertIn("ime_animation_end", reply_ime.android_capture["logcat_filter"])
+        self.assertIn("ime_animation_elapsed_p50_ms", reply_ime.optional_segments)
+        self.assertIn("compose_recomp_count", reply_ime.optional_segments)
+        self.assertEqual(reply_ime.ios_capture["stack_depth"], 2)
+        self.assertEqual(reply_ime.ios_capture["navigation_path"], ("AppShell", "Channel", "ThreadReply"))
 
 
 class TestAndroidPerfettoAndFallback(unittest.TestCase):
@@ -1002,6 +1088,249 @@ class TestAndroidPerfettoAndFallback(unittest.TestCase):
         self.assertFalse(run_hot_start["valid"])
         self.assertEqual(run_hot_start["extra"]["thermal_invalid_reason"], "thermal_start=severe")
 
+    def test_fixed_budget_slow_frames_perfetto_profiledata_histogram_and_omission(self) -> None:
+        # 1. Exact PROFILEDATA boundary checks at 90Hz:
+        #    8.333ms (<= 8.3333ms), 8.334ms (> 8.3333ms), 16.666ms (<= 16.6667ms),
+        #    16.667ms (> 16.6667ms), 30.0ms (> 16.6667ms).
+        base_ns = 1_000_000_000_000
+        durs_ns = [8_333_000, 8_334_000, 16_666_000, 16_667_000, 30_000_000]
+        pd_rows = ["Flags,IntendedVsync,Vsync,FrameCompleted"]
+        for i, dur_ns in enumerate(durs_ns):
+            iv = base_ns + i * 20_000_000
+            pd_rows.append(f"0,{iv},{iv},{iv + dur_ns}")
+        gfx_pd = "---PROFILEDATA---\n" + "\n".join(pd_rows) + "\n---PROFILEDATA---\n"
+        run_pd, diag_pd = android_perfetto.parse_android_capture(
+            run_id="and-fb-pd",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.32.0",
+            app_build="13200010",
+            build_type="release-profileable",
+            scenario="thread_reply_ime_toggle",
+            device_id="xiaomi-120",
+            device_model="Xiaomi 14",
+            os_version="android-14",
+            refresh_hz=90.0,
+            gfxinfo_text=gfx_pd,
+            taken_at="2026-11-29T06:00:00Z",
+        )
+        self.assertEqual(validate_run_row(run_pd), [])
+        self.assertEqual(validate_diagnose_row(diag_pd), [])
+        self.assertEqual(run_pd["segments"]["slow_frames_gt_8_3ms_count"], 4)
+        self.assertAlmostEqual(run_pd["segments"]["slow_frames_gt_8_3ms_ratio"], 0.8, places=6)
+        self.assertEqual(run_pd["segments"]["slow_frames_gt_16_7ms_count"], 2)
+        self.assertAlmostEqual(run_pd["segments"]["slow_frames_gt_16_7ms_ratio"], 0.4, places=6)
+        self.assertEqual(run_pd["extra"]["fixed_budget_slow_frames_source"], "gfxinfo_profiledata")
+        self.assertEqual(diag_pd["segments"]["slow_frames_gt_8_3ms_count"], 4)
+
+        # 2. Perfetto on 15Hz virtual display (budget 66.67ms): refresh-rate-aware slow_frame_ratio is 0.0,
+        #    while fixed-budget metrics still catch 12ms/18ms/25ms frames and compose_recomp propagates to segments.
+        frame_csv_15hz = (
+            "frame_token,dur_ms,expected_dur_ms,jank_type,is_jank\n"
+            "1,6.0,66.666667,Unknown Jank,1\n"
+            "2,12.0,66.666667,Unknown Jank,1\n"
+            "3,18.0,66.666667,Unknown Jank,1\n"
+            "4,25.0,66.666667,Unknown Jank,1\n"
+        )
+        recomp_csv = "recomp_count,total_ms\n590,512.4\n"
+        cpu_csv = "thread_role,cpu_ms\nmain,1030.5\nRenderThread,210.25\n"
+        run_15hz, diag_15hz = android_perfetto.parse_android_capture(
+            run_id="and-fb-15hz",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.32.0",
+            app_build="13200010",
+            build_type="release-profileable",
+            scenario="thread_reply_ime_toggle",
+            device_id="instabox-15",
+            device_model="InstaBox Android 14",
+            os_version="android-14",
+            refresh_hz=15.0,
+            perfetto_frame_timeline=frame_csv_15hz,
+            perfetto_compose_recomp=recomp_csv,
+            perfetto_thread_cpu=cpu_csv,
+            taken_at="2026-11-29T06:01:00Z",
+        )
+        self.assertEqual(validate_run_row(run_15hz), [])
+        self.assertEqual(validate_diagnose_row(diag_15hz), [])
+        self.assertEqual(run_15hz["slow_frame_ratio"], 0.0)
+        self.assertEqual(diag_15hz["slow_frame_count"], 0)
+        self.assertEqual(run_15hz["segments"]["slow_frames_gt_8_3ms_count"], 3)
+        self.assertAlmostEqual(run_15hz["segments"]["slow_frames_gt_8_3ms_ratio"], 0.75, places=6)
+        self.assertEqual(run_15hz["segments"]["slow_frames_gt_16_7ms_count"], 2)
+        self.assertAlmostEqual(run_15hz["segments"]["slow_frames_gt_16_7ms_ratio"], 0.5, places=6)
+        self.assertEqual(run_15hz["extra"]["fixed_budget_slow_frames_source"], "perfetto")
+        self.assertEqual(run_15hz["segments"]["compose_recomp_count"], 590)
+        self.assertAlmostEqual(run_15hz["segments"]["recompose_ms"], 512.4, places=2)
+        self.assertAlmostEqual(run_15hz["segments"]["ui_thread_ms"], 1030.5, places=2)
+        self.assertAlmostEqual(run_15hz["segments"]["render_thread_or_metal_ms"], 210.25, places=2)
+        self.assertEqual(diag_15hz["compose_recomp_count"], 590)
+
+        # 3. Truncated PROFILEDATA WITH HISTOGRAM uses full-window HISTOGRAM for fixed budgets.
+        gfx_trunc_hist = (
+            "Total frames rendered: 200\n"
+            "Janky frames: 12 (6.00%)\n"
+            "50th percentile: 10ms\n"
+            "95th percentile: 24ms\n"
+            "99th percentile: 38ms\n"
+            "HISTOGRAM: 5ms=40 7ms=40 10ms=50 15ms=30 18ms=25 25ms=15\n"
+            + gfx_pd
+        )
+        run_hist, diag_hist = android_perfetto.parse_android_capture(
+            run_id="and-fb-hist",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.32.0",
+            app_build="13200010",
+            build_type="release-profileable",
+            scenario="thread_reply_ime_toggle",
+            device_id="xiaomi-120",
+            device_model="Xiaomi 14",
+            os_version="android-14",
+            refresh_hz=120.0,
+            gfxinfo_text=gfx_trunc_hist,
+            taken_at="2026-11-29T06:02:00Z",
+        )
+        self.assertEqual(validate_run_row(run_hist), [])
+        self.assertTrue(run_hist["extra"]["gfxinfo_profiledata_truncated"])
+        self.assertEqual(run_hist["segments"]["slow_frames_gt_8_3ms_count"], 120)
+        self.assertAlmostEqual(run_hist["segments"]["slow_frames_gt_8_3ms_ratio"], 0.6, places=6)
+        self.assertEqual(run_hist["segments"]["slow_frames_gt_16_7ms_count"], 40)
+        self.assertAlmostEqual(run_hist["segments"]["slow_frames_gt_16_7ms_ratio"], 0.2, places=6)
+        self.assertEqual(run_hist["extra"]["fixed_budget_slow_frames_source"], "gfxinfo_histogram")
+        self.assertIsNone(diag_hist["worst_frame_ms"])
+
+        # Smooth fast HISTOGRAM observes 0 slow frames truthfully (not fabricated).
+        gfx_fast_hist = (
+            "Total frames rendered: 50\n"
+            "Janky frames: 0 (0.00%)\n"
+            "50th percentile: 5ms\n"
+            "95th percentile: 7ms\n"
+            "99th percentile: 7ms\n"
+            "HISTOGRAM: 5ms=30 6ms=15 7ms=5\n"
+        )
+        run_fast, _ = android_perfetto.parse_android_capture(
+            run_id="and-fb-fast",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.32.0",
+            app_build="13200010",
+            build_type="release-profileable",
+            scenario="thread_reply_ime_toggle",
+            device_id="xiaomi-120",
+            device_model="Xiaomi 14",
+            os_version="android-14",
+            refresh_hz=120.0,
+            gfxinfo_text=gfx_fast_hist,
+            taken_at="2026-11-29T06:02:30Z",
+        )
+        self.assertEqual(run_fast["segments"]["slow_frames_gt_8_3ms_count"], 0)
+        self.assertEqual(run_fast["segments"]["slow_frames_gt_8_3ms_ratio"], 0.0)
+        self.assertEqual(run_fast["segments"]["slow_frames_gt_16_7ms_count"], 0)
+        self.assertEqual(run_fast["segments"]["slow_frames_gt_16_7ms_ratio"], 0.0)
+        self.assertEqual(run_fast["extra"]["fixed_budget_slow_frames_source"], "gfxinfo_histogram")
+
+        # 4. Summary-only WITHOUT HISTOGRAM and truncated PROFILEDATA WITHOUT HISTOGRAM MUST OMIT all 4 keys!
+        gfx_summary_no_hist = (
+            "Total frames rendered: 200\n"
+            "Janky frames: 12 (6.00%)\n"
+            "50th percentile: 10ms\n"
+            "95th percentile: 24ms\n"
+            "99th percentile: 38ms\n"
+        )
+        for label, gfx_in in (
+            ("summary", gfx_summary_no_hist),
+            ("trunc_no_hist", gfx_summary_no_hist + gfx_pd),
+        ):
+            r_no, d_no = android_perfetto.parse_android_capture(
+                run_id=f"and-fb-{label}",
+                commit_sha="0123456789abcdef0123456789abcdef01234567",
+                app_version="1.32.0",
+                app_build="13200010",
+                build_type="release-profileable",
+                scenario="thread_reply_ime_toggle",
+                device_id="xiaomi-120",
+                device_model="Xiaomi 14",
+                os_version="android-14",
+                refresh_hz=120.0,
+                gfxinfo_text=gfx_in,
+                taken_at="2026-11-29T06:03:00Z",
+            )
+            self.assertEqual(validate_run_row(r_no), [])
+            self.assertEqual(validate_diagnose_row(d_no), [])
+            for key in FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS:
+                self.assertNotIn(key, r_no["segments"], f"{label} should omit {key}")
+                self.assertNotIn(key, d_no["segments"], f"{label} diag should omit {key}")
+            self.assertNotIn("fixed_budget_slow_frames_source", r_no["extra"])
+
+    def test_ime_animation_end_logcat_and_thread_reply_ime_toggle_capture(self) -> None:
+        # Mix raw logcat SlockIme lines and raft-diagnostics.jsonl JSON lines.
+        logcat = "\n".join(
+            [
+                "11-29 06:12:34.567 W/SlockIme: ime_animation_end durationMs=285 elapsedMs=1991 progressFrames=54 maxProgressImePx=1158 windowImePx=1158 timedOut=false",
+                "11-29 06:12:37.123 W/SlockIme: ime_animation_end durationMs=285 elapsedMs=1110 progressFrames=35 maxProgressImePx=1158 windowImePx=0 timedOut=false",
+                '{"ts":"2026-11-29T06:12:40.000Z","tag":"SlockIme","message":"ime_animation_end durationMs=285 elapsedMs=1868 progressFrames=53 maxProgressImePx=1158 windowImePx=1158 timedOut=true"}',
+                '{"ts":"2026-11-29T06:12:42.500Z","tag":"SlockIme","message":"ime_animation_end durationMs=285 elapsedMs=1050 progressFrames=34 maxProgressImePx=1158 windowImePx=0 timedOut=false"}',
+            ]
+        )
+        gfx_hist = (
+            "Total frames rendered: 180\n"
+            "Janky frames: 120 (66.67%)\n"
+            "50th percentile: 28ms\n"
+            "95th percentile: 45ms\n"
+            "99th percentile: 95ms\n"
+            "HISTOGRAM: 7ms=10 12ms=20 20ms=80 35ms=50 95ms=20\n"
+        )
+        run_row, diag_row = android_perfetto.parse_android_capture(
+            run_id="and-reply-ime-01",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.32.0",
+            app_build="13200010",
+            build_type="release-profileable",
+            scenario="thread_reply_ime_toggle",
+            device_id="xiaomi-120",
+            device_model="Xiaomi 14",
+            os_version="android-14",
+            refresh_hz=120.0,
+            gfxinfo_text=gfx_hist,
+            logcat_text=logcat,
+            taken_at="2026-11-29T06:13:00Z",
+        )
+        self.assertEqual(validate_run_row(run_row), [])
+        self.assertEqual(validate_diagnose_row(diag_row), [])
+        segs = run_row["segments"]
+        # Sorted elapsedMs: [1050, 1110, 1868, 1991] -> p50 = 1489.0, max = 1991.0.
+        self.assertEqual(segs["ime_animation_count"], 4)
+        self.assertAlmostEqual(segs["ime_animation_elapsed_p50_ms"], 1489.0, places=2)
+        self.assertAlmostEqual(segs["ime_animation_elapsed_max_ms"], 1991.0, places=2)
+        self.assertGreater(segs["ime_animation_elapsed_p95_ms"], 1868.0)
+        # Open median([1868, 1991]) = 1929.5; close median([1050, 1110]) = 1080.0.
+        self.assertAlmostEqual(segs["ime_open_elapsed_p50_ms"], 1929.5, places=2)
+        self.assertAlmostEqual(segs["ime_close_elapsed_p50_ms"], 1080.0, places=2)
+        self.assertEqual(segs["ime_progress_frame_count"], 54 + 35 + 53 + 34)
+        self.assertEqual(segs["ime_animation_timeout_count"], 1)
+        self.assertAlmostEqual(segs["ime_settle_ms"], 1489.0, places=2)
+        # Auto-populates duration_ms on thread_reply_ime_toggle when omitted.
+        self.assertAlmostEqual(run_row["duration_ms"], 1489.0, places=2)
+        # Fixed-budget counts from HISTOGRAM (170 > 8.3ms, 150 > 16.7ms).
+        self.assertEqual(segs["slow_frames_gt_8_3ms_count"], 170)
+        self.assertEqual(segs["slow_frames_gt_16_7ms_count"], 150)
+
+        # Must NOT hijack duration_ms on unrelated scenarios (e.g. thread_open).
+        run_other, _ = android_perfetto.parse_android_capture(
+            run_id="and-other-ime-01",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.32.0",
+            app_build="13200010",
+            build_type="release-profileable",
+            scenario="thread_open",
+            device_id="xiaomi-120",
+            device_model="Xiaomi 14",
+            os_version="android-14",
+            refresh_hz=120.0,
+            gfxinfo_text=gfx_hist,
+            logcat_text=logcat,
+            taken_at="2026-11-29T06:13:10Z",
+        )
+        self.assertIsNone(run_other["duration_ms"])
+        self.assertEqual(run_other["segments"]["ime_animation_count"], 4)
+
 
 class TestIosXctrace(unittest.TestCase):
     def test_command_builders(self) -> None:
@@ -1367,6 +1696,70 @@ class TestIosXctrace(unittest.TestCase):
         self.assertIsNotNone(run_row["hitch_ms_per_s"])
         self.assertEqual(run_row["extra"]["thermal_invalid_reason"], "thermal_end=serious")
         self.assertEqual(diag_row["extra"]["thermal_invalid_reason"], "thermal_end=serious")
+
+    def test_ios_fixed_budget_slow_frames_and_hitch_only_omission(self) -> None:
+        # Full frame-duration rows populate fixed-budget slow frames (>8.3ms and >16.7ms).
+        frames_xml = (
+            "<trace-query-result><node>"
+            '<row><frame-duration fmt="7.0 ms">7000000</frame-duration></row>'
+            '<row><frame-duration fmt="12.0 ms">12000000</frame-duration></row>'
+            '<row><frame-duration fmt="16.0 ms">16000000</frame-duration></row>'
+            '<row><frame-duration fmt="22.0 ms">22000000</frame-duration><hitch-duration fmt="5.3 ms">5300000</hitch-duration></row>'
+            '<row><frame-duration fmt="48.0 ms">48000000</frame-duration><hitch-duration fmt="31.3 ms">31300000</hitch-duration></row>'
+            "</node></trace-query-result>"
+        )
+        run_fd, diag_fd = ios_xctrace.parse_xctrace_exports(
+            run_id="ios-fb-01",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.32.0",
+            app_build="13200006",
+            build_type="release-dsym",
+            scenario="thread_reply_ime_toggle",
+            device_id="9b20e4d1",
+            device_model="iPhone 15 Pro",
+            os_version="ios-18.0",
+            refresh_hz=60.0,
+            window_ms=5000.0,
+            hitches_xml=frames_xml,
+            app_log_text="SlockIme ime_animation_end durationMs=250 elapsedMs=310 progressFrames=18 windowImePx=340 timedOut=false\n",
+            taken_at="2026-11-29T06:15:00Z",
+        )
+        self.assertEqual(validate_run_row(run_fd), [])
+        self.assertEqual(validate_diagnose_row(diag_fd), [])
+        self.assertEqual(run_fd["segments"]["slow_frames_gt_8_3ms_count"], 4)
+        self.assertAlmostEqual(run_fd["segments"]["slow_frames_gt_8_3ms_ratio"], 0.8, places=6)
+        self.assertEqual(run_fd["segments"]["slow_frames_gt_16_7ms_count"], 2)
+        self.assertAlmostEqual(run_fd["segments"]["slow_frames_gt_16_7ms_ratio"], 0.4, places=6)
+        self.assertEqual(run_fd["extra"]["fixed_budget_slow_frames_source"], "xctrace_frame_duration")
+        self.assertAlmostEqual(run_fd["duration_ms"], 310.0, places=2)
+        self.assertEqual(run_fd["segments"]["ime_animation_count"], 1)
+
+        # Hitch-only XML without <frame-duration> MUST omit fixed-budget keys (never fabricate 0).
+        hitch_only = (
+            "<trace-query-result><node>"
+            '<row><hitch-duration fmt="25.0 ms">25000000</hitch-duration></row>'
+            "</node></trace-query-result>"
+        )
+        run_ho, _ = ios_xctrace.parse_xctrace_exports(
+            run_id="ios-fb-hitch-only",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.32.0",
+            app_build="13200006",
+            build_type="release-dsym",
+            scenario="thread_reply_ime_toggle",
+            device_id="9b20e4d1",
+            device_model="iPhone 15 Pro",
+            os_version="ios-18.0",
+            refresh_hz=60.0,
+            window_ms=5000.0,
+            frame_count=300,
+            hitches_xml=hitch_only,
+            taken_at="2026-11-29T06:15:30Z",
+        )
+        self.assertEqual(validate_run_row(run_ho), [])
+        for key in FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS:
+            self.assertNotIn(key, run_ho["segments"])
+        self.assertNotIn("fixed_budget_slow_frames_source", run_ho["extra"])
 
 
 class TestAbVerdictAndCalibration(unittest.TestCase):
@@ -1822,6 +2215,131 @@ class TestAbVerdictAndCalibration(unittest.TestCase):
         self.assertEqual(cal_asym["observed_delta_ms"], 200.0)
         self.assertTrue(cal_asym["passed"])
 
+    def test_segment_metrics_and_fixed_budget_ab_verdict_and_calibration(self) -> None:
+        # 15Hz virtual display A/B on thread_reply_ime_toggle: refresh-rate-aware slow_frame_ratio is
+        # 0.0 on BOTH arms (blind spot!), while fixed-budget ratios & ime_animation_elapsed_p50_ms catch the fix.
+        rows = []
+        for idx in range(1, 7):
+            rows.append(
+                _make_ab_row(
+                    arm="base",
+                    iteration=idx,
+                    scenario="thread_reply_ime_toggle",
+                    refresh_hz=15.0,
+                    samples=200,
+                    slow_frame_ratio=0.0,
+                    duration_ms=1900.0 + idx * 5,
+                    segments={
+                        "frame_count": 200,
+                        "slow_frames_gt_8_3ms_count": 150,
+                        "slow_frames_gt_8_3ms_ratio": 0.75 + idx * 0.002,
+                        "slow_frames_gt_16_7ms_count": 100,
+                        "slow_frames_gt_16_7ms_ratio": 0.50 + idx * 0.002,
+                        "compose_recomp_count": 590 + idx,
+                        "ime_animation_elapsed_p50_ms": 1900.0 + idx * 5,
+                    },
+                )
+            )
+            rows.append(
+                _make_ab_row(
+                    arm="head",
+                    iteration=idx,
+                    scenario="thread_reply_ime_toggle",
+                    refresh_hz=15.0,
+                    samples=200,
+                    slow_frame_ratio=0.0,
+                    duration_ms=340.0 + idx * 5,
+                    segments={
+                        "frame_count": 200,
+                        "slow_frames_gt_8_3ms_count": 16,
+                        "slow_frames_gt_8_3ms_ratio": 0.08 + idx * 0.002,
+                        "slow_frames_gt_16_7ms_count": 4,
+                        "slow_frames_gt_16_7ms_ratio": 0.02 + idx * 0.002,
+                        "compose_recomp_count": 12 + idx,
+                        "ime_animation_elapsed_p50_ms": 340.0 + idx * 5,
+                    },
+                )
+            )
+
+        res_sfr = ab_verdict.evaluate_ab(rows, primary_metric="slow_frame_ratio")
+        self.assertEqual(res_sfr["verdict"], "neutral")
+
+        for metric_name, expected_delta_max in (
+            ("segments.slow_frames_gt_8_3ms_ratio", -0.60),
+            ("slow_frames_gt_8_3ms_ratio", -0.60),
+            ("segments.slow_frames_gt_16_7ms_ratio", -0.40),
+            ("segments.compose_recomp_count", -500.0),
+            ("segments.ime_animation_elapsed_p50_ms", -1500.0),
+        ):
+            res = ab_verdict.evaluate_ab(rows, primary_metric=metric_name)
+            self.assertEqual(res["verdict"], "improved", f"failed for {metric_name}: {res}")
+            self.assertEqual(res["primary_metric"], metric_name)
+            self.assertLess(res["paired_median_delta"], expected_delta_max)
+
+        # Missing segment key across rows yields insufficient_samples (never 0).
+        res_missing = ab_verdict.evaluate_ab(rows, primary_metric="segments.nonexistent_ms")
+        self.assertEqual(res_missing["verdict"], "insufficient_samples")
+        self.assertEqual(res_missing["paired_count"], 0)
+
+        # Malformed metric specifiers fail fast with ValueError.
+        for bad_metric in ("", "segments.", "segments.a.b", "extra.capture_mode"):
+            with self.assertRaises(ValueError):
+                ab_verdict.evaluate_ab(rows, primary_metric=bad_metric)
+
+        # Calibration on thread_reply_ime_toggle with fixed-budget ratio auto-selects slow_frames mode.
+        cal_base = [
+            _make_ab_row(
+                arm="base",
+                iteration=i,
+                scenario="thread_reply_ime_toggle",
+                refresh_hz=15.0,
+                samples=400,
+                slow_frame_ratio=0.0,
+                run_kind="calibration",
+                segments={
+                    "slow_frames_gt_8_3ms_ratio": 0.05 + i * 0.0005,
+                    "slow_frames_gt_16_7ms_ratio": 0.02 + i * 0.0005,
+                },
+            )
+            for i in range(1, 7)
+        ]
+        cal_inj = [
+            _make_ab_row(
+                arm="head",
+                iteration=i,
+                scenario="thread_reply_ime_toggle",
+                refresh_hz=15.0,
+                samples=400,
+                slow_frame_ratio=0.0,
+                run_kind="calibration",
+                calibration_injected_ms=25.0,
+                segments={
+                    "slow_frames_gt_8_3ms_ratio": 0.10 + i * 0.0005,
+                    "slow_frames_gt_16_7ms_ratio": 0.07 + i * 0.0005,
+                },
+            )
+            for i in range(1, 7)
+        ]
+        cal_8_3 = ab_verdict.evaluate_calibration(
+            cal_base,
+            cal_inj,
+            primary_metric="segments.slow_frames_gt_8_3ms_ratio",
+            injected_slow_frames=20,
+        )
+        self.assertTrue(cal_8_3["passed"])
+        self.assertEqual(cal_8_3["calibration_mode"], "slow_frames")
+        self.assertAlmostEqual(cal_8_3["expected_delta"], 0.05, places=4)
+        self.assertAlmostEqual(cal_8_3["observed_delta"], 0.05, places=4)
+
+        cal_16_7 = ab_verdict.evaluate_calibration(
+            cal_base,
+            cal_inj,
+            primary_metric="segments.slow_frames_gt_16_7ms_ratio",
+            injected_slow_frames=20,
+        )
+        self.assertTrue(cal_16_7["passed"])
+        self.assertEqual(cal_16_7["calibration_mode"], "slow_frames")
+
 
 class TestCliEndToEnd(unittest.TestCase):
     def _run_cli(self, argv: list[str]) -> tuple[int, str, str]:
@@ -1885,7 +2403,8 @@ class TestCliEndToEnd(unittest.TestCase):
         code, stdout, _ = self._run_cli(["scenarios", "--json"])
         self.assertEqual(code, 0)
         parsed = json.loads(stdout)
-        self.assertEqual(len(parsed), 7)
+        self.assertEqual(len(parsed), 8)
+        self.assertIn("thread_reply_ime_toggle", [item["name"] for item in parsed])
 
         code, cfg_out, _ = self._run_cli(["parse-android", "--emit-perfetto-config"])
         self.assertEqual(code, 0)
@@ -2194,6 +2713,94 @@ class TestCliEndToEnd(unittest.TestCase):
             )
             self.assertEqual(c_cal_ok, 0)
             self.assertEqual(json.loads(out_cal_ok)["verdict"], "pass")
+
+    def test_cli_fixed_budget_segment_ab_verdict_and_calibrate(self) -> None:
+        ab_rows = []
+        for idx in range(1, 7):
+            ab_rows.append(
+                _make_ab_row(
+                    arm="base",
+                    iteration=idx,
+                    scenario="thread_reply_ime_toggle",
+                    refresh_hz=15.0,
+                    samples=200,
+                    slow_frame_ratio=0.0,
+                    segments={
+                        "slow_frames_gt_8_3ms_ratio": 0.70 + idx * 0.002,
+                        "slow_frames_gt_16_7ms_ratio": 0.45 + idx * 0.002,
+                    },
+                )
+            )
+            ab_rows.append(
+                _make_ab_row(
+                    arm="head",
+                    iteration=idx,
+                    scenario="thread_reply_ime_toggle",
+                    refresh_hz=15.0,
+                    samples=200,
+                    slow_frame_ratio=0.0,
+                    segments={
+                        "slow_frames_gt_8_3ms_ratio": 0.10 + idx * 0.002,
+                        "slow_frames_gt_16_7ms_ratio": 0.03 + idx * 0.002,
+                    },
+                )
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ab_path = Path(tmp) / "ime_ab.jsonl"
+            write_jsonl(ab_path, ab_rows, kind="run")
+
+            c_ok, out_ok, _ = self._run_cli(
+                ["ab-verdict", str(ab_path), "--metric", "segments.slow_frames_gt_8_3ms_ratio"]
+            )
+            self.assertEqual(c_ok, 0)
+            self.assertEqual(json.loads(out_ok)["verdict"], "improved")
+
+            c_bad, _, err_bad = self._run_cli(["ab-verdict", str(ab_path), "--metric", "segments."])
+            self.assertEqual(c_bad, 2)
+            self.assertIn("Invalid segment metric", err_bad)
+
+            cal_rows = [
+                _make_ab_row(
+                    arm="base",
+                    iteration=i,
+                    scenario="thread_reply_ime_toggle",
+                    refresh_hz=15.0,
+                    samples=400,
+                    slow_frame_ratio=0.0,
+                    run_kind="calibration",
+                    segments={"slow_frames_gt_16_7ms_ratio": 0.02 + i * 0.0004},
+                )
+                for i in range(1, 7)
+            ] + [
+                _make_ab_row(
+                    arm="head",
+                    iteration=i,
+                    scenario="thread_reply_ime_toggle",
+                    refresh_hz=15.0,
+                    samples=400,
+                    slow_frame_ratio=0.0,
+                    run_kind="calibration",
+                    calibration_injected_ms=30.0,
+                    segments={"slow_frames_gt_16_7ms_ratio": 0.07 + i * 0.0004},
+                )
+                for i in range(1, 7)
+            ]
+            cal_path = Path(tmp) / "ime_cal.jsonl"
+            write_jsonl(cal_path, cal_rows, kind="run")
+            c_cal, out_cal, _ = self._run_cli(
+                [
+                    "calibrate",
+                    "--input",
+                    str(cal_path),
+                    "--metric",
+                    "segments.slow_frames_gt_16_7ms_ratio",
+                    "--injected-slow-frames",
+                    "20",
+                ]
+            )
+            self.assertEqual(c_cal, 0)
+            self.assertTrue(json.loads(out_cal)["passed"])
 
 
 if __name__ == "__main__":

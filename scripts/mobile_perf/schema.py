@@ -85,6 +85,24 @@ assert len(MOBILE_DIAGNOSE_RUNS_COLUMNS) == 40
 
 SEGMENT_UNIT_SUFFIXES: tuple[str, ...] = ("_ms", "_mb", "_count", "_dp", "_ratio")
 
+FIXED_BUDGET_120HZ_MS: float = 1000.0 / 120.0
+FIXED_BUDGET_60HZ_MS: float = 1000.0 / 60.0
+
+FIXED_BUDGET_SLOW_FRAME_COUNT_KEYS: tuple[str, ...] = (
+    "slow_frames_gt_8_3ms_count",
+    "slow_frames_gt_16_7ms_count",
+)
+FIXED_BUDGET_SLOW_FRAME_RATIO_KEYS: tuple[str, ...] = (
+    "slow_frames_gt_8_3ms_ratio",
+    "slow_frames_gt_16_7ms_ratio",
+)
+FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS: tuple[str, ...] = (
+    "slow_frames_gt_8_3ms_count",
+    "slow_frames_gt_8_3ms_ratio",
+    "slow_frames_gt_16_7ms_count",
+    "slow_frames_gt_16_7ms_ratio",
+)
+
 FORBIDDEN_COHORT_KEYS: tuple[str, ...] = (
     "app_version",
     "app_build",
@@ -472,6 +490,44 @@ def _validate_common(row: Mapping[str, Any]) -> list[str]:
         errors.append("samples == 0 requires valid=False (never mark zero-sample rows valid)")
 
     errors.extend(_validate_segments(row.get("segments")))
+
+    segments = row.get("segments")
+    if isinstance(segments, Mapping):
+        for key in FIXED_BUDGET_SLOW_FRAME_COUNT_KEYS:
+            if key in segments and segments[key] is not None:
+                cval = segments[key]
+                if not _is_int(cval) or cval < 0:
+                    errors.append(f"segments.{key} must be a non-negative integer, got {cval!r}")
+                elif _is_int(samples):
+                    if samples == 0:
+                        errors.append(
+                            f"segments.{key} must be omitted when samples == 0 (never 0), got {cval!r}"
+                        )
+                    elif cval > samples:
+                        errors.append(f"segments.{key} ({cval}) must be <= samples ({samples})")
+        for key in FIXED_BUDGET_SLOW_FRAME_RATIO_KEYS:
+            if key in segments and segments[key] is not None:
+                rval = segments[key]
+                if not _is_number(rval) or not (0.0 <= float(rval) <= 1.0):
+                    errors.append(f"segments.{key} must be in [0.0, 1.0], got {rval!r}")
+                elif _is_int(samples) and samples == 0:
+                    errors.append(
+                        f"segments.{key} must be omitted when samples == 0 (never 0), got {rval!r}"
+                    )
+        c8 = segments.get("slow_frames_gt_8_3ms_count")
+        c16 = segments.get("slow_frames_gt_16_7ms_count")
+        if _is_int(c8) and _is_int(c16) and c16 > c8:
+            errors.append(
+                f"segments.slow_frames_gt_16_7ms_count ({c16}) must be <= "
+                f"segments.slow_frames_gt_8_3ms_count ({c8})"
+            )
+        r8 = segments.get("slow_frames_gt_8_3ms_ratio")
+        r16 = segments.get("slow_frames_gt_16_7ms_ratio")
+        if _is_number(r8) and _is_number(r16) and float(r16) > float(r8) + 1e-6:
+            errors.append(
+                f"segments.slow_frames_gt_16_7ms_ratio ({r16}) must be <= "
+                f"segments.slow_frames_gt_8_3ms_ratio ({r8})"
+            )
 
     verdict = row.get("verdict")
     if verdict is not None and (not isinstance(verdict, str) or verdict not in VALID_VERDICTS):

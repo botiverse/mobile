@@ -38,25 +38,37 @@ dev:{device_id}|os:{os_version}|build:{build_type}|fx:{fixture_tag}|layout:{layo
 7. **Canonical `top_hotspots` shape.** Each entry in `mobile_diagnose_runs.top_hotspots` has exact keys `{symbol, thread, self_ms, total_ms}` with `total_ms >= self_ms`.
 8. **UTC timestamps.** `taken_at` must be ISO-8601 UTC ending in `Z`.
 
-## First-Batch Scenarios (`mobile-bench-v1`)
+## Canonical Scenarios (`mobile-bench-v1`)
 
-All 7 canonical scenarios target the fixed read-only staging fixture `mobile-bench-v1`:
+All 8 canonical scenarios target the fixed read-only staging fixture `mobile-bench-v1`:
 
 | Scenario | Online Event(s) | Primary KPI (Android / iOS) | Calibration Mode (Android / iOS metric) | Required `segments` |
 | --- | --- | --- | --- | --- |
 | `cold_start` | `mobile.cold_start` / `startup` | `ttfd_ms` / `ttfd_ms` | `latency_ms` (`ttfd_ms` / `ttfd_ms`) | `process_init_ms`, `compose_first_frame_ms`, `auth_bootstrap_ms`, `first_feed_render_ms` |
 | `channel_switch` | `mobile.frames.nav_transition` | `duration_ms` / `duration_ms` | `latency_ms` (`duration_ms` / `duration_ms`) | `input_delay_ms`, `network_ms`, `recompose_layout_ms`, `render_gpu_ms`, `frame_count` |
 | `thread_scroll_ime` | `mobile.frames.scroll` | `frame_p95_ms` / `hitch_ms_per_s` | `slow_frames` (`slow_frame_ratio` / `hitch_ms_per_s`) | `ui_thread_ms`, `recompose_ms`, `render_thread_or_metal_ms`, `ime_settle_ms`, `frame_count` |
+| `thread_reply_ime_toggle` | `mobile.frames.ime_toggle` + `SlockIme:ime_animation_end` | `frame_p95_ms` / `hitch_ms_per_s` | `slow_frames` (`slow_frame_ratio` / `hitch_ms_per_s`) | `ui_thread_ms`, `recompose_ms`, `render_thread_or_metal_ms`, `ime_settle_ms`, `frame_count` |
 | `composer_first_char` | `first_char_latency` | `duration_ms` / `duration_ms` | `latency_ms` (`duration_ms` / `duration_ms`) | `first_char_p50_ms`, `first_char_p95_ms`, `key_to_state_ms`, `text_layout_ms`, `recompose_ms`, `draw_ms`, `frame_count` |
 | `webview_open` | `mobile.webview.load` | `duration_ms` / `duration_ms` | `latency_ms` (`duration_ms` / `duration_ms`) | `container_init_ms`, `prewarm_hit_count`, `network_ms`, `first_paint_ms` |
 | `thread_open` | `mobile.thread_open` | `duration_ms` / `duration_ms` | `latency_ms` (`duration_ms` / `duration_ms`) | `cache_rows_shown_ms`, `network_applied_ms`, `reading_anchor_attempt_count`, `visible_shift_dp`, `shift_count`, `frame_count` |
 | `foreground_resume` | `mobile.frames.resume` + `activity:foreground_sync_updated` | `duration_ms` / `duration_ms` | `latency_ms` (`duration_ms` / `duration_ms`) | `resume_first_frame_ms`, `mutex_wait_ms`, `jitter_wait_ms`, `network_fetch_ms`, `rss_mb`, `pss_mb`, `frame_count` |
 
+`thread_reply_ime_toggle` exercises a 2-layer navigation stack (`AppShell -> Channel -> ThreadReply`, `stack_depth=2`) with repeated IME open/close toggles (`ime_toggle_count=6`) to catch stacked-route recomposition and IME animation stalls on both 120Hz phones and lower-Hz cloud/virtual devices.
+
+## Fixed-Budget Slow-Frame Breakdown (`>8.3ms` and `>16.7ms`)
+
+Alongside refresh-rate-aware `slow_frame_count` and `slow_frame_ratio` (which compare frames against `1000 / refresh_hz`), parsers emit fixed-budget slow-frame metrics into `segments` whenever per-frame durations or full-window `dumpsys gfxinfo` `HISTOGRAM:` buckets are available:
+
+- `segments.slow_frames_gt_8_3ms_count` / `segments.slow_frames_gt_8_3ms_ratio`: frames exceeding `1000 / 120` ms (`8.333ms`, 120Hz budget).
+- `segments.slow_frames_gt_16_7ms_count` / `segments.slow_frames_gt_16_7ms_ratio`: frames exceeding `1000 / 60` ms (`16.667ms`, 60Hz budget).
+- Provenance is recorded in `extra.fixed_budget_slow_frames_source` (`perfetto`, `gfxinfo_profiledata`, `gfxinfo_histogram`, or `xctrace_frame_duration`).
+- **Data hygiene:** On summary-only / truncated-`PROFILEDATA` captures without `HISTOGRAM:`, hitch-only iOS traces without `<frame-duration>`, or zero-sample (`samples == 0`) runs, all four keys are omitted from `segments` (never fabricated as `0` or `null`). This avoids low-Hz virtual display blind spots (e.g. 15Hz / 30Hz devices where 18–25ms frames look 0% janky under refresh-rate budget) while keeping unknown data strictly absent.
+
 ## Capture Parser Notes
 
-- **Android Perfetto (`android_perfetto.py`):** Hotspot SQL uses `INCLUDE PERFETTO MODULE slices.self_dur;` joined against `slice_self_dur`. Full-window `ui_thread_ms` and `render_thread_ms` come exclusively from `sched_slice` (`--perfetto-thread-cpu`), and trace `window_ms` from `trace_bounds` (`--perfetto-trace-bounds`) — never summed from `LIMIT 25` hotspots.
-- **Android `dumpsys gfxinfo` & logcat:** Both the summary block and `---PROFILEDATA---` are parsed; when the 120-frame ring buffer is truncated (`Total frames rendered > len(PROFILEDATA)`), full-window summary metrics are used with `worst_frame_ms = null` and `extra.gfxinfo_profiledata_truncated = true`. Summary-only fallback always leaves `worst_frame_ms = null`. Non-zero `Flags` are retained by default (filtered by timestamp validity); pass `--exclude-window-layout-frames` to opt into dropping `Flags & 1`. `Displayed <package>/...` populates `segments.ttid_ms` and `segments.compose_first_frame_ms` (never `ttfd_ms`); `Fully drawn <package>/...` (or explicit `--ttfd-ms` / `SlockPerf` `ttfd_ms=` / `first_feed_render_ms=`) populates `ttfd_ms`.
-- **iOS `xctrace` (`ios_xctrace.py`):** `--refresh-hz` is mandatory and there is no silent `5000ms` window default (`window_ms` is inferred from XML timestamps when available or taken from `--window-ms`; if unavailable, `window_ms` and `hitch_ms_per_s` stay `null`). `samples` counts frame samples strictly (from `<frame-duration>`, `--frame-count`, or app-log `frame_count`), while Time Profiler sample counts go to `extra.time_profile_sample_count`. Smooth 0-hitch runs with `samples > 0` emit `slow_frame_count = 0`, `hitch_ms_per_s = 0.0` (when `window_ms` is known), and `valid = true`. Use `--process-name` to exclude rows from unrelated processes.
+- **Android Perfetto (`android_perfetto.py`):** Hotspot SQL uses `INCLUDE PERFETTO MODULE slices.self_dur;` joined against `slice_self_dur`. Full-window `ui_thread_ms` and `render_thread_ms` come exclusively from `sched_slice` (`--perfetto-thread-cpu`), and trace `window_ms` from `trace_bounds` (`--perfetto-trace-bounds`) — never summed from `LIMIT 25` hotspots. When `--perfetto-compose` is supplied, both `compose_recomp_count` and `recompose_ms` (from `SUM(s.dur)/1e6`) are also propagated to `segments` so `ab-verdict` can evaluate them directly on `mobile_runs` JSONL.
+- **Android `dumpsys gfxinfo` & logcat:** Both the summary block and `---PROFILEDATA---` are parsed; when the 120-frame ring buffer is truncated (`Total frames rendered > len(PROFILEDATA)`), full-window summary metrics are used with `worst_frame_ms = null` and `extra.gfxinfo_profiledata_truncated = true` (fixed-budget slow frames fall back to full-window `HISTOGRAM:` buckets when present, or are omitted when `HISTOGRAM:` is absent). Summary-only fallback always leaves `worst_frame_ms = null`. Non-zero `Flags` are retained by default (filtered by timestamp validity); pass `--exclude-window-layout-frames` to opt into dropping `Flags & 1`. `Displayed <package>/...` populates `segments.ttid_ms` and `segments.compose_first_frame_ms` (never `ttfd_ms`); `Fully drawn <package>/...` (or explicit `--ttfd-ms` / `SlockPerf` `ttfd_ms=` / `first_feed_render_ms=`) populates `ttfd_ms`. `SlockIme` `ime_animation_end` lines (both raw logcat and `raft-diagnostics.jsonl` JSON lines) populate `segments.ime_animation_count`, `segments.ime_animation_elapsed_p50_ms`, `segments.ime_animation_elapsed_p95_ms`, `segments.ime_animation_elapsed_max_ms`, `segments.ime_open_elapsed_p50_ms`, `segments.ime_close_elapsed_p50_ms`, `segments.ime_progress_frame_count`, `segments.ime_animation_timeout_count`, and `segments.ime_settle_ms` (plus `duration_ms` on `thread_reply_ime_toggle` when no explicit duration was provided).
+- **iOS `xctrace` (`ios_xctrace.py`):** `--refresh-hz` is mandatory and there is no silent `5000ms` window default (`window_ms` is inferred from XML timestamps when available or taken from `--window-ms`; if unavailable, `window_ms` and `hitch_ms_per_s` stay `null`). `samples` counts frame samples strictly (from `<frame-duration>`, `--frame-count`, or app-log `frame_count`), while Time Profiler sample counts go to `extra.time_profile_sample_count`. Smooth 0-hitch runs with `samples > 0` emit `slow_frame_count = 0`, `hitch_ms_per_s = 0.0` (when `window_ms` is known), and `valid = true`. Fixed-budget slow-frame metrics are emitted whenever `<frame-duration>` rows are present and omitted on hitch-only traces. Use `--process-name` to exclude rows from unrelated processes.
 
 ## CLI Usage
 
@@ -92,22 +104,28 @@ python3 -m scripts.mobile_perf parse-ios \
 
 # Evaluate paired interleaved A/B runs (exit 0=improved/neutral, 1=regressed, 2=insufficient/noisy/invalid_cohort)
 python3 -m scripts.mobile_perf ab-verdict ab_runs.jsonl --metric duration_ms
+python3 -m scripts.mobile_perf ab-verdict ab_runs.jsonl --metric segments.slow_frames_gt_8_3ms_ratio
+python3 -m scripts.mobile_perf ab-verdict ab_runs.jsonl --metric segments.slow_frames_gt_16_7ms_ratio
+python3 -m scripts.mobile_perf ab-verdict ab_runs.jsonl --metric segments.ime_animation_elapsed_p50_ms
 
 # Verify latency calibration (default 200ms synthetic stall)
 python3 -m scripts.mobile_perf calibrate --base cal_base.jsonl --injected cal_200ms.jsonl --injected-ms 200
 
-# Verify slow-frame calibration for thread_scroll_ime
+# Verify slow-frame calibration for thread_scroll_ime or thread_reply_ime_toggle (including fixed-budget ratios)
 python3 -m scripts.mobile_perf calibrate --base scroll_base.jsonl --injected scroll_inj.jsonl \
   --mode slow_frames --injected-slow-frames 20
+python3 -m scripts.mobile_perf calibrate --base ime_base.jsonl --injected ime_inj.jsonl \
+  --metric segments.slow_frames_gt_8_3ms_ratio --injected-slow-frames 20
 ```
 
 ## Paired A/B Verdict & Calibration Rules
 
 - **Strict A/B cohort & structural gate:** Any mismatch in `cohort_key`, `scenario`, or `ab_session_id` (missing or multiple sessions), any non-`ab` `run_kind`, any `calibration_injected_ms > 0`, any unrecognized `ab_arm` (reported in `unrecognized_arm_count`/`unrecognized_arms`), or any duplicate `(ab_arm, iteration)` returns `verdict: "invalid_cohort"`.
+- **Segment metric support:** `--metric` accepts any top-level numeric column, dotted `segments.<key>` (such as `segments.slow_frames_gt_8_3ms_ratio`, `segments.slow_frames_gt_16_7ms_ratio`, `segments.compose_recomp_count`, `segments.ime_animation_elapsed_p50_ms`), or shorthand segment keys absent from top-level columns.
 - **Thermal guard & unverified telemetry:** Runs throttled at start or end (`severe`, `critical`, `emergency`, `shutdown`, `serious`, with optional `THERMAL_STATUS_` prefix stripped) or with thermal tier jump `>= 2` are flagged and excluded by default. Runs with missing or unrecognized `thermal_start`/`thermal_end` are explicitly counted in `thermal_unverified_count`/`thermal_unverified_runs` with a warning in `reasons`; pass `--strict-thermal` on `ab-verdict` or `calibrate` (CI gate mode) to fail closed as `invalid_cohort` whenever any evaluated run lacks verified thermal telemetry.
 - **Noise-floor verdict rule:** Requires at least `min_pairs` (default `6`) valid paired iterations. Always uses the deterministic exact paired sign-flip test (`_exact_paired_sign_flip_p_value`, never discarding pairing) and `paired_median_delta` as the decision effect size (`abs_delta`, `relative_delta_pct`, and `improved`/`regressed` direction), while also reporting `median_delta = head_median - base_median`.
 - **CLI exit codes (`ab-verdict`):** `0` for `improved` or `neutral`; `1` for `regressed`; `2` for `insufficient_samples`, `noisy`, or `invalid_cohort`.
-- **Per-scenario calibration:** Enforces a strict metadata gate (`run_kind == "calibration"`, `base_rows` with `calibration_injected_ms` in `{null, 0}`, `injected_rows` with `calibration_injected_ms > 0`, matching `injected_ms` in `latency_ms` mode, and unique `iteration` per group) before running statistics. Supports both `latency_ms` (6 latency scenarios) and `slow_frames` (`thread_scroll_ime` on `slow_frame_ratio` or `hitch_ms_per_s`), using paired median delta and exact paired sign-flip p-value when paired (`min_pairs = 6`).
+- **Per-scenario calibration:** Enforces a strict metadata gate (`run_kind == "calibration"`, `base_rows` with `calibration_injected_ms` in `{null, 0}`, `injected_rows` with `calibration_injected_ms > 0`, matching `injected_ms` in `latency_ms` mode, and unique `iteration` per group) before running statistics. Supports both `latency_ms` (6 latency scenarios) and `slow_frames` (`thread_scroll_ime` and `thread_reply_ime_toggle`, on `slow_frame_ratio`, `segments.slow_frames_gt_8_3ms_ratio`, `segments.slow_frames_gt_16_7ms_ratio`, or `hitch_ms_per_s`), using paired median delta and exact paired sign-flip p-value when paired (`min_pairs = 6`).
 
 ## Running Tests
 

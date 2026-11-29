@@ -248,6 +248,44 @@ def _exact_two_sample_permutation_p_value(
     return (extreme + 1) / (draws + 1), "mc_two_sample_permutation_seeded"
 
 
+_SLOW_FRAME_RATIO_METRICS: frozenset[str] = frozenset(
+    {
+        "slow_frame_ratio",
+        "slow_frames_gt_8_3ms_ratio",
+        "slow_frames_gt_16_7ms_ratio",
+        "segments.slow_frames_gt_8_3ms_ratio",
+        "segments.slow_frames_gt_16_7ms_ratio",
+    }
+)
+
+
+def _validate_metric_name(metric: str) -> None:
+    if not isinstance(metric, str) or not metric.strip():
+        raise ValueError(f"metric must be a non-empty string, got {metric!r}")
+    if "." in metric:
+        if not metric.startswith("segments."):
+            raise ValueError(
+                f"Unsupported dotted metric {metric!r}; only 'segments.<key>' is supported"
+            )
+        seg_key = metric[len("segments.") :]
+        if not seg_key.strip() or "." in seg_key:
+            raise ValueError(f"Invalid segment metric specifier: {metric!r}")
+
+
+def _extract_metric_value(row: Mapping[str, Any], metric: str) -> Any:
+    """Resolve a top-level column, explicit ``segments.<key>``, or segment shorthand."""
+    if metric.startswith("segments."):
+        seg_key = metric[len("segments.") :]
+        segs = row.get("segments")
+        return segs.get(seg_key) if isinstance(segs, Mapping) else None
+    if metric in row:
+        return row.get(metric)
+    segs = row.get("segments")
+    if isinstance(segs, Mapping):
+        return segs.get(metric)
+    return None
+
+
 def _default_abs_floor(metric: str) -> float:
     if metric.endswith("_ratio"):
         return 0.01
@@ -259,7 +297,8 @@ def _default_abs_floor(metric: str) -> float:
 
 
 def _resolve_metric(rows: Sequence[Mapping[str, Any]], primary_metric: str | None) -> str:
-    if primary_metric:
+    if primary_metric is not None:
+        _validate_metric_name(primary_metric)
         return primary_metric
     scenarios = {r.get("scenario") for r in rows if r.get("scenario")}
     projects = {r.get("project") for r in rows if r.get("project")}
@@ -281,6 +320,8 @@ def _resolve_calibration_mode_and_metric(
         raise ValueError(
             f"Unknown calibration mode {mode!r}; expected one of {sorted(VALID_CALIBRATION_MODES)}"
         )
+    if primary_metric is not None:
+        _validate_metric_name(primary_metric)
     scenarios_seen = {r.get("scenario") for r in rows if r.get("scenario")}
     projects_seen = {r.get("project") for r in rows if r.get("project")}
     proj = next(iter(projects_seen)) if len(projects_seen) == 1 else None
@@ -293,7 +334,7 @@ def _resolve_calibration_mode_and_metric(
 
     if mode is not None:
         resolved_mode = mode
-    elif primary_metric in ("slow_frame_ratio", "hitch_ms_per_s"):
+    elif primary_metric in _SLOW_FRAME_RATIO_METRICS or primary_metric == "hitch_ms_per_s":
         resolved_mode = "slow_frames"
     elif primary_metric in ("duration_ms", "ttfd_ms"):
         resolved_mode = "latency_ms"
@@ -334,6 +375,8 @@ def evaluate_ab(
     """Evaluate paired interleaved A/B runs and emit a structured verdict dict."""
     if min_pairs < 1:
         raise ValueError(f"min_pairs must be >= 1, got {min_pairs!r}")
+    if primary_metric is not None:
+        _validate_metric_name(primary_metric)
     if not rows:
         return {
             "verdict": "insufficient_samples",
@@ -470,7 +513,7 @@ def evaluate_ab(
         iteration = row.get("iteration")
         valid = row.get("valid")
         samples = row.get("samples")
-        val = row.get(metric)
+        val = _extract_metric_value(row, metric)
 
         thermal_status, thermal_reason = classify_thermal_status(
             row.get("thermal_start"), row.get("thermal_end")
@@ -735,14 +778,18 @@ def evaluate_calibration(
       observed paired median delta falls inside
       ``[injected_ms * (1 - tolerance_ratio), injected_ms * (1 + tolerance_ratio)]``
       with ``p <= alpha``.
-    - ``slow_frames`` (default for ``thread_scroll_ime``): checks either
-      ``slow_frame_ratio`` (via ``expected_delta`` or
+    - ``slow_frames`` (default for ``thread_scroll_ime`` and
+      ``thread_reply_ime_toggle``): checks ``slow_frame_ratio`` (or fixed-budget
+      ratios ``segments.slow_frames_gt_8_3ms_ratio`` /
+      ``segments.slow_frames_gt_16_7ms_ratio`` via ``expected_delta`` or
       ``injected_slow_frames / median(samples)``) or ``hitch_ms_per_s`` (via
       ``expected_delta`` or ``injected_slow_frames * injected_ms / window_s``)
       within ``±tolerance_ratio`` with ``p <= alpha``.
     """
     if min_pairs < 1:
         raise ValueError(f"min_pairs must be >= 1, got {min_pairs!r}")
+    if primary_metric is not None:
+        _validate_metric_name(primary_metric)
     if not _is_finite_number(injected_ms) or float(injected_ms) <= 0:
         raise ValueError(f"injected_ms must be > 0, got {injected_ms!r}")
     if not _is_finite_number(tolerance_ratio) or not (0.0 < float(tolerance_ratio) < 1.0):
@@ -883,10 +930,10 @@ def evaluate_calibration(
     # Validate slow_frames mode inputs before running statistics.
     resolved_window_ms: float | None = None
     if resolved_mode == "slow_frames" and expected_delta is None:
-        if metric == "slow_frame_ratio":
+        if metric in _SLOW_FRAME_RATIO_METRICS:
             if injected_slow_frames is None:
                 raise ValueError(
-                    "slow_frames calibration on slow_frame_ratio requires expected_delta or injected_slow_frames"
+                    f"slow_frames calibration on {metric} requires expected_delta or injected_slow_frames"
                 )
         elif metric == "hitch_ms_per_s":
             if injected_slow_frames is None:
@@ -915,7 +962,7 @@ def evaluate_calibration(
         sample_counts: list[int] = []
         samples_by_iter: dict[int, int] = {}
         for row in group:
-            val = row.get(metric)
+            val = _extract_metric_value(row, metric)
             samples = row.get("samples")
             has_valid_sample_and_metric = (
                 _is_int(samples) and samples > 0 and _is_finite_number(val)
@@ -1050,7 +1097,7 @@ def evaluate_calibration(
         target_delta = float(expected_delta) if expected_delta is not None else float(injected_ms)
     elif expected_delta is not None:
         target_delta = float(expected_delta)
-    elif metric == "slow_frame_ratio":
+    elif metric in _SLOW_FRAME_RATIO_METRICS:
         assert injected_slow_frames is not None and median_samples is not None and median_samples > 0
         target_delta = float(injected_slow_frames) / median_samples
     else:  # hitch_ms_per_s

@@ -70,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
     # scenarios
-    p_sc = sub.add_parser("scenarios", help="List registered first-batch perf scenarios")
+    p_sc = sub.add_parser("scenarios", help="List registered canonical perf scenarios")
     p_sc.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON instead of table")
 
     # validate
@@ -165,7 +165,14 @@ def build_parser() -> argparse.ArgumentParser:
     # ab-verdict
     p_ab = sub.add_parser("ab-verdict", help="Evaluate paired interleaved A/B runs")
     p_ab.add_argument("input_jsonl", help="JSONL file containing paired base/head mobile_runs rows")
-    p_ab.add_argument("--metric", help="Primary metric column (defaults to scenario primary KPI)")
+    p_ab.add_argument(
+        "--metric",
+        help=(
+            "Primary metric column or segments.<key> (e.g. segments.slow_frames_gt_8_3ms_ratio, "
+            "segments.slow_frames_gt_16_7ms_ratio, segments.ime_animation_elapsed_p50_ms; "
+            "defaults to scenario primary KPI)"
+        ),
+    )
     p_ab.add_argument("--min-pairs", type=int, default=6)
     p_ab.add_argument("--alpha", type=float, default=0.05)
     p_ab.add_argument("--rel-floor", type=float, default=0.05)
@@ -189,7 +196,13 @@ def build_parser() -> argparse.ArgumentParser:
         dest="combined_input",
         help="Single combined JSONL split by calibration_injected_ms (null/0 vs >0)",
     )
-    p_cal.add_argument("--metric", help="Calibration metric (defaults to scenario calibration metric)")
+    p_cal.add_argument(
+        "--metric",
+        help=(
+            "Calibration metric column or segments.<key> (e.g. segments.slow_frames_gt_8_3ms_ratio; "
+            "defaults to scenario calibration metric)"
+        ),
+    )
     p_cal.add_argument(
         "--mode",
         choices=("latency_ms", "slow_frames"),
@@ -221,7 +234,7 @@ def _cmd_scenarios(args: argparse.Namespace) -> int:
     for spec in specs:
         segs = ", ".join(spec.required_segments)
         print(
-            f"{spec.name:22s} kpi={spec.primary_kpi:14s} ios_kpi={spec.ios_primary_kpi:14s} "
+            f"{spec.name:24s} kpi={spec.primary_kpi:14s} ios_kpi={spec.ios_primary_kpi:14s} "
             f"cal={spec.calibration_mode}:{spec.calibration_metric} "
             f"warm={spec.default_warm_state:12s} fixture={spec.fixture_tag} segments=[{segs}]"
         )
@@ -386,18 +399,22 @@ def _cmd_parse_ios(args: argparse.Namespace) -> int:
 
 def _cmd_ab_verdict(args: argparse.Namespace) -> int:
     rows = read_jsonl(args.input_jsonl)
-    result = evaluate_ab(
-        rows,
-        primary_metric=args.metric,
-        min_pairs=args.min_pairs,
-        alpha=args.alpha,
-        rel_floor=args.rel_floor,
-        noise_multiplier=args.noise_multiplier,
-        abs_floor_ms=args.abs_floor_ms,
-        lower_is_better=not args.higher_is_better,
-        filter_thermal=not args.no_filter_thermal,
-        strict_thermal=args.strict_thermal,
-    )
+    try:
+        result = evaluate_ab(
+            rows,
+            primary_metric=args.metric,
+            min_pairs=args.min_pairs,
+            alpha=args.alpha,
+            rel_floor=args.rel_floor,
+            noise_multiplier=args.noise_multiplier,
+            abs_floor_ms=args.abs_floor_ms,
+            lower_is_better=not args.higher_is_better,
+            filter_thermal=not args.no_filter_thermal,
+            strict_thermal=args.strict_thermal,
+        )
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     rendered = json.dumps(result, indent=2)
     if args.out:
         Path(args.out).write_text(rendered + "\n", encoding="utf-8")
