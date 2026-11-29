@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AccountLoginSecurity
 import build.raft.app.data.AccountPasskeySummary
@@ -261,7 +262,7 @@ class SettingsAccountLoginSecurityUiTest {
 
         onNodeWithTag(SettingsLoginSecurityTotpSecretTag).assertExists()
         onNodeWithTag("two-step-totp-qr").assertExists()
-        onNodeWithTag(SettingsLoginSecurityOpenAuthenticatorTag).performClick()
+        onNodeWithTag(SettingsLoginSecurityOpenAuthenticatorTag).performScrollTo().performClick()
         assertEquals(listOf("otpauth://totp/Raft:artin@raft.build?secret=JBSWY3DPEHPK3PXP&issuer=Raft"), openedOtpAuth)
 
         runOnIdle {
@@ -278,7 +279,7 @@ class SettingsAccountLoginSecurityUiTest {
         onNodeWithTag(SettingsLoginSecurityBackupCodesTag).assertExists()
         onNodeWithText("aaaaa-11111").assertExists()
         onNodeWithText("ddddd-44444").assertExists()
-        onNodeWithTag(SettingsLoginSecurityCopyCodesTag).performClick()
+        onNodeWithTag(SettingsLoginSecurityCopyCodesTag).performScrollTo().performClick()
         waitForIdle()
         onNodeWithText("Copied").assertExists()
     }
