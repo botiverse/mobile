@@ -1,5 +1,6 @@
 package build.raft.app.data
 
+import build.raft.app.model.ServerId
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -171,9 +172,9 @@ class SecondFactorManagementApiTest {
                     priority: DataRequestPriority,
                     path: String,
                     method: String,
+                    query: List<Pair<String, String>>,
+                    serverIdOverride: ServerId?,
                     bodyText: String?,
-                    headers: Map<String, String>,
-                    queryParameters: List<Pair<String, String>>,
                 ): HomeNetworkResponse {
                     calls += RecordedCall(method, path, bodyText)
                     return when {
