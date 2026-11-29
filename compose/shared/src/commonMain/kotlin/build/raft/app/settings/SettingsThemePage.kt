@@ -99,7 +99,7 @@ internal fun SettingsThemeContent(
         state = rememberSettingsSearchListState(),
         // The 16dp content inset stays under a mouse or trackpad; the cards move 16 apart there
         // (12 with a finger: sizing v12, raft-ui 0.65 desktop density).
-        modifier = Modifier.fillMaxSize().background(RaftColor.Canvas).raftSafeAreaHorizontalPadding().padding(horizontal = 16.dp),
+        modifier = Modifier.fillMaxSize().background(RaftColor.Canvas).raftSafeAreaHorizontalPadding().padding(horizontal = settingsPageHorizontalPadding()),
         // The top and bottom inset inside the list, so a located section first on the page has room
         // for its highlight (SettingsSearchSectionShape) instead of being cut where the list starts.
         contentPadding = PaddingValues(vertical = 16.dp),

@@ -216,7 +216,7 @@ internal fun SettingsAppearanceContent(
         }
     LazyColumn(
         state = rememberSettingsSearchListState(),
-        modifier = Modifier.fillMaxSize().background(RaftColor.Canvas).raftSafeAreaHorizontalPadding().padding(horizontal = 16.dp),
+        modifier = Modifier.fillMaxSize().background(RaftColor.Canvas).raftSafeAreaHorizontalPadding().padding(horizontal = settingsPageHorizontalPadding()),
         // The top and bottom inset inside the list, so a located section first on the page has room
         // for its highlight (SettingsSearchSectionShape) instead of being cut where the list starts.
         contentPadding = PaddingValues(vertical = 16.dp),

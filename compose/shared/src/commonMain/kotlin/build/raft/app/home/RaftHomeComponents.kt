@@ -2913,11 +2913,13 @@ private fun RaftStructuralHomeShellContent(
         }
         onTabSelected(tabKey)
     }
+    // Web: the wide shell's sidebar column is `layer-sidebar`; the phone's inline list `layer-canvas`.
+    val listSurface = if (serverSwitcherInTopBar) RaftTheme.colors.layerSidebar else RaftTheme.colors.layerCanvas
     Box(
-        modifier = modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas).padding(outerPadding)
+        modifier = modifier.fillMaxSize().background(listSurface).padding(outerPadding)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.weight(1f).fillMaxWidth().background(RaftColor.SurfaceWhite)) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth().background(listSurface)) {
             Column(modifier = Modifier.fillMaxSize()) {
                 if (!serverSwitcherInTopBar && nativeHomeHead) {
                     // PROTOTYPE (native nav bar): the server switcher is the bar's title menu and
