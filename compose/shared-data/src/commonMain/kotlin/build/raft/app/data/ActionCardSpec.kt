@@ -15,9 +15,10 @@ import kotlinx.serialization.json.put
 /*
  * `action-card.v1`: Raft's first-party action cards described as data (`presentation.card`).
  *
- * Contract: botiverse/slock 0d4ec9fd (v1.21.64; S0 #11226, S0.1 #11232, S0.2 #11234, S0.3 #11381, schemaVersion 6 #11668,
+ * Contract: botiverse/slock c157e404 (S0 #11226, S0.1 #11232, S0.2 #11234, S0.3 #11381, schemaVersion 6 #11668,
  * schemaVersion 7 #11937, schemaVersion 8 question cards: Choice, form steps and placement, too_few, the raw Msg,
- * schemaVersion 9 #14018: the open intent migrate_agent)
+ * schemaVersion 9 #14018: the open intent migrate_agent,
+ * schemaVersion 10 #17520: the open intent migrate_agent_batch)
  * `packages/shared/src/actionCardSpec.ts`, pinned by
  * the vendored `actionCard.v1.vector.json` (scripts/check_action_card_v1_vector.sh). An action
  * card keeps its durable row, `confirmationVersion`, state machine and `/api/actions` endpoints;
@@ -51,7 +52,7 @@ val ACTION_CARD_SPEC_CAPABILITIES: List<String> =
         "field.text_input", "field.text_area", "field.select", "field.toggle", "field.member_picker", "field.channel_picker",
         "field.agent_picker", "field.choice",
         "intent.create_channel", "intent.add_members", "intent.create_agent", "intent.feedback_form", "intent.upgrade_dialog",
-        "intent.feedback_ticket", "intent.add_seats", "intent.migrate_agent",
+        "intent.feedback_ticket", "intent.add_seats", "intent.migrate_agent", "intent.migrate_agent_batch",
     )
 
 /**
@@ -78,8 +79,9 @@ val ACTION_CARD_SPEC_CAPABILITIES: List<String> =
 // and otherwise opens the add-seats sheet counted under the server's pricing. #proj-mobile:#356:
 // intent.migrate_agent (schemaVersion 9, an agent:migrate card's Move agent) opens the native
 // AgentMigrationStartDialog preselected to suggestedComputer and marks the card executed once the
-// move starts. Not intent.upgrade_dialog: the App has no upgrade-card dialog, so that button is
-// "Open in web".
+// move starts. Not intent.upgrade_dialog or intent.migrate_agent_batch (schemaVersion 10, an
+// agent:migrate_batch card's Check and confirm): the App has no native upgrade-card dialog or
+// batch-migration confirm page, so those buttons strip to "Open in web".
 val RAFT_APP_ACTION_CARD_CAPABILITIES: List<String> =
     listOf(
         "card.v1", "confirm.v1", "form.v1",
@@ -166,6 +168,13 @@ enum class ActionCardSpecIntent(val wire: String) {
      * opens the native migration dialog for the card's Agent preselected to `suggestedComputer`.
      */
     MigrateAgent("migrate_agent"),
+
+    /**
+     * An agent:migrate_batch card's Check and confirm (schemaVersion 10, botiverse/slock #17520):
+     * opens the batch migration confirm page on the web. Not declared in
+     * [RAFT_APP_ACTION_CARD_CAPABILITIES], so strip turns it into "Open in web".
+     */
+    MigrateAgentBatch("migrate_agent_batch"),
     ;
 
     /** `intent.<wire>`. */

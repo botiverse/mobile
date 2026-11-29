@@ -265,7 +265,9 @@ private data class ThreadActionCardProperty(
 internal fun ThreadActionCard.actionCardIconName(): RaftLucideIconName? =
     when (type) {
         "channel:create" -> RaftLucideIconName.Hash
-        "agent:create", "agent:migrate" -> RaftLucideIconName.Bot
+        "agent:create",
+        "agent:migrate",
+        build.raft.app.data.AgentMigrateBatchActionCardType -> RaftLucideIconName.Bot
         "channel:add_member",
         build.raft.app.data.ChannelInviteExternalActionCardType -> RaftLucideIconName.UserPlus
         "integration:approve_agent_login" -> RaftLucideIconName.KeyRound

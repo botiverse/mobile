@@ -10,9 +10,9 @@
 set -euo pipefail
 
 readonly WEB_REPOSITORY="botiverse/slock"
-readonly WEB_HEAD="0d4ec9fd4f5887bd6a380fc159879982be09285f"
+readonly WEB_HEAD="c157e404bb6a7127bbb1792101bf323d435359af"
 readonly WEB_PATH="packages/shared/src/actionCard.v1.vector.json"
-readonly EXPECTED_SHA256="4af6acf99f6aba71711ac2e21df2de5266a11d4403471ea6c10d7265b7276cda"
+readonly EXPECTED_SHA256="25ba45563b42fda0688649ce033079d052a45c976e76f0ef00bd5dcd0f935712"
 readonly VENDORED_PATH="compose/shared/src/androidUnitTest/resources/actioncard/actionCard.v1.vector.json"
 readonly VENDORED_DIGEST_PATH="compose/shared/src/androidUnitTest/resources/actioncard/actionCard.v1.vector.sha256"
 
