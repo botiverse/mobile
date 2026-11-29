@@ -52,6 +52,7 @@ import build.raft.app.data.RaftAndroidSqlDatabaseContext
 import build.raft.app.data.RaftVoiceDictationAudioRecorder
 import build.raft.app.data.VoiceDictationAudioStartResult
 import build.raft.app.data.VoiceDictationGestureMode
+import build.raft.app.data.VOICE_DICTATION_CLOSE_REASON_SUBMIT
 import build.raft.app.data.VOICE_DICTATION_DEFAULT_STOP_POST_ROLL_MS
 import build.raft.app.data.VOICE_DICTATION_HOLD_THRESHOLD_MS
 import build.raft.app.data.VoiceDictationSessionMode
@@ -527,6 +528,7 @@ class ThreadVoiceDictationUiTest {
             assertNull(controller.state.value.provisionalRange)
             assertTrue(recorder.stopCount >= 1)
             assertTrue(connection.closed)
+            assertEquals(VOICE_DICTATION_CLOSE_REASON_SUBMIT, connection.closeReason)
             onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
             onNodeWithContentDescription("Loading").assertDoesNotExist()
 
@@ -540,9 +542,17 @@ class ThreadVoiceDictationUiTest {
     fun tappingSendWhileActivelyListeningStopsDictationImmediatelyAndRejectsLateFrames() =
         runRobolectricComposeUiTest {
             val recorder = FakeRecorder()
-            val connection = FakeStreamConnection()
+            val firstConnection = FakeStreamConnection()
+            val secondConnection = FakeStreamConnection()
+            var connectIndex = 0
+            val streamConnector =
+                object : VoiceDictationV2StreamConnector {
+                    override suspend fun connect(url: String, permit: String): VoiceDictationV2StreamConnection =
+                        if (connectIndex++ == 0) firstConnection else secondConnection
+                }
             val sentMessages = mutableListOf<String>()
             var controllerRef: VoiceDictationV2Controller? = null
+            var pendingAttachments by mutableStateOf<List<RaftPendingAttachmentItem>>(emptyList())
 
             setContent {
                 val scope = rememberCoroutineScope()
@@ -551,7 +561,7 @@ class ThreadVoiceDictationUiTest {
                 val controller = remember {
                     VoiceDictationV2Controller(
                         permitApi = FakePermitApi { VoiceDictationV2PermitOutcome.Issued(samplePermit()) },
-                        streamConnector = FakeStreamConnector(connection),
+                        streamConnector = streamConnector,
                         scope = scope,
                         audioRecorderProvider = { recorder },
                     ).also { controllerRef = it }
@@ -577,10 +587,12 @@ class ThreadVoiceDictationUiTest {
                                     instanceId = "voice-send-active",
                                     enabled = true,
                                     editorCommand = clearCommand,
+                                    pendingAttachments = pendingAttachments,
                                 ),
                             onEvent = { action, value, _, _ ->
                                 if (action == "send" && value != null) {
                                     sentMessages += value
+                                    pendingAttachments = emptyList()
                                     commandNonce += 1
                                     clearCommand =
                                         ThreadComposerEditorCommand(
@@ -598,47 +610,78 @@ class ThreadVoiceDictationUiTest {
                 }
             }
 
+            val hasComposingRange = SemanticsMatcher.keyIsDefined(VoiceDictationProvisionalRangeSemanticsKey)
             onNodeWithContentDescription("Voice dictation").performClick()
-            connection.emitFrame(VoiceDictationV2ServerFrame.Ready)
-            connection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Testing one two.", stableLen = 16, refined = false))
+            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Ready)
             waitForIdle()
 
             val controller = assertNotNull(controllerRef)
             assertEquals(VoiceDictationV2Phase.Listening, controller.state.value.phase)
-
-            // Tapping Send while still actively listening stops mic (0 ms post-roll), sends WS stop,
-            // waits <= 1 s for the confirmed post-stop tail, dispatches complete text, and rejects late frames.
-            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
-            waitForIdle()
-            assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
-            assertTrue(controller.state.value.hasBackgroundDrain)
-            assertTrue(controller.state.value.awaitingSubmitFinal)
-            assertTrue(connection.stopSent)
-            assertTrue(recorder.stopCount >= 1)
-            assertTrue(sentMessages.isEmpty(), "send should wait briefly for post-stop tail word")
+            // Composer is empty (0 chars, 0 attachments): Send stays disabled and never sends an empty message.
             onNodeWithContentDescription("Send").assertIsNotEnabled()
-            onNodeWithContentDescription("Loading").assertDoesNotExist()
-
-            // Raw post-stop partial updates composer live while still waiting for settled snapshot or 1s timeout.
-            connection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Testing one two thre", stableLen = 0, refined = false))
-            waitForIdle()
-            assertTrue(controller.state.value.awaitingSubmitFinal)
             assertTrue(sentMessages.isEmpty())
 
-            // Confirmed post-stop snapshot arrives -> composer updates, sends complete text, and clears composer.
-            connection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Testing one two three.", stableLen = 22, refined = false))
+            // Provisional text arrives -> Send becomes enabled; tapping Send while mic is still live
+            // dispatches visible text IMMEDIATELY (0 ms wait, zero spinner), stops mic (0 ms post-roll),
+            // closes WS with `submit`, clears provisional underline, and drops late frames.
+            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Testing one two", stableLen = 0, refined = false))
             waitForIdle()
-            assertEquals(listOf("Testing one two three."), sentMessages)
+            onNode(hasComposingRange, useUnmergedTree = true)
+                .assertExists()
+                .assert(SemanticsMatcher.expectValue(VoiceDictationProvisionalRangeSemanticsKey, TextRange(0, 15)))
+
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
+            assertEquals(listOf("Testing one two"), sentMessages)
             assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
             assertFalse(controller.state.value.hasBackgroundDrain)
             assertFalse(controller.state.value.awaitingSubmitFinal)
-            onNodeWithText("Testing one two three.").assertDoesNotExist()
+            assertNull(controller.state.value.provisionalRange)
+            assertTrue(recorder.stopCount >= 1)
+            assertTrue(firstConnection.closed)
+            assertEquals(VOICE_DICTATION_CLOSE_REASON_SUBMIT, firstConnection.closeReason)
+            assertFalse(firstConnection.stopSent)
+            onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithContentDescription("Loading").assertDoesNotExist()
+            onNodeWithText("Testing one two").assertDoesNotExist()
 
             // Any late server frame after Send must never repopulate the cleared composer.
-            connection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Testing one two three. Late tail.", stableLen = 33, refined = true))
+            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Testing one two three.", stableLen = 22, refined = false))
+            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Testing one two three. Late tail.", stableLen = 33, refined = true))
             waitForIdle()
-            onNodeWithText("Testing one two three. Late tail.").assertDoesNotExist()
             onNodeWithText("Testing one two three.").assertDoesNotExist()
+            onNodeWithText("Testing one two three. Late tail.").assertDoesNotExist()
+
+            // Attachment-only Send while mic is live (0 chars + 1 attachment) also sends immediately
+            // with 0 ms wait and stops the mic cleanly.
+            runOnIdle {
+                pendingAttachments =
+                    listOf(
+                        RaftPendingAttachmentItem(
+                            id = "att-live-1",
+                            fileName = "note.pdf",
+                            mimeType = "application/pdf",
+                            sizeBytes = 1_024L,
+                        ),
+                    )
+            }
+            waitForIdle()
+            onNodeWithContentDescription("Voice dictation").performClick()
+            secondConnection.emitFrame(VoiceDictationV2ServerFrame.Ready)
+            waitForIdle()
+            assertEquals(VoiceDictationV2Phase.Listening, controller.state.value.phase)
+
+            val stopsBeforeAttachmentSend = recorder.stopCount
+            onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            waitForIdle()
+            assertEquals(listOf("Testing one two", ""), sentMessages)
+            assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
+            assertFalse(controller.state.value.awaitingSubmitFinal)
+            assertFalse(controller.state.value.hasBackgroundDrain)
+            assertTrue(recorder.stopCount > stopsBeforeAttachmentSend)
+            assertTrue(secondConnection.closed)
+            assertEquals(VOICE_DICTATION_CLOSE_REASON_SUBMIT, secondConnection.closeReason)
+            onNodeWithContentDescription("Loading").assertDoesNotExist()
         }
 
     @Test
@@ -1947,6 +1990,7 @@ class ThreadVoiceDictationUiTest {
         val sentAudio = mutableListOf<ByteArray>()
         var stopSent = false
         var closed = false
+        var closeReason: String? = null
 
         override val events: Flow<VoiceDictationV2StreamEvent> = channel.receiveAsFlow()
 
@@ -1971,6 +2015,7 @@ class ThreadVoiceDictationUiTest {
 
         override suspend fun close(code: Int, reason: String) {
             closed = true
+            closeReason = reason
             channel.close()
         }
 

@@ -354,14 +354,6 @@ internal class ThreadVoiceDictationHost(
 internal val LocalThreadVoiceDictationHost =
     compositionLocalOf<ThreadVoiceDictationHost?> { null }
 
-/** Observes [VoiceDictationV2State.awaitingSubmitFinal] cleanly without bloating [ThreadComposerContent]. */
-@Composable
-internal fun rememberVoiceDictationAwaitingSubmitFinal(host: ThreadVoiceDictationHost?): Boolean {
-    if (host == null) return false
-    val state by host.controller.state.collectAsState()
-    return state.awaitingSubmitFinal
-}
-
 /**
  * Creates and lifecycle-manages a [ThreadVoiceDictationHost] for any composer surface (chat thread,
  * feedback form, ticket reply, etc.): observes `voice_dictation_v1` reactively (optionally

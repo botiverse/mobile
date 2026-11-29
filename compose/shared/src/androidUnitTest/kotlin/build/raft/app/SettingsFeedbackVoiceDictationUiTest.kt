@@ -47,6 +47,7 @@ import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.StoredAuthServer
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.StoredAuthUser
+import build.raft.app.data.VOICE_DICTATION_CLOSE_REASON_SUBMIT
 import build.raft.app.data.VOICE_DICTATION_V1_FEATURE_FLAG_KEY
 import build.raft.app.data.VoiceDictationAudioStartResult
 import build.raft.app.data.VoiceDictationSessionMode
@@ -389,34 +390,37 @@ class SettingsFeedbackVoiceDictationUiTest {
                     .isNotEmpty()
             }
 
-            // Case 1: Tapping Send while actively listening stops/releases the mic (0 ms post-roll),
-            // waits <= 1 s for the final post-stop snapshot, and submits the complete text.
+            // Case 1: Tapping Send while actively listening dispatches visible text immediately
+            // (0 ms wait, zero spinner), stops/releases the mic (0 ms post-roll), closes WS with
+            // `submit`, clears provisional underline, and ignores late frames.
+            val hasComposingRange = SemanticsMatcher.keyIsDefined(VoiceDictationProvisionalRangeSemanticsKey)
             onNodeWithContentDescription("Voice dictation").performClick()
             waitForIdle()
             val controller = assertNotNull(controllerRef)
             assertEquals(VoiceDictationV2Phase.Listening, controller.state.value.phase)
             firstConnection.emitFrame(VoiceDictationV2ServerFrame.Ready)
-            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Missing mic in feedback", stableLen = 23, refined = false))
             waitForIdle()
+            onNodeWithContentDescription("Send").assertIsNotEnabled()
+
+            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Missing mic in feedback", stableLen = 0, refined = false))
+            waitForIdle()
+            onNode(hasComposingRange, useUnmergedTree = true)
+                .assertExists()
+                .assert(SemanticsMatcher.expectValue(VoiceDictationProvisionalRangeSemanticsKey, TextRange(0, 23)))
 
             onNodeWithContentDescription("Send").assertIsEnabled().performClick()
             waitForIdle()
-            assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
-            assertTrue(controller.state.value.hasBackgroundDrain)
-            assertTrue(controller.state.value.awaitingSubmitFinal)
-            assertTrue(recorder.stopCount >= 1)
-            assertTrue(firstConnection.stopSent)
-            assertTrue(sentMessages.isEmpty(), "Send while active should wait briefly for post-stop final")
-            onNodeWithContentDescription("Send").assertIsNotEnabled()
-
-            firstConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Missing mic in feedback.", stableLen = 24, refined = false))
-            waitForIdle()
-
-            assertEquals(listOf("Missing mic in feedback."), sentMessages)
+            assertEquals(listOf("Missing mic in feedback"), sentMessages)
             assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
             assertFalse(controller.state.value.hasBackgroundDrain)
             assertFalse(controller.state.value.awaitingSubmitFinal)
+            assertNull(controller.state.value.provisionalRange)
+            onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithContentDescription("Loading").assertDoesNotExist()
+            assertTrue(recorder.stopCount >= 1)
             assertTrue(firstConnection.closed)
+            assertEquals(VOICE_DICTATION_CLOSE_REASON_SUBMIT, firstConnection.closeReason)
+            assertFalse(firstConnection.stopSent)
 
             // Late frame after submit must never pollute the cleared composer.
             firstConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "STALE LATE TEXT", stableLen = 15, refined = true))
@@ -425,7 +429,6 @@ class SettingsFeedbackVoiceDictationUiTest {
 
             // Case 2: Stop followed by Send while background refine is in flight sends visible text
             // immediately (WYSIWYG), clears the retained post-stop composing underline, and ignores late refine.
-            val hasComposingRange = SemanticsMatcher.keyIsDefined(VoiceDictationProvisionalRangeSemanticsKey)
             onNodeWithContentDescription("Voice dictation").performClick()
             waitForIdle()
             assertEquals(VoiceDictationSessionMode.Tap, secondConnection.lastStartMode)
@@ -446,12 +449,13 @@ class SettingsFeedbackVoiceDictationUiTest {
 
             onNodeWithContentDescription("Send").assertIsEnabled().performClick()
             waitForIdle()
-            assertEquals(listOf("Missing mic in feedback.", "Add voice button"), sentMessages)
+            assertEquals(listOf("Missing mic in feedback", "Add voice button"), sentMessages)
             assertFalse(controller.state.value.awaitingSubmitFinal)
             assertFalse(controller.state.value.hasBackgroundDrain)
             assertNull(controller.state.value.provisionalRange)
             onNode(hasComposingRange, useUnmergedTree = true).assertDoesNotExist()
             assertTrue(secondConnection.closed)
+            assertEquals(VOICE_DICTATION_CLOSE_REASON_SUBMIT, secondConnection.closeReason)
 
             // Late refined frame after WYSIWYG submit must never repopulate the cleared feedback composer.
             secondConnection.emitFrame(VoiceDictationV2ServerFrame.Text(text = "Add voice button.", stableLen = 17, refined = true))
@@ -679,12 +683,12 @@ class SettingsFeedbackVoiceDictationUiTest {
 
             onNodeWithContentDescription("Send").assertIsEnabled().performClick()
             waitForIdle()
-            assertTrue(recorder.stopCount >= 1)
-            assertTrue(connection.stopSent)
-            connection.emitFrame(VoiceDictationV2ServerFrame.Done)
-            waitForIdle()
             assertEquals(listOf("Works great now"), sentReplies)
+            assertTrue(recorder.stopCount >= 1)
+            assertFalse(connection.stopSent)
             assertTrue(connection.closed)
+            assertEquals(VOICE_DICTATION_CLOSE_REASON_SUBMIT, connection.closeReason)
+            onNodeWithContentDescription("Loading").assertDoesNotExist()
         }
 
     @Composable
@@ -804,6 +808,7 @@ class SettingsFeedbackVoiceDictationUiTest {
         var lastStartMode: VoiceDictationSessionMode? = null
         var stopSent = false
         var closed = false
+        var closeReason: String? = null
 
         override val events: Flow<VoiceDictationV2StreamEvent> = channel.receiveAsFlow()
 
@@ -825,6 +830,7 @@ class SettingsFeedbackVoiceDictationUiTest {
 
         override suspend fun close(code: Int, reason: String) {
             closed = true
+            closeReason = reason
             channel.close()
         }
 

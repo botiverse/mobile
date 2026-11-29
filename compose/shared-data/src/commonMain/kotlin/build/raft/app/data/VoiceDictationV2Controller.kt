@@ -40,9 +40,9 @@ const val VOICE_DICTATION_DEFAULT_STOP_POST_ROLL_MS: Long = 300L
 @RaftCoreInternalApi
 const val VOICE_DICTATION_MAX_PRE_READY_CHUNKS: Int = 100
 
-/** Max time composer Send waits for a post-stop final snapshot before sending current text (1 s). */
+/** Default composer Send wait before dispatching visible text (0 ms; WYSIWYG instant submit). */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_DEFAULT_SUBMIT_FINAL_WAIT_MS: Long = 1_000L
+const val VOICE_DICTATION_DEFAULT_SUBMIT_FINAL_WAIT_MS: Long = 0L
 
 /** Explicit short ASCII RFC 6455 close reasons sent with `NORMAL_CLOSURE` (1000) across the dictation lifecycle. */
 @RaftCoreInternalApi
@@ -446,7 +446,7 @@ data class VoiceDictationV2State(
     val lastUpdate: VoiceDictationComposerUpdate? = null,
     /** True while a stopped session is draining post-stop final/refined snapshots in the background. */
     val hasBackgroundDrain: Boolean = false,
-    /** True while composer send is briefly waiting (<= 1 s) for a post-stop final snapshot. */
+    /** Always `false` under WYSIWYG instant submit; retained on state for source compatibility. */
     val awaitingSubmitFinal: Boolean = false,
     /** True when daily dictation quota was exhausted in this owner (persists across [VoiceDictationV2Controller.clearError]). */
     val quotaExhausted: Boolean = false,
@@ -492,8 +492,10 @@ data class VoiceDictationV2State(
  * - Strict fail-closed 10 s pre-ready audio buffer (`VOICE_DICTATION_MAX_PRE_READY_CHUNKS = 100`).
  * - Non-blocking `stop()` that returns foreground to `Idle` immediately while draining final/refined
  *   snapshots in the background up to `10.5 s`.
- * - Stop-then-Send `<= 1 s` wait (`awaitPendingFinalBeforeSend`) with deduplication, instant
- *   release on user edit, and cancellation on start/cancel/owner-switch.
+ * - Instant WYSIWYG submit (`finishForSubmit` / `awaitPendingFinalBeforeSend`): tapping Send while
+ *   dictation is active or refining immediately stops the mic (0 ms post-roll), closes the socket
+ *   with `submit`, clears any provisional underline, drops late frames, and sends visible text
+ *   immediately with zero wait and no spinner.
  * - Persistent quota-exhausted state surviving banner dismissal until `resetsAt` or owner switch.
  */
 @RaftCoreInternalApi
@@ -567,7 +569,6 @@ class VoiceDictationV2Controller(
         var startFrameSent: Boolean = false
         var stopDispatchStarted: Boolean = false
         var stopFrameSent: Boolean = false
-        var postStopFinalReceived: Boolean = false
         var recorderNeedsStop: Boolean = false
         var recorderStopStarted: Boolean = false
         var recorderStopped: Boolean = false
@@ -699,7 +700,6 @@ class VoiceDictationV2Controller(
     private var nextSessionId: Long = 0L
     private var activeSession: Session? = null
     private var backgroundSession: Session? = null
-    private var pendingSubmitWait: CompletableDeferred<Boolean>? = null
     private var pendingRecorderCleanupJob: Job? = null
     private var pendingReRecordSignal: Boolean = false
 
@@ -737,25 +737,15 @@ class VoiceDictationV2Controller(
         }
     }
 
-    /** True while composer send is waiting on a post-stop final snapshot. */
-    fun isAwaitingSubmitFinal(): Boolean = synchronized(stateLock) { pendingSubmitWait != null }
+    /** Always `false` under WYSIWYG instant submit (Send never blocks waiting on a post-stop final). */
+    fun isAwaitingSubmitFinal(): Boolean = false
 
     /**
-     * True when composer Send should call [awaitPendingFinalBeforeSend] before reading text and
-     * dispatching the message:
-     * - Already waiting on a live-mic submit flush (`pendingSubmitWait != null`), OR
-     * - An active listening session whose mic is still live (`recorderNeedsStop`) and whose
-     *   composer has not been manually edited.
-     *
-     * When dictation is already stopped (idle or refining in the background), returns `false` so
-     * Send dispatches visible composer text immediately (WYSIWYG — "所见即所发").
+     * Always `false` under WYSIWYG instant submit ("所见即所发"): composer Send dispatches visible
+     * composer text immediately via [finishForSubmit] with 0 ms wait and no spinner whether
+     * dictation is actively listening, connecting, or refining in the background.
      */
-    fun needsSubmitFinalWait(): Boolean =
-        synchronized(stateLock) {
-            if (pendingSubmitWait != null) return@synchronized true
-            val active = activeSession ?: return@synchronized false
-            !active.aborted && active.recorderNeedsStop && !active.span.ignoreSubsequentText
-        }
+    fun needsSubmitFinalWait(): Boolean = false
 
     /** Updates and settles the active foreground session's gesture mode (`Tap` or `Hold`). */
     fun setSessionMode(mode: VoiceDictationSessionMode) {
@@ -770,8 +760,8 @@ class VoiceDictationV2Controller(
 
     /**
      * Starts a new v2 dictation session for [serverId] / [channelId] / [threadId], anchored at
-     * `(baseText, insertStart, insertEnd)`. Any previously active or background session and any
-     * pending submit wait are aborted cleanly first.
+     * `(baseText, insertStart, insertEnd)`. Any previously active or background session is aborted
+     * cleanly first.
      *
      * When [deferStartMode] is `true` (Option A gesture-settled startup), microphone capture + PCM
      * buffering, permit fetch, and WebSocket connect all start immediately in parallel, while only
@@ -1311,67 +1301,16 @@ class VoiceDictationV2Controller(
     }
 
     /**
-     * Split submit pre-check matching `#wg-call:a1bba3db` (`slock#17357`):
-     * - **Already stopped (idle or post-stop background refinement):** returns `true` immediately
-     *   with zero wait (WYSIWYG — "所见即所发") so the caller dispatches visible composer text right
-     *   away and aborts in-flight refinement via [finishForSubmit].
-     * - **Mic still live (`activeSession` with `recorderNeedsStop` and untouched composer):**
-     *   immediately stops it with 0 ms post-roll (`VoiceDictationStopReason.Submit`) so native tail
-     *   audio flushes and `{"deck":"stop"}` sends right away, then waits up to [timeoutMs] (1 s)
-     *   for trailing words (applying raw post-stop snapshots live into the composer while waiting).
-     * - Returns `false` when a submit wait is already in progress (prevents duplicate sends) or if
-     *   aborted by [start], [cancel], or [onOwnerChanged].
-     * - Resolves `true` as soon as a confirmed post-stop `text` (`stable_len >= text.length` after
-     *   `stop` was dispatched) applies, `done`/close completes drain, the user edits the composer, or
-     *   [timeoutMs] elapses.
+     * WYSIWYG instant-submit pre-check ("所见即所发"): whether dictation is actively listening,
+     * connecting, or refining in the background, immediately stops the microphone (0 ms post-roll),
+     * closes the dictation WebSocket cleanly with [VOICE_DICTATION_CLOSE_REASON_SUBMIT], clears any
+     * provisional underline, drops subsequent server frames via [finishForSubmit], and returns
+     * `true` immediately without suspending or setting [VoiceDictationV2State.awaitingSubmitFinal].
      */
+    @Suppress("UNUSED_PARAMETER")
     suspend fun awaitPendingFinalBeforeSend(timeoutMs: Long = submitFinalWaitMs): Boolean {
-        val activeToStop: Session =
-            synchronized(stateLock) {
-                if (pendingSubmitWait != null) return false
-                val active = activeSession
-                if (active == null || active.aborted || !active.recorderNeedsStop || active.span.ignoreSubsequentText) {
-                    return true
-                }
-                active
-            }
-        stopInternal(stoppedBy = VoiceDictationStopReason.Submit, postRollMs = 0L)
-
-        val waitDeferred: CompletableDeferred<Boolean> =
-            synchronized(stateLock) {
-                if (pendingSubmitWait != null) return false
-                val bg = backgroundSession
-                if (bg !== activeToStop || bg.aborted || bg.postStopFinalReceived || bg.span.ignoreSubsequentText) {
-                    return true
-                }
-                val deferred = CompletableDeferred<Boolean>()
-                pendingSubmitWait = deferred
-                stateFlow.value = stateFlow.value.copy(awaitingSubmitFinal = true)
-                deferred
-            }
-
-        val timeoutJob =
-            scope.launch {
-                delay(timeoutMs.coerceAtLeast(0L))
-                resolveSubmitWait(target = waitDeferred, proceed = true)
-            }
-
-        return try {
-            waitDeferred.await()
-        } catch (cancellation: CancellationException) {
-            resolveSubmitWait(target = waitDeferred, proceed = false)
-            throw cancellation
-        } finally {
-            timeoutJob.cancel()
-            synchronized(stateLock) {
-                if (pendingSubmitWait === waitDeferred) {
-                    pendingSubmitWait = null
-                }
-                if (pendingSubmitWait == null && stateFlow.value.awaitingSubmitFinal) {
-                    stateFlow.value = stateFlow.value.copy(awaitingSubmitFinal = false)
-                }
-            }
-        }
+        finishForSubmit()
+        return true
     }
 
     /**
@@ -1509,11 +1448,9 @@ class VoiceDictationV2Controller(
     /**
      * Notifies both active and background sessions that the user edited the composer text. Latches
      * `ignoreSubsequentText = true` so subsequent `text` snapshots (including post-stop refines)
-     * never overwrite user edits, clears any live [VoiceDictationV2State.provisionalRange], and
-     * immediately releases any pending submit wait so the user's current text sends without delay.
+     * never overwrite user edits, and clears any live [VoiceDictationV2State.provisionalRange].
      */
     fun onUserEditedComposer(currentComposerText: String? = null) {
-        var releaseSubmitWait = false
         var hasLiveSession = false
         synchronized(stateLock) {
             val active = activeSession?.takeIf { !it.aborted }
@@ -1528,18 +1465,11 @@ class VoiceDictationV2Controller(
             val bg = backgroundSession?.takeIf { !it.aborted }
             if (bg != null) {
                 hasLiveSession = true
-                val wasIgnored = bg.span.ignoreSubsequentText
                 bg.span.onUserEditedComposer(currentComposerText)
-                if (!wasIgnored && bg.span.ignoreSubsequentText) {
-                    releaseSubmitWait = true
-                }
                 if (bg.span.ignoreSubsequentText && activeSession == null && stateFlow.value.provisionalRange != null) {
                     stateFlow.value = stateFlow.value.copy(provisionalRange = null)
                 }
             }
-        }
-        if (releaseSubmitWait) {
-            resolveSubmitWait(target = null, proceed = true)
         }
         if (!hasLiveSession && currentComposerText != null) {
             val candidate = outcomeTracker.onComposerTextChanged(currentComposerText)
@@ -1550,8 +1480,8 @@ class VoiceDictationV2Controller(
     }
 
     /**
-     * Aborts any active or background dictation session (and cancels any pending submit wait) when
-     * the user switches server, channel, or thread, clearing per-owner quota and exhausted state.
+     * Aborts any active or background dictation session when the user switches server, channel, or
+     * thread, clearing per-owner quota and exhausted state.
      */
     fun onOwnerChanged(
         serverId: String?,
@@ -1705,7 +1635,6 @@ class VoiceDictationV2Controller(
             }
 
             is VoiceDictationV2ServerFrame.Text -> {
-                var releaseSubmitWait = false
                 val textAt = nowMillis()
                 val update =
                     synchronized(stateLock) {
@@ -1740,24 +1669,11 @@ class VoiceDictationV2Controller(
                             ) {
                                 stateFlow.value = stateFlow.value.copy(provisionalRange = null)
                             }
-                            if (
-                                backgroundSession === session &&
-                                session.stopFrameSent &&
-                                !session.span.ignoreSubsequentText &&
-                                frame.text.isNotBlank() &&
-                                frame.stableLen >= frame.text.length
-                            ) {
-                                session.postStopFinalReceived = true
-                                releaseSubmitWait = true
-                            }
                             applied
                         }
                     }
                 if (update != null) {
                     session.onComposerUpdate(update)
-                }
-                if (releaseSubmitWait) {
-                    resolveSubmitWait(target = null, proceed = true)
                 }
             }
 
@@ -1832,7 +1748,6 @@ class VoiceDictationV2Controller(
         session: Session,
         closeReason: String = VOICE_DICTATION_CLOSE_REASON_DONE,
     ) {
-        var releaseSubmitWait = false
         var summary: VoiceDictationSessionSummary? = null
         var timing = SessionTimingSnapshot()
         val completedAt = nowMillis()
@@ -1863,7 +1778,6 @@ class VoiceDictationV2Controller(
                     }
                     backgroundSession === session -> {
                         backgroundSession = null
-                        releaseSubmitWait = true
                         val reason = session.metrics.stoppedBy ?: VoiceDictationStopReason.Button
                         val finishingMs = session.metrics.stopRequestedAtMs?.let { (completedAt - it).coerceAtLeast(0L) }
                         summary =
@@ -1893,9 +1807,6 @@ class VoiceDictationV2Controller(
         if (!hasConnection) {
             runJob?.cancel()
         }
-        if (releaseSubmitWait) {
-            resolveSubmitWait(target = null, proceed = true)
-        }
         scheduleCleanup(
             session = session,
             runJob = runJob,
@@ -1909,7 +1820,6 @@ class VoiceDictationV2Controller(
         error: VoiceDictationV2Error,
         closeReason: String = VOICE_DICTATION_CLOSE_REASON_ERROR,
     ) {
-        var releaseSubmitWait = false
         var summary: VoiceDictationSessionSummary? = null
         var timing = SessionTimingSnapshot()
         val failedAt = nowMillis()
@@ -1945,7 +1855,6 @@ class VoiceDictationV2Controller(
                         )
                 } else if (wasBackground) {
                     backgroundSession = null
-                    releaseSubmitWait = true
                     summary =
                         if (!wasReady) {
                             session.metrics.buildSummary(
@@ -1985,9 +1894,6 @@ class VoiceDictationV2Controller(
         helperJobs.forEach { it.cancel() }
         if (!hasConnection) {
             runJob?.cancel()
-        }
-        if (releaseSubmitWait) {
-            resolveSubmitWait(target = null, proceed = true)
         }
         scheduleCleanup(
             session = session,
@@ -2077,12 +1983,8 @@ class VoiceDictationV2Controller(
         val immediateRunJobsToCancel = mutableListOf<Job>()
         val telemetryToEmit = mutableListOf<Triple<String, VoiceDictationSessionSummary, SessionTimingSnapshot>>()
         var existingRecorderCleanup: Job? = null
-        var submitWaitToCancel: CompletableDeferred<Boolean>? = null
 
         synchronized(stateLock) {
-            submitWaitToCancel = pendingSubmitWait
-            pendingSubmitWait = null
-
             val abortAt = if (activeSession != null || backgroundSession != null) nowMillis() else 0L
             var discardUpdate: VoiceDictationComposerUpdate? = null
             val active = activeSession
@@ -2152,7 +2054,6 @@ class VoiceDictationV2Controller(
                         )
                     }
             } else if (
-                submitWaitToCancel != null ||
                 stateFlow.value.awaitingSubmitFinal ||
                 stateFlow.value.hasBackgroundDrain ||
                 stateFlow.value.provisionalRange != null
@@ -2170,7 +2071,6 @@ class VoiceDictationV2Controller(
         telemetryToEmit.forEach { (serverId, summary, timing) ->
             emitSessionTelemetrySafely(serverId, summary, timing)
         }
-        submitWaitToCancel?.complete(false)
         if (sessionsToClean.isEmpty()) {
             return existingRecorderCleanup
         }
@@ -2306,20 +2206,6 @@ class VoiceDictationV2Controller(
 
     private companion object {
         const val VOICE_DICTATION_DIAGNOSTIC_LOG_TAG: String = "RaftVoiceDictation"
-    }
-
-    private fun resolveSubmitWait(target: CompletableDeferred<Boolean>?, proceed: Boolean) {
-        val deferred =
-            synchronized(stateLock) {
-                val current = pendingSubmitWait ?: return
-                if (target != null && current !== target) return
-                pendingSubmitWait = null
-                if (stateFlow.value.awaitingSubmitFinal) {
-                    stateFlow.value = stateFlow.value.copy(awaitingSubmitFinal = false)
-                }
-                current
-            }
-        deferred.complete(proceed)
     }
 
     private fun collectHelperJobsLocked(session: Session): List<Job> =

@@ -59,7 +59,7 @@ import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.StoredAuthServer
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.StoredAuthUser
-import build.raft.app.data.VOICE_DICTATION_DEFAULT_SUBMIT_FINAL_WAIT_MS
+import build.raft.app.data.VOICE_DICTATION_CLOSE_REASON_SUBMIT
 import build.raft.app.data.VOICE_DICTATION_FEEDBACK_AUTO_DISMISS_MS
 import build.raft.app.data.VOICE_DICTATION_FEEDBACK_HARD_COOLDOWN_MS
 import build.raft.app.data.VOICE_DICTATION_FEEDBACK_THANKS_DISMISS_MS
@@ -1022,7 +1022,8 @@ class VoiceFeedbackUiTest {
             assertEquals(false, reports[0].clientMetrics.sentBeforeRefineDone)
             assertEquals("Ship it now", assertNotNull(controllerRef).state.value.recentFeedbackTarget?.sent)
 
-            // Second dictation sent while still actively listening -> waits <= 1 s for final; on timeout sends and reports sentBeforeRefineDone = true.
+            // Second dictation sent while still actively listening -> sends immediately (0 ms wait,
+            // never sets awaitingSubmitFinal), closes WS with `submit`, and reports sentBeforeRefineDone = true.
             onNodeWithContentDescription("Voice dictation").performClick()
             waitForIdle()
             secondConnection.emitFrame(VoiceDictationV2ServerFrame.Ready)
@@ -1032,9 +1033,9 @@ class VoiceFeedbackUiTest {
 
             onNodeWithContentDescription("Send").assertIsEnabled().performClick()
             waitForIdle()
-            assertTrue(assertNotNull(controllerRef).state.value.awaitingSubmitFinal)
-            mainClock.advanceTimeBy(VOICE_DICTATION_DEFAULT_SUBMIT_FINAL_WAIT_MS + 32L)
-            waitForIdle()
+            assertEquals(VoiceDictationV2Phase.Idle, assertNotNull(controllerRef).state.value.phase)
+            assertFalse(assertNotNull(controllerRef).state.value.awaitingSubmitFinal)
+            assertEquals(VOICE_DICTATION_CLOSE_REASON_SUBMIT, secondConnection.closeReason)
             assertEquals(listOf("Ship it now", "Quick send"), sentTexts)
             assertEquals(2, reports.size)
             assertEquals("jti_send_2", reports[1].sessionId)
@@ -1317,6 +1318,7 @@ class VoiceFeedbackUiTest {
 
     private class FakeStreamConnection : VoiceDictationV2StreamConnection {
         private val channel = Channel<VoiceDictationV2StreamEvent>(Channel.UNLIMITED)
+        var closeReason: String? = null
         override val events: Flow<VoiceDictationV2StreamEvent> = channel.receiveAsFlow()
 
         override suspend fun sendStart(
@@ -1329,6 +1331,7 @@ class VoiceFeedbackUiTest {
         override suspend fun sendStop(): Boolean = true
 
         override suspend fun close(code: Int, reason: String) {
+            closeReason = reason
             channel.close()
         }
 

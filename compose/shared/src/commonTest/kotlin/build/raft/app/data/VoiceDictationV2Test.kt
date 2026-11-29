@@ -19,7 +19,6 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.flow.toList
@@ -1101,10 +1100,10 @@ class VoiceDictationV2Test {
     }
 
     @Test
-    fun controllerAwaitPendingFinalBeforeSendHandlesPostStopWysiwygAndLiveMicSplitRules() = runTest {
-        // Case 0 (WYSIWYG): post-stop background refine (both during 300 ms post-roll and after
-        // post-roll while refining) returns immediately without blocking Send, aborts refinement,
-        // stops post-roll mic immediately, clears provisionalRange, and ignores late refine.
+    fun controllerInstantSubmitHandlesPostStopAndLiveMicWysiwygWithZeroWait() = runTest {
+        // Case 0 (Post-stop background drain): post-stop background refine (during 300 ms post-roll
+        // or while refining) never blocks Send, stops post-roll mic immediately, closes WS with
+        // `submit`, clears provisionalRange, and ignores late refine.
         val wsBg = FakeDictationWebSocketSession()
         val recBg = FakeDictationAudioRecorder()
         val updatesBg = mutableListOf<VoiceDictationComposerUpdate>()
@@ -1128,9 +1127,11 @@ class VoiceDictationV2Test {
         assertTrue(controllerBg.state.value.hasBackgroundDrain)
         assertEquals(VoiceDictationTextRange(0, 11), controllerBg.state.value.provisionalRange)
         assertFalse(controllerBg.needsSubmitFinalWait(), "already-stopped submit must never block (WYSIWYG)")
+        assertFalse(controllerBg.isAwaitingSubmitFinal())
         assertTrue(controllerBg.awaitPendingFinalBeforeSend(), "direct await when already stopped must return true immediately")
         assertFalse(controllerBg.state.value.awaitingSubmitFinal)
 
+        // Subsequent finishForSubmit() is cleanly idempotent.
         controllerBg.finishForSubmit()
         runCurrent()
         assertNull(controllerBg.state.value.provisionalRange)
@@ -1143,8 +1144,9 @@ class VoiceDictationV2Test {
         runCurrent()
         assertEquals(listOf("Please ship"), updatesBg.map { it.composerText })
 
-        // Case A (Live mic): waits for confirmed post-stop snapshot, applies raw post-stop partial
-        // live, deduplicates 2nd concurrent call, and resolves immediately on settled snapshot.
+        // Case A (Live mic Listening): WYSIWYG instant submit — 0 ms wait, never sets
+        // awaitingSubmitFinal, stops mic immediately (0 ms post-roll), closes WS with `submit`,
+        // clears provisionalRange, and drops late raw/refined frames.
         val wsA = FakeDictationWebSocketSession()
         val recA = FakeDictationAudioRecorder()
         val updatesA = mutableListOf<VoiceDictationComposerUpdate>()
@@ -1160,119 +1162,109 @@ class VoiceDictationV2Test {
         wsA.pushText("""{"deck":"ready"}""")
         wsA.pushText("""{"deck":"text","text":"Please ship","stable_len":0}""")
         runCurrent()
-        assertTrue(controllerA.needsSubmitFinalWait())
+        assertEquals(VoiceDictationV2Phase.Listening, controllerA.state.value.phase)
+        assertEquals(VoiceDictationTextRange(0, 11), controllerA.state.value.provisionalRange)
+        assertFalse(controllerA.needsSubmitFinalWait(), "live-mic Send must never wait (WYSIWYG)")
+        assertFalse(controllerA.isAwaitingSubmitFinal())
 
-        val waitA1 = async { controllerA.awaitPendingFinalBeforeSend() }
-        runCurrent()
+        assertTrue(controllerA.awaitPendingFinalBeforeSend(), "live-mic awaitPendingFinalBeforeSend must finish immediately")
         assertEquals(VoiceDictationV2Phase.Idle, controllerA.state.value.phase)
-        assertEquals(1, recA.stopCalls, "live-mic Send skips 300 ms post-roll")
-        assertTrue(controllerA.state.value.awaitingSubmitFinal)
-        assertFalse(controllerA.awaitPendingFinalBeforeSend(), "duplicate concurrent wait must return false")
-
-        // Post-stop partial (stable_len < text.length) updates composer & underline live while keeping wait open.
-        wsA.pushText("""{"deck":"text","text":"Please ship it","stable_len":6}""")
-        runCurrent()
-        assertEquals("Please ship it", updatesA.last().composerText)
-        assertEquals(VoiceDictationTextRange(6, 14), controllerA.state.value.provisionalRange)
-        assertTrue(controllerA.state.value.awaitingSubmitFinal)
-        assertFalse(waitA1.isCompleted)
-
-        // Confirmed post-stop snapshot resolves wait immediately with true and clears underline.
-        wsA.pushText("""{"deck":"text","text":"Please ship it on Friday.","stable_len":25}""")
-        runCurrent()
-        assertTrue(waitA1.await())
         assertFalse(controllerA.state.value.awaitingSubmitFinal)
+        assertFalse(controllerA.state.value.hasBackgroundDrain)
         assertNull(controllerA.state.value.provisionalRange)
-        assertEquals("Please ship it on Friday.", updatesA.last().composerText)
-        assertFalse(controllerA.needsSubmitFinalWait())
-        assertTrue(controllerA.awaitPendingFinalBeforeSend(), "already stopped/finalized must return true immediately")
+        runCurrent()
+        assertEquals(1, recA.stopCalls, "live-mic Send stops recorder immediately with 0 ms post-roll")
+        assertEquals(listOf("""{"deck":"start","v":2,"sample_rate":16000,"mode":"tap"}"""), wsA.sentText.toList())
+        assertEquals(listOf(1000 to VOICE_DICTATION_CLOSE_REASON_SUBMIT), wsA.closeEvents)
+
+        // Calling finishForSubmit() again after awaitPendingFinalBeforeSend() is idempotent.
         controllerA.finishForSubmit()
         runCurrent()
+        assertEquals(1, recA.stopCalls)
+        assertEquals(listOf(1000 to VOICE_DICTATION_CLOSE_REASON_SUBMIT), wsA.closeEvents)
 
-        // Case B: user edits composer during live-mic submit wait -> releases immediately with true.
+        // Late raw or refined frames arriving after instant submit must be dropped.
+        wsA.pushText("""{"deck":"text","text":"Please ship it","stable_len":6}""")
+        wsA.pushText("""{"deck":"text","text":"Please ship it on Friday.","stable_len":25,"refined":true}""")
+        runCurrent()
+        assertEquals(listOf("Please ship"), updatesA.map { it.composerText })
+        assertNull(controllerA.state.value.provisionalRange)
+
+        // Case B (Live mic + manual edit): instant submit stops mic immediately and preserves user edits.
         val wsB = FakeDictationWebSocketSession()
+        val recB = FakeDictationAudioRecorder()
+        val updatesB = mutableListOf<VoiceDictationComposerUpdate>()
         val controllerB =
             VoiceDictationV2Controller(
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsB },
                 scope = backgroundScope,
-                audioRecorderProvider = { FakeDictationAudioRecorder() },
+                audioRecorderProvider = { recB },
             )
-        controllerB.start(serverId = "srv-1", baseText = "", onComposerUpdate = {})
+        controllerB.start(serverId = "srv-1", baseText = "", onComposerUpdate = { updatesB += it })
         runCurrent()
         wsB.pushText("""{"deck":"ready"}""")
         wsB.pushText("""{"deck":"text","text":"Draft","stable_len":0}""")
         runCurrent()
-
-        val waitB = async { controllerB.awaitPendingFinalBeforeSend() }
-        runCurrent()
-        assertTrue(controllerB.state.value.awaitingSubmitFinal)
         controllerB.onUserEditedComposer("Draft!")
-        runCurrent()
-        assertTrue(waitB.await())
-        assertFalse(controllerB.state.value.awaitingSubmitFinal)
         assertNull(controllerB.state.value.provisionalRange)
+        assertFalse(controllerB.needsSubmitFinalWait())
+
         controllerB.finishForSubmit()
         runCurrent()
+        assertEquals(VoiceDictationV2Phase.Idle, controllerB.state.value.phase)
+        assertFalse(controllerB.state.value.awaitingSubmitFinal)
+        assertFalse(controllerB.state.value.hasBackgroundDrain)
+        assertEquals(1, recB.stopCalls)
+        assertEquals(listOf(1000 to VOICE_DICTATION_CLOSE_REASON_SUBMIT), wsB.closeEvents)
+        wsB.pushText("""{"deck":"text","text":"Draft refined","stable_len":13,"refined":true}""")
+        runCurrent()
+        assertEquals(listOf("Draft"), updatesB.map { it.composerText })
 
-        // Case C: live-mic Send hits 1,000 ms timeout while refine stalls -> sends raw trailing words cleanly.
+        // Case C (Live mic instant submit records telemetry, outcome metrics, and feedback target cleanly).
+        var fakeNowMs = 1_700_000_000_000L
         val wsC = FakeDictationWebSocketSession()
-        val updatesC = mutableListOf<VoiceDictationComposerUpdate>()
+        val recC = FakeDictationAudioRecorder()
+        val telemetryC = mutableListOf<VoiceDictationSessionSummary>()
+        val outcomesC = mutableListOf<VoiceDictationOutcomeReport>()
         val controllerC =
             VoiceDictationV2Controller(
-                permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
+                permitApi = FakeDictationPermitApi(defaultPermitOutcome(sessionId = "jti_instant_send")),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsC },
                 scope = backgroundScope,
-                audioRecorderProvider = { FakeDictationAudioRecorder() },
+                audioRecorderProvider = { recC },
+                nowMillis = { fakeNowMs },
+                onOutcomeReport = { outcomesC += it },
+                privacyModeProvider = { RaftPrivacyMode.Off },
+                clientPlatformProvider = { VoiceFeedbackClientPlatform.Mobile },
+                onSessionTelemetry = { _, summary -> telemetryC += summary },
             )
-        controllerC.start(serverId = "srv-1", baseText = "", onComposerUpdate = { updatesC += it })
+        controllerC.start(serverId = "srv-1", baseText = "", onComposerUpdate = {})
         runCurrent()
         wsC.pushText("""{"deck":"ready"}""")
-        wsC.pushText("""{"deck":"text","text":"你可以拿一下我的日","stable_len":0}""")
-        runCurrent()
-
-        val waitC = async { controllerC.awaitPendingFinalBeforeSend() }
-        runCurrent()
         wsC.pushText("""{"deck":"text","text":"你可以拿一下我的日志","stable_len":0}""")
         runCurrent()
-        assertEquals("你可以拿一下我的日志", updatesC.last().composerText)
-        advanceTimeBy(VOICE_DICTATION_DEFAULT_SUBMIT_FINAL_WAIT_MS - 1L)
-        runCurrent()
-        assertFalse(waitC.isCompleted)
-        assertTrue(controllerC.state.value.awaitingSubmitFinal)
+        fakeNowMs += 500L
 
-        advanceTimeBy(1L)
-        runCurrent()
-        assertTrue(waitC.await())
-        assertFalse(controllerC.state.value.awaitingSubmitFinal)
-        assertEquals("你可以拿一下我的日志", updatesC.last().composerText)
         controllerC.finishForSubmit()
         runCurrent()
+        assertEquals(VoiceDictationV2Phase.Idle, controllerC.state.value.phase)
+        assertFalse(controllerC.state.value.awaitingSubmitFinal)
         assertNull(controllerC.state.value.provisionalRange)
+        assertEquals(1, recC.stopCalls)
+        assertEquals(listOf(1000 to VOICE_DICTATION_CLOSE_REASON_SUBMIT), wsC.closeEvents)
+        assertEquals(1, telemetryC.size)
+        assertEquals(VoiceDictationStopReason.Submit, telemetryC.single().stoppedBy)
+        assertNull(telemetryC.single().finishingMs)
 
-        // Case D: owner change / cancel / start during live-mic submit wait cancels submit (returns false).
-        val wsD = FakeDictationWebSocketSession()
-        val controllerD =
-            VoiceDictationV2Controller(
-                permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
-                streamConnector = VoiceDictationV2StreamClient { _, _ -> wsD },
-                scope = backgroundScope,
-                audioRecorderProvider = { FakeDictationAudioRecorder() },
-            )
-        controllerD.start(serverId = "srv-1", channelId = validChannelUuid, baseText = "", onComposerUpdate = {})
-        runCurrent()
-        wsD.pushText("""{"deck":"ready"}""")
-        wsD.pushText("""{"deck":"text","text":"Old room"}""")
-        runCurrent()
-
-        val waitD = async { controllerD.awaitPendingFinalBeforeSend() }
-        runCurrent()
-        assertTrue(controllerD.state.value.awaitingSubmitFinal)
-        controllerD.onOwnerChanged(serverId = "srv-1", channelId = "660e8400-e29b-41d4-a716-446655440000")
-        runCurrent()
-        assertFalse(waitD.await(), "owner change during submit wait must abort send with false")
-        assertFalse(controllerD.state.value.awaitingSubmitFinal)
-        assertFalse(controllerD.state.value.hasBackgroundDrain)
+        val target = controllerC.reportComposerSubmitted("你可以拿一下我的日志")
+        assertEquals(1, outcomesC.size)
+        assertEquals("jti_instant_send", outcomesC.single().sessionId)
+        assertEquals(true, outcomesC.single().clientMetrics.sentBeforeRefineDone)
+        assertEquals(true, outcomesC.single().clientMetrics.sentAsIs)
+        assertEquals(false, outcomesC.single().clientMetrics.abandoned)
+        assertNotNull(target)
+        assertEquals("你可以拿一下我的日志", controllerC.state.value.recentFeedbackTarget?.sent)
     }
 
     @Test
@@ -3124,9 +3116,11 @@ class VoiceDictationV2Test {
     }
 
     @Test
-    fun controllerAwaitPendingFinalBeforeSendFlushesActiveSessionWithZeroPostRollAndBounded1sTimeout() = runTest {
-        // 1. Connecting (mic not yet live) -> needsSubmitFinalWait() is false; once Listening -> true;
-        //    after manual edit -> false.
+    fun controllerInstantSubmitNeverWaitsAndPreservesNormalStopPostRoll() = runTest {
+        // 1. Connecting and Listening both report needsSubmitFinalWait() == false; calling
+        //    awaitPendingFinalBeforeSend() / finishForSubmit() while Listening stops the mic
+        //    immediately with 0 ms post-roll, closes WS with `submit`, never sets
+        //    awaitingSubmitFinal, and drops late frames.
         val micGate = CompletableDeferred<VoiceDictationAudioStartResult>()
         val ws1 = FakeDictationWebSocketSession()
         val tail1 = byteArrayOf(21, 22, 23, 24)
@@ -3143,92 +3137,99 @@ class VoiceDictationV2Test {
         runCurrent()
         assertEquals(VoiceDictationV2Phase.Connecting, c1.state.value.phase)
         assertFalse(c1.needsSubmitFinalWait(), "Connecting before mic starts must not block Send")
+        assertFalse(c1.isAwaitingSubmitFinal())
 
         micGate.complete(VoiceDictationAudioStartResult.Started)
         runCurrent()
         ws1.pushText("""{"deck":"ready"}""")
-        ws1.pushText("""{"deck":"text","text":"Ship this","stable_len":9}""")
+        ws1.pushText("""{"deck":"text","text":"Ship this","stable_len":0}""")
         runCurrent()
         assertEquals(VoiceDictationV2Phase.Listening, c1.state.value.phase)
-        assertTrue(c1.needsSubmitFinalWait(), "live Listening session must wait briefly on Send for final tail")
+        assertEquals(VoiceDictationTextRange(0, 9), c1.state.value.provisionalRange)
+        assertFalse(c1.needsSubmitFinalWait(), "live Listening session must send immediately (WYSIWYG)")
+        assertFalse(c1.isAwaitingSubmitFinal())
 
-        // Sending while actively listening immediately stops mic with 0 ms post-roll, flushes native
-        // tail chunk before WS stop, and waits up to 1 s for the confirmed post-stop snapshot.
-        val wait1 = async { c1.awaitPendingFinalBeforeSend() }
-        runCurrent()
+        // Instant submit while actively listening: 0 ms wait, stops mic immediately, closes WS with
+        // `submit`, drops tail chunk and late frames without sending `{"deck":"stop"}`.
+        assertTrue(c1.awaitPendingFinalBeforeSend())
         assertEquals(VoiceDictationV2Phase.Idle, c1.state.value.phase)
-        assertTrue(c1.state.value.hasBackgroundDrain)
-        assertTrue(c1.state.value.awaitingSubmitFinal)
-        assertEquals(1, rec1.stopCalls, "Send-while-active must stop recorder with 0 ms post-roll")
-        assertEquals(1, ws1.sentBinary.size)
-        assertContentEquals(tail1, ws1.sentBinary.single())
+        assertFalse(c1.state.value.hasBackgroundDrain)
+        assertFalse(c1.state.value.awaitingSubmitFinal)
+        assertNull(c1.state.value.provisionalRange)
+        runCurrent()
+        assertEquals(1, rec1.stopCalls, "Send-while-active must stop recorder immediately with 0 ms post-roll")
+        assertEquals(0, ws1.sentBinary.size, "aborted submit session drops post-stop tail audio")
+        assertEquals(listOf("""{"deck":"start","v":2,"sample_rate":16000,"mode":"tap"}"""), ws1.sentText.toList())
+        assertEquals(listOf(1000 to VOICE_DICTATION_CLOSE_REASON_SUBMIT), ws1.closeEvents)
+
+        // Late snapshot after instant submit must be ignored.
+        ws1.pushText("""{"deck":"text","text":"Ship this now.","stable_len":14,"refined":true}""")
+        runCurrent()
+        assertEquals(listOf("Ship this"), updates1.map { it.composerText })
+
+        // 2. Submitting while still Connecting (before mic starts) cancels startup cleanly without
+        //    waiting or setting awaitingSubmitFinal.
+        val connectingGate = CompletableDeferred<VoiceDictationAudioStartResult>()
+        val wsConnecting = FakeDictationWebSocketSession()
+        val recConnecting = FakeDictationAudioRecorder(startGate = connectingGate)
+        val cConnecting =
+            VoiceDictationV2Controller(
+                permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
+                streamConnector = VoiceDictationV2StreamClient { _, _ -> wsConnecting },
+                scope = backgroundScope,
+                audioRecorderProvider = { recConnecting },
+            )
+        cConnecting.start(serverId = "srv-1", baseText = "Existing draft", onComposerUpdate = {})
+        runCurrent()
+        assertEquals(VoiceDictationV2Phase.Connecting, cConnecting.state.value.phase)
+        assertFalse(cConnecting.needsSubmitFinalWait())
+        assertTrue(cConnecting.awaitPendingFinalBeforeSend())
+        runCurrent()
+        assertEquals(VoiceDictationV2Phase.Idle, cConnecting.state.value.phase)
+        assertFalse(cConnecting.state.value.awaitingSubmitFinal)
+        assertFalse(cConnecting.state.value.hasBackgroundDrain)
+
+        // 3. Normal mic Stop button (NOT Send) STILL preserves 300 ms post-roll, tail flush,
+        //    background refine, and provisional underline retention.
+        val wsStop = FakeDictationWebSocketSession()
+        val stopTail = byteArrayOf(31, 32, 33, 34)
+        val recStop = FakeDictationAudioRecorder(onStopTailChunks = listOf(stopTail))
+        val updatesStop = mutableListOf<VoiceDictationComposerUpdate>()
+        val cStop =
+            VoiceDictationV2Controller(
+                permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
+                streamConnector = VoiceDictationV2StreamClient { _, _ -> wsStop },
+                scope = backgroundScope,
+                audioRecorderProvider = { recStop },
+            )
+        cStop.start(serverId = "srv-1", baseText = "", onComposerUpdate = { updatesStop += it })
+        runCurrent()
+        wsStop.pushText("""{"deck":"ready"}""")
+        wsStop.pushText("""{"deck":"text","text":"Keep post roll","stable_len":0}""")
+        runCurrent()
+
+        cStop.stop(VoiceDictationStopReason.Button)
+        runCurrent()
+        assertEquals(VoiceDictationV2Phase.Idle, cStop.state.value.phase)
+        assertTrue(cStop.state.value.hasBackgroundDrain)
+        assertEquals(VoiceDictationTextRange(0, 14), cStop.state.value.provisionalRange)
+        assertEquals(0, recStop.stopCalls, "normal Stop button preserves 300 ms post-roll")
+
+        advanceTimeBy(VOICE_DICTATION_DEFAULT_STOP_POST_ROLL_MS)
+        runCurrent()
+        assertEquals(1, recStop.stopCalls)
+        assertEquals(1, wsStop.sentBinary.size)
+        assertContentEquals(stopTail, wsStop.sentBinary.single())
         assertEquals(
             listOf("""{"deck":"start","v":2,"sample_rate":16000,"mode":"tap"}""", """{"deck":"stop"}"""),
-            ws1.sentText.toList(),
+            wsStop.sentText.toList(),
         )
-        assertFalse(wait1.isCompleted)
-
-        // Confirmed post-stop snapshot with final word resolves wait immediately with true.
-        ws1.pushText("""{"deck":"text","text":"Ship this now.","stable_len":14}""")
+        wsStop.pushText("""{"deck":"text","text":"Keep post roll.","stable_len":15,"refined":true}""")
+        wsStop.pushText("""{"deck":"done"}""")
         runCurrent()
-        assertTrue(wait1.await())
-        assertEquals("Ship this now.", updates1.last().composerText)
-        assertFalse(c1.state.value.awaitingSubmitFinal)
-        c1.finishForSubmit()
-        runCurrent()
-
-        // 2. Manual user edit while actively listening disables submit wait immediately.
-        val wsEdit = FakeDictationWebSocketSession()
-        val cEdit =
-            VoiceDictationV2Controller(
-                permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
-                streamConnector = VoiceDictationV2StreamClient { _, _ -> wsEdit },
-                scope = backgroundScope,
-                audioRecorderProvider = { FakeDictationAudioRecorder() },
-            )
-        cEdit.start(serverId = "srv-1", baseText = "", onComposerUpdate = {})
-        runCurrent()
-        wsEdit.pushText("""{"deck":"ready"}""")
-        wsEdit.pushText("""{"deck":"text","text":"Draft","stable_len":5}""")
-        runCurrent()
-        assertTrue(cEdit.needsSubmitFinalWait())
-        cEdit.onUserEditedComposer("Draft edited")
-        assertFalse(cEdit.needsSubmitFinalWait())
-        assertTrue(cEdit.awaitPendingFinalBeforeSend())
-        cEdit.finishForSubmit()
-        runCurrent()
-
-        // 3. Server stalls after active-Send stop -> times out cleanly at 1,000 ms (not 1,300 ms) and returns true.
-        val wsTimeout = FakeDictationWebSocketSession()
-        val recTimeout = FakeDictationAudioRecorder()
-        val cTimeout =
-            VoiceDictationV2Controller(
-                permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
-                streamConnector = VoiceDictationV2StreamClient { _, _ -> wsTimeout },
-                scope = backgroundScope,
-                audioRecorderProvider = { recTimeout },
-            )
-        cTimeout.start(serverId = "srv-1", baseText = "", onComposerUpdate = {})
-        runCurrent()
-        wsTimeout.pushText("""{"deck":"ready"}""")
-        wsTimeout.pushText("""{"deck":"text","text":"Still waiting","stable_len":13}""")
-        runCurrent()
-
-        val waitTimeout = async { cTimeout.awaitPendingFinalBeforeSend() }
-        runCurrent()
-        assertEquals(1, recTimeout.stopCalls)
-        assertTrue(cTimeout.state.value.awaitingSubmitFinal)
-
-        advanceTimeBy(VOICE_DICTATION_DEFAULT_SUBMIT_FINAL_WAIT_MS - 1L)
-        runCurrent()
-        assertFalse(waitTimeout.isCompleted)
-
-        advanceTimeBy(1L)
-        runCurrent()
-        assertTrue(waitTimeout.await())
-        assertFalse(cTimeout.state.value.awaitingSubmitFinal)
-        cTimeout.finishForSubmit()
-        runCurrent()
+        assertEquals("Keep post roll.", updatesStop.last().composerText)
+        assertNull(cStop.state.value.provisionalRange)
+        assertFalse(cStop.state.value.hasBackgroundDrain)
     }
 
     // -------------------------------------------------------------------------
