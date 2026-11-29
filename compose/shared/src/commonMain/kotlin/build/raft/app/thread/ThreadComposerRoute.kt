@@ -736,7 +736,10 @@ internal fun ThreadComposerRoute(
                 optimisticPendingAccess = optimisticPendingAccess,
             )
         }
-    val composerUiState = composerState.toThreadComposerUiState()
+    val composerUiState =
+        composerState.toThreadComposerUiState().copy(
+            structuredMentionNames = composerDraftState.structuredMentions.map { it.name },
+        )
     val composerAtRest = composerUiState.isThreadComposerAtRest()
     // The personal assistant's otter on this composer's frame edge, when the conversation has one.
     val assistantOtter = LocalThreadAssistantOtter.current

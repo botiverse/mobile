@@ -15,6 +15,8 @@ import build.raft.app.members.LocalRaftMemberAppBotResolver
 import build.raft.app.members.LocalRaftMemberPreviewCardSource
 import build.raft.app.members.LocalRaftProfileDescriptionArtifacts
 import build.raft.app.LocalRaftTimeContextProvider
+import build.raft.app.LocalThreadComposerLiveMarkdownEnabled
+import build.raft.app.rememberComposerLiveMarkdownEnabled
 import build.raft.app.members.LocalRaftViewerServerLogos
 import build.raft.app.MemberDetailIdentity
 import build.raft.app.RaftAgentStatusResolver
@@ -540,6 +542,11 @@ internal fun rememberThreadProvidedValues(
                 ),
             LocalTaskWaitingOnYouEnabled provides
                 rememberTaskWaitingOnYouEnabled(
+                    flags = sharedStores.serverFeatureFlags,
+                    serverId = headerProjectionServerId ?: currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId),
+                ),
+            LocalThreadComposerLiveMarkdownEnabled provides
+                rememberComposerLiveMarkdownEnabled(
                     flags = sharedStores.serverFeatureFlags,
                     serverId = headerProjectionServerId ?: currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId),
                 ),
