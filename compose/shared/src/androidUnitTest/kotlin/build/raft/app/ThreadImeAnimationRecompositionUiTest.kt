@@ -67,6 +67,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * Regression guards for `#proj-mobile:#460` PR 2 (eliminating per-frame Thread IME recompositions
@@ -80,6 +81,7 @@ import org.robolectric.annotation.Config
  *    calls.
  */
 @OptIn(ExperimentalTestApi::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w390dp-h844dp-xhdpi")
 class ThreadImeAnimationRecompositionUiTest {
@@ -208,8 +210,11 @@ class ThreadImeAnimationRecompositionUiTest {
             var internalListContentCompositions = 0
             val payload =
                 RaftThreadScreenPayload(
+                    instanceId = "thread-ime-recomp",
+                    sourceThreadId = "channel-1",
+                    streamChannelId = "channel-1",
                     title = "#perf-thread",
-                    status = "ready",
+                    status = "content",
                     surfaceKind = RaftThreadSurfaceKind.Channel,
                     messages =
                         (1..12).map { index ->
@@ -217,10 +222,14 @@ class ThreadImeAnimationRecompositionUiTest {
                                 id = "m$index",
                                 authorId = "u1",
                                 authorName = "Reef",
-                                timestampLabel = "12:${index.toString().padStart(2, '0')}",
+                                seq = index.toLong(),
+                                timestampLabel = "2026-07-30T02:00:${(index % 60).toString().padStart(2, '0')}Z",
                                 body = "Message body $index with multi-word content for reversed IME layout stability.",
                             )
                         },
+                    canLoadMoreBefore = false,
+                    canLoadMoreAfter = false,
+                    canSend = true,
                 )
 
             setContent {
