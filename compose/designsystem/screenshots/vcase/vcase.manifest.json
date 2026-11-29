@@ -1127,7 +1127,7 @@
     {
       "id": "ds.quote.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/QuoteSiteDomainCases.kt:24",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/QuoteSiteDomainCases.kt:25",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1413,7 +1413,7 @@
     {
       "id": "ds.site-domain.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/QuoteSiteDomainCases.kt:64",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/QuoteSiteDomainCases.kt:66",
       "fixture": null,
       "axes": {},
       "parity": [],
