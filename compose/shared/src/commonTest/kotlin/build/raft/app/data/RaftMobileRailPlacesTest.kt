@@ -1,6 +1,10 @@
 package build.raft.app.data
 
+import build.raft.app.shell.APP_SHELL_ANDROID_FIVE_PLACE_TAB_BAR_PROD_ENABLED
+import build.raft.app.shell.AppShellPhoneAndroidMaxPlaceTabs
 import build.raft.app.shell.AppShellPhoneBottomBarKeys
+import build.raft.app.shell.appShellAndroidFivePlaceTabBarEnabled
+import build.raft.app.shell.appShellPhoneMaxPlaceTabs
 import build.raft.app.settings.AppShellRailAppsKey
 import build.raft.app.settings.AppShellRailArtifactsKey
 import build.raft.app.settings.AppShellRailComputersKey
@@ -2553,6 +2557,80 @@ class RaftMobileRailPlacesTest {
         assertEquals("app:$vaultId", tabletRail.last().key)
         assertTrue(tabletRail.last().isAppPlace)
         assertNull(tabletRail.last().avatarSource)
+    }
+
+    @Test
+    fun androidFivePlaceTabBarClientSwitchGatesStagingAndLocalAndNeverEnablesOnIos() {
+        // Transition switch stays OFF on production until botiverse/slock#17482 ships to prod.
+        assertFalse(APP_SHELL_ANDROID_FIVE_PLACE_TAB_BAR_PROD_ENABLED)
+        assertEquals(5, AppShellPhoneAndroidMaxPlaceTabs)
+
+        // Android + staging & local dev hosts auto-enable 5th place tab (6 total slots with Server).
+        val stagingAndLocalUrls =
+            listOf(
+                "https://api-aws-staging.botiverse.dev/api/",
+                "https://api-aws-staging.botiverse.dev",
+                "https://raft-app-staging.botiverse.dev",
+                "https://staging.raft.build",
+                "https://staging.botiverse.dev:8443/api",
+                "http://localhost:3000",
+                "http://localhost",
+                "http://api.localhost:3000/api/",
+                "http://127.0.0.1:8080/api",
+                "http://10.0.2.2:3000",
+                "http://[::1]:3000/api",
+            )
+        stagingAndLocalUrls.forEach { url ->
+            assertTrue(
+                appShellAndroidFivePlaceTabBarEnabled(serverBaseUrl = url, isAndroid = true, prodEnabled = false),
+                "Expected Android 5-place bar enabled on staging/local URL: $url",
+            )
+            // iOS NEVER enables the 5th place tab even on staging/local or with prodEnabled = true.
+            assertFalse(
+                appShellAndroidFivePlaceTabBarEnabled(serverBaseUrl = url, isAndroid = false, prodEnabled = false),
+                "Expected iOS 5-place bar disabled on URL: $url",
+            )
+            assertFalse(
+                appShellAndroidFivePlaceTabBarEnabled(serverBaseUrl = url, isAndroid = false, prodEnabled = true),
+                "Expected iOS 5-place bar disabled even when prodEnabled=true on URL: $url",
+            )
+        }
+
+        // Android + production / custom prod / blank / malformed hosts stay capped at 4 while prodEnabled = false.
+        val prodAndInvalidUrls =
+            listOf(
+                "https://app.raft.build",
+                "https://api.raft.build/api/",
+                "https://api.raft.build/staging",
+                "https://staging@app.raft.build/api/",
+                "https://chat.acme.example",
+                null,
+                "",
+                "   ",
+                "staging",
+                "staging.raft.build",
+            )
+        prodAndInvalidUrls.forEach { url ->
+            assertFalse(
+                appShellAndroidFivePlaceTabBarEnabled(serverBaseUrl = url, isAndroid = true, prodEnabled = false),
+                "Expected Android 5-place bar disabled on prod/invalid URL while prodEnabled=false: $url",
+            )
+            // Flipping the client-side prod switch enables Android for prod hosts while keeping iOS at 4.
+            assertTrue(
+                appShellAndroidFivePlaceTabBarEnabled(serverBaseUrl = url, isAndroid = true, prodEnabled = true),
+                "Expected Android 5-place bar enabled when prodEnabled=true for: $url",
+            )
+            assertFalse(
+                appShellAndroidFivePlaceTabBarEnabled(serverBaseUrl = url, isAndroid = false, prodEnabled = true),
+                "Expected iOS 5-place bar always disabled for: $url",
+            )
+        }
+
+        // Platform cap resolution.
+        assertEquals(5, appShellPhoneMaxPlaceTabs(isAndroid = true, allowAndroidFivePlaces = true))
+        assertEquals(4, appShellPhoneMaxPlaceTabs(isAndroid = true, allowAndroidFivePlaces = false))
+        assertEquals(4, appShellPhoneMaxPlaceTabs(isAndroid = false, allowAndroidFivePlaces = true))
+        assertEquals(4, appShellPhoneMaxPlaceTabs(isAndroid = false, allowAndroidFivePlaces = false))
     }
 
     private data class RecordedMobilePlacesSave(

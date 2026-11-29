@@ -89,10 +89,70 @@ internal const val AppShellPhoneDefaultPlaceTabs: Int = RaftMobileBarCountDefaul
 /** Current default per-platform phone bottom-bar editable place tab cap (4 places + Server = 5 tabs). */
 internal const val AppShellPhoneMaxPlaceTabs: Int = 4
 
-/** Platform-resolved phone bottom-bar editable place tab cap. */
+/** Maximum dynamic place tabs on Android when the 6-slot bottom bar is enabled (5 places + Server = 6 tabs). */
+internal const val AppShellPhoneAndroidMaxPlaceTabs: Int = 5
+
+/**
+ * Temporary client-side transition switch for Android's 5th place tab (`#proj-mobile:#464`, Kirby v12).
+ *
+ * Staging and local development hosts auto-enable on Android while production stays capped at 4
+ * places so Android never writes `mobileBarCount = 5` to a pre-`botiverse/slock#17482` prod server.
+ * Flip to `true` (or delete this transition gate) once `#17482` ships to production.
+ */
+internal const val APP_SHELL_ANDROID_FIVE_PLACE_TAB_BAR_PROD_ENABLED: Boolean = false
+
+/**
+ * Whether the 5th editable place tab (6 total bottom-bar slots including Server) is enabled on this
+ * device and active API environment.
+ *
+ * - Always `false` on iOS / non-Android (iPhone stays capped at 4 places + Server).
+ * - `true` on Android when [prodEnabled] is `true` OR when [serverBaseUrl] targets a staging or
+ *   local development host (`*staging*` host label, `localhost`, `127.0.0.1`, `10.0.2.2`, `::1`).
+ * - `false` on production or blank/malformed hosts while [prodEnabled] is `false`.
+ */
+internal fun appShellAndroidFivePlaceTabBarEnabled(
+    serverBaseUrl: String?,
+    isAndroid: Boolean = raftPlatformIsAndroid(),
+    prodEnabled: Boolean = APP_SHELL_ANDROID_FIVE_PLACE_TAB_BAR_PROD_ENABLED,
+): Boolean {
+    if (!isAndroid) return false
+    if (prodEnabled) return true
+    val host = extractHttpHostOrNull(serverBaseUrl) ?: return false
+    if (host == "localhost" || host.endsWith(".localhost") || host == "127.0.0.1" || host == "10.0.2.2" || host == "::1") {
+        return true
+    }
+    return host.split('.').any { label -> label.contains("staging") }
+}
+
+private fun extractHttpHostOrNull(rawUrl: String?): String? {
+    val trimmed = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val lower = trimmed.lowercase()
+    val afterScheme =
+        when {
+            lower.startsWith("https://") -> lower.removePrefix("https://")
+            lower.startsWith("http://") -> lower.removePrefix("http://")
+            else -> return null
+        }
+    val authorityEnd =
+        afterScheme.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) afterScheme.length else it }
+    val authority = afterScheme.substring(0, authorityEnd).substringAfterLast('@')
+    if (authority.isEmpty() || authority.any { it.isWhitespace() }) return null
+    val host =
+        if (authority.startsWith("[")) {
+            val close = authority.indexOf(']')
+            if (close <= 1) return null
+            authority.substring(1, close)
+        } else {
+            authority.substringBefore(':')
+        }.trimEnd('.')
+    return host.takeIf { it.isNotEmpty() }
+}
+
+/** Platform-resolved phone bottom-bar editable place tab cap (`5` on Android when enabled, `4` otherwise). */
 internal fun appShellPhoneMaxPlaceTabs(
-    @Suppress("UNUSED_PARAMETER") isAndroid: Boolean = raftPlatformIsAndroid(),
-): Int = AppShellPhoneMaxPlaceTabs
+    isAndroid: Boolean = raftPlatformIsAndroid(),
+    allowAndroidFivePlaces: Boolean = false,
+): Int = if (isAndroid && allowAndroidFivePlaces) AppShellPhoneAndroidMaxPlaceTabs else AppShellPhoneMaxPlaceTabs
 
 /** Lists every persisted phone tab-count scope written to [SharedPreferenceStore]. */
 internal const val MOBILE_PHONE_TAB_COUNT_INDEX_KEY: String = "mobilePhoneTabCount:v1:index"
@@ -993,7 +1053,23 @@ internal fun rememberAppShellMobilePlacesShellState(
     flagRevision: Long,
 ): AppShellMobilePlacesShellState {
     val isDesktopHost = remember { raftPlatformIsDesktop() }
-    val maxPlaceTabs = remember { appShellPhoneMaxPlaceTabs() }
+    val isAndroidHost = remember { raftPlatformIsAndroid() }
+    val apiEnvironment by sharedStores.apiEnvironmentStore.state.collectAsState()
+    val apiBaseUrl = apiEnvironment.apiBaseUrl
+    val allowAndroidFivePlaces =
+        remember(apiBaseUrl, isAndroidHost) {
+            appShellAndroidFivePlaceTabBarEnabled(
+                serverBaseUrl = apiBaseUrl,
+                isAndroid = isAndroidHost,
+            )
+        }
+    val maxPlaceTabs =
+        remember(isAndroidHost, allowAndroidFivePlaces) {
+            appShellPhoneMaxPlaceTabs(
+                isAndroid = isAndroidHost,
+                allowAndroidFivePlaces = allowAndroidFivePlaces,
+            )
+        }
     val enabled =
         remember(sharedStores.serverFeatureFlags, readyServerId, flagRevision, isDesktopHost) {
             appShellTabBarPlacesEnabled(sharedStores.serverFeatureFlags, readyServerId, isDesktop = isDesktopHost)
@@ -1070,7 +1146,6 @@ internal fun rememberAppShellMobilePlacesShellState(
                 emptyMap()
             }
         }
-    val apiBaseUrl = sharedStores.apiEnvironmentStore.current().apiBaseUrl
     val resolveAppIconUrl: (String?) -> String? =
         remember(apiBaseUrl) {
             { icon -> icon?.let { resolveAppLinkIconUrl(it, apiBaseUrl) } }

@@ -27,6 +27,7 @@ import build.raft.app.settings.toHomeNotificationItem
 import build.raft.app.shell.AppShellLazyListPosition
 import build.raft.app.shell.AppShellScrollToTopRequestFence
 import build.raft.app.shell.LocalRaftAppShellTopBar
+import build.raft.app.shell.LocalRaftBottomTabLabelFit
 import build.raft.app.shell.LocalRaftNativeNavBar
 import build.raft.app.shell.LocalRaftNativeNavBarScript
 import build.raft.app.shell.LocalRaftNativeServerSwitcherBridge
@@ -299,6 +300,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.IntOffset
@@ -4751,12 +4753,15 @@ private fun RaftHomePreviewBottomTabBar(
         bottomSafeArea = bottomSafeArea,
         serverTab = { tabModifier ->
             val server = serverTab.currentServer
+            val rowLabelFit = LocalRaftBottomTabLabelFit.current
             RaftMobileNavServerPopoverItem(
                 label = server.name,
                 state = serverPopoverState,
                 avatar = { size -> ServerSwitcherAvatarTile(server, size = size) },
                 modifier = tabModifier,
                 contentDescription = serverTabAccessibilityLabel,
+                showLabel = rowLabelFit?.showLabel ?: true,
+                labelFontSize = rowLabelFit?.labelFontSize ?: TextUnit.Unspecified,
             )
         },
     )
