@@ -3,11 +3,13 @@ package build.raft.app.shared
 import android.content.Context
 import build.raft.app.RaftAndroidWebViewHooks
 import build.raft.app.RaftWebViewDocument
+import build.raft.app.core.data.diagnostics.RaftAppLog
 import build.raft.app.data.RaftShellWindowServerHost
 import build.raft.app.data.RaftShellWindowServerListener
 import build.raft.app.image.RaftImageHost
 import build.raft.app.image.RaftManagedImageRead
 import build.raft.app.image.RaftManagedImageReader
+import build.raft.app.network.binaryDownloadUrlDiagnostics
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
@@ -72,10 +74,22 @@ internal object RaftAndroidHostHooks {
                     currentOwner = currentAndroidShellRouteOwner(appContext),
                 )
             }
-        val releaseNotesDocuments = RaftReleaseNotesDocumentCache(appContext)
+        val releaseNotesDocuments = RaftReleaseNotesDocumentCache.shared(appContext)
         RaftAndroidWebViewHooks.mainDocumentProvider = { url ->
             releaseNotesDocuments.loadForWebView(url)?.let { document ->
                 RaftWebViewDocument(bytes = document.bytes, mimeType = document.mimeType, source = document.source)
+            }
+        }
+        RaftAndroidWebViewHooks.releaseNotesRefresher = { url ->
+            withContext(Dispatchers.IO) {
+                val startedAt = System.currentTimeMillis()
+                val outcome = releaseNotesDocuments.refreshAfterOpen(url)
+                RaftAppLog.record(
+                    "SlockReleaseNotes",
+                    "refresh_result outcome=${outcome.wireValue} durationMs=${System.currentTimeMillis() - startedAt} " +
+                        binaryDownloadUrlDiagnostics(url)
+                )
+                outcome == RaftReleaseNotesRefreshOutcome.Updated
             }
         }
     }

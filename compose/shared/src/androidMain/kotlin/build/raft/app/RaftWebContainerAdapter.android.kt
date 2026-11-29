@@ -135,6 +135,7 @@ internal val RaftAndroidMainDocumentResourceInterceptor =
             encoding = "utf-8",
             statusCode = 200,
             reasonPhrase = "OK",
+            headers = mapOf("Cache-Control" to "no-store"),
             body = document.bytes,
             source = WebResourceSource.HOST_CACHE,
         )

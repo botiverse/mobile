@@ -103,6 +103,8 @@ internal actual fun raftPlatformPreservesEncodedFontWeightForFallback(): Boolean
 // (settingsReleaseNotesAvailable) until both exist.
 internal actual fun raftReleaseNotesAppSlug(): String = ""
 
+internal actual suspend fun raftRefreshReleaseNotesDocument(url: String): Boolean = false
+
 // RaftDesktopSettingsCapability answers loadStorage.
 internal actual fun raftPlatformHasStorageInfo(): Boolean = true
 

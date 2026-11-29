@@ -28,6 +28,7 @@ class RaftAndroidMainDocumentResourceInterceptorTest {
                 )
             assertNotNull(hit)
             assertEquals("text/html", hit.mimeType)
+            assertEquals("no-store", hit.headers["Cache-Control"])
             assertEquals(WebResourceSource.HOST_CACHE, hit.source)
             assertContentEquals("<html>ok</html>".encodeToByteArray(), hit.body)
 
