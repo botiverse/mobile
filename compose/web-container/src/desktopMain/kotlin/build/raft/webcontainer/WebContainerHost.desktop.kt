@@ -9,12 +9,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
@@ -22,6 +20,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import build.raft.webcontainer.jsb.JsbRegistry
+import build.raft.webcontainer.pool.WebContainerPoolKey
 import build.raft.webcontainer.pool.WebContainerTelemetryEvent
 import build.raft.webcontainer.pool.WebContainerTelemetrySink
 import build.raft.webcontainer.resource.WebResourceInterceptor
@@ -59,47 +58,93 @@ internal actual fun WebContainerPlatformHost(
     }
 
     val coroutineScope = rememberCoroutineScope()
+    val normalizedKeepAliveKey = config.keepAliveKey?.trim()?.takeIf { it.isNotEmpty() }
+    val keepAliveEnabled = normalizedKeepAliveKey != null
     val sessionKey =
         remember(
-            config.url,
+            keepAliveEnabled,
+            config.url.takeUnless { keepAliveEnabled },
             config.isolationScope,
+            config.isDarkTheme,
             config.allowScripts,
             config.navigationPolicy,
             config.jsbPolicy,
-            config.documentStartScripts,
+            config.documentStartScripts.takeUnless { keepAliveEnabled },
             config.offlineBundle,
         ) {
             listOf(
-                config.url,
+                keepAliveEnabled,
+                config.url.takeUnless { keepAliveEnabled },
                 config.isolationScope,
+                config.isDarkTheme,
                 config.allowScripts,
                 config.navigationPolicy,
                 config.jsbPolicy,
-                config.documentStartScripts,
+                config.documentStartScripts.takeUnless { keepAliveEnabled },
                 config.offlineBundle,
             )
         }
 
     key(sessionKey, engine) {
-        var pageReady by remember { mutableStateOf(false) }
+        val pageReadyState = remember { mutableStateOf(false) }
         val host =
             remember {
-                DesktopWebContainerHostController(
-                    config = config,
-                    engine = engine,
-                    events = events,
-                    jsbRegistry = jsbRegistry,
-                    scope = coroutineScope,
-                    telemetrySink = telemetrySink,
-                    onReadyChanged = { pageReady = it },
-                )
+                val poolKey =
+                    normalizedKeepAliveKey?.let {
+                        WebContainerPoolKey(
+                            keepAliveKey = it,
+                            isolationScope = config.isolationScope,
+                            isDarkTheme = config.isDarkTheme,
+                        )
+                    }
+                val reused =
+                    poolKey?.let { key ->
+                        WebContainerDesktopKeepAlive.take(
+                            key = key,
+                            events = events,
+                            jsbRegistry = jsbRegistry,
+                            telemetrySink = telemetrySink,
+                            scope = coroutineScope,
+                            onReadyChanged = { pageReadyState.value = it },
+                            incomingConfig = config,
+                            deferInitialEvents = true,
+                        )
+                    }
+                if (reused != null) {
+                    pageReadyState.value = reused.isPageReady
+                    reused
+                } else {
+                    val created =
+                        DesktopWebContainerHostController(
+                            config = config,
+                            engine = engine,
+                            events = events,
+                            jsbRegistry = jsbRegistry,
+                            scope = coroutineScope,
+                            telemetrySink = telemetrySink,
+                            onReadyChanged = { pageReadyState.value = it },
+                            onParkedUnhealthy = { unhealthy -> WebContainerDesktopKeepAlive.dropIfSame(unhealthy) },
+                        )
+                    if (poolKey != null) {
+                        WebContainerDesktopKeepAlive.emitCreated(
+                            key = poolKey,
+                            surfaceId = config.surfaceId,
+                            engineName = created.activeEngineName,
+                            telemetrySink = telemetrySink,
+                        )
+                    }
+                    created
+                }
             }
         host.events = events
         host.updateRuntimeHooks(jsbRegistry, telemetrySink)
         val displayAllowed = !config.coverActive
-        val showNative = pageReady && displayAllowed
+        val showNative = pageReadyState.value && displayAllowed
         LaunchedEffect(host, displayAllowed) {
             host.setDisplayAllowed(displayAllowed)
+        }
+        LaunchedEffect(host, config.url, config.keepAliveKey, config.navigationPolicy) {
+            host.applyConfigUpdate(config)
         }
 
         val nativeComponent = host.component
@@ -138,10 +183,18 @@ internal actual fun WebContainerPlatformHost(
             onDispose { host.unbind(controller) }
         }
         DisposableEffect(host) {
-            onDispose { host.dispose() }
+            onDispose {
+                if (!WebContainerDesktopKeepAlive.park(host, telemetrySink = telemetrySink)) {
+                    host.dispose()
+                }
+            }
         }
         LaunchedEffect(host) {
-            host.start()
+            if (host.isStarted) {
+                host.deliverReusedReadinessEventsIfPending()
+            } else {
+                host.start()
+            }
             if (nativeComponent != null) {
                 while (true) {
                     delay(DESKTOP_WATCHDOG_TICK_MS)

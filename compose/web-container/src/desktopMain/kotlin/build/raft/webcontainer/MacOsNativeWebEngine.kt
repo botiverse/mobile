@@ -11,6 +11,7 @@ import java.awt.BorderLayout
 import java.awt.Canvas
 import java.awt.Component
 import java.awt.Point
+import java.awt.Window
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.HierarchyBoundsAdapter
@@ -233,6 +234,7 @@ class MacOsNativeWebEngine internal constructor(
     private val postToEdt: (() -> Unit) -> Unit,
     private val canvasFactory: () -> Component,
     private val scheduleRetry: (delayMs: Int, action: () -> Unit) -> (() -> Unit) = ::defaultScheduleMacOsNativeRetry,
+    private val fallbackWindowProvider: () -> Window? = ::defaultFallbackPrewarmWindow,
 ) : DesktopWebEngine {
     constructor() : this(
         bridgeOps = RealMacOsNativeWebBridgeOps,
@@ -242,6 +244,7 @@ class MacOsNativeWebEngine internal constructor(
         postToEdt = { SwingUtilities.invokeLater(it) },
         canvasFactory = { Canvas() },
         scheduleRetry = ::defaultScheduleMacOsNativeRetry,
+        fallbackWindowProvider = ::defaultFallbackPrewarmWindow,
     )
 
     val isAvailable: Boolean
@@ -268,6 +271,7 @@ class MacOsNativeWebEngine internal constructor(
             postToEdt = postToEdt,
             hostCanvas = canvasFactory(),
             scheduleRetry = scheduleRetry,
+            fallbackWindowProvider = fallbackWindowProvider,
         )
     }
 
@@ -341,6 +345,11 @@ private fun defaultScheduleMacOsNativeRetry(
     return { timer.stop() }
 }
 
+private fun defaultFallbackPrewarmWindow(): Window? =
+    runCatching {
+        Window.getWindows().firstOrNull { it.isDisplayable && it.isVisible }
+    }.getOrNull()
+
 internal class MacOsNativeWebSession(
     internal val sessionId: Long,
     private val config: WebContainerConfig,
@@ -349,12 +358,14 @@ internal class MacOsNativeWebSession(
     private val postToEdt: (() -> Unit) -> Unit,
     private val hostCanvas: Component,
     private val scheduleRetry: (delayMs: Int, action: () -> Unit) -> (() -> Unit) = ::defaultScheduleMacOsNativeRetry,
+    private val fallbackWindowProvider: () -> Window? = ::defaultFallbackPrewarmWindow,
 ) : DesktopWebSession, MacOsNativeSessionHandler {
     private var started: Boolean = false
     private var nativeCreated: Boolean = false
     private var nativeCreateAttempts: Int = 0
     private var nativeCreateFailed: Boolean = false
     private var pendingRetryCancel: (() -> Unit)? = null
+    private var attachedWindow: Window? = null
     @Volatile private var disposed: Boolean = false
     private var visible: Boolean = false
     private var lastReportedBounds: IntArray? = null
@@ -369,7 +380,7 @@ internal class MacOsNativeWebSession(
             override fun addNotify() {
                 super.addNotify()
                 ensureNativeCreatedIfReady()
-                syncBounds()
+                syncBounds(force = true)
             }
 
             override fun removeNotify() {
@@ -419,6 +430,16 @@ internal class MacOsNativeWebSession(
         get() = hostPanel
 
     override val engineName: String = "macos_wkwebview"
+
+    override val supportsKeepAlive: Boolean
+        get() = !disposed && !nativeCreateFailed
+
+    override fun isCompatibleWithAttachedWindow(): Boolean {
+        val pinned = attachedWindow ?: return true
+        if (!pinned.isDisplayable) return false
+        val current = SwingUtilities.getWindowAncestor(hostPanel)
+        return current == null || current === pinned
+    }
 
     override fun start() {
         if (disposed || started) return
@@ -529,16 +550,19 @@ internal class MacOsNativeWebSession(
 
     private fun ensureNativeCreatedIfReady() {
         if (disposed || !started || nativeCreated || nativeCreateFailed) return
-        val jawtTarget =
+        val jawtTarget: Component =
             hostCanvas.takeIf { it.isDisplayable }
                 ?: SwingUtilities.getWindowAncestor(hostPanel)?.takeIf { it.isDisplayable }
+                ?: (if (hostPanel.parent == null) fallbackWindowProvider()?.takeIf { it.isDisplayable } else null)
                 ?: return
         val bounds = computeWindowRelativeBounds()
+        val initW = if (hostPanel.width > 0) bounds[2] else jawtTarget.width.coerceAtLeast(1)
+        val initH = if (hostPanel.height > 0) bounds[3] else jawtTarget.height.coerceAtLeast(1)
         performNativeCreate(
             x = bounds[0],
             y = bounds[1],
-            w = bounds[2],
-            h = bounds[3],
+            w = initW,
+            h = initH,
             jawtTarget = jawtTarget,
             retryAction = { ensureNativeCreatedIfReady() },
         )
@@ -601,6 +625,7 @@ internal class MacOsNativeWebSession(
         if (created) {
             cancelPendingRetry()
             nativeCreated = true
+            attachedWindow = (jawtTarget as? Window) ?: SwingUtilities.getWindowAncestor(jawtTarget)
             val currentBounds = computeWindowRelativeBounds()
             lastReportedBounds =
                 intArrayOf(
