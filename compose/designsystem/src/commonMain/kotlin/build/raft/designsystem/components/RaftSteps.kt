@@ -31,7 +31,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import build.raft.designsystem.text.RaftText
@@ -89,7 +88,6 @@ fun raftStepStatus(index: Int, current: Int, status: RaftStepStatus): RaftStepSt
 internal data class RaftStepLook(
     val fill: Color,
     val edge: Color,
-    val edgeWidth: Dp,
     val ink: Color,
     val title: Color,
     val description: Color,
@@ -99,17 +97,17 @@ internal fun raftStepLook(status: RaftStepStatus, colors: RaftUiThemeColors): Ra
     when (status) {
         // Ahead: a seam outline on paper, the number and the title in hint ink.
         RaftStepStatus.Wait ->
-            RaftStepLook(colors.layerCard, colors.lineSeam, RaftStroke.Hairline, colors.foregroundHint, colors.foregroundHint, colors.foregroundHint)
+            RaftStepLook(colors.layerCard, colors.lineSeam, colors.foregroundHint, colors.foregroundHint, colors.foregroundHint)
         // Current: the `selected` sticker (steps.css `--r-steps-indicator-color-process`), an ink
-        // number: a 20dp labeled sticker, so the 1dp ink edge (Kirby 9c4dcedf, ahead of raft-ui).
+        // edge and number.
         RaftStepStatus.Process ->
-            RaftStepLook(RaftUiPalette.selected, RaftUiPalette.stickerInk, RaftStroke.StickerLabel, RaftUiPalette.stickerInk, colors.foreground, colors.foregroundMuted)
+            RaftStepLook(RaftUiPalette.selected, RaftUiPalette.stickerInk, RaftUiPalette.stickerInk, colors.foreground, colors.foregroundMuted)
         // Finished: solid ink with a paper check.
         RaftStepStatus.Finish ->
-            RaftStepLook(colors.foreground, colors.foreground, RaftStroke.Control, colors.layerCanvas, colors.foregroundMuted, colors.foregroundHint)
+            RaftStepLook(colors.foreground, colors.foreground, colors.layerCanvas, colors.foregroundMuted, colors.foregroundHint)
         // Failed: the orange sticker with an ink cross.
         RaftStepStatus.Error ->
-            RaftStepLook(RaftUiPalette.warning, RaftUiPalette.stickerInk, RaftStroke.Control, RaftUiPalette.stickerInk, colors.foreground, colors.foregroundMuted)
+            RaftStepLook(RaftUiPalette.warning, RaftUiPalette.stickerInk, RaftUiPalette.stickerInk, colors.foreground, colors.foregroundMuted)
     }
 
 /**
@@ -229,7 +227,8 @@ private fun RaftStepMarker(step: RaftStep, index: Int, look: RaftStepLook, statu
         Modifier
             .size(RaftStepsDefaults.IndicatorSize)
             .background(look.fill, shape)
-            .border(look.edgeWidth, look.edge, shape)
+            // 1dp in every state (steps.css `--r-steps-indicator-border-width`, raft-ui 0.107.3).
+            .border(RaftStroke.StickerLabel, look.edge, shape)
             .clearAndSetSemantics { },
         contentAlignment = Alignment.Center,
     ) {

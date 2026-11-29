@@ -1,6 +1,8 @@
 package build.raft.app
 
 import build.raft.app.model.isExternalAgentRuntime
+import build.raft.app.model.isRuntimeDeprecated
+import build.raft.app.model.isRuntimeShownAsDeprecated
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -20,6 +22,7 @@ import build.raft.app.data.ServerRuntimeCatalog
 import build.raft.app.data.SharedCreateAgentRuntimeOption
 import build.raft.app.data.deprecatedHere
 import build.raft.app.data.hasMobileForm
+import build.raft.app.data.isRuntimeDeprecatedOnServer
 import build.raft.app.data.observeRuntimeCatalogDisplayName
 import build.raft.app.data.observeRuntimeCatalogIsDeprecated
 import build.raft.app.data.runtimeCatalogDisplayName
@@ -146,8 +149,13 @@ private fun serverRowPickerRows(
     isFormSupported: (RuntimeCatalogForm) -> Boolean,
     isMachineOffline: Boolean = false
 ): List<RuntimePickerRow> {
+    // #proj-runtime:#124 (pre-Phase-3): `pi` and `pi-sdk` both represent the legacy in-process Pi
+    // SDK until Phase 3 (slock #17309) ships the external `pi` CLI. Hide the duplicate `"pi"` entry
+    // when editing a `"pi-sdk"` agent (matches slock `projectExistingAgentRuntimeOptions`, #17403).
+    val filteredOptions =
+        if (current == "pi-sdk") options.filterNot { it.runtimeId == "pi" } else options
     val rows =
-        options.map { row ->
+        filteredOptions.map { row ->
             val entry = catalog.namingEntry(row.runtimeId)
             // Current only for the agent's own runtime id: rows read before a switch mark the old one.
             val isCurrent = row.runtimeId == current
@@ -169,7 +177,11 @@ private fun serverRowPickerRows(
                     suffix == RuntimePickerSuffix.UpdateComputer -> RuntimePickerGroup.NeedsComputerUpdate
                     else -> RuntimePickerGroup.NotInstalled
                 }
-            val deprecated = isCurrent && row.current && row.deprecatedHere
+            val deprecated =
+                isCurrent &&
+                    row.current &&
+                    row.deprecatedHere &&
+                    !(isRuntimeDeprecated(row.runtimeId) && !isRuntimeShownAsDeprecated(row.runtimeId))
             RuntimePickerRow(
                 id = row.runtimeId,
                 name = entry?.displayName?.ifBlank { null } ?: runtimeCatalogDisplayName(row.runtimeId),
@@ -197,15 +209,17 @@ private fun catalogPickerRows(
 ): List<RuntimePickerRow> {
     val available = machineRuntimeIds.map { it.trim() }.filter { it.isNotBlank() }.toSet()
     val entries =
-        catalog.runtimes.filter { !it.deprecated || it.id == current }.let { listed ->
-            if (current == null || listed.any { it.id == current }) {
-                listed
-            } else {
-                // Rule 5: absent from the catalog (turned off) but this agent still runs it.
-                val fallback = bundledRuntimeEntry(current) ?: RuntimeCatalogEntry(id = current, displayName = current, forms = emptyList())
-                listOf(fallback) + listed
+        catalog.runtimes
+            .filter { (!it.deprecated || it.id == current) && !(current == "pi-sdk" && it.id == "pi") }
+            .let { listed ->
+                if (current == null || listed.any { it.id == current }) {
+                    listed
+                } else {
+                    // Rule 5: absent from the catalog (turned off) but this agent still runs it.
+                    val fallback = bundledRuntimeEntry(current) ?: RuntimeCatalogEntry(id = current, displayName = current, forms = emptyList())
+                    listOf(fallback) + listed
+                }
             }
-        }
     return entries.map { entry ->
         val isCurrent = entry.id == current
         val suffix =
@@ -231,7 +245,7 @@ private fun catalogPickerRows(
             group = group,
             enabled = group == RuntimePickerGroup.Current || group == RuntimePickerGroup.Ready,
             suffix = suffix,
-            deprecated = entry.deprecated,
+            deprecated = isRuntimeDeprecatedOnServer(entry.id, catalog),
             raftCapabilities = entry.raftCapabilities
         )
     }
@@ -321,8 +335,9 @@ internal fun runtimePickerOptions(
     descriptions: Map<String, String> = emptyMap()
 ): List<RaftComboboxOption<String>> =
     rows.map { row ->
+        val showDeprecated = row.deprecated && !(isRuntimeDeprecated(row.id) && !isRuntimeShownAsDeprecated(row.id))
         val guidance = row.guidance
-        val name = if (row.deprecated) row.name + copy.suffixDeprecated else row.name
+        val name = if (showDeprecated) row.name + copy.suffixDeprecated else row.name
         val suffix = copy.suffix(row.suffix)
         RaftComboboxOption(
             value = row.id,
@@ -378,8 +393,14 @@ internal fun runtimeLabelWithStatus(
         } else {
             observeRuntimeCatalogDisplayName(runtimeId, serverId)
         }
+    val showDeprecated =
+        if (isRuntimeDeprecated(runtimeId) && !isRuntimeShownAsDeprecated(runtimeId)) {
+            false
+        } else {
+            deprecated ?: observeRuntimeCatalogIsDeprecated(runtimeId, serverId)
+        }
     return when {
-        deprecated ?: observeRuntimeCatalogIsDeprecated(runtimeId, serverId) -> name + stringResource(Res.string.runtime_suffix_deprecated)
+        showDeprecated -> name + stringResource(Res.string.runtime_suffix_deprecated)
         else -> name
     }
 }

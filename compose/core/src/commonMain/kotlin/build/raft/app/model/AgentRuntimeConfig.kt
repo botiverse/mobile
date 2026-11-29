@@ -161,6 +161,7 @@ val CONTROLLED_RUNTIME_ENV_KEYS: Map<String, Set<String>> = mapOf(
     "claude" to setOf("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_MODEL_OPTION"),
     "codex" to setOf("OPENAI_BASE_URL"),
     "pi" to setOf("DEEPSEEK_API_KEY"),
+    "pi-sdk" to setOf("DEEPSEEK_API_KEY"),
 )
 
 /**
@@ -222,6 +223,12 @@ val RUNTIMES: List<RuntimeInfo> = listOf(
     RuntimeInfo(id = "gemini", displayName = "Gemini CLI", abbreviation = "GM", binary = "gemini", supported = true, deprecated = true),
     RuntimeInfo(id = "opencode", displayName = "OpenCode", abbreviation = "OC", binary = "opencode", supported = true),
     RuntimeInfo(id = "pi", displayName = "Pi", abbreviation = "PI", binary = "pi", supported = true),
+    // #proj-runtime:#124: in-process Pi SDK runtime carrying legacy `runtime=pi` agents while `pi`
+    // transitions to the user-installed `pi` CLI. Marked `deprecated = true` so it stays hidden
+    // from new/switch selectors (Phase 1b normalises `pi` writes to `pi-sdk`), while displayName
+    // stays "Pi" and [isRuntimeShownAsDeprecated] suppresses user-facing deprecation UI until
+    // Phase 3 (slock #17309) ships the external `pi` CLI replacement.
+    RuntimeInfo(id = "pi-sdk", displayName = "Pi", abbreviation = "PS", binary = "", supported = true, deprecated = true),
     RuntimeInfo(id = "qwen", displayName = "Qwen Code", abbreviation = "QW", binary = "qwen", supported = true, experimental = true),
     RuntimeInfo(id = "qoder", displayName = "Qoder", abbreviation = "QD", binary = "qodercli", supported = true, experimental = true),
     RuntimeInfo(id = "dsh", displayName = "DeepSeek Harness", abbreviation = "DS", binary = "dsh", supported = true, experimental = true),
@@ -234,6 +241,27 @@ val OAR_ONLY_RUNTIME_IDS: List<String> = listOf("qwen", "qoder", "dsh", "bottega
 /** The bundled table's name for [id], else [id] itself. Shared code goes through the catalog first. */
 fun getRuntimeDisplayName(id: String): String =
     RUNTIMES.firstOrNull { it.id == id }?.displayName ?: id
+
+/** Shared `isRuntimeDeprecated` (`packages/shared/src/runtimeCatalog.ts`). */
+fun isRuntimeDeprecated(runtimeId: String): Boolean {
+    val id = runtimeId.trim()
+    return RUNTIMES.any { it.id == id && it.deprecated }
+}
+
+/**
+ * Shared `isRuntimeShownAsDeprecated` (`packages/shared/src/runtimeCatalog.ts`, slock #17403):
+ * whether user-facing surfaces (badges, banners, editor labels, profile text, computer rack)
+ * should present [runtimeId] as deprecated.
+ *
+ * #proj-runtime:#124 (pre-Phase-3): `pi-sdk` stays `deprecated = true` in [RUNTIMES] to keep it
+ * out of new/switch selectors while Phase 1b normalises `pi` writes to `pi-sdk`, but until Phase 3
+ * (slock #17309) ships the external `pi` CLI replacement, `pi-sdk` IS the active Pi runtime and
+ * must display as plain "Pi" without deprecation warnings.
+ */
+fun isRuntimeShownAsDeprecated(runtimeId: String): Boolean {
+    val id = runtimeId.trim()
+    return id != "pi-sdk" && isRuntimeDeprecated(id)
+}
 
 /**
  * Retired runtimes (shared `RETIRED_RUNTIME_IDS`, slock #16830): deprecated, and existing agents on
@@ -276,7 +304,7 @@ fun retiredRuntimeNeedsComputerUpdate(runtimeId: String?, machineRuntimeIds: Lis
  * Bottega's follow their model's reasoning effort, each offered only for a model whose levels the
  * Computer lists (slock #14619, #15549, #17417).
  */
-val REASONING_EFFORT_RUNTIMES: Set<String> = setOf("builtin", "claude", "codex", "grok", "antigravity", "copilot", "pi", "dsh", "bottega")
+val REASONING_EFFORT_RUNTIMES: Set<String> = setOf("builtin", "claude", "codex", "grok", "antigravity", "copilot", "pi", "pi-sdk", "dsh", "bottega")
 val RUNTIME_FAST_MODE_RUNTIMES: Set<String> = setOf("claude", "codex")
 
 // ── Runtime models ──
@@ -438,6 +466,9 @@ val RUNTIME_MODELS: Map<String, List<RuntimeModelInfo>> = mapOf(
         RuntimeModelInfo("fusecode/opus[1m]", "Opus 1M · FuseCode", verified = "suggestion_only")
     ),
     "pi" to listOf(
+        RuntimeModelInfo("default", "Configured Default / Auto", verified = "suggestion_only")
+    ),
+    "pi-sdk" to listOf(
         RuntimeModelInfo("default", "Configured Default / Auto", verified = "suggestion_only")
     ),
     // Kimi CLI resolves model keys from each user's local config: defer to its default model.

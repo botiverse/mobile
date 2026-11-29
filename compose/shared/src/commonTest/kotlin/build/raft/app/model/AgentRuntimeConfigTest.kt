@@ -54,11 +54,11 @@ class AgentRuntimeConfigTest {
         assertEquals(
             listOf(
                 "claude", "codex", "grok", "builtin", "antigravity", "kimi-sdk",
-                "kimi", "copilot", "cursor", "gemini", "opencode", "pi", "qwen", "qoder", "dsh", "bottega"
+                "kimi", "copilot", "cursor", "gemini", "opencode", "pi", "pi-sdk", "qwen", "qoder", "dsh", "bottega"
             ),
             ids
         )
-        assertEquals(setOf("kimi", "gemini", "copilot"), RUNTIMES.filter { it.deprecated }.map { it.id }.toSet())
+        assertEquals(setOf("kimi", "gemini", "copilot", "pi-sdk"), RUNTIMES.filter { it.deprecated }.map { it.id }.toSet())
         assertEquals(setOf("antigravity", "qwen", "qoder", "dsh", "bottega"), RUNTIMES.filter { it.experimental }.map { it.id }.toSet())
         assertEquals(listOf("qwen", "qoder", "dsh", "bottega"), OAR_ONLY_RUNTIME_IDS)
         assertEquals("DeepSeek Harness", getRuntimeDisplayName("dsh"))
@@ -79,6 +79,46 @@ class AgentRuntimeConfigTest {
     }
 
     @Test
+    fun piSdkIsDeprecatedInCatalogButSuppressedFromUserFacingDeprecationUi() {
+        val piSdk = RUNTIMES.single { it.id == "pi-sdk" }
+        assertEquals("Pi", piSdk.displayName)
+        assertEquals("PS", piSdk.abbreviation)
+        assertEquals("", piSdk.binary)
+        assertTrue(piSdk.supported)
+        assertTrue(piSdk.deprecated)
+        assertEquals("Pi", getRuntimeDisplayName("pi-sdk"))
+
+        // Pre-Phase-3 (slock #17403): pi-sdk stays deprecated in RUNTIMES so new/switch selectors
+        // hide it, while isRuntimeShownAsDeprecated suppresses user-facing deprecation UI.
+        assertTrue(isRuntimeDeprecated("pi-sdk"))
+        assertTrue(isRuntimeDeprecated(" pi-sdk "))
+        assertFalse(isRuntimeShownAsDeprecated("pi-sdk"))
+        assertFalse(isRuntimeShownAsDeprecated(" pi-sdk "))
+
+        for (deprecatedId in listOf("kimi", "gemini", "copilot")) {
+            assertTrue(isRuntimeDeprecated(deprecatedId), deprecatedId)
+            assertTrue(isRuntimeShownAsDeprecated(deprecatedId), deprecatedId)
+        }
+        for (activeId in listOf("pi", "claude", "codex", "unknown")) {
+            assertFalse(isRuntimeDeprecated(activeId), activeId)
+            assertFalse(isRuntimeShownAsDeprecated(activeId), activeId)
+        }
+
+        // Reasoning effort, default model, and controlled env scrub keys match pi (slock #17358/#17403).
+        assertTrue("pi-sdk" in REASONING_EFFORT_RUNTIMES)
+        assertTrue(supportsRuntimeReasoningEffort("pi-sdk"))
+        assertEquals("default", getDefaultModel("pi-sdk"))
+        assertEquals("Configured Default / Auto", getModelLabel("pi-sdk", "default"))
+        assertTrue(isControlledRuntimeEnvKey("pi-sdk", "DEEPSEEK_API_KEY"))
+        assertTrue(isControlledRuntimeEnvKey("pi-sdk", "deepseek_api_key"))
+        assertFalse(isControlledRuntimeEnvKey("pi-sdk", "OPENAI_API_KEY"))
+        assertEquals(
+            mapOf("HTTP_PROXY" to "http://proxy:8080"),
+            stripControlledRuntimeEnvVars("pi-sdk", mapOf("DEEPSEEK_API_KEY" to "sk-1", "HTTP_PROXY" to "http://proxy:8080"))
+        )
+    }
+
+    @Test
     fun getDefaultModelFallsBackToSonnetForUnknownRuntime() {
         assertEquals("sonnet", getDefaultModel("unknown-runtime"))
         assertEquals("opus", getDefaultModel("claude"))
@@ -89,7 +129,7 @@ class AgentRuntimeConfigTest {
     fun theModelTableMirrorsSlockStaging() {
         // slock packages/shared/src/index.ts RUNTIME_MODELS at origin/staging 0b369d1aef.
         assertEquals(
-            listOf("external", "builtin", "claude", "codex", "grok", "antigravity", "copilot", "cursor", "gemini", "opencode", "pi", "kimi", "kimi-sdk", "bottega"),
+            listOf("external", "builtin", "claude", "codex", "grok", "antigravity", "copilot", "cursor", "gemini", "opencode", "pi", "pi-sdk", "kimi", "kimi-sdk", "bottega"),
             RUNTIME_MODELS.keys.toList()
         )
         // Defaults (the first row): none of these falls through to Claude's "sonnet" any more.
@@ -128,12 +168,22 @@ class AgentRuntimeConfigTest {
             ),
             RUNTIME_MODELS.getValue("grok")
         )
-        // Built-in Pi: every Pi provider's models (slock PI_BUILTIN_PROVIDER_MODELS), all launchable.
+        // Built-in Pi: every Pi provider's models (slock PI_BUILTIN_PROVIDER_MODELS, Pi SDK 1.7.0 / OAR 0.141.1), all launchable.
         val builtin = RUNTIME_MODELS.getValue("builtin")
-        assertEquals(576, builtin.size)
-        assertEquals(builtin.size, builtin.map { it.id }.toSet().size)
+        val builtinIds = builtin.map { it.id }.toSet()
+        assertEquals(1173, builtin.size)
+        assertEquals(builtin.size, builtinIds.size)
         assertTrue(builtin.all { it.verified == "launchable" && it.label.isNotBlank() })
         assertEquals("DeepSeek V4.1 Flash", getModelLabel("builtin", "deepseek/deepseek-flash"))
+        assertTrue("ant-ling/Ling-3.1-flash" in builtinIds)
+        assertTrue("qwen-token-plan-individual/qwen4-max" in builtinIds)
+        assertTrue("qwen-token-plan-individual-cn/qwen4-max" in builtinIds)
+        assertEquals("Hy4 Flash", getModelLabel("builtin", "vercel-ai-gateway/tencent/hy4-flash"))
+        assertFalse("ant-ling/Ring-2.6-1T" in builtinIds)
+        assertFalse("ant-ling/Ling-2.6-1T" in builtinIds)
+        assertFalse("qwen-token-plan/qwen4-max-preview" in builtinIds)
+        assertFalse("openrouter/inclusionai/ling-3.2-flash:free" in builtinIds)
+        assertFalse("together/openai/gpt-oss-120b" in builtinIds)
         // OpenCode: slock formatRuntimeProviderModelLabel.
         assertEquals("Claude Opus 4.5 · Anthropic via OpenRouter", getModelLabel("opencode", "openrouter/anthropic/claude-opus-4.5"))
     }
