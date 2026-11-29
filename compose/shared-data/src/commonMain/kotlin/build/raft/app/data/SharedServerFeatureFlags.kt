@@ -404,6 +404,15 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
 @RaftCoreInternalApi const val VOICE_DICTATION_V1_FEATURE_FLAG_KEY: String = "voice_dictation_v1"
 
 /**
+ * Live Markdown rendering in the expanded composer (`#wg-mobile-sync:#371`, botiverse/slock #17243
+ * `COMPOSER_LIVE_MARKDOWN_FLAG_KEY`): per server, default OFF (unresolved or missing evaluates
+ * false; not client-default-on and not persisted in `SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS`). When ON
+ * on fine-pointer hosts (Compose Desktop) with the composer expanded and unsegmented, formats
+ * Markdown syntax live over the untouched source buffer.
+ */
+@RaftCoreInternalApi const val COMPOSER_LIVE_MARKDOWN_FEATURE_FLAG_KEY: String = "composer_live_markdown_v0"
+
+/**
  * Internal-only voice dictation bad-case sample opt-in (`#wg-call:#7`, botiverse/slock `#17246`
  * `VOICE_FEEDBACK_SAMPLE_FLAG_KEY`): per server, default OFF (unresolved or missing evaluates false;
  * non-last-known). When ON, members may explicitly opt in on a negative dictation feedback
@@ -527,6 +536,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MCP_PERSONAL_ACCOUNTS_FEATURE_FLAG_KEY,
     // Composer streaming voice dictation (#wg-mobile-sync:#334, default OFF).
     VOICE_DICTATION_V1_FEATURE_FLAG_KEY,
+    // Live Markdown editor in the expanded composer (#wg-mobile-sync:#371, slock #17243, default OFF).
+    COMPOSER_LIVE_MARKDOWN_FEATURE_FLAG_KEY,
     // Internal-only voice dictation bad-case sample opt-in (#wg-call:#7, slock #17246, default OFF).
     VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY,
     // Pro seat add, non-owner seat requests, and seat-join-blocked notices (botiverse/slock #11507 #11576, default OFF).
@@ -948,6 +959,13 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isVoiceDictationEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, VOICE_DICTATION_V1_FEATURE_FLAG_KEY)
+
+    /**
+     * Expanded composer live Markdown editor gate (`#wg-mobile-sync:#371`, botiverse/slock #17243
+     * `composer_live_markdown_v0`): per server, default OFF (unresolved or missing evaluates false).
+     */
+    @RaftCoreInternalApi fun isComposerLiveMarkdownEnabled(serverId: ServerId?): Boolean =
+        serverId != null && isEnabled(serverId, COMPOSER_LIVE_MARKDOWN_FEATURE_FLAG_KEY)
 
     /**
      * Internal-only voice dictation bad-case sample opt-in gate (`#wg-call:#7`, botiverse/slock

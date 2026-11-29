@@ -758,7 +758,8 @@ internal data class ThreadComposerUiState(
     val channelSuggestionsErrorCode: String? = null,
     val suggestionsEnabled: Boolean = true,
     val suggestionsOpen: Boolean = false,
-    val hookLabels: List<String> = emptyList()
+    val hookLabels: List<String> = emptyList(),
+    val structuredMentionNames: List<String> = emptyList(),
 )
 
 internal enum class ThreadComposerEditorCommandKind {
@@ -2873,6 +2874,31 @@ private fun ThreadComposerContentLeafBody(
         expandState != null && threadComposerCanExpand(expandable = true, windowWidthDp = raftWindowWidth())
     val composerExpanded =
         expandState?.isExpanded(conversationKey = expandConversationKey, canExpand = canExpandComposer) == true
+    val liveMarkdownFinePointer = LocalThreadComposerLiveMarkdownFinePointerOverride.current ?: raftPlatformHasFinePointer()
+    val liveMarkdownActive =
+        threadComposerLiveMarkdownActive(
+            flagEnabled = LocalThreadComposerLiveMarkdownEnabled.current,
+            expanded = composerExpanded,
+            finePointer = liveMarkdownFinePointer,
+            segmented = isSegmentedQuoteComposer,
+            plainText = false,
+        )
+    // Lazy initialization (Tenny condition 7): zero work when flag is off or composer is collapsed.
+    val liveMarkdownTheme = if (liveMarkdownActive) rememberLiveMarkdownEditorTheme() else null
+    val liveMarkdownController =
+        if (liveMarkdownActive && liveMarkdownTheme != null) {
+            remember(state.instanceId) { ThreadComposerLiveMarkdownController(liveMarkdownTheme) }
+        } else {
+            null
+        }
+    if (liveMarkdownController != null && liveMarkdownTheme != null) {
+        SideEffect {
+            liveMarkdownController.theme = liveMarkdownTheme
+            liveMarkdownController.focused = focused
+            liveMarkdownController.composingRange = fieldState.composition
+            liveMarkdownController.mentionNames = state.structuredMentionNames
+        }
+    }
     val suggestionPortal = LocalThreadComposerSuggestionPortal.current
     val suggestionPortalOwner = remember(state.instanceId) { ThreadComposerSuggestionPortalOwner() }
     var suggestionPortalGeneration by remember(state.instanceId, suggestionPortalOwner) { mutableStateOf(0L) }
@@ -4282,6 +4308,7 @@ private fun ThreadComposerContentLeafBody(
                                     onSendAsTask = { handleKeyboardSend(fromHardwareEnter = true, forceAsTask = true) },
                                 ),
                             inputTransformation = imagePasteInputTransformation,
+                            outputTransformation = liveMarkdownController?.outputTransformation,
                             traceName = "ThreadComposer",
                             // RaftType.Input uses the shared content size, same as message text.
                             textStyle = RaftType.Input.copy(
@@ -4337,6 +4364,19 @@ private fun ThreadComposerContentLeafBody(
                                 .threadComposerSuggestionKeys(suggestionKeyPresses) { key, shift ->
                                     handleSuggestionKeyDown(key, shift)
                                 }
+                                .threadComposerLiveMarkdownKeys(
+                                    active = liveMarkdownActive,
+                                    fieldState = fieldState,
+                                    suggestionsOpen = suggestionPanelState != ThreadComposerSuggestionPanelState.Hidden,
+                                    mentionNames = { state.structuredMentionNames },
+                                )
+                                .then(
+                                    if (liveMarkdownActive) {
+                                        Modifier.testTag(ThreadComposerLiveMarkdownActiveTestTag)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         )
                         }
                         }

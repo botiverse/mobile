@@ -76,6 +76,7 @@ import build.raft.designsystem.components.rememberRaftTextFieldState
 import build.raft.designsystem.components.rememberRaftTextInputTraceTransformation
 import build.raft.designsystem.components.toRaftKeyboardActionHandler
 import build.raft.designsystem.components.toRaftOutputTransformation
+import androidx.compose.foundation.text.input.OutputTransformation
 import build.raft.designsystem.components.toRaftTextFieldValue
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActionScope
@@ -2027,6 +2028,7 @@ internal fun TextField(
     imeActionRequested: Boolean = true,
     participatesInGlobalFocusDismiss: Boolean = true,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    outputTransformation: OutputTransformation? = null,
     contentAlignment: Alignment = Alignment.CenterStart,
     keyboardIntent: RaftEditorKeyboardIntent = remember { RaftEditorKeyboardIntent() },
 ) {
@@ -2053,6 +2055,7 @@ internal fun TextField(
         imeActionRequested = imeActionRequested,
         participatesInGlobalFocusDismiss = participatesInGlobalFocusDismiss,
         visualTransformation = visualTransformation,
+        outputTransformation = outputTransformation,
         contentAlignment = contentAlignment,
         keyboardIntent = keyboardIntent,
     )
@@ -2081,6 +2084,7 @@ internal fun TextField(
     imeActionRequested: Boolean = true,
     participatesInGlobalFocusDismiss: Boolean = true,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    outputTransformation: OutputTransformation? = null,
     contentAlignment: Alignment = Alignment.CenterStart,
     nativeEditingStateReader: RaftTextFieldNativeEditingStateReader? = null,
     hardwareEnterConfig: RaftHardwareEnterConfig? = null,
@@ -2109,6 +2113,7 @@ internal fun TextField(
         imeActionRequested = imeActionRequested,
         participatesInGlobalFocusDismiss = participatesInGlobalFocusDismiss,
         visualTransformation = visualTransformation,
+        outputTransformation = outputTransformation,
         contentAlignment = contentAlignment,
         nativeEditingStateReader = nativeEditingStateReader,
         hardwareEnterConfig = hardwareEnterConfig,
@@ -2143,6 +2148,7 @@ internal fun TextField(
     imeActionRequested: Boolean = true,
     participatesInGlobalFocusDismiss: Boolean = true,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    outputTransformation: OutputTransformation? = null,
     contentAlignment: Alignment = Alignment.CenterStart,
     nativeEditingStateReader: RaftTextFieldNativeEditingStateReader? = null,
     hardwareEnterConfig: RaftHardwareEnterConfig? = null,
@@ -2213,6 +2219,7 @@ internal fun TextField(
         enabled = enabled,
         readOnly = readOnly,
         visualTransformation = visualTransformation,
+        outputTransformation = outputTransformation,
         inputTransformation = inputTransformation,
         traceName = traceName,
         scrollState = scrollState,
@@ -2268,11 +2275,13 @@ private fun RaftAppStateTextField(
     readOnly: Boolean,
     visualTransformation: VisualTransformation,
     decorator: TextFieldDecorator,
+    outputTransformation: OutputTransformation? = null,
     inputTransformation: InputTransformation? = null,
     traceName: String = "TextField",
     scrollState: ScrollState = rememberScrollState(),
 ) {
-    val outputTransformation = remember(visualTransformation) { visualTransformation.toRaftOutputTransformation() }
+    val resolvedOutputTransformation =
+        outputTransformation ?: remember(visualTransformation) { visualTransformation.toRaftOutputTransformation() }
     val traceTransformation = rememberRaftTextInputTraceTransformation(traceName)
     val effectiveInputTransformation =
         when {
@@ -2292,7 +2301,7 @@ private fun RaftAppStateTextField(
         lineLimits = raftTextFieldLineLimits(singleLine = raftTextFieldSingleLine(maxLines), maxLines = maxLines),
         onTextLayout = { getResult -> getResult()?.let(onTextLayout) },
         cursorBrush = cursorBrush,
-        outputTransformation = outputTransformation,
+        outputTransformation = resolvedOutputTransformation,
         decorator = decorator,
         scrollState = scrollState,
     )
