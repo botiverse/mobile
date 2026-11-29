@@ -26,7 +26,7 @@ import build.raft.app.compat.ui.VideoPlayControl
  * A new [source] creates a fresh player.
  */
 @Composable
-internal expect fun RaftVideoPlayer(
+internal fun RaftVideoPlayer(
     source: String,
     playControl: VideoPlayControl,
     seekRequestId: Int?,
@@ -37,6 +37,37 @@ internal expect fun RaftVideoPlayer(
     onPlayTimeChanged: (currentMs: Int, totalMs: Int) -> Unit,
     onFirstFrame: () -> Unit,
     modifier: Modifier = Modifier,
+) {
+    RaftPlatformVideoPlayer(
+        source = source,
+        playControl = playControl,
+        seekRequestId = seekRequestId,
+        seekTimeMs = seekTimeMs,
+        muted = muted,
+        rate = rate,
+        onPlayStateChanged = onPlayStateChanged,
+        onPlayTimeChanged = onPlayTimeChanged,
+        onFirstFrame = onFirstFrame,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Platform implementation behind [RaftVideoPlayer]. Kept free of default parameter values so
+ * Kotlin/Native's Compose compiler never emits a mismatched expect/actual default-arg symbol.
+ */
+@Composable
+internal expect fun RaftPlatformVideoPlayer(
+    source: String,
+    playControl: VideoPlayControl,
+    seekRequestId: Int?,
+    seekTimeMs: Int,
+    muted: Boolean,
+    rate: Float,
+    onPlayStateChanged: (PlayState) -> Unit,
+    onPlayTimeChanged: (currentMs: Int, totalMs: Int) -> Unit,
+    onFirstFrame: () -> Unit,
+    modifier: Modifier,
 )
 
 /**
