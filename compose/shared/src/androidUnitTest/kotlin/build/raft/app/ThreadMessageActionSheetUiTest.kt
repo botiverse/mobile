@@ -98,7 +98,7 @@ class ThreadMessageActionSheetUiTest {
     private fun ComposeUiTest.advance(millis: Long) {
         Snapshot.sendApplyNotifications()
         mainClock.advanceTimeBy(millis)
-        mainClock.advanceTimeByFrame()
+        waitForIdle()
     }
 
     @Test
