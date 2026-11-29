@@ -88,9 +88,9 @@ class AccountLocalDataTest {
 
     @Test
     fun signOutKeepsMobilePhoneTabCountForItsAccountOnly() = signOutKeeps(
-        write = { mobilePhoneTabCount.setTabCount(USER_A, S1, count = 5, maxCount = 5) },
-        read = { user -> mobilePhoneTabCount.tabCount(user, S1, maxCount = 5).takeIf { it != 4 } },
-        expected = 5,
+        write = { mobilePhoneTabCount.setTabCount(USER_A, S1, count = 3) },
+        read = { user -> mobilePhoneTabCount.tabCount(user, S1).takeIf { it != 4 } },
+        expected = 3,
     )
 
     @Test
@@ -153,8 +153,8 @@ class AccountLocalDataTest {
 
     @Test
     fun losingAServerDropsMobilePhoneTabCount() = serverLossDrops(
-        write = { server -> mobilePhoneTabCount.setTabCount(USER_A, server, count = 5, maxCount = 5) },
-        read = { server -> mobilePhoneTabCount.tabCount(USER_A, server, maxCount = 5).takeIf { it != 4 } },
+        write = { server -> mobilePhoneTabCount.setTabCount(USER_A, server, count = 3) },
+        read = { server -> mobilePhoneTabCount.tabCount(USER_A, server).takeIf { it != 4 } },
     )
 
     /** A has the copy for S1 and S2; access to S1 is lost: S1's copy is gone on disk, S2's stays. */

@@ -1148,8 +1148,8 @@ internal class RaftSharedStoreProvider private constructor(
         build.raft.app.shell.MobileRecentlyUsedStore(preferenceStore = sharedPreferenceStore)
 
     /**
-     * Local per-account × per-server phone bottom-bar place tab count (defaults to 4 + Server = 5;
-     * Android users may manually add a 5th place -> 6 total, persisted locally across restarts).
+     * Local per-account × per-server phone bottom-bar place tab count (1..4 places + Server = 2..5
+     * tabs on both Android and iOS, defaulting to 4 + Server = 5 and persisted locally across restarts).
      */
     internal val mobilePhoneTabCountStore =
         build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = sharedPreferenceStore)

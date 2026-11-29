@@ -382,46 +382,74 @@ class MobilePlacesEditModelTest {
     }
 
     @Test
-    fun androidDefaultsToFourPlaceTabsAllowsAddingFifthAndShrinkingDownToOne() {
-        // Android (maxTabBarCount = 5) still defaults to 4 place tabs (+ Server = 5 total).
-        val initial = MobilePlacesEditState.fromVisibleIds(defaultVisibleAll, maxTabBarCount = 5)
+    fun bothAndroidAndIosCapAtFourPlaceTabsClampLegacyFiveAndDisplaceOldFourthToMoreFront() {
+        val androidMax = appShellPhoneMaxPlaceTabs(isAndroid = true)
+        val iosMax = appShellPhoneMaxPlaceTabs(isAndroid = false)
+        assertEquals(4, androidMax)
+        assertEquals(4, iosMax)
+
+        // Legacy tabBarCount = 5 from an older Android build clamps safely to 4 place tabs (+ Server = 5 total).
+        val initial =
+            MobilePlacesEditState.fromVisibleIds(
+                visibleIds = defaultVisibleAll,
+                maxTabBarCount = androidMax,
+                tabBarCount = 5,
+            )
         assertEquals(listOf("chat", "activity", "tasks", "search"), initial.tabBarIds)
         assertEquals(listOf("artifacts", "members", "computers", "apps"), initial.moreIds)
         assertEquals(4, initial.defaultTabBarCount)
-        assertEquals(5, initial.maxTabBarCount)
+        assertEquals(4, initial.maxTabBarCount)
 
-        // Manually tapping + on a More place expands Tab bar from 4 -> 5 (+ Server = 6 total) without bumping.
-        val expanded = initial.addToTabBar("artifacts")
-        assertEquals(listOf("chat", "activity", "tasks", "search", "artifacts"), expanded.tabBarIds)
-        assertEquals(listOf("members", "computers", "apps"), expanded.moreIds)
-
-        // Persisted tabBarCount = 5 restores all 5 place tabs cleanly on reload.
-        val restored =
-            MobilePlacesEditState.fromVisibleIds(
-                visibleIds = expanded.orderedVisibleIds,
-                maxTabBarCount = 5,
-                tabBarCount = 5,
+        // Full 4-tab More -> TabBar insertion target resolution stays within 0..3 and never opens a 5th slot.
+        for (slot in 0..3) {
+            val center = standardGeometry.slotRect(MobilePlacesEditSection.TabBar, slot).center
+            assertEquals(
+                MobilePlacesDropTarget(MobilePlacesEditSection.TabBar, slot),
+                resolveMobilePlacesInsertionTarget(center, initial, "computers", standardGeometry),
             )
-        assertEquals(expanded, restored)
+        }
+        val pastRightEdge =
+            Offset(
+                x = standardGeometry.slotRect(MobilePlacesEditSection.TabBar, 3).right + 10f,
+                y = standardGeometry.slotRect(MobilePlacesEditSection.TabBar, 3).center.y,
+            )
+        assertEquals(
+            MobilePlacesDropTarget(MobilePlacesEditSection.TabBar, 3),
+            resolveMobilePlacesInsertionTarget(pastRightEdge, initial, "computers", standardGeometry),
+        )
 
-        // Tapping + while already at 5 swaps slot 5 without exceeding 5.
-        val swappedAtMax = expanded.addToTabBar("computers")
-        assertEquals(listOf("chat", "activity", "tasks", "search", "computers"), swappedAtMax.tabBarIds)
-        assertEquals(listOf("artifacts", "members", "apps"), swappedAtMax.moreIds)
+        // Full 4-tab More -> TabBar liveDragPreview & commit for every target index 0..3 (and clamped 4)
+        // keeps tabBarIds.size == 4 and shifts old 4th tab ("search") to More[0] without dropping anything.
+        for (targetIndex in 0..4) {
+            val expectedSlot = targetIndex.coerceIn(0, 3)
+            val preview =
+                assertNotNull(
+                    initial.liveDragPreview("computers", MobilePlacesDropTarget(MobilePlacesEditSection.TabBar, targetIndex)),
+                )
+            assertFalse(preview.refused)
+            assertEquals(4, preview.state.tabBarIds.size)
+            assertEquals(4, preview.state.moreIds.size)
+            assertEquals(MobilePlacesDropTarget(MobilePlacesEditSection.TabBar, expectedSlot), preview.placeholder)
+            assertEquals("computers", preview.state.tabBarIds[expectedSlot])
+            assertEquals(listOf("search", "artifacts", "members", "apps"), preview.state.moreIds)
+            assertEquals(defaultVisibleAll.toSet(), preview.state.orderedVisibleIds.toSet())
+            assertEquals(preview.state, initial.moveAcrossSections("computers", MobilePlacesEditSection.TabBar, targetIndex))
+        }
 
-        // Tapping − shrinks 5 -> 4 -> 3 -> 2 -> 1 without ever auto-backfilling from More.
-        val four = swappedAtMax.removeFromTabBar("computers")
-        assertEquals(listOf("chat", "activity", "tasks", "search"), four.tabBarIds)
-        assertEquals(listOf("computers", "artifacts", "members", "apps"), four.moreIds)
+        // Full 4-tab + tap puts added item at slot 3 and shifts old 4th tab ("search") to More[0] without dropping anything.
+        val addedAtFull = initial.addToTabBar("artifacts")
+        assertEquals(listOf("chat", "activity", "tasks", "artifacts"), addedAtFull.tabBarIds)
+        assertEquals(listOf("search", "members", "computers", "apps"), addedAtFull.moreIds)
 
-        val three = four.removeFromTabBar("search")
+        // Tapping − shrinks 4 -> 3 -> 2 -> 1 without ever auto-backfilling from More.
+        val three = addedAtFull.removeFromTabBar("artifacts")
         assertEquals(listOf("chat", "activity", "tasks"), three.tabBarIds)
-        assertEquals(listOf("search", "computers", "artifacts", "members", "apps"), three.moreIds)
+        assertEquals(listOf("artifacts", "search", "members", "computers", "apps"), three.moreIds)
 
         // Dragging TabBar -> More shrinks Tab bar directly without auto-backfill.
-        val draggedBack = swappedAtMax.moveAcrossSections("computers", MobilePlacesEditSection.More, 1)
-        assertEquals(listOf("chat", "activity", "tasks", "search"), draggedBack.tabBarIds)
-        assertEquals(listOf("artifacts", "computers", "members", "apps"), draggedBack.moreIds)
+        val draggedBack = addedAtFull.moveAcrossSections("artifacts", MobilePlacesEditSection.More, 1)
+        assertEquals(listOf("chat", "activity", "tasks"), draggedBack.tabBarIds)
+        assertEquals(listOf("search", "artifacts", "members", "computers", "apps"), draggedBack.moreIds)
     }
 
     @Test
