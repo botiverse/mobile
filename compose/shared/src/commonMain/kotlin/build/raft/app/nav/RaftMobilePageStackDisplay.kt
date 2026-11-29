@@ -28,6 +28,7 @@ import androidx.navigation3.runtime.metadata
 import androidx.navigation3.ui.NavDisplay
 import build.raft.app.shell.RAFT_OPEN_WITHOUT_ANIMATION
 import build.raft.app.compat.ui.RaftProvidePageActive
+import build.raft.app.compat.ui.RaftProvideStackPageHostImeInsets
 import build.raft.app.resources.RaftProvideResourceEnvironment
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -122,7 +123,9 @@ fun RaftMobilePageStackDisplay(
                                 LocalRaftStackPageInMotion provides (top && !settled),
                                 LocalRaftStackPageLeaving provides leaving,
                             ) {
-                                RaftStackPageActivity(resumed = top, active = top && settled, toastAvoidActive = top) { pageContent(page) }
+                                RaftProvideStackPageHostImeInsets(active = top) {
+                                    RaftStackPageActivity(resumed = top, active = top && settled, toastAvoidActive = top) { pageContent(page) }
+                                }
                             }
                         }
                     }
@@ -187,7 +190,9 @@ private fun RaftMobileStackRootPage(
                     LocalRaftStackPageInMotion provides (top && !settled),
                     LocalRaftStackPageLeaving provides false,
                 ) {
-                    RaftStackPageActivity(maxLifecycle = maxLifecycle, active = top && settled, toastAvoidActive = top) { pageContent(root) }
+                    RaftProvideStackPageHostImeInsets(active = top) {
+                        RaftStackPageActivity(maxLifecycle = maxLifecycle, active = top && settled, toastAvoidActive = top) { pageContent(root) }
+                    }
                 }
             }
         }

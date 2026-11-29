@@ -658,10 +658,28 @@ internal fun ThreadMessagesListBottomAnchorEffects(
         }
         val insetCommandId = viewportControllerState.pendingCommand?.id
         val pixelProbeThreadInstanceKey = threadInstanceKey
+        val pixelProbeLayoutGeneration = viewportLayoutGeneration
+        if (!imeTailDrawProbe.enabled) {
+            imeTailPixelProbeRunner.launch(
+                awaitSettlement = {
+                    if (insetCommandId != null) {
+                        awaitViewportCommandSettlement(insetCommandId)
+                    }
+                },
+                runProbe = {
+                    if (
+                        currentThreadInstanceKeyState.value == pixelProbeThreadInstanceKey &&
+                        currentViewportLayoutGenerationState.value == pixelProbeLayoutGeneration
+                    ) {
+                        pendingKeyboardBottomAnchor = false
+                    }
+                }
+            )
+            return@LaunchedEffect
+        }
         val pixelProbeSnapshot = imeTailDrawProbe.snapshot()
         val pixelProbeGeneration = pixelProbeSnapshot.generation
         val pixelProbeTargetMessageId = pixelProbeSnapshot.targetMessageId
-        val pixelProbeLayoutGeneration = viewportLayoutGeneration
         imeTailPixelProbeRunner.launch(
             awaitSettlement = {
                 if (insetCommandId != null) {

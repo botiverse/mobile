@@ -5038,8 +5038,11 @@ internal class RaftBridgeModule(
                             }
             val handler = Handler(Looper.getMainLooper())
             val nativeCompleted = AtomicBoolean(false)
+            val bitmapRecycled = AtomicBoolean(false)
             fun recycleProbeBitmap() {
-                if (!bitmap.isRecycled) bitmap.recycle()
+                if (bitmapRecycled.compareAndSet(false, true) && !bitmap.isRecycled) {
+                    bitmap.recycle()
+                }
             }
             val timeout =
                     Runnable {
@@ -5070,18 +5073,45 @@ internal class RaftBridgeModule(
                             )
                     )
                 } else {
-                    val analyzed =
-                            runCatching {
-                                analyzeThreadViewportPixels(
-                                        bitmap = bitmap,
-                                        container = container,
-                                        generation = generation,
-                                        pixelCopyResult = pixelCopyResult
-                                )
-                            }.getOrElse {
-                                mapOf("status" to "failed", "message" to "Unable to analyze pixel probe")
+                    // Capture view hierarchy stats synchronously on the UI thread, then offload
+                    // pixel sampling to Dispatchers.Default so we never run ~216k JNI pixel reads
+                    // on the main looper (#proj-mobile:#460).
+                    val hierarchyStats =
+                        runCatching { snapshotThreadViewportHierarchy(container) }
+                            .getOrElse {
+                                finish(mapOf("status" to "failed", "message" to "Unable to inspect thread view"))
+                                return@complete
                             }
-                    finish(analyzed)
+                    if (!nativeCompleted.compareAndSet(false, true)) {
+                        recycleProbeBitmap()
+                        return@complete
+                    }
+                    handler.removeCallbacks(timeout)
+                    val scope =
+                        (hostActivity as? ComponentActivity)?.lifecycleScope
+                            ?: CoroutineScope(Dispatchers.Default)
+                    val analysisJob =
+                        scope.launch(Dispatchers.Default) {
+                            val analyzed =
+                                try {
+                                    analyzeThreadViewportPixels(
+                                        bitmap = bitmap,
+                                        hierarchyStats = hierarchyStats,
+                                        generation = generation,
+                                        pixelCopyResult = pixelCopyResult,
+                                    )
+                                } catch (_: Throwable) {
+                                    mapOf("status" to "failed", "message" to "Unable to analyze pixel probe")
+                                } finally {
+                                    recycleProbeBitmap()
+                                }
+                            handler.post { deliver(analyzed) }
+                        }
+                    // Handles both already-cancelled scopes and cancellation while queued before body entry.
+                    analysisJob.invokeOnCompletion {
+                        recycleProbeBitmap()
+                        handler.post { deliver(mapOf("status" to "failed", "message" to "Thread view is not ready")) }
+                    }
                 }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -5135,31 +5165,15 @@ internal class RaftBridgeModule(
         }
     }
 
-    private fun analyzeThreadViewportPixels(
-        bitmap: Bitmap,
-        container: ViewGroup,
-        generation: Long,
-        pixelCopyResult: Int
-    ): Map<String, Any> {
-        var sampleCount = 0
-        var nonWhiteCount = 0
-        var darkCount = 0
-        val sampleStep = 4
-        var y = 0
-        while (y < bitmap.height) {
-            var x = 0
-            while (x < bitmap.width) {
-                val pixel = bitmap.getPixel(x, y)
-                val red = Color.red(pixel)
-                val green = Color.green(pixel)
-                val blue = Color.blue(pixel)
-                sampleCount += 1
-                if (red < 248 || green < 248 || blue < 248) nonWhiteCount += 1
-                if (red <= 64 && green <= 64 && blue <= 64) darkCount += 1
-                x += sampleStep
-            }
-            y += sampleStep
-        }
+    private data class ThreadViewportHierarchyStats(
+        val descendants: Int,
+        val visibleDescendants: Int,
+        val attachedDescendants: Int,
+        val layoutRequestedDescendants: Int,
+        val rootChild: String,
+    )
+
+    private fun snapshotThreadViewportHierarchy(container: ViewGroup): ThreadViewportHierarchyStats {
         var descendants = 0
         var visibleDescendants = 0
         var attachedDescendants = 0
@@ -5176,6 +5190,44 @@ internal class RaftBridgeModule(
                 for (index in 0 until view.childCount) pending.add(view.getChildAt(index))
             }
         }
+        return ThreadViewportHierarchyStats(
+            descendants = descendants,
+            visibleDescendants = visibleDescendants,
+            attachedDescendants = attachedDescendants,
+            layoutRequestedDescendants = layoutRequestedDescendants,
+            rootChild = container.getChildAt(0)?.javaClass?.name.orEmpty(),
+        )
+    }
+
+    private fun analyzeThreadViewportPixels(
+        bitmap: Bitmap,
+        hierarchyStats: ThreadViewportHierarchyStats,
+        generation: Long,
+        pixelCopyResult: Int
+    ): Map<String, Any> {
+        var sampleCount = 0
+        var nonWhiteCount = 0
+        var darkCount = 0
+        val sampleStep = 4
+        val bitmapWidth = bitmap.width
+        val bitmapHeight = bitmap.height
+        val rowPixels = IntArray(bitmapWidth)
+        var y = 0
+        while (y < bitmapHeight) {
+            bitmap.getPixels(rowPixels, 0, bitmapWidth, 0, y, bitmapWidth, 1)
+            var x = 0
+            while (x < bitmapWidth) {
+                val pixel = rowPixels[x]
+                val red = Color.red(pixel)
+                val green = Color.green(pixel)
+                val blue = Color.blue(pixel)
+                sampleCount += 1
+                if (red < 248 || green < 248 || blue < 248) nonWhiteCount += 1
+                if (red <= 64 && green <= 64 && blue <= 64) darkCount += 1
+                x += sampleStep
+            }
+            y += sampleStep
+        }
         val whiteCount = (sampleCount - nonWhiteCount).coerceAtLeast(0)
         return mapOf(
                 "status" to "ok",
@@ -5185,12 +5237,11 @@ internal class RaftBridgeModule(
                 "nonWhiteCount" to nonWhiteCount,
                 "darkCount" to darkCount,
                 "whitePermille" to if (sampleCount > 0) whiteCount * 1000 / sampleCount else 1000,
-                "descendants" to descendants,
-                "visibleDescendants" to visibleDescendants,
-                "attachedDescendants" to attachedDescendants,
-                "layoutRequestedDescendants" to layoutRequestedDescendants,
-                "rootChild" to
-                        container.getChildAt(0)?.javaClass?.name.orEmpty()
+                "descendants" to hierarchyStats.descendants,
+                "visibleDescendants" to hierarchyStats.visibleDescendants,
+                "attachedDescendants" to hierarchyStats.attachedDescendants,
+                "layoutRequestedDescendants" to hierarchyStats.layoutRequestedDescendants,
+                "rootChild" to hierarchyStats.rootChild,
         )
     }
 
