@@ -83,15 +83,13 @@ internal const val AppShellPhoneMinPlaceTabs: Int = 1
 /** Default number of dynamic place tabs placed before the fixed Server tab on both Android and iOS (4 + 1 = 5). */
 internal const val AppShellPhoneDefaultPlaceTabs: Int = 4
 
-/** Default/iOS maximum number of dynamic place tabs placed before the fixed Server tab (4 + 1 = 5; iOS UITabBar hard cap). */
+/** Maximum number of dynamic place tabs placed before the fixed Server tab on both Android and iOS (4 + 1 = 5). */
 internal const val AppShellPhoneMaxPlaceTabs: Int = 4
 
-/** Android maximum number of dynamic place tabs placed before the fixed Server tab when the user manually adds a 5th place (5 + 1 = 6). */
-internal const val AppShellAndroidPhoneMaxPlaceTabs: Int = 5
-
-/** Platform-resolved phone bottom-bar editable place tab cap (Android 5+1=6, iOS 4+1=5). */
-internal fun appShellPhoneMaxPlaceTabs(isAndroid: Boolean = raftPlatformIsAndroid()): Int =
-    if (isAndroid) AppShellAndroidPhoneMaxPlaceTabs else AppShellPhoneMaxPlaceTabs
+/** Platform-resolved phone bottom-bar editable place tab cap (4 places + Server = 5 tabs on both Android and iOS). */
+internal fun appShellPhoneMaxPlaceTabs(
+    @Suppress("UNUSED_PARAMETER") isAndroid: Boolean = raftPlatformIsAndroid(),
+): Int = AppShellPhoneMaxPlaceTabs
 
 /** Lists every persisted phone tab-count scope written to [SharedPreferenceStore]. */
 internal const val MOBILE_PHONE_TAB_COUNT_INDEX_KEY: String = "mobilePhoneTabCount:v1:index"
@@ -118,11 +116,12 @@ internal fun decodeMobilePhoneTabCount(raw: String?): Int? {
 
 /**
  * Local per-account × per-server phone bottom-bar place tab count store:
- * both Android and iOS default to [AppShellPhoneDefaultPlaceTabs] (4 places + Server = 5 tabs)
- * and allow shrinking down to [AppShellPhoneMinPlaceTabs] (1 place + Server = 2 tabs) without
- * auto-backfilling from the More grid; Android also allows manually expanding to
- * [AppShellAndroidPhoneMaxPlaceTabs] (5 + Server = 6 tabs). Persisted locally per account × server
- * without changing the server's flat `mobilePlaces` wire contract.
+ * both Android and iOS default to and cap at [AppShellPhoneMaxPlaceTabs] (4 places + Server = 5
+ * tabs), while allowing shrinking down to [AppShellPhoneMinPlaceTabs] (1 place + Server = 2 tabs)
+ * without auto-backfilling from the More grid. Legacy persisted counts above
+ * [AppShellPhoneMaxPlaceTabs] (such as a previously stored 5 on Android) are safely clamped to
+ * [AppShellPhoneMaxPlaceTabs] on read. Persisted locally per account × server without changing the
+ * server's flat `mobilePlaces` wire contract.
  */
 internal class MobilePhoneTabCountStore(
     preferenceStore: SharedPreferenceStore? = null,
@@ -499,7 +498,7 @@ internal fun appShellDynamicPhoneTabKeys(
             appsEnabled = appsEnabled,
         )
             .mapNotNull { place -> raftShellTabKeyForMobilePlace(place.key) }
-            .take(maxPlaceTabs.coerceAtLeast(1))
+            .take(maxPlaceTabs.coerceIn(AppShellPhoneMinPlaceTabs, AppShellPhoneMaxPlaceTabs))
             .ifEmpty { listOf(RaftAppDestination.Chat.id) }
     return placeTabs + AppShellServerTabKey
 }

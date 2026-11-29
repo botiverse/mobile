@@ -619,28 +619,29 @@ class RaftMobileRailPlacesTest {
         assertEquals("artifacts", AppShellTabHistory().backTarget(current = "computers", roots = roots, primaryTab = "artifacts"))
         assertNull(AppShellTabHistory().backTarget(current = "artifacts", roots = roots, primaryTab = "artifacts"))
 
-        // Android 5+1=6 vs iOS 4+1=5 platform tab caps share the same flat mobilePlaces list.
-        assertEquals(5, build.raft.app.shell.appShellPhoneMaxPlaceTabs(isAndroid = true))
+        // Both Android and iOS unify on 4 place tabs + fixed Server = 5 tabs total; legacy maxPlaceTabs = 5 clamps to 4.
+        assertEquals(4, build.raft.app.shell.appShellPhoneMaxPlaceTabs(isAndroid = true))
         assertEquals(4, build.raft.app.shell.appShellPhoneMaxPlaceTabs(isAndroid = false))
-        val androidSixTabKeys =
+        val clampedFiveTabKeys =
             appShellDynamicPhoneTabKeys(
                 enabled = true,
                 mobilePlaces = ordered,
                 artifactsEnabled = true,
                 isGuest = false,
-                maxPlaceTabs = build.raft.app.shell.AppShellAndroidPhoneMaxPlaceTabs,
+                maxPlaceTabs = 5,
             )
         assertEquals(
-            listOf("artifacts", "computers", "members", "apps", "home", AppShellServerTabKey),
-            androidSixTabKeys,
+            listOf("artifacts", "computers", "members", "apps", AppShellServerTabKey),
+            clampedFiveTabKeys,
         )
         assertEquals(
             listOf(
+                RaftServerMenuEntry.Home,
                 RaftServerMenuEntry.Activity,
                 RaftServerMenuEntry.Tasks,
                 RaftServerMenuEntry.Search,
             ),
-            appShellMobileServerMenuEntries(ordered, androidSixTabKeys, wide = false, guest = false, artifacts = true),
+            appShellMobileServerMenuEntries(ordered, clampedFiveTabKeys, wide = false, guest = false, artifacts = true),
         )
 
         // Unfolding foldable while on a promoted phone page hands off to the wide rail's inline page.
@@ -1127,49 +1128,61 @@ class RaftMobileRailPlacesTest {
     }
 
     @Test
-    fun mobilePhoneTabCountStoreDefaultsToFourPersistsOneThroughMaxResetsAndDropsServer() {
+    fun mobilePhoneTabCountStoreDefaultsToFourPersistsOneThroughFourClampsLegacyFiveResetsAndDropsServer() {
         val prefs = InMemoryRaftKeyValueStore()
         val firstSession = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 100L })
+        val androidMax = build.raft.app.shell.appShellPhoneMaxPlaceTabs(isAndroid = true)
+        val iosMax = build.raft.app.shell.appShellPhoneMaxPlaceTabs(isAndroid = false)
+        assertEquals(4, androidMax)
+        assertEquals(4, iosMax)
 
-        // Both Android (max=5) and iOS (max=4) default to 4 place tabs (+ Server = 5 total).
-        assertEquals(4, firstSession.tabCount("acc-1", "srv-1", maxCount = 5))
-        assertEquals(4, firstSession.tabCount("acc-1", "srv-1", maxCount = 4))
+        // Both Android and iOS default to and cap at 4 place tabs (+ Server = 5 total).
+        assertEquals(4, firstSession.tabCount("acc-1", "srv-1", maxCount = androidMax))
+        assertEquals(4, firstSession.tabCount("acc-1", "srv-1", maxCount = iosMax))
 
-        // Shrinking to 1, 2, or 3 persists cleanly across restart on BOTH iOS (max=4) and Android (max=5).
+        // Shrinking to 1, 2, or 3 persists cleanly across restart on both Android and iOS.
         for (reduced in listOf(3, 2, 1)) {
-            firstSession.setTabCount("acc-1", "srv-1", count = reduced, maxCount = 4)
+            firstSession.setTabCount("acc-1", "srv-1", count = reduced, maxCount = androidMax)
             val reopened = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 150L })
-            assertEquals(reduced, reopened.tabCount("acc-1", "srv-1", maxCount = 4))
-            assertEquals(reduced, reopened.tabCount("acc-1", "srv-1", maxCount = 5))
-            assertEquals(4, reopened.tabCount("acc-2", "srv-1", maxCount = 4))
+            assertEquals(reduced, reopened.tabCount("acc-1", "srv-1", maxCount = androidMax))
+            assertEquals(reduced, reopened.tabCount("acc-1", "srv-1", maxCount = iosMax))
+            assertEquals(4, reopened.tabCount("acc-2", "srv-1", maxCount = iosMax))
         }
 
-        // Clamps values below 1 to 1 and values above maxCount to maxCount.
-        firstSession.setTabCount("acc-1", "srv-1", count = 0, maxCount = 4)
-        assertEquals(1, build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 160L }).tabCount("acc-1", "srv-1", maxCount = 4))
+        // Clamps values below 1 to 1 and values above 4 to 4.
+        firstSession.setTabCount("acc-1", "srv-1", count = 0, maxCount = androidMax)
+        assertEquals(1, build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 160L }).tabCount("acc-1", "srv-1", maxCount = androidMax))
+        firstSession.setTabCount("acc-1", "srv-1", count = 5, maxCount = androidMax)
+        assertEquals(4, build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 165L }).tabCount("acc-1", "srv-1", maxCount = androidMax))
 
-        // Restoring to default 4 clears the override cleanly.
-        firstSession.setTabCount("acc-1", "srv-1", count = 4, maxCount = 4)
-        assertEquals(4, build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 170L }).tabCount("acc-1", "srv-1", maxCount = 4))
+        // Legacy persisted count = 5 from an older Android build clamps safely to 4 on cold-start read.
+        prefs.putString(
+            build.raft.app.shell.mobilePhoneTabCountStorageKey("acc-1", "srv-legacy"),
+            build.raft.app.shell.encodeMobilePhoneTabCount(5),
+        )
+        val afterLegacyUpgrade = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 170L })
+        assertEquals(4, afterLegacyUpgrade.tabCount("acc-1", "srv-legacy", maxCount = androidMax))
+        assertEquals(4, afterLegacyUpgrade.tabCount("acc-1", "srv-legacy", maxCount = iosMax))
+        assertEquals(4, afterLegacyUpgrade.tabCount("acc-1", "srv-legacy"))
 
-        // Android user manually adds a 5th place tab -> persisted across restart for that account × server.
-        firstSession.setTabCount("acc-1", "srv-1", count = 5, maxCount = 5)
-        firstSession.setTabCount("acc-1", "srv-2", count = 5, maxCount = 5)
+        // Persisting reduced counts per server survives restart, reset clears one server, dropServer clears the other.
+        afterLegacyUpgrade.setTabCount("acc-1", "srv-1", count = 2, maxCount = androidMax)
+        afterLegacyUpgrade.setTabCount("acc-1", "srv-2", count = 3, maxCount = androidMax)
         val afterRestart = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 200L })
-        assertEquals(5, afterRestart.tabCount("acc-1", "srv-1", maxCount = 5))
-        assertEquals(4, afterRestart.tabCount("acc-1", "srv-1", maxCount = 4))
-        assertEquals(4, afterRestart.tabCount("acc-2", "srv-1", maxCount = 5))
+        assertEquals(2, afterRestart.tabCount("acc-1", "srv-1", maxCount = androidMax))
+        assertEquals(3, afterRestart.tabCount("acc-1", "srv-2", maxCount = androidMax))
+        assertEquals(4, afterRestart.tabCount("acc-2", "srv-1", maxCount = androidMax))
 
-        // Reset restores default 4 on disk and in memory.
+        // Reset restores default 4 on disk and in memory without touching srv-2.
         afterRestart.resetServer("acc-1", "srv-1")
         val afterReset = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 300L })
-        assertEquals(4, afterReset.tabCount("acc-1", "srv-1", maxCount = 5))
-        assertEquals(5, afterReset.tabCount("acc-1", "srv-2", maxCount = 5))
+        assertEquals(4, afterReset.tabCount("acc-1", "srv-1", maxCount = androidMax))
+        assertEquals(3, afterReset.tabCount("acc-1", "srv-2", maxCount = androidMax))
 
         // Dropping srv-2 wipes its stored tab count.
         afterReset.dropServer("srv-2", "acc-1")
         val afterDrop = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 400L })
-        assertEquals(4, afterDrop.tabCount("acc-1", "srv-2", maxCount = 5))
+        assertEquals(4, afterDrop.tabCount("acc-1", "srv-2", maxCount = androidMax))
     }
 
     @Test

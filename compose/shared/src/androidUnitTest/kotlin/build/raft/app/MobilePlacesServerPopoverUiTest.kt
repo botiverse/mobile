@@ -327,6 +327,37 @@ class MobilePlacesServerPopoverUiTest {
             onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_BUTTON, useUnmergedTree = true).performClick()
             waitForIdle()
             onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_SURFACE, useUnmergedTree = true).assertIsDisplayed()
+            // Section headers render Kirby's right-aligned annotations without "Settings stays last".
+            val tabBarTitleBounds =
+                onNodeWithText("Tab bar", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+            val tabBarNoteBounds =
+                onNodeWithText("Up to 4 · your server stays last", useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+            val moreTitleBounds =
+                onNodeWithText("More", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+            val moreNoteBounds =
+                onNodeWithText("In this order", useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+            val tabBarTitleCenterY = (tabBarTitleBounds.top.value + tabBarTitleBounds.bottom.value) / 2f
+            val tabBarNoteCenterY = (tabBarNoteBounds.top.value + tabBarNoteBounds.bottom.value) / 2f
+            assertTrue(
+                tabBarNoteBounds.left >= tabBarTitleBounds.right && abs(tabBarNoteCenterY - tabBarTitleCenterY) <= 4f,
+                "Expected Tab bar note right-aligned on the same row as Tab bar title, got title=$tabBarTitleBounds note=$tabBarNoteBounds",
+            )
+            val moreTitleCenterY = (moreTitleBounds.top.value + moreTitleBounds.bottom.value) / 2f
+            val moreNoteCenterY = (moreNoteBounds.top.value + moreNoteBounds.bottom.value) / 2f
+            assertTrue(
+                moreNoteBounds.left >= moreTitleBounds.right && abs(moreNoteCenterY - moreTitleCenterY) <= 4f,
+                "Expected More note right-aligned on the same row as More title, got title=$moreTitleBounds note=$moreNoteBounds",
+            )
+            assertEquals(
+                0,
+                onAllNodesWithText("Settings stays last", substring = true, useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .size,
+            )
             // Settings is no longer in the Edit navigation bar grid at all.
             assertEquals(0, onAllNodesWithText("Settings", useUnmergedTree = true).fetchSemanticsNodes().size)
             onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("artifacts"), useUnmergedTree = true).assertIsDisplayed()
@@ -363,7 +394,7 @@ class MobilePlacesServerPopoverUiTest {
             // At 1 tab remaining, − is disabled so at least 1 place always stays on the tab bar.
             onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("tasks"), useUnmergedTree = true).assertIsNotEnabled()
 
-            // Tapping + grows tab bar back cleanly without unexpected jumps: 1 -> 2 -> 3 -> 4 -> 5 (Android max).
+            // Tapping + grows tab bar back cleanly 1 -> 2 -> 3 -> 4; at max 4, + shifts old 4th tab to More[0] without dropping anything.
             onNodeWithTag(RaftMobilePlacesPopoverTags.addBadge("chat"), useUnmergedTree = true).performClick()
             waitForIdle()
             assertEquals(2, placeTabCount)
@@ -379,7 +410,13 @@ class MobilePlacesServerPopoverUiTest {
 
             onNodeWithTag(RaftMobilePlacesPopoverTags.addBadge("computers"), useUnmergedTree = true).performClick()
             waitForIdle()
-            assertEquals(5, placeTabCount)
+            assertEquals(4, placeTabCount)
+            assertEquals(
+                listOf("tasks", "chat", "activity", "computers", "search", "artifacts", "members", "apps"),
+                savedOrders.last(),
+            )
+            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("computers"), useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("search"), useUnmergedTree = true).assertIsDisplayed()
 
             // Tap Reset: restores both default order and default 4 place tabs.
             onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_RESET_BUTTON).performClick()
@@ -560,7 +597,64 @@ class MobilePlacesServerPopoverUiTest {
             assertEquals(4, placeTabCount)
             onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("search"), useUnmergedTree = true).assertIsDisplayed()
 
-            // 5. Min-1 refusal drag: shrink to 1 tab, then drag sole tab down to More -> refused (stays 1 tab).
+            // 5. Full 4-tab More -> TabBar live drag preview & commit: TabBar stays at 4 slots (never opens a 5th)
+            //    and the displaced 4th tab ("chat") visibly slides into More[0] during preview and on commit.
+            val fullActivityBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("activity"), useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+            val fullArtifactsBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("artifacts"), useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+            val fullComputersBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("computers"), useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("computers"), useUnmergedTree = true)
+                .performTouchInput {
+                    down(center)
+                    val dx = (fullActivityBounds.left - fullComputersBounds.left).toPx()
+                    val dy = (fullActivityBounds.top - fullComputersBounds.top).toPx()
+                    moveBy(Offset(0f, (-12).dp.toPx()))
+                    moveBy(Offset(dx, dy + 12.dp.toPx()))
+                }
+            waitForIdle()
+
+            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_DRAG_OVERLAY, useUnmergedTree = true).assertIsDisplayed()
+            val fullPlaceholderBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_DROP_PLACEHOLDER, useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+            assertTrue(
+                abs((fullPlaceholderBounds.left - fullActivityBounds.left).value) <= 3f,
+                "Expected placeholder at TabBar[1] during full 4-tab More->TabBar drag, got placeholder=$fullPlaceholderBounds target=$fullActivityBounds",
+            )
+            val displacedChatDuringDrag =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("chat"), useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+            assertEquals(
+                0,
+                onAllNodesWithTag(RaftMobilePlacesPopoverTags.tabTile("chat"), useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .size,
+            )
+            assertTrue(
+                abs((displacedChatDuringDrag.left - fullArtifactsBounds.left).value) <= 3f &&
+                    abs((displacedChatDuringDrag.top - fullArtifactsBounds.top).value) <= 3f,
+                "Expected displaced 4th tab chat to slide into More[0] during live preview, got chat=$displacedChatDuringDrag more0=$fullArtifactsBounds",
+            )
+
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("computers"), useUnmergedTree = true)
+                .performTouchInput { up() }
+            waitForIdle()
+            assertEquals(4, placeTabCount)
+            assertEquals(
+                listOf("search", "computers", "activity", "tasks", "chat", "artifacts", "members", "apps"),
+                savedOrders.last(),
+            )
+            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("computers"), useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("chat"), useUnmergedTree = true).assertIsDisplayed()
+
+            // 6. Min-1 refusal drag: shrink to 1 tab, then drag sole tab down to More -> refused (stays 1 tab).
             placeTabCount = 1
             waitForIdle()
             val soleTabId = savedOrders.last().first()

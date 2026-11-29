@@ -69,6 +69,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -978,7 +979,10 @@ private fun MobilePlacesEditBoard(
                 .onGloballyPositioned { dragState.boardCoordinates = it },
         content = {
             Box(Modifier.layoutId(MobilePlacesBoardChildId.TabBarHeader)) {
-                MobilePlacesEditSectionHeader(title = stringResource(Res.string.mobile_nav_edit_tab_bar))
+                MobilePlacesEditSectionHeader(
+                    title = stringResource(Res.string.mobile_nav_edit_tab_bar),
+                    note = stringResource(Res.string.mobile_nav_edit_tab_bar_note),
+                )
             }
             Box(
                 Modifier
@@ -990,7 +994,10 @@ private fun MobilePlacesEditBoard(
                 RaftMobileNavServerPopoverSeparator()
             }
             Box(Modifier.layoutId(MobilePlacesBoardChildId.MoreHeader)) {
-                MobilePlacesEditSectionHeader(title = stringResource(Res.string.tab_more))
+                MobilePlacesEditSectionHeader(
+                    title = stringResource(Res.string.tab_more),
+                    note = stringResource(Res.string.mobile_nav_edit_more_note),
+                )
             }
             Box(
                 Modifier
@@ -1231,10 +1238,12 @@ private fun MobilePlacesEditBoard(
 @Composable
 private fun MobilePlacesEditSectionHeader(
     title: String,
+    note: String,
 ) {
     val colors = RaftTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RaftText(
@@ -1244,6 +1253,16 @@ private fun MobilePlacesEditSectionHeader(
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
+        )
+        RaftText(
+            text = note,
+            style = RaftTheme.typography.caption,
+            color = colors.foregroundMuted,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
     }
 }
