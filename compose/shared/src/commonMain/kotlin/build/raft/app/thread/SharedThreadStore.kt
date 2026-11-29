@@ -3814,6 +3814,9 @@ internal class SharedThreadStore(
             }
     }
 
+    private fun RaftThreadScreenPayload.hasLoadedJumpTarget(target: String): Boolean =
+        messages.any { it.id == target } || (originStatus != "none" && originMessage?.id == target)
+
     /**
      * Web ChatPanel `jumpToMessage`. A loaded target is focused in place; otherwise, as
      * [jumpToLatest] replaces the window with the tail, the route intent takes the target as its
@@ -3844,7 +3847,7 @@ internal class SharedThreadStore(
                     unreadThreadParents = if (remembered.isEmpty()) before.unreadThreadParents else before.unreadThreadParents + remembered,
                 )
             }.committed.payload
-        if (initial.messages.any { it.id == target }) {
+        if (initial.hasLoadedJumpTarget(target)) {
             focusMessage(target, switchToTab, nonce)
             return
         }
@@ -3888,7 +3891,7 @@ internal class SharedThreadStore(
                 if (current.unreadThreadJumpLoading) current.copy(unreadThreadJumpLoading = false) else current
             }
         }
-        val loaded = _state.value.payload.messages.any { it.id == target }
+        val loaded = _state.value.payload.hasLoadedJumpTarget(target)
         val superseded = !loaded && !staleToken.isCurrent(routeStaleToken)
         diagnosticsLogger?.invoke(
             "thread_jump_to_message result=${if (loaded) "applied" else if (superseded) "superseded" else "failed"} " +
@@ -3906,7 +3909,7 @@ internal class SharedThreadStore(
      */
     private suspend fun jumpToMessageOutsidePill(target: String, switchToTab: String?) {
         val initial = _state.value.payload
-        if (initial.messages.any { it.id == target }) {
+        if (initial.hasLoadedJumpTarget(target)) {
             focusMessage(target, switchToTab)
             return
         }
@@ -3952,7 +3955,7 @@ internal class SharedThreadStore(
         } finally {
             if (messageJumpInFlightTarget == target) messageJumpInFlightTarget = null
         }
-        val loaded = _state.value.payload.messages.any { it.id == target }
+        val loaded = _state.value.payload.hasLoadedJumpTarget(target)
         val superseded = !loaded && !staleToken.isCurrent(routeStaleToken)
         diagnosticsLogger?.invoke(
             "thread_outline_jump result=${if (loaded) "applied" else if (superseded) "superseded" else "failed"} target=${target.take(8)}"

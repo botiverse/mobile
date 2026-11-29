@@ -2186,6 +2186,7 @@ private fun ThreadMessagesListContent(
         liveComposerKeyboardInsetDpState = liveComposerKeyboardInsetDpState,
         focusedAnchorState = focusedAnchorState,
         timelinePlacementTracker = timelinePlacementTracker,
+        outlineOriginJumpRequestState = outlineOriginJumpRequestState,
     )
     ThreadTimelinePlacementResizeEffect(
         threadInstanceKey = threadInstanceKey,

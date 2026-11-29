@@ -532,6 +532,16 @@ internal fun ThreadTimelineSlice.focusedMessageListItemIndex(): Int =
 internal fun ThreadTimelineSlice.isFocusedOriginMessage(messageId: String): Boolean =
     hasThreadOriginItem() && originMessage?.id == messageId
 
+/**
+ * True when an explicit jump/focus request ([focusedMessageRequestNonce] > 0, e.g. tapping a quote
+ * chip for the reply thread's root message) targets the thread's origin/parent message rather than
+ * a reply in [messages]. Initial thread opens carry `nonce == 0` and must stay bottom-anchored.
+ */
+internal fun ThreadTimelineSlice.isExplicitOriginFocusTarget(messageId: String): Boolean {
+    if (focusedMessageRequestNonce <= 0) return false
+    return isFocusedOriginMessage(messageId) && messages.none { it.id == messageId }
+}
+
 internal fun ThreadTimelineSlice.focusedMessageTargetSignature(): String =
     buildString {
         append(focusedMessageId.orEmpty())

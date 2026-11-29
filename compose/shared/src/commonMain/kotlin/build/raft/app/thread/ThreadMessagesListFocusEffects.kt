@@ -54,6 +54,7 @@ internal fun ThreadMessagesListFocusEffects(
     liveComposerKeyboardInsetDpState: State<Float>,
     focusedAnchorState: ThreadFocusedAnchorState,
     timelinePlacementTracker: ThreadTimelinePlacementTracker,
+    outlineOriginJumpRequestState: MutableState<Int>,
 ) {
     var allowBottomAutoAnchor by allowBottomAutoAnchorState
     var initialBottomAnchorReady by initialBottomAnchorReadyState
@@ -200,6 +201,12 @@ internal fun ThreadMessagesListFocusEffects(
                 scrollInterruptedIdentity = scrollInterruptedFocusedMessageAnchorIdentity
             )
         ) {
+            return@LaunchedEffect
+        }
+        if (renderPayload.isExplicitOriginFocusTarget(targetMessageId)) {
+            consumedFocusedMessageAnchorIdentity = targetIdentity
+            timelinePlacementTracker.clear()
+            outlineOriginJumpRequestState.value += 1
             return@LaunchedEffect
         }
         val targetIndex = renderPayload.focusedMessageListItemIndex()
