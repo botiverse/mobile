@@ -63,6 +63,18 @@ data class RaftMobilePlacesSnapshot(
     val placeableApps: List<RaftRailPlaceApp> = emptyList(),
     /** How many of [mobilePlaces] (from index 0) sit on the phone bottom bar (`1..4`), or null when unset on server. */
     val mobileBarCount: Int? = null,
+    /**
+     * Whether the server wire payload explicitly carries a valid `mobileBarCount` field (`1..4`
+     * or JSON `null`, as emitted by `slock#17449+`). False on older servers (e.g. prod `v1.45.0`)
+     * that omit `"mobileBarCount"`, so local tab-count edits never snap back when the server omits
+     * the field.
+     */
+    val serverSupportsMobileBarCount: Boolean = mobileBarCount != null,
+    /**
+     * Last server-confirmed `mobileBarCount` (`1..4` or `null`) from `GET`, `PATCH`, `409`, or
+     * `mobile_places:updated` — never mutated by optimistic local writes.
+     */
+    val confirmedMobileBarCount: Int? = if (serverSupportsMobileBarCount) mobileBarCount else null,
 )
 
 /** Clamps a non-null phone bottom-bar count into the server-accepted wire range `1..4`. */
@@ -77,6 +89,14 @@ data class RaftMobilePlacesSnapshot(
         it in RaftMobileBarCountMin..RaftMobileBarCountMax && primitive.content == intValue.toString()
     }
 }
+
+/**
+ * Whether a wire JSON object explicitly carries a valid `mobileBarCount` field (`1..4` or JSON
+ * `null`, as emitted by `slock#17449+`). False when the key is absent (older servers such as prod
+ * `v1.45.0`) or carries an unrecognized value.
+ */
+@RaftCoreInternalApi fun hasRaftMobileBarCountField(element: JsonElement?): Boolean =
+    element is JsonNull || parseRaftMobileBarCountOrNull(element) != null
 
 /** Tri-state field patch for `PATCH /servers/:id/sidebar-order` mobile places writes. */
 @RaftCoreInternalApi sealed interface MobilePlacesPatchField<out T> {
@@ -149,11 +169,16 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
 @RaftCoreInternalApi fun parseRaftMobilePlacesObject(obj: JsonObject): RaftMobilePlacesSnapshot? {
     val placesElement = obj["mobilePlaces"] as? JsonArray ?: return null
     val version = obj.strictMobileNonNegativeIntOrNull("mobilePlacesVersion") ?: return null
+    val barCountElement = obj["mobileBarCount"]
+    val parsedBarCount = parseRaftMobileBarCountOrNull(barCountElement)
+    val supportsBarCount = hasRaftMobileBarCountField(barCountElement)
     return RaftMobilePlacesSnapshot(
         mobilePlaces = parseRaftMobilePlacesArray(placesElement),
         mobilePlacesVersion = version,
         placeableApps = parseRaftRailPlaceAppsArray(obj["placeableApps"]),
-        mobileBarCount = parseRaftMobileBarCountOrNull(obj["mobileBarCount"]),
+        mobileBarCount = parsedBarCount,
+        serverSupportsMobileBarCount = supportsBarCount,
+        confirmedMobileBarCount = if (supportsBarCount) parsedBarCount else null,
     )
 }
 
@@ -169,6 +194,7 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
     val mobilePlacesVersion: Int,
     val mobilePlaces: List<RaftRailPlace>,
     val mobileBarCount: Int? = null,
+    val serverSupportsMobileBarCount: Boolean = mobileBarCount != null,
 )
 
 /** Parses a `409 MOBILE_PLACES_VERSION_CONFLICT` JSON body; null for any other 409 response. */
@@ -178,10 +204,13 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
     if (obj.strictMobileStringOrNull("code") != MobilePlacesVersionConflictCode) return null
     val placesElement = obj["mobilePlaces"] as? JsonArray ?: return null
     val version = obj.strictMobileNonNegativeIntOrNull("mobilePlacesVersion") ?: return null
+    val barCountElement = obj["mobileBarCount"]
+    val parsedBarCount = parseRaftMobileBarCountOrNull(barCountElement)
     return MobilePlacesConflictPayload(
         mobilePlacesVersion = version,
         mobilePlaces = parseRaftMobilePlacesArray(placesElement),
-        mobileBarCount = parseRaftMobileBarCountOrNull(obj["mobileBarCount"]),
+        mobileBarCount = parsedBarCount,
+        serverSupportsMobileBarCount = hasRaftMobileBarCountField(barCountElement),
     )
 }
 
@@ -551,19 +580,24 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
         if ((savesInFlightByServer[serverId] ?: 0) > 0) return
         val existing = mutableState.value.byServer[serverId]
         if (existing != null && event.mobilePlacesVersion < existing.snapshot.mobilePlacesVersion) return
+        val effectiveBarCount = if (event.serverSupportsMobileBarCount) event.mobileBarCount else null
         val nextSnapshot =
             if (existing != null) {
                 existing.snapshot.copy(
                     mobilePlaces = event.mobilePlaces,
                     mobilePlacesVersion = event.mobilePlacesVersion,
-                    mobileBarCount = event.mobileBarCount,
+                    mobileBarCount = effectiveBarCount,
+                    serverSupportsMobileBarCount = event.serverSupportsMobileBarCount,
+                    confirmedMobileBarCount = effectiveBarCount,
                 )
             } else {
                 RaftMobilePlacesSnapshot(
                     mobilePlaces = event.mobilePlaces,
                     mobilePlacesVersion = event.mobilePlacesVersion,
                     placeableApps = event.mobilePlaces.mapNotNull { it.app },
-                    mobileBarCount = event.mobileBarCount,
+                    mobileBarCount = effectiveBarCount,
+                    serverSupportsMobileBarCount = event.serverSupportsMobileBarCount,
+                    confirmedMobileBarCount = effectiveBarCount,
                 )
             }
         updateServerEntry(
@@ -757,14 +791,18 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
                 }
             }
         val optimisticBarCount =
-            when (clampedBarCountPatch) {
-                is MobilePlacesPatchField.Set -> clampedBarCountPatch.value
-                MobilePlacesPatchField.Unchanged ->
-                    if (canonicalKeysPatch is MobilePlacesPatchField.Set && canonicalKeysPatch.value == null) {
-                        null
-                    } else {
-                        beforeEntry.snapshot.mobileBarCount
-                    }
+            if (!beforeEntry.snapshot.serverSupportsMobileBarCount) {
+                beforeEntry.snapshot.mobileBarCount
+            } else {
+                when (clampedBarCountPatch) {
+                    is MobilePlacesPatchField.Set -> clampedBarCountPatch.value
+                    MobilePlacesPatchField.Unchanged ->
+                        if (canonicalKeysPatch is MobilePlacesPatchField.Set && canonicalKeysPatch.value == null) {
+                            null
+                        } else {
+                            beforeEntry.snapshot.mobileBarCount
+                        }
+                }
             }
         updateServerEntry(
             serverId,
@@ -828,6 +866,8 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
                                         latest.snapshot.copy(
                                             mobilePlacesVersion = wire.snapshot.mobilePlacesVersion,
                                             placeableApps = wire.snapshot.placeableApps,
+                                            serverSupportsMobileBarCount = wire.snapshot.serverSupportsMobileBarCount,
+                                            confirmedMobileBarCount = wire.snapshot.confirmedMobileBarCount,
                                         ),
                                     loadedAtMs = nowMs(),
                                 ),
@@ -842,6 +882,8 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
                             "version=${wire.payload.mobilePlacesVersion} barCount=${wire.payload.mobileBarCount}",
                     )
                     val latest = mutableState.value.byServer[serverId] ?: currentEntry
+                    val effectiveBarCount =
+                        if (wire.payload.serverSupportsMobileBarCount) wire.payload.mobileBarCount else null
                     updateServerEntry(
                         serverId,
                         ServerMobilePlacesEntry(
@@ -849,7 +891,9 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
                                 latest.snapshot.copy(
                                     mobilePlaces = wire.payload.mobilePlaces,
                                     mobilePlacesVersion = wire.payload.mobilePlacesVersion,
-                                    mobileBarCount = wire.payload.mobileBarCount,
+                                    mobileBarCount = effectiveBarCount,
+                                    serverSupportsMobileBarCount = wire.payload.serverSupportsMobileBarCount,
+                                    confirmedMobileBarCount = effectiveBarCount,
                                 ),
                             loadedAtMs = nowMs(),
                         ),
@@ -861,13 +905,19 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
                     logger("mobile_places_save_result serverId=$serverId outcome=failed code=${wire.error.code}")
                     if (gen == (saveGenerationByServer[serverId] ?: 0L)) {
                         val latest = mutableState.value.byServer[serverId] ?: beforeEntry
+                        val rollbackBarCount =
+                            if (latest.snapshot.serverSupportsMobileBarCount) {
+                                latest.snapshot.confirmedMobileBarCount
+                            } else {
+                                null
+                            }
                         updateServerEntry(
                             serverId,
                             latest.copy(
                                 snapshot =
                                     latest.snapshot.copy(
                                         mobilePlaces = beforeEntry.snapshot.mobilePlaces,
-                                        mobileBarCount = beforeEntry.snapshot.mobileBarCount,
+                                        mobileBarCount = rollbackBarCount,
                                     ),
                             ),
                             effect = if (emitEffect) SharedRailPlacesEffect.SaveFailed(wire.error.traceId) else mutableState.value.effect,

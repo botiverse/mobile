@@ -69,7 +69,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -793,7 +792,7 @@ private fun MobilePlacesTileIcon(
 }
 
 /**
- * In-popover "Edit navigation bar" view (Kirby #415 v9; raft-design drag-and-drop.md):
+ * In-popover "Edit navigation bar" view (Kirby #415 v11; raft-design drag-and-drop.md):
  * stays inside the Server Tab Popover so the live phone tab bar underneath updates immediately.
  * - Header: "Edit navigation bar" + Reset + Done.
  * - Section 1: "Tab bar" (1..maxTabBarCount places; `−` shrinks without auto-backfill down to 1).
@@ -802,7 +801,6 @@ private fun MobilePlacesTileIcon(
  *   `tab_bar_apps_v0` is enabled.
  * - Live insertion-slot reflow during drag: origin slot closes, vacated dashed drop-placeholder
  *   opens at the hovered slot, and siblings slide smoothly into new 2D slots over 160ms ease-out.
- * - Bottom helper copy.
  */
 @Composable
 internal fun RaftMobilePlacesEditPopoverBody(
@@ -914,14 +912,6 @@ internal fun RaftMobilePlacesEditPopoverBody(
                 moveRightLabel = moveRightLabel,
                 onCommitEdit = commitEdit,
             )
-
-            // Bottom helper copy
-            RaftText(
-                text = stringResource(Res.string.mobile_nav_edit_helper),
-                style = RaftTheme.typography.caption,
-                color = colors.foregroundMuted,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            )
         }
 
         // Lifted floating dragged tile copy following the pointer above both sections.
@@ -981,7 +971,6 @@ private fun MobilePlacesEditBoard(
             Box(Modifier.layoutId(MobilePlacesBoardChildId.TabBarHeader)) {
                 MobilePlacesEditSectionHeader(
                     title = stringResource(Res.string.mobile_nav_edit_tab_bar),
-                    note = stringResource(Res.string.mobile_nav_edit_tab_bar_note),
                 )
             }
             Box(
@@ -996,7 +985,6 @@ private fun MobilePlacesEditBoard(
             Box(Modifier.layoutId(MobilePlacesBoardChildId.MoreHeader)) {
                 MobilePlacesEditSectionHeader(
                     title = stringResource(Res.string.tab_more),
-                    note = stringResource(Res.string.mobile_nav_edit_more_note),
                 )
             }
             Box(
@@ -1109,6 +1097,7 @@ private fun MobilePlacesEditBoard(
         val gapPx = MobilePlacesEditGridGap.roundToPx()
         val horizontalPadPx = MobilePlacesEditGridHorizontalPadding.roundToPx()
         val verticalPadPx = MobilePlacesEditGridVerticalPadding.roundToPx()
+        val bottomPadPx = MobilePlacesEditGridBottomPadding.roundToPx()
         val width = constraints.maxWidth
         val contentWidthPx = (width - horizontalPadPx * 2).coerceAtLeast(0)
         val tabBarColumns = displayState.maxTabBarCount.coerceAtLeast(1)
@@ -1165,7 +1154,7 @@ private fun MobilePlacesEditBoard(
         val minMoreRows = maxOf(1, dragState.lockedMoreRows)
         val moreRows = mobilePlacesRowCount(displayState.moreIds.size, moreColumns, minRows = minMoreRows)
         val moreGridHeightPx = moreRows * tileHeightPx + (moreRows - 1).coerceAtLeast(0) * gapPx
-        val totalHeight = (moreTopPx + moreGridHeightPx + verticalPadPx).coerceIn(constraints.minHeight, constraints.maxHeight)
+        val totalHeight = (moreTopPx + moreGridHeightPx + bottomPadPx).coerceIn(constraints.minHeight, constraints.maxHeight)
 
         val nextGeometry =
             MobilePlacesGridGeometry(
@@ -1238,13 +1227,11 @@ private fun MobilePlacesEditBoard(
 @Composable
 private fun MobilePlacesEditSectionHeader(
     title: String,
-    note: String,
 ) {
     val colors = RaftTheme.colors
-    Row(
+    Box(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        contentAlignment = Alignment.CenterStart,
     ) {
         RaftText(
             text = title,
@@ -1253,16 +1240,6 @@ private fun MobilePlacesEditSectionHeader(
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
-        )
-        RaftText(
-            text = note,
-            style = RaftTheme.typography.caption,
-            color = colors.foregroundMuted,
-            textAlign = TextAlign.End,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -1586,6 +1563,7 @@ private fun Modifier.dashedRoundedBorder(
 private val MobilePlacesEditGridGap = 6.dp
 private val MobilePlacesEditGridHorizontalPadding = 8.dp
 private val MobilePlacesEditGridVerticalPadding = 4.dp
+private val MobilePlacesEditGridBottomPadding = 8.dp
 private val MobilePlacesEditBadgeDiameter = 20.dp
 private val MobilePlacesEditDragStartDistance = 8.dp
 private val MobilePlacesEditOutsideCancelMargin = 40.dp
