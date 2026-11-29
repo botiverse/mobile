@@ -320,6 +320,12 @@ private fun rememberMemberDetailRouteProvider(
         )
     }
     val agentControlsApi = remember(networkClient) { RaftAgentControlsApi(networkClient) }
+    val managedMcpConnectApiClient =
+        remember(networkClient) {
+            build.raft.app.data.RaftManagedMcpConnectApiClient(
+                build.raft.app.data.RaftManagedMcpConnectNetworkApi(networkClient)
+            )
+        }
     val avatarNativeCache =
         remember(bridge, scope) {
             BridgeRaftAvatarNativeCache(
@@ -1467,6 +1473,32 @@ internal fun MemberDetailPageContent(
                                         }
                                         result
                                     },
+                                    mcpApps =
+                                        remember(
+                                            managedMcpConnectApiClient,
+                                            current.currentUserId,
+                                            current.server.id,
+                                            current.accessMode.allowsPrivateAgentSurfaces,
+                                        ) {
+                                            if (current.accessMode.allowsPrivateAgentSurfaces) {
+                                                ProductionMembersAgentMcpAppsHost(
+                                                    apiClient = managedMcpConnectApiClient,
+                                                    viewerUserId = current.currentUserId,
+                                                    serverIdOverride = current.server.id,
+                                                    onOpenUrl = { url -> bridge.openUrl(url, inBrowser = true) },
+                                                    onShowUndoToast = { message, undoLabel, onUndo ->
+                                                        bridge.toastWithAction(
+                                                            content = message,
+                                                            actionLabel = undoLabel,
+                                                            onAction = onUndo,
+                                                            intent = build.raft.designsystem.components.RaftToastIntent.Success,
+                                                        )
+                                                    },
+                                                )
+                                            } else {
+                                                null
+                                            }
+                                        },
                                 )
                         ),
                         agentProfileEditAuthority = agentProfileEditAuthority,
