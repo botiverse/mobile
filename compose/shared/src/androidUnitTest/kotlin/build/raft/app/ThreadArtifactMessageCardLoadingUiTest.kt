@@ -41,6 +41,7 @@ import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * Web `artifactMessageCardLoading.behavior.test.tsx` parity (slock #17429, #wg-mobile-sync:#385):
@@ -49,6 +50,7 @@ import org.robolectric.annotation.Config
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w390dp-h900dp")
 class ThreadArtifactMessageCardLoadingUiTest {
     @get:Rule
