@@ -20,16 +20,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.AgentExternalSender
@@ -51,6 +47,7 @@ import build.raft.designsystem.components.RaftDescriptionListDirection
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
+import build.raft.designsystem.components.RaftQuote
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -484,43 +481,6 @@ internal fun attachedValueBoxes(values: List<String>): List<String> =
 /** Formats a frame UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) as message headers write it (`frameTime`). */
 private fun formatAttachedFrameTime(time: String): String = time.replace('T', ' ')
 
-/**
- * Isolated View Context quote helper mirroring raft-ui `Quote` (`botiverse/slock` #17436):
- * 2dp start-edge `lineSeam` bar ([RaftStroke.Strong]), 10dp inset (`ps-2.5`), body text color,
- * preserving newlines. Isolated so swapping to shared `RaftQuote` once it lands in
- * `compose/designsystem` is a 1-line replacement.
- */
-@Composable
-private fun ViewContextQuoteBlock(
-    text: String,
-    modifier: Modifier = Modifier,
-) {
-    val barColor = RaftTheme.colors.lineSeam
-    val barWidth = RaftStroke.Strong
-    Box(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .testTag(AGENT_CONTEXT_NOTICE_ATTACHED_QUOTE_TAG)
-                .drawBehind {
-                    val strokePx = barWidth.toPx()
-                    val left = if (layoutDirection == LayoutDirection.Rtl) size.width - strokePx else 0f
-                    drawRect(
-                        color = barColor,
-                        topLeft = Offset(left, 0f),
-                        size = Size(strokePx, size.height),
-                    )
-                }
-                .padding(start = barWidth + 10.dp),
-    ) {
-        RaftText(
-            text = text,
-            style = RaftTheme.typography.callout,
-            color = RaftTheme.colors.foreground,
-        )
-    }
-}
-
 @Composable
 private fun AttachedValueBoxes(
     values: List<String>,
@@ -796,7 +756,7 @@ private fun buildAttachedRows(attached: RaftAttached): List<AttachedRow> {
  *
  * DISPLAY ONLY: no links, no buttons, no copyable click/long-press gestures, no fetches or side
  * effects from frame fields. Raft-validated values render in non-splitting inline boxes; free text
- * written by someone else renders behind a 2dp `lineSeam` quote bar ([ViewContextQuoteBlock]).
+ * written by someone else renders behind a 2dp `lineSeam` quote bar ([RaftQuote]).
  * Value frames wrap their free-text key inside `"Other (%1$s)"` so a key spelled like a Raft label
  * can never pass for one. Dropped frames render only as a count under `"Not shown"`.
  */
@@ -826,7 +786,11 @@ private fun AgentContextNoticeAttachedFrames(
                                 AttachedValueBoxes(values = entry.values)
                             }
                             if (entry.quote != null) {
-                                ViewContextQuoteBlock(text = entry.quote)
+                                RaftQuote(
+                                    text = entry.quote,
+                                    modifier = Modifier.testTag(AGENT_CONTEXT_NOTICE_ATTACHED_QUOTE_TAG),
+                                    style = RaftTheme.typography.callout,
+                                )
                             }
                         }
                     }
