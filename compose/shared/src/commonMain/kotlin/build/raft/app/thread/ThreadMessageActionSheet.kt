@@ -1,6 +1,7 @@
 package build.raft.app.thread
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationEndReason
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -18,6 +19,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -137,7 +139,7 @@ internal const val ThreadMessageActionSheetTag = "thread_message_action_sheet"
 internal const val ThreadMessageActionSheetSelectTextTag = "thread_message_action_sheet_select_text"
 internal const val ThreadMessageActionSheetEmojiPickerTag = "thread_message_action_sheet_emoji_picker"
 
-/** Exposed in semantics so UI tests can verify immediate touch-down press and tap confirmation latch. */
+/** Exposed in semantics so UI tests can verify immediate touch-down press highlight state. */
 internal val ThreadMessageSheetRowPressedKey = SemanticsPropertyKey<Boolean>("ThreadMessageSheetRowPressed")
 
 /** Whether the message action menu should present as the touch multi-detent bottom sheet. */
@@ -281,9 +283,10 @@ internal fun threadMessageActionSheetNaturalContentHeightDp(
 /**
  * Converts pointer vertical fling velocity (`velocityDown > 0` means dragging downward) into
  * sheet-extent velocity (`d(extent)/dt`): dragging downward shrinks `extent`, so extent velocity
- * has the opposite sign.
+ * has the opposite sign (normalizing `0f` to `+0.0f` to avoid IEEE-754 `-0.0f`).
  */
-internal fun threadMessageSheetExtentVelocity(velocityDown: Float): Float = -velocityDown
+internal fun threadMessageSheetExtentVelocity(velocityDown: Float): Float =
+    if (velocityDown == 0f) 0f else -velocityDown
 
 /**
  * Pure 3-detent settle math for [ThreadMessageMultiDetentDrawer]:
@@ -382,18 +385,34 @@ internal class ThreadMessageMultiDetentDrawerState(
             var previous = extent.coerceIn(0f, maxHeight)
             val anim = Animatable(previous)
             anim.updateBounds(lowerBound = 0f, upperBound = maxHeight)
-            anim.animateTo(
-                targetValue = clampedTarget,
-                animationSpec =
-                    spring(
-                        dampingRatio = SheetSpatialSpringDampingRatio,
-                        stiffness = SheetSpatialSpringStiffness,
-                        visibilityThreshold = SheetExtentVisibilityThresholdPx,
-                    ),
-                initialVelocity = threadMessageSheetExtentVelocity(velocityDown),
+            val spec =
+                spring<Float>(
+                    dampingRatio = SheetSpatialSpringDampingRatio,
+                    stiffness = SheetSpatialSpringStiffness,
+                    visibilityThreshold = SheetExtentVisibilityThresholdPx,
+                )
+            val result =
+                anim.animateTo(
+                    targetValue = clampedTarget,
+                    animationSpec = spec,
+                    initialVelocity = threadMessageSheetExtentVelocity(velocityDown),
+                ) {
+                    dragBy(previous - value)
+                    previous = value
+                }
+            // Fast flings aimed at an interior detent (e.g. Expanded/Compact) can touch 0 or maxHeight;
+            // finish smoothly from the bound instead of snapping on detent assignment, while Dismiss (0)
+            // and Full (maxHeight) already match the bound and exit immediately on that frame.
+            if (result.endReason == AnimationEndReason.BoundReached &&
+                abs(anim.value - clampedTarget) > SheetExtentVisibilityThresholdPx
             ) {
-                dragBy(previous - value)
-                previous = value
+                anim.animateTo(
+                    targetValue = clampedTarget,
+                    animationSpec = spec,
+                ) {
+                    dragBy(previous - value)
+                    previous = value
+                }
             }
         }
     }
@@ -720,6 +739,8 @@ private fun ThreadMessageSheetActionRow(
     trailingLoading: Boolean = false,
 ) {
     val colors = RaftTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val clickablePressed by interactionSource.collectIsPressedAsState()
     var touchPressed by remember { mutableStateOf(false) }
     LaunchedEffect(pressTrackingEnabled) {
         if (!pressTrackingEnabled) touchPressed = false
@@ -737,7 +758,9 @@ private fun ThreadMessageSheetActionRow(
                     onPressedChange = { touchPressed = it },
                 )
                 .drawBehind {
-                    if (visuallyPressed) {
+                    // Paint only during the 0..100ms window before RaftMenuItem's clickable press
+                    // overlay activates, avoiding double-stacked translucent brandSoft in dark themes.
+                    if (visuallyPressed && !clickablePressed) {
                         drawRoundRect(
                             color = colors.brandSoft,
                             cornerRadius = CornerRadius(itemRadius.toPx()),
@@ -745,6 +768,7 @@ private fun ThreadMessageSheetActionRow(
                     }
                 },
         enabled = enabled,
+        interactionSource = interactionSource,
         leadingIcon = { RaftSlotIcon(icon) },
         trailingIcon =
             if (trailingLoading) {
@@ -1039,11 +1063,19 @@ internal fun ThreadMessageActionSheet(
             action: () -> Unit,
         ) {
             if (dismissActionDispatched) return
-            if (dismissOnSelect && !staysInSheet) {
+            val marksDismiss = dismissOnSelect && !staysInSheet
+            if (marksDismiss) {
                 dismissActionDispatched = true
             }
             performTapHaptic()
-            action()
+            try {
+                action()
+            } catch (t: Throwable) {
+                if (marksDismiss) {
+                    dismissActionDispatched = false
+                }
+                throw t
+            }
         }
 
         ThreadMessageMultiDetentDrawer(

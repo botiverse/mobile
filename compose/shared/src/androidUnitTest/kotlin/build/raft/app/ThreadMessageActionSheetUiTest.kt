@@ -15,6 +15,7 @@ import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -344,6 +345,7 @@ class ThreadMessageActionSheetUiTest {
     fun inPlaceSelectTextMorphsImmediatelyWithoutLockingSheet() =
         runRobolectricComposeUiTest {
             var selectTextOpened = 0
+            var copyClicks = 0
             mainClock.autoAdvance = false
 
             setContent {
@@ -365,7 +367,7 @@ class ThreadMessageActionSheetUiTest {
                     onDismiss = {},
                     onCopyLink = {},
                     onReply = {},
-                    onCopy = {},
+                    onCopy = { copyClicks++ },
                     onCopyCustomText = {},
                     onShareMessages = {},
                     onSave = {},
@@ -386,5 +388,13 @@ class ThreadMessageActionSheetUiTest {
             advance(16)
             assertEquals(1, selectTextOpened, "in-place Select text morph must fire immediately")
             onNodeWithTag(ThreadMessageActionSheetSelectTextTag).assertIsDisplayed()
+
+            // Return to Actions and verify subsequent actions remain completely unlocked.
+            onNode(hasClickAction() and hasContentDescription("Back")).performClick()
+            advance(300)
+            onNodeWithTag(ThreadMessageActionSheetTag).assertIsDisplayed()
+            rowNode("Copy Markdown").performClick()
+            advance(16)
+            assertEquals(1, copyClicks, "returning from Select text must leave actions unlocked")
         }
 }
