@@ -131,6 +131,7 @@ object GeneratedRealtimeContract {
         const val PinnedUpdated = "pinned:updated"
         const val RailPlacesUpdated = "rail_places:updated"
         const val MobilePlacesUpdated = "mobile_places:updated"
+        const val RailPlacesAppsChanged = "rail_places:apps_changed"
         const val NotificationPush = "notification:push"
         const val NotificationRetract = "notification:retract"
         const val NotificationBadge = "notification:badge"
@@ -205,6 +206,7 @@ object GeneratedRealtimeContract {
             PinnedUpdated,
             RailPlacesUpdated,
             MobilePlacesUpdated,
+            RailPlacesAppsChanged,
             NotificationPush,
             NotificationRetract,
             NotificationBadge,

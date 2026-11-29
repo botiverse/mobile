@@ -74,6 +74,7 @@ internal fun RealtimeEvent.performanceMarkerName(): String =
         is build.raft.app.model.SeatJoinBlocksChanged -> "seat_join_blocks_changed"
         is build.raft.app.model.RailPlacesUpdated -> "rail_places_updated"
         is build.raft.app.model.MobilePlacesUpdated -> "mobile_places_updated"
+        is build.raft.app.model.RailPlacesAppsChanged -> "rail_places_apps_changed"
         is ServerAppearanceUpdated -> "appearance_updated"
         is build.raft.app.model.UserProfileUpdated -> "user_profile_updated"
         is build.raft.app.model.ProductFeedbackUnreadUpdated -> "product_feedback_unread"
@@ -125,6 +126,7 @@ internal fun RealtimeEvent.performanceMarkerPhase(): String =
         is build.raft.app.model.ToAnswerChanged,
         is build.raft.app.model.JointInvitesChanged,
         is build.raft.app.model.PermissionUpdatesChanged,
+        is build.raft.app.model.RailPlacesAppsChanged,
         is build.raft.app.model.SeatJoinBlocksChanged,
         is build.raft.app.model.AgentWorkersChanged,
         is ComputerRestartDone -> "realtime_refresh_apply"
@@ -301,6 +303,7 @@ private fun RealtimeEvent.serverIdHint(): ServerId? =
         is build.raft.app.model.SeatJoinBlocksChanged -> serverId
         is build.raft.app.model.RailPlacesUpdated -> serverId
         is build.raft.app.model.MobilePlacesUpdated -> serverId
+        is build.raft.app.model.RailPlacesAppsChanged -> serverId
         is ServerAppearanceUpdated -> serverId
         is build.raft.app.model.UserProfileUpdated -> serverId
         is NotificationPushReceived -> serverId

@@ -42,6 +42,7 @@ class RaftIosRealtimeEventsSyncTest {
         assertTrue(RealtimeSocketEvents.AgentSeen in RealtimeSocketEvents.ServerWireEvents)
         assertTrue(RealtimeSocketEvents.JointInvitesChanged in RealtimeSocketEvents.ServerWireEvents)
         assertTrue(RealtimeSocketEvents.SeatJoinBlocksChanged in RealtimeSocketEvents.ServerWireEvents)
+        assertTrue(RealtimeSocketEvents.RailPlacesAppsChanged in RealtimeSocketEvents.ServerWireEvents)
     }
 
     private fun read(relative: String): String {

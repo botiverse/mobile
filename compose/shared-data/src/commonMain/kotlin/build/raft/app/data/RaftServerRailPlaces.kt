@@ -744,6 +744,15 @@ private fun parseRailPlaceAppElement(element: JsonElement): RaftRailPlaceApp? {
         }
     }
 
+    /** Handles `rail_places:apps_changed`: reloads places if [serverId] is currently loaded/active. */
+    fun onRailPlacesAppsChanged(serverId: String) {
+        if (!isServerEnabled(serverId)) return
+        val state = mutableState.value
+        if (state.activeServerId == serverId || serverId in state.byServer) {
+            reloadAsync(serverId)
+        }
+    }
+
     fun isFresh(serverId: String, maxAgeMs: Long = RaftRailPlacesFreshMs): Boolean {
         if (!isServerEnabled(serverId)) return false
         val entry = mutableState.value.byServer[serverId] ?: return false

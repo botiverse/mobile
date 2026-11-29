@@ -945,6 +945,7 @@ private fun RealtimeEvent.realtimeDiagnosticName(): String = when (this) {
     is build.raft.app.model.SeatJoinBlocksChanged -> "seat_join_blocks_changed"
     is build.raft.app.model.RailPlacesUpdated -> "rail_places_updated"
     is build.raft.app.model.MobilePlacesUpdated -> "mobile_places_updated"
+    is build.raft.app.model.RailPlacesAppsChanged -> "rail_places_apps_changed"
     is ServerAppearanceUpdated -> "appearance_updated"
     is build.raft.app.model.UserProfileUpdated -> "user_profile_updated"
     is build.raft.app.model.ProductFeedbackUnreadUpdated -> "product_feedback_unread"

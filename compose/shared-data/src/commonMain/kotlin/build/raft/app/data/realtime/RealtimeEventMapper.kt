@@ -475,6 +475,8 @@ class RealtimeEventMapper(
                 element.parseRailPlacesUpdatedOrNull()
             RealtimeSocketEvents.MobilePlacesUpdated ->
                 element.parseMobilePlacesUpdatedOrNull()
+            RealtimeSocketEvents.RailPlacesAppsChanged ->
+                element.parseRailPlacesAppsChangedOrNull()
             RealtimeSocketEvents.JointInvitesChanged ->
                 decodeOrNull(ServerListChangedDto.serializer(), element)
                     ?.takeIf { it.serverId.isNotBlank() }
@@ -1342,8 +1344,9 @@ private fun JsonObject.parseRailPlacesUpdatedOrNull(): build.raft.app.model.Rail
 }
 
 /**
- * Strict parser for `mobile_places:updated` (botiverse/slock #16964 `routes/servers.ts`
- * `emitMobilePlacesUpdated`): `{ serverId, mobilePlaces, mobilePlacesVersion }`.
+ * Strict parser for `mobile_places:updated` (botiverse/slock #16964 + #17449 `routes/servers.ts`
+ * `emitMobilePlacesUpdated`): `{ serverId, mobilePlaces, mobilePlacesVersion, mobileBarCount? }`.
+ * Optional `mobileBarCount` parses integers in `1..4`, treating absent/null/invalid values safely as null.
  */
 private fun JsonObject.parseMobilePlacesUpdatedOrNull(): build.raft.app.model.MobilePlacesUpdated? {
     val serverId =
@@ -1358,7 +1361,19 @@ private fun JsonObject.parseMobilePlacesUpdatedOrNull(): build.raft.app.model.Mo
         serverId = ServerId(serverId),
         mobilePlaces = build.raft.app.data.parseRaftMobilePlacesArray(placesArray),
         mobilePlacesVersion = mobilePlacesVersion,
+        mobileBarCount = build.raft.app.data.parseRaftMobileBarCountOrNull(this["mobileBarCount"]),
     )
+}
+
+/**
+ * Strict parser for `rail_places:apps_changed` (botiverse/slock #17449 `listChangedEvents.ts`):
+ * `{ serverId }` only (non-blank string required).
+ */
+private fun JsonObject.parseRailPlacesAppsChangedOrNull(): build.raft.app.model.RailPlacesAppsChanged? {
+    val serverId =
+        (this["serverId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+    return build.raft.app.model.RailPlacesAppsChanged(ServerId(serverId))
 }
 
 /** slock `packages/shared/src/listChangedEvents.ts` `ListChangedEvent`: `{ serverId }` only. */

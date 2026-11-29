@@ -165,6 +165,7 @@ import build.raft.app.reduceRaftAdaptiveWorkspace
 import build.raft.app.rememberActivityArrivalVisits
 import build.raft.app.shell.rememberAppShellDesktopRailPlacesHost
 import build.raft.app.rememberAppShellHomeAssistantEntry
+import build.raft.app.shell.appShellTryOpenMobileAppTab
 import build.raft.app.shell.rememberAppShellMobilePlacesShellState
 import build.raft.app.rememberAuthRuntimeCapabilities
 import build.raft.app.rememberLiveRaftTimeContext
@@ -4800,6 +4801,8 @@ private fun RaftAppShellReadyContent(
         serverMenuModel,
         serverTabAccessibilityLabel,
         mobilePlacesShell.activePhoneTabKeys,
+        mobilePlacesShell.appPlacesByKey,
+        mobilePlacesShell.resolveAppIconUrl,
     ) {
         appShellPhoneBottomTabs(
             selectedTab = selectedTab,
@@ -4817,6 +4820,8 @@ private fun RaftAppShellReadyContent(
             membersLabel = railNavLabels.getValue(RaftAppDestination.Members.id),
             computersLabel = railNavLabels.getValue(RaftAppDestination.Computers.id),
             appsLabel = railNavLabels.getValue(RaftAppDestination.Apps.id),
+            appPlacesByKey = mobilePlacesShell.appPlacesByKey,
+            resolveAppIconUrl = mobilePlacesShell.resolveAppIconUrl,
         )
     }
     // The wide rail keeps the web LeftRail entries (Direction A, #proj-mobile 10-30): Chat,
@@ -5506,6 +5511,19 @@ private fun RaftAppShellReadyContent(
                     switchServerFromServerMenu(pick.serverId)
                 }
             is RaftServerMenuPick.Page -> openServerMenuEntry(pick.entry)
+            is RaftServerMenuPick.AppPlace -> {
+                serverMenuState.dismiss()
+                appShellTryOpenMobileAppTab(
+                    key = "${build.raft.app.data.RaftRailAppPlacePrefix}${pick.clientId}",
+                    mobilePlacesShell = mobilePlacesShell,
+                    sharedStores = sharedStores,
+                    accountId = readySession?.user?.id,
+                    serverId = readyServerId,
+                    linkNavigator = linkNavigator,
+                    log = { bridge.log(it) },
+                    source = "server_menu_hold",
+                )
+            }
         }
     }
 
@@ -5728,7 +5746,7 @@ private fun RaftAppShellReadyContent(
         } else {
             emptyList()
         }
-    val onSelectRailItem: (String) -> Unit = { key ->
+    val onSelectRailItem: (String) -> Unit = onSelectRailItem@{ key ->
         if (key == AppShellRailSearchKey) {
             // The rail's Search: the inline Search over the current tab.
             serverMenuState.dismiss()
@@ -5743,6 +5761,23 @@ private fun RaftAppShellReadyContent(
             bridge.log("app_shell_rail_secondary_open destination=search from=rail")
         } else {
             railHelpOpen = false
+            if (
+                useNativeMobileRailPlaces &&
+                appShellTryOpenMobileAppTab(
+                    key = key,
+                    mobilePlacesShell = mobilePlacesShell,
+                    sharedStores = sharedStores,
+                    accountId = readySession?.user?.id,
+                    serverId = readyServerId,
+                    linkNavigator = linkNavigator,
+                    log = { bridge.log(it) },
+                    source = "tablet_rail",
+                )
+            ) {
+                serverMenuState.dismiss()
+                appShellTopBar.bellOpen.value = false
+                return@onSelectRailItem
+            }
             val railAppClientId =
                 if (useDesktopRailPlaces) build.raft.app.data.raftRailAppPlaceClientId(key) else null
             if (railAppClientId != null) {
@@ -5952,6 +5987,20 @@ private fun RaftAppShellReadyContent(
                     return@RaftAppShellSurface
                 }
                 serverMenuState.dismiss()
+                if (
+                    appShellTryOpenMobileAppTab(
+                        key = key,
+                        mobilePlacesShell = mobilePlacesShell,
+                        sharedStores = sharedStores,
+                        accountId = readySession?.user?.id,
+                        serverId = readyServerId,
+                        linkNavigator = linkNavigator,
+                        log = { bridge.log(it) },
+                        source = "bottom_bar",
+                    )
+                ) {
+                    return@RaftAppShellSurface
+                }
                 RaftProductEvents.navEntrySelected(
                     destination = appShellNavDestination(key),
                     surface = RaftNavSurface.MobileTabBar,
@@ -6010,6 +6059,7 @@ private fun RaftAppShellReadyContent(
                                 resolveIconUrl = { icon ->
                                     icon?.let { build.raft.app.data.resolveAppLinkIconUrl(it, sharedStores.apiEnvironmentStore.current().apiBaseUrl) }
                                 },
+                                appsEnabled = mobilePlacesShell.appsEnabled,
                             )
                         if (railWithoutTopBar) {
                             // Without the top bar the system's side column holds the history's Back.

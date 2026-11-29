@@ -2107,15 +2107,26 @@ data class RailPlacesUpdated(
 ) : RealtimeEvent
 
 /**
- * `mobile_places:updated` (botiverse/slock #16964 `routes/servers.ts` `emitMobilePlacesUpdated`),
- * sent to the person's own room (`user:<id>`) when their per-server phone/tablet navigation places
- * change on any client.
+ * `mobile_places:updated` (botiverse/slock #16964 + #17449 `routes/servers.ts`
+ * `emitMobilePlacesUpdated`), sent to the person's own room (`user:<id>`) when their per-server
+ * phone/tablet navigation places or phone bar count change on any client.
  */
 @Serializable
 data class MobilePlacesUpdated(
     val serverId: ServerId,
     val mobilePlaces: List<build.raft.app.data.RaftRailPlace>,
     val mobilePlacesVersion: Int,
+    val mobileBarCount: Int? = null,
+) : RealtimeEvent
+
+/**
+ * `rail_places:apps_changed` (botiverse/slock #17449 `listChangedEvents.ts`): the Apps a member
+ * may put in their rail or mobile places on [serverId] may have changed; clients re-read
+ * `GET /servers/:id/sidebar-order`.
+ */
+@Serializable
+data class RailPlacesAppsChanged(
+    val serverId: ServerId,
 ) : RealtimeEvent
 
 @Serializable

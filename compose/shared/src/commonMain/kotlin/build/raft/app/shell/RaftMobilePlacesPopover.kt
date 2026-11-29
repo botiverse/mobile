@@ -81,11 +81,14 @@ import build.raft.app.RaftCachedImage
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
 import build.raft.app.data.ArtifactLinkTarget
+import build.raft.app.data.MobilePlacesPatchField
 import build.raft.app.data.RaftRailAppPlacePrefix
 import build.raft.app.data.RaftRailPlace
+import build.raft.app.data.RaftRailPlaceApp
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.artifactWebUrl
+import build.raft.app.data.clampWireRaftMobileBarCount
 import build.raft.app.data.resolveAppLinkIconUrl
 import build.raft.app.raftAppEntryOriginOf
 import build.raft.app.raftArgbHex
@@ -133,6 +136,7 @@ internal object RaftMobilePlacesPopoverTags {
     const val EDIT_DROP_PLACEHOLDER = "mobile_places_edit_drop_placeholder"
     const val EDIT_DRAG_OVERLAY = "mobile_places_edit_drag_overlay"
 
+    fun gridPlaceTile(placeId: String): String = "mobile_places_grid_$placeId"
     fun tabTile(placeId: String): String = "mobile_places_edit_tab_$placeId"
     fun moreTile(placeId: String): String = "mobile_places_edit_more_$placeId"
     fun removeBadge(placeId: String): String = "mobile_places_edit_remove_$placeId"
@@ -148,15 +152,22 @@ internal data class RaftServerMenuMobilePlacesConfig(
     val mobilePlaces: List<RaftRailPlace>?,
     val artifactsEnabled: Boolean,
     val isGuest: Boolean,
+    val appsEnabled: Boolean = false,
     val recentlyUsed: List<MobileRecentlyUsedEntry>,
     val resolveAppIconUrl: (String?) -> String?,
     val tabBarPlaceCount: Int = AppShellPhoneDefaultPlaceTabs,
+    val phoneTabKeys: List<String>? = null,
     val initialEditMode: Boolean = false,
     val onInitialEditModeConsumed: () -> Unit = {},
     val onPickRecent: (MobileRecentlyUsedEntry) -> Unit,
+    val onPickAppPlace: (RaftRailPlaceApp) -> Unit = {},
     val onSaveOrder: (List<String>) -> Unit,
     val onSaveTabCount: (Int) -> Unit = {},
+    /** Atomic commit of both `mobilePlaces` and `mobileBarCount` in one PATCH when supplied. */
+    val onSaveEdit: ((orderedVisibleIds: List<String>, tabBarCount: Int) -> Unit)? = null,
     val onResetToDefault: () -> Unit,
+    /** Triggered whenever Edit navigation bar opens so the store refreshes latest installed Apps. */
+    val onEnterEditMode: () -> Unit = {},
 )
 
 /**
@@ -209,9 +220,11 @@ internal fun rememberRaftServerMenuMobilePlacesConfig(
         mobilePlaces = mobilePlacesShell.activeSnapshot?.mobilePlaces,
         artifactsEnabled = mobilePlacesShell.artifactsEnabled,
         isGuest = mobilePlacesShell.isGuest,
+        appsEnabled = mobilePlacesShell.appsEnabled,
         recentlyUsed = recentItems,
         resolveAppIconUrl = resolveAppIconUrl,
         tabBarPlaceCount = mobilePlacesShell.placeTabCount,
+        phoneTabKeys = mobilePlacesShell.activePhoneTabKeys,
         initialEditMode = initialEditMode,
         onInitialEditModeConsumed = onInitialEditModeConsumed,
         onPickRecent = { entry ->
@@ -275,6 +288,22 @@ internal fun rememberRaftServerMenuMobilePlacesConfig(
                 }
             }
         },
+        onPickAppPlace = { app ->
+            val serverId = readyServerId?.takeIf { it.isNotBlank() }
+            if (serverId != null && !mobilePlacesShell.store.isFresh(serverId)) {
+                mobilePlacesShell.store.reloadAsync(serverId)
+            }
+            appShellOpenMobileAppPlace(
+                app = app,
+                accountId = readyAccountId,
+                serverId = serverId,
+                resolveAppIconUrl = resolveAppIconUrl,
+                recentlyUsedStore = sharedStores.mobileRecentlyUsedStore,
+                linkNavigator = linkNavigator,
+                log = log,
+                source = "server_menu_places_grid",
+            )
+        },
         onSaveOrder = { visibleOrder ->
             val serverId = readyServerId?.takeIf { it.isNotBlank() }
             if (serverId != null) {
@@ -292,6 +321,25 @@ internal fun rememberRaftServerMenuMobilePlacesConfig(
                 )
             }
         },
+        onSaveEdit = { visibleOrder, tabCount ->
+            val serverId = readyServerId?.takeIf { it.isNotBlank() }
+            if (serverId != null) {
+                val wireBarCount = clampWireRaftMobileBarCount(tabCount)
+                log("app_shell_mobile_places_edit_save serverId=$serverId count=${visibleOrder.size} barCount=$tabCount wireBarCount=$wireBarCount")
+                sharedStores.mobilePhoneTabCountStore.setTabCount(
+                    accountId = readyAccountId,
+                    serverId = serverId,
+                    count = tabCount,
+                )
+                scope.launch {
+                    mobilePlacesShell.store.saveOrder(
+                        serverId = serverId,
+                        keys = visibleOrder,
+                        mobileBarCount = MobilePlacesPatchField.Set(wireBarCount),
+                    )
+                }
+            }
+        },
         onResetToDefault = {
             val serverId = readyServerId?.takeIf { it.isNotBlank() }
             if (serverId != null) {
@@ -301,6 +349,12 @@ internal fun rememberRaftServerMenuMobilePlacesConfig(
                     serverId = serverId,
                 )
                 scope.launch { mobilePlacesShell.store.reset(serverId) }
+            }
+        },
+        onEnterEditMode = {
+            val serverId = readyServerId?.takeIf { it.isNotBlank() }
+            if (serverId != null) {
+                mobilePlacesShell.store.reloadAsync(serverId)
             }
         },
     )
@@ -672,12 +726,77 @@ private sealed interface MobilePlacesBoardChildId {
     data class Tile(val placeId: String) : MobilePlacesBoardChildId
 }
 
+internal sealed interface MobilePlacesEditTileVisual {
+    val label: String
+
+    data class BuiltIn(
+        val entry: RaftServerMenuEntry,
+        override val label: String,
+    ) : MobilePlacesEditTileVisual
+
+    data class App(
+        val app: RaftRailPlaceApp,
+        val resolvedLogoUrl: String?,
+    ) : MobilePlacesEditTileVisual {
+        override val label: String get() = app.name
+    }
+}
+
+private fun resolveEditTileVisual(
+    placeId: String,
+    pageLabels: Map<RaftServerMenuEntry, String>,
+    appPlacesByKey: Map<String, RaftRailPlaceApp>,
+    resolveAppIconUrl: (String?) -> String?,
+): MobilePlacesEditTileVisual? {
+    raftServerMenuEntryForMobilePlace(placeId)?.let { entry ->
+        return MobilePlacesEditTileVisual.BuiltIn(
+            entry = entry,
+            label = pageLabels[entry] ?: placeId,
+        )
+    }
+    val app = appPlacesByKey[placeId] ?: return null
+    return MobilePlacesEditTileVisual.App(
+        app = app,
+        resolvedLogoUrl = resolveAppIconUrl(app.iconUrl),
+    )
+}
+
+@Composable
+private fun MobilePlacesTileIcon(
+    visual: MobilePlacesEditTileVisual,
+    builtInTint: Color,
+) {
+    when (visual) {
+        is MobilePlacesEditTileVisual.BuiltIn -> {
+            RaftLucideIcon(
+                name = raftServerMenuEntryIcon(visual.entry),
+                color = raftArgbHex(builtInTint),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        is MobilePlacesEditTileVisual.App -> {
+            Box(
+                modifier = Modifier.size(20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                RaftConnectedAppLogo(
+                    name = visual.app.name,
+                    logoUrl = visual.resolvedLogoUrl,
+                    size = RaftAvatarSize.Xs,
+                )
+            }
+        }
+    }
+}
+
 /**
  * In-popover "Edit navigation bar" view (Kirby #415 v9; raft-design drag-and-drop.md):
  * stays inside the Server Tab Popover so the live phone tab bar underneath updates immediately.
  * - Header: "Edit navigation bar" + Reset + Done.
  * - Section 1: "Tab bar" (1..maxTabBarCount places; `−` shrinks without auto-backfill down to 1).
  * - Section 2: "More" (4-column places grid only; Settings lives in popover action rows).
+ * - Supports both built-in places and installed third-party App places (`app:<clientId>`) when
+ *   `tab_bar_apps_v0` is enabled.
  * - Live insertion-slot reflow during drag: origin slot closes, vacated dashed drop-placeholder
  *   opens at the hovered slot, and siblings slide smoothly into new 2D slots over 160ms ease-out.
  * - Bottom helper copy.
@@ -689,6 +808,8 @@ internal fun RaftMobilePlacesEditPopoverBody(
     onCommitEdit: (MobilePlacesEditState) -> Unit,
     onResetToDefault: () -> Unit,
     onDone: () -> Unit,
+    appPlacesByKey: Map<String, RaftRailPlaceApp> = emptyMap(),
+    resolveAppIconUrl: (String?) -> String? = { it },
 ) {
     val colors = RaftTheme.colors
     val density = LocalDensity.current
@@ -784,6 +905,8 @@ internal fun RaftMobilePlacesEditPopoverBody(
                 dragPreview = dragPreview,
                 dragState = dragState,
                 pageLabels = pageLabels,
+                appPlacesByKey = appPlacesByKey,
+                resolveAppIconUrl = resolveAppIconUrl,
                 moveLeftLabel = moveLeftLabel,
                 moveRightLabel = moveRightLabel,
                 onCommitEdit = commitEdit,
@@ -802,16 +925,15 @@ internal fun RaftMobilePlacesEditPopoverBody(
         val draggedId = dragState.draggedPlaceId
         val surfaceCoords = dragState.surfaceCoordinates
         if (draggedId != null && surfaceCoords != null && surfaceCoords.isAttached) {
-            val draggedEntry = raftServerMenuEntryForMobilePlace(draggedId)
-            if (draggedEntry != null) {
+            val draggedVisual = resolveEditTileVisual(draggedId, pageLabels, appPlacesByKey, resolveAppIconUrl)
+            if (draggedVisual != null) {
                 val localPointer = dragState.draggedPointerRoot - surfaceCoords.positionInRoot()
                 val tileWidthPx =
                     dragState.dragTileSize.width.takeIf { it > 0f }
                         ?: with(density) { MobilePlacesEditFallbackTileWidth.toPx() }
                 val tileWidthDp = with(density) { tileWidthPx.toDp() }
                 MobilePlacesFloatingDraggedTile(
-                    entry = draggedEntry,
-                    label = pageLabels[draggedEntry] ?: draggedId,
+                    visual = draggedVisual,
                     width = tileWidthDp,
                     modifier =
                         Modifier
@@ -836,6 +958,8 @@ private fun MobilePlacesEditBoard(
     dragPreview: MobilePlacesDragPreview?,
     dragState: MobilePlacesEditDragState,
     pageLabels: Map<RaftServerMenuEntry, String>,
+    appPlacesByKey: Map<String, RaftRailPlaceApp>,
+    resolveAppIconUrl: (String?) -> String?,
     moveLeftLabel: String,
     moveRightLabel: String,
     onCommitEdit: (MobilePlacesEditState) -> Unit,
@@ -879,8 +1003,8 @@ private fun MobilePlacesEditBoard(
             // Emit all visible places inside one unified parent scope keyed by placeId so tiles
             // animate smoothly in 2D across row wraps and Tab bar <-> More without losing gesture state.
             displayState.orderedVisibleIds.forEach { placeId ->
-                val entry = raftServerMenuEntryForMobilePlace(placeId) ?: return@forEach
-                val label = pageLabels[entry] ?: placeId
+                val visual = resolveEditTileVisual(placeId, pageLabels, appPlacesByKey, resolveAppIconUrl) ?: return@forEach
+                val label = visual.label
                 val isDragged = dragState.draggedPlaceId == placeId
                 val section =
                     if (isDragged) {
@@ -935,8 +1059,7 @@ private fun MobilePlacesEditBoard(
                         if (offsetHolder.snappedFirst) offsetHolder.animatable.value else (targetOffset ?: IntOffset.Zero)
                     MobilePlacesEditableTile(
                         placeId = placeId,
-                        entry = entry,
-                        label = label,
+                        visual = visual,
                         inTabBar = inTabBar,
                         activeEditState = activeEditState,
                         dragState = dragState,
@@ -1146,8 +1269,7 @@ private fun MobilePlacesDropPlaceholder(
 @Composable
 private fun MobilePlacesEditableTile(
     placeId: String,
-    entry: RaftServerMenuEntry,
-    label: String,
+    visual: MobilePlacesEditTileVisual,
     inTabBar: Boolean,
     activeEditState: MobilePlacesEditState,
     dragState: MobilePlacesEditDragState,
@@ -1165,6 +1287,7 @@ private fun MobilePlacesEditableTile(
     onCommitEdit: (MobilePlacesEditState) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val label = visual.label
     val colors = RaftTheme.colors
     val haptics = rememberRaftHaptics()
     val latestEditState by rememberUpdatedState(activeEditState)
@@ -1330,10 +1453,9 @@ private fun MobilePlacesEditableTile(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            RaftLucideIcon(
-                name = raftServerMenuEntryIcon(entry),
-                color = raftArgbHex(colors.foregroundMuted),
-                modifier = Modifier.size(20.dp),
+            MobilePlacesTileIcon(
+                visual = visual,
+                builtInTint = colors.foregroundMuted,
             )
             Spacer(Modifier.height(4.dp))
             RaftText(
@@ -1385,8 +1507,7 @@ private fun MobilePlacesEditableTile(
 
 @Composable
 private fun MobilePlacesFloatingDraggedTile(
-    entry: RaftServerMenuEntry,
-    label: String,
+    visual: MobilePlacesEditTileVisual,
     width: Dp,
     modifier: Modifier = Modifier,
 ) {
@@ -1402,14 +1523,13 @@ private fun MobilePlacesFloatingDraggedTile(
                 .padding(horizontal = 4.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        RaftLucideIcon(
-            name = raftServerMenuEntryIcon(entry),
-            color = raftArgbHex(colors.foreground),
-            modifier = Modifier.size(20.dp),
+        MobilePlacesTileIcon(
+            visual = visual,
+            builtInTint = colors.foreground,
         )
         Spacer(Modifier.height(4.dp))
         RaftText(
-            text = label,
+            text = visual.label,
             style = RaftTheme.typography.footnote.copy(fontWeight = FontWeight.SemiBold),
             color = colors.foreground,
             maxLines = 1,

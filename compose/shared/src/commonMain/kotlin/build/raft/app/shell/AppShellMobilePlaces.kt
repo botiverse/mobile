@@ -3,18 +3,27 @@ package build.raft.app.shell
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
+import build.raft.app.RaftAppEntryRequest
+import build.raft.app.RaftLucideIconName
 import build.raft.app.appShellArtifactsShown
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.data.RaftLastCountsPersistStorage
+import build.raft.app.data.RaftMobileBarCountMax
+import build.raft.app.data.RaftMobileBarCountMin
 import build.raft.app.data.RaftMobileBuiltInPlaceIds
 import build.raft.app.data.RaftMobilePlacesSnapshot
+import build.raft.app.data.RaftRailAppPlacePrefix
 import build.raft.app.data.RaftRailPlace
+import build.raft.app.data.RaftRailPlaceApp
 import build.raft.app.data.RaftRailPlacesSnapshot
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.SharedHomeContentState
@@ -27,15 +36,19 @@ import build.raft.app.data.SharedRailTabOrderIntent
 import build.raft.app.data.SharedRailTabOrderStore
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.StoredAuthSession
+import build.raft.app.data.TAB_BAR_APPS_V0_FEATURE_FLAG_KEY
 import build.raft.app.data.TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.isRaftMobileBuiltInPlaceId
+import build.raft.app.data.raftRailAppPlaceClientId
 import build.raft.app.data.raftRailPlacesWithVisibleReorder
 import build.raft.app.data.raftRailTabOrderWithVisibleOrder
+import build.raft.app.data.resolveAppLinkIconUrl
 import build.raft.app.data.withRaftRailKeptPlaceKeys
 import build.raft.app.iconName
 import build.raft.app.members.iconName
 import build.raft.app.model.ServerId
+import build.raft.app.raftAppEntryOriginOf
 import build.raft.app.raftPlatformIsAndroid
 import build.raft.app.raftPlatformIsDesktop
 import build.raft.app.settings.AppShellRailAppsKey
@@ -233,6 +246,69 @@ internal class MobilePhoneTabCountStore(
     }
 }
 
+/**
+ * Resolves the effective phone bottom-bar place tab count from server-backed [serverBarCount]
+ * (`1..4`, or `null` when never saved on server) and local [localTabCount]
+ * ([MobilePhoneTabCountStore]):
+ * - When [serverBarCount] is null: falls back to [localTabCount] (default 4, clamped `1..maxCount`).
+ * - When [serverBarCount] is in `1..3`: server is always authoritative (`serverBarCount`).
+ * - When [serverBarCount] == 4: returns 4 on iOS (`maxCount == 4`); on Android (`maxCount == 5`),
+ *   preserves an explicit local 5th-tab override (`localTabCount == 5`) because the wire contract
+ *   caps `mobileBarCount` at `1..4`, otherwise returns 4.
+ */
+internal fun resolveEffectiveMobilePhoneTabCount(
+    serverBarCount: Int?,
+    localTabCount: Int,
+    maxCount: Int = appShellPhoneMaxPlaceTabs(),
+): Int {
+    val clampedMax = maxCount.coerceAtLeast(AppShellPhoneMinPlaceTabs)
+    val clampedLocal = localTabCount.coerceIn(AppShellPhoneMinPlaceTabs, clampedMax)
+    val wire = serverBarCount?.takeIf { it in RaftMobileBarCountMin..RaftMobileBarCountMax }
+        ?: return clampedLocal
+    if (wire < AppShellPhoneMaxPlaceTabs) return wire.coerceAtMost(clampedMax)
+    return if (clampedMax > AppShellPhoneMaxPlaceTabs && clampedLocal > AppShellPhoneMaxPlaceTabs) {
+        clampedLocal
+    } else {
+        wire.coerceAtMost(clampedMax)
+    }
+}
+
+/**
+ * Mirrors an authoritative server `mobileBarCount` snapshot into the local
+ * [MobilePhoneTabCountStore] cache so cold-start / offline renders immediately match cross-device
+ * edits:
+ * - Server `1..3`: writes [serverBarCount] into local cache (overriding any stale local count).
+ * - Server `4`: writes `4` (clears local override) unless local holds an Android-only `5`
+ *   (`maxCount > 4 && currentLocal > 4`).
+ * - Server `null` after a previously non-null server count (reset on another device): resets local
+ *   cache back to default `4`.
+ * - Server `null` when never previously non-null: preserves pre-migration local count until saved.
+ */
+internal fun syncLocalMobilePhoneTabCountFromServer(
+    tabCountStore: MobilePhoneTabCountStore,
+    accountId: String?,
+    serverId: String?,
+    serverBarCount: Int?,
+    previousServerBarCount: Int?,
+    maxCount: Int = appShellPhoneMaxPlaceTabs(),
+) {
+    if (accountId.isNullOrBlank() || serverId.isNullOrBlank()) return
+    val clampedMax = maxCount.coerceAtLeast(AppShellPhoneMinPlaceTabs)
+    val wire = serverBarCount?.takeIf { it in RaftMobileBarCountMin..RaftMobileBarCountMax }
+    if (wire != null) {
+        val currentLocal = tabCountStore.tabCount(accountId, serverId, maxCount = clampedMax)
+        val keepAndroidFifth =
+            wire == AppShellPhoneMaxPlaceTabs &&
+                clampedMax > AppShellPhoneMaxPlaceTabs &&
+                currentLocal > AppShellPhoneMaxPlaceTabs
+        if (!keepAndroidFifth) {
+            tabCountStore.setTabCount(accountId, serverId, count = wire, maxCount = clampedMax)
+        }
+    } else if (previousServerBarCount != null) {
+        tabCountStore.resetServer(accountId, serverId)
+    }
+}
+
 /** Number of columns in the phone Server popover's overflow places grid (4-column grid; Settings lives in action rows). */
 internal const val AppShellPhoneMoreGridColumns: Int = 4
 
@@ -254,7 +330,27 @@ internal fun appShellTabBarPlacesEnabled(
     return flags.isEnabled(ServerId(id), TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY)
 }
 
-/** Maps a wire built-in mobile place key (`RAIL_MOBILE_PLACE_IDS`) to its phone shell tab key; null for `app:`/unknown. */
+/**
+ * Whether third-party Apps in mobile navigation places are enabled for [serverId]
+ * (`tab_bar_apps_v0`, `#proj-mobile:#455`).
+ *
+ * - Two-flag gate: effective ONLY when `tab_bar_places_v0` is ALSO enabled on [serverId].
+ * - ALWAYS false on Desktop Compose (`isDesktop == true`).
+ */
+internal fun appShellTabBarAppsEnabled(
+    flags: SharedServerFeatureFlags,
+    serverId: String?,
+    isDesktop: Boolean = raftPlatformIsDesktop(),
+): Boolean {
+    if (!appShellTabBarPlacesEnabled(flags, serverId, isDesktop = isDesktop)) return false
+    val id = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    return flags.isEnabled(ServerId(id), TAB_BAR_APPS_V0_FEATURE_FLAG_KEY)
+}
+
+/**
+ * Maps a wire mobile place key (`RAIL_MOBILE_PLACE_IDS` or `app:<clientId>`) to its phone shell
+ * tab key; null for desktop-only/unknown keys.
+ */
 internal fun raftShellTabKeyForMobilePlace(placeKey: String): String? =
     when (placeKey) {
         "chat" -> RaftAppDestination.Chat.id
@@ -265,10 +361,10 @@ internal fun raftShellTabKeyForMobilePlace(placeKey: String): String? =
         "members" -> RaftAppDestination.Members.id
         "computers" -> RaftAppDestination.Computers.id
         "apps" -> RaftAppDestination.Apps.id
-        else -> null
+        else -> raftRailAppPlaceClientId(placeKey)?.let { "$RaftRailAppPlacePrefix$it" }
     }
 
-/** Maps a shell tab key or wide-rail item key back to its wire built-in mobile place key (`RAIL_MOBILE_PLACE_IDS`). */
+/** Maps a shell tab key or wide-rail item key back to its wire mobile place key (built-in or canonical `app:<clientId>`). */
 internal fun raftMobilePlaceKeyForShellTab(shellTabKey: String): String? =
     when (shellTabKey) {
         RaftAppDestination.Chat.id -> "chat"
@@ -279,10 +375,10 @@ internal fun raftMobilePlaceKeyForShellTab(shellTabKey: String): String? =
         RaftAppDestination.Members.id -> "members"
         RaftAppDestination.Computers.id, AppShellRailComputersKey -> "computers"
         RaftAppDestination.Apps.id, AppShellRailAppsKey -> "apps"
-        else -> null
+        else -> raftRailAppPlaceClientId(shellTabKey)?.let { "$RaftRailAppPlacePrefix$it" }
     }
 
-/** Maps a wire built-in mobile place key (`RAIL_MOBILE_PLACE_IDS`) to its native tablet/foldable rail item key. */
+/** Maps a wire mobile place key (`RAIL_MOBILE_PLACE_IDS` or `app:<clientId>`) to its native tablet/foldable rail item key. */
 internal fun raftRailItemKeyForMobilePlace(placeKey: String): String? =
     when (placeKey) {
         "search" -> AppShellRailSearchKey
@@ -308,39 +404,94 @@ internal fun appShellIsMobileBuiltInPlaceVisible(
     }
 
 /**
- * Visible built-in mobile place IDs in display order for Phase 1 (`tab_bar_places_v0`):
+ * Visible mobile places in server display order:
+ * - Built-ins filtered by [artifactsEnabled] and [isGuest].
+ * - When [appsEnabled] is true (`tab_bar_places_v0 && tab_bar_apps_v0`) and `!isGuest`, includes
+ *   usable `RaftRailPlace.App` entries (`app:<clientId>`) in server order.
+ * - When [appsEnabled] is false (or for guests), skips `app:` entries (Step 1 parity).
+ * - Falls back to visible [RaftMobileBuiltInPlaceIds] when [mobilePlaces] is null or yields no
+ *   visible places.
+ */
+internal fun appShellVisibleMobilePlaces(
+    mobilePlaces: List<RaftRailPlace>?,
+    artifactsEnabled: Boolean,
+    isGuest: Boolean,
+    appsEnabled: Boolean = false,
+): List<RaftRailPlace> {
+    val visible =
+        mobilePlaces
+            ?.asSequence()
+            ?.mapNotNull { place ->
+                when {
+                    place.isBuiltIn && isRaftMobileBuiltInPlaceId(place.key) ->
+                        place.takeIf {
+                            appShellIsMobileBuiltInPlaceVisible(
+                                it.key,
+                                artifactsEnabled = artifactsEnabled,
+                                isGuest = isGuest,
+                            )
+                        }
+                    appsEnabled && !isGuest && place.isApp -> {
+                        val clientId = raftRailAppPlaceClientId(place.key) ?: return@mapNotNull null
+                        val app = place.app ?: return@mapNotNull null
+                        RaftRailPlace.app(app.copy(clientId = clientId))
+                    }
+                    else -> null
+                }
+            }
+            ?.distinctBy { it.key }
+            ?.toList()
+            .orEmpty()
+    if (visible.isNotEmpty()) return visible
+    return RaftMobileBuiltInPlaceIds
+        .filter { appShellIsMobileBuiltInPlaceVisible(it, artifactsEnabled = artifactsEnabled, isGuest = isGuest) }
+        .map(RaftRailPlace::builtIn)
+}
+
+/**
+ * Visible built-in mobile place IDs in display order for Step 1 (`tab_bar_places_v0`):
  * skips `app:` entries, filters by [artifactsEnabled] and [isGuest], falls back to
- * [RaftMobileBuiltInPlaceIds] when [mobilePlaces] is null (older server / not loaded yet) or
- * contains zero visible built-ins.
+ * [RaftMobileBuiltInPlaceIds] when [mobilePlaces] is null or contains zero visible built-ins.
  */
 internal fun appShellVisibleMobileBuiltInPlaceIds(
     mobilePlaces: List<RaftRailPlace>?,
     artifactsEnabled: Boolean,
     isGuest: Boolean,
-): List<String> {
-    val rawBuiltInIds =
-        mobilePlaces
-            ?.asSequence()
-            ?.filter { it.isBuiltIn && isRaftMobileBuiltInPlaceId(it.key) }
-            ?.map { it.key }
-            ?.distinct()
-            ?.toList()
-            ?: RaftMobileBuiltInPlaceIds
-    val visible =
-        rawBuiltInIds.filter {
-            appShellIsMobileBuiltInPlaceVisible(it, artifactsEnabled = artifactsEnabled, isGuest = isGuest)
-        }
-    if (visible.isNotEmpty()) return visible
-    return RaftMobileBuiltInPlaceIds.filter {
-        appShellIsMobileBuiltInPlaceVisible(it, artifactsEnabled = artifactsEnabled, isGuest = isGuest)
+): List<String> =
+    appShellVisibleMobilePlaces(
+        mobilePlaces = mobilePlaces,
+        artifactsEnabled = artifactsEnabled,
+        isGuest = isGuest,
+        appsEnabled = false,
+    ).map { it.key }
+
+/** Indexes usable installed App places by canonical `app:<lowercase-clientId>` key. */
+internal fun buildMobileAppPlacesByKey(
+    mobilePlaces: List<RaftRailPlace>?,
+    placeableApps: List<RaftRailPlaceApp> = emptyList(),
+): Map<String, RaftRailPlaceApp> {
+    val byKey = linkedMapOf<String, RaftRailPlaceApp>()
+    placeableApps.forEach { app ->
+        val normalizedId = app.clientId.lowercase()
+        byKey["$RaftRailAppPlacePrefix$normalizedId"] = app.copy(clientId = normalizedId)
     }
+    mobilePlaces?.forEach { place ->
+        if (place.isApp) {
+            val clientId = raftRailAppPlaceClientId(place.key) ?: return@forEach
+            val app = place.app ?: return@forEach
+            byKey["$RaftRailAppPlacePrefix$clientId"] = app.copy(clientId = clientId)
+        }
+    }
+    return byKey
 }
 
 /**
  * Dynamic phone bottom-bar tab keys:
  * - Flag OFF: fixed [AppShellPhoneBottomBarKeys] (`home`, `activity`, `tasks`, `search`, `more`).
- * - Flag ON (Phase 1): first 1..4 visible built-in places from [mobilePlaces] + fixed
- *   [AppShellServerTabKey] (`more`).
+ * - Flag ON (`appsEnabled = false`): first `1..maxPlaceTabs` visible built-in places from
+ *   [mobilePlaces] + fixed [AppShellServerTabKey] (`more`).
+ * - Flag ON (`appsEnabled = true`): first `1..maxPlaceTabs` visible places (built-ins and usable
+ *   `app:<clientId>` Apps) from [mobilePlaces] + fixed [AppShellServerTabKey] (`more`).
  */
 internal fun appShellDynamicPhoneTabKeys(
     enabled: Boolean,
@@ -348,27 +499,30 @@ internal fun appShellDynamicPhoneTabKeys(
     artifactsEnabled: Boolean,
     isGuest: Boolean,
     maxPlaceTabs: Int = AppShellPhoneMaxPlaceTabs,
+    appsEnabled: Boolean = false,
 ): List<String> {
     if (!enabled) return AppShellPhoneBottomBarKeys
     val placeTabs =
-        appShellVisibleMobileBuiltInPlaceIds(
+        appShellVisibleMobilePlaces(
             mobilePlaces = mobilePlaces,
             artifactsEnabled = artifactsEnabled,
             isGuest = isGuest,
+            appsEnabled = appsEnabled,
         )
-            .mapNotNull(::raftShellTabKeyForMobilePlace)
+            .mapNotNull { place -> raftShellTabKeyForMobilePlace(place.key) }
             .take(maxPlaceTabs.coerceAtLeast(1))
             .ifEmpty { listOf(RaftAppDestination.Chat.id) }
     return placeTabs + AppShellServerTabKey
 }
 
 /**
- * First (primary) top-level destination on the phone bottom bar: `"home"` when flag is OFF or
- * default order is active, otherwise slot 0 of [phoneTabKeys] (Kirby §7: server landing tab and
- * Android Back root).
+ * First (primary) top-level built-in destination on the phone bottom bar: `"home"` when flag is
+ * OFF or default order is active, otherwise the first built-in place tab in [phoneTabKeys]
+ * (skipping `more` and `app:<clientId>` keys until top-level App tab rendering lands in PR 2).
  */
 internal fun appShellPhonePrimaryTabKey(phoneTabKeys: List<String> = AppShellPhoneBottomBarKeys): String =
-    phoneTabKeys.firstOrNull { it != AppShellServerTabKey } ?: RaftAppDestination.Chat.id
+    phoneTabKeys.firstOrNull { it != AppShellServerTabKey && raftRailAppPlaceClientId(it) == null }
+        ?: RaftAppDestination.Chat.id
 
 /**
  * Whether [AppShellMobileRailPlacesEffects] should apply the server's 1st phone tab as the initial
@@ -423,6 +577,63 @@ internal fun raftServerMenuEntryForMobilePlace(placeId: String): RaftServerMenuE
         else -> null
     }
 
+/** One destination tile in the phone Server Tab Popover's overflow places grid (`tab_bar_places_v0`). */
+internal sealed interface RaftMobilePopoverPlaceItem {
+    val placeKey: String
+
+    data class BuiltIn(
+        override val placeKey: String,
+        val entry: RaftServerMenuEntry,
+    ) : RaftMobilePopoverPlaceItem
+
+    data class App(
+        override val placeKey: String,
+        val app: RaftRailPlaceApp,
+    ) : RaftMobilePopoverPlaceItem
+}
+
+/**
+ * Server popover overflow places grid items when `tab_bar_places_v0` is ON:
+ * - On wide layouts (`wide == true`), returns empty.
+ * - On phones, lists ONLY the visible places NOT currently on [phoneTabKeys], in exact
+ *   [mobilePlaces] order.
+ * - When [appsEnabled] is false (or for guests), skips `app:` entries (Step 1 parity).
+ * - When [appsEnabled] is true (`tab_bar_places_v0 && tab_bar_apps_v0`) and `!guest`, includes
+ *   usable installed App places (`app:<clientId>`) interleaved in server order.
+ * - Settings lives in the popover action rows above the grid, never inside the places grid.
+ */
+internal fun appShellMobileServerPopoverPlaces(
+    mobilePlaces: List<RaftRailPlace>?,
+    phoneTabKeys: List<String>,
+    wide: Boolean,
+    guest: Boolean,
+    artifacts: Boolean,
+    appsEnabled: Boolean = false,
+): List<RaftMobilePopoverPlaceItem> {
+    if (wide) return emptyList()
+    val onBarPlaceKeys = phoneTabKeys.mapNotNull(::raftMobilePlaceKeyForShellTab).toSet()
+    return appShellVisibleMobilePlaces(
+        mobilePlaces = mobilePlaces,
+        artifactsEnabled = artifacts,
+        isGuest = guest,
+        appsEnabled = appsEnabled,
+    )
+        .filter { it.key !in onBarPlaceKeys }
+        .mapNotNull { place ->
+            when {
+                place.isBuiltIn ->
+                    raftServerMenuEntryForMobilePlace(place.key)?.let { entry ->
+                        RaftMobilePopoverPlaceItem.BuiltIn(placeKey = place.key, entry = entry)
+                    }
+                place.isApp ->
+                    place.app?.let { app ->
+                        RaftMobilePopoverPlaceItem.App(placeKey = place.key, app = app)
+                    }
+                else -> null
+            }
+        }
+}
+
 /**
  * Server popover destination grid entries when `tab_bar_places_v0` is ON (Kirby v9 #415):
  * - On wide layouts (`wide == true`), returns empty (matches existing rail rule).
@@ -436,22 +647,22 @@ internal fun appShellMobileServerMenuEntries(
     wide: Boolean,
     guest: Boolean,
     artifacts: Boolean,
-): List<RaftServerMenuEntry> {
-    if (wide) return emptyList()
-    val onBarPlaceIds = phoneTabKeys.mapNotNull(::raftMobilePlaceKeyForShellTab).toSet()
-    return appShellVisibleMobileBuiltInPlaceIds(
+): List<RaftServerMenuEntry> =
+    appShellMobileServerPopoverPlaces(
         mobilePlaces = mobilePlaces,
-        artifactsEnabled = artifacts,
-        isGuest = guest,
-    )
-        .filter { it !in onBarPlaceIds }
-        .mapNotNull(::raftServerMenuEntryForMobilePlace)
-}
+        phoneTabKeys = phoneTabKeys,
+        wide = wide,
+        guest = guest,
+        artifacts = artifacts,
+        appsEnabled = false,
+    ).mapNotNull { (it as? RaftMobilePopoverPlaceItem.BuiltIn)?.entry }
 
 /**
  * Projects the native Android / iOS tablet & foldable navigation rail items from `mobilePlaces`
  * when `tab_bar_places_v0` is ON (xxchan v6):
- * - Phase 1: built-in places only (skips `app:` entries).
+ * - When [appsEnabled] is false: built-in places only (skips `app:` entries).
+ * - When [appsEnabled] is true (and `!isGuest`): includes usable installed App places with their
+ *   icon and zero unread badge/dot.
  * - Preserves `mobilePlaces` order, including `search` ([AppShellRailSearchKey]) in its exact
  *   `mobilePlaces` slot so folding/unfolding keeps positions 1..4 consistent.
  * - Filters hidden built-ins (`artifacts` behind flag; `members`/`computers`/`apps` hidden for guests).
@@ -463,6 +674,8 @@ internal fun projectNativeTabletRailItemsFromMobilePlaces(
     mobilePlaces: List<RaftRailPlace>?,
     artifactsEnabled: Boolean,
     isGuest: Boolean,
+    appsEnabled: Boolean = false,
+    resolveIconUrl: (String?) -> String? = { it },
 ): List<RaftBottomTabItemPayload> {
     val itemsByPlaceId = linkedMapOf<String, RaftBottomTabItemPayload>()
     itemsByPlaceId["search"] = searchItem
@@ -472,11 +685,33 @@ internal fun projectNativeTabletRailItemsFromMobilePlaces(
             itemsByPlaceId[placeId] = item
         }
     }
-    return appShellVisibleMobileBuiltInPlaceIds(
+    return appShellVisibleMobilePlaces(
         mobilePlaces = mobilePlaces,
         artifactsEnabled = artifactsEnabled,
         isGuest = isGuest,
-    ).mapNotNull { placeId -> itemsByPlaceId[placeId] }
+        appsEnabled = appsEnabled,
+    ).mapNotNull { place ->
+        when {
+            place.isBuiltIn -> itemsByPlaceId[place.key]
+            place.isApp -> {
+                val app = place.app ?: return@mapNotNull null
+                RaftBottomTabItemPayload(
+                    key = place.key,
+                    label = app.name,
+                    iconName = RaftLucideIconName.Blocks,
+                    selected = false,
+                    enabled = true,
+                    badgeCount = 0,
+                    attentionDot = false,
+                    nativeBadgeCount = 0,
+                    isAppPlace = true,
+                    avatarSource = resolveIconUrl(app.iconUrl),
+                    avatarFallbackLabel = app.name,
+                )
+            }
+            else -> null
+        }
+    }
 }
 
 /**
@@ -511,6 +746,7 @@ internal fun AppShellPromotedPhoneTabHost(
 internal data class AppShellMobilePlacesShellState(
     val isDesktopHost: Boolean,
     val enabled: Boolean,
+    val appsEnabled: Boolean = false,
     val store: SharedMobileRailPlacesStore,
     val storeState: State<SharedMobileRailPlacesState>,
     val activeSnapshot: RaftMobilePlacesSnapshot?,
@@ -518,6 +754,8 @@ internal data class AppShellMobilePlacesShellState(
     val artifactsEnabled: Boolean,
     val activePhoneTabKeys: List<String>,
     val placeTabCount: Int = AppShellPhoneDefaultPlaceTabs,
+    val appPlacesByKey: Map<String, RaftRailPlaceApp> = emptyMap(),
+    val resolveAppIconUrl: (String?) -> String? = { it },
 )
 
 @Composable
@@ -533,21 +771,48 @@ internal fun rememberAppShellMobilePlacesShellState(
         remember(sharedStores.serverFeatureFlags, readyServerId, flagRevision, isDesktopHost) {
             appShellTabBarPlacesEnabled(sharedStores.serverFeatureFlags, readyServerId, isDesktop = isDesktopHost)
         }
+    val appsEnabled =
+        remember(sharedStores.serverFeatureFlags, readyServerId, flagRevision, isDesktopHost) {
+            appShellTabBarAppsEnabled(sharedStores.serverFeatureFlags, readyServerId, isDesktop = isDesktopHost)
+        }
     val store = sharedStores.mobileRailPlacesStore
     val storeState = store.state.collectAsState()
     val stateValue by storeState
     val tabCountMap by sharedStores.mobilePhoneTabCountStore.state.collectAsState()
     val maxPlaceTabs = remember { appShellPhoneMaxPlaceTabs() }
-    val placeTabCount =
-        remember(tabCountMap, readySession?.user?.id, readyServerId, maxPlaceTabs) {
+    val accountId = readySession?.user?.id
+    val localPlaceTabCount =
+        remember(tabCountMap, accountId, readyServerId, maxPlaceTabs) {
             sharedStores.mobilePhoneTabCountStore.tabCount(
-                accountId = readySession?.user?.id,
+                accountId = accountId,
                 serverId = readyServerId,
                 defaultCount = AppShellPhoneDefaultPlaceTabs,
                 maxCount = maxPlaceTabs,
             )
         }
     val activeSnapshot = if (enabled) stateValue.activeSnapshot else null
+    val serverBarCount = activeSnapshot?.mobileBarCount
+    var previousServerBarCount by remember(accountId, readyServerId) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(enabled, accountId, readyServerId, activeSnapshot != null, serverBarCount, maxPlaceTabs) {
+        if (!enabled || activeSnapshot == null) return@LaunchedEffect
+        syncLocalMobilePhoneTabCountFromServer(
+            tabCountStore = sharedStores.mobilePhoneTabCountStore,
+            accountId = accountId,
+            serverId = readyServerId,
+            serverBarCount = serverBarCount,
+            previousServerBarCount = previousServerBarCount,
+            maxCount = maxPlaceTabs,
+        )
+        previousServerBarCount = serverBarCount
+    }
+    val placeTabCount =
+        remember(serverBarCount, localPlaceTabCount, maxPlaceTabs) {
+            resolveEffectiveMobilePhoneTabCount(
+                serverBarCount = serverBarCount,
+                localTabCount = localPlaceTabCount,
+                maxCount = maxPlaceTabs,
+            )
+        }
     val role =
         (homeState.content as? SharedHomeContentState.Content)
             ?.takeIf { it.snapshot.server.id.value == readyServerId }
@@ -559,19 +824,38 @@ internal fun rememberAppShellMobilePlacesShellState(
         remember(sharedStores.serverFeatureFlags, readyServerId, flagRevision) {
             appShellArtifactsShown(sharedStores.serverFeatureFlags, readyServerId)
         }
+    val effectiveAppsEnabled = appsEnabled && !isGuest
+    val appPlacesByKey =
+        remember(effectiveAppsEnabled, activeSnapshot?.mobilePlaces, activeSnapshot?.placeableApps) {
+            if (effectiveAppsEnabled) {
+                buildMobileAppPlacesByKey(
+                    mobilePlaces = activeSnapshot?.mobilePlaces,
+                    placeableApps = activeSnapshot?.placeableApps.orEmpty(),
+                )
+            } else {
+                emptyMap()
+            }
+        }
+    val apiBaseUrl = sharedStores.apiEnvironmentStore.current().apiBaseUrl
+    val resolveAppIconUrl: (String?) -> String? =
+        remember(apiBaseUrl) {
+            { icon -> icon?.let { resolveAppLinkIconUrl(it, apiBaseUrl) } }
+        }
     val activePhoneTabKeys =
-        remember(enabled, activeSnapshot?.mobilePlaces, artifactsEnabled, isGuest, placeTabCount) {
+        remember(enabled, effectiveAppsEnabled, activeSnapshot?.mobilePlaces, artifactsEnabled, isGuest, placeTabCount) {
             appShellDynamicPhoneTabKeys(
                 enabled = enabled,
                 mobilePlaces = activeSnapshot?.mobilePlaces,
                 artifactsEnabled = artifactsEnabled,
                 isGuest = isGuest,
                 maxPlaceTabs = placeTabCount,
+                appsEnabled = effectiveAppsEnabled,
             )
         }
     return AppShellMobilePlacesShellState(
         isDesktopHost = isDesktopHost,
         enabled = enabled,
+        appsEnabled = effectiveAppsEnabled,
         store = store,
         storeState = storeState,
         activeSnapshot = activeSnapshot,
@@ -579,13 +863,95 @@ internal fun rememberAppShellMobilePlacesShellState(
         artifactsEnabled = artifactsEnabled,
         activePhoneTabKeys = activePhoneTabKeys,
         placeTabCount = placeTabCount,
+        appPlacesByKey = appPlacesByKey,
+        resolveAppIconUrl = resolveAppIconUrl,
     )
+}
+
+/**
+ * Opens an installed App place tapped in the phone Server popover grid, bottom bar, or native
+ * tablet rail (`#proj-mobile:#455` Phase 1; Phase 2 will upgrade bottom-bar taps to top-level App
+ * tabs inside the shell). Records the App in [MobileRecentlyUsedStore] and opens via
+ * [RaftLinkNavigator.openAppEntry].
+ */
+internal fun appShellOpenMobileAppPlace(
+    app: RaftRailPlaceApp,
+    accountId: String?,
+    serverId: String?,
+    resolveAppIconUrl: (String?) -> String?,
+    recentlyUsedStore: MobileRecentlyUsedStore,
+    linkNavigator: RaftLinkNavigator,
+    log: (String) -> Unit,
+    source: String,
+) {
+    log("app_shell_mobile_app_place_open source=$source clientId=${app.clientId}")
+    recentlyUsedStore.recordApp(
+        accountId = accountId,
+        serverId = serverId,
+        clientId = app.clientId,
+        name = app.name,
+        iconUrl = app.iconUrl,
+        homepageUrl = app.homepageUrl,
+    )
+    val scopeOrigin = raftAppEntryOriginOf(app.homepageUrl)
+    if (scopeOrigin != null) {
+        linkNavigator.openAppEntry(
+            app.homepageUrl,
+            RaftAppEntryRequest(
+                scopeOrigin = scopeOrigin,
+                appName = app.name,
+                preferredServerId = serverId,
+                appLogoUrl = resolveAppIconUrl(app.iconUrl),
+                appClientId = app.clientId,
+                appHomepageUrl = app.homepageUrl,
+            ),
+        )
+    } else {
+        linkNavigator.open(app.homepageUrl)
+    }
+}
+
+/**
+ * Handles tapping an `app:<clientId>` place key on the phone bottom bar, native tablet rail, or
+ * Server tab hold-release when `tab_bar_apps_v0` is enabled. Returns true when the key matched a
+ * mobile App place (so the caller skips built-in tab selection).
+ */
+internal fun appShellTryOpenMobileAppTab(
+    key: String,
+    mobilePlacesShell: AppShellMobilePlacesShellState,
+    sharedStores: RaftSharedStoreProvider,
+    accountId: String?,
+    serverId: String?,
+    linkNavigator: RaftLinkNavigator,
+    log: (String) -> Unit,
+    source: String,
+): Boolean {
+    if (!mobilePlacesShell.appsEnabled) return false
+    val clientId = raftRailAppPlaceClientId(key) ?: return false
+    val canonicalKey = "$RaftRailAppPlacePrefix$clientId"
+    val app = mobilePlacesShell.appPlacesByKey[canonicalKey] ?: return false
+    val cleanServerId = serverId?.takeIf { it.isNotBlank() }
+    if (cleanServerId != null && !mobilePlacesShell.store.isFresh(cleanServerId)) {
+        mobilePlacesShell.store.reloadAsync(cleanServerId)
+    }
+    appShellOpenMobileAppPlace(
+        app = app,
+        accountId = accountId,
+        serverId = cleanServerId,
+        resolveAppIconUrl = mobilePlacesShell.resolveAppIconUrl,
+        recentlyUsedStore = sharedStores.mobileRecentlyUsedStore,
+        linkNavigator = linkNavigator,
+        log = log,
+        source = source,
+    )
+    return true
 }
 
 /**
  * Resolves the active navigation rail items:
  * - Native Android / iOS tablet & foldable with `tab_bar_places_v0` ON -> projects from `mobilePlaces`
- *   (including `search` in its slot so fold/unfold preserves positions 1..4).
+ *   (including `search` in its slot so fold/unfold preserves positions 1..4, plus installed Apps
+ *   when `tab_bar_apps_v0` is also ON).
  * - Desktop Compose (always) or Android / iOS with `tab_bar_places_v0` OFF -> keeps existing
  *   `rail_places_v0` / `railTabOrder` untouched.
  */
@@ -600,6 +966,7 @@ internal fun appShellResolvedRailItems(
     desktopRailPlacesSnapshot: RaftRailPlacesSnapshot?,
     railTabOrder: List<String>,
     resolveIconUrl: (String?) -> String?,
+    appsEnabled: Boolean = false,
 ): List<RaftBottomTabItemPayload> {
     if (useNativeMobileRailPlaces) {
         val searchOpen = railInlineSecondaryDestination == AppShellRailSearchKey
@@ -617,6 +984,8 @@ internal fun appShellResolvedRailItems(
                 mobilePlaces = mobilePlacesSnapshot?.mobilePlaces,
                 artifactsEnabled = artifactsEnabled,
                 isGuest = isGuest,
+                appsEnabled = appsEnabled,
+                resolveIconUrl = resolveIconUrl,
             )
         return if (searchOpen) {
             projected.map { if (it.key == AppShellRailSearchKey) it else it.copy(selected = false) }

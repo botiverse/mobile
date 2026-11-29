@@ -359,6 +359,7 @@ private fun RealtimeEvent.serverIdHint(): ServerId? =
         is build.raft.app.model.SeatJoinBlocksChanged -> serverId
         is build.raft.app.model.RailPlacesUpdated -> serverId
         is build.raft.app.model.MobilePlacesUpdated -> serverId
+        is build.raft.app.model.RailPlacesAppsChanged -> serverId
         is ServerAppearanceUpdated -> serverId
         is build.raft.app.model.UserProfileUpdated -> serverId
         else -> null

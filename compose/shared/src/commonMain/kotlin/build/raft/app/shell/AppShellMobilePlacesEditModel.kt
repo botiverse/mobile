@@ -305,14 +305,16 @@ internal data class MobilePlacesEditState(
             maxTabBarCount: Int = AppShellPhoneMaxPlaceTabs,
             tabBarCount: Int = minOf(AppShellPhoneDefaultPlaceTabs, maxTabBarCount),
             defaultTabBarCount: Int = minOf(AppShellPhoneDefaultPlaceTabs, maxTabBarCount),
+            appsEnabled: Boolean = false,
         ): MobilePlacesEditState =
             fromVisibleIds(
                 visibleIds =
-                    appShellVisibleMobileBuiltInPlaceIds(
+                    appShellVisibleMobilePlaces(
                         mobilePlaces = mobilePlaces,
                         artifactsEnabled = artifactsEnabled,
                         isGuest = isGuest,
-                    ),
+                        appsEnabled = appsEnabled,
+                    ).map { it.key },
                 maxTabBarCount = maxTabBarCount,
                 tabBarCount = tabBarCount,
                 defaultTabBarCount = defaultTabBarCount,

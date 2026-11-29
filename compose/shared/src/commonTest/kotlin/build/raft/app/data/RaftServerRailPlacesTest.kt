@@ -419,12 +419,19 @@ class RaftServerRailPlacesTest {
             assertNull(store.ensureFreshAndResolveApp("srv-1", stampId))
             assertEquals(1, source.readCount)
 
-            // permission-updates:changed and foreground return reload active server.
+            // permission-updates:changed, rail_places:apps_changed, and foreground return reload active server.
             source.nextRead = DataResult.Content(RaftRailPlacesSnapshot(listOf(RaftRailPlace.builtIn("tasks")), 10, listOf(stampApp)))
             store.onPermissionUpdatesChanged("srv-1")
             runCurrent()
             assertEquals(2, source.readCount)
             assertEquals(10, store.state.value.activeSnapshot?.placesVersion)
+
+            val updatedStamp = stampApp.copy(name = "Stamp v2")
+            source.nextRead = DataResult.Content(RaftRailPlacesSnapshot(listOf(RaftRailPlace.builtIn("tasks"), RaftRailPlace.app(updatedStamp)), 10, listOf(updatedStamp)))
+            store.onRailPlacesAppsChanged("srv-1")
+            runCurrent()
+            assertEquals(3, source.readCount)
+            assertEquals("Stamp v2", store.usableApp("srv-1", stampId)?.name)
 
             val foreground = MutableStateFlow(true)
             val follow = store.followAppLifecycle(foreground)
@@ -433,7 +440,7 @@ class RaftServerRailPlacesTest {
             runCurrent()
             foreground.value = true
             runCurrent()
-            assertEquals(3, source.readCount)
+            assertEquals(4, source.readCount)
             follow.cancel()
 
             // Account change clears per-server snapshots.
@@ -723,6 +730,7 @@ class RaftServerRailPlacesTest {
             runCurrent()
             store.applySidebarOrderSnapshot("srv-off", snapshot)
             store.onPermissionUpdatesChanged("srv-off")
+            store.onRailPlacesAppsChanged("srv-off")
             store.reloadAsync("srv-off")
             foreground.value = false
             runCurrent()

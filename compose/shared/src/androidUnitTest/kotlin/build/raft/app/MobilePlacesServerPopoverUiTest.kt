@@ -38,6 +38,7 @@ import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.RaftMobileBuiltInPlaceIds
 import build.raft.app.data.RaftRailPlace
+import build.raft.app.data.RaftRailPlaceApp
 import build.raft.app.shell.AppShellPhoneDefaultPlaceTabs
 import build.raft.app.shell.AppShellServerTabKey
 import build.raft.app.shell.MOBILE_RECENTLY_USED_MAX_ENTRIES
@@ -1108,5 +1109,243 @@ class MobilePlacesServerPopoverUiTest {
             waitForIdle()
             assertEquals(listOf("link:https://example.test/link-10"), pickedRecent.map { it.placeKey })
             assertFalse(state.open)
+        }
+
+    @Test
+    fun tabBarAppsOffHidesInstalledAppsInPopoverGridAndEditMode() =
+        runRobolectricComposeUiTest {
+            val stampId = "11111111-1111-4111-8111-111111111111"
+            val stampApp = RaftRailPlaceApp(stampId, "Stamp", null, "https://stamp.build")
+            val places = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn) + RaftRailPlace.app(stampApp)
+            val state = RaftMobileNavServerPopoverState().apply { show() }
+            val tabKeys =
+                appShellDynamicPhoneTabKeys(
+                    enabled = true,
+                    mobilePlaces = places,
+                    artifactsEnabled = true,
+                    isGuest = false,
+                    maxPlaceTabs = AppShellPhoneDefaultPlaceTabs,
+                    appsEnabled = false,
+                )
+            val entries = appShellMobileServerMenuEntries(places, tabKeys, wide = false, guest = false, artifacts = true)
+
+            setContent {
+                val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+                CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                    RaftDesignSystemTheme {
+                        Box(Modifier.fillMaxSize()) {
+                            RaftAppServerMenuOverlay(
+                                model = model,
+                                state = state,
+                                anchor = RaftServerMenuAnchor.BottomBar,
+                                onPick = {},
+                                prefersChineseCommunity = false,
+                                onCreateServerClick = {},
+                                onInviteHumanClick = null,
+                                screenHeight = 844.dp,
+                                entries = entries,
+                                mobilePlacesConfig =
+                                    RaftServerMenuMobilePlacesConfig(
+                                        mobilePlaces = places,
+                                        artifactsEnabled = true,
+                                        isGuest = false,
+                                        appsEnabled = false,
+                                        recentlyUsed = emptyList(),
+                                        resolveAppIconUrl = { it },
+                                        onPickRecent = {},
+                                        onSaveOrder = {},
+                                        onResetToDefault = {},
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            waitForIdle()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.PLACES_GRID, useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(0, onAllNodesWithText("Stamp", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_BUTTON, useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_SURFACE, useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(0, onAllNodesWithText("Stamp", useUnmergedTree = true).fetchSemanticsNodes().size)
+            assertEquals(
+                0,
+                onAllNodesWithTag(RaftMobilePlacesPopoverTags.moreTile("app:$stampId"), useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .size,
+            )
+        }
+
+    @Test
+    fun tabBarAppsOnRendersAppTilesWithoutBadgesSupportsOpenLongPressEditAndAtomicSave() =
+        runRobolectricComposeUiTest {
+            val stampId = "11111111-1111-4111-8111-111111111111"
+            val vaultId = "22222222-2222-4222-8222-222222222222"
+            val stampApp = RaftRailPlaceApp(stampId, "Stamp", null, "https://stamp.build")
+            val vaultApp = RaftRailPlaceApp(vaultId, "Vault", null, "https://vault.example.test")
+            val appsByKey = mapOf("app:$stampId" to stampApp, "app:$vaultId" to vaultApp)
+            var places by mutableStateOf(
+                RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn) +
+                    listOf(RaftRailPlace.app(stampApp), RaftRailPlace.app(vaultApp)),
+            )
+            var placeTabCount by mutableStateOf(3)
+            val openedApps = mutableListOf<RaftRailPlaceApp>()
+            val atomicSaves = mutableListOf<Pair<List<String>, Int>>()
+            var enterEditCalls = 0
+            val state = RaftMobileNavServerPopoverState().apply { show() }
+
+            setContent {
+                val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+                val tabKeys =
+                    appShellDynamicPhoneTabKeys(
+                        enabled = true,
+                        mobilePlaces = places,
+                        artifactsEnabled = true,
+                        isGuest = false,
+                        maxPlaceTabs = placeTabCount,
+                        appsEnabled = true,
+                    )
+                CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                    RaftDesignSystemTheme {
+                        Box(Modifier.fillMaxSize()) {
+                            RaftAppServerMenuOverlay(
+                                model = model,
+                                state = state,
+                                anchor = RaftServerMenuAnchor.BottomBar,
+                                onPick = {},
+                                prefersChineseCommunity = false,
+                                onCreateServerClick = {},
+                                onInviteHumanClick = null,
+                                screenHeight = 844.dp,
+                                entries = emptyList(),
+                                mobilePlacesConfig =
+                                    RaftServerMenuMobilePlacesConfig(
+                                        mobilePlaces = places,
+                                        artifactsEnabled = true,
+                                        isGuest = false,
+                                        appsEnabled = true,
+                                        recentlyUsed = emptyList(),
+                                        resolveAppIconUrl = { it },
+                                        tabBarPlaceCount = placeTabCount,
+                                        phoneTabKeys = tabKeys,
+                                        onPickRecent = {},
+                                        onPickAppPlace = { openedApps += it },
+                                        onSaveOrder = {},
+                                        onSaveEdit = { nextKeys, nextCount ->
+                                            atomicSaves += nextKeys to nextCount
+                                            placeTabCount = nextCount
+                                            places =
+                                                nextKeys.map { key ->
+                                                    appsByKey[key]?.let(RaftRailPlace::app) ?: RaftRailPlace.builtIn(key)
+                                                }
+                                        },
+                                        onResetToDefault = {
+                                            placeTabCount = AppShellPhoneDefaultPlaceTabs
+                                            places =
+                                                RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn) +
+                                                    listOf(RaftRailPlace.app(stampApp), RaftRailPlace.app(vaultApp))
+                                        },
+                                        onEnterEditMode = { enterEditCalls += 1 },
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            waitForIdle()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.PLACES_GRID, useUnmergedTree = true).assertIsDisplayed()
+            // Installed Apps render with their names and zero badge/dot (contentDescription has no ", Needs attention").
+            onNodeWithTag(RaftMobilePlacesPopoverTags.gridPlaceTile("app:$stampId"), useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.gridPlaceTile("app:$vaultId"), useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithContentDescription("Stamp").assertIsDisplayed()
+            onNodeWithContentDescription("Vault").assertIsDisplayed()
+            assertEquals(0, onAllNodesWithContentDescription("Stamp, Needs attention").fetchSemanticsNodes().size)
+
+            // Tapping an App tile opens the App and dismisses the popover.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.gridPlaceTile("app:$stampId"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(listOf(stampApp), openedApps)
+            assertFalse(state.open)
+
+            // Re-open and long-press an App tile in the places grid -> enters Edit mode and refreshes store.
+            state.show()
+            waitForIdle()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.gridPlaceTile("app:$vaultId"), useUnmergedTree = true)
+                .performTouchInput { longClick() }
+            waitForIdle()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_SURFACE, useUnmergedTree = true).assertIsDisplayed()
+            assertTrue(enterEditCalls >= 1, "Expected entering Edit mode to trigger refresh")
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("app:$stampId"), useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("app:$vaultId"), useUnmergedTree = true).assertIsDisplayed()
+
+            // Tap + on Stamp: grows Tab bar 3 -> 4 and commits BOTH mobilePlaces and mobileBarCount in one callback.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.addBadge("app:$stampId"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(1, atomicSaves.size)
+            assertEquals(4, atomicSaves.last().second)
+            assertEquals(listOf("chat", "activity", "tasks", "app:$stampId"), atomicSaves.last().first.take(4))
+            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("app:$stampId"), useUnmergedTree = true).assertIsDisplayed()
+
+            // Tap − on Stamp: shrinks Tab bar 4 -> 3 and moves Stamp to More[0] in one atomic commit.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("app:$stampId"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(2, atomicSaves.size)
+            assertEquals(3, atomicSaves.last().second)
+            assertEquals("app:$stampId", atomicSaves.last().first[3])
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("app:$stampId"), useUnmergedTree = true).assertIsDisplayed()
+
+            // Uninstall Vault on server -> Vault disappears cleanly without leaving gaps.
+            places = places.filterNot { it.key == "app:$vaultId" }
+            waitForIdle()
+            assertEquals(
+                0,
+                onAllNodesWithTag(RaftMobilePlacesPopoverTags.moreTile("app:$vaultId"), useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .size,
+            )
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("app:$stampId"), useUnmergedTree = true).assertIsDisplayed()
+        }
+
+    @Test
+    fun androidBottomBarRendersAppPlaceTabWithoutBadgeAndTriggersSelect() =
+        runRobolectricComposeUiTest {
+            val stampId = "11111111-1111-4111-8111-111111111111"
+            val selectedKeys = mutableListOf<String>()
+            val longPressedKeys = mutableListOf<String>()
+            val items =
+                listOf(
+                    RaftBottomTabItemPayload(key = "home", label = "Home", iconName = RaftLucideIconName.House, selected = true),
+                    RaftBottomTabItemPayload(
+                        key = "app:$stampId",
+                        label = "Stamp",
+                        iconName = RaftLucideIconName.Blocks,
+                        isAppPlace = true,
+                        avatarSource = null,
+                        avatarFallbackLabel = "Stamp",
+                    ),
+                    RaftBottomTabItemPayload(key = AppShellServerTabKey, label = "Botiverse", iconName = RaftLucideIconName.Server, opensPanel = true),
+                )
+
+            setContent {
+                RaftDesignSystemTheme {
+                    RaftBottomTabBar(
+                        items = items,
+                        onSelect = { selectedKeys += it },
+                        onLongPress = { longPressedKeys += it },
+                    )
+                }
+            }
+
+            waitForIdle()
+            onNodeWithText("Stamp").assertIsDisplayed().performClick()
+            waitForIdle()
+            assertEquals(listOf("app:$stampId"), selectedKeys)
+
+            onNodeWithText("Stamp").performTouchInput { longClick() }
+            waitForIdle()
+            assertEquals(listOf("app:$stampId"), longPressedKeys)
         }
 }

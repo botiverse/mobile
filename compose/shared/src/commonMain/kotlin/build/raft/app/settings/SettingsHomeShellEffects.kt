@@ -1262,6 +1262,11 @@ internal fun AppShellRailPlacesEffects(
                             railPlacesStore.onPermissionUpdatesChanged(eventServerId)
                         }
                     }
+                    is build.raft.app.model.RailPlacesAppsChanged -> {
+                        if (event.serverId.value == eventServerId) {
+                            railPlacesStore.onRailPlacesAppsChanged(eventServerId)
+                        }
+                    }
                     else -> Unit
                 }
             }
@@ -1363,6 +1368,11 @@ internal fun AppShellMobileRailPlacesEffects(
                     is build.raft.app.model.PermissionUpdatesChanged -> {
                         if (event.serverId.value == eventServerId) {
                             mobileRailPlacesStore.onPermissionUpdatesChanged(eventServerId)
+                        }
+                    }
+                    is build.raft.app.model.RailPlacesAppsChanged -> {
+                        if (event.serverId.value == eventServerId) {
+                            mobileRailPlacesStore.onRailPlacesAppsChanged(eventServerId)
                         }
                     }
                     else -> Unit

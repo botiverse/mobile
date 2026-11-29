@@ -33,12 +33,15 @@ import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftServerSwitcherItem
 import build.raft.app.ServerSwitcherAvatarTile
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.raftRailAppPlaceClientId
 import build.raft.app.homeServerSwitcherBadgePresentation
 import build.raft.app.homeServerSwitcherJoinCommunityActions
 import build.raft.app.localized
 import build.raft.app.members.localized
 import build.raft.app.raftArgbHex
 import build.raft.app.raftFloatingContentClickTarget
+import build.raft.app.thread.RaftConnectedAppLogo
+import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftMobileNavDefaults
@@ -72,18 +75,20 @@ internal fun raftServerMenuServerKey(serverId: String): String = "server:$server
 
 internal fun raftServerMenuEntryKey(entry: RaftServerMenuEntry): String = "page:${entry.key}"
 
-/** What a held long press was let go over: a server id or a page, or nothing. */
+/** What a held long press was let go over: a server id, a built-in page, an installed App place, or nothing. */
 internal sealed interface RaftServerMenuPick {
     data class Server(val serverId: String) : RaftServerMenuPick
 
     data class Page(val entry: RaftServerMenuEntry) : RaftServerMenuPick
+
+    data class AppPlace(val clientId: String) : RaftServerMenuPick
 }
 
 internal fun raftServerMenuPick(key: String): RaftServerMenuPick? =
     when {
         key.startsWith("server:") -> key.removePrefix("server:").takeIf { it.isNotBlank() }?.let(RaftServerMenuPick::Server)
         key.startsWith("page:") -> RaftServerMenuEntry.fromKey(key.removePrefix("page:"))?.let(RaftServerMenuPick::Page)
-        else -> null
+        else -> raftRailAppPlaceClientId(key)?.let(RaftServerMenuPick::AppPlace)
     }
 
 /** The two server menus: the server panel (the server tab's popover) and the Home switcher dropdown. */
@@ -230,6 +235,11 @@ internal fun RaftAppServerMenuOverlay(
             activeMobilePlaces.onInitialEditModeConsumed()
         }
     }
+    LaunchedEffect(editMode, activeMobilePlaces != null) {
+        if (editMode && activeMobilePlaces != null) {
+            activeMobilePlaces.onEnterEditMode()
+        }
+    }
     // The overlay host registers Back as well; the popover names its own handler so Back exits
     // edit mode first (or closes the popover) before moving the underlying page.
     RaftBackHandler(
@@ -307,6 +317,7 @@ internal fun RaftAppServerMenuOverlay(
                                 activeMobilePlaces.mobilePlaces,
                                 activeMobilePlaces.artifactsEnabled,
                                 activeMobilePlaces.isGuest,
+                                activeMobilePlaces.appsEnabled,
                                 activeMobilePlaces.tabBarPlaceCount,
                             ) {
                                 MobilePlacesEditState.fromMobilePlaces(
@@ -315,17 +326,33 @@ internal fun RaftAppServerMenuOverlay(
                                     isGuest = activeMobilePlaces.isGuest,
                                     maxTabBarCount = appShellPhoneMaxPlaceTabs(),
                                     tabBarCount = activeMobilePlaces.tabBarPlaceCount,
+                                    appsEnabled = activeMobilePlaces.appsEnabled,
                                 )
+                            }
+                        val appPlacesByKey =
+                            remember(activeMobilePlaces.appsEnabled, activeMobilePlaces.mobilePlaces) {
+                                if (activeMobilePlaces.appsEnabled) {
+                                    buildMobileAppPlacesByKey(activeMobilePlaces.mobilePlaces)
+                                } else {
+                                    emptyMap()
+                                }
                             }
                         RaftMobilePlacesEditPopoverBody(
                             editState = editState,
                             pageLabels = pageLabels,
                             onCommitEdit = { updated ->
-                                activeMobilePlaces.onSaveTabCount(updated.tabBarIds.size)
-                                activeMobilePlaces.onSaveOrder(updated.orderedVisibleIds)
+                                val saveEdit = activeMobilePlaces.onSaveEdit
+                                if (saveEdit != null) {
+                                    saveEdit(updated.orderedVisibleIds, updated.tabBarIds.size)
+                                } else {
+                                    activeMobilePlaces.onSaveTabCount(updated.tabBarIds.size)
+                                    activeMobilePlaces.onSaveOrder(updated.orderedVisibleIds)
+                                }
                             },
                             onResetToDefault = activeMobilePlaces.onResetToDefault,
                             onDone = { editMode = false },
+                            appPlacesByKey = appPlacesByKey,
+                            resolveAppIconUrl = activeMobilePlaces.resolveAppIconUrl,
                         )
                     } else {
                         if (activeMobilePlaces != null) {
@@ -470,55 +497,141 @@ internal fun RaftAppServerMenuOverlay(
                                 )
                             }
                         }
-                        val gridEntries =
-                            if (activeMobilePlaces != null) {
-                                entries.filterNot { it == RaftServerMenuEntry.Settings }
-                            } else {
-                                entries
+                        if (activeMobilePlaces != null && activeMobilePlaces.appsEnabled) {
+                            val resolvedPhoneTabKeys =
+                                activeMobilePlaces.phoneTabKeys ?: appShellDynamicPhoneTabKeys(
+                                    enabled = true,
+                                    mobilePlaces = activeMobilePlaces.mobilePlaces,
+                                    artifactsEnabled = activeMobilePlaces.artifactsEnabled,
+                                    isGuest = activeMobilePlaces.isGuest,
+                                    maxPlaceTabs = activeMobilePlaces.tabBarPlaceCount,
+                                    appsEnabled = true,
+                                )
+                            val popoverPlaces =
+                                appShellMobileServerPopoverPlaces(
+                                    mobilePlaces = activeMobilePlaces.mobilePlaces,
+                                    phoneTabKeys = resolvedPhoneTabKeys,
+                                    wide = false,
+                                    guest = activeMobilePlaces.isGuest,
+                                    artifacts = activeMobilePlaces.artifactsEnabled,
+                                    appsEnabled = true,
+                                )
+                            if (popoverPlaces.isNotEmpty()) {
+                                RaftMobileNavServerPopoverSeparator()
+                                RaftMobileNavServerPopoverDestinations(
+                                    modifier = Modifier.testTag(RaftMobilePlacesPopoverTags.PLACES_GRID),
+                                    columns = popoverPlaces.size.coerceIn(1, AppShellPhoneMoreGridColumns),
+                                ) {
+                                    popoverPlaces.forEach { item ->
+                                        when (item) {
+                                            is RaftMobilePopoverPlaceItem.BuiltIn -> {
+                                                val entry = item.entry
+                                                RaftMobileNavServerPopoverDestination(
+                                                    modifier = Modifier.testTag(RaftMobilePlacesPopoverTags.gridPlaceTile(item.placeKey)),
+                                                    label = pageLabels.getValue(entry),
+                                                    onClick = { onPick(RaftServerMenuPick.Page(entry)) },
+                                                    icon = {
+                                                        RaftLucideIcon(
+                                                            name = raftServerMenuEntryIcon(entry),
+                                                            color = raftArgbHex(RaftColor.ForegroundMuted),
+                                                            modifier = Modifier.size(20.dp),
+                                                        )
+                                                    },
+                                                    attention = entry in model.attentionEntries,
+                                                    attentionDescription = attentionDescription,
+                                                    state = state,
+                                                    key = raftServerMenuEntryKey(entry),
+                                                    onLongClick = {
+                                                        haptics.longPress()
+                                                        editMode = true
+                                                    },
+                                                    onLongClickLabel = editNavBarLabel,
+                                                )
+                                            }
+                                            is RaftMobilePopoverPlaceItem.App -> {
+                                                val app = item.app
+                                                val logoUrl = activeMobilePlaces.resolveAppIconUrl(app.iconUrl)
+                                                RaftMobileNavServerPopoverDestination(
+                                                    modifier = Modifier.testTag(RaftMobilePlacesPopoverTags.gridPlaceTile(item.placeKey)),
+                                                    label = app.name,
+                                                    onClick = {
+                                                        state.dismiss()
+                                                        activeMobilePlaces.onPickAppPlace(app)
+                                                    },
+                                                    icon = {
+                                                        RaftConnectedAppLogo(
+                                                            name = app.name,
+                                                            logoUrl = logoUrl,
+                                                            size = RaftAvatarSize.Xs,
+                                                        )
+                                                    },
+                                                    // Kirby spec: third-party Apps carry no unread badge or attention dot.
+                                                    attention = false,
+                                                    attentionDescription = null,
+                                                    state = state,
+                                                    key = item.placeKey,
+                                                    onLongClick = {
+                                                        haptics.longPress()
+                                                        editMode = true
+                                                    },
+                                                    onLongClickLabel = editNavBarLabel,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                        if (gridEntries.isNotEmpty()) {
-                            RaftMobileNavServerPopoverSeparator()
-                            RaftMobileNavServerPopoverDestinations(
-                                modifier =
-                                    if (activeMobilePlaces != null) {
-                                        Modifier.testTag(RaftMobilePlacesPopoverTags.PLACES_GRID)
-                                    } else {
-                                        Modifier
-                                    },
-                                columns =
-                                    if (activeMobilePlaces != null) {
-                                        gridEntries.size.coerceIn(1, AppShellPhoneMoreGridColumns)
-                                    } else {
-                                        null
-                                    },
-                            ) {
-                                gridEntries.forEach { entry ->
-                                    val canLongPressToEdit = activeMobilePlaces != null
-                                    RaftMobileNavServerPopoverDestination(
-                                        label = pageLabels.getValue(entry),
-                                        onClick = { onPick(RaftServerMenuPick.Page(entry)) },
-                                        icon = {
-                                            RaftLucideIcon(
-                                                name = raftServerMenuEntryIcon(entry),
-                                                color = raftArgbHex(RaftColor.ForegroundMuted),
-                                                modifier = Modifier.size(20.dp),
-                                            )
+                        } else {
+                            val gridEntries =
+                                if (activeMobilePlaces != null) {
+                                    entries.filterNot { it == RaftServerMenuEntry.Settings }
+                                } else {
+                                    entries
+                                }
+                            if (gridEntries.isNotEmpty()) {
+                                RaftMobileNavServerPopoverSeparator()
+                                RaftMobileNavServerPopoverDestinations(
+                                    modifier =
+                                        if (activeMobilePlaces != null) {
+                                            Modifier.testTag(RaftMobilePlacesPopoverTags.PLACES_GRID)
+                                        } else {
+                                            Modifier
                                         },
-                                        attention = entry in model.attentionEntries,
-                                        attentionDescription = attentionDescription,
-                                        state = state,
-                                        key = raftServerMenuEntryKey(entry),
-                                        onLongClick =
-                                            if (canLongPressToEdit) {
-                                                {
-                                                    haptics.longPress()
-                                                    editMode = true
-                                                }
-                                            } else {
-                                                null
+                                    columns =
+                                        if (activeMobilePlaces != null) {
+                                            gridEntries.size.coerceIn(1, AppShellPhoneMoreGridColumns)
+                                        } else {
+                                            null
+                                        },
+                                ) {
+                                    gridEntries.forEach { entry ->
+                                        val canLongPressToEdit = activeMobilePlaces != null
+                                        RaftMobileNavServerPopoverDestination(
+                                            label = pageLabels.getValue(entry),
+                                            onClick = { onPick(RaftServerMenuPick.Page(entry)) },
+                                            icon = {
+                                                RaftLucideIcon(
+                                                    name = raftServerMenuEntryIcon(entry),
+                                                    color = raftArgbHex(RaftColor.ForegroundMuted),
+                                                    modifier = Modifier.size(20.dp),
+                                                )
                                             },
-                                        onLongClickLabel = if (canLongPressToEdit) editNavBarLabel else null,
-                                    )
+                                            attention = entry in model.attentionEntries,
+                                            attentionDescription = attentionDescription,
+                                            state = state,
+                                            key = raftServerMenuEntryKey(entry),
+                                            onLongClick =
+                                                if (canLongPressToEdit) {
+                                                    {
+                                                        haptics.longPress()
+                                                        editMode = true
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                            onLongClickLabel = if (canLongPressToEdit) editNavBarLabel else null,
+                                        )
+                                    }
                                 }
                             }
                         }
