@@ -60,6 +60,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import build.raft.app.RaftAppStroke
 import build.raft.app.RaftAvatarWithStatus
 import build.raft.app.RaftColor
@@ -535,13 +538,16 @@ internal fun rememberThreadWorkerConversation(
 
     val storeState by store.state.collectAsState()
     val heldStates = remember(storeState, server, target) { storeState.heldStatesFor(server, target) }
+    val lifecycleOwner = LocalLifecycleOwner.current
     var tickNowMs by remember { mutableLongStateOf(defaultNowMillis()) }
-    LaunchedEffect(heldStates.isNotEmpty()) {
+    LaunchedEffect(heldStates.isNotEmpty(), lifecycleOwner) {
         if (heldStates.isEmpty()) return@LaunchedEffect
-        tickNowMs = defaultNowMillis()
-        while (true) {
-            delay(CONVERSATION_WORKER_LINE_TICK_MS)
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             tickNowMs = defaultNowMillis()
+            while (true) {
+                delay(CONVERSATION_WORKER_LINE_TICK_MS)
+                tickNowMs = defaultNowMillis()
+            }
         }
     }
     if (heldStates.isEmpty()) return null

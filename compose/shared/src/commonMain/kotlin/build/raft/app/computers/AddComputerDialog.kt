@@ -38,6 +38,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import build.raft.app.data.AddComputerDialogState
 import build.raft.app.data.AddComputerStep
 import build.raft.app.data.AddComputerType
@@ -169,6 +172,7 @@ internal fun AddComputerSheetSurfaceForFixture(
     state: AddComputerDialogState,
     modifier: Modifier = Modifier,
     runtimeCatalog: ServerRuntimeCatalog = BundledRuntimeCatalog,
+    onIntent: (SharedSettingsIntent) -> Unit = {},
 ) {
     val head = addComputerSheetHead(state)
     RaftDialogSheetSurface(
@@ -180,7 +184,7 @@ internal fun AddComputerSheetSurfaceForFixture(
         modifier = modifier,
         closeLabel = stringResource(Res.string.common_close),
     ) {
-        AddComputerSheetBody(state, onIntent = {}, runtimeCatalog = runtimeCatalog)
+        AddComputerSheetBody(state, onIntent = onIntent, runtimeCatalog = runtimeCatalog)
     }
 }
 
@@ -266,12 +270,15 @@ private fun AddComputerWaitingStep(
     showAccessNotice: Boolean = false,
 ) {
     val userFacingError = state.userFacingErrorMessage(localizedErrorPresentationStrings())
-    LaunchedEffect(state.step, state.registeredMachineId, state.machineId) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(state.step, state.registeredMachineId, state.machineId, lifecycleOwner) {
         if (state.step != AddComputerStep.Waiting) return@LaunchedEffect
         val targetId = state.registeredMachineId ?: state.machineId ?: ""
-        while (true) {
-            kotlinx.coroutines.delay(3_000)
-            onIntent(SharedSettingsIntent.PollAddComputerMachineStatus(targetId))
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                kotlinx.coroutines.delay(3_000)
+                onIntent(SharedSettingsIntent.PollAddComputerMachineStatus(targetId))
+            }
         }
     }
     var stalled by remember { mutableStateOf(false) }

@@ -1,6 +1,7 @@
 package build.raft.app
 
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -9,10 +10,15 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AddComputerDialogState
 import build.raft.app.data.AddComputerStep
 import build.raft.app.data.SettingsComputerCommandContext
+import build.raft.app.data.SharedSettingsIntent
 import build.raft.designsystem.components.RaftDialogSheetDefaults
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -129,6 +135,59 @@ class AddComputerDialogUiTest {
         onNodeWithText("Next").assertIsNotEnabled()
         assertEquals(0, count("Cloud Computer", substring = true))
         assertEquals(0, count("Coming soon", substring = true))
+    }
+
+    @Test
+    fun waitingStepPollingPausesWhenLifecycleStopsAndResumesOnStart() = runRobolectricComposeUiTest {
+        val lifecycleOwner =
+            object : LifecycleOwner {
+                val registry = LifecycleRegistry.createUnsafe(this).apply { currentState = Lifecycle.State.STARTED }
+                override val lifecycle: Lifecycle get() = registry
+            }
+        val pollIntents = mutableListOf<SharedSettingsIntent.PollAddComputerMachineStatus>()
+
+        setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                RaftDesignSystemTheme {
+                    AddComputerSheetSurfaceForFixture(
+                        state =
+                            AddComputerDialogState(
+                                step = AddComputerStep.Waiting,
+                                registeredMachineId = "machine-42",
+                                commandContext = SettingsComputerCommandContext(serverSlug = "acme", deploymentEnv = "production"),
+                            ),
+                        modifier = Modifier.fillMaxHeight(RaftDialogSheetDefaults.HeightFraction),
+                        onIntent = { intent ->
+                            if (intent is SharedSettingsIntent.PollAddComputerMachineStatus) {
+                                pollIntents += intent
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        // While STARTED, the 3s polling loop emits status polls.
+        mainClock.advanceTimeBy(3_500L)
+        waitForIdle()
+        val countWhileStarted = pollIntents.size
+        assertEquals(1, countWhileStarted)
+        assertEquals("machine-42", pollIntents.single().machineId)
+
+        // Move lifecycle below STARTED (app backgrounded): polling must stop completely.
+        runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.CREATED }
+        waitForIdle()
+        mainClock.advanceTimeBy(15_000L)
+        waitForIdle()
+        assertEquals(countWhileStarted, pollIntents.size)
+
+        // Return to STARTED (app foregrounded): polling resumes.
+        runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.STARTED }
+        waitForIdle()
+        mainClock.advanceTimeBy(3_500L)
+        waitForIdle()
+        assertEquals(countWhileStarted + 1, pollIntents.size)
     }
 
     private fun ComposeUiTest.count(text: String, substring: Boolean = false): Int =
