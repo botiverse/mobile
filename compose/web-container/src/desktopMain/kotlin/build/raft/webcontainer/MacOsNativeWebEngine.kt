@@ -550,10 +550,10 @@ internal class MacOsNativeWebSession(
 
     private fun ensureNativeCreatedIfReady() {
         if (disposed || !started || nativeCreated || nativeCreateFailed) return
-        val jawtTarget =
+        val jawtTarget: Component =
             hostCanvas.takeIf { it.isDisplayable }
                 ?: SwingUtilities.getWindowAncestor(hostPanel)?.takeIf { it.isDisplayable }
-                ?: if (hostPanel.parent == null) fallbackWindowProvider()?.takeIf { it.isDisplayable } else null
+                ?: (if (hostPanel.parent == null) fallbackWindowProvider()?.takeIf { it.isDisplayable } else null)
                 ?: return
         val bounds = computeWindowRelativeBounds()
         val initW = if (hostPanel.width > 0) bounds[2] else jawtTarget.width.coerceAtLeast(1)
