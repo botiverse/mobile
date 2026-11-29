@@ -23,7 +23,6 @@ import build.raft.app.thread.displaySizeLabel
 import build.raft.app.thread.eligiblePendingMentionActionBatch
 import build.raft.app.thread.focusThreadComposerForVoiceDictation
 import build.raft.app.thread.icon
-import build.raft.app.thread.rememberVoiceDictationAwaitingSubmitFinal
 import build.raft.app.thread.rememberVoiceDictationComposingUnderlineModifier
 import build.raft.app.thread.startThreadComposerVoiceDictation
 import build.raft.app.thread.threadComposerDraftKey
@@ -2801,7 +2800,6 @@ private fun ThreadComposerContentLeafBody(
     val quoteReplyHost = LocalThreadQuoteReplyHost.current
     val voiceDictationHost = LocalThreadVoiceDictationHost.current
     val currentVoiceDictationHost by rememberUpdatedState(voiceDictationHost)
-    val voiceDictationAwaitingSubmitFinal = rememberVoiceDictationAwaitingSubmitFinal(voiceDictationHost)
     var voiceDictationQuoteBlockId by remember(state.instanceId) { mutableStateOf<String?>(null) }
     LaunchedEffect(state.instanceId, editorOwner.handledCommandId) {
         if (editorOwner.handledCommandId > 0) {
@@ -3323,7 +3321,6 @@ private fun ThreadComposerContentLeafBody(
     val hasReplyTextForSend = if (isSegmentedQuoteComposer) quoteController.hasReplyText else text.isNotBlank()
     val canSend =
         composerEnabled &&
-            !voiceDictationAwaitingSubmitFinal &&
             state.composerMode != "sending" &&
             state.composerMode != "uploading" &&
             state.composerMode != "no_permission" &&
@@ -3607,7 +3604,7 @@ private fun ThreadComposerContentLeafBody(
         }
     }
 
-    fun dispatchComposerSendNow(forceAsTask: Boolean = false) {
+    fun sendComposerMessage(forceAsTask: Boolean = false) {
         currentVoiceDictationHost?.controller?.finishForSubmit()
         val sourceSessionId = editorOwner.editorSessionId
         if (!editorOwner.isActiveSession(sourceSessionId)) return
@@ -3677,21 +3674,6 @@ private fun ThreadComposerContentLeafBody(
             expandState?.collapse()
             currentOnEvent("send", sendFieldValue.text, effectiveAsTask, null)
         }
-    }
-
-    fun sendComposerMessage(forceAsTask: Boolean = false) {
-        val dictationController = currentVoiceDictationHost?.controller
-        if (dictationController != null && dictationController.needsSubmitFinalWait()) {
-            if (dictationController.isAwaitingSubmitFinal()) return
-            val startSessionId = editorOwner.editorSessionId
-            composerFocusScope.launch {
-                if (dictationController.awaitPendingFinalBeforeSend() && editorOwner.isActiveSession(startSessionId)) {
-                    dispatchComposerSendNow(forceAsTask = forceAsTask)
-                }
-            }
-            return
-        }
-        dispatchComposerSendNow(forceAsTask = forceAsTask)
     }
 
     fun handleKeyboardSend(fromHardwareEnter: Boolean, forceAsTask: Boolean = false) {
@@ -4414,7 +4396,6 @@ private fun ThreadComposerContentLeafBody(
                             }
                         },
                         canSend = canSend,
-                        voiceDictationAwaitingSubmitFinal = voiceDictationAwaitingSubmitFinal,
                         onSend = { sendComposerMessage() },
                         onEvent = onEvent,
                     )
@@ -4569,7 +4550,6 @@ private fun ThreadComposerToolbarRow(
     canExpandComposer: Boolean,
     onExpandToggle: () -> Unit,
     canSend: Boolean,
-    voiceDictationAwaitingSubmitFinal: Boolean,
     onSend: () -> Unit,
     onEvent: (action: String, value: String?, asTask: Boolean?, attachmentId: String?) -> Unit,
 ) {
@@ -4718,7 +4698,7 @@ private fun ThreadComposerToolbarRow(
                 }
                 ComposerSendButton(
                     enabled = canSend,
-                    sending = state.composerMode == "sending" || state.composerMode == "uploading" || voiceDictationAwaitingSubmitFinal,
+                    sending = state.composerMode == "sending" || state.composerMode == "uploading",
                     tooltipShortcut =
                         if (hardwareKeyboardConnected && activeComposerSendKey == RaftComposerSendKey.ModEnter) {
                             modEnterKeyLabel
