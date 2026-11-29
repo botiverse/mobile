@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +31,10 @@ import kotlin.time.TimeSource
 
 internal const val RAFT_INSTALLED_APP_ORIGINS_CACHE_TTL_MS: Long = 5 * 60 * 1000L
 internal const val RAFT_INSTALLED_APP_LOOKUP_TIMEOUT_MS: Long = 1_500L
+
+/** Short backoff schedule for failed `GET integrations/...` warm/lookup reads (web `INSTALLED_APPS_RETRY_MS`, `slock#17485`). */
+internal val RAFT_INSTALLED_APP_ORIGINS_RETRY_DELAYS_MS: List<Long> =
+    listOf(2_000L, 4_000L, 8_000L, 16_000L, 30_000L)
 
 internal data class RaftInstalledAppScope(
     val accountId: String,
@@ -54,6 +59,7 @@ internal class RaftInstalledAppOriginsCache(
     private val ttlMillis: Long = RAFT_INSTALLED_APP_ORIGINS_CACHE_TTL_MS,
     private val defaultLookupTimeoutMillis: Long = RAFT_INSTALLED_APP_LOOKUP_TIMEOUT_MS,
     private val nowMillis: () -> Long = defaultInstalledAppMonotonicNowMillis(),
+    private val retryDelaysMillis: List<Long> = RAFT_INSTALLED_APP_ORIGINS_RETRY_DELAYS_MS,
 ) {
     private data class CacheKey(
         val accountId: String,
@@ -71,13 +77,21 @@ internal class RaftInstalledAppOriginsCache(
         val deferred: Deferred<RaftInstalledAppOriginsFetchResult?>,
     )
 
+    private class PendingRetry(
+        val token: Long,
+        val job: Job,
+    )
+
     private val lock = SynchronizedObject()
     private var activeAccountEnv: Pair<String, String>? = null
     private var globalGeneration: Long = 0L
     private var nextFetchToken: Long = 0L
+    private var nextRetryToken: Long = 0L
     private val serverGenerations = HashMap<String, Long>()
     private val entries = HashMap<CacheKey, CacheEntry>()
     private val inFlight = HashMap<CacheKey, InFlightFetch>()
+    private val pendingRetries = HashMap<CacheKey, PendingRetry>()
+    private val retryFailureCounts = HashMap<CacheKey, Int>()
     private val _revision = MutableStateFlow(0L)
 
     /** Monotonic counter bumped whenever cached origins change so UI link indicators re-evaluate. */
@@ -90,7 +104,7 @@ internal class RaftInstalledAppOriginsCache(
         val key = appScope.normalizedKeyOrNull() ?: return RaftInstalledAppSyncLookup.KnownNotInstalled
         val normalizedOrigin = raftAppEntryOriginOf(targetOrigin)?.takeIf { it == targetOrigin }
             ?: return RaftInstalledAppSyncLookup.KnownNotInstalled
-        var toCancel: List<Deferred<*>> = emptyList()
+        var toCancel: List<Job> = emptyList()
         val result =
             synchronized(lock) {
                 toCancel = resetIfAccountOrEnvironmentChangedLocked(key.accountId, key.environmentKey)
@@ -112,16 +126,19 @@ internal class RaftInstalledAppOriginsCache(
 
     fun warm(appScope: RaftInstalledAppScope) {
         val key = appScope.normalizedKeyOrNull() ?: return
-        var toCancel: List<Deferred<*>> = emptyList()
+        val toCancel = mutableListOf<Job>()
         var toStart: Deferred<RaftInstalledAppOriginsFetchResult?>? = null
         synchronized(lock) {
-            toCancel = resetIfAccountOrEnvironmentChangedLocked(key.accountId, key.environmentKey)
+            toCancel += resetIfAccountOrEnvironmentChangedLocked(key.accountId, key.environmentKey)
             val existing = entries[key]
             if (existing != null && nowMillis() < existing.expiresAtMs) {
+                cancelRetryLocked(key)?.let { toCancel += it }
                 return@synchronized
             }
             if (existing != null) entries.remove(key)
             if (key !in inFlight) {
+                // Manual/focus warm takes over immediately instead of waiting for a sleeping retry timer.
+                pendingRetries.remove(key)?.job?.let { toCancel += it }
                 toStart = createInFlightLocked(key).deferred
             }
         }
@@ -136,16 +153,17 @@ internal class RaftInstalledAppOriginsCache(
     ): RaftInstalledAppOriginMatch? {
         val key = appScope.normalizedKeyOrNull() ?: return null
         val normalizedOrigin = raftAppEntryOriginOf(targetOrigin)?.takeIf { it == targetOrigin } ?: return null
-        var toCancel: List<Deferred<*>> = emptyList()
+        val toCancel = mutableListOf<Job>()
         var toStart: Deferred<RaftInstalledAppOriginsFetchResult?>? = null
         var deferred: Deferred<RaftInstalledAppOriginsFetchResult?>? = null
         var cachedResult: RaftInstalledAppOriginMatch? = null
         var cacheHit = false
 
         synchronized(lock) {
-            toCancel = resetIfAccountOrEnvironmentChangedLocked(key.accountId, key.environmentKey)
+            toCancel += resetIfAccountOrEnvironmentChangedLocked(key.accountId, key.environmentKey)
             val existing = entries[key]
             if (existing != null && nowMillis() < existing.expiresAtMs) {
+                cancelRetryLocked(key)?.let { toCancel += it }
                 cachedResult = existing.origins[normalizedOrigin]?.takeIf { it.origin == normalizedOrigin }
                 cacheHit = true
             } else {
@@ -154,6 +172,7 @@ internal class RaftInstalledAppOriginsCache(
                 if (currentInFlight != null) {
                     deferred = currentInFlight.deferred
                 } else {
+                    pendingRetries.remove(key)?.job?.let { toCancel += it }
                     val created = createInFlightLocked(key)
                     deferred = created.deferred
                     toStart = created.deferred
@@ -213,13 +232,27 @@ internal class RaftInstalledAppOriginsCache(
                         bumped = true
                     }
                 }
-                val cancelled = mutableListOf<Deferred<*>>()
+                val cancelled = mutableListOf<Job>()
                 val flightIterator = inFlight.entries.iterator()
                 while (flightIterator.hasNext()) {
                     val item = flightIterator.next()
                     if (item.key.serverId == cleanServer) {
                         cancelled += item.value.deferred
                         flightIterator.remove()
+                    }
+                }
+                val retryIterator = pendingRetries.entries.iterator()
+                while (retryIterator.hasNext()) {
+                    val item = retryIterator.next()
+                    if (item.key.serverId == cleanServer) {
+                        cancelled += item.value.job
+                        retryIterator.remove()
+                    }
+                }
+                val failureCountIterator = retryFailureCounts.keys.iterator()
+                while (failureCountIterator.hasNext()) {
+                    if (failureCountIterator.next().serverId == cleanServer) {
+                        failureCountIterator.remove()
                     }
                 }
                 cancelled
@@ -243,7 +276,7 @@ internal class RaftInstalledAppOriginsCache(
     private fun resetIfAccountOrEnvironmentChangedLocked(
         accountId: String,
         environmentKey: String,
-    ): List<Deferred<*>> {
+    ): List<Job> {
         val next = accountId to environmentKey
         val current = activeAccountEnv
         if (current != null && current != next) {
@@ -259,12 +292,65 @@ internal class RaftInstalledAppOriginsCache(
         return emptyList()
     }
 
-    private fun clearLocked(): List<Deferred<*>> {
+    private fun clearLocked(): List<Job> {
         globalGeneration += 1L
         entries.clear()
-        val cancelled = inFlight.values.map { it.deferred }
+        val cancelled = mutableListOf<Job>()
+        inFlight.values.forEach { cancelled += it.deferred }
         inFlight.clear()
+        pendingRetries.values.forEach { cancelled += it.job }
+        pendingRetries.clear()
+        retryFailureCounts.clear()
         return cancelled
+    }
+
+    private fun cancelRetryLocked(key: CacheKey): Job? {
+        retryFailureCounts.remove(key)
+        return pendingRetries.remove(key)?.job
+    }
+
+    private fun scheduleRetryLocked(
+        key: CacheKey,
+        capturedGlobalGen: Long,
+        capturedServerGen: Long,
+    ): Pair<Job?, Job?> {
+        val previousJob = pendingRetries.remove(key)?.job
+        val failures = (retryFailureCounts[key] ?: 0) + 1
+        val waitMillis = retryDelaysMillis.getOrNull(failures - 1)
+        if (waitMillis == null) {
+            // Exhausted retries: a later manual/focus warm starts the backoff schedule over.
+            retryFailureCounts.remove(key)
+            return previousJob to null
+        }
+        retryFailureCounts[key] = failures
+        nextRetryToken += 1L
+        val retryToken = nextRetryToken
+        val retryJob =
+            scope.launch(start = CoroutineStart.LAZY) {
+                delay(waitMillis)
+                var toStart: Deferred<RaftInstalledAppOriginsFetchResult?>? = null
+                synchronized(lock) {
+                    if (pendingRetries[key]?.token != retryToken) return@synchronized
+                    pendingRetries.remove(key)
+                    val scopeStillValid =
+                        globalGeneration == capturedGlobalGen &&
+                            (serverGenerations[key.serverId] ?: 0L) == capturedServerGen &&
+                            activeAccountEnv == (key.accountId to key.environmentKey)
+                    if (!scopeStillValid) return@synchronized
+                    val existing = entries[key]
+                    if (existing != null && nowMillis() < existing.expiresAtMs) {
+                        retryFailureCounts.remove(key)
+                        return@synchronized
+                    }
+                    if (existing != null) entries.remove(key)
+                    if (key !in inFlight) {
+                        toStart = createInFlightLocked(key).deferred
+                    }
+                }
+                toStart?.start()
+            }
+        pendingRetries[key] = PendingRetry(token = retryToken, job = retryJob)
+        return previousJob to retryJob
     }
 
     private fun createInFlightLocked(key: CacheKey): InFlightFetch {
@@ -275,6 +361,8 @@ internal class RaftInstalledAppOriginsCache(
         val deferred =
             scope.async(start = CoroutineStart.LAZY) {
                 var result: RaftInstalledAppOriginsFetchResult? = null
+                var jobToCancel: Job? = null
+                var retryToStart: Job? = null
                 try {
                     result =
                         try {
@@ -297,10 +385,32 @@ internal class RaftInstalledAppOriginsCache(
                                         origins = result.origins,
                                         expiresAtMs = nowMillis() + ttlMillis,
                                     )
+                                jobToCancel = cancelRetryLocked(key)
                                 stored = true
+                            }
+                            if (inFlight[key]?.token == token) {
+                                inFlight.remove(key)
                             }
                         }
                         if (stored) _revision.value += 1L
+                    } else {
+                        synchronized(lock) {
+                            val scopeStillValid =
+                                globalGeneration == capturedGlobalGen &&
+                                    (serverGenerations[key.serverId] ?: 0L) == capturedServerGen &&
+                                    activeAccountEnv == (key.accountId to key.environmentKey)
+                            val existing = entries[key]
+                            val hasFreshEntry = existing != null && nowMillis() < existing.expiresAtMs
+                            val isCurrentInFlight = inFlight[key]?.token == token
+                            if (isCurrentInFlight) {
+                                inFlight.remove(key)
+                            }
+                            if (scopeStillValid && !hasFreshEntry && isCurrentInFlight) {
+                                val (oldJob, newJob) = scheduleRetryLocked(key, capturedGlobalGen, capturedServerGen)
+                                jobToCancel = oldJob
+                                retryToStart = newJob
+                            }
+                        }
                     }
                     result
                 } finally {
@@ -309,6 +419,8 @@ internal class RaftInstalledAppOriginsCache(
                             inFlight.remove(key)
                         }
                     }
+                    jobToCancel?.cancel()
+                    retryToStart?.start()
                 }
             }
         val created = InFlightFetch(token = token, deferred = deferred)
