@@ -231,8 +231,12 @@ val RUNTIMES: List<RuntimeInfo> = listOf(
     RuntimeInfo(id = "pi-sdk", displayName = "Pi", abbreviation = "PS", binary = "", supported = true, deprecated = true),
     RuntimeInfo(id = "qwen", displayName = "Qwen Code", abbreviation = "QW", binary = "qwen", supported = true, experimental = true),
     RuntimeInfo(id = "qoder", displayName = "Qoder", abbreviation = "QD", binary = "qodercli", supported = true, experimental = true),
-    RuntimeInfo(id = "dsh", displayName = "DeepSeek Harness", abbreviation = "DS", binary = "dsh", supported = true, experimental = true)
+    RuntimeInfo(id = "dsh", displayName = "DeepSeek Harness", abbreviation = "DS", binary = "dsh", supported = true, experimental = true),
+    RuntimeInfo(id = "bottega", displayName = "Bottega", abbreviation = "BG", binary = "bottega", supported = true, experimental = true)
 )
+
+/** Shared `OAR_ONLY_RUNTIME_IDS` (slock #17417): runtimes that only run through OAR. */
+val OAR_ONLY_RUNTIME_IDS: List<String> = listOf("qwen", "qoder", "dsh", "bottega")
 
 /** The bundled table's name for [id], else [id] itself. Shared code goes through the catalog first. */
 fun getRuntimeDisplayName(id: String): String =
@@ -296,11 +300,11 @@ fun retiredRuntimeNeedsComputerUpdate(runtimeId: String?, machineRuntimeIds: Lis
 
 /**
  * Shared `REASONING_EFFORT_RUNTIMES` without `kimi-sdk` (its effort follows the live model's
- * capability, see MembersPage). Antigravity's is agy's thought level, and DeepSeek Harness's its
- * model's reasoning effort, each offered only for a model whose levels the Computer lists
- * (slock #14619, #15549).
+ * capability, see MembersPage). Antigravity's is agy's thought level, and DeepSeek Harness's and
+ * Bottega's follow their model's reasoning effort, each offered only for a model whose levels the
+ * Computer lists (slock #14619, #15549, #17417).
  */
-val REASONING_EFFORT_RUNTIMES: Set<String> = setOf("builtin", "claude", "codex", "grok", "antigravity", "copilot", "pi", "pi-sdk", "dsh")
+val REASONING_EFFORT_RUNTIMES: Set<String> = setOf("builtin", "claude", "codex", "grok", "antigravity", "copilot", "pi", "pi-sdk", "dsh", "bottega")
 val RUNTIME_FAST_MODE_RUNTIMES: Set<String> = setOf("claude", "codex")
 
 // ── Runtime models ──
@@ -475,6 +479,11 @@ val RUNTIME_MODELS: Map<String, List<RuntimeModelInfo>> = mapOf(
     // getDefaultModel("kimi-sdk") from falling through to Claude's "sonnet".
     "kimi-sdk" to listOf(
         RuntimeModelInfo("kimi-code/kimi-for-coding", "Kimi for Coding (default)", verified = "launchable")
+    ),
+    // Bottega's live list comes from OAR on the Computer; this fallback entry mirrors slock
+    // `staticRuntimeModels.ts` (#17417) so getDefaultModel("bottega") does not fall through to "sonnet".
+    "bottega" to listOf(
+        RuntimeModelInfo("default", "Configured Default / Auto", verified = "suggestion_only")
     )
 )
 
@@ -522,13 +531,22 @@ fun supportsRuntimeFastMode(runtime: String): Boolean = RUNTIME_FAST_MODE_RUNTIM
 
 fun supportsRuntimeReasoningEffort(runtime: String): Boolean = REASONING_EFFORT_RUNTIMES.contains(runtime)
 
+private val OFF_MINIMAL_REASONING_EFFORT_RUNTIMES: Set<String> = setOf("pi", "pi-sdk", "builtin", "bottega")
+
 /**
- * Shared `runtimeOffersUndeclaredReasoningEfforts` (slock #14619): whether a model that declares no
- * efforts still offers the runtime's base set in the pickers. Antigravity does not: agy can only
- * apply a level the Computer listed for that model. Nor does DeepSeek Harness (slock #15549): OAR
- * lists each model's own efforts and dsh refuses one it does not support.
+ * Shared `isReasoningEffortOfferedOnRuntime` (slock #17417 `runtimeConfigPrimitives.ts`):
+ * `"off"` and `"minimal"` are only offered on Pi-family runtimes and Bottega.
  */
-fun runtimeOffersUndeclaredReasoningEfforts(runtime: String): Boolean = runtime != "antigravity" && runtime != "dsh"
+fun isReasoningEffortOfferedOnRuntime(runtime: String, effort: String): Boolean =
+    (effort != "off" && effort != "minimal") || runtime in OFF_MINIMAL_REASONING_EFFORT_RUNTIMES
+
+/**
+ * Shared `runtimeOffersUndeclaredReasoningEfforts` (slock #14619, #15549, #17417): whether a model
+ * that declares no efforts still offers the runtime's base set in the pickers. Antigravity,
+ * DeepSeek Harness, and Bottega do not: OAR lists each model's own efforts and refuses undeclared ones.
+ */
+fun runtimeOffersUndeclaredReasoningEfforts(runtime: String): Boolean =
+    runtime != "antigravity" && runtime != "dsh" && runtime != "bottega"
 
 /**
  * Shared `runtimeChoiceModel` (slock #14619): the model entry meaning "the runtime chooses" (no

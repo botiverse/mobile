@@ -1073,7 +1073,7 @@ internal fun SharedCreateAgentDialog(
                                 runtime = runtime,
                                 unavailable = suggestedRuntimeUnavailable,
                                 runtimeName = cleanSuggestedRuntime?.let { id ->
-                                    (serverRuntimeCatalog.entry(id) ?: BundledRuntimeCatalog.entry(id))
+                                    (serverRuntimeCatalog.entry(id) ?: build.raft.app.data.bundledRuntimeEntry(id))
                                         ?.displayName?.takeIf { it.isNotBlank() } ?: id
                                 }.orEmpty(),
                                 computerName = selectedMachine?.name.orEmpty()

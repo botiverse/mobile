@@ -49,23 +49,32 @@ class AgentRuntimeConfigTest {
 
     @Test
     fun runtimesMirrorTheSharedCatalogAndMarkLegacyEntriesDeprecated() {
-        // slock packages/shared/src/runtimeCatalog.ts RUNTIMES at origin/staging 114dcb89eb (#15445, #15549).
+        // slock packages/shared/src/runtimeCatalog.ts RUNTIMES (Antigravity #15445, DeepSeek Harness #15549, Bottega #17417).
         val ids = RUNTIMES.map { it.id }
         assertEquals(
             listOf(
                 "claude", "codex", "grok", "builtin", "antigravity", "kimi-sdk",
-                "kimi", "copilot", "cursor", "gemini", "opencode", "pi", "pi-sdk", "qwen", "qoder", "dsh"
+                "kimi", "copilot", "cursor", "gemini", "opencode", "pi", "pi-sdk", "qwen", "qoder", "dsh", "bottega"
             ),
             ids
         )
         assertEquals(setOf("kimi", "gemini", "copilot", "pi-sdk"), RUNTIMES.filter { it.deprecated }.map { it.id }.toSet())
-        assertEquals(setOf("antigravity", "qwen", "qoder", "dsh"), RUNTIMES.filter { it.experimental }.map { it.id }.toSet())
+        assertEquals(setOf("antigravity", "qwen", "qoder", "dsh", "bottega"), RUNTIMES.filter { it.experimental }.map { it.id }.toSet())
+        assertEquals(listOf("qwen", "qoder", "dsh", "bottega"), OAR_ONLY_RUNTIME_IDS)
         assertEquals("DeepSeek Harness", getRuntimeDisplayName("dsh"))
+        assertEquals("Bottega", getRuntimeDisplayName("bottega"))
         assertEquals("Cursor", getRuntimeDisplayName("cursor"))
         assertEquals("Cursor", RUNTIMES.single { it.id == "cursor" }.displayName)
-        // DeepSeek Harness: effort per model, only the levels the Computer lists for it (slock #15549).
+        // DeepSeek Harness & Bottega: effort per model, only the levels the Computer lists for it (slock #15549, #17417).
         assertTrue(supportsRuntimeReasoningEffort("dsh"))
         assertFalse(runtimeOffersUndeclaredReasoningEfforts("dsh"))
+        assertTrue(supportsRuntimeReasoningEffort("bottega"))
+        assertFalse(runtimeOffersUndeclaredReasoningEfforts("bottega"))
+        assertTrue(isReasoningEffortOfferedOnRuntime("bottega", "off"))
+        assertTrue(isReasoningEffortOfferedOnRuntime("bottega", "minimal"))
+        assertFalse(isReasoningEffortOfferedOnRuntime("dsh", "off"))
+        assertFalse(isReasoningEffortOfferedOnRuntime("claude", "minimal"))
+        assertEquals("default", getDefaultModel("bottega"))
         assertEquals("Kimi CLI", RUNTIMES.single { it.id == "kimi" }.displayName)
     }
 
@@ -120,7 +129,7 @@ class AgentRuntimeConfigTest {
     fun theModelTableMirrorsSlockStaging() {
         // slock packages/shared/src/index.ts RUNTIME_MODELS at origin/staging 0b369d1aef.
         assertEquals(
-            listOf("external", "builtin", "claude", "codex", "grok", "antigravity", "copilot", "cursor", "gemini", "opencode", "pi", "pi-sdk", "kimi", "kimi-sdk"),
+            listOf("external", "builtin", "claude", "codex", "grok", "antigravity", "copilot", "cursor", "gemini", "opencode", "pi", "pi-sdk", "kimi", "kimi-sdk", "bottega"),
             RUNTIME_MODELS.keys.toList()
         )
         // Defaults (the first row): none of these falls through to Claude's "sonnet" any more.

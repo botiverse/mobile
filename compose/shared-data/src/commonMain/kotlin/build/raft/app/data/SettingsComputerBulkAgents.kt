@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.model.REASONING_EFFORT_RUNTIMES
+import build.raft.app.model.isReasoningEffortOfferedOnRuntime
 import build.raft.app.model.runtimeOffersUndeclaredReasoningEfforts
 import build.raft.app.model.RUNTIME_CONFIG_VERSION
 import build.raft.app.model.RUNTIME_FAST_MODE_RUNTIMES
@@ -216,7 +217,7 @@ fun raftBulkReasoningEffortOptions(runtime: String, supported: List<String>?): L
     val allowed =
         supported?.toSet()
             ?: if (runtimeOffersUndeclaredReasoningEfforts(runtime)) RAFT_BASE_REASONING_EFFORTS else emptySet()
-    return RAFT_REASONING_EFFORT_ORDER.filter { it in allowed }
+    return RAFT_REASONING_EFFORT_ORDER.filter { it in allowed && isReasoningEffortOfferedOnRuntime(runtime, it) }
 }
 
 /**
@@ -233,7 +234,8 @@ fun raftBulkReconcileReasoningEffort(
     // A model that reports no levels: the base set, or Default on a runtime that offers none for it.
     if (supported == null) return current?.takeIf { runtimeOffersUndeclaredReasoningEfforts(runtime) && it in RAFT_BASE_REASONING_EFFORTS }
     // A model that declares it takes no effort: Default, even over a stale choice (slock #15162).
-    if (supported.isEmpty()) return null
-    if (current != null && current in supported) return current
-    return defaultEffort?.takeIf { it in supported }
+    val offered = supported.filter { isReasoningEffortOfferedOnRuntime(runtime, it) }
+    if (offered.isEmpty()) return null
+    if (current != null && current in offered) return current
+    return defaultEffort?.takeIf { it in offered }
 }

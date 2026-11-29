@@ -7,6 +7,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import build.raft.app.ResolvedRuntimeRaftCapabilities
+import build.raft.app.model.OAR_ONLY_RUNTIME_IDS
 import build.raft.app.model.RUNTIMES
 import build.raft.app.model.RUNTIME_MODELS
 import build.raft.app.model.RuntimeInfo
@@ -263,6 +264,23 @@ private fun ServerRuntimeCatalogFormWire.toDomain(): RuntimeCatalogForm =
 // ── The bundled fallback ──
 
 /**
+ * Shared `FLAG_GATED_RUNTIME_IDS` (slock #17417 `runtimeAdmissionService.ts`): runtimes gated
+ * behind a default-off server feature flag (`agent_runtime_oar_bottega`). Omitted from
+ * [BundledRuntimeCatalog] so offline/cold fallback fails closed until the server catalog or
+ * `runtime-options` admits them; [bundledRuntimeEntry] still resolves their metadata for
+ * grandfathered agents and server-admitted rows.
+ */
+private val FlagGatedBundledRuntimeIds: Set<String> by lazy { setOf("bottega") }
+
+private val AllBundledRuntimeEntriesById: Map<String, RuntimeCatalogEntry> by lazy {
+    RUNTIMES.associate { it.id to it.toBundledEntry() }
+}
+
+/** Bundled metadata for [id] including flag-gated runtimes omitted from [BundledRuntimeCatalog]. */
+@RaftCoreInternalApi fun bundledRuntimeEntry(id: String): RuntimeCatalogEntry? =
+    AllBundledRuntimeEntriesById[id.trim()]
+
+/**
  * The bundled table as a catalog: the last resort when neither the server nor its cache answers.
  * Its forms are today's behaviour (runtime form v2, the runtime-options marker decides per
  * Computer), stated explicitly rather than inferred.
@@ -270,7 +288,7 @@ private fun ServerRuntimeCatalogFormWire.toDomain(): RuntimeCatalogForm =
 @RaftCoreInternalApi val BundledRuntimeCatalog: ServerRuntimeCatalog by lazy {
     ServerRuntimeCatalog(
         catalogVersion = 0,
-        runtimes = RUNTIMES.map { it.toBundledEntry() },
+        runtimes = RUNTIMES.filterNot { it.id in FlagGatedBundledRuntimeIds }.map { it.toBundledEntry() },
         source = RuntimeCatalogSource.Bundled
     )
 }
@@ -287,7 +305,7 @@ private fun RuntimeInfo.toBundledEntry(): RuntimeCatalogEntry =
         supported = supported,
         experimental = experimental,
         deprecated = deprecated,
-        oarOnly = id == "qwen" || id == "qoder" || id == "dsh",
+        oarOnly = id in OAR_ONLY_RUNTIME_IDS,
         models = RUNTIME_MODELS[id].orEmpty(),
         modelsSource = if (id in StaticBundledModelSources) RuntimeCatalogModelsSource.Static else RuntimeCatalogModelsSource.Fallback,
         forms = listOf(RuntimeCatalogForm.V2)
@@ -334,7 +352,7 @@ private fun RuntimeInfo.toBundledEntry(): RuntimeCatalogEntry =
     fun entry(runtimeId: String, serverId: String? = null): RuntimeCatalogEntry? {
         val id = runtimeId.trim()
         val server = serverId?.trim()?.takeIf { it.isNotBlank() }
-        return server?.let { catalogsFlow.value[it]?.entry(id) } ?: BundledRuntimeCatalog.entry(id)
+        return server?.let { catalogsFlow.value[it]?.entry(id) } ?: bundledRuntimeEntry(id)
     }
 
     /** For a name only: [entry], else the first catalog read here that lists [runtimeId]. */
@@ -379,7 +397,7 @@ private fun RuntimeInfo.toBundledEntry(): RuntimeCatalogEntry =
     val server = serverId?.trim()?.takeIf { it.isNotBlank() }
     val resolved =
         server?.let { catalogs[it]?.entry(id) }
-            ?: BundledRuntimeCatalog.entry(id)
+            ?: bundledRuntimeEntry(id)
             ?: catalogs.values.firstNotNullOfOrNull { it.entry(id) }
     return resolved?.displayName ?: runtimeId
 }

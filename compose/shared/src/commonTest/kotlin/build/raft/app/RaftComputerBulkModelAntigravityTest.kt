@@ -47,4 +47,26 @@ class RaftComputerBulkModelAntigravityTest {
         assertNull(raftBulkReconcileReasoningEffort("antigravity", null, null, current = "high"))
         assertEquals("high", raftBulkReconcileReasoningEffort("claude", null, null, current = "high"))
     }
+
+    @Test
+    fun bottegaOffersDeclaredOffAndMinimalEffortsWhileNonPiRuntimesFilterThem() {
+        assertEquals(emptyList(), raftBulkReasoningEffortOptions("bottega", null))
+        assertEquals(
+            listOf("off", "minimal", "high"),
+            raftBulkReasoningEffortOptions("bottega", listOf("high", "minimal", "off")),
+        )
+        assertEquals(
+            listOf("low", "high"),
+            raftBulkReasoningEffortOptions("dsh", listOf("off", "minimal", "low", "high")),
+        )
+        assertEquals(
+            "minimal",
+            raftBulkReconcileReasoningEffort("bottega", listOf("off", "minimal", "high"), "high", current = "minimal"),
+        )
+        assertEquals(
+            "high",
+            raftBulkReconcileReasoningEffort("dsh", listOf("off", "minimal", "high"), "high", current = "off"),
+        )
+        assertNull(raftBulkReconcileReasoningEffort("bottega", null, null, current = "high"))
+    }
 }

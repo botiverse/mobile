@@ -190,7 +190,8 @@ internal fun ComputerRuntimeDetectionLine(
             detection.unfinishedRuntimes.isNotEmpty() -> {
                 val names =
                     detection.unfinishedRuntimes.joinToString(", ") { id ->
-                        runtimeCatalog.entry(id)?.displayName?.takeIf { it.isNotBlank() } ?: id
+                        (runtimeCatalog.entry(id) ?: build.raft.app.data.bundledRuntimeEntry(id))
+                            ?.displayName?.takeIf { it.isNotBlank() } ?: id
                     }
                 stringResource(Res.string.settings_computers_runtime_detection_incomplete, reasonText, names)
             }
