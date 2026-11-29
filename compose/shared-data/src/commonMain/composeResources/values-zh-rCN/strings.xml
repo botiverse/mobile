@@ -3261,6 +3261,7 @@
     <string name="settings_computers_already_installed">这台机器已经装过 Raft Computer？</string>
     <string name="settings_computers_connect_only_description">跳过安装，只把它连接到这个 server。如果提示找不到 raft-computer，用 ~/.local/bin/raft-computer 运行。</string>
     <string name="settings_computers_still_waiting_hint">还在等？看一下运行命令的终端。如果提示 Raft Computer 已在运行，或者安装失败，请用上面的「这台机器已经装过 Raft Computer？」。</string>
+    <string name="settings_computers_still_waiting_already_attached_hint">如果终端显示「already attached」，说明你运行命令的那台 Computer 已经连接到这个服务器，可以直接关闭这个窗口。</string>
     <string name="settings_computers_code_toggle">终端显示了一个代码？在这里输入。</string>
     <string name="settings_computers_code_label">终端里的代码</string>
     <string name="settings_computers_code_hint">通过 SSH 或在没有浏览器的地方运行时，这条命令会显示一个代码，而不是打开浏览器。在这里输入它来批准那台计算机。</string>

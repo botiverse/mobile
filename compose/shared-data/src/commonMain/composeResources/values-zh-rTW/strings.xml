@@ -3258,6 +3258,7 @@
     <string name="settings_computers_already_installed">這台電腦已經安裝過 Raft Computer？</string>
     <string name="settings_computers_connect_only_description">略過安裝，只將它連接到這個伺服器。如果找不到 raft-computer，請改用 ~/.local/bin/raft-computer 執行。</string>
     <string name="settings_computers_still_waiting_hint">還在等嗎？請查看你執行指令的終端機。如果顯示 Raft Computer 已在執行中，或安裝失敗，請使用上方的「這台電腦已經安裝過 Raft Computer？」。</string>
+    <string name="settings_computers_still_waiting_already_attached_hint">如果終端機顯示「already attached」，表示你執行指令的那台電腦已經連線到這個伺服器，可以直接關閉這個視窗。</string>
     <string name="settings_computers_code_toggle">終端機顯示了驗證碼？在這裡輸入。</string>
     <string name="settings_computers_code_label">終端機中的驗證碼</string>
     <string name="settings_computers_code_hint">透過 SSH 執行，或在沒有瀏覽器的地方執行時，這個指令會顯示一組驗證碼，而不會開啟瀏覽器。在這裡輸入驗證碼，即可核准那台電腦。</string>

@@ -81,7 +81,7 @@ import build.raft.designsystem.tokens.RaftStroke
  */
 
 /** Web `WAITING_HINT_DELAY_MS`: after this long, point the user at the terminal. */
-private const val AddComputerWaitingHintDelayMs = 45_000L
+internal const val AddComputerWaitingHintDelayMs = 45_000L
 
 /** The sheet's head for the current step: its title and its one commit button (none: nothing to commit). */
 private class AddComputerSheetHead(
@@ -307,8 +307,12 @@ private fun AddComputerWaitingStep(
             pending = true,
         )
         if (stalled) {
+            // A Computer already attached to this server prints "already attached" and never
+            // connects anew, so append the close guidance (botiverse/slock #17470, #17474).
             RaftText(
-                stringResource(Res.string.settings_computers_still_waiting_hint),
+                "${stringResource(Res.string.settings_computers_still_waiting_hint)} " +
+                    stringResource(Res.string.settings_computers_still_waiting_already_attached_hint),
+                modifier = Modifier.testTag(AddComputerStillWaitingHintTag),
                 style = RaftTheme.typography.footnote,
                 color = RaftTheme.colors.foregroundMuted,
             )
@@ -316,6 +320,8 @@ private fun AddComputerWaitingStep(
     }
     userFacingError?.takeIf { it.isNotBlank() }?.let { RaftBanner(description = it, status = RaftBannerStatus.Warning) }
 }
+
+internal const val AddComputerStillWaitingHintTag = "add-computer-still-waiting"
 
 /**
  * What connecting a computer lets agents do there, said before a computer is connected (web

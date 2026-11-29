@@ -3262,6 +3262,7 @@
     <string name="settings_computers_already_installed">Already have Raft Computer on this machine?</string>
     <string name="settings_computers_connect_only_description">Skip the install and only connect it to this server. If raft-computer is not found, run it as ~/.local/bin/raft-computer.</string>
     <string name="settings_computers_still_waiting_hint">Still waiting? Check the terminal where you ran the command. If it says Raft Computer is already running, or the install failed, use “Already have Raft Computer on this machine?” above.</string>
+    <string name="settings_computers_still_waiting_already_attached_hint">If it says "already attached", the Computer you ran the command on is already connected to this server and you can close this window.</string>
     <string name="settings_computers_code_toggle">The terminal shows a code? Enter it here.</string>
     <string name="settings_computers_code_label">Code from the terminal</string>
     <string name="settings_computers_code_hint">Run over SSH, or where there’s no browser, the command shows a code instead of opening one. Type it here to approve that computer.</string>

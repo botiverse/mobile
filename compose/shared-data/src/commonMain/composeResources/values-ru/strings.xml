@@ -3258,6 +3258,7 @@
     <string name="settings_computers_already_installed">Raft Computer уже установлен на этом компьютере?</string>
     <string name="settings_computers_connect_only_description">Пропустите установку и просто подключите его к этому серверу. Если команда raft-computer не найдена, запустите её как ~/.local/bin/raft-computer.</string>
     <string name="settings_computers_still_waiting_hint">Всё ещё ждёте? Проверьте терминал, в котором вы выполнили команду. Если там сказано, что Raft Computer уже запущен, или установка не удалась, воспользуйтесь пунктом «Raft Computer уже установлен на этом компьютере?» выше.</string>
+    <string name="settings_computers_still_waiting_already_attached_hint">Если там написано «already attached», компьютер, на котором вы запустили команду, уже подключён к этому серверу и это окно можно закрыть.</string>
     <string name="settings_computers_code_toggle">В терминале показан код? Введите его здесь.</string>
     <string name="settings_computers_code_label">Код из терминала</string>
     <string name="settings_computers_code_hint">При запуске по SSH или там, где нет браузера, команда не открывает браузер, а показывает код. Введите его здесь, чтобы подтвердить этот компьютер.</string>
