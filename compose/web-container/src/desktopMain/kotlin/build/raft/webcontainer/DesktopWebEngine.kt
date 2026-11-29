@@ -7,14 +7,19 @@ import build.raft.webcontainer.jsb.JsbErrorCode
 import build.raft.webcontainer.jsb.JsbRegistry
 import build.raft.webcontainer.jsb.JsbResult
 import build.raft.webcontainer.jsb.JsbWireCodec
+import build.raft.webcontainer.pool.WebContainerKeptSnapshot
+import build.raft.webcontainer.pool.WebContainerPoolKey
 import build.raft.webcontainer.pool.WebContainerTelemetryEvent
 import build.raft.webcontainer.pool.WebContainerTelemetrySink
+import build.raft.webcontainer.pool.WebPooledContainer
 import build.raft.webcontainer.resilience.WebContainerWatchdog
 import build.raft.webcontainer.resilience.WebContainerWatchdogAction
 import build.raft.webcontainer.resilience.WebContainerWatchdogEvent
 import build.raft.webcontainer.resilience.WebNavigationStateRelay
 import kotlinx.coroutines.CoroutineScope
 import java.awt.Component
+import java.awt.Container
+import javax.swing.SwingUtilities
 
 /** Snapshot reported by a [DesktopWebSession] implementation. */
 data class DesktopWebSessionState(
@@ -133,6 +138,19 @@ interface DesktopWebSession {
     val engineName: String
         get() = "desktop_web"
 
+    /**
+     * Whether this native desktop session supports parking off-tree in [WebContainerDesktopKeepAlive]
+     * while hidden and re-attaching later into a new `SwingPanel` without reloading.
+     */
+    val supportsKeepAlive: Boolean
+        get() = false
+
+    /**
+     * Whether the session's native view is still compatible with its attached host window (returns
+     * `false` if its host window closed or was replaced so the pool drops and recreates cleanly).
+     */
+    fun isCompatibleWithAttachedWindow(): Boolean = true
+
     fun start()
 
     fun setVisible(visible: Boolean)
@@ -186,15 +204,21 @@ val LocalDesktopWebEngine = staticCompositionLocalOf<DesktopWebEngine?> { null }
  * [JsbDispatcher], [WebContainerWatchdog], and [WebContainerController].
  */
 class DesktopWebContainerHostController(
-    private val config: WebContainerConfig,
+    config: WebContainerConfig,
     engine: DesktopWebEngine,
     var events: WebContainerEvents,
     jsbRegistry: JsbRegistry = JsbRegistry.Empty,
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
     telemetrySink: WebContainerTelemetrySink? = null,
     private val nowMs: () -> Long = ::webContainerMonotonicMillis,
-    private val onReadyChanged: (Boolean) -> Unit = {},
-) {
+    onReadyChanged: (Boolean) -> Unit = {},
+    private val onParkedUnhealthy: ((DesktopWebContainerHostController) -> Unit)? = null,
+) : WebPooledContainer {
+    private var config: WebContainerConfig = config
+    private var activeScope: CoroutineScope = scope
+    private var onReadyChangedCallback: (Boolean) -> Unit = onReadyChanged
+    private var activeKeepAliveKey: String? = config.keepAliveKey?.trim()?.takeIf { it.isNotEmpty() }
+
     private val chainState =
         WebNavigationChainState().apply {
             configureBudget(config.navigationPolicy.requestHeaderRule?.maxSameOriginReissues ?: 0)
@@ -207,8 +231,13 @@ class DesktopWebContainerHostController(
     @Volatile private var jsbDispatcher: JsbDispatcher? = createDispatcher(jsbRegistry)
 
     @Volatile private var disposed: Boolean = false
+    private var started: Boolean = false
     private var displayAllowed: Boolean = !config.coverActive
     private var pageReady: Boolean = false
+    private var hasFinishedLoad: Boolean = false
+    private var mainFrameLoadFailed: Boolean = false
+    private var processTerminatedFatally: Boolean = false
+    private var parkedForKeepAlive: Boolean = false
     private var visibleApplied: Boolean = false
     private var boundController: WebContainerController? = null
 
@@ -217,12 +246,36 @@ class DesktopWebContainerHostController(
     private var loadGeneration: Int = 0
     private var lastSuccessfulUrl: String = ""
 
+    override val isolationScope: WebIsolationScope
+        get() = config.isolationScope
+
+    override val isDarkTheme: Boolean
+        get() = config.isDarkTheme
+
+    val isStarted: Boolean
+        get() = started
+
+    val isPageReady: Boolean
+        get() = pageReady
+
+    override fun isHealthy(): Boolean =
+        !disposed &&
+            session != null &&
+            session.supportsKeepAlive &&
+            session.isCompatibleWithAttachedWindow() &&
+            !mainFrameLoadFailed &&
+            !processTerminatedFatally
+
+    override fun isLoadInFlight(): Boolean = currentState.isLoading
+
+    override fun destroy() = dispose()
+
     private fun createDispatcher(registry: JsbRegistry): JsbDispatcher? =
         if (config.allowScripts && config.jsbPolicy.isEffectivelyEnabled) {
             JsbDispatcher(
                 policy = config.jsbPolicy,
                 registry = registry,
-                scope = scope,
+                scope = activeScope,
                 surfaceId = config.surfaceId,
                 isolationScope = config.isolationScope,
                 telemetrySinkProvider = { activeTelemetrySink },
@@ -351,6 +404,8 @@ class DesktopWebContainerHostController(
                 jsbDispatcher?.cancelInFlight("main_frame_navigation")
                 loadGeneration += 1
                 lastSuccessfulUrl = ""
+                hasFinishedLoad = false
+                mainFrameLoadFailed = false
                 val effectiveUrl = url.trim().ifEmpty { currentState.url }
                 currentState = currentState.copy(url = effectiveUrl, isLoading = true, progress = 10)
                 watchdog.onEvent(WebContainerWatchdogEvent.LoadStarted(loadGeneration), nowMs())
@@ -375,6 +430,8 @@ class DesktopWebContainerHostController(
                 if (disposed) return
                 currentState = currentState.copy(url = url, isLoading = false, progress = 100)
                 committedDocumentUrl = url
+                hasFinishedLoad = true
+                mainFrameLoadFailed = false
                 chainState.markCommitted()
                 markPageReady()
                 val action = watchdog.onEvent(WebContainerWatchdogEvent.PageFinished(loadGeneration), nowMs())
@@ -389,6 +446,7 @@ class DesktopWebContainerHostController(
 
             override fun onLoadFailure(reason: String) {
                 if (disposed) return
+                mainFrameLoadFailed = true
                 currentState = currentState.copy(isLoading = false)
                 watchdog.onEvent(WebContainerWatchdogEvent.LoadFailed(loadGeneration, reason), nowMs())
                 if (reason == MacOsNativeWebSession.NATIVE_CREATE_FAILED_REASON) {
@@ -403,11 +461,31 @@ class DesktopWebContainerHostController(
                 }
                 events.onLoadFailure(reason)
                 notifyNavigationState(force = false)
+                if (parkedForKeepAlive) {
+                    onParkedUnhealthy?.invoke(this@DesktopWebContainerHostController)
+                }
             }
 
             override fun onProcessTerminated(didCrash: Boolean) {
                 if (disposed) return
                 jsbDispatcher?.cancelInFlight("desktop_process_terminated")
+                if (parkedForKeepAlive) {
+                    processTerminatedFatally = true
+                    runCatching {
+                        activeTelemetrySink?.onEvent(
+                            WebContainerTelemetryEvent.RenderProcessGone(
+                                surfaceId = config.surfaceId,
+                                didCrash = didCrash,
+                                recovered = false,
+                                attempt = watchdog.recentRecoveryCount,
+                                parked = true,
+                                engine = activeEngineName,
+                            ),
+                        )
+                    }
+                    onParkedUnhealthy?.invoke(this@DesktopWebContainerHostController)
+                    return
+                }
                 events.onContentProcessGone(didCrash)
                 val action = watchdog.onEvent(WebContainerWatchdogEvent.RenderProcessGone(didCrash), nowMs())
                 val recovered = action is WebContainerWatchdogAction.TriggerRecoveryReload
@@ -450,6 +528,7 @@ class DesktopWebContainerHostController(
                         session?.loadUrl(restoreUrl)
                     }
                 } else {
+                    processTerminatedFatally = true
                     handleWatchdogAction(action)
                 }
             }
@@ -537,13 +616,182 @@ class DesktopWebContainerHostController(
 
     val session: DesktopWebSession? = engine.createSession(config, callbacks)
 
-    private val activeEngineName: String
+    internal val activeEngineName: String
         get() = session?.engineName ?: "desktop_web"
 
     val component: Component?
         get() = session?.component
 
+    internal fun ensureTelemetrySink(sink: WebContainerTelemetrySink?) {
+        if (activeTelemetrySink == null && sink != null) {
+            activeTelemetrySink = sink
+        }
+    }
+
+    internal fun currentPoolKey(): WebContainerPoolKey? {
+        val key = activeKeepAliveKey?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return WebContainerPoolKey(
+            keepAliveKey = key,
+            isolationScope = config.isolationScope,
+            isDarkTheme = config.isDarkTheme,
+        )
+    }
+
+    internal fun updateKeepAliveKey(nextKey: String) {
+        val trimmed = nextKey.trim().takeIf { it.isNotEmpty() } ?: return
+        activeKeepAliveKey = trimmed
+        config = config.copy(keepAliveKey = trimmed)
+    }
+
+    internal fun keptSnapshot(): WebContainerKeptSnapshot =
+        WebContainerKeptSnapshot(
+            configuredUrl = config.url,
+            currentUrl = currentState.url.trim().ifEmpty { config.url.trim() },
+            loaded = hasFinishedLoad && !currentState.isLoading && !mainFrameLoadFailed,
+        )
+
+    internal fun isCompatibleForReuse(next: WebContainerConfig): Boolean =
+        config.isolationScope == next.isolationScope &&
+            config.isDarkTheme == next.isDarkTheme &&
+            config.allowScripts == next.allowScripts &&
+            config.navigationPolicy == next.navigationPolicy &&
+            config.jsbPolicy == next.jsbPolicy &&
+            config.documentStartScripts == next.documentStartScripts &&
+            config.offlineBundle == next.offlineBundle &&
+            session?.isCompatibleWithAttachedWindow() == true
+
+    internal fun willReloadForConfig(next: WebContainerConfig): Boolean =
+        !isCompatibleForReuse(next) || config.url.trim() != next.url.trim()
+
+    internal fun evaluateInTopDocument(
+        expectedOrigin: WebContainerOrigin,
+        script: String,
+    ): Boolean {
+        if (disposed || !isHealthy() || !config.allowScripts || script.isBlank()) return false
+        if (script.length > config.maxRuntimeJavaScriptLength) return false
+        if (currentState.isLoading || !hasFinishedLoad || lastSuccessfulUrl.isBlank()) return false
+        val activeUrl = currentState.url.trim().ifEmpty { committedDocumentUrl.trim() }
+        if (activeUrl.isBlank()) return false
+        val activeOrigin = parseWebContainerOrigin(activeUrl) ?: return false
+        if (activeOrigin != expectedOrigin) return false
+        val lockedOrigin = config.navigationPolicy.lockedMainFrameOrigin
+        if (lockedOrigin != null && activeOrigin != lockedOrigin) return false
+        if (!config.navigationPolicy.allowNavigation && !isSameDocumentIgnoringFragment(config.url.trim(), activeUrl)) {
+            return false
+        }
+        val activeSession = session ?: return false
+        activeSession.evaluateJavaScript(script, null)
+        return true
+    }
+
+    internal fun detachForKeepAlive() {
+        if (disposed) return
+        parkedForKeepAlive = true
+        boundController?.unbindDispatcher(this)
+        boundController = null
+        events = WebContainerEvents()
+        onReadyChangedCallback = {}
+        displayAllowed = false
+        syncVisibility()
+        jsbDispatcher?.cancelInFlight("parked_for_keep_alive")
+        jsbDispatcher = null
+        activeRegistry = JsbRegistry.Empty
+        detachComponentFromSwingParent()
+    }
+
+    private var pendingReusedReadinessDelivery: Boolean = false
+
+    internal fun attachFromKeepAlive(
+        nextEvents: WebContainerEvents,
+        nextRegistry: JsbRegistry,
+        nextTelemetrySink: WebContainerTelemetrySink?,
+        nextScope: CoroutineScope,
+        nextOnReadyChanged: (Boolean) -> Unit,
+        incomingConfig: WebContainerConfig,
+        willReload: Boolean,
+        deferInitialEvents: Boolean = false,
+    ) {
+        if (disposed) return
+        parkedForKeepAlive = false
+        activeScope = nextScope
+        events = nextEvents
+        activeTelemetrySink = nextTelemetrySink
+        onReadyChangedCallback = nextOnReadyChanged
+        activeRegistry = nextRegistry
+        jsbDispatcher?.cancelInFlight("keep_alive_rebound")
+        jsbDispatcher = createDispatcher(nextRegistry)
+        config = incomingConfig.copy(keepAliveKey = activeKeepAliveKey ?: incomingConfig.keepAliveKey)
+        chainState.configureBudget(config.navigationPolicy.requestHeaderRule?.maxSameOriginReissues ?: 0)
+        displayAllowed = !incomingConfig.coverActive
+        navigationStateRelay.reset()
+        if (!willReload) {
+            onReadyChangedCallback(pageReady)
+            syncVisibility()
+            if (deferInitialEvents) {
+                pendingReusedReadinessDelivery = true
+            } else {
+                pendingReusedReadinessDelivery = false
+                emitCurrentReadinessToEvents()
+            }
+        } else {
+            pendingReusedReadinessDelivery = false
+            pageReady = false
+            hasFinishedLoad = false
+            mainFrameLoadFailed = false
+            lastSuccessfulUrl = ""
+            onReadyChangedCallback(false)
+            syncVisibility()
+            executeCommand(WebContainerCommand.LoadUrl(incomingConfig.url))
+        }
+    }
+
+    internal fun deliverReusedReadinessEventsIfPending() {
+        if (disposed || !pendingReusedReadinessDelivery) return
+        pendingReusedReadinessDelivery = false
+        emitCurrentReadinessToEvents()
+    }
+
+    private fun emitCurrentReadinessToEvents() {
+        if (pageReady) {
+            events.onLoadCommit()
+        }
+        if (hasFinishedLoad && !currentState.isLoading && !mainFrameLoadFailed) {
+            events.onLoadSuccess()
+            val currentUrl = currentState.url.trim()
+            if (currentUrl.isNotEmpty()) {
+                events.onUrlChange(currentUrl)
+            }
+        }
+        notifyNavigationState(force = true)
+    }
+
+    internal fun applyUrlChangeIfNeeded(nextConfig: WebContainerConfig) {
+        if (disposed || !started) return
+        val nextUrl = nextConfig.url.trim()
+        if (nextUrl.isEmpty() || nextUrl == config.url.trim()) return
+        config = nextConfig.copy(keepAliveKey = activeKeepAliveKey ?: nextConfig.keepAliveKey)
+        executeCommand(WebContainerCommand.LoadUrl(nextUrl))
+    }
+
+    private fun detachComponentFromSwingParent() {
+        val comp = session?.component ?: return
+        val detach = {
+            val parent = comp.parent as? Container
+            if (parent != null) {
+                parent.remove(comp)
+                parent.revalidate()
+            }
+        }
+        if (SwingUtilities.isEventDispatchThread()) {
+            runCatching(detach)
+        } else {
+            SwingUtilities.invokeLater { runCatching(detach) }
+        }
+    }
+
     fun start() {
+        if (disposed || started) return
+        started = true
         val activeSession = session
         if (activeSession == null) {
             runCatching {
@@ -711,7 +959,7 @@ class DesktopWebContainerHostController(
     private fun markPageReady() {
         if (pageReady) return
         pageReady = true
-        onReadyChanged(true)
+        onReadyChangedCallback(true)
         syncVisibility()
     }
 

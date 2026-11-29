@@ -1,10 +1,14 @@
 package build.raft.app
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import build.raft.app.data.RaftDesktopPaths
-import build.raft.app.thread.key
+import build.raft.webcontainer.LocalDesktopWebEngine
 import build.raft.webcontainer.MacOsNativeWebEngine
+import build.raft.webcontainer.WebContainerDesktopKeepAlive
 import build.raft.webcontainer.WebIsolationScope
+import build.raft.webcontainer.parseWebContainerOrigin
+import build.raft.webcontainer.pool.WebMemoryTrimLevel
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -12,24 +16,72 @@ import kotlinx.coroutines.withContext
 
 internal const val MACOS_NATIVE_DEFAULT_SCOPE_MARKER_FILENAME: String = "macos_native_default_webview_used"
 
-// No WebView keep-alive here yet: every page creates and destroys its own WebView.
-internal actual fun raftWebViewKeptDocument(key: String): RaftWebViewKeptDocument? = null
+private fun desktopKeepAliveScope(): WebIsolationScope =
+    if (raftPlatformUsesEphemeralAuthWebView()) WebIsolationScope.Ephemeral else WebIsolationScope.Default
 
-internal actual fun raftWebViewEvaluateInKept(key: String, origin: String, script: String): Boolean = false
+internal actual fun raftWebViewKeptDocument(key: String): RaftWebViewKeptDocument? =
+    WebContainerDesktopKeepAlive.keptDocument(
+        keepAliveKey = key,
+        isolationScope = desktopKeepAliveScope(),
+        isDarkTheme = RaftAppThemeState.isDark,
+    )?.let { snapshot ->
+        RaftWebViewKeptDocument(
+            src = snapshot.configuredUrl,
+            currentUrl = snapshot.currentUrl,
+            loaded = snapshot.loaded,
+        )
+    }
 
-internal actual fun raftWebViewKeepAliveDrop(key: String) = Unit
+internal actual fun raftWebViewEvaluateInKept(key: String, origin: String, script: String): Boolean {
+    val expectedOrigin = parseWebContainerOrigin(origin) ?: return false
+    return WebContainerDesktopKeepAlive.evaluateInKept(
+        keepAliveKey = key,
+        expectedOrigin = expectedOrigin,
+        script = script,
+        isolationScope = desktopKeepAliveScope(),
+        isDarkTheme = RaftAppThemeState.isDark,
+    )
+}
 
-internal actual fun raftWebViewKeepAliveHasPrefix(prefix: String): Boolean = false
+internal actual fun raftWebViewKeepAliveDrop(key: String) {
+    runCatching { WebContainerDesktopKeepAlive.dropAllThemes(key, WebIsolationScope.Ephemeral) }
+    runCatching { WebContainerDesktopKeepAlive.dropAllThemes(key, WebIsolationScope.Default) }
+}
 
-internal actual fun raftWebViewKeepAliveEvictEldestWithPrefixIfFull(prefix: String): String? = null
+internal actual fun raftWebViewKeepAliveHasPrefix(prefix: String): Boolean =
+    WebContainerDesktopKeepAlive.hasAnyWithPrefix(
+        prefix = prefix,
+        isolationScope = desktopKeepAliveScope(),
+        isDarkTheme = RaftAppThemeState.isDark,
+    )
 
-internal actual fun raftWebViewKeepAlivePromote(fromKey: String, toKey: String): Boolean = false
+internal actual fun raftWebViewKeepAliveEvictEldestWithPrefixIfFull(prefix: String): String? =
+    WebContainerDesktopKeepAlive.evictEldestWithPrefixIfFull(
+        prefix = prefix,
+        isolationScope = desktopKeepAliveScope(),
+        isDarkTheme = RaftAppThemeState.isDark,
+    )
 
-internal actual fun raftWebViewKeepAliveClear() = Unit
+internal actual fun raftWebViewKeepAlivePromote(fromKey: String, toKey: String): Boolean =
+    WebContainerDesktopKeepAlive.promote(
+        fromKey = fromKey,
+        toKey = toKey,
+        isolationScope = desktopKeepAliveScope(),
+        isDarkTheme = RaftAppThemeState.isDark,
+    )
 
-internal actual fun raftWebViewKeepAliveEvict(key: String) = Unit
+internal actual fun raftWebViewKeepAliveClear() {
+    runCatching { WebContainerDesktopKeepAlive.clearAll() }
+}
 
-internal actual fun raftWebViewKeepAliveOnMemoryPressure(critical: Boolean) = Unit
+internal actual fun raftWebViewKeepAliveEvict(key: String) {
+    runCatching { WebContainerDesktopKeepAlive.evictKey(key) }
+}
+
+internal actual fun raftWebViewKeepAliveOnMemoryPressure(critical: Boolean) {
+    val level = if (critical) WebMemoryTrimLevel.CRITICAL else WebMemoryTrimLevel.MODERATE
+    runCatching { WebContainerDesktopKeepAlive.onMemoryPressure(level) }
+}
 
 /**
  * Persists a tiny marker file whenever the macOS native `WKWebView` opens a [WebIsolationScope.Default]
@@ -91,6 +143,7 @@ suspend fun clearDesktopMacOsNativeDefaultStorage(
 }
 
 internal actual suspend fun raftClearPlatformWebViewAuthStorage(origins: Set<String>) {
+    runCatching { WebContainerDesktopKeepAlive.clearAll() }
     var nativeWebKitCleared = false
     try {
         nativeWebKitCleared = clearDesktopMacOsNativeDefaultStorage()
@@ -132,4 +185,54 @@ internal actual suspend fun raftClearPlatformInAppBrowserStorage(): Boolean {
 }
 
 @Composable
-internal actual fun RaftWebViewPrewarmEffect(config: RaftWebViewConfig?) = Unit
+internal actual fun RaftWebViewPrewarmEffect(config: RaftWebViewConfig?) {
+    val useWebContainer = rememberRaftWebContainerV1Enabled()
+    val isDarkTheme = RaftAppThemeState.isDark
+    val standardJsbHost = LocalRaftWebContainerJsbHost.current
+    val offlineBundleSpec = LocalRaftWebContainerOfflineBundle.current
+    val providedEngine = LocalDesktopWebEngine.current
+    LaunchedEffect(
+        config,
+        useWebContainer,
+        isDarkTheme,
+        standardJsbHost,
+        offlineBundleSpec,
+        providedEngine,
+    ) {
+        if (config?.keepAliveKey == null || !useWebContainer) return@LaunchedEffect
+        val engine =
+            providedEngine
+                ?: if (MacOsNativeWebEngine.Default.isAvailable) {
+                    RaftDesktopWebContainerEngine.Default
+                } else {
+                    return@LaunchedEffect
+                }
+        val standardJsbCapabilities =
+            if (standardJsbHost != null) {
+                resolveRaftSurfaceStandardJsbCapabilities(
+                    surfaceId = config.diagnosticsSurface,
+                    partition = config.effectiveStoragePartition,
+                )
+            } else {
+                emptySet()
+            }
+        val containerConfig =
+            config.toWebContainerConfig(
+                isDarkTheme = isDarkTheme,
+                standardJsbCapabilities = standardJsbCapabilities,
+                offlineBundle = offlineBundleSpec?.descriptor,
+            )
+        val jsbRegistry =
+            buildRaftWebContainerJsbRegistry(
+                hostEventsEnabled = config.hostEventsEnabled,
+                dispatchRawHostMessage = {},
+                standardHost = if (standardJsbCapabilities.isNotEmpty()) standardJsbHost else null,
+            )
+        WebContainerDesktopKeepAlive.prewarm(
+            config = containerConfig,
+            engine = engine,
+            jsbRegistry = jsbRegistry,
+            telemetrySink = RaftWebContainerTelemetrySink,
+        )
+    }
+}
