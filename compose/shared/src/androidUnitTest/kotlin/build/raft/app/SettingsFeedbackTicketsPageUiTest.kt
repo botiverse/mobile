@@ -809,7 +809,7 @@ class SettingsFeedbackTicketsPageUiTest {
     }
 
     @Test
-    fun resolvedTicketNoticeVerticallyCentersCloseButtonOnMultiLineMessage() {
+    fun resolvedTicketNoticeVerticallyCentersCloseButton() {
         val resolvedTicket = crash.copy(status = FeedbackTicketStatus.Resolved)
         val detail =
             FeedbackTicketDetail(
@@ -828,11 +828,9 @@ class SettingsFeedbackTicketsPageUiTest {
 
             val noticeBounds = onNodeWithTag(SettingsFeedbackTicketsResolvedNoticeTag).getUnclippedBoundsInRoot()
             val buttonBounds = onNodeWithText("Close ticket").getUnclippedBoundsInRoot()
-            val noticeHeight = noticeBounds.bottom.value - noticeBounds.top.value
             val noticeCenterY = (noticeBounds.top.value + noticeBounds.bottom.value) / 2f
             val buttonCenterY = (buttonBounds.top.value + buttonBounds.bottom.value) / 2f
 
-            assertTrue(noticeHeight > 44f, "expected wrapped multi-line notice taller than single-line 40dp, got $noticeHeight")
             assertTrue(
                 abs(buttonCenterY - noticeCenterY) <= 1f,
                 "expected Close ticket button center ($buttonCenterY) to match notice center ($noticeCenterY) in $noticeBounds",
@@ -841,30 +839,50 @@ class SettingsFeedbackTicketsPageUiTest {
     }
 
     @Test
-    fun singleLinePanelNoticeKeepsCompactHeightAndCentersAction() {
+    fun panelNoticeCentersActionAcrossMultiLineAndKeepsSingleLineCompact() {
         runRobolectricComposeUiTest {
             setContent {
                 Host {
-                    RaftPanelNotice(
-                        message = "Saved.",
-                        modifier = Modifier.testTag("single_line_panel_notice"),
-                        status = RaftBannerStatus.Success,
-                        actions = { RaftButton(text = "Undo", onClick = {}) },
-                    )
+                    Column {
+                        RaftPanelNotice(
+                            message = "Line one of the notice.\nLine two of the notice.",
+                            modifier = Modifier.testTag("multi_line_panel_notice"),
+                            status = RaftBannerStatus.Success,
+                            actions = { RaftButton(text = "Close ticket", onClick = {}) },
+                        )
+                        RaftPanelNotice(
+                            message = "Saved.",
+                            modifier = Modifier.testTag("single_line_panel_notice"),
+                            status = RaftBannerStatus.Success,
+                            actions = { RaftButton(text = "Undo", onClick = {}) },
+                        )
+                    }
                 }
             }
             waitForIdle()
 
-            val noticeBounds = onNodeWithTag("single_line_panel_notice").getUnclippedBoundsInRoot()
-            val buttonBounds = onNodeWithText("Undo").getUnclippedBoundsInRoot()
-            val noticeHeight = noticeBounds.bottom.value - noticeBounds.top.value
-            val noticeCenterY = (noticeBounds.top.value + noticeBounds.bottom.value) / 2f
-            val buttonCenterY = (buttonBounds.top.value + buttonBounds.bottom.value) / 2f
+            val multiNoticeBounds = onNodeWithTag("multi_line_panel_notice").getUnclippedBoundsInRoot()
+            val multiButtonBounds = onNodeWithText("Close ticket").getUnclippedBoundsInRoot()
+            val multiHeight = multiNoticeBounds.bottom.value - multiNoticeBounds.top.value
+            val multiNoticeCenterY = (multiNoticeBounds.top.value + multiNoticeBounds.bottom.value) / 2f
+            val multiButtonCenterY = (multiButtonBounds.top.value + multiButtonBounds.bottom.value) / 2f
 
-            assertTrue(noticeHeight <= 42f, "expected single-line notice height ~40dp without action inflation, got $noticeHeight")
+            assertTrue(multiHeight >= 56f, "expected 2-line notice height ~60dp, got $multiHeight")
             assertTrue(
-                abs(buttonCenterY - noticeCenterY) <= 1f,
-                "expected Undo button center ($buttonCenterY) to match notice center ($noticeCenterY) in $noticeBounds",
+                abs(multiButtonCenterY - multiNoticeCenterY) <= 1f,
+                "expected multi-line action center ($multiButtonCenterY) to match notice center ($multiNoticeCenterY) in $multiNoticeBounds",
+            )
+
+            val singleNoticeBounds = onNodeWithTag("single_line_panel_notice").getUnclippedBoundsInRoot()
+            val singleButtonBounds = onNodeWithText("Undo").getUnclippedBoundsInRoot()
+            val singleHeight = singleNoticeBounds.bottom.value - singleNoticeBounds.top.value
+            val singleNoticeCenterY = (singleNoticeBounds.top.value + singleNoticeBounds.bottom.value) / 2f
+            val singleButtonCenterY = (singleButtonBounds.top.value + singleButtonBounds.bottom.value) / 2f
+
+            assertTrue(singleHeight <= 42f, "expected single-line notice height ~40dp without action inflation, got $singleHeight")
+            assertTrue(
+                abs(singleButtonCenterY - singleNoticeCenterY) <= 1f,
+                "expected single-line action center ($singleButtonCenterY) to match notice center ($singleNoticeCenterY) in $singleNoticeBounds",
             )
         }
     }
