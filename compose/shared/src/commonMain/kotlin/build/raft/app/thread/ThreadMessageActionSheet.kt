@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.DraggableState
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -551,12 +552,8 @@ internal fun ThreadMessageMultiDetentDrawer(
                             .clip(topShape)
                             .background(colors.layerPopover, topShape)
                             .border(RaftStroke.Hairline, colors.lineSeam, topShape)
-                            // raw-click: tap sink keeps sheet surface taps off scrim
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = {},
-                            )
+                            // raw-click: tap sink keeps sheet surface taps off scrim without merging child semantics
+                            .pointerInput(Unit) { detectTapGestures {} }
                             .windowInsetsPadding(navInsets),
                 ) {
                     // Standard 16dp grab handle strip (`RaftDrawer` chrome).

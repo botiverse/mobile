@@ -29,6 +29,7 @@ import build.raft.app.thread.SheetCompactMaxFraction
 import build.raft.app.thread.ThreadMessageActionSheet
 import build.raft.app.thread.ThreadMessageActionSheetSelectTextTag
 import build.raft.app.thread.ThreadMessageActionSheetSurfaceTag
+import build.raft.app.thread.ThreadMessageActionSheetTag
 import build.raft.app.thread.ThreadMessageLinkMenuItem
 import build.raft.app.thread.ThreadMessageLinkMenuSection
 import build.raft.app.thread.ThreadMessageSheetRowPressedKey
@@ -178,6 +179,7 @@ class ThreadMessageActionSheetUiTest {
                 typicalHeightDp <= 844f * SheetCompactMaxFraction + 2f,
                 "typical menu must stay within 66% ceiling, got ${typicalHeightDp}dp",
             )
+            onNodeWithTag(ThreadMessageActionSheetTag).assertIsDisplayed()
             rowNode("Save").assertIsDisplayed()
             rowNode("Translate").assertIsDisplayed()
 
