@@ -85,6 +85,8 @@ class RuntimeAuthContractTest {
     @Test
     fun raftRuntimesMapToTheirSignIn() {
         assertEquals(RuntimeAuthRuntime.Kimi, RuntimeAuthRuntime.forRaftRuntime("kimi-sdk"))
+        assertEquals(RuntimeAuthRuntime.Pi, RuntimeAuthRuntime.forRaftRuntime("pi"))
+        assertEquals(RuntimeAuthRuntime.Pi, RuntimeAuthRuntime.forRaftRuntime("pi-sdk"))
         assertNull(RuntimeAuthRuntime.forRaftRuntime("kimi"), "the deprecated Kimi CLI has none")
         assertNull(RuntimeAuthRuntime.forRaftRuntime("builtin"), "nor Built-in Pi")
         assertEquals(RuntimeAuthRuntime.Grok, RuntimeAuthRuntime.forRaftRuntime("grok"))

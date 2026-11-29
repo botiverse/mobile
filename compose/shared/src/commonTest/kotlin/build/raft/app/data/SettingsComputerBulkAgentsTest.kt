@@ -252,4 +252,51 @@ class SettingsComputerBulkAgentsTest {
             )
         assertFalse("codexAccess" in claudeToCodex, "switching from Claude to Codex must omit codexAccess: $claudeToCodex")
     }
+
+    @Test
+    fun piSdkIsExcludedFromBulkModelSelectionAndSkippedByPlanner() {
+        for (unsupported in listOf("builtin", "pi", "pi-sdk", "kimi-sdk")) {
+            assertFalse(isRaftBulkModelSelectableRuntime(unsupported), "expected bulk-unsupported runtime: $unsupported")
+        }
+        for (selectable in listOf("claude", "codex", "grok", "cursor")) {
+            assertTrue(isRaftBulkModelSelectableRuntime(selectable), "expected bulk-selectable runtime: $selectable")
+        }
+
+        val piSdkAgent =
+            SettingsComputerAgentSnapshot(
+                id = "a-pi-sdk",
+                name = "PiSdkAgent",
+                runtime = "pi-sdk",
+                model = "default",
+                runtimeConfig =
+                    SettingsComputerAgentRuntimeConfig(
+                        runtime = "pi-sdk",
+                        modelKind = "preset",
+                        providerKind = "default",
+                    ),
+            )
+        val piSdkWithoutConfig = piSdkAgent.copy(id = "a-pi-sdk-legacy", runtimeConfig = null)
+        assertFalse(raftBulkAgentHasOnlyRebuildableSettings(piSdkAgent))
+        assertFalse(raftBulkAgentHasOnlyRebuildableSettings(piSdkWithoutConfig))
+
+        val plan =
+            planRaftBulkModelChange(
+                agents =
+                    listOf(
+                        RaftBulkPlanAgent(piSdkAgent, running = true),
+                        RaftBulkPlanAgent(piSdkWithoutConfig, running = false),
+                    ),
+                target = RaftBulkModelTarget(runtime = "claude", model = "opus", reasoningEffort = null),
+            )
+        assertEquals(0, plan.applyCount)
+        assertEquals(0, plan.restartCount)
+        assertEquals(0, plan.runningChangeCount)
+        assertEquals(
+            listOf(
+                RaftBulkPlanRow.Skip("a-pi-sdk", RaftBulkSkipReason.CustomSettings),
+                RaftBulkPlanRow.Skip("a-pi-sdk-legacy", RaftBulkSkipReason.CustomSettings),
+            ),
+            plan.rows,
+        )
+    }
 }

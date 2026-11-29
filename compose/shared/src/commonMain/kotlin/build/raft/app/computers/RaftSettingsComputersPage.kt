@@ -31,6 +31,7 @@ import build.raft.app.data.ComputerProcJobStopResult
 import build.raft.app.data.ComputerReadinessEntry
 import build.raft.app.data.ComputerRuntimeRescanResult
 import build.raft.app.data.DataResult
+import build.raft.app.data.isRuntimeDeprecatedOnServer
 import build.raft.app.data.NetworkComputerHandoverRepository
 import build.raft.app.data.RaftAgentCreateEntry
 import build.raft.app.data.RaftRackUsageLinesMemory
@@ -2655,7 +2656,7 @@ private fun RaftComputerRackOtherRuntimes(runtimeIds: List<String>, runtimeCatal
         runtimeIds.forEach { runtimeId ->
             val entry = runtimeCatalog.entry(runtimeId)
             val name = entry?.displayName ?: raftAgentRuntimeDisplayName(runtimeId)
-            val suffix = if (entry?.deprecated == true) deprecated else ""
+            val suffix = if (isRuntimeDeprecatedOnServer(runtimeId, runtimeCatalog)) deprecated else ""
             Row(item, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 RaftRuntimeMark(runtimeId, color = hint)
                 RaftText(name + suffix, style = RaftTheme.typography.footnote, color = hint, maxLines = 1)

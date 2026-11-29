@@ -31,6 +31,7 @@ class AgentRuntimeRetiredTest {
             assertTrue(info != null && info.deprecated, "expected deprecated catalog row for $retiredId")
         }
         assertFalse(isRuntimeRetired("kimi-sdk"))
+        assertFalse(isRuntimeRetired("pi-sdk"))
         assertFalse(isRuntimeRetired("claude"))
         assertFalse(isRuntimeRetired("antigravity"))
         assertFalse(isRuntimeRetired(null))
@@ -41,6 +42,7 @@ class AgentRuntimeRetiredTest {
         RETIRED_RUNTIME_IDS.forEach { retiredId ->
             assertFalse(retiredId in creatableIds, "creatable runtimes must hide $retiredId")
         }
+        assertFalse("pi-sdk" in creatableIds, "pi-sdk stays hidden from new-agent selectors pre-Phase-3")
         assertTrue("kimi-sdk" in creatableIds)
         assertTrue("antigravity" in creatableIds)
     }

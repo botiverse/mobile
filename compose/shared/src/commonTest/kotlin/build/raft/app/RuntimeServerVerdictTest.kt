@@ -312,4 +312,57 @@ class RuntimeServerVerdictTest {
         assertTrue(copilot.deprecated)
         assertEquals(RuntimePickerSuffix.None, copilot.suffix)
     }
+
+    @Test
+    fun existingPiSdkAgentSuppressesDeprecationAndDuplicatePiRowAcrossPreAndPost17403Servers() {
+        // Pre-#17403 server (prod v1.45.0) emits admissionReason="deprecated" on pi-sdk and also
+        // includes the "pi" row. Mobile suppresses both the deprecated flag and duplicate "pi" row.
+        val pre17403 = existingRows(current = "pi-sdk", installed = setOf("claude", "pi", "pi-sdk"))
+        assertEquals("deprecated", pre17403.currentRow("pi-sdk")?.admissionReason)
+        assertFalse(runtimeDeprecatedForAgent("pi-sdk", pre17403, serverId = null))
+        assertFalse(runtimeDeprecatedForAgent("pi-sdk", pre17403, serverId = null, catalogDeprecated = { true }))
+        assertFalse(runtimeDeprecatedForAgent("pi-sdk", rows = null, serverId = null))
+
+        val pre17403Picker =
+            runtimePickerRows(
+                catalog = BundledRuntimeCatalog,
+                machineRuntimeIds = listOf("claude", "pi", "pi-sdk"),
+                selectedRuntimeId = "pi-sdk",
+                showAll = true,
+                currentRuntimeId = "pi-sdk",
+                options = pre17403.options
+            )
+        val prePiSdk = pre17403Picker.rows.single { it.id == "pi-sdk" }
+        assertEquals(RuntimePickerGroup.Current, prePiSdk.group)
+        assertEquals("Pi", prePiSdk.name)
+        assertTrue(prePiSdk.enabled)
+        assertFalse(prePiSdk.deprecated)
+        assertTrue(pre17403Picker.rows.none { it.id == "pi" })
+
+        // Post-#17403 server emits admissionReason=null and omits "pi".
+        val post17403Options =
+            pre17403.options
+                .filterNot { it.runtimeId == "pi" }
+                .map { if (it.runtimeId == "pi-sdk") it.copy(admissionReason = null) else it }
+        val post17403 = pre17403.copy(options = post17403Options)
+        assertFalse(runtimeDeprecatedForAgent("pi-sdk", post17403, serverId = null))
+        val post17403Picker =
+            runtimePickerRows(
+                catalog = BundledRuntimeCatalog,
+                machineRuntimeIds = listOf("claude", "pi", "pi-sdk"),
+                selectedRuntimeId = "pi-sdk",
+                showAll = true,
+                currentRuntimeId = "pi-sdk",
+                options = post17403.options
+            )
+        val postPiSdk = post17403Picker.rows.single { it.id == "pi-sdk" }
+        assertEquals(RuntimePickerGroup.Current, postPiSdk.group)
+        assertEquals("Pi", postPiSdk.name)
+        assertFalse(postPiSdk.deprecated)
+        assertTrue(post17403Picker.rows.none { it.id == "pi" })
+
+        // Truly deprecated runtimes keep deprecated=true.
+        val copilotRows = existingRows(current = "copilot", installed = setOf("claude", "copilot"))
+        assertTrue(runtimeDeprecatedForAgent("copilot", copilotRows, serverId = null))
+    }
 }

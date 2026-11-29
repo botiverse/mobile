@@ -54,6 +54,14 @@ class MembersReasoningEffortLabelTest {
             Res.string.members_agent_reasoning_effort.format(Res.string.member_label_default.desc()),
             member(AgentReasoningSetting("claude", null)).membersAgentReasoningEffortLine(),
         )
+        assertEquals(
+            Res.string.agent_create_reasoning_off.desc(),
+            member(AgentReasoningSetting("pi-sdk", "off")).membersAgentReasoningEffortLabel(),
+        )
+        assertEquals(
+            Res.string.members_agent_reasoning_effort.format(Res.string.member_label_default.desc()),
+            member(AgentReasoningSetting("pi-sdk", null)).membersAgentReasoningEffortLine(),
+        )
         // None for an App's identity, a runtime that takes no effort, a row without the facts, a person.
         val none =
             listOf(

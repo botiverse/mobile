@@ -54,11 +54,11 @@ class AgentRuntimeConfigTest {
         assertEquals(
             listOf(
                 "claude", "codex", "grok", "builtin", "antigravity", "kimi-sdk",
-                "kimi", "copilot", "cursor", "gemini", "opencode", "pi", "qwen", "qoder", "dsh"
+                "kimi", "copilot", "cursor", "gemini", "opencode", "pi", "pi-sdk", "qwen", "qoder", "dsh"
             ),
             ids
         )
-        assertEquals(setOf("kimi", "gemini", "copilot"), RUNTIMES.filter { it.deprecated }.map { it.id }.toSet())
+        assertEquals(setOf("kimi", "gemini", "copilot", "pi-sdk"), RUNTIMES.filter { it.deprecated }.map { it.id }.toSet())
         assertEquals(setOf("antigravity", "qwen", "qoder", "dsh"), RUNTIMES.filter { it.experimental }.map { it.id }.toSet())
         assertEquals("DeepSeek Harness", getRuntimeDisplayName("dsh"))
         assertEquals("Cursor", getRuntimeDisplayName("cursor"))
@@ -67,6 +67,46 @@ class AgentRuntimeConfigTest {
         assertTrue(supportsRuntimeReasoningEffort("dsh"))
         assertFalse(runtimeOffersUndeclaredReasoningEfforts("dsh"))
         assertEquals("Kimi CLI", RUNTIMES.single { it.id == "kimi" }.displayName)
+    }
+
+    @Test
+    fun piSdkIsDeprecatedInCatalogButSuppressedFromUserFacingDeprecationUi() {
+        val piSdk = RUNTIMES.single { it.id == "pi-sdk" }
+        assertEquals("Pi", piSdk.displayName)
+        assertEquals("PS", piSdk.abbreviation)
+        assertEquals("", piSdk.binary)
+        assertTrue(piSdk.supported)
+        assertTrue(piSdk.deprecated)
+        assertEquals("Pi", getRuntimeDisplayName("pi-sdk"))
+
+        // Pre-Phase-3 (slock #17403): pi-sdk stays deprecated in RUNTIMES so new/switch selectors
+        // hide it, while isRuntimeShownAsDeprecated suppresses user-facing deprecation UI.
+        assertTrue(isRuntimeDeprecated("pi-sdk"))
+        assertTrue(isRuntimeDeprecated(" pi-sdk "))
+        assertFalse(isRuntimeShownAsDeprecated("pi-sdk"))
+        assertFalse(isRuntimeShownAsDeprecated(" pi-sdk "))
+
+        for (deprecatedId in listOf("kimi", "gemini", "copilot")) {
+            assertTrue(isRuntimeDeprecated(deprecatedId), deprecatedId)
+            assertTrue(isRuntimeShownAsDeprecated(deprecatedId), deprecatedId)
+        }
+        for (activeId in listOf("pi", "claude", "codex", "unknown")) {
+            assertFalse(isRuntimeDeprecated(activeId), activeId)
+            assertFalse(isRuntimeShownAsDeprecated(activeId), activeId)
+        }
+
+        // Reasoning effort, default model, and controlled env scrub keys match pi (slock #17358/#17403).
+        assertTrue("pi-sdk" in REASONING_EFFORT_RUNTIMES)
+        assertTrue(supportsRuntimeReasoningEffort("pi-sdk"))
+        assertEquals("default", getDefaultModel("pi-sdk"))
+        assertEquals("Configured Default / Auto", getModelLabel("pi-sdk", "default"))
+        assertTrue(isControlledRuntimeEnvKey("pi-sdk", "DEEPSEEK_API_KEY"))
+        assertTrue(isControlledRuntimeEnvKey("pi-sdk", "deepseek_api_key"))
+        assertFalse(isControlledRuntimeEnvKey("pi-sdk", "OPENAI_API_KEY"))
+        assertEquals(
+            mapOf("HTTP_PROXY" to "http://proxy:8080"),
+            stripControlledRuntimeEnvVars("pi-sdk", mapOf("DEEPSEEK_API_KEY" to "sk-1", "HTTP_PROXY" to "http://proxy:8080"))
+        )
     }
 
     @Test
@@ -80,7 +120,7 @@ class AgentRuntimeConfigTest {
     fun theModelTableMirrorsSlockStaging() {
         // slock packages/shared/src/index.ts RUNTIME_MODELS at origin/staging 0b369d1aef.
         assertEquals(
-            listOf("external", "builtin", "claude", "codex", "grok", "antigravity", "copilot", "cursor", "gemini", "opencode", "pi", "kimi", "kimi-sdk"),
+            listOf("external", "builtin", "claude", "codex", "grok", "antigravity", "copilot", "cursor", "gemini", "opencode", "pi", "pi-sdk", "kimi", "kimi-sdk"),
             RUNTIME_MODELS.keys.toList()
         )
         // Defaults (the first row): none of these falls through to Claude's "sonnet" any more.

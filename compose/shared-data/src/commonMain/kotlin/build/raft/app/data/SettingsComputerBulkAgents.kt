@@ -28,7 +28,7 @@ import kotlinx.serialization.json.put
  */
 
 /** Runtimes whose model list depends on per-agent provider state (web `BULK_UNSUPPORTED_RUNTIMES`). */
-private val RAFT_BULK_UNSUPPORTED_RUNTIMES = setOf("builtin", "pi", "kimi-sdk")
+private val RAFT_BULK_UNSUPPORTED_RUNTIMES = setOf("builtin", "pi", "pi-sdk", "kimi-sdk")
 
 fun isRaftBulkModelSelectableRuntime(runtime: String): Boolean = runtime !in RAFT_BULK_UNSUPPORTED_RUNTIMES
 
