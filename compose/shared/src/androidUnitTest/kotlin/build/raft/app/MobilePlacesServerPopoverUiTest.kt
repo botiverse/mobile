@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -18,8 +19,10 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -35,9 +38,6 @@ import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.RaftMobileBuiltInPlaceIds
 import build.raft.app.data.RaftRailPlace
-import build.raft.app.iconName
-import build.raft.app.members.iconName
-import build.raft.app.settings.iconName
 import build.raft.app.shell.AppShellPhoneDefaultPlaceTabs
 import build.raft.app.shell.AppShellServerTabKey
 import build.raft.app.shell.MOBILE_RECENTLY_USED_MAX_ENTRIES
@@ -52,11 +52,10 @@ import build.raft.app.shell.RaftServerMenuAnchor
 import build.raft.app.shell.RaftServerMenuEntry
 import build.raft.app.shell.RaftServerMenuMobilePlacesConfig
 import build.raft.app.shell.RaftServerMenuModel
+import build.raft.app.shell.RaftServerMenuPick
 import build.raft.app.shell.appShellDynamicPhoneTabKeys
 import build.raft.app.shell.appShellMobileServerMenuEntries
-import build.raft.app.shell.appShellPhoneMaxPlaceTabs
 import build.raft.app.shell.raftServerMenuEntriesFor
-import build.raft.app.thread.key
 import build.raft.designsystem.components.RaftMobileNavServerPopoverState
 import coil3.annotation.ExperimentalCoilApi
 import coil3.asImage
@@ -66,6 +65,7 @@ import coil3.compose.LocalAsyncImagePreviewHandler
 import coil3.compose.asPainter
 import coil3.request.ErrorResult
 import coil3.request.SuccessResult
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -96,7 +96,7 @@ class MobilePlacesServerPopoverUiTest {
         )
 
     @Test
-    fun normalViewShowsRecentlyUsedAndMoreHeaderAndHandlesPickAndEmptyOmission() =
+    fun v9LayoutShowsActionRowsInOrderOmitsMoreHeaderAndSettingsFromGridAndLongPressEntersEdit() =
         runRobolectricComposeUiTest {
             var recentItems by mutableStateOf<List<MobileRecentlyUsedEntry>>(
                 listOf(
@@ -110,6 +110,7 @@ class MobilePlacesServerPopoverUiTest {
                 ),
             )
             val pickedRecent = mutableListOf<MobileRecentlyUsedEntry>()
+            val pickedMenu = mutableListOf<RaftServerMenuPick>()
             val state = RaftMobileNavServerPopoverState().apply { show() }
             val places = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn)
             val tabKeys =
@@ -118,9 +119,11 @@ class MobilePlacesServerPopoverUiTest {
                     mobilePlaces = places,
                     artifactsEnabled = true,
                     isGuest = false,
-                    maxPlaceTabs = appShellPhoneMaxPlaceTabs(),
+                    maxPlaceTabs = AppShellPhoneDefaultPlaceTabs,
                 )
             val entries = appShellMobileServerMenuEntries(places, tabKeys, wide = false, guest = false, artifacts = true)
+            val modelWithSettingsAttention =
+                model.copy(attentionEntries = setOf(RaftServerMenuEntry.Computers, RaftServerMenuEntry.Settings))
 
             setContent {
                 val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
@@ -128,13 +131,13 @@ class MobilePlacesServerPopoverUiTest {
                     RaftDesignSystemTheme {
                         Box(Modifier.fillMaxSize()) {
                             RaftAppServerMenuOverlay(
-                                model = model,
+                                model = modelWithSettingsAttention,
                                 state = state,
                                 anchor = RaftServerMenuAnchor.BottomBar,
-                                onPick = {},
+                                onPick = { pickedMenu += it },
                                 prefersChineseCommunity = false,
                                 onCreateServerClick = {},
-                                onInviteHumanClick = null,
+                                onInviteHumanClick = {},
                                 screenHeight = 844.dp,
                                 entries = entries,
                                 mobilePlacesConfig =
@@ -163,28 +166,70 @@ class MobilePlacesServerPopoverUiTest {
                 onNodeWithTag(RaftMobilePlacesPopoverTags.SERVER_LIST, useUnmergedTree = true)
                     .assertIsDisplayed()
                     .getUnclippedBoundsInRoot()
-            val moreHeaderBounds =
-                onNodeWithTag(RaftMobilePlacesPopoverTags.MORE_HEADER, useUnmergedTree = true)
+            val actionGroupBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.ACTION_GROUP, useUnmergedTree = true)
                     .assertIsDisplayed()
                     .getUnclippedBoundsInRoot()
+            val placesGridBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.PLACES_GRID, useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+
             assertTrue(
                 recentBounds.bottom < serverListBounds.top,
-                "Expected Recently used section at the top above the server list (with a divider between), got recent=$recentBounds serverList=$serverListBounds",
+                "Expected Recently used section at the top above the server list, got recent=$recentBounds serverList=$serverListBounds",
             )
             assertTrue(
                 serverListBounds.top - recentBounds.bottom <= 2.dp,
                 "Expected only the hairline divider between Recently used and server list, got gap=${serverListBounds.top - recentBounds.bottom}",
             )
             assertTrue(
-                serverListBounds.bottom < moreHeaderBounds.top,
-                "Expected server list above the More section, got serverList=$serverListBounds moreHeader=$moreHeaderBounds",
+                serverListBounds.bottom < actionGroupBounds.top,
+                "Expected server list above action rows, got serverList=$serverListBounds actionGroup=$actionGroupBounds",
             )
-            onNodeWithText("Q4 Design Spec").assertIsDisplayed()
-            onNodeWithText("Stamp").assertIsDisplayed()
-            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_BUTTON).assertIsDisplayed()
+            assertTrue(
+                actionGroupBounds.bottom < placesGridBounds.top,
+                "Expected action rows above places grid, got actionGroup=$actionGroupBounds placesGrid=$placesGridBounds",
+            )
+
+            // No "More" header above the places grid in v9.
+            assertEquals(0, onAllNodesWithText("More", useUnmergedTree = true).fetchSemanticsNodes().size)
+
+            // Action rows appear in exact v9 order: Switch/create -> Invite human -> Edit navigation bar -> Settings.
+            val switchBounds = onNodeWithText("Switch or create server").assertIsDisplayed().getUnclippedBoundsInRoot()
+            val inviteBounds = onNodeWithText("Invite human").assertIsDisplayed().getUnclippedBoundsInRoot()
+            val editRowBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_BUTTON, useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+            val settingsRowBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.SETTINGS_ACTION_ROW, useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+            assertTrue(switchBounds.bottom <= inviteBounds.top, "Switch/create must precede Invite human")
+            assertTrue(inviteBounds.bottom <= editRowBounds.top, "Invite human must precede Edit navigation bar")
+            assertTrue(editRowBounds.bottom <= settingsRowBounds.top, "Edit navigation bar must precede Settings")
+            assertTrue(
+                settingsRowBounds.bottom <= actionGroupBounds.bottom + 1.dp && settingsRowBounds.bottom < placesGridBounds.top,
+                "Settings must live inside action rows above the places grid, not inside the grid",
+            )
+
+            // Settings appears exactly once (only in action rows, never duplicated in the places grid) and keeps its attention dot.
+            assertEquals(1, onAllNodesWithText("Settings", useUnmergedTree = true).fetchSemanticsNodes().size)
+            assertTrue(
+                onAllNodesWithContentDescription("Needs attention", useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty(),
+                "Expected attention dot indicator on Settings action row",
+            )
+
+            // Tapping Settings action row opens Settings.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.SETTINGS_ACTION_ROW, useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(listOf<RaftServerMenuPick>(RaftServerMenuPick.Page(RaftServerMenuEntry.Settings)), pickedMenu)
 
             // Tapping a recently used Artifact picks it and dismisses the popover.
-            onNodeWithText("Q4 Design Spec").performClick()
+            onNodeWithText("Q4 Design Spec").assertIsDisplayed().performClick()
             waitForIdle()
             assertEquals(listOf("artifact:art-1"), pickedRecent.map { it.placeKey })
             assertFalse(state.open)
@@ -203,23 +248,20 @@ class MobilePlacesServerPopoverUiTest {
                 onNodeWithTag(RaftMobilePlacesPopoverTags.SERVER_LIST, useUnmergedTree = true)
                     .assertIsDisplayed()
                     .getUnclippedBoundsInRoot()
-            val emptyMoreHeaderBounds =
-                onNodeWithTag(RaftMobilePlacesPopoverTags.MORE_HEADER, useUnmergedTree = true)
-                    .assertIsDisplayed()
-                    .getUnclippedBoundsInRoot()
-            assertTrue(
-                emptyServerListBounds.bottom < emptyMoreHeaderBounds.top,
-                "Expected server list above More when Recently used is empty, got serverList=$emptyServerListBounds moreHeader=$emptyMoreHeaderBounds",
-            )
             assertEquals(
                 serverListBounds.height,
                 emptyServerListBounds.height,
                 "Expected server list height to remain unchanged when Recently used is omitted",
             )
+
+            // Long-pressing any place tile in the places grid still enters Edit navigation bar mode.
+            onNodeWithContentDescription("Artifacts").performTouchInput { longClick() }
+            waitForIdle()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_SURFACE, useUnmergedTree = true).assertIsDisplayed()
         }
 
     @Test
-    fun editModeHandlesMinusPlusResetDoneAndKeepsSettingsStatic() =
+    fun editModeShrinksDownToOneWithoutBackfillDisablesMinusAtOneAndOmitsSettingsTile() =
         runRobolectricComposeUiTest {
             var places by mutableStateOf(RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn))
             var placeTabCount by mutableStateOf(AppShellPhoneDefaultPlaceTabs)
@@ -280,51 +322,65 @@ class MobilePlacesServerPopoverUiTest {
             }
 
             waitForIdle()
-            // Enter Edit mode via More header Edit button: defaults to 4 places (+ Server = 5 tabs) on Android too.
-            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_BUTTON).performClick()
+            // Enter Edit mode via "Edit navigation bar" action row.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_BUTTON, useUnmergedTree = true).performClick()
             waitForIdle()
             onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_SURFACE, useUnmergedTree = true).assertIsDisplayed()
-            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_SETTINGS_TILE).assertIsDisplayed()
+            // Settings is no longer in the Edit navigation bar grid at all.
+            assertEquals(0, onAllNodesWithText("Settings", useUnmergedTree = true).fetchSemanticsNodes().size)
             onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("artifacts"), useUnmergedTree = true).assertIsDisplayed()
-            assertEquals(0, onAllNodesWithTag(RaftMobilePlacesPopoverTags.removeBadge("settings")).fetchSemanticsNodes().size)
-            assertEquals(0, onAllNodesWithTag(RaftMobilePlacesPopoverTags.addBadge("settings")).fetchSemanticsNodes().size)
 
-            // Tap − on Home ("chat") at default 4 tabs: moves chat to More[0], promotes artifacts into slot 4.
-            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("chat")).assertIsEnabled().performClick()
+            // Tap − on Home ("chat") at default 4 tabs: moves chat to front of More and shrinks to 3 (NO backfill!).
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("chat"), useUnmergedTree = true)
+                .assertIsEnabled()
+                .performClick()
             waitForIdle()
-            assertEquals(4, placeTabCount)
+            assertEquals(3, placeTabCount)
             assertEquals(
-                listOf("activity", "tasks", "search", "artifacts", "chat", "members", "computers", "apps"),
+                listOf("activity", "tasks", "search", "chat", "artifacts", "members", "computers", "apps"),
                 savedOrders.last(),
             )
-            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("artifacts"), useUnmergedTree = true).assertIsDisplayed()
             onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("chat"), useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("artifacts"), useUnmergedTree = true).assertIsDisplayed()
 
-            // Tap + on Computers on Android: manually expands Tab bar from 4 -> 5 places (+ Server = 6 total).
-            onNodeWithTag(RaftMobilePlacesPopoverTags.addBadge("computers")).performClick()
+            // Shrink 3 -> 2 -> 1 without auto-backfill.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("search"), useUnmergedTree = true)
+                .assertIsEnabled()
+                .performClick()
             waitForIdle()
-            assertEquals(5, placeTabCount)
+            assertEquals(2, placeTabCount)
+
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("activity"), useUnmergedTree = true)
+                .assertIsEnabled()
+                .performClick()
+            waitForIdle()
+            assertEquals(1, placeTabCount)
             assertEquals(
-                listOf("activity", "tasks", "search", "artifacts", "computers", "chat", "members", "apps"),
+                listOf("tasks", "activity", "search", "chat", "artifacts", "members", "computers", "apps"),
                 savedOrders.last(),
             )
-            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("computers"), useUnmergedTree = true).assertIsDisplayed()
-            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("artifacts"), useUnmergedTree = true).assertIsDisplayed()
+            // At 1 tab remaining, − is disabled so at least 1 place always stays on the tab bar.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("tasks"), useUnmergedTree = true).assertIsNotEnabled()
 
-            // Tap − on Computers while at 5 tabs: shrinks Tab bar back from 5 -> 4 places (+ Server = 5 total).
-            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("computers")).assertIsEnabled().performClick()
+            // Tapping + grows tab bar back cleanly without unexpected jumps: 1 -> 2 -> 3 -> 4 -> 5 (Android max).
+            onNodeWithTag(RaftMobilePlacesPopoverTags.addBadge("chat"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(2, placeTabCount)
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("tasks"), useUnmergedTree = true).assertIsEnabled()
+
+            onNodeWithTag(RaftMobilePlacesPopoverTags.addBadge("activity"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(3, placeTabCount)
+
+            onNodeWithTag(RaftMobilePlacesPopoverTags.addBadge("search"), useUnmergedTree = true).performClick()
             waitForIdle()
             assertEquals(4, placeTabCount)
-            assertEquals(
-                listOf("activity", "tasks", "search", "artifacts", "computers", "chat", "members", "apps"),
-                savedOrders.last(),
-            )
-            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("computers"), useUnmergedTree = true).assertIsDisplayed()
 
-            // Expand again, then tap Reset: restores both default order and default 4 place tabs.
-            onNodeWithTag(RaftMobilePlacesPopoverTags.addBadge("computers")).performClick()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.addBadge("computers"), useUnmergedTree = true).performClick()
             waitForIdle()
             assertEquals(5, placeTabCount)
+
+            // Tap Reset: restores both default order and default 4 place tabs.
             onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_RESET_BUTTON).performClick()
             waitForIdle()
             assertEquals(1, resetCount)
@@ -332,7 +388,7 @@ class MobilePlacesServerPopoverUiTest {
             onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("chat"), useUnmergedTree = true).assertIsDisplayed()
             onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("artifacts"), useUnmergedTree = true).assertIsDisplayed()
 
-            // Tap Done: returns to normal popover view while keeping popover open.
+            // Tap Done: returns to normal v9 popover view while keeping popover open.
             onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_DONE_BUTTON).performClick()
             waitForIdle()
             assertTrue(state.open)
@@ -342,11 +398,193 @@ class MobilePlacesServerPopoverUiTest {
                     .fetchSemanticsNodes()
                     .size,
             )
-            onNodeWithTag(RaftMobilePlacesPopoverTags.MORE_HEADER, useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.PLACES_GRID, useUnmergedTree = true).assertIsDisplayed()
         }
 
     @Test
-    fun serverListCapsAtFiveRowsLeavingRoomForRecentlyUsedAndMore() =
+    fun editModeDragShowsLiveInsertionReflowHandlesCrossSectionCancelAndMinOneRefusal() =
+        runRobolectricComposeUiTest {
+            var places by mutableStateOf(RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn))
+            var placeTabCount by mutableStateOf(AppShellPhoneDefaultPlaceTabs)
+            val savedOrders = mutableListOf<List<String>>()
+            val state = RaftMobileNavServerPopoverState().apply { show() }
+
+            setContent {
+                val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+                val tabKeys =
+                    appShellDynamicPhoneTabKeys(
+                        enabled = true,
+                        mobilePlaces = places,
+                        artifactsEnabled = true,
+                        isGuest = false,
+                        maxPlaceTabs = placeTabCount,
+                    )
+                val entries = appShellMobileServerMenuEntries(places, tabKeys, wide = false, guest = false, artifacts = true)
+                CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                    RaftDesignSystemTheme {
+                        Box(Modifier.fillMaxSize()) {
+                            RaftAppServerMenuOverlay(
+                                model = model,
+                                state = state,
+                                anchor = RaftServerMenuAnchor.BottomBar,
+                                onPick = {},
+                                prefersChineseCommunity = false,
+                                onCreateServerClick = {},
+                                onInviteHumanClick = null,
+                                screenHeight = 844.dp,
+                                entries = entries,
+                                mobilePlacesConfig =
+                                    RaftServerMenuMobilePlacesConfig(
+                                        mobilePlaces = places,
+                                        artifactsEnabled = true,
+                                        isGuest = false,
+                                        recentlyUsed = emptyList(),
+                                        resolveAppIconUrl = { it },
+                                        tabBarPlaceCount = placeTabCount,
+                                        initialEditMode = true,
+                                        onPickRecent = {},
+                                        onSaveOrder = { next ->
+                                            savedOrders += next
+                                            places = next.map(RaftRailPlace::builtIn)
+                                        },
+                                        onSaveTabCount = { nextCount ->
+                                            placeTabCount = nextCount
+                                        },
+                                        onResetToDefault = {},
+                                    ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            waitForIdle()
+            val chatStartBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("chat"), useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+            val tasksStartBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("tasks"), useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+
+            // 1. Within TabBar live reflow: drag "chat" (slot 0) to "tasks" (slot 2) without lifting yet.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("chat"), useUnmergedTree = true)
+                .performTouchInput {
+                    down(center)
+                    val totalDx = (tasksStartBounds.left - chatStartBounds.left).toPx()
+                    moveBy(Offset(12.dp.toPx(), 0f))
+                    moveBy(Offset(totalDx - 12.dp.toPx(), 0f))
+                }
+            waitForIdle()
+
+            // While still held: floating overlay & dashed placeholder are shown, and sibling "activity" slid left to slot 0!
+            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_DRAG_OVERLAY, useUnmergedTree = true).assertIsDisplayed()
+            val placeholderBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_DROP_PLACEHOLDER, useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .getUnclippedBoundsInRoot()
+            val activityDuringDrag =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("activity"), useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+            assertTrue(
+                abs((activityDuringDrag.left - chatStartBounds.left).value) <= 3f,
+                "Expected sibling activity to slide into chat's closed origin slot during drag, got activity=$activityDuringDrag chatStart=$chatStartBounds",
+            )
+            assertTrue(
+                abs((placeholderBounds.left - tasksStartBounds.left).value) <= 3f,
+                "Expected dashed placeholder to open at hovered slot 2, got placeholder=$placeholderBounds tasksStart=$tasksStartBounds",
+            )
+
+            // Release -> commits into exact vacated slot and clears placeholder & overlay.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("chat"), useUnmergedTree = true)
+                .performTouchInput { up() }
+            waitForIdle()
+            assertEquals(
+                listOf("activity", "tasks", "chat", "search", "artifacts", "members", "computers", "apps"),
+                savedOrders.last(),
+            )
+            assertEquals(0, onAllNodesWithTag(RaftMobilePlacesPopoverTags.EDIT_DROP_PLACEHOLDER, useUnmergedTree = true).fetchSemanticsNodes().size)
+            assertEquals(0, onAllNodesWithTag(RaftMobilePlacesPopoverTags.EDIT_DRAG_OVERLAY, useUnmergedTree = true).fetchSemanticsNodes().size)
+
+            // 2. Drag outside cancel: dragging far outside and releasing restores original order without committing.
+            val commitsBeforeCancel = savedOrders.size
+            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("activity"), useUnmergedTree = true)
+                .performTouchInput {
+                    down(center)
+                    moveBy(Offset(0f, (-16).dp.toPx()))
+                    moveBy(Offset(0f, (-220).dp.toPx()))
+                    up()
+                }
+            waitForIdle()
+            assertEquals(commitsBeforeCancel, savedOrders.size)
+
+            // 3. Cross-section TabBar -> More drag: shrinks TabBar 4 -> 3 without auto-backfill.
+            val searchBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("search"), useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+            val artifactsBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("artifacts"), useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("search"), useUnmergedTree = true)
+                .performTouchInput {
+                    down(center)
+                    val dx = (artifactsBounds.left - searchBounds.left).toPx()
+                    val dy = (artifactsBounds.top - searchBounds.top).toPx()
+                    moveBy(Offset(0f, 12.dp.toPx()))
+                    moveBy(Offset(dx, dy - 12.dp.toPx()))
+                    up()
+                }
+            waitForIdle()
+            assertEquals(3, placeTabCount)
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("search"), useUnmergedTree = true).assertIsDisplayed()
+
+            // 4. Cross-section More -> TabBar drag (< max): grows TabBar 3 -> 4.
+            val moreSearchBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("search"), useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+            val tabActivityBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("activity"), useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("search"), useUnmergedTree = true)
+                .performTouchInput {
+                    down(center)
+                    val dx = (tabActivityBounds.left - moreSearchBounds.left).toPx()
+                    val dy = (tabActivityBounds.top - moreSearchBounds.top).toPx()
+                    moveBy(Offset(0f, (-12).dp.toPx()))
+                    moveBy(Offset(dx, dy + 12.dp.toPx()))
+                    up()
+                }
+            waitForIdle()
+            assertEquals(4, placeTabCount)
+            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile("search"), useUnmergedTree = true).assertIsDisplayed()
+
+            // 5. Min-1 refusal drag: shrink to 1 tab, then drag sole tab down to More -> refused (stays 1 tab).
+            placeTabCount = 1
+            waitForIdle()
+            val soleTabId = savedOrders.last().first()
+            val commitsBeforeRefusal = savedOrders.size
+            val soleBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile(soleTabId), useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+            val moreGridBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_MORE_GRID, useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.tabTile(soleTabId), useUnmergedTree = true)
+                .performTouchInput {
+                    down(center)
+                    val dy = (moreGridBounds.top - soleBounds.top + 20.dp).toPx()
+                    moveBy(Offset(0f, 12.dp.toPx()))
+                    moveBy(Offset(0f, dy - 12.dp.toPx()))
+                    up()
+                }
+            waitForIdle()
+            assertEquals(1, placeTabCount)
+            assertEquals(commitsBeforeRefusal, savedOrders.size)
+        }
+
+    @Test
+    fun serverListCapsAtFiveRowsLeavingRoomForRecentlyUsedActionsAndPlacesGrid() =
         runRobolectricComposeUiTest {
             val manyServers =
                 (1..12).map { index ->
@@ -419,8 +657,8 @@ class MobilePlacesServerPopoverUiTest {
                 onNodeWithTag(RaftMobilePlacesPopoverTags.SERVER_LIST, useUnmergedTree = true)
                     .assertIsDisplayed()
                     .getUnclippedBoundsInRoot()
-            val moreHeaderBounds =
-                onNodeWithTag(RaftMobilePlacesPopoverTags.MORE_HEADER, useUnmergedTree = true)
+            val placesGridBounds =
+                onNodeWithTag(RaftMobilePlacesPopoverTags.PLACES_GRID, useUnmergedTree = true)
                     .assertIsDisplayed()
                     .getUnclippedBoundsInRoot()
             val listHeight = serverListBounds.height
@@ -433,8 +671,8 @@ class MobilePlacesServerPopoverUiTest {
                 "Expected Recently used section above the 5-row capped server list, got recent=$recentBounds serverList=$serverListBounds",
             )
             assertTrue(
-                serverListBounds.bottom < moreHeaderBounds.top,
-                "Expected server list above More header, got serverList=$serverListBounds moreHeader=$moreHeaderBounds",
+                serverListBounds.bottom < placesGridBounds.top,
+                "Expected server list above places grid, got serverList=$serverListBounds placesGrid=$placesGridBounds",
             )
         }
 
@@ -505,22 +743,23 @@ class MobilePlacesServerPopoverUiTest {
         }
 
     @Test
-    fun guestWithoutArtifactsDisablesRemoveButtonInEditMode() =
+    fun guestWithoutArtifactsCanShrinkDownToOneAndDisablesRemoveOnlyAtOne() =
         runRobolectricComposeUiTest {
-            val places = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn)
+            var places by mutableStateOf(RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn))
+            var placeTabCount by mutableStateOf(AppShellPhoneDefaultPlaceTabs)
             val state = RaftMobileNavServerPopoverState().apply { show() }
-            val tabKeys =
-                appShellDynamicPhoneTabKeys(
-                    enabled = true,
-                    mobilePlaces = places,
-                    artifactsEnabled = false,
-                    isGuest = true,
-                    maxPlaceTabs = appShellPhoneMaxPlaceTabs(),
-                )
-            val entries = appShellMobileServerMenuEntries(places, tabKeys, wide = false, guest = true, artifacts = false)
 
             setContent {
                 val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+                val tabKeys =
+                    appShellDynamicPhoneTabKeys(
+                        enabled = true,
+                        mobilePlaces = places,
+                        artifactsEnabled = false,
+                        isGuest = true,
+                        maxPlaceTabs = placeTabCount,
+                    )
+                val entries = appShellMobileServerMenuEntries(places, tabKeys, wide = false, guest = true, artifacts = false)
                 CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
                     RaftDesignSystemTheme {
                         Box(Modifier.fillMaxSize()) {
@@ -541,9 +780,11 @@ class MobilePlacesServerPopoverUiTest {
                                         isGuest = true,
                                         recentlyUsed = emptyList(),
                                         resolveAppIconUrl = { it },
+                                        tabBarPlaceCount = placeTabCount,
                                         initialEditMode = true,
                                         onPickRecent = {},
-                                        onSaveOrder = {},
+                                        onSaveOrder = { next -> places = next.map(RaftRailPlace::builtIn) },
+                                        onSaveTabCount = { nextCount -> placeTabCount = nextCount },
                                         onResetToDefault = {},
                                     ),
                             )
@@ -554,12 +795,24 @@ class MobilePlacesServerPopoverUiTest {
 
             waitForIdle()
             onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_SURFACE, useUnmergedTree = true).assertIsDisplayed()
-            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("chat")).assertIsNotEnabled()
-            onNodeWithTag(RaftMobilePlacesPopoverTags.EDIT_SETTINGS_TILE).assertIsDisplayed()
+            // Even with empty More initially, guest can shrink 4 -> 3 -> 2 -> 1.
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("search"), useUnmergedTree = true)
+                .assertIsEnabled()
+                .performClick()
+            waitForIdle()
+            assertEquals(3, placeTabCount)
+            onNodeWithTag(RaftMobilePlacesPopoverTags.moreTile("search"), useUnmergedTree = true).assertIsDisplayed()
+
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("tasks"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("activity"), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(1, placeTabCount)
+            onNodeWithTag(RaftMobilePlacesPopoverTags.removeBadge("chat"), useUnmergedTree = true).assertIsNotEnabled()
         }
 
     @Test
-    fun flagOffLeavesLegacyPopoverUnchanged() =
+    fun flagOffLeavesLegacyPopoverUnchangedWithSettingsInDestinationsGrid() =
         runRobolectricComposeUiTest {
             val state = RaftMobileNavServerPopoverState().apply { show() }
             val entries = raftServerMenuEntriesFor(model.entries, wide = false, guest = false, artifacts = true)
@@ -588,9 +841,13 @@ class MobilePlacesServerPopoverUiTest {
 
             waitForIdle()
             assertEquals(0, onAllNodesWithTag(RaftMobilePlacesPopoverTags.RECENTLY_USED_SECTION, useUnmergedTree = true).fetchSemanticsNodes().size)
-            assertEquals(0, onAllNodesWithTag(RaftMobilePlacesPopoverTags.MORE_HEADER, useUnmergedTree = true).fetchSemanticsNodes().size)
-            assertEquals(0, onAllNodesWithTag(RaftMobilePlacesPopoverTags.EDIT_BUTTON).fetchSemanticsNodes().size)
+            assertEquals(0, onAllNodesWithTag(RaftMobilePlacesPopoverTags.EDIT_BUTTON, useUnmergedTree = true).fetchSemanticsNodes().size)
+            assertEquals(0, onAllNodesWithTag(RaftMobilePlacesPopoverTags.SETTINGS_ACTION_ROW, useUnmergedTree = true).fetchSemanticsNodes().size)
+            assertEquals(0, onAllNodesWithTag(RaftMobilePlacesPopoverTags.PLACES_GRID, useUnmergedTree = true).fetchSemanticsNodes().size)
             assertEquals(0, onAllNodesWithTag(RaftMobilePlacesPopoverTags.EDIT_SURFACE, useUnmergedTree = true).fetchSemanticsNodes().size)
+            // Legacy Settings destination still renders in the bottom destinations grid.
+            onNodeWithContentDescription("Settings").assertIsDisplayed()
+            assertEquals(0, onAllNodesWithText("Edit navigation bar", useUnmergedTree = true).fetchSemanticsNodes().size)
         }
 
     @Test
@@ -832,9 +1089,9 @@ class MobilePlacesServerPopoverUiTest {
                 cappedListBounds.height <= 152.dp,
                 "Expected 10-item Recently used list to cap at 4 visible rows (~144dp), got ${cappedListBounds.height}",
             )
-            // Server list and More header remain cleanly visible below the capped Recently used section.
+            // Server list and places grid remain cleanly visible below the capped Recently used section.
             onNodeWithTag(RaftMobilePlacesPopoverTags.SERVER_LIST, useUnmergedTree = true).assertIsDisplayed()
-            onNodeWithTag(RaftMobilePlacesPopoverTags.MORE_HEADER, useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithTag(RaftMobilePlacesPopoverTags.PLACES_GRID, useUnmergedTree = true).assertIsDisplayed()
             onNodeWithText("External Link 1").assertIsDisplayed()
             assertEquals(
                 0,

@@ -4,9 +4,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import build.raft.app.data.RaftRailPlace
 import build.raft.app.data.mergeRaftMobilePlacesOrder
-import build.raft.app.get
 import build.raft.app.thread.key
-import kotlin.math.sqrt
+import kotlin.math.floor
 
 /** Which section of the in-popover Edit navigation bar surface a place belongs to. */
 internal enum class MobilePlacesEditSection {
@@ -14,29 +13,80 @@ internal enum class MobilePlacesEditSection {
     More,
 }
 
-/** Coordinates key for a single movable place slot inside Edit navigation bar mode (never Settings). */
-internal data class MobilePlacesSlotKey(
-    val section: MobilePlacesEditSection,
-    val index: Int,
-    val placeId: String,
-)
-
-/** Resolved drop destination for a dragged tile across Tab bar and More. */
+/** Resolved insertion slot for a dragged tile across Tab bar and More. */
 internal data class MobilePlacesDropTarget(
     val section: MobilePlacesEditSection,
     val index: Int,
 )
 
 /**
+ * Live insertion-reflow preview while dragging a place tile:
+ * - [state] is the re-ordered layout with the dragged item's origin slot closed and siblings
+ *   shifted into their target slots.
+ * - [placeholder] is the vacated dashed drop-placeholder slot where the dragged item will land.
+ * - [refused] is true when the hovered cross-section move violates an invariant (e.g. trying to
+ *   remove the last remaining tab bar place).
+ */
+internal data class MobilePlacesDragPreview(
+    val state: MobilePlacesEditState,
+    val placeholder: MobilePlacesDropTarget,
+    val refused: Boolean = false,
+)
+
+/**
+ * Deterministic grid geometry (in board-local pixels) for Edit navigation bar's Tab bar and More
+ * sections. Computed purely from layout container dimensions — never from animated tile offsets —
+ * so sliding siblings can never induce hit-test oscillation under a stationary pointer.
+ */
+internal data class MobilePlacesGridGeometry(
+    val contentLeftPx: Float,
+    val contentWidthPx: Float,
+    val tileHeightPx: Float,
+    val gapPx: Float,
+    val tabBarTopPx: Float,
+    val tabBarColumns: Int,
+    val moreTopPx: Float,
+    val moreColumns: Int,
+) {
+    fun columnsFor(section: MobilePlacesEditSection): Int =
+        (if (section == MobilePlacesEditSection.TabBar) tabBarColumns else moreColumns).coerceAtLeast(1)
+
+    fun cellWidthPx(section: MobilePlacesEditSection): Float {
+        val cols = columnsFor(section)
+        val free = (contentWidthPx - gapPx * (cols - 1)).coerceAtLeast(0f)
+        return free / cols
+    }
+
+    fun slotRect(section: MobilePlacesEditSection, index: Int): Rect {
+        val cols = columnsFor(section)
+        val clampedIndex = index.coerceAtLeast(0)
+        val cellWidth = cellWidthPx(section)
+        val col = clampedIndex % cols
+        val row = clampedIndex / cols
+        val left = contentLeftPx + col * (cellWidth + gapPx)
+        val sectionTop = if (section == MobilePlacesEditSection.TabBar) tabBarTopPx else moreTopPx
+        val top = sectionTop + row * (tileHeightPx + gapPx)
+        return Rect(left, top, left + cellWidth, top + tileHeightPx)
+    }
+}
+
+/** Number of rows needed to display [itemCount] items in [columns] columns (at least [minRows]). */
+internal fun mobilePlacesRowCount(itemCount: Int, columns: Int, minRows: Int = 1): Int {
+    val cols = columns.coerceAtLeast(1)
+    if (itemCount <= 0) return minRows.coerceAtLeast(1)
+    return maxOf(minRows.coerceAtLeast(1), (itemCount + cols - 1) / cols)
+}
+
+/**
  * Pure-Kotlin state & operations for the phone Server Tab Popover's in-place
- * "Edit navigation bar" mode (Kirby #415 v8 §7; server contract slock #16964).
+ * "Edit navigation bar" mode (Kirby #415 v9; server contract slock #16964).
  *
  * Server contract invariant:
  * `mobilePlaces` on `GET/PATCH /api/servers/:id/sidebar-order` is a single flat ordered list of
- * all places (no separate `tabCount` wire field). The first `min(maxTabBarCount, visible.size)`
- * visible built-in places populate the phone bottom tab bar (before the fixed Server tab), and the
- * remaining visible built-ins populate the More grid in the exact same order (followed by static
- * `Settings`, which is never in `mobilePlaces`).
+ * all places, while the user's chosen phone tab count (`1..maxTabBarCount`) is stored locally per
+ * account × server in [MobilePhoneTabCountStore]. Removing a tab shrinks [tabBarIds] down to
+ * [AppShellPhoneMinPlaceTabs] (1) without auto-backfilling from [moreIds], and Settings lives in
+ * the popover's action rows rather than inside the places grid.
  */
 internal data class MobilePlacesEditState(
     val tabBarIds: List<String>,
@@ -48,18 +98,9 @@ internal data class MobilePlacesEditState(
     val orderedVisibleIds: List<String>
         get() = tabBarIds + moreIds
 
-    /**
-     * Whether removing a place from [tabBarIds] is allowed:
-     * - Must keep at least 1 tab on the bar (`tabBarIds.size > 1`).
-     * - When the user has manually expanded beyond [defaultTabBarCount] (e.g. Android 5 -> 4),
-     *   removing shrinks [tabBarIds] back down even if [moreIds] is empty.
-     * - Otherwise (at [defaultTabBarCount]), moving a tab into More promotes `moreIds.first()`
-     *   into the vacated tab slot so the removed item lands at index 0 of More after save; when
-     *   `moreIds` is empty (e.g. a guest with Artifacts OFF who only has 4 visible built-ins),
-     *   every visible place already occupies a tab slot, so `−` is disabled.
-     */
+    /** Whether removing a place from [tabBarIds] is allowed (must keep at least 1 place tab on the bar). */
     val canRemoveFromTabBar: Boolean
-        get() = tabBarIds.size > 1 && (tabBarIds.size > defaultTabBarCount || moreIds.isNotEmpty())
+        get() = tabBarIds.size > AppShellPhoneMinPlaceTabs
 
     fun sectionOf(placeId: String): MobilePlacesEditSection? =
         when {
@@ -67,6 +108,14 @@ internal data class MobilePlacesEditState(
             placeId in moreIds -> MobilePlacesEditSection.More
             else -> null
         }
+
+    fun slotOf(placeId: String): MobilePlacesDropTarget? {
+        val tabIndex = tabBarIds.indexOf(placeId)
+        if (tabIndex >= 0) return MobilePlacesDropTarget(MobilePlacesEditSection.TabBar, tabIndex)
+        val moreIndex = moreIds.indexOf(placeId)
+        if (moreIndex >= 0) return MobilePlacesDropTarget(MobilePlacesEditSection.More, moreIndex)
+        return null
+    }
 
     fun canMoveLeft(placeId: String): Boolean = orderedVisibleIds.indexOf(placeId) > 0
 
@@ -76,32 +125,23 @@ internal data class MobilePlacesEditState(
     }
 
     /**
-     * Removes [placeId] from [tabBarIds] and places it at index 0 (front) of [moreIds].
-     * - When `tabBarIds.size > defaultTabBarCount` (Android 5 -> 4): shrinks [tabBarIds] directly
-     *   without promoting from [moreIds], restoring the default 5-tab bar (4 places + Server).
-     * - Otherwise: slides `moreIds.first()` up into the last tab slot so [placeId] cleanly lands
-     *   at `moreIds[0]` and survives round-tripping through `mobilePlaces`.
-     * No-op when `!canRemoveFromTabBar` or [placeId] is not in [tabBarIds].
+     * Removes [placeId] from [tabBarIds] and places it at index 0 (front) of [moreIds], shrinking
+     * [tabBarIds] by 1 without auto-backfilling from [moreIds].
+     * No-op when `!canRemoveFromTabBar` (`tabBarIds.size <= 1`) or [placeId] is not in [tabBarIds].
      */
     fun removeFromTabBar(placeId: String): MobilePlacesEditState {
         if (!canRemoveFromTabBar) return this
         val fromIndex = tabBarIds.indexOf(placeId)
         if (fromIndex < 0) return this
         val remainingTabs = tabBarIds.toMutableList().apply { removeAt(fromIndex) }
-        if (tabBarIds.size > defaultTabBarCount) {
-            return copy(tabBarIds = remainingTabs, moreIds = listOf(placeId) + moreIds)
-        }
-        val promoted = moreIds.first()
-        val nextTabs = remainingTabs + promoted
-        val nextMore = listOf(placeId) + moreIds.drop(1)
-        return copy(tabBarIds = nextTabs, moreIds = nextMore)
+        return copy(tabBarIds = remainingTabs, moreIds = listOf(placeId) + moreIds)
     }
 
     /**
      * Adds [placeId] from [moreIds] to the end of [tabBarIds].
-     * - If `tabBarIds.size < maxTabBarCount`: appends [placeId] to [tabBarIds].
-     * - If `tabBarIds.size == maxTabBarCount` (full 4 tabs): bumps slot 4 (`tabBarIds.last()`)
-     *   to index 0 (front) of [moreIds] and puts [placeId] at slot 4 — never drops a place.
+     * - If `tabBarIds.size < maxTabBarCount`: appends [placeId] to [tabBarIds] (growing the bar by 1).
+     * - If `tabBarIds.size == maxTabBarCount`: replaces the last tab with [placeId] and moves the
+     *   displaced tab to index 0 (front) of [moreIds] — never drops a place.
      * No-op when [placeId] is not in [moreIds].
      */
     fun addToTabBar(placeId: String): MobilePlacesEditState {
@@ -136,10 +176,11 @@ internal data class MobilePlacesEditState(
     /**
      * Moves [placeId] to [targetSection] at [targetIndex] (within-section or cross-section drag).
      * - Same section -> delegates to [reorderWithinTabBar] / [reorderWithinMore].
-     * - More -> TabBar: inserts [placeId] at [targetIndex] in [tabBarIds]; if [tabBarIds] exceeds
-     *   [maxTabBarCount], the spilled last tab moves to index 0 (front) of [moreIds].
-     * - TabBar -> More: requires [canRemoveFromTabBar]; promotes `moreIds.first()` to the last tab
-     *   slot and inserts [placeId] at `targetIndex.coerceIn(0, remainingMore.size)` in [moreIds].
+     * - More -> TabBar: inserts [placeId] at [targetIndex] in [tabBarIds]; if [tabBarIds] is under
+     *   [maxTabBarCount], TabBar grows by 1; if already at [maxTabBarCount], the displaced last tab
+     *   slides into index 0 (front) of [moreIds].
+     * - TabBar -> More: requires [canRemoveFromTabBar] (`tabBarIds.size > 1`); shrinks [tabBarIds]
+     *   by 1 (no auto-backfill) and inserts [placeId] at `targetIndex.coerceIn(0, moreIds.size)`.
      */
     fun moveAcrossSections(
         placeId: String,
@@ -178,19 +219,40 @@ internal data class MobilePlacesEditState(
                 val fromTab = tabBarIds.indexOf(placeId)
                 if (fromTab < 0) return this
                 val remainingTabs = tabBarIds.toMutableList().apply { removeAt(fromTab) }
-                if (tabBarIds.size > defaultTabBarCount) {
-                    val nextMore = moreIds.toMutableList()
-                    val clampedTarget = targetIndex.coerceIn(0, nextMore.size)
-                    nextMore.add(clampedTarget, placeId)
-                    return copy(tabBarIds = remainingTabs, moreIds = nextMore)
-                }
-                val promoted = moreIds.first()
-                val remainingMore = moreIds.drop(1).toMutableList()
-                val clampedTarget = targetIndex.coerceIn(0, remainingMore.size)
-                remainingMore.add(clampedTarget, placeId)
-                copy(tabBarIds = remainingTabs + promoted, moreIds = remainingMore)
+                val nextMore = moreIds.toMutableList()
+                val clampedTarget = targetIndex.coerceIn(0, nextMore.size)
+                nextMore.add(clampedTarget, placeId)
+                copy(tabBarIds = remainingTabs, moreIds = nextMore)
             }
         }
+    }
+
+    /**
+     * Computes the live insertion-reflow preview for [draggedPlaceId] hovering at [hoverTarget].
+     * - When [hoverTarget] is null (pointer outside drop zones), restores the origin state and slot.
+     * - When attempting TabBar -> More with only 1 tab on the bar, marks `refused = true` and keeps
+     *   the origin slot intact.
+     * - Otherwise returns the re-ordered state with origin closed and a vacated placeholder at
+     *   `next.slotOf(draggedPlaceId)`.
+     */
+    fun liveDragPreview(
+        draggedPlaceId: String,
+        hoverTarget: MobilePlacesDropTarget?,
+    ): MobilePlacesDragPreview? {
+        val origin = slotOf(draggedPlaceId) ?: return null
+        if (hoverTarget == null) {
+            return MobilePlacesDragPreview(state = this, placeholder = origin, refused = false)
+        }
+        if (
+            origin.section == MobilePlacesEditSection.TabBar &&
+            hoverTarget.section == MobilePlacesEditSection.More &&
+            !canRemoveFromTabBar
+        ) {
+            return MobilePlacesDragPreview(state = this, placeholder = origin, refused = true)
+        }
+        val next = moveAcrossSections(draggedPlaceId, hoverTarget.section, hoverTarget.index)
+        val placeholder = next.slotOf(draggedPlaceId) ?: origin
+        return MobilePlacesDragPreview(state = next, placeholder = placeholder, refused = false)
     }
 
     /** Moves [placeId] one slot earlier in the unified order (accessible "Move left"). */
@@ -205,7 +267,7 @@ internal data class MobilePlacesEditState(
         val to = from + delta
         if (from < 0 || to !in all.indices || delta == 0) return this
         val next = all.toMutableList().apply { add(to, removeAt(from)) }
-        val split = tabBarIds.size.coerceIn(0, next.size)
+        val split = tabBarIds.size.coerceIn(AppShellPhoneMinPlaceTabs, next.size)
         return copy(tabBarIds = next.take(split), moreIds = next.drop(split))
     }
 
@@ -223,9 +285,9 @@ internal data class MobilePlacesEditState(
             tabBarCount: Int = minOf(AppShellPhoneDefaultPlaceTabs, maxTabBarCount),
             defaultTabBarCount: Int = minOf(AppShellPhoneDefaultPlaceTabs, maxTabBarCount),
         ): MobilePlacesEditState {
-            val clampedMax = maxTabBarCount.coerceAtLeast(1)
-            val clampedDefault = defaultTabBarCount.coerceIn(1, clampedMax)
-            val clampedTabBarCount = tabBarCount.coerceIn(1, clampedMax)
+            val clampedMax = maxTabBarCount.coerceAtLeast(AppShellPhoneMinPlaceTabs)
+            val clampedDefault = defaultTabBarCount.coerceIn(AppShellPhoneMinPlaceTabs, clampedMax)
+            val clampedTabBarCount = tabBarCount.coerceIn(AppShellPhoneMinPlaceTabs, clampedMax)
             val distinct = visibleIds.distinct()
             val tabCount = minOf(clampedTabBarCount, distinct.size)
             return MobilePlacesEditState(
@@ -259,39 +321,90 @@ internal data class MobilePlacesEditState(
 }
 
 /**
- * Pure-Kotlin hit test resolving [pointerRoot] against movable [slotBounds] (which never includes
- * static `Settings`). Prefers a direct containment match; falls back to the nearest slot within
- * [gapTolerancePx] so dragging across inter-tile gutters feels continuous.
+ * Pure-Kotlin deterministic insertion-slot resolver against [geometry] (board-local pixels).
+ *
+ * Uses only the base state at lift time ([baseState]) and deterministic grid coordinates so
+ * animated sibling motion never feeds back into hit-testing:
+ * - Returns null when [pointerLocal] leaves the board by more than [outsideCancelMarginPx]
+ *   (signals drag cancel / return to origin).
+ * - Splits Tab bar vs More continuously at the vertical midline between the two sections so
+ *   cross-section drags never flicker null across the separator.
+ * - Projects onto row-major grid indices, clamping trailing empty space on the last row to the
+ *   final valid insertion index.
+ * - When dragging the sole remaining Tab bar item over More (`!baseState.canRemoveFromTabBar`),
+ *   clamps back to `TabBar[0]` so dropping never leaves 0 tabs and no spurious ticks fire.
  */
-internal fun findMobilePlacesDropTarget(
-    pointerRoot: Offset,
-    slotBounds: Map<MobilePlacesSlotKey, Rect>,
-    gapTolerancePx: Float = 24f,
+internal fun resolveMobilePlacesInsertionTarget(
+    pointerLocal: Offset,
+    baseState: MobilePlacesEditState,
+    draggedPlaceId: String,
+    geometry: MobilePlacesGridGeometry,
+    outsideCancelMarginPx: Float = 40f,
+    moreDisplayRows: Int = 1,
 ): MobilePlacesDropTarget? {
-    if (slotBounds.isEmpty()) return null
-    slotBounds.entries.firstOrNull { (_, rect) -> rect.contains(pointerRoot) }?.key?.let { hit ->
-        return MobilePlacesDropTarget(section = hit.section, index = hit.index)
-    }
-    var bestKey: MobilePlacesSlotKey? = null
-    var bestDistance = Float.MAX_VALUE
-    for ((key, rect) in slotBounds) {
-        val dx =
-            when {
-                pointerRoot.x < rect.left -> rect.left - pointerRoot.x
-                pointerRoot.x > rect.right -> pointerRoot.x - rect.right
-                else -> 0f
-            }
-        val dy =
-            when {
-                pointerRoot.y < rect.top -> rect.top - pointerRoot.y
-                pointerRoot.y > rect.bottom -> pointerRoot.y - rect.bottom
-                else -> 0f
-            }
-        val edgeDistance = sqrt(dx * dx + dy * dy)
-        if (edgeDistance <= gapTolerancePx && edgeDistance < bestDistance) {
-            bestDistance = edgeDistance
-            bestKey = key
+    val originSection = baseState.sectionOf(draggedPlaceId) ?: return null
+    if (geometry.contentWidthPx <= 0f || geometry.tileHeightPx <= 0f) return null
+
+    val tabBarSlotCount =
+        when (originSection) {
+            MobilePlacesEditSection.TabBar -> baseState.tabBarIds.size
+            MobilePlacesEditSection.More ->
+                minOf(baseState.tabBarIds.size + 1, baseState.maxTabBarCount)
+        }.coerceAtLeast(1)
+
+    val moreSlotCount =
+        when (originSection) {
+            MobilePlacesEditSection.More -> baseState.moreIds.size
+            MobilePlacesEditSection.TabBar ->
+                if (baseState.canRemoveFromTabBar) baseState.moreIds.size + 1 else 0
         }
+
+    val moreRowsForBounds =
+        maxOf(
+            1,
+            moreDisplayRows,
+            mobilePlacesRowCount(maxOf(moreSlotCount, baseState.moreIds.size), geometry.moreColumns),
+        )
+    val tabBarBottom = geometry.tabBarTopPx + geometry.tileHeightPx
+    val moreBottom =
+        geometry.moreTopPx +
+            moreRowsForBounds * geometry.tileHeightPx +
+            (moreRowsForBounds - 1).coerceAtLeast(0) * geometry.gapPx
+
+    val leftBound = geometry.contentLeftPx - outsideCancelMarginPx
+    val rightBound = geometry.contentLeftPx + geometry.contentWidthPx + outsideCancelMarginPx
+    val topBound = geometry.tabBarTopPx - outsideCancelMarginPx
+    val bottomBound = moreBottom + outsideCancelMarginPx
+    if (
+        pointerLocal.x < leftBound ||
+        pointerLocal.x > rightBound ||
+        pointerLocal.y < topBound ||
+        pointerLocal.y > bottomBound
+    ) {
+        return null
     }
-    return bestKey?.let { MobilePlacesDropTarget(section = it.section, index = it.index) }
+
+    val sectionDividerY = (tabBarBottom + geometry.moreTopPx) / 2f
+    val targetSection =
+        if (pointerLocal.y < sectionDividerY) {
+            MobilePlacesEditSection.TabBar
+        } else {
+            MobilePlacesEditSection.More
+        }
+
+    if (targetSection == MobilePlacesEditSection.More && moreSlotCount == 0) {
+        return MobilePlacesDropTarget(MobilePlacesEditSection.TabBar, 0)
+    }
+
+    val slotCount = if (targetSection == MobilePlacesEditSection.TabBar) tabBarSlotCount else moreSlotCount
+    val cols = geometry.columnsFor(targetSection)
+    val sectionTop = if (targetSection == MobilePlacesEditSection.TabBar) geometry.tabBarTopPx else geometry.moreTopPx
+    val cellWidth = geometry.cellWidthPx(targetSection)
+    val colStride = (cellWidth + geometry.gapPx).coerceAtLeast(1f)
+    val rowStride = (geometry.tileHeightPx + geometry.gapPx).coerceAtLeast(1f)
+    val maxRow = ((slotCount - 1) / cols).coerceAtLeast(0)
+    val row = floor((pointerLocal.y - sectionTop + geometry.gapPx / 2f) / rowStride).toInt().coerceIn(0, maxRow)
+    val col = floor((pointerLocal.x - geometry.contentLeftPx + geometry.gapPx / 2f) / colStride).toInt().coerceIn(0, cols - 1)
+    val index = (row * cols + col).coerceIn(0, slotCount - 1)
+    return MobilePlacesDropTarget(section = targetSection, index = index)
 }

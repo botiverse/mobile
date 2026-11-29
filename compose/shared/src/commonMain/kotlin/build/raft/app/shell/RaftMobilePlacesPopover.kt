@@ -1,5 +1,8 @@
 package build.raft.app.shell
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -21,11 +24,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -38,19 +41,23 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key as keyCode
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -65,9 +72,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import build.raft.app.RaftAppEntryRequest
+import build.raft.app.RaftBackHandler
 import build.raft.app.RaftCachedImage
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
@@ -83,7 +92,6 @@ import build.raft.app.raftArgbHex
 import build.raft.app.rememberRaftArtifactOpener
 import build.raft.app.resources.*
 import build.raft.app.thread.RaftConnectedAppLogo
-import build.raft.app.thread.icon
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
@@ -97,28 +105,33 @@ import build.raft.designsystem.components.RaftMobileNavServerPopoverState
 import build.raft.designsystem.components.RaftReorderDefaults
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.haptics.rememberRaftHaptics
+import build.raft.designsystem.motion.RaftMotion
+import build.raft.designsystem.motion.rememberRaftReducedMotion
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
-import build.raft.designsystem.tokens.RaftOpacity
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
 import coil3.compose.AsyncImagePainter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /** Test tags for the upgraded phone Server Tab Popover (`tab_bar_places_v0`). */
 internal object RaftMobilePlacesPopoverTags {
     const val SERVER_LIST = "mobile_places_server_list"
     const val RECENTLY_USED_SECTION = "mobile_places_recently_used_section"
     const val RECENTLY_USED_LIST = "mobile_places_recently_used_list"
-    const val MORE_HEADER = "mobile_places_more_header"
+    const val ACTION_GROUP = "mobile_places_action_group"
     const val EDIT_BUTTON = "mobile_places_edit_button"
+    const val SETTINGS_ACTION_ROW = "mobile_places_settings_action_row"
+    const val PLACES_GRID = "mobile_places_places_grid"
     const val EDIT_SURFACE = "mobile_places_edit_surface"
     const val EDIT_RESET_BUTTON = "mobile_places_edit_reset"
     const val EDIT_DONE_BUTTON = "mobile_places_edit_done"
     const val EDIT_TAB_BAR_GRID = "mobile_places_edit_tab_bar_grid"
     const val EDIT_MORE_GRID = "mobile_places_edit_more_grid"
-    const val EDIT_SETTINGS_TILE = "mobile_places_edit_settings_tile"
+    const val EDIT_DROP_PLACEHOLDER = "mobile_places_edit_drop_placeholder"
+    const val EDIT_DRAG_OVERLAY = "mobile_places_edit_drag_overlay"
 
     fun tabTile(placeId: String): String = "mobile_places_edit_tab_$placeId"
     fun moreTile(placeId: String): String = "mobile_places_edit_more_$placeId"
@@ -481,45 +494,24 @@ internal fun RaftMobilePlacesRecentlyUsedSection(
     RaftMobileNavServerPopoverSeparator()
 }
 
-/** "More" heading on left + "Edit" action button on right above the More destinations grid. */
-@Composable
-internal fun RaftMobilePlacesMoreHeader(
-    onEditClick: () -> Unit,
-) {
-    val colors = RaftTheme.colors
-    Row(
-        modifier =
-            Modifier
-                .testTag(RaftMobilePlacesPopoverTags.MORE_HEADER)
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp, top = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RaftText(
-            text = stringResource(Res.string.tab_more),
-            style = RaftTheme.typography.footnote.copy(fontWeight = FontWeight.Bold),
-            color = colors.foregroundMuted,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        RaftButton(
-            text = stringResource(Res.string.common_edit),
-            onClick = onEditClick,
-            variant = RaftButtonVariant.Ghost,
-            size = RaftButtonSize.Md,
-            widenTouchTarget = true,
-            modifier = Modifier.testTag(RaftMobilePlacesPopoverTags.EDIT_BUTTON),
-        )
-    }
+@Stable
+private class MobilePlacesTileOffsetHolder {
+    val animatable = Animatable(IntOffset.Zero, IntOffset.VectorConverter)
+    var snappedFirst by mutableStateOf(false)
 }
 
 @Stable
 private class MobilePlacesEditDragState {
-    val slotBounds = mutableStateMapOf<MobilePlacesSlotKey, Rect>()
-    var containerCoordinates: LayoutCoordinates? = null
+    var surfaceCoordinates: LayoutCoordinates? = null
+    var boardCoordinates: LayoutCoordinates? = null
+    var geometry by mutableStateOf<MobilePlacesGridGeometry?>(null)
+    var baseState by mutableStateOf<MobilePlacesEditState?>(null)
+        private set
     var draggedPlaceId by mutableStateOf<String?>(null)
+        private set
+    var dragOriginOffset by mutableStateOf(IntOffset.Zero)
+        private set
+    var grabOffsetInTile by mutableStateOf(Offset.Zero)
         private set
     var draggedPointerRoot by mutableStateOf(Offset.Zero)
         private set
@@ -527,59 +519,165 @@ private class MobilePlacesEditDragState {
         private set
     var hoverTarget by mutableStateOf<MobilePlacesDropTarget?>(null)
         private set
+    var lockedMoreRows by mutableStateOf(0)
+        private set
 
-    fun registerSlot(key: MobilePlacesSlotKey, bounds: Rect) {
-        if (slotBounds[key] != bounds) slotBounds[key] = bounds
+    // One-shot handoff so the released tile glides smoothly from its lifted floating coordinates
+    // straight into the vacated placeholder slot (or back to its origin slot on cancel).
+    private var dropStartPlaceId by mutableStateOf<String?>(null)
+    private var dropStartBoardOffset by mutableStateOf(IntOffset.Zero)
+
+    val tileOffsets = mutableMapOf<String, MobilePlacesTileOffsetHolder>()
+
+    val isDragging: Boolean
+        get() = draggedPlaceId != null
+
+    fun preview(): MobilePlacesDragPreview? {
+        val base = baseState ?: return null
+        val placeId = draggedPlaceId ?: return null
+        return base.liveDragPreview(placeId, hoverTarget)
     }
 
-    fun unregisterSlot(key: MobilePlacesSlotKey) {
-        slotBounds.remove(key)
+    fun peekDropStartOffset(placeId: String): IntOffset? =
+        if (dropStartPlaceId == placeId) dropStartBoardOffset else null
+
+    fun consumeDropStartOffset(placeId: String): IntOffset? {
+        if (dropStartPlaceId != placeId) return null
+        val offset = dropStartBoardOffset
+        dropStartPlaceId = null
+        return offset
     }
 
-    fun startDrag(placeId: String, pointerRoot: Offset, tileSize: Size) {
+    fun startDrag(
+        state: MobilePlacesEditState,
+        placeId: String,
+        grabRoot: Offset,
+        pointerRoot: Offset,
+        tileTopLeftRoot: Offset,
+        tileSize: Size,
+        originBoardOffset: IntOffset,
+    ) {
+        dropStartPlaceId = null
+        baseState = state
         draggedPlaceId = placeId
+        dragOriginOffset = originBoardOffset
+        grabOffsetInTile =
+            Offset(
+                x = (grabRoot.x - tileTopLeftRoot.x).coerceIn(0f, tileSize.width.coerceAtLeast(1f)),
+                y = (grabRoot.y - tileTopLeftRoot.y).coerceIn(0f, tileSize.height.coerceAtLeast(1f)),
+            )
         draggedPointerRoot = pointerRoot
         dragTileSize = tileSize
-        hoverTarget = findMobilePlacesDropTarget(pointerRoot, slotBounds)
+        lockedMoreRows = mobilePlacesRowCount(state.moreIds.size, AppShellPhoneMoreGridColumns, minRows = 1)
+        hoverTarget = state.slotOf(placeId)
     }
 
-    /** Updates drag position; returns true if [hoverTarget] moved to a new slot. */
-    fun updateDrag(pointerRoot: Offset, gapTolerancePx: Float): Boolean {
-        if (draggedPlaceId == null) return false
+    /** Updates drag pointer against deterministic slot geometry; returns true when [hoverTarget] changes. */
+    fun updateDrag(
+        pointerRoot: Offset,
+        outsideCancelMarginPx: Float,
+    ): Boolean {
+        val placeId = draggedPlaceId ?: return false
+        val base = baseState ?: return false
         draggedPointerRoot = pointerRoot
-        val next = findMobilePlacesDropTarget(pointerRoot, slotBounds, gapTolerancePx = gapTolerancePx)
+        val boardCoords = boardCoordinates?.takeIf { it.isAttached } ?: return false
+        val geo = geometry ?: return false
+        val pointerLocal = pointerRoot - boardCoords.positionInRoot()
+        val cardCenterLocal =
+            Offset(
+                x = pointerLocal.x - grabOffsetInTile.x + dragTileSize.width / 2f,
+                y = pointerLocal.y - grabOffsetInTile.y + dragTileSize.height / 2f,
+            )
+        val next =
+            resolveMobilePlacesInsertionTarget(
+                pointerLocal = cardCenterLocal,
+                baseState = base,
+                draggedPlaceId = placeId,
+                geometry = geo,
+                outsideCancelMarginPx = outsideCancelMarginPx,
+                moreDisplayRows = lockedMoreRows.coerceAtLeast(1),
+            )
         val changed = next != hoverTarget
         hoverTarget = next
+        val nextPreview = base.liveDragPreview(placeId, next)
+        if (nextPreview != null) {
+            val neededRows = mobilePlacesRowCount(nextPreview.state.moreIds.size, geo.moreColumns, minRows = 1)
+            if (neededRows > lockedMoreRows) {
+                lockedMoreRows = neededRows
+            }
+        }
         return changed
     }
 
-    fun endDrag(): Pair<String, MobilePlacesDropTarget?>? {
+    /** Finishes drag and returns the committed state if a valid drop occurred, or null on cancel/no-op. */
+    fun endDrag(): MobilePlacesEditState? {
         val placeId = draggedPlaceId ?: return null
+        val base = baseState
         val target = hoverTarget
+        recordDropStart(placeId)
+        val committed =
+            if (base != null && target != null) {
+                base.liveDragPreview(placeId, target)
+                    ?.takeIf { !it.refused && it.state != base }
+                    ?.state
+            } else {
+                null
+            }
         clear()
-        return placeId to target
+        return committed
     }
 
     fun cancelDrag() {
+        val placeId = draggedPlaceId ?: return
+        recordDropStart(placeId)
         clear()
     }
 
+    private fun recordDropStart(placeId: String) {
+        val boardCoords = boardCoordinates?.takeIf { it.isAttached }
+        if (boardCoords != null) {
+            val localPointer = draggedPointerRoot - boardCoords.positionInRoot()
+            dropStartPlaceId = placeId
+            dropStartBoardOffset =
+                IntOffset(
+                    x = (localPointer.x - grabOffsetInTile.x).roundToInt(),
+                    y = (localPointer.y - grabOffsetInTile.y).roundToInt(),
+                )
+        } else {
+            dropStartPlaceId = null
+        }
+    }
+
     private fun clear() {
+        baseState = null
         draggedPlaceId = null
+        dragOriginOffset = IntOffset.Zero
+        grabOffsetInTile = Offset.Zero
         draggedPointerRoot = Offset.Zero
         dragTileSize = Size.Zero
         hoverTarget = null
+        lockedMoreRows = 0
     }
 }
 
+private sealed interface MobilePlacesBoardChildId {
+    data object TabBarHeader : MobilePlacesBoardChildId
+    data object TabBarBounds : MobilePlacesBoardChildId
+    data object Divider : MobilePlacesBoardChildId
+    data object MoreHeader : MobilePlacesBoardChildId
+    data object MoreBounds : MobilePlacesBoardChildId
+    data object Placeholder : MobilePlacesBoardChildId
+    data class Tile(val placeId: String) : MobilePlacesBoardChildId
+}
+
 /**
- * In-popover "Edit navigation bar" view (Kirby #415 v8 §7):
+ * In-popover "Edit navigation bar" view (Kirby #415 v9; raft-design drag-and-drop.md):
  * stays inside the Server Tab Popover so the live phone tab bar underneath updates immediately.
  * - Header: "Edit navigation bar" + Reset + Done.
- * - Section 1: "Tab bar" + "Up to 4 · your server stays last" (4-column dashed tiles with `−`).
- * - Section 2: "More" + "In this order · Settings stays last" (4-column dashed tiles with `+`,
- *   plus static immovable `Settings` tile last).
- * - Cross-section drag-and-drop + `−`/`+` buttons + `Move left`/`Move right` a11y actions.
+ * - Section 1: "Tab bar" (1..maxTabBarCount places; `−` shrinks without auto-backfill down to 1).
+ * - Section 2: "More" (4-column places grid only; Settings lives in popover action rows).
+ * - Live insertion-slot reflow during drag: origin slot closes, vacated dashed drop-placeholder
+ *   opens at the hovered slot, and siblings slide smoothly into new 2D slots over 160ms ease-out.
  * - Bottom helper copy.
  */
 @Composable
@@ -596,12 +694,44 @@ internal fun RaftMobilePlacesEditPopoverBody(
     val moveLeftLabel = stringResource(Res.string.mobile_nav_edit_move_left)
     val moveRightLabel = stringResource(Res.string.mobile_nav_edit_move_right)
 
+    // Optimistic guard preventing a 1-frame snap-back between commit and asynchronous store echo.
+    var pendingCommit by remember { mutableStateOf<Pair<MobilePlacesEditState, MobilePlacesEditState>?>(null) }
+    val currentPending = pendingCommit
+    if (currentPending != null && currentPending.first != editState) {
+        pendingCommit = null
+    }
+    val activeEditState =
+        pendingCommit?.takeIf { it.first == editState }?.second ?: editState
+    val commitEdit: (MobilePlacesEditState) -> Unit = { next ->
+        if (next != activeEditState) {
+            pendingCommit = editState to next
+            onCommitEdit(next)
+        }
+    }
+
+    RaftBackHandler(
+        enabled = dragState.isDragging,
+        label = "mobile_places_drag_cancel",
+        onBack = { dragState.cancelDrag() },
+    )
+
+    val dragPreview = dragState.preview()
+    val displayState = dragPreview?.state ?: activeEditState
+
     Box(
         modifier =
             Modifier
                 .testTag(RaftMobilePlacesPopoverTags.EDIT_SURFACE)
                 .fillMaxWidth()
-                .onGloballyPositioned { dragState.containerCoordinates = it },
+                .onPreviewKeyEvent { event ->
+                    if (dragState.isDragging && event.keyCode == Key.Escape && event.type == KeyEventType.KeyDown) {
+                        dragState.cancelDrag()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .onGloballyPositioned { dragState.surfaceCoordinates = it },
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             // Header: title + Reset + Done
@@ -621,7 +751,11 @@ internal fun RaftMobilePlacesEditPopoverBody(
                 )
                 RaftButton(
                     text = stringResource(Res.string.mobile_nav_edit_reset),
-                    onClick = onResetToDefault,
+                    onClick = {
+                        dragState.cancelDrag()
+                        pendingCommit = null
+                        onResetToDefault()
+                    },
                     variant = RaftButtonVariant.Ghost,
                     size = RaftButtonSize.Md,
                     widenTouchTarget = true,
@@ -629,7 +763,10 @@ internal fun RaftMobilePlacesEditPopoverBody(
                 )
                 RaftButton(
                     text = stringResource(Res.string.common_done),
-                    onClick = onDone,
+                    onClick = {
+                        dragState.cancelDrag()
+                        onDone()
+                    },
                     variant = RaftButtonVariant.Primary,
                     size = RaftButtonSize.Md,
                     widenTouchTarget = true,
@@ -639,81 +776,16 @@ internal fun RaftMobilePlacesEditPopoverBody(
 
             RaftMobileNavServerPopoverSeparator()
 
-            // Section 1: Tab bar
-            MobilePlacesEditSectionHeader(
-                title = stringResource(Res.string.mobile_nav_edit_tab_bar),
+            MobilePlacesEditBoard(
+                displayState = displayState,
+                activeEditState = activeEditState,
+                dragPreview = dragPreview,
+                dragState = dragState,
+                pageLabels = pageLabels,
+                moveLeftLabel = moveLeftLabel,
+                moveRightLabel = moveRightLabel,
+                onCommitEdit = commitEdit,
             )
-            MobilePlacesEditGrid(
-                columns = editState.tabBarIds.size.coerceIn(1, editState.maxTabBarCount),
-                gap = MobilePlacesEditGridGap,
-                modifier = Modifier.testTag(RaftMobilePlacesPopoverTags.EDIT_TAB_BAR_GRID).padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                editState.tabBarIds.forEachIndexed { index, placeId ->
-                    val entry = raftServerMenuEntryForMobilePlace(placeId) ?: return@forEachIndexed
-                    val label = pageLabels[entry] ?: placeId
-                    val slotKey = MobilePlacesSlotKey(MobilePlacesEditSection.TabBar, index, placeId)
-                    key("tab:$placeId") {
-                        MobilePlacesEditableTile(
-                            placeId = placeId,
-                            entry = entry,
-                            label = label,
-                            slotKey = slotKey,
-                            editState = editState,
-                            dragState = dragState,
-                            badgeGlyph = RaftGlyph.Minus,
-                            badgeEnabled = editState.canRemoveFromTabBar,
-                            badgeContentDescription = stringResource(Res.string.mobile_nav_edit_remove_place, label),
-                            badgeTestTag = RaftMobilePlacesPopoverTags.removeBadge(placeId),
-                            tileTestTag = RaftMobilePlacesPopoverTags.tabTile(placeId),
-                            moveLeftLabel = moveLeftLabel,
-                            moveRightLabel = moveRightLabel,
-                            onBadgeClick = { onCommitEdit(editState.removeFromTabBar(placeId)) },
-                            onCommitEdit = onCommitEdit,
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(4.dp))
-            RaftMobileNavServerPopoverSeparator()
-
-            // Section 2: More (+ static Settings last)
-            MobilePlacesEditSectionHeader(
-                title = stringResource(Res.string.tab_more),
-            )
-            MobilePlacesEditGrid(
-                columns = (editState.moreIds.size + 1).coerceIn(1, AppShellPhoneMoreGridColumns),
-                gap = MobilePlacesEditGridGap,
-                modifier = Modifier.testTag(RaftMobilePlacesPopoverTags.EDIT_MORE_GRID).padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                editState.moreIds.forEachIndexed { index, placeId ->
-                    val entry = raftServerMenuEntryForMobilePlace(placeId) ?: return@forEachIndexed
-                    val label = pageLabels[entry] ?: placeId
-                    val slotKey = MobilePlacesSlotKey(MobilePlacesEditSection.More, index, placeId)
-                    key("more:$placeId") {
-                        MobilePlacesEditableTile(
-                            placeId = placeId,
-                            entry = entry,
-                            label = label,
-                            slotKey = slotKey,
-                            editState = editState,
-                            dragState = dragState,
-                            badgeGlyph = RaftGlyph.Plus,
-                            badgeEnabled = true,
-                            badgeContentDescription = stringResource(Res.string.mobile_nav_edit_add_place, label),
-                            badgeTestTag = RaftMobilePlacesPopoverTags.addBadge(placeId),
-                            tileTestTag = RaftMobilePlacesPopoverTags.moreTile(placeId),
-                            moveLeftLabel = moveLeftLabel,
-                            moveRightLabel = moveRightLabel,
-                            onBadgeClick = { onCommitEdit(editState.addToTabBar(placeId)) },
-                            onCommitEdit = onCommitEdit,
-                        )
-                    }
-                }
-                MobilePlacesStaticSettingsTile(
-                    label = pageLabels[RaftServerMenuEntry.Settings] ?: stringResource(Res.string.tab_settings),
-                )
-            }
 
             // Bottom helper copy
             RaftText(
@@ -724,15 +796,16 @@ internal fun RaftMobilePlacesEditPopoverBody(
             )
         }
 
-        // Floating dragged tile copy following the pointer across Tab bar and More.
+        // Lifted floating dragged tile copy following the pointer above both sections.
         val draggedId = dragState.draggedPlaceId
-        val containerCoords = dragState.containerCoordinates
-        if (draggedId != null && containerCoords != null && containerCoords.isAttached) {
+        val surfaceCoords = dragState.surfaceCoordinates
+        if (draggedId != null && surfaceCoords != null && surfaceCoords.isAttached) {
             val draggedEntry = raftServerMenuEntryForMobilePlace(draggedId)
             if (draggedEntry != null) {
-                val localPointer = dragState.draggedPointerRoot - containerCoords.positionInRoot()
-                val tileWidthPx = dragState.dragTileSize.width.takeIf { it > 0f } ?: with(density) { 76.dp.toPx() }
-                val tileHeightPx = dragState.dragTileSize.height.takeIf { it > 0f } ?: with(density) { 64.dp.toPx() }
+                val localPointer = dragState.draggedPointerRoot - surfaceCoords.positionInRoot()
+                val tileWidthPx =
+                    dragState.dragTileSize.width.takeIf { it > 0f }
+                        ?: with(density) { MobilePlacesEditFallbackTileWidth.toPx() }
                 val tileWidthDp = with(density) { tileWidthPx.toDp() }
                 MobilePlacesFloatingDraggedTile(
                     entry = draggedEntry,
@@ -740,13 +813,288 @@ internal fun RaftMobilePlacesEditPopoverBody(
                     width = tileWidthDp,
                     modifier =
                         Modifier
+                            .testTag(RaftMobilePlacesPopoverTags.EDIT_DRAG_OVERLAY)
                             .zIndex(10f)
                             .graphicsLayer {
-                                translationX = localPointer.x - tileWidthPx / 2f
-                                translationY = localPointer.y - tileHeightPx / 2f
+                                translationX = localPointer.x - dragState.grabOffsetInTile.x
+                                translationY = localPointer.y - dragState.grabOffsetInTile.y
                                 scaleX = 1.04f
                                 scaleY = 1.04f
                             },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MobilePlacesEditBoard(
+    displayState: MobilePlacesEditState,
+    activeEditState: MobilePlacesEditState,
+    dragPreview: MobilePlacesDragPreview?,
+    dragState: MobilePlacesEditDragState,
+    pageLabels: Map<RaftServerMenuEntry, String>,
+    moveLeftLabel: String,
+    moveRightLabel: String,
+    onCommitEdit: (MobilePlacesEditState) -> Unit,
+) {
+    val reducedMotion = rememberRaftReducedMotion()
+    val settleDurationMillis = RaftTheme.sizes.motionDragSettleDuration
+    val geometry = dragState.geometry
+    val isDragging = dragState.isDragging
+
+    Layout(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .onGloballyPositioned { dragState.boardCoordinates = it },
+        content = {
+            Box(Modifier.layoutId(MobilePlacesBoardChildId.TabBarHeader)) {
+                MobilePlacesEditSectionHeader(title = stringResource(Res.string.mobile_nav_edit_tab_bar))
+            }
+            Box(
+                Modifier
+                    .layoutId(MobilePlacesBoardChildId.TabBarBounds)
+                    .testTag(RaftMobilePlacesPopoverTags.EDIT_TAB_BAR_GRID),
+            )
+            Column(Modifier.layoutId(MobilePlacesBoardChildId.Divider).fillMaxWidth()) {
+                Spacer(Modifier.height(4.dp))
+                RaftMobileNavServerPopoverSeparator()
+            }
+            Box(Modifier.layoutId(MobilePlacesBoardChildId.MoreHeader)) {
+                MobilePlacesEditSectionHeader(title = stringResource(Res.string.tab_more))
+            }
+            Box(
+                Modifier
+                    .layoutId(MobilePlacesBoardChildId.MoreBounds)
+                    .testTag(RaftMobilePlacesPopoverTags.EDIT_MORE_GRID),
+            )
+            if (dragPreview != null) {
+                MobilePlacesDropPlaceholder(
+                    modifier = Modifier.layoutId(MobilePlacesBoardChildId.Placeholder),
+                )
+            }
+            // Emit all visible places inside one unified parent scope keyed by placeId so tiles
+            // animate smoothly in 2D across row wraps and Tab bar <-> More without losing gesture state.
+            displayState.orderedVisibleIds.forEach { placeId ->
+                val entry = raftServerMenuEntryForMobilePlace(placeId) ?: return@forEach
+                val label = pageLabels[entry] ?: placeId
+                val isDragged = dragState.draggedPlaceId == placeId
+                val section =
+                    if (isDragged) {
+                        dragState.baseState?.sectionOf(placeId) ?: displayState.sectionOf(placeId) ?: MobilePlacesEditSection.More
+                    } else {
+                        displayState.sectionOf(placeId) ?: MobilePlacesEditSection.More
+                    }
+                val slot = displayState.slotOf(placeId)
+                val targetOffset =
+                    if (geometry != null && slot != null) {
+                        val rect = geometry.slotRect(slot.section, slot.index)
+                        IntOffset(rect.left.roundToInt(), rect.top.roundToInt())
+                    } else {
+                        null
+                    }
+                val inTabBar = section == MobilePlacesEditSection.TabBar
+                val removeLabel = stringResource(Res.string.mobile_nav_edit_remove_place, label)
+                val addLabel = stringResource(Res.string.mobile_nav_edit_add_place, label)
+                key(placeId) {
+                    val offsetHolder = remember { MobilePlacesTileOffsetHolder() }
+                    DisposableEffect(dragState, placeId, offsetHolder) {
+                        dragState.tileOffsets[placeId] = offsetHolder
+                        onDispose {
+                            if (dragState.tileOffsets[placeId] === offsetHolder) {
+                                dragState.tileOffsets.remove(placeId)
+                            }
+                        }
+                    }
+                    LaunchedEffect(targetOffset, isDragged, reducedMotion, settleDurationMillis) {
+                        if (targetOffset == null || isDragged) return@LaunchedEffect
+                        val dropStart = dragState.consumeDropStartOffset(placeId)
+                        if (!offsetHolder.snappedFirst || reducedMotion || settleDurationMillis <= 0) {
+                            offsetHolder.animatable.snapTo(targetOffset)
+                            offsetHolder.snappedFirst = true
+                        } else {
+                            if (dropStart != null) {
+                                offsetHolder.animatable.snapTo(dropStart)
+                            }
+                            if (offsetHolder.animatable.value != targetOffset) {
+                                offsetHolder.animatable.animateTo(
+                                    targetValue = targetOffset,
+                                    animationSpec =
+                                        tween(
+                                            durationMillis = settleDurationMillis,
+                                            easing = RaftMotion.EaseSlide,
+                                        ),
+                                )
+                            }
+                        }
+                    }
+                    val originBoardOffset =
+                        if (offsetHolder.snappedFirst) offsetHolder.animatable.value else (targetOffset ?: IntOffset.Zero)
+                    MobilePlacesEditableTile(
+                        placeId = placeId,
+                        entry = entry,
+                        label = label,
+                        inTabBar = inTabBar,
+                        activeEditState = activeEditState,
+                        dragState = dragState,
+                        originBoardOffset = originBoardOffset,
+                        badgeGlyph = if (inTabBar) RaftGlyph.Minus else RaftGlyph.Plus,
+                        badgeEnabled = if (inTabBar) activeEditState.canRemoveFromTabBar && !isDragging else !isDragging,
+                        badgeContentDescription = if (inTabBar) removeLabel else addLabel,
+                        badgeTestTag =
+                            if (inTabBar) {
+                                RaftMobilePlacesPopoverTags.removeBadge(placeId)
+                            } else {
+                                RaftMobilePlacesPopoverTags.addBadge(placeId)
+                            },
+                        tileTestTag =
+                            if (inTabBar) {
+                                RaftMobilePlacesPopoverTags.tabTile(placeId)
+                            } else {
+                                RaftMobilePlacesPopoverTags.moreTile(placeId)
+                            },
+                        moveLeftLabel = moveLeftLabel,
+                        moveRightLabel = moveRightLabel,
+                        removePlaceLabel = removeLabel,
+                        addPlaceLabel = addLabel,
+                        onBadgeClick = {
+                            if (inTabBar) {
+                                onCommitEdit(activeEditState.removeFromTabBar(placeId))
+                            } else {
+                                onCommitEdit(activeEditState.addToTabBar(placeId))
+                            }
+                        },
+                        onCommitEdit = onCommitEdit,
+                        modifier = Modifier.layoutId(MobilePlacesBoardChildId.Tile(placeId)),
+                    )
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val gapPx = MobilePlacesEditGridGap.roundToPx()
+        val horizontalPadPx = MobilePlacesEditGridHorizontalPadding.roundToPx()
+        val verticalPadPx = MobilePlacesEditGridVerticalPadding.roundToPx()
+        val width = constraints.maxWidth
+        val contentWidthPx = (width - horizontalPadPx * 2).coerceAtLeast(0)
+        val tabBarColumns = displayState.maxTabBarCount.coerceAtLeast(1)
+        val moreColumns = AppShellPhoneMoreGridColumns
+
+        val tabBarHeaderM = measurables.first { it.layoutId == MobilePlacesBoardChildId.TabBarHeader }
+        val tabBarBoundsM = measurables.first { it.layoutId == MobilePlacesBoardChildId.TabBarBounds }
+        val dividerM = measurables.first { it.layoutId == MobilePlacesBoardChildId.Divider }
+        val moreHeaderM = measurables.first { it.layoutId == MobilePlacesBoardChildId.MoreHeader }
+        val moreBoundsM = measurables.first { it.layoutId == MobilePlacesBoardChildId.MoreBounds }
+        val placeholderM = measurables.firstOrNull { it.layoutId == MobilePlacesBoardChildId.Placeholder }
+        val tileMeasurables =
+            measurables.mapNotNull { measurable ->
+                val id = measurable.layoutId as? MobilePlacesBoardChildId.Tile ?: return@mapNotNull null
+                id.placeId to measurable
+            }
+
+        val looseWidth = Constraints(maxWidth = width)
+        val tabBarHeaderP = tabBarHeaderM.measure(looseWidth)
+        val dividerP = dividerM.measure(looseWidth)
+        val moreHeaderP = moreHeaderM.measure(looseWidth)
+
+        val tabCellWidth =
+            ((contentWidthPx - gapPx * (tabBarColumns - 1)).coerceAtLeast(0).toFloat() / tabBarColumns)
+                .roundToInt()
+                .coerceAtLeast(1)
+        val moreCellWidth =
+            ((contentWidthPx - gapPx * (moreColumns - 1)).coerceAtLeast(0).toFloat() / moreColumns)
+                .roundToInt()
+                .coerceAtLeast(1)
+
+        val activeDraggedForMeasure = dragState.draggedPlaceId
+        val tilePlaceables =
+            tileMeasurables.map { (placeId, measurable) ->
+                val section =
+                    if (placeId == activeDraggedForMeasure) {
+                        dragState.baseState?.sectionOf(placeId) ?: displayState.sectionOf(placeId) ?: MobilePlacesEditSection.More
+                    } else {
+                        displayState.sectionOf(placeId) ?: MobilePlacesEditSection.More
+                    }
+                val cellWidth = if (section == MobilePlacesEditSection.TabBar) tabCellWidth else moreCellWidth
+                placeId to measurable.measure(Constraints.fixedWidth(cellWidth))
+            }
+        val tileHeightPx =
+            tilePlaceables.maxOfOrNull { it.second.height }
+                ?: MobilePlacesEditFallbackTileHeight.roundToPx()
+
+        val tabBarTopPx = tabBarHeaderP.height + verticalPadPx
+        val tabBarGridHeightPx = tileHeightPx
+        val dividerTopPx = tabBarTopPx + tabBarGridHeightPx + verticalPadPx
+        val moreHeaderTopPx = dividerTopPx + dividerP.height
+        val moreTopPx = moreHeaderTopPx + moreHeaderP.height + verticalPadPx
+
+        val minMoreRows = maxOf(1, dragState.lockedMoreRows)
+        val moreRows = mobilePlacesRowCount(displayState.moreIds.size, moreColumns, minRows = minMoreRows)
+        val moreGridHeightPx = moreRows * tileHeightPx + (moreRows - 1).coerceAtLeast(0) * gapPx
+        val totalHeight = (moreTopPx + moreGridHeightPx + verticalPadPx).coerceIn(constraints.minHeight, constraints.maxHeight)
+
+        val nextGeometry =
+            MobilePlacesGridGeometry(
+                contentLeftPx = horizontalPadPx.toFloat(),
+                contentWidthPx = contentWidthPx.toFloat(),
+                tileHeightPx = tileHeightPx.toFloat(),
+                gapPx = gapPx.toFloat(),
+                tabBarTopPx = tabBarTopPx.toFloat(),
+                tabBarColumns = tabBarColumns,
+                moreTopPx = moreTopPx.toFloat(),
+                moreColumns = moreColumns,
+            )
+        if (dragState.geometry != nextGeometry) {
+            dragState.geometry = nextGeometry
+        }
+
+        val tabBarBoundsP = tabBarBoundsM.measure(Constraints.fixed(width, tabBarGridHeightPx))
+        val moreBoundsP = moreBoundsM.measure(Constraints.fixed(width, moreGridHeightPx))
+        val placeholderRect = dragPreview?.placeholder?.let { nextGeometry.slotRect(it.section, it.index) }
+        val placeholderP =
+            if (placeholderM != null && placeholderRect != null) {
+                placeholderM.measure(
+                    Constraints.fixed(
+                        width = placeholderRect.width.roundToInt().coerceAtLeast(1),
+                        height = placeholderRect.height.roundToInt().coerceAtLeast(1),
+                    ),
+                )
+            } else {
+                null
+            }
+
+        layout(width, totalHeight) {
+            tabBarHeaderP.placeRelative(0, 0)
+            tabBarBoundsP.placeRelative(0, tabBarTopPx)
+            dividerP.placeRelative(0, dividerTopPx)
+            moreHeaderP.placeRelative(0, moreHeaderTopPx)
+            moreBoundsP.placeRelative(0, moreTopPx)
+            if (placeholderP != null && placeholderRect != null) {
+                placeholderP.placeRelative(
+                    x = placeholderRect.left.roundToInt(),
+                    y = placeholderRect.top.roundToInt(),
+                    zIndex = 1f,
+                )
+            }
+            val activeDraggedId = dragState.draggedPlaceId
+            tilePlaceables.forEach { (placeId, placeable) ->
+                val slot = displayState.slotOf(placeId)
+                val targetOffset =
+                    slot?.let {
+                        val rect = nextGeometry.slotRect(it.section, it.index)
+                        IntOffset(rect.left.roundToInt(), rect.top.roundToInt())
+                    } ?: IntOffset.Zero
+                val holder = dragState.tileOffsets[placeId]
+                val placed =
+                    when {
+                        placeId == activeDraggedId -> dragState.dragOriginOffset
+                        holder == null || !holder.snappedFirst -> targetOffset
+                        else -> (if (!reducedMotion) dragState.peekDropStartOffset(placeId) else null) ?: holder.animatable.value
+                    }
+                placeable.placeRelative(
+                    x = placed.x,
+                    y = placed.y,
+                    zIndex = if (placeId == activeDraggedId) 0f else 2f,
                 )
             }
         }
@@ -773,14 +1121,35 @@ private fun MobilePlacesEditSectionHeader(
     }
 }
 
+/** Vacated drop-placeholder slot drawn at the live insertion position during drag (`1.5dp` dashed `line-strong` on `fill-subtle`). */
+@Composable
+private fun MobilePlacesDropPlaceholder(
+    modifier: Modifier = Modifier,
+) {
+    val colors = RaftTheme.colors
+    val shape = RoundedCornerShape(RaftRadius.Chip)
+    Box(
+        modifier =
+            modifier
+                .testTag(RaftMobilePlacesPopoverTags.EDIT_DROP_PLACEHOLDER)
+                .background(colors.fillSubtle, shape)
+                .dashedRoundedBorder(
+                    color = colors.lineStrong,
+                    strokeWidth = RaftStroke.Control,
+                    cornerRadius = RaftRadius.Chip,
+                ),
+    )
+}
+
 @Composable
 private fun MobilePlacesEditableTile(
     placeId: String,
     entry: RaftServerMenuEntry,
     label: String,
-    slotKey: MobilePlacesSlotKey,
-    editState: MobilePlacesEditState,
+    inTabBar: Boolean,
+    activeEditState: MobilePlacesEditState,
     dragState: MobilePlacesEditDragState,
+    originBoardOffset: IntOffset,
     badgeGlyph: RaftGlyph,
     badgeEnabled: Boolean,
     badgeContentDescription: String,
@@ -788,53 +1157,45 @@ private fun MobilePlacesEditableTile(
     tileTestTag: String,
     moveLeftLabel: String,
     moveRightLabel: String,
+    removePlaceLabel: String,
+    addPlaceLabel: String,
     onBadgeClick: () -> Unit,
     onCommitEdit: (MobilePlacesEditState) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
     val haptics = rememberRaftHaptics()
-    val latestEditState by rememberUpdatedState(editState)
+    val latestEditState by rememberUpdatedState(activeEditState)
     val latestCommitEdit by rememberUpdatedState(onCommitEdit)
+    val latestOriginBoardOffset by rememberUpdatedState(originBoardOffset)
     val coordinatesHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val isDragged = dragState.draggedPlaceId == placeId
-    val isDropTarget =
-        dragState.draggedPlaceId != null &&
-            !isDragged &&
-            dragState.hoverTarget == MobilePlacesDropTarget(slotKey.section, slotKey.index)
-    val canMoveLeft = editState.canMoveLeft(placeId)
-    val canMoveRight = editState.canMoveRight(placeId)
+    val canMoveLeft = activeEditState.canMoveLeft(placeId)
+    val canMoveRight = activeEditState.canMoveRight(placeId)
+    val canRemove = inTabBar && activeEditState.canRemoveFromTabBar
 
-    DisposableEffect(dragState, slotKey) {
-        onDispose { dragState.unregisterSlot(slotKey) }
-    }
-
-    val borderColor = if (isDropTarget) colors.brand else colors.lineStrong
-    val fillColor = if (isDropTarget) colors.brandSoft else colors.layerCard
     val shape = RoundedCornerShape(RaftRadius.Chip)
 
     Box(
         modifier =
-            Modifier
+            modifier
                 .testTag(tileTestTag)
-                .onGloballyPositioned { coords ->
-                    coordinatesHolder[0] = coords
-                    dragState.registerSlot(slotKey, coords.boundsInRoot())
-                }
-                .alpha(if (isDragged) 0.35f else 1f)
-                .background(fillColor, shape)
+                .onGloballyPositioned { coords -> coordinatesHolder[0] = coords }
+                .alpha(if (isDragged) 0f else 1f)
+                .background(colors.layerCard, shape)
                 .dashedRoundedBorder(
-                    color = borderColor,
-                    strokeWidth = if (isDropTarget) RaftStroke.Control else RaftStroke.Hairline,
+                    color = colors.lineStrong,
+                    strokeWidth = RaftStroke.Hairline,
                     cornerRadius = RaftRadius.Chip,
                 )
                 .pointerInput(placeId, dragState) {
                     val dragStartPx = MobilePlacesEditDragStartDistance.toPx()
-                    val gapTolerancePx = MobilePlacesEditDropGapTolerance.toPx()
+                    val outsideCancelMarginPx = MobilePlacesEditOutsideCancelMargin.toPx()
                     fun toRoot(local: Offset): Offset? =
                         coordinatesHolder[0]?.takeIf { it.isAttached }?.localToRoot(local)
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        if (dragState.draggedPlaceId != null) return@awaitEachGesture
+                        if (dragState.isDragging) return@awaitEachGesture
                         val downRoot = toRoot(down.position) ?: return@awaitEachGesture
                         var activated = false
                         var latestRoot = downRoot
@@ -860,32 +1221,39 @@ private fun MobilePlacesEditableTile(
                         val coords = coordinatesHolder[0]?.takeIf { it.isAttached } ?: return@awaitEachGesture
                         haptics.longPress()
                         dragState.startDrag(
+                            state = latestEditState,
                             placeId = placeId,
+                            grabRoot = downRoot,
                             pointerRoot = latestRoot,
+                            tileTopLeftRoot = coords.positionInRoot(),
                             tileSize = Size(coords.size.width.toFloat(), coords.size.height.toFloat()),
+                            originBoardOffset = latestOriginBoardOffset,
                         )
+                        if (dragState.updateDrag(latestRoot, outsideCancelMarginPx)) {
+                            haptics.tick()
+                        }
                         try {
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                change.consume()
+                                event.changes.forEach { it.consume() }
+                                // Drag may have been canceled externally (Escape / Back).
+                                if (dragState.draggedPlaceId != placeId) {
+                                    if (!change.pressed) return@awaitEachGesture
+                                    continue
+                                }
+                                if (event.changes.count { it.pressed } > 1) {
+                                    dragState.cancelDrag()
+                                    return@awaitEachGesture
+                                }
                                 val currentRoot = toRoot(change.position)
-                                if (currentRoot != null && dragState.updateDrag(currentRoot, gapTolerancePx)) {
+                                if (currentRoot != null && dragState.updateDrag(currentRoot, outsideCancelMarginPx)) {
                                     haptics.tick()
                                 }
                                 if (!change.pressed) {
-                                    val finished = dragState.endDrag()
-                                    val dropTarget = finished?.second
-                                    if (finished != null && dropTarget != null) {
-                                        val next =
-                                            latestEditState.moveAcrossSections(
-                                                placeId = finished.first,
-                                                targetSection = dropTarget.section,
-                                                targetIndex = dropTarget.index,
-                                            )
-                                        if (next != latestEditState) {
-                                            latestCommitEdit(next)
-                                        }
+                                    val committed = dragState.endDrag()
+                                    if (committed != null) {
+                                        latestCommitEdit(committed)
                                     }
                                     return@awaitEachGesture
                                 }
@@ -917,6 +1285,32 @@ private fun MobilePlacesEditableTile(
                             add(
                                 CustomAccessibilityAction(moveRightLabel) {
                                     val next = latestEditState.moveRight(placeId)
+                                    if (next != latestEditState) {
+                                        latestCommitEdit(next)
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                },
+                            )
+                        }
+                        if (canRemove) {
+                            add(
+                                CustomAccessibilityAction(removePlaceLabel) {
+                                    val next = latestEditState.removeFromTabBar(placeId)
+                                    if (next != latestEditState) {
+                                        latestCommitEdit(next)
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                },
+                            )
+                        }
+                        if (!inTabBar) {
+                            add(
+                                CustomAccessibilityAction(addPlaceLabel) {
+                                    val next = latestEditState.addToTabBar(placeId)
                                     if (next != latestEditState) {
                                         latestCommitEdit(next)
                                         true
@@ -987,43 +1381,6 @@ private fun MobilePlacesEditableTile(
     }
 }
 
-/** Static, non-draggable, non-droppable Settings tile anchored last in the More grid. */
-@Composable
-private fun MobilePlacesStaticSettingsTile(label: String) {
-    val colors = RaftTheme.colors
-    val shape = RoundedCornerShape(RaftRadius.Chip)
-    Column(
-        modifier =
-            Modifier
-                .testTag(RaftMobilePlacesPopoverTags.EDIT_SETTINGS_TILE)
-                .fillMaxWidth()
-                .alpha(RaftOpacity.Dimmed)
-                .background(colors.fillSubtle, shape)
-                .border(RaftStroke.Hairline, colors.lineHairline, shape)
-                .padding(horizontal = 4.dp, vertical = 10.dp)
-                .semantics(mergeDescendants = true) {
-                    contentDescription = label
-                },
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        RaftLucideIcon(
-            name = raftServerMenuEntryIcon(RaftServerMenuEntry.Settings),
-            color = raftArgbHex(colors.foregroundHint),
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.height(4.dp))
-        RaftText(
-            text = label,
-            style = RaftTheme.typography.footnote.copy(fontWeight = FontWeight.Medium),
-            color = colors.foregroundMuted,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.clearAndSetSemantics { },
-        )
-    }
-}
-
 @Composable
 private fun MobilePlacesFloatingDraggedTile(
     entry: RaftServerMenuEntry,
@@ -1060,39 +1417,6 @@ private fun MobilePlacesFloatingDraggedTile(
     }
 }
 
-/** Equal-width wrapping grid (4 columns) for Edit navigation bar's Tab bar and More sections. */
-@Composable
-private fun MobilePlacesEditGrid(
-    columns: Int,
-    gap: Dp,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
-    Layout(content = content, modifier = modifier.fillMaxWidth()) { measurables, constraints ->
-        if (measurables.isEmpty()) return@Layout layout(constraints.minWidth, constraints.minHeight) {}
-        val cols = columns.coerceAtLeast(1)
-        val gapPx = gap.roundToPx()
-        val width = constraints.maxWidth
-        val free = (width - gapPx * (cols - 1)).coerceAtLeast(0)
-        val widths = List(cols) { free / cols + if (it < free % cols) 1 else 0 }
-        val lefts = widths.runningFold(0) { left, cell -> left + cell + gapPx }
-        val placeables =
-            measurables.mapIndexed { index, measurable ->
-                measurable.measure(Constraints.fixedWidth(widths[index % cols]))
-            }
-        val rows = placeables.chunked(cols)
-        val rowHeights = rows.map { row -> row.maxOf { it.height } }
-        val height = (rowHeights.sum() + gapPx * (rows.size - 1)).coerceIn(constraints.minHeight, constraints.maxHeight)
-        layout(width, height) {
-            var top = 0
-            rows.forEachIndexed { r, row ->
-                row.forEachIndexed { c, placeable -> placeable.placeRelative(lefts[c], top) }
-                top += rowHeights[r] + gapPx
-            }
-        }
-    }
-}
-
 private fun Modifier.dashedRoundedBorder(
     color: Color,
     strokeWidth: Dp,
@@ -1117,6 +1441,10 @@ private fun Modifier.dashedRoundedBorder(
     }
 
 private val MobilePlacesEditGridGap = 6.dp
+private val MobilePlacesEditGridHorizontalPadding = 8.dp
+private val MobilePlacesEditGridVerticalPadding = 4.dp
 private val MobilePlacesEditBadgeDiameter = 20.dp
 private val MobilePlacesEditDragStartDistance = 8.dp
-private val MobilePlacesEditDropGapTolerance = 16.dp
+private val MobilePlacesEditOutsideCancelMargin = 40.dp
+private val MobilePlacesEditFallbackTileWidth = 76.dp
+private val MobilePlacesEditFallbackTileHeight = 64.dp

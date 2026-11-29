@@ -53,6 +53,9 @@ import build.raft.designsystem.components.RaftMobileNavServerPopoverRow
 import build.raft.designsystem.components.RaftMobileNavServerPopoverSeparator
 import build.raft.designsystem.components.RaftMobileNavServerPopoverState
 import build.raft.designsystem.components.RaftMutedCount
+import build.raft.designsystem.components.RaftStatusDot
+import build.raft.designsystem.components.RaftStatusSize
+import build.raft.designsystem.components.RaftStatusVariant
 import build.raft.designsystem.components.RaftUnreadCount
 import build.raft.designsystem.components.raftReorderableItem
 import build.raft.designsystem.components.rememberRaftReorderState
@@ -210,9 +213,9 @@ internal fun RaftAppServerMenuOverlay(
      */
     switchPending: Boolean = false,
     /**
-     * Optional `tab_bar_places_v0` phone configuration (Recently used, More header + Edit, and
-     * in-popover Edit navigation bar mode). Null when the flag is OFF, on wide screens, or on
-     * Desktop Compose — keeping legacy behavior 100% unchanged.
+     * Optional `tab_bar_places_v0` phone configuration (Recently used, Edit navigation bar +
+     * Settings action rows, places-only grid, and in-popover Edit navigation bar mode). Null when
+     * the flag is OFF, on wide screens, or on Desktop Compose — keeping legacy behavior 100% unchanged.
      */
     mobilePlacesConfig: RaftServerMenuMobilePlacesConfig? = null,
 ) {
@@ -393,9 +396,17 @@ internal fun RaftAppServerMenuOverlay(
                             }
                         }
                         RaftMobileNavServerPopoverSeparator()
-                        RaftMobileNavServerPopoverGroup {
-                            // raft-design #712: Join Community (while not joined), Switch or Create
-                            // Server, Invite Human (owners and admins) — the Home switcher's footer.
+                        RaftMobileNavServerPopoverGroup(
+                            modifier =
+                                if (activeMobilePlaces != null) {
+                                    Modifier.testTag(RaftMobilePlacesPopoverTags.ACTION_GROUP)
+                                } else {
+                                    Modifier
+                                },
+                        ) {
+                            // raft-design #712 & Kirby #415 v9: Join Community (while not joined),
+                            // Switch or Create Server, Invite Human (owners and admins), plus
+                            // Edit navigation bar and Settings when `tab_bar_places_v0` is ON on phone.
                             joinCommunityActions.forEach { action ->
                                 RaftMobileNavServerPopoverRow(
                                     label = action.label,
@@ -424,23 +435,65 @@ internal fun RaftAppServerMenuOverlay(
                                     leading = { RaftLucideIcon(RaftLucideIconName.UserPlus, Modifier.size(16.dp)) },
                                 )
                             }
-                        }
-                        if (entries.isNotEmpty()) {
-                            RaftMobileNavServerPopoverSeparator()
                             if (activeMobilePlaces != null) {
-                                RaftMobilePlacesMoreHeader(onEditClick = { editMode = true })
+                                RaftMobileNavServerPopoverRow(
+                                    modifier = Modifier.testTag(RaftMobilePlacesPopoverTags.EDIT_BUTTON),
+                                    label = editNavBarLabel,
+                                    onClick = { editMode = true },
+                                    leading = { RaftLucideIcon(RaftLucideIconName.SlidersHorizontal, Modifier.size(16.dp)) },
+                                )
+                                val settingsAttention = RaftServerMenuEntry.Settings in model.attentionEntries
+                                RaftMobileNavServerPopoverRow(
+                                    modifier = Modifier.testTag(RaftMobilePlacesPopoverTags.SETTINGS_ACTION_ROW),
+                                    label = pageLabels.getValue(RaftServerMenuEntry.Settings),
+                                    onClick = { onPick(RaftServerMenuPick.Page(RaftServerMenuEntry.Settings)) },
+                                    state = state,
+                                    key = raftServerMenuEntryKey(RaftServerMenuEntry.Settings),
+                                    leading = {
+                                        RaftLucideIcon(
+                                            raftServerMenuEntryIcon(RaftServerMenuEntry.Settings),
+                                            Modifier.size(16.dp),
+                                        )
+                                    },
+                                    trailing =
+                                        if (settingsAttention) {
+                                            {
+                                                RaftStatusDot(
+                                                    variant = RaftStatusVariant.Accent,
+                                                    size = RaftStatusSize.Sm,
+                                                    contentDescription = attentionDescription,
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                )
                             }
+                        }
+                        val gridEntries =
+                            if (activeMobilePlaces != null) {
+                                entries.filterNot { it == RaftServerMenuEntry.Settings }
+                            } else {
+                                entries
+                            }
+                        if (gridEntries.isNotEmpty()) {
+                            RaftMobileNavServerPopoverSeparator()
                             RaftMobileNavServerPopoverDestinations(
+                                modifier =
+                                    if (activeMobilePlaces != null) {
+                                        Modifier.testTag(RaftMobilePlacesPopoverTags.PLACES_GRID)
+                                    } else {
+                                        Modifier
+                                    },
                                 columns =
                                     if (activeMobilePlaces != null) {
-                                        entries.size.coerceIn(1, AppShellPhoneMoreGridColumns)
+                                        gridEntries.size.coerceIn(1, AppShellPhoneMoreGridColumns)
                                     } else {
                                         null
                                     },
                             ) {
-                                entries.forEach { entry ->
-                                    val canLongPressToEdit =
-                                        activeMobilePlaces != null && entry != RaftServerMenuEntry.Settings
+                                gridEntries.forEach { entry ->
+                                    val canLongPressToEdit = activeMobilePlaces != null
                                     RaftMobileNavServerPopoverDestination(
                                         label = pageLabels.getValue(entry),
                                         onClick = { onPick(RaftServerMenuPick.Page(entry)) },

@@ -560,7 +560,7 @@ class RaftMobileRailPlacesTest {
         assertTrue(nativeState.items.single { it.key == "computers" }.attentionDot)
         assertTrue(nativeState.items.single { it.key == "apps" }.attentionDot)
 
-        // When Home/Activity/Tasks/Search are moved off the bar, they appear in the Server menu + Settings.
+        // When Home/Activity/Tasks/Search are moved off the bar, they appear in the Server places grid (Settings lives in action rows).
         val menuEntries =
             appShellMobileServerMenuEntries(
                 mobilePlaces = ordered,
@@ -575,14 +575,32 @@ class RaftMobileRailPlacesTest {
                 RaftServerMenuEntry.Activity,
                 RaftServerMenuEntry.Tasks,
                 RaftServerMenuEntry.Search,
-                RaftServerMenuEntry.Settings,
             ),
             menuEntries,
         )
+        assertFalse(RaftServerMenuEntry.Settings in menuEntries)
         assertEquals(
             emptyList(),
             appShellMobileServerMenuEntries(ordered, promotedKeys, wide = true, guest = false, artifacts = true),
         )
+
+        // Shrinking tab bar down to 1, 2, or 3 place tabs (+ Server tab) projects remaining visible places into the grid.
+        for (count in 1..3) {
+            val reducedTabKeys =
+                appShellDynamicPhoneTabKeys(
+                    enabled = true,
+                    mobilePlaces = ordered,
+                    artifactsEnabled = true,
+                    isGuest = false,
+                    maxPlaceTabs = count,
+                )
+            assertEquals(count + 1, reducedTabKeys.size)
+            assertEquals(AppShellServerTabKey, reducedTabKeys.last())
+            val reducedMenuEntries =
+                appShellMobileServerMenuEntries(ordered, reducedTabKeys, wide = false, guest = false, artifacts = true)
+            assertEquals(8 - count, reducedMenuEntries.size)
+            assertFalse(RaftServerMenuEntry.Settings in reducedMenuEntries)
+        }
 
         // Android Back when Home is not first: returns to slot 0 (`artifacts`) and leaves app from slot 0.
         val roots = appShellTabHistoryRoots(navRailActive = false, phoneTabKeys = promotedKeys)
@@ -610,7 +628,6 @@ class RaftMobileRailPlacesTest {
                 RaftServerMenuEntry.Activity,
                 RaftServerMenuEntry.Tasks,
                 RaftServerMenuEntry.Search,
-                RaftServerMenuEntry.Settings,
             ),
             appShellMobileServerMenuEntries(ordered, androidSixTabKeys, wide = false, guest = false, artifacts = true),
         )
@@ -1099,13 +1116,30 @@ class RaftMobileRailPlacesTest {
     }
 
     @Test
-    fun mobilePhoneTabCountStoreDefaultsToFourPersistsAndroidFifthTabResetsAndDropsServer() {
+    fun mobilePhoneTabCountStoreDefaultsToFourPersistsOneThroughMaxResetsAndDropsServer() {
         val prefs = InMemoryRaftKeyValueStore()
         val firstSession = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 100L })
 
         // Both Android (max=5) and iOS (max=4) default to 4 place tabs (+ Server = 5 total).
         assertEquals(4, firstSession.tabCount("acc-1", "srv-1", maxCount = 5))
         assertEquals(4, firstSession.tabCount("acc-1", "srv-1", maxCount = 4))
+
+        // Shrinking to 1, 2, or 3 persists cleanly across restart on BOTH iOS (max=4) and Android (max=5).
+        for (reduced in listOf(3, 2, 1)) {
+            firstSession.setTabCount("acc-1", "srv-1", count = reduced, maxCount = 4)
+            val reopened = build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 150L })
+            assertEquals(reduced, reopened.tabCount("acc-1", "srv-1", maxCount = 4))
+            assertEquals(reduced, reopened.tabCount("acc-1", "srv-1", maxCount = 5))
+            assertEquals(4, reopened.tabCount("acc-2", "srv-1", maxCount = 4))
+        }
+
+        // Clamps values below 1 to 1 and values above maxCount to maxCount.
+        firstSession.setTabCount("acc-1", "srv-1", count = 0, maxCount = 4)
+        assertEquals(1, build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 160L }).tabCount("acc-1", "srv-1", maxCount = 4))
+
+        // Restoring to default 4 clears the override cleanly.
+        firstSession.setTabCount("acc-1", "srv-1", count = 4, maxCount = 4)
+        assertEquals(4, build.raft.app.shell.MobilePhoneTabCountStore(preferenceStore = prefs, nowMillis = { 170L }).tabCount("acc-1", "srv-1", maxCount = 4))
 
         // Android user manually adds a 5th place tab -> persisted across restart for that account × server.
         firstSession.setTabCount("acc-1", "srv-1", count = 5, maxCount = 5)
