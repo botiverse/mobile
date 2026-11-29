@@ -73,7 +73,7 @@ private class RaftIosCompositionActiveFlag(var active: Boolean = true)
 
 @OptIn(ExperimentalForeignApi::class)
 @Composable
-internal actual fun RaftVideoPlayer(
+internal actual fun RaftPlatformVideoPlayer(
     source: String,
     playControl: VideoPlayControl,
     seekRequestId: Int?,
@@ -107,95 +107,94 @@ internal actual fun RaftVideoPlayer(
             onFirstFrame = { firstFrameCallback() },
             modifier = modifier,
         )
-        return
-    }
-    key(source) {
-        val shouldPrepareOnAttach = raftMediaPlayerShouldPrepareOnAttach(role, audioOnly)
-        val compositionActive = remember { RaftIosCompositionActiveFlag(true) }
-        DisposableEffect(compositionActive) { onDispose { compositionActive.active = false } }
+    } else {
+        key(source) {
+            val shouldPrepareOnAttach = raftMediaPlayerShouldPrepareOnAttach(role, audioOnly)
+            val compositionActive = remember { RaftIosCompositionActiveFlag(true) }
+            DisposableEffect(compositionActive) { onDispose { compositionActive.active = false } }
 
-        var lastConsumedSeekRequestId by remember { mutableStateOf<Int?>(null) }
-        val hasUnconsumedSeek = seekRequestId != null && seekRequestId != lastConsumedSeekRequestId
-        var dormant by remember {
-            mutableStateOf(!shouldPrepareOnAttach && playControl != VideoPlayControl.PLAY && !hasUnconsumedSeek)
-        }
-        var sessionNonce by remember { mutableIntStateOf(0) }
-        var savedPositionMs by remember { mutableLongStateOf(0L) }
-        var wakeIntoPlay by remember { mutableStateOf(false) }
-
-        LaunchedEffect(playControl, seekRequestId) {
-            if (playControl != VideoPlayControl.PREPLAY) {
-                wakeIntoPlay = false
+            var lastConsumedSeekRequestId by remember { mutableStateOf<Int?>(null) }
+            val hasUnconsumedSeek = seekRequestId != null && seekRequestId != lastConsumedSeekRequestId
+            var dormant by remember {
+                mutableStateOf(!shouldPrepareOnAttach && playControl != VideoPlayControl.PLAY && !hasUnconsumedSeek)
             }
-            val pendingSeek = seekRequestId != null && seekRequestId != lastConsumedSeekRequestId
-            if (dormant && (playControl == VideoPlayControl.PLAY || pendingSeek)) {
-                sessionNonce += 1
-                dormant = false
-            }
-        }
+            var sessionNonce by remember { mutableIntStateOf(0) }
+            var savedPositionMs by remember { mutableLongStateOf(0L) }
+            var wakeIntoPlay by remember { mutableStateOf(false) }
 
-        if (dormant) {
-            if (audioOnly) {
-                Box(modifier = modifier)
+            LaunchedEffect(playControl, seekRequestId) {
+                if (playControl != VideoPlayControl.PREPLAY) {
+                    wakeIntoPlay = false
+                }
+                val pendingSeek = seekRequestId != null && seekRequestId != lastConsumedSeekRequestId
+                if (dormant && (playControl == VideoPlayControl.PLAY || pendingSeek)) {
+                    sessionNonce += 1
+                    dormant = false
+                }
+            }
+
+            if (dormant) {
+                if (audioOnly) {
+                    Box(modifier = modifier)
+                } else {
+                    RaftIosDormantVideoPlaceholder(
+                        onPlay = {
+                            wakeIntoPlay = true
+                            sessionNonce += 1
+                            dormant = false
+                        },
+                        modifier = modifier,
+                    )
+                }
             } else {
-                RaftIosDormantVideoPlaceholder(
-                    onPlay = {
-                        wakeIntoPlay = true
-                        sessionNonce += 1
-                        dormant = false
-                    },
-                    modifier = modifier,
-                )
-            }
-            return@key
-        }
-
-        val effectivePlayControl = if (wakeIntoPlay) VideoPlayControl.PLAY else playControl
-        val initialPlaying = effectivePlayControl == VideoPlayControl.PLAY
-        key(sessionNonce) {
-            val controller =
-                remember {
-                    RaftIosVideoController(
-                        src = source,
-                        role = role,
-                        audioOnly = audioOnly,
-                        initialPlaying = initialPlaying,
-                        initialSeekMs = savedPositionMs,
-                        onState = { stateCallback(it) },
-                        onTime = { current, total -> timeCallback(current, total) },
-                        onFirstFrame = { firstFrameCallback() },
-                        onDormantEvicted = { positionMs, preserveTerminalState, isError ->
-                            if (!compositionActive.active) return@RaftIosVideoController
-                            savedPositionMs = positionMs
-                            wakeIntoPlay = false
-                            dormant = true
-                            if (!audioOnly && !isError) firstFrameCallback()
-                            if (!preserveTerminalState) stateCallback(PlayState.PAUSED)
+                val effectivePlayControl = if (wakeIntoPlay) VideoPlayControl.PLAY else playControl
+                val initialPlaying = effectivePlayControl == VideoPlayControl.PLAY
+                key(sessionNonce) {
+                    val controller =
+                        remember {
+                            RaftIosVideoController(
+                                src = source,
+                                role = role,
+                                audioOnly = audioOnly,
+                                initialPlaying = initialPlaying,
+                                initialSeekMs = savedPositionMs,
+                                onState = { stateCallback(it) },
+                                onTime = { current, total -> timeCallback(current, total) },
+                                onFirstFrame = { firstFrameCallback() },
+                                onDormantEvicted = { positionMs, preserveTerminalState, isError ->
+                                    if (!compositionActive.active) return@RaftIosVideoController
+                                    savedPositionMs = positionMs
+                                    wakeIntoPlay = false
+                                    dormant = true
+                                    if (!audioOnly && !isError) firstFrameCallback()
+                                    if (!preserveTerminalState) stateCallback(PlayState.PAUSED)
+                                },
+                            )
+                        }
+                    LaunchedEffect(controller) {
+                        // Mirrors the 0.5s AVPlayer periodic time observer of the Kuikly handler; stops
+                        // immediately once released, evicted to dormant, or unmounted off-page/off-screen.
+                        while (isActive && !controller.isReleased) {
+                            controller.tick()
+                            delay(RAFT_IOS_VIDEO_TICK_MS)
+                        }
+                    }
+                    UIKitViewController(
+                        factory = { controller.viewController },
+                        modifier = modifier,
+                        update = {
+                            controller.setMuted(muted)
+                            controller.setRate(rate)
+                            controller.applyPlayControl(effectivePlayControl)
+                            if (seekRequestId != null && seekRequestId != lastConsumedSeekRequestId) {
+                                if (controller.applySeekRequest(seekRequestId, seekTimeMs.toLong())) {
+                                    lastConsumedSeekRequestId = seekRequestId
+                                }
+                            }
                         },
                     )
                 }
-            LaunchedEffect(controller) {
-                // Mirrors the 0.5s AVPlayer periodic time observer of the Kuikly handler; stops
-                // immediately once released, evicted to dormant, or unmounted off-page/off-screen.
-                while (isActive && !controller.isReleased) {
-                    controller.tick()
-                    delay(RAFT_IOS_VIDEO_TICK_MS)
-                }
             }
-            UIKitViewController(
-                factory = { controller.viewController },
-                modifier = modifier,
-                update = {
-                    controller.setMuted(muted)
-                    controller.setRate(rate)
-                    controller.applyPlayControl(effectivePlayControl)
-                    if (seekRequestId != null && seekRequestId != lastConsumedSeekRequestId) {
-                        if (controller.applySeekRequest(seekRequestId, seekTimeMs.toLong())) {
-                            lastConsumedSeekRequestId = seekRequestId
-                        }
-                    }
-                },
-            )
         }
     }
 }
@@ -612,14 +611,6 @@ private fun RaftIosVlcVideoSurface(
     onFirstFrame: () -> Unit,
     modifier: Modifier,
 ) {
-    val labels =
-        RaftIosVlcVideoLabels(
-            playLabel = stringResource(Res.string.common_play),
-            pauseLabel = stringResource(Res.string.common_pause),
-            fullScreenLabel = stringResource(Res.string.video_player_fullscreen),
-            exitFullScreenLabel = stringResource(Res.string.video_player_exit_fullscreen),
-            playbackFailedLabel = stringResource(Res.string.file_preview_media_playback_failed),
-        )
     key(source) {
         val shouldPrepareOnAttach = raftMediaPlayerShouldPrepareOnAttach(role, audioOnly)
         val compositionActive = remember { RaftIosCompositionActiveFlag(true) }
@@ -658,48 +649,55 @@ private fun RaftIosVlcVideoSurface(
                     modifier = modifier,
                 )
             }
-            return@key
-        }
-
-        val effectivePlayControl = if (wakeIntoPlay) VideoPlayControl.PLAY else playControl
-        val initialPlaying = effectivePlayControl == VideoPlayControl.PLAY
-        key(sessionNonce) {
-            val controller =
-                remember {
-                    RaftIosVlcVideoController(
-                        factory = factory,
-                        source = source,
-                        labels = labels,
-                        role = role,
-                        initialPlaying = initialPlaying,
-                        initialSeekMs = savedPositionMs,
-                        stateSink = onPlayStateChanged,
-                        timeSink = onPlayTimeChanged,
-                        firstFrameSink = onFirstFrame,
-                        onDormantEvicted = { positionMs, preserveTerminalState, isError ->
-                            if (!compositionActive.active) return@RaftIosVlcVideoController
-                            savedPositionMs = positionMs
-                            wakeIntoPlay = false
-                            dormant = true
-                            if (!audioOnly && !isError) onFirstFrame()
-                            if (!preserveTerminalState) onPlayStateChanged(PlayState.PAUSED)
-                        },
-                    )
-                }
-            UIKitView(
-                factory = { controller.view },
-                modifier = modifier,
-                update = {
-                    controller.setMuted(muted)
-                    controller.setRate(rate)
-                    controller.applyPlayControl(effectivePlayControl)
-                    if (seekRequestId != null && seekRequestId != lastConsumedSeekRequestId) {
-                        if (controller.applySeekRequest(seekRequestId, seekTimeMs.toLong())) {
-                            lastConsumedSeekRequestId = seekRequestId
-                        }
+        } else {
+            val labels =
+                RaftIosVlcVideoLabels(
+                    playLabel = stringResource(Res.string.common_play),
+                    pauseLabel = stringResource(Res.string.common_pause),
+                    fullScreenLabel = stringResource(Res.string.video_player_fullscreen),
+                    exitFullScreenLabel = stringResource(Res.string.video_player_exit_fullscreen),
+                    playbackFailedLabel = stringResource(Res.string.file_preview_media_playback_failed),
+                )
+            val effectivePlayControl = if (wakeIntoPlay) VideoPlayControl.PLAY else playControl
+            val initialPlaying = effectivePlayControl == VideoPlayControl.PLAY
+            key(sessionNonce) {
+                val controller =
+                    remember {
+                        RaftIosVlcVideoController(
+                            factory = factory,
+                            source = source,
+                            labels = labels,
+                            role = role,
+                            initialPlaying = initialPlaying,
+                            initialSeekMs = savedPositionMs,
+                            stateSink = onPlayStateChanged,
+                            timeSink = onPlayTimeChanged,
+                            firstFrameSink = onFirstFrame,
+                            onDormantEvicted = { positionMs, preserveTerminalState, isError ->
+                                if (!compositionActive.active) return@RaftIosVlcVideoController
+                                savedPositionMs = positionMs
+                                wakeIntoPlay = false
+                                dormant = true
+                                if (!audioOnly && !isError) onFirstFrame()
+                                if (!preserveTerminalState) onPlayStateChanged(PlayState.PAUSED)
+                            },
+                        )
                     }
-                },
-            )
+                UIKitView(
+                    factory = { controller.view },
+                    modifier = modifier,
+                    update = {
+                        controller.setMuted(muted)
+                        controller.setRate(rate)
+                        controller.applyPlayControl(effectivePlayControl)
+                        if (seekRequestId != null && seekRequestId != lastConsumedSeekRequestId) {
+                            if (controller.applySeekRequest(seekRequestId, seekTimeMs.toLong())) {
+                                lastConsumedSeekRequestId = seekRequestId
+                            }
+                        }
+                    },
+                )
+            }
         }
     }
 }

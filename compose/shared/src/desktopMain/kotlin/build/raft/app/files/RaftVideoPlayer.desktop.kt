@@ -80,7 +80,7 @@ import kotlinx.coroutines.isActive
  * download cards, so this falls back to a black box only if a page reaches it anyway.
  */
 @Composable
-internal actual fun RaftVideoPlayer(
+internal actual fun RaftPlatformVideoPlayer(
     source: String,
     playControl: VideoPlayControl,
     seekRequestId: Int?,
@@ -95,58 +95,58 @@ internal actual fun RaftVideoPlayer(
     val audioOnly = LocalRaftVideoPlayerAudioOnly.current
     if (RaftDesktopVideoSupport.route(source, audioOnly) == RaftDesktopMediaRoute.NotAvailableNotice) {
         RaftDesktopVideoNotAvailable(source, modifier)
-        return
-    }
-    val stateCallback by rememberUpdatedState(onPlayStateChanged)
-    val timeCallback by rememberUpdatedState(onPlayTimeChanged)
-    val firstFrameCallback by rememberUpdatedState(onFirstFrame)
-    key(source) {
-        val playerState = remember { createVideoPlayerState() }
-        val controller = remember { RaftDesktopVideoController(source, RaftComposeMediaPlayerEngine(playerState)) }
-        DisposableEffect(controller) {
-            playerState.loop = false
-            playerState.onPlaybackEnded = { controller.onEnded() }
-            onDispose {
-                playerState.onPlaybackEnded = null
-                controller.release()
+    } else {
+        val stateCallback by rememberUpdatedState(onPlayStateChanged)
+        val timeCallback by rememberUpdatedState(onPlayTimeChanged)
+        val firstFrameCallback by rememberUpdatedState(onFirstFrame)
+        key(source) {
+            val playerState = remember { createVideoPlayerState() }
+            val controller = remember { RaftDesktopVideoController(source, RaftComposeMediaPlayerEngine(playerState)) }
+            DisposableEffect(controller) {
+                playerState.loop = false
+                playerState.onPlaybackEnded = { controller.onEnded() }
+                onDispose {
+                    playerState.onPlaybackEnded = null
+                    controller.release()
+                }
             }
-        }
-        LaunchedEffect(controller) {
-            var lastState: PlayState? = null
-            var lastTime = -1 to -1
-            var firstFrameReported = false
-            while (isActive) {
-                val snapshot = controller.poll()
-                if (snapshot.state != lastState) {
-                    lastState = snapshot.state
-                    stateCallback(snapshot.state)
+            LaunchedEffect(controller) {
+                var lastState: PlayState? = null
+                var lastTime = -1 to -1
+                var firstFrameReported = false
+                while (isActive) {
+                    val snapshot = controller.poll()
+                    if (snapshot.state != lastState) {
+                        lastState = snapshot.state
+                        stateCallback(snapshot.state)
+                    }
+                    if (snapshot.currentMs to snapshot.totalMs != lastTime) {
+                        lastTime = snapshot.currentMs to snapshot.totalMs
+                        timeCallback(snapshot.currentMs, snapshot.totalMs)
+                    }
+                    if (snapshot.firstFrame && !firstFrameReported) {
+                        firstFrameReported = true
+                        firstFrameCallback()
+                    }
+                    delay(if (controller.preparingFirstFrame) RAFT_DESKTOP_VIDEO_WARM_UP_TICK_MS else RAFT_DESKTOP_VIDEO_TICK_MS)
                 }
-                if (snapshot.currentMs to snapshot.totalMs != lastTime) {
-                    lastTime = snapshot.currentMs to snapshot.totalMs
-                    timeCallback(snapshot.currentMs, snapshot.totalMs)
-                }
-                if (snapshot.firstFrame && !firstFrameReported) {
-                    firstFrameReported = true
-                    firstFrameCallback()
-                }
-                delay(if (controller.preparingFirstFrame) RAFT_DESKTOP_VIDEO_WARM_UP_TICK_MS else RAFT_DESKTOP_VIDEO_TICK_MS)
             }
-        }
-        LaunchedEffect(controller, playControl) { controller.applyPlayControl(playControl) }
-        LaunchedEffect(controller, seekRequestId) {
-            if (seekRequestId != null) controller.applySeekRequest(seekRequestId, seekTimeMs)
-        }
-        LaunchedEffect(controller, muted) { controller.setHostMuted(muted) }
-        LaunchedEffect(controller, rate) { controller.setRate(rate) }
-        // A source with no video track (audio-only behind a video name or MIME) gets the notice.
-        if (controller.noVideoTrack) {
-            RaftDesktopVideoNotAvailable(source, modifier)
-        } else {
-            VideoPlayerSurface(
-                playerState = playerState,
-                modifier = modifier.background(RaftUiPalette.black), // raft-color: video surface is black in both modes
-                overlay = { RaftDesktopVideoControls(controller, playerState) },
-            )
+            LaunchedEffect(controller, playControl) { controller.applyPlayControl(playControl) }
+            LaunchedEffect(controller, seekRequestId) {
+                if (seekRequestId != null) controller.applySeekRequest(seekRequestId, seekTimeMs)
+            }
+            LaunchedEffect(controller, muted) { controller.setHostMuted(muted) }
+            LaunchedEffect(controller, rate) { controller.setRate(rate) }
+            // A source with no video track (audio-only behind a video name or MIME) gets the notice.
+            if (controller.noVideoTrack) {
+                RaftDesktopVideoNotAvailable(source, modifier)
+            } else {
+                VideoPlayerSurface(
+                    playerState = playerState,
+                    modifier = modifier.background(RaftUiPalette.black), // raft-color: video surface is black in both modes
+                    overlay = { RaftDesktopVideoControls(controller, playerState) },
+                )
+            }
         }
     }
 }

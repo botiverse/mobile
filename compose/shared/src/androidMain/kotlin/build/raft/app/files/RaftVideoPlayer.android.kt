@@ -45,7 +45,7 @@ import build.raft.app.compat.ui.VideoPlayControl
 import build.raft.app.shared.R
 
 @Composable
-internal actual fun RaftVideoPlayer(
+internal actual fun RaftPlatformVideoPlayer(
     source: String,
     playControl: VideoPlayControl,
     seekRequestId: Int?,
