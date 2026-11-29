@@ -516,21 +516,24 @@ internal fun ThreadMessageMultiDetentDrawer(
         val topInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top)
 
         Box(
-            modifier =
-                Modifier
-                    .fillMaxSize()
-                    .drawBehind {
-                        val alpha = (slideProgress.value * state.dismissProgress).coerceIn(0f, 1f)
-                        drawRect(scrimColor.copy(alpha = scrimColor.alpha * alpha))
-                    }
-                    // raw-click: scrim backdrop dismiss
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = ::requestAnimatedDismiss,
-                    ),
+            modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.BottomCenter,
         ) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val alpha = (slideProgress.value * state.dismissProgress).coerceIn(0f, 1f)
+                            drawRect(scrimColor.copy(alpha = scrimColor.alpha * alpha))
+                        }
+                        // raw-click: scrim backdrop dismiss
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = ::requestAnimatedDismiss,
+                        ),
+            )
             CompositionLocalProvider(
                 LocalRaftContentColor provides colors.foreground,
                 LocalRaftSurfaceColor provides colors.layerPopover,
