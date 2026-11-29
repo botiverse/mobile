@@ -1,11 +1,15 @@
 package build.raft.app.shell
 
+import build.raft.app.RaftAppEntryRequest
+import build.raft.app.RaftInstalledAppOriginMatch
 import build.raft.app.data.RaftLastCountsPersistStorage
 import build.raft.app.data.RaftRailAppPlacePrefix
+import build.raft.app.data.RaftRailPlaceApp
 import build.raft.app.data.SharedPreferenceStore
 import build.raft.app.data.artifactCanonicalId
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.get
+import build.raft.app.raftAppEntryOriginOf
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +42,17 @@ private const val MOBILE_RECENTLY_USED_LINK_MAX_URL_LENGTH: Int = 8192
 private const val MOBILE_RECENTLY_USED_LINK_TITLE_MAX_PATH_LENGTH: Int = 36
 private val MOBILE_RECENTLY_USED_PT_UUID_REGEX =
     Regex("^[pP][tT]_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+private val MOBILE_RECENTLY_USED_APP_UUID_REGEX =
+    Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", RegexOption.IGNORE_CASE)
+private val ARTIFACT_RECENTLY_USED_PLACEHOLDER_TITLES: Set<String> =
+    setOf(
+        "untitled",
+        "untitled artifact",
+        "artifacts",
+    )
+
+private fun isOriginFallbackAppClientId(normalizedClientId: String): Boolean =
+    normalizedClientId.startsWith("https://") || normalizedClientId.startsWith("http://")
 
 private data class ParsedMobileRecentlyUsedLinkUrl(
     val scheme: String,
@@ -418,6 +433,41 @@ class MobileRecentlyUsedStore(
         record(scope, MobileRecentlyUsedEntry.Artifact(id = normalizedId, title = normalizedTitle))
     }
 
+    /**
+     * Updates the stored title of an already-recorded Artifact in place (preserving recency order)
+     * when a fresher title resolves after the initial open record (`#proj-mobile:#452`). No-op if
+     * the Artifact is not currently recorded or already carries the same title.
+     */
+    fun updateArtifactTitle(
+        accountId: String?,
+        serverId: String?,
+        artifactId: String,
+        title: String,
+    ) {
+        val scope = scopeOrNull(accountId, serverId) ?: return
+        val normalizedId = normalizeMobileRecentlyUsedArtifactId(artifactId) ?: return
+        val normalizedTitle = title.trim().takeIf { it.isNotEmpty() } ?: return
+        val targetPlaceKey = "$MOBILE_RECENTLY_USED_ARTIFACT_PLACE_PREFIX$normalizedId"
+        synchronized(lock) {
+            val existing = ensureLoadedLocked(scope)
+            val index = existing.indexOfFirst { it is MobileRecentlyUsedEntry.Artifact && it.placeKey == targetPlaceKey }
+            if (index < 0) return
+            val current = existing[index] as MobileRecentlyUsedEntry.Artifact
+            if (current.title == normalizedTitle && current.id == normalizedId) return
+            val updated = existing.toMutableList()
+            updated[index] = MobileRecentlyUsedEntry.Artifact(id = normalizedId, title = normalizedTitle)
+            mutableState.value = mutableState.value + (scope to updated)
+            storage?.let { store ->
+                runCatching {
+                    store.write(
+                        mobileRecentlyUsedStorageKey(scope.accountId, scope.serverId),
+                        encodeMobileRecentlyUsedEntries(updated),
+                    )
+                }
+            }
+        }
+    }
+
     fun recordApp(
         accountId: String?,
         serverId: String?,
@@ -431,15 +481,80 @@ class MobileRecentlyUsedStore(
         val normalizedName = name.trim().takeIf { it.isNotEmpty() } ?: return
         val normalizedHomepageUrl = homepageUrl.trim().takeIf { it.isNotEmpty() } ?: return
         val normalizedIconUrl = iconUrl?.trim()?.takeIf { it.isNotEmpty() }
-        record(
-            scope,
-            MobileRecentlyUsedEntry.App(
-                clientId = normalizedClientId,
-                name = normalizedName,
-                iconUrl = normalizedIconUrl,
-                homepageUrl = normalizedHomepageUrl,
-            ),
-        )
+        val homepageOrigin = parseMobileRecentlyUsedLinkUrl(normalizedHomepageUrl)?.origin
+        val incomingIsOriginFallback = isOriginFallbackAppClientId(normalizedClientId)
+        val targetPlaceKey = "$RaftRailAppPlacePrefix$normalizedClientId"
+        val limit = maxEntries.coerceAtLeast(1)
+        synchronized(lock) {
+            val existing = ensureLoadedLocked(scope)
+            val entry =
+                if (incomingIsOriginFallback) {
+                    val canonicalExisting =
+                        existing.firstOrNull { candidate ->
+                            candidate is MobileRecentlyUsedEntry.App &&
+                                !isOriginFallbackAppClientId(candidate.clientId) &&
+                                parseMobileRecentlyUsedLinkUrl(candidate.homepageUrl)?.origin == normalizedClientId
+                        } as? MobileRecentlyUsedEntry.App
+                    val fallbackExisting =
+                        existing.firstOrNull { candidate ->
+                            candidate is MobileRecentlyUsedEntry.App && candidate.placeKey == targetPlaceKey
+                        } as? MobileRecentlyUsedEntry.App
+                    val incomingIsGenericHost =
+                        normalizedName.equals(defaultMobileRecentlyUsedLinkTitle(normalizedHomepageUrl), ignoreCase = true)
+                    if (canonicalExisting != null) {
+                        MobileRecentlyUsedEntry.App(
+                            clientId = canonicalExisting.clientId,
+                            name = if (incomingIsGenericHost) canonicalExisting.name else normalizedName,
+                            iconUrl = normalizedIconUrl ?: canonicalExisting.iconUrl,
+                            homepageUrl = canonicalExisting.homepageUrl,
+                        )
+                    } else {
+                        val existingRichName =
+                            fallbackExisting?.name?.takeUnless {
+                                it.equals(defaultMobileRecentlyUsedLinkTitle(fallbackExisting.homepageUrl), ignoreCase = true)
+                            }
+                        MobileRecentlyUsedEntry.App(
+                            clientId = normalizedClientId,
+                            name = if (incomingIsGenericHost && existingRichName != null) existingRichName else normalizedName,
+                            iconUrl = normalizedIconUrl ?: fallbackExisting?.iconUrl,
+                            homepageUrl = normalizedHomepageUrl,
+                        )
+                    }
+                } else {
+                    val previousSame =
+                        existing.firstOrNull { candidate ->
+                            candidate is MobileRecentlyUsedEntry.App &&
+                                (candidate.placeKey == targetPlaceKey ||
+                                    (homepageOrigin != null &&
+                                        isOriginFallbackAppClientId(candidate.clientId) &&
+                                        candidate.clientId == homepageOrigin))
+                        } as? MobileRecentlyUsedEntry.App
+                    MobileRecentlyUsedEntry.App(
+                        clientId = normalizedClientId,
+                        name = normalizedName,
+                        iconUrl = normalizedIconUrl ?: previousSame?.iconUrl,
+                        homepageUrl = normalizedHomepageUrl,
+                    )
+                }
+            val updated =
+                (listOf(entry) +
+                    existing.filterNot { candidate ->
+                        sameEntry(candidate, entry) ||
+                            (candidate is MobileRecentlyUsedEntry.App &&
+                                isOriginFallbackAppClientId(candidate.clientId) &&
+                                (candidate.clientId == normalizedClientId ||
+                                    (homepageOrigin != null && candidate.clientId == homepageOrigin)))
+                    }).take(limit)
+            mutableState.value = mutableState.value + (scope to updated)
+            storage?.let { store ->
+                runCatching {
+                    store.write(
+                        mobileRecentlyUsedStorageKey(scope.accountId, scope.serverId),
+                        encodeMobileRecentlyUsedEntries(updated),
+                    )
+                }
+            }
+        }
     }
 
     fun recordLink(
@@ -619,5 +734,155 @@ class MobileRecentlyUsedStore(
             }
             else -> trimmed
         }
+    }
+}
+
+/**
+ * Picks the canonical App client ID from [candidates]: prefers the first canonical UUID (matching
+ * `placeableApps[].clientId` / `app:<uuid>`), else the first non-blank normalized ID, or null.
+ */
+internal fun pickCanonicalInstalledAppClientId(vararg candidates: String?): String? {
+    var firstNonBlank: String? = null
+    for (candidate in candidates) {
+        val normalized = candidate?.let(::normalizeMobileRecentlyUsedAppClientId) ?: continue
+        if (MOBILE_RECENTLY_USED_APP_UUID_REGEX.matches(normalized)) return normalized
+        if (firstNonBlank == null) firstNonBlank = normalized
+    }
+    return firstNonBlank
+}
+
+/**
+ * Records an installed Raft App opened from any entry point (chat link, App link card,
+ * Settings › Apps, More/Rail grid, or cross-App navigation) into [store] (`#proj-mobile:#452`).
+ *
+ * Resolves canonical metadata (`clientId`, `name`, `iconUrl`, `homepageUrl`) from [placeApp]
+ * (server `placeableApps`), [request], and [cachedMatch], falling back cleanly to `scopeOrigin`
+ * and host title so opens matched only by origin (e.g. `GET integrations/app-origins`) are still
+ * recorded and deduplicate with canonical `clientId` opens from More/Rail.
+ */
+internal fun recordOpenedInstalledAppRecentlyUsed(
+    store: MobileRecentlyUsedStore,
+    accountId: String?,
+    serverId: String?,
+    url: String,
+    request: RaftAppEntryRequest,
+    placeApp: RaftRailPlaceApp? = null,
+    cachedMatch: RaftInstalledAppOriginMatch? = null,
+): Boolean {
+    val cleanAccountId = accountId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val cleanServerId = (request.preferredServerId ?: serverId)?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val scopeOrigin =
+        raftAppEntryOriginOf(request.scopeOrigin)?.takeIf { it == request.scopeOrigin }
+            ?: raftAppEntryOriginOf(url)
+            ?: return false
+    val matchedPlaceApp = placeApp?.takeIf { raftAppEntryOriginOf(it.homepageUrl) == scopeOrigin }
+    val matchedCache = cachedMatch?.takeIf { it.origin == scopeOrigin }
+    val homepageUrl =
+        matchedPlaceApp?.homepageUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: request.appHomepageUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: matchedCache?.homepageUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: scopeOrigin
+    val clientId =
+        pickCanonicalInstalledAppClientId(
+            matchedPlaceApp?.clientId,
+            request.appClientId,
+            matchedCache?.clientId,
+        ) ?: scopeOrigin
+    val name =
+        matchedPlaceApp?.name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: request.appName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: matchedCache?.appName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: defaultMobileRecentlyUsedLinkTitle(homepageUrl)
+    val iconUrl =
+        matchedPlaceApp?.iconUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: request.appLogoUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: matchedCache?.logoUrl?.trim()?.takeIf { it.isNotEmpty() }
+    store.recordApp(
+        accountId = cleanAccountId,
+        serverId = cleanServerId,
+        clientId = clientId,
+        name = name,
+        iconUrl = iconUrl,
+        homepageUrl = homepageUrl,
+    )
+    return true
+}
+
+/**
+ * Returns a clean real Artifact title suitable for [MobileRecentlyUsedStore.recordArtifact], or
+ * null when [rawTitle] is blank or a fallback placeholder (`"Untitled"`, `"Untitled Artifact"`,
+ * `"Artifacts"`, or a localized label in [placeholderTitles]).
+ */
+internal fun sanitizeArtifactRecentlyUsedTitle(
+    rawTitle: String?,
+    placeholderTitles: Collection<String> = emptyList(),
+): String? {
+    val trimmed = rawTitle?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (trimmed.lowercase() in ARTIFACT_RECENTLY_USED_PLACEHOLDER_TITLES) return null
+    for (placeholder in placeholderTitles) {
+        val cleanPlaceholder = placeholder.trim()
+        if (cleanPlaceholder.isNotEmpty() && trimmed.equals(cleanPlaceholder, ignoreCase = true)) {
+            return null
+        }
+    }
+    return trimmed
+}
+
+/**
+ * Tracks Artifact opens recorded into [MobileRecentlyUsedStore] within one Artifact viewer
+ * session (`#proj-mobile:#452`):
+ * - Records the active `(accountId, serverId, canonicalArtifactId)` once when its first real
+ *   non-placeholder title becomes known (whether immediately from header/cache or late from
+ *   summary metadata).
+ * - Prevents recomposition or summary-refresh double-bumps while the same Artifact stays shown,
+ *   updating its stored title in place if a newer non-placeholder title resolves later.
+ * - Switching to a different Artifact in place (viewer title menu) records that new Artifact once
+ *   its real title resolves.
+ */
+internal class RaftArtifactRecentlyUsedSessionRecorder {
+    private data class ActiveArtifactKey(
+        val accountId: String,
+        val serverId: String,
+        val canonicalArtifactId: String,
+    )
+
+    private var activeKey: ActiveArtifactKey? = null
+    private var activeTitle: String? = null
+
+    fun observeTitle(
+        store: MobileRecentlyUsedStore,
+        accountId: String?,
+        serverId: String?,
+        artifactId: String,
+        rawTitle: String?,
+        placeholderTitles: Collection<String> = emptyList(),
+    ): Boolean {
+        val cleanAccount = accountId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val cleanServer = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val canonicalId = normalizeMobileRecentlyUsedArtifactId(artifactId) ?: return false
+        val cleanTitle = sanitizeArtifactRecentlyUsedTitle(rawTitle, placeholderTitles) ?: return false
+        val key = ActiveArtifactKey(cleanAccount, cleanServer, canonicalId)
+        if (activeKey != key) {
+            store.recordArtifact(
+                accountId = cleanAccount,
+                serverId = cleanServer,
+                artifactId = canonicalId,
+                title = cleanTitle,
+            )
+            activeKey = key
+            activeTitle = cleanTitle
+            return true
+        }
+        if (activeTitle != cleanTitle) {
+            store.updateArtifactTitle(
+                accountId = cleanAccount,
+                serverId = cleanServer,
+                artifactId = canonicalId,
+                title = cleanTitle,
+            )
+            activeTitle = cleanTitle
+            return true
+        }
+        return false
     }
 }

@@ -655,7 +655,12 @@ private fun StandaloneSettingsWebViewBody(
                             resolveAppLinkIconUrl(logo, sharedStores.apiEnvironmentStore.current().apiBaseUrl)
                         },
                     )
-                api::findInstalledAppByOrigin
+                val verifier: suspend (serverId: String, targetOrigin: String) -> RaftInstalledAppOriginMatch? = { serverId, targetOrigin ->
+                    api.findInstalledAppByOrigin(serverId, targetOrigin)?.let { matched ->
+                        sharedStores.enrichInstalledAppOriginMatch(serverId, matched)
+                    }
+                }
+                verifier
             } else {
                 null
             }

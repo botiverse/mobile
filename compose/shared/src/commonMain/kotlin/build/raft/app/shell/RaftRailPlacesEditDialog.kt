@@ -209,6 +209,8 @@ internal fun appShellOpenRailAppPlace(
                         appName = usable.name,
                         preferredServerId = serverId,
                         appLogoUrl = resolveIconUrl(usable.iconUrl),
+                        appClientId = usable.clientId,
+                        appHomepageUrl = usable.homepageUrl,
                     ),
                 )
             } else {

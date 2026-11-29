@@ -43,7 +43,6 @@ import build.raft.app.shell.RaftInAppBrowserRouteScope
 import build.raft.app.shell.RaftLinkOpenDecision
 import build.raft.app.shell.RaftLinkOpenIntent
 import build.raft.app.shell.RaftLinkOpenTarget
-import build.raft.app.shell.appShellRailPlacesEnabled
 import build.raft.app.shell.raftOwnLinkIsWebPage
 import build.raft.app.shell.raftOwnLinkShellOpener
 import build.raft.app.shell.rememberRaftLinkNavigator
@@ -342,23 +341,11 @@ internal fun RaftMobileWebPanelBrowserBody(
         val scope = sharedStores.currentInstalledAppScopeSync(serverId)
         val cached = scope?.let { sharedStores.installedAppOriginsCache.lookupSync(it, candidateOrigin) }
         if (cached is RaftInstalledAppSyncLookup.Matched && cached.match.origin == candidateOrigin) {
-            return cached.match to cached.serverId
+            return sharedStores.enrichInstalledAppOriginMatch(cached.serverId, cached.match) to cached.serverId
         }
-        if (appShellRailPlacesEnabled(sharedStores.serverFeatureFlags, serverId)) {
-            val railApp = sharedStores.railPlacesStore.usableAppOn(serverId, candidateOrigin)
-            if (railApp != null) {
-                val logoUrl =
-                    railApp.iconUrl?.let { icon ->
-                        build.raft.app.data.resolveAppLinkIconUrl(icon, activeApiBaseUrl)
-                    }
-                return RaftInstalledAppOriginMatch(
-                    origin = candidateOrigin,
-                    appName = railApp.name,
-                    logoUrl = logoUrl,
-                ) to serverId
-            }
+        return sharedStores.installedAppOriginMatchFromPlaces(serverId, candidateOrigin)?.let { match ->
+            match to serverId
         }
-        return null
     }
 
     fun routeCrossOriginOutboundFromApp(targetUrl: String): Boolean {
