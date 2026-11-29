@@ -1,0 +1,317 @@
+package build.raft.app
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import build.raft.app.data.RAFT_APP_ACTION_CARD_CAPABILITIES
+import build.raft.app.data.ThreadActionCard
+import build.raft.app.data.ThreadActionCardBlockedReason
+import build.raft.app.data.ThreadActionCardQuestion
+import build.raft.app.model.RaftTimeContext
+import build.raft.app.model.raftEpochDayForDate
+import build.raft.app.thread.ACTION_CARD_QUESTION_ANSWERS_TAG
+import build.raft.app.thread.ACTION_CARD_QUESTION_ANSWER_LABEL_TAG
+import build.raft.app.thread.ACTION_CARD_QUESTION_REASON_TAG
+import build.raft.app.thread.ACTION_CARD_QUESTION_RECORD_LINE_TAG
+import build.raft.app.thread.LocalThreadActionCardNames
+import build.raft.app.thread.LocalThreadActionCardSpecHost
+import build.raft.app.thread.ThreadActionCardEntityKind
+import build.raft.app.thread.ThreadActionCardNameLookup
+import build.raft.app.thread.ThreadActionCardSpecHost
+import build.raft.app.thread.ThreadActionCardSpecView
+import build.raft.app.thread.actionCardSpecToRender
+import build.raft.designsystem.theme.RaftAppearance
+import build.raft.designsystem.theme.RaftTheme
+import kotlin.test.Test
+import kotlin.test.assertNotNull
+import org.junit.Rule
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Shape B question card frame behavior (botiverse/slock #17489, raft-design questions.md +
+ * cards-in-messages.md): title is the question, description replaces the For row, reason sits as a
+ * plain hint without a "Reason" label, answered cards with server `summary` fold by default with
+ * no ✓ or arrow and time kept visible, and expanding shows only the answers without duplicating
+ * `summary`.
+ */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class ThreadActionCardQuestionFrameUiTest {
+    @get:Rule
+    val activities = RobolectricComposeActivityRule()
+
+    private val meiId = "11111111-1111-4111-8111-111111111111"
+    private val adaId = "22222222-2222-4222-8222-222222222222"
+    private val scoutId = "33333333-3333-4333-8333-333333333333"
+    private val nowMillis = 1_794_218_580_000L
+    private val expiresAt = "2026-11-16T10:03:00.000Z"
+
+    private val names =
+        ThreadActionCardNameLookup { kind, id ->
+            when {
+                kind == ThreadActionCardEntityKind.Human && id == meiId -> "Mei Lin"
+                kind == ThreadActionCardEntityKind.Human && id == adaId -> "Ada"
+                kind == ThreadActionCardEntityKind.Agent && id == scoutId -> "Scout"
+                else -> null
+            }
+        }
+
+    private fun raw(text: String) = """{"key":"actionCard.text.raw","text":{"en":"{t}"},"params":{"t":"$text"}}"""
+
+    private fun singleAnsweredJson(answer: String = "Tue 10:00", reason: String? = "Before I schedule it."): String {
+        val reasonElements =
+            if (reason != null) {
+                ""","reason":{"type":"Stack","props":{"role":"reason"},"children":["reasonLabel","reasonText"]},
+                   "reasonLabel":{"type":"Text","props":{"text":{"key":"actionCard.reason","text":{"en":"Reason"}},"tone":"muted"}},
+                   "reasonText":{"type":"Text","props":{"text":"$reason"}}"""
+            } else {
+                ""
+            }
+        val rootChildren = if (reason != null) """["properties","reason"]""" else """["properties"]"""
+        return """
+        {"catalog":"action-card.v1","icon":"message",
+         "title":${raw("Which window?")},
+         "spec":{"root":"root","elements":{
+           "root":{"type":"Stack","props":{},"children":$rootChildren},
+           "properties":{"type":"Stack","props":{},"children":["for"]},
+           "for":{"type":"Field","props":{"label":{"key":"actionCard.question.for","text":{"en":"For"}},"value":[{"kind":"user","id":"$meiId","fallback":"mei"}]}}$reasonElements}},
+         "result":{"root":"root","elements":{
+           "root":{"type":"Stack","props":{},"children":["summary"]},
+           "summary":{"type":"Text","props":{"text":{"key":"actionCard.question.answeredLine","text":{"en":"{user} answered {answer}"},"params":{"user":{"kind":"user","id":"$meiId","fallback":"mei"},"answer":"$answer"}}}}}}}
+        """.trimIndent()
+    }
+
+    private fun manyAnsweredJson(): String =
+        """
+        {"catalog":"action-card.v1","icon":"message",
+         "title":{"key":"actionCard.question.titleMany.other","text":{"en":"{agent} has {count} questions"},"params":{"agent":{"kind":"agent","id":"$scoutId","fallback":"scout"},"count":2}},
+         "spec":{"root":"root","elements":{
+           "root":{"type":"Stack","props":{},"children":["properties","reason"]},
+           "properties":{"type":"Stack","props":{},"children":["for"]},
+           "for":{"type":"Field","props":{"label":{"key":"actionCard.question.for","text":{"en":"For"}},"value":[{"kind":"user","id":"$meiId","fallback":"mei"}]}},
+           "reason":{"type":"Stack","props":{"role":"reason"},"children":["reasonLabel","reasonText"]},
+           "reasonLabel":{"type":"Text","props":{"text":{"key":"actionCard.reason","text":{"en":"Reason"}},"tone":"muted"}},
+           "reasonText":{"type":"Text","props":{"text":"Before I schedule it."}}}},
+         "result":{"root":"root","elements":{
+           "root":{"type":"Stack","props":{},"children":["summary","a_window","a_notes"]},
+           "summary":{"type":"Text","props":{"text":{"key":"actionCard.question.answeredMore","text":{"en":"{user} answered {answer} +{count}"},"params":{"user":{"kind":"user","id":"$meiId","fallback":"mei"},"answer":"Tue 10:00","count":1}}}},
+           "a_window":{"type":"Stack","props":{},"children":["q_window","a_window-0"]},
+           "q_window":{"type":"Text","props":{"text":"Which window?"}},
+           "a_window-0":{"type":"Text","props":{"text":{"key":"actionCard.question.answeredLine","text":{"en":"{user} answered {answer}"},"params":{"user":{"kind":"user","id":"$meiId","fallback":"mei"},"answer":"Tue 10:00"}}}},
+           "a_notes":{"type":"Stack","props":{},"children":["q_notes","a_notes-0"]},
+           "q_notes":{"type":"Text","props":{"text":"Anything else?"}},
+           "a_notes-0":{"type":"Text","props":{"text":{"key":"actionCard.question.wroteLine","text":{"en":"{user} wrote: {text}"},"params":{"user":{"kind":"user","id":"$meiId","fallback":"mei"},"text":"Use the company card."}}}}}}}
+        """.trimIndent()
+
+    private fun waitingSlimWithReasonJson(): String =
+        """
+        {"catalog":"action-card.v1","icon":"message",
+         "title":${raw("Which window?")},
+         "spec":{"root":"root","elements":{
+           "root":{"type":"Stack","props":{},"children":["properties","reason","actions"]},
+           "properties":{"type":"Stack","props":{},"children":["for"]},
+           "for":{"type":"Field","props":{"label":{"key":"actionCard.question.for","text":{"en":"For"}},"value":[{"kind":"user","id":"$meiId","fallback":"mei"}]}},
+           "reason":{"type":"Stack","props":{"role":"reason"},"children":["reasonLabel","reasonText"]},
+           "reasonLabel":{"type":"Text","props":{"text":{"key":"actionCard.reason","text":{"en":"Reason"}},"tone":"muted"}},
+           "reasonText":{"type":"Text","props":{"text":"Before I schedule it."}},
+           "actions":{"type":"Stack","props":{"direction":"row","wrap":true,"role":"actions"},"children":["answer"]},
+           "answer":{"type":"Button","props":{"label":{"key":"actionCard.question.answer.one","text":{"en":"Answer Question"}},"emphasis":"primary","action":{"kind":"open_form","form":"answers"}}}}},
+         "forms":{"answers":{"title":{"key":"actionCard.question.form.title.one","text":{"en":"Answer Question"}},
+           "submitLabel":{"key":"actionCard.question.form.submit","text":{"en":"Answer"}},"placement":"inline",
+           "description":{"key":"actionCard.question.form.visibility","text":{"en":"{agent} sees your answers."},"params":{"agent":{"kind":"agent","id":"$scoutId","fallback":"scout"}}},
+           "fields":[{"type":"Choice","name":"window","label":${raw("Which window?")},"required":true,"multiple":true,
+             "options":[{"value":"tue","label":${raw("Tue 10:00")}},{"value":"wed","label":${raw("Wed 15:00")}}]}]}}}
+        """.trimIndent()
+
+    private fun ComposeUiTest.renderQuestionCard(
+        card: ThreadActionCard,
+        viewerId: String = adaId,
+        executedTimeLabel: String? = "09:44",
+        blockedReason: ThreadActionCardBlockedReason? = null,
+        width: Dp = 390.dp,
+    ) {
+        val spec = assertNotNull(card.actionCardSpecToRender(capabilities = RAFT_APP_ACTION_CARD_CAPABILITIES))
+        val timeContext = RaftTimeContext(localOffsetMinutes = 0, todayEpochDay = raftEpochDayForDate(2026, 11, 9), nowEpochMillis = nowMillis)
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                CompositionLocalProvider(
+                    LocalThreadActionCardSpecHost provides
+                        ThreadActionCardSpecHost(
+                            viewerUserId = viewerId,
+                            evaluateCardAccess = { blockedReason },
+                        ),
+                    LocalThreadActionCardNames provides names,
+                    LocalRaftTimeContextProvider provides RaftTimeContextProvider(timeContext),
+                ) {
+                    Box(Modifier.width(width)) {
+                        ThreadActionCardSpecView(
+                            messageId = "m-q-frame",
+                            card = card,
+                            spec = spec,
+                            commitEnabled = true,
+                            typedPending = false,
+                            executedTimeLabel = executedTimeLabel,
+                            askerName = "Scout",
+                            onAction = {},
+                        )
+                    }
+                }
+            }
+        }
+        waitForIdle()
+    }
+
+    @Test
+    fun waitingSlimCardShowsQuestionTitleDescriptionAndPlainReasonWithoutForOrReasonLabel() = runRobolectricComposeUiTest {
+        val card =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "prepared",
+                presentationCardJson = waitingSlimWithReasonJson(),
+                expiresAt = expiresAt,
+                questionAddresseeUserId = meiId,
+                questionAddresseeHandle = "mei",
+                questions = listOf(ThreadActionCardQuestion("multiple", 2)),
+            )
+        renderQuestionCard(card, viewerId = meiId, executedTimeLabel = null)
+
+        onNodeWithText("Which window?").assertExists()
+        onNodeWithText("Scout is asking you · 7 days left").assertExists()
+        onNodeWithTag(ACTION_CARD_QUESTION_REASON_TAG).assertTextContains("Before I schedule it.")
+        onNodeWithText("For").assertDoesNotExist()
+        onNodeWithText("Reason").assertDoesNotExist()
+    }
+
+    @Test
+    fun blockedButtonRowQuestionCardFallsBackToSlimFrameWithoutShowingForRow() = runRobolectricComposeUiTest {
+        val card =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "prepared",
+                presentationCardJson = ActionCardSpecFixtures.questionCardJson(),
+                expiresAt = expiresAt,
+                questionAddresseeUserId = meiId,
+                questionAddresseeHandle = "mei",
+                questions = listOf(ThreadActionCardQuestion("single", 3)),
+            )
+        renderQuestionCard(
+            card,
+            viewerId = adaId,
+            executedTimeLabel = null,
+            blockedReason = ThreadActionCardBlockedReason.Guest,
+        )
+
+        onNodeWithText("How should I go about them?").assertExists()
+        onNodeWithText("For").assertDoesNotExist()
+    }
+
+    @Test
+    fun singleQuestionAnsweredCardFoldsToRecordLineAndExpandsWithoutDuplicatingSummary() = runRobolectricComposeUiTest {
+        val card =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "executed",
+                presentationCardJson = singleAnsweredJson(),
+                expiresAt = expiresAt,
+                questionAddresseeUserId = meiId,
+                questionAddresseeHandle = "mei",
+                questions = listOf(ThreadActionCardQuestion("multiple", 2)),
+                executedByUserName = "Mei Lin",
+            )
+        renderQuestionCard(card, viewerId = adaId, executedTimeLabel = "09:44")
+
+        // Folded by default: Done tag, server record line + time in header, body hidden.
+        onNodeWithText("Which window?").assertExists()
+        onNodeWithText("Done").assertExists()
+        onNodeWithTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG)
+            .assertTextContains("Mei Lin answered Tue 10:00", substring = true)
+            .assertTextContains("09:44", substring = true)
+        onNodeWithTag(ACTION_CARD_QUESTION_ANSWERS_TAG).assertDoesNotExist()
+        onNodeWithText("For").assertDoesNotExist()
+
+        // Expand: record line leaves header (time stays), body shows reason + answer exactly once.
+        onNodeWithContentDescription("Show or hide details").performClick()
+        waitForIdle()
+        onNodeWithTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG).assertDoesNotExist()
+        onNodeWithText("09:44").assertExists()
+        onNodeWithTag(ACTION_CARD_QUESTION_REASON_TAG).assertTextContains("Before I schedule it.")
+        onNodeWithTag(ACTION_CARD_QUESTION_ANSWERS_TAG).assertExists()
+        onAllNodesWithText("Mei Lin answered Tue 10:00").assertCountEquals(1)
+        onNodeWithText("For").assertDoesNotExist()
+        onNodeWithText("Reason").assertDoesNotExist()
+    }
+
+    @Test
+    fun multiQuestionAnsweredCardFoldsToSummaryAndExpandsToQuestionAnswerPairsWithoutDuplicateSummary() = runRobolectricComposeUiTest {
+        val card =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "executed",
+                presentationCardJson = manyAnsweredJson(),
+                expiresAt = expiresAt,
+                questionAddresseeUserId = meiId,
+                questionAddresseeHandle = "mei",
+                questions = listOf(ThreadActionCardQuestion("single", 2), ThreadActionCardQuestion("text", 0)),
+                executedByUserName = "Mei Lin",
+            )
+        renderQuestionCard(card, viewerId = adaId, executedTimeLabel = "09:44")
+
+        // Folded: title from server ("Scout has 2 questions"), summary with "+1" + time.
+        onNodeWithText("Scout has 2 questions").assertExists()
+        onNodeWithText("Done").assertExists()
+        onNodeWithTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG)
+            .assertTextContains("Mei Lin answered Tue 10:00 +1", substring = true)
+            .assertTextContains("09:44", substring = true)
+        onNodeWithTag(ACTION_CARD_QUESTION_ANSWERS_TAG).assertDoesNotExist()
+
+        // Expanded: summary ("+1") is dropped, each question label pairs with its answer.
+        onNodeWithContentDescription("Show or hide details").performClick()
+        waitForIdle()
+        onNodeWithTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG).assertDoesNotExist()
+        onNodeWithText("Mei Lin answered Tue 10:00 +1", substring = true).assertDoesNotExist()
+        onNodeWithTag(ACTION_CARD_QUESTION_ANSWERS_TAG).assertExists()
+        onAllNodesWithTag(ACTION_CARD_QUESTION_ANSWER_LABEL_TAG).assertCountEquals(2)
+        onNodeWithText("Which window?").assertExists()
+        onNodeWithText("Mei Lin answered Tue 10:00").assertExists()
+        onNodeWithText("Anything else?").assertExists()
+        onNodeWithText("Mei Lin wrote: Use the company card.").assertExists()
+        onAllNodesWithText("Which window?").assertCountEquals(1)
+        onNodeWithText("For").assertDoesNotExist()
+    }
+
+    @Test
+    fun longRecordLineClampsToTwoLinesWhileKeepingTimeVisible() = runRobolectricComposeUiTest {
+        val longAnswer = "SGD 289.98/month with quarterly billing and annual rollover credit across all teams"
+        val card =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "executed",
+                presentationCardJson = singleAnsweredJson(answer = longAnswer, reason = null),
+                expiresAt = expiresAt,
+                questionAddresseeUserId = meiId,
+                questionAddresseeHandle = "mei",
+                questions = listOf(ThreadActionCardQuestion("multiple", 2)),
+                executedByUserName = "Mei Lin",
+            )
+        renderQuestionCard(card, viewerId = adaId, executedTimeLabel = "09:44", width = 320.dp)
+
+        onNodeWithTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG)
+            .assertTextContains("09:44", substring = true)
+    }
+}

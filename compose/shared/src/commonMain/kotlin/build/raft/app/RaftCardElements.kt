@@ -29,6 +29,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.actionCardIconName
+import build.raft.app.data.ActionCardMsgPart
 import build.raft.app.data.ActionCardMsgSegment
 import build.raft.app.data.ActionCardSpecAction
 import build.raft.app.data.ActionCardSpecButton
@@ -58,6 +59,7 @@ import build.raft.app.data.appLinkDomain
 import build.raft.app.data.actionCardScopeGroupLabel
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.renderActionCardMsg
+import build.raft.app.data.renderActionCardMsgParts
 import build.raft.app.data.repeatWhileProcessForeground
 import build.raft.app.markdown.raftAppLinkKeepEnd
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
@@ -529,9 +531,49 @@ internal fun actionCardEntityMention(ref: ActionCardSpecEntityRef, context: Raft
     }
 }
 
-/** A Msg where a slot takes rich text (title, Text, Notice, Field): entities as semibold mentions. */
-internal fun actionCardMsgText(msg: ActionCardSpecMsg, context: RaftCardTreeContext): AnnotatedString =
-    buildAnnotatedString {
+/** Question answer lines whose chosen option (`answer` param) renders semibold (slock #17489). */
+internal val ACTION_CARD_QUESTION_ANSWERED_KEYS: Set<String> =
+    setOf("actionCard.question.answeredLine", "actionCard.question.answeredMore")
+
+/** All server-built question answer / record line keys (web `ANSWER_LINE_KEYS`, slock #17489). */
+internal val ACTION_CARD_QUESTION_ANSWER_LINE_KEYS: Set<String> =
+    ACTION_CARD_QUESTION_ANSWERED_KEYS + setOf("actionCard.question.wroteLine", "actionCard.question.skippedLine")
+
+/**
+ * Renders a question answer or record line (`slock#17489`, raft-design `questions.md`): the person
+ * is named in plain weight as prose (no chip, no semibold); in `"Ava answered Tue 10:00"` (and its
+ * `"+2"`) only the chosen option (`answer` param) is semibold, while `"Ava wrote: …"` and
+ * `"Ava didn't answer"` stay plain.
+ */
+internal fun actionCardAnswerMsgText(
+    msg: ActionCardSpecMsg,
+    context: RaftCardTreeContext,
+    answerBoldColor: Color = Color.Unspecified,
+): AnnotatedString {
+    val boldAnswer = msg.key in ACTION_CARD_QUESTION_ANSWERED_KEYS
+    return buildAnnotatedString {
+        renderActionCardMsgParts(msg, context.displayLocale).forEach { part ->
+            when (part) {
+                is ActionCardMsgPart.Text ->
+                    if (boldAnswer && part.paramName == "answer") {
+                        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = answerBoldColor)) {
+                            append(part.text)
+                        }
+                    } else {
+                        append(part.text)
+                    }
+                is ActionCardMsgPart.Ref -> append(actionCardEntityName(part.ref, context))
+            }
+        }
+    }
+}
+
+/** A Msg where a slot takes rich text (title, Text, Notice, Field): entities as semibold mentions, or answer-line styling. */
+internal fun actionCardMsgText(msg: ActionCardSpecMsg, context: RaftCardTreeContext): AnnotatedString {
+    if (msg.key in ACTION_CARD_QUESTION_ANSWER_LINE_KEYS) {
+        return actionCardAnswerMsgText(msg, context)
+    }
+    return buildAnnotatedString {
         renderActionCardMsg(msg, context.displayLocale).forEach { segment ->
             when (segment) {
                 is ActionCardMsgSegment.Text -> append(segment.text)
@@ -539,6 +581,7 @@ internal fun actionCardMsgText(msg: ActionCardSpecMsg, context: RaftCardTreeCont
             }
         }
     }
+}
 
 /** A Msg where a slot takes plain words (a Button label): entities as their plain names. */
 internal fun actionCardMsgPlain(msg: ActionCardSpecMsg, context: RaftCardTreeContext): String =
@@ -549,7 +592,7 @@ internal fun actionCardMsgPlain(msg: ActionCardSpecMsg, context: RaftCardTreeCon
         }
     }
 
-private fun actionCardContentText(content: ActionCardSpecContent, context: RaftCardTreeContext): AnnotatedString =
+internal fun actionCardContentText(content: ActionCardSpecContent, context: RaftCardTreeContext): AnnotatedString =
     when (content) {
         is ActionCardSpecContent.Plain -> AnnotatedString(content.text)
         is ActionCardSpecContent.Message -> actionCardMsgText(content.msg, context)
