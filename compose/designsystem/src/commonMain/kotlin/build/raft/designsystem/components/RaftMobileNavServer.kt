@@ -55,6 +55,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.layout.layoutId
@@ -73,10 +74,18 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import build.raft.designsystem.text.RaftText
@@ -138,6 +147,13 @@ object RaftMobileNavDefaults {
     val PillRadius: Dp = 8.dp
     val PillBorder: Dp = 1.5.dp
 
+    /**
+     * The least room left each side of the pill in its cell: in a cell narrower than
+     * [PillWidth] + 2 x [PillInset] (Android's 6-slot bar on a narrow phone) the pill narrows to
+     * the cell less this each side, never under [IconSize]. 4 and 5 tabs on any phone keep 56dp.
+     */
+    val PillInset: Dp = 2.dp
+
     /** A tab's icon. */
     val IconSize: Dp = 22.dp
 
@@ -154,6 +170,12 @@ object RaftMobileNavDefaults {
      * steps down from [LabelFontSize] to fit its cell, as raft-ui's 10px label fits it on the web.
      */
     val LabelMinFontSize = 9.sp
+
+    /** The steps a label shrinks by, from [LabelFontSize] to [LabelMinFontSize]. */
+    val LabelFontSizeStep = 0.5.sp
+
+    /** A label's side padding in its cell. */
+    val LabelPadding: Dp = 2.dp
 
     /**
      * The attention dot on the pill's top-right corner, from the slot's top-left: raft-ui `Status
@@ -281,6 +303,15 @@ fun Modifier.raftMobileNavServerPopoverTarget(state: RaftMobileNavServerPopoverS
  * top-right corner; the selected tab never wears it (nav spec §4). [badge] draws over the slot
  * (a count on its top-right corner, placed by the caller). A disabled tab draws its icon and
  * label in `foreground-disabled` and takes no press. Screen readers read the [label].
+ *
+ * - [showLabel] false: the pill alone, centred in the cell (the 6-slot bar's icon-only row);
+ *   screen readers still read the [label] (with the attention and badge descriptions).
+ * - [labelFontSize]: the label at this size, not shrunk to fit; one row passes the same size to
+ *   every tab ([rememberRaftMobileNavLabelFit]). Unspecified: [RaftMobileNavDefaults.LabelFontSize],
+ *   shrinking to [RaftMobileNavDefaults.LabelMinFontSize] when it is too long for the cell.
+ *
+ * The pill is 56dp wide, narrower only in a cell under 60dp ([RaftMobileNavDefaults.PillInset]);
+ * the whole cell takes the press.
  */
 @Composable
 fun RaftMobileNavItem(
@@ -295,6 +326,8 @@ fun RaftMobileNavItem(
     badge: (@Composable BoxScope.() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     onLongClickLabel: String? = null,
+    showLabel: Boolean = true,
+    labelFontSize: TextUnit = TextUnit.Unspecified,
 ) {
     val source = remember { MutableInteractionSource() }
     val pressed = raftIsPressed(source) && enabled
@@ -317,11 +350,16 @@ fun RaftMobileNavItem(
     Column(
         modifier.raftSlot("mobile-nav-item")
             .then(clickModifier)
-            .semantics { this.selected = selected },
+            .semantics {
+                this.selected = selected
+                // No label to read: the tab is named here (the attention and badge descriptions follow).
+                if (!showLabel) contentDescription = label
+            },
+        verticalArrangement = if (showLabel) Arrangement.Top else Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.size(RaftMobileNavDefaults.PillWidth, RaftMobileNavDefaults.PillHeight)) {
-            RaftMobileNavPill(selected = selected, washed = pressed) {
+        Box(Modifier.raftMobileNavPillSize()) {
+            RaftMobileNavPill(selected = selected, washed = pressed, modifier = Modifier.fillMaxSize()) {
                 icon(
                     when {
                         !enabled -> colors.foregroundDisabled
@@ -332,14 +370,13 @@ fun RaftMobileNavItem(
             }
             badge?.invoke(this)
             if (attention && !selected) {
-                RaftAttentionPixel(
-                    attentionDescription,
-                    Modifier.align(Alignment.TopStart).offset(RaftMobileNavDefaults.DotOffsetX, RaftMobileNavDefaults.DotOffsetY),
-                )
+                RaftAttentionPixel(attentionDescription, Modifier.align(Alignment.TopStart).raftMobileNavDotOffset())
             }
         }
-        Spacer(Modifier.height(RaftMobileNavDefaults.LabelGap))
-        RaftMobileNavLabel(label, selected, enabled = enabled, readable = true, shrinkToFit = true)
+        if (showLabel) {
+            Spacer(Modifier.height(RaftMobileNavDefaults.LabelGap))
+            RaftMobileNavLabel(label, selected, enabled = enabled, readable = true, shrinkToFit = true, fontSize = labelFontSize)
+        }
     }
 }
 
@@ -357,6 +394,10 @@ fun RaftMobileNavItem(
  *   a popover row ([raftMobileNavServerPopoverTarget]): then [onHoldRelease] gets that row's key,
  *   so one gesture can switch servers.
  * - [compact]: the wide rail's 48dp cell, the avatar (27dp) on a 40dp tile, no label.
+ * - [showLabel] false: the pill alone, centred in the cell (the 6-slot bar's icon-only row).
+ * - [labelFontSize]: the name at this size (still cut), so the row keeps one size
+ *   ([rememberRaftMobileNavLabelFit]); unspecified: [RaftMobileNavDefaults.LabelFontSize].
+ * The pill narrows in a narrow cell as [RaftMobileNavItem]'s does.
  *
  * Screen readers get one button named [contentDescription] ("Current server: Raft HQ"),
  * "collapsed"/"expanded" by [expandedDescription]/[collapsedDescription], and a long-press
@@ -379,6 +420,8 @@ fun RaftMobileNavServerPopoverItem(
     onHoldRelease: (key: String) -> Unit = {},
     compact: Boolean = false,
     focusRequester: FocusRequester? = null,
+    showLabel: Boolean = true,
+    labelFontSize: TextUnit = TextUnit.Unspecified,
 ) {
     var pressed by remember { mutableStateOf(false) }
     val washed = pressed || LocalRaftPressedPreview.current
@@ -488,8 +531,12 @@ fun RaftMobileNavServerPopoverItem(
         }
         return
     }
-    Column(modifier.raftSlot("mobile-nav-server-item").then(gesture), horizontalAlignment = Alignment.CenterHorizontally) {
-        RaftMobileNavPill(selected = false, washed = washed, open = state.open) {
+    Column(
+        modifier.raftSlot("mobile-nav-server-item").then(gesture),
+        verticalArrangement = if (showLabel) Arrangement.Top else Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        RaftMobileNavPill(selected = false, washed = washed, open = state.open, modifier = Modifier.raftMobileNavPillSize()) {
             RaftMobileNavServerAvatar(
                 RaftMobileNavDefaults.ServerAvatarSize,
                 attention,
@@ -498,8 +545,10 @@ fun RaftMobileNavServerPopoverItem(
                 avatar,
             )
         }
-        Spacer(Modifier.height(RaftMobileNavDefaults.LabelGap))
-        RaftMobileNavLabel(label, selected = false)
+        if (showLabel) {
+            Spacer(Modifier.height(RaftMobileNavDefaults.LabelGap))
+            RaftMobileNavLabel(label, selected = false, fontSize = labelFontSize)
+        }
     }
 }
 
@@ -929,15 +978,57 @@ fun RaftMobileNavServerPopoverDestinationsScope.RaftMobileNavServerPopoverDestin
     }
 }
 
-/** The 56x32 tab slot: the `selected` sticker when [selected], the press wash when [washed]. */
+/**
+ * The tab's pill, [RaftMobileNavDefaults.PillWidth] x [RaftMobileNavDefaults.PillHeight]: in a
+ * cell under 56dp + 2 x [RaftMobileNavDefaults.PillInset] it is the cell less the inset each side,
+ * never under the icon. A layout modifier, not BoxWithConstraints: RaftMenu measures intrinsics.
+ */
+private fun Modifier.raftMobileNavPillSize(): Modifier =
+    layout { measurable, constraints ->
+        val full = RaftMobileNavDefaults.PillWidth.roundToPx()
+        val width =
+            if (constraints.hasBoundedWidth) {
+                (constraints.maxWidth - RaftMobileNavDefaults.PillInset.roundToPx() * 2)
+                    .coerceIn(RaftMobileNavDefaults.IconSize.roundToPx(), full)
+            } else {
+                full
+            }
+        val height = constraints.constrainHeight(RaftMobileNavDefaults.PillHeight.roundToPx())
+        val placeable = measurable.measure(Constraints.fixed(width, height))
+        layout(width, height) { placeable.placeRelative(0, 0) }
+    }
+
+/**
+ * The attention dot at [RaftMobileNavDefaults.DotOffsetX]/[RaftMobileNavDefaults.DotOffsetY] on
+ * a 56dp pill, kept as far from the pill's end when it narrows; in a 56dp pill exactly where
+ * `offset(DotOffsetX, DotOffsetY)` puts it.
+ */
+private fun Modifier.raftMobileNavDotOffset(): Modifier =
+    layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        val narrowedBy = if (constraints.hasBoundedWidth) RaftMobileNavDefaults.PillWidth.roundToPx() - constraints.maxWidth else 0
+        layout(placeable.width, placeable.height) {
+            placeable.placeRelative(
+                RaftMobileNavDefaults.DotOffsetX.roundToPx() - narrowedBy.coerceAtLeast(0),
+                RaftMobileNavDefaults.DotOffsetY.roundToPx(),
+            )
+        }
+    }
+
+/** The tab's pill: the `selected` sticker when [selected], the press wash when [washed]. */
 @Composable
-private fun RaftMobileNavPill(selected: Boolean, washed: Boolean, open: Boolean = false, content: @Composable () -> Unit) {
+private fun RaftMobileNavPill(
+    selected: Boolean,
+    washed: Boolean,
+    open: Boolean = false,
+    modifier: Modifier,
+    content: @Composable () -> Unit,
+) {
     val colors = RaftTheme.colors
     val shape = RoundedCornerShape(RaftMobileNavDefaults.PillRadius)
     val edge = colors.stickerEdge
     Box(
-        Modifier
-            .size(RaftMobileNavDefaults.PillWidth, RaftMobileNavDefaults.PillHeight)
+        modifier
             .then(
                 if (selected) {
                     Modifier
@@ -981,9 +1072,99 @@ private fun raftMobileNavServerWash(pressed: Boolean, open: Boolean): Color =
     }
 
 /**
- * A tab label: `text-label` at 11.5/14, bold when selected; it keeps its size at any font scale.
- * With [shrinkToFit] (a tab's own name, not a server's) a label too long for its cell shrinks
- * in 0.5sp steps down to 9sp, then truncates; without it, it truncates.
+ * How a row of phone tabs shows its labels (Kirby, Android's 6-slot bar): every label at one
+ * [Text.fontSize], or none ([IconOnly]). From [rememberRaftMobileNavLabelFit]; pass [showLabel]
+ * and [labelFontSize] to every tab of the row.
+ */
+@Immutable
+sealed interface RaftMobileNavLabelFit {
+    /** The row's labels at [fontSize] (from [RaftMobileNavDefaults.LabelMinFontSize] to [RaftMobileNavDefaults.LabelFontSize]). */
+    data class Text(val fontSize: TextUnit) : RaftMobileNavLabelFit
+
+    /** Even at [RaftMobileNavDefaults.LabelMinFontSize] the longest label does not fit: no labels. */
+    data object IconOnly : RaftMobileNavLabelFit
+
+    /** The tabs' `showLabel`. */
+    val showLabel: Boolean get() = this is Text
+
+    /** The tabs' `labelFontSize` (unspecified when [IconOnly]). */
+    val labelFontSize: TextUnit get() = (this as? Text)?.fontSize ?: TextUnit.Unspecified
+}
+
+/**
+ * The one label size for a whole row of phone tabs whose cells are [cellWidth] wide (Kirby):
+ * the largest of [RaftMobileNavDefaults.LabelFontSize] down to
+ * [RaftMobileNavDefaults.LabelMinFontSize] in [RaftMobileNavDefaults.LabelFontSizeStep] steps (the
+ * steps a lone label shrinks by) at which the longest of [labels] fits its cell, or
+ * [RaftMobileNavLabelFit.IconOnly] when not even the smallest fits. Never one size per tab and
+ * never one label dropped: pass the result to every tab of the row.
+ *
+ * Measured as the label draws (its style, one line, 2dp each side, the font-scale rule), each
+ * label bold, as when selected, so that selecting a tab never changes the row. Pass the
+ * places' names; the server tab's name is cut as it always is, so leave it out and give it the
+ * row's size.
+ */
+@Composable
+fun rememberRaftMobileNavLabelFit(labels: List<String>, cellWidth: Dp): RaftMobileNavLabelFit {
+    val measurer = rememberTextMeasurer(cacheSize = 0)
+    val density = LocalDensity.current
+    val base = RaftTheme.typography.label
+    return remember(labels, cellWidth, density, base, measurer) {
+        raftMobileNavLabelFit(measurer, labels, cellWidth, density, base)
+    }
+}
+
+/** [rememberRaftMobileNavLabelFit]'s measure, for tests: [base] is `RaftTheme.typography.label`. */
+internal fun raftMobileNavLabelFit(
+    measurer: TextMeasurer,
+    labels: List<String>,
+    cellWidth: Dp,
+    density: Density,
+    base: TextStyle,
+): RaftMobileNavLabelFit {
+    if (labels.isEmpty() || !cellWidth.isSpecified) return RaftMobileNavLabelFit.Text(RaftMobileNavDefaults.LabelFontSize)
+    val available =
+        with(density) { cellWidth.toPx().toInt() - RaftMobileNavDefaults.LabelPadding.roundToPx() * 2 }
+    if (available <= 0) return RaftMobileNavLabelFit.IconOnly
+    val fontScale = raftMobileNavLabelFontScale(density)
+    val max = RaftMobileNavDefaults.LabelFontSize.value
+    val min = RaftMobileNavDefaults.LabelMinFontSize.value
+    val step = RaftMobileNavDefaults.LabelFontSizeStep.value
+    val steps = ((max - min) / step).toInt()
+    for (i in 0..steps) {
+        val size = (max - step * i).sp
+        val style = raftMobileNavLabelStyle(base, selected = true, fontSize = size, fontScale = fontScale)
+        val fits =
+            labels.all { label ->
+                measurer
+                    .measure(label, style, overflow = TextOverflow.Clip, softWrap = false, maxLines = 1, density = density)
+                    .size.width <= available
+            }
+        if (fits) return RaftMobileNavLabelFit.Text(size)
+    }
+    return RaftMobileNavLabelFit.IconOnly
+}
+
+/**
+ * The label's font scale: sized to the bar's fixed geometry, like a native tab bar it does not
+ * grow with the system font size (it would run out of the bar); the sizes are divided by this.
+ */
+private fun raftMobileNavLabelFontScale(density: Density): Float = density.fontScale.coerceAtLeast(1f)
+
+/** `text-label` at [fontSize] on the 12sp line, both divided by [fontScale]; bold when [selected]. */
+private fun raftMobileNavLabelStyle(base: TextStyle, selected: Boolean, fontSize: TextUnit, fontScale: Float): TextStyle =
+    base.copy(
+        fontSize = fontSize / fontScale,
+        lineHeight = RaftMobileNavDefaults.LabelLineHeight / fontScale,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+    )
+
+/**
+ * A tab label: `text-label` at 10/12, bold when selected; it keeps its size at any font scale.
+ * At a given [fontSize] (the row's, [rememberRaftMobileNavLabelFit]) it stays at that size and
+ * truncates. Otherwise at [RaftMobileNavDefaults.LabelFontSize]: with [shrinkToFit] (a tab's own
+ * name, not a server's) a label too long for its cell shrinks in 0.5sp steps down to 9sp, then
+ * truncates; without it, it truncates.
  */
 @Composable
 private fun RaftMobileNavLabel(
@@ -992,11 +1173,13 @@ private fun RaftMobileNavLabel(
     enabled: Boolean = true,
     readable: Boolean = false,
     shrinkToFit: Boolean = false,
+    fontSize: TextUnit = TextUnit.Unspecified,
 ) {
     // Sized to the bar's fixed 58dp geometry: like a native tab bar it does not grow with the
     // system font size (it would run out of the bar).
     val density = LocalDensity.current
-    val fontScale = density.fontScale.coerceAtLeast(1f)
+    val fontScale = raftMobileNavLabelFontScale(density)
+    val fixed = fontSize.isSpecified
     val lineBox = with(density) { (RaftMobileNavDefaults.LabelLineHeight / fontScale).toDp() }
     RaftText(
         text = text,
@@ -1012,12 +1195,13 @@ private fun RaftMobileNavLabel(
                 .then(if (readable) Modifier else Modifier.clearAndSetSemantics { })
                 .height(lineBox)
                 .wrapContentHeight(Alignment.CenterVertically, unbounded = true)
-                .padding(horizontal = 2.dp),
+                .padding(horizontal = RaftMobileNavDefaults.LabelPadding),
         style =
-            RaftTheme.typography.label.copy(
-                fontSize = RaftMobileNavDefaults.LabelFontSize / fontScale,
-                lineHeight = RaftMobileNavDefaults.LabelLineHeight / fontScale,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+            raftMobileNavLabelStyle(
+                RaftTheme.typography.label,
+                selected = selected,
+                fontSize = if (fixed) fontSize else RaftMobileNavDefaults.LabelFontSize,
+                fontScale = fontScale,
             ),
         color =
             when {
@@ -1029,13 +1213,13 @@ private fun RaftMobileNavLabel(
         softWrap = false,
         overflow = TextOverflow.Ellipsis,
         autoSize =
-            if (!shrinkToFit) {
+            if (!shrinkToFit || fixed) {
                 null
             } else {
                 TextAutoSize.StepBased(
                     minFontSize = RaftMobileNavDefaults.LabelMinFontSize / fontScale,
                     maxFontSize = RaftMobileNavDefaults.LabelFontSize / fontScale,
-                    stepSize = 0.5.sp / fontScale,
+                    stepSize = RaftMobileNavDefaults.LabelFontSizeStep / fontScale,
                 )
             },
     )

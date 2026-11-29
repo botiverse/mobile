@@ -903,6 +903,15 @@
       }
     },
     {
+      "id": "ds.mobile-nav-server.six-slot",
+      "kind": "component",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/MobileNavSixSlotCases.kt:46",
+      "fixture": null,
+      "axes": {},
+      "parity": [],
+      "divergences": []
+    },
+    {
       "id": "ds.mobile-nav-server.tab",
       "kind": "component",
       "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/MobileNavServerCases.kt:66",
