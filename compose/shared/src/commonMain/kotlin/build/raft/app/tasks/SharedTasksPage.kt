@@ -1308,7 +1308,7 @@ private fun SharedTasksLoadedBodyContent(
                             horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Md),
                             contentPadding =
                                 PaddingValues(
-                                    horizontal = if (query != null) surfaceInset else RaftAppSpacing.Md,
+                                    horizontal = if (query != null || (showChannelFilter && !narrowContainer)) surfaceInset else RaftAppSpacing.Md,
                                     vertical = RaftAppSpacing.Md,
                                 )
                         ) {
