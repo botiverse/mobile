@@ -149,11 +149,16 @@ internal data class LiveMarkdownRenderPlan(
 ) {
     fun applyToString(source: String): String {
         if (replacements.isEmpty()) return source
-        val out = StringBuilder(source)
-        for (i in replacements.lastIndex downTo 0) {
-            val r = replacements[i]
-            out.replace(r.from, r.to, r.replacement)
+        val out = StringBuilder(outputLength.coerceAtLeast(0))
+        var cursor = 0
+        for (r in replacements) {
+            val from = r.from.coerceIn(cursor, source.length)
+            val to = r.to.coerceIn(from, source.length)
+            if (from > cursor) out.append(source, cursor, from)
+            out.append(r.replacement)
+            cursor = to
         }
+        if (cursor < source.length) out.append(source, cursor, source.length)
         return out.toString()
     }
 }
