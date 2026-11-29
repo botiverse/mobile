@@ -176,4 +176,107 @@ class RaftVideoPlayerLifecycleTest {
         assertNotNull(buildRaftAndroidLoadControl(inlineAudio))
         assertNotNull(buildRaftAndroidLoadControl(filePreview))
     }
+
+    @Test
+    fun centerButtonVerticalPlacementCentersInlineCardsAndClampsCompactCards() {
+        val density = 3
+        val inlineBtnPx = 48 * density
+        val fullscreenBtnPx = 56 * density
+        val clearancePx = RaftAndroidVideoInlineBottomBarClearanceDp.toInt() * density
+
+        // Fullscreen always stays at exact vertical center regardless of bottom clearance.
+        assertEquals(
+            (720 * density - fullscreenBtnPx) / 2,
+            raftAndroidVideoCenterButtonTopPx(
+                containerHeightPx = 720 * density,
+                buttonHeightPx = fullscreenBtnPx,
+                fullscreen = true,
+                bottomBarClearancePx = clearancePx,
+            ),
+        )
+        assertEquals(
+            (360 * density - fullscreenBtnPx) / 2,
+            raftAndroidVideoCenterButtonTopPx(
+                containerHeightPx = 360 * density,
+                buttonHeightPx = fullscreenBtnPx,
+                fullscreen = true,
+                bottomBarClearancePx = clearancePx,
+            ),
+        )
+
+        // Normal inline 16:9 cards (188dp on ~405dp phones up to 200dp/220dp/240dp) sit at exact vertical center.
+        for (heightDp in listOf(188, 200, 220, 240)) {
+            val containerPx = heightDp * density
+            val expectedCenterTopPx = (containerPx - inlineBtnPx) / 2
+            val actualTopPx =
+                raftAndroidVideoCenterButtonTopPx(
+                    containerHeightPx = containerPx,
+                    buttonHeightPx = inlineBtnPx,
+                    fullscreen = false,
+                    bottomBarClearancePx = clearancePx,
+                )
+            assertEquals(expectedCenterTopPx, actualTopPx, "inline height=${heightDp}dp should center vertically")
+            assertTrue(actualTopPx + inlineBtnPx <= containerPx - clearancePx)
+        }
+
+        // Compact 16:9 card (180dp, ~320dp wide): nudged just 2dp above exact center (64dp vs 66dp)
+        // so it never collides with the 68dp bottom control bar.
+        val compact180Px = 180 * density
+        val compactTopPx =
+            raftAndroidVideoCenterButtonTopPx(
+                containerHeightPx = compact180Px,
+                buttonHeightPx = inlineBtnPx,
+                fullscreen = false,
+                bottomBarClearancePx = clearancePx,
+            )
+        assertEquals(64 * density, compactTopPx)
+        assertEquals(compact180Px - clearancePx, compactTopPx + inlineBtnPx)
+
+        // Short / ultra-short panoramic cards clamp cleanly above the bottom bar and never go negative.
+        assertEquals(
+            24 * density,
+            raftAndroidVideoCenterButtonTopPx(
+                containerHeightPx = 140 * density,
+                buttonHeightPx = inlineBtnPx,
+                fullscreen = false,
+                bottomBarClearancePx = clearancePx,
+            ),
+        )
+        assertEquals(
+            4 * density,
+            raftAndroidVideoCenterButtonTopPx(
+                containerHeightPx = 120 * density,
+                buttonHeightPx = inlineBtnPx,
+                fullscreen = false,
+                bottomBarClearancePx = clearancePx,
+            ),
+        )
+        assertEquals(
+            0,
+            raftAndroidVideoCenterButtonTopPx(
+                containerHeightPx = 100 * density,
+                buttonHeightPx = inlineBtnPx,
+                fullscreen = false,
+                bottomBarClearancePx = clearancePx,
+            ),
+        )
+        assertEquals(
+            0,
+            raftAndroidVideoCenterButtonTopPx(
+                containerHeightPx = 0,
+                buttonHeightPx = inlineBtnPx,
+                fullscreen = false,
+                bottomBarClearancePx = clearancePx,
+            ),
+        )
+        assertEquals(
+            (200 * density - inlineBtnPx) / 2,
+            raftAndroidVideoCenterButtonTopPx(
+                containerHeightPx = 200 * density,
+                buttonHeightPx = inlineBtnPx,
+                fullscreen = false,
+                bottomBarClearancePx = -20,
+            ),
+        )
+    }
 }

@@ -10,6 +10,10 @@ internal const val RaftAndroidVideoHorizontalDragSpanCapMs = 90_000L
 internal const val RaftAndroidVideoControlsAutoHideMs = 3_000L
 internal const val RaftAndroidVideoSeekBadgeDurationMs = 750L
 internal const val RaftAndroidVideoMinOverlaySizeDp = 48f
+internal const val RaftAndroidVideoFullscreenScrubBarHeightDp = 40f
+internal const val RaftAndroidVideoInlineScrubBarHeightDp = 32f
+/** Inline bottom bar height: 32dp scrub bar + 32dp icon row + 4dp bottom padding (`RaftSpacing.Xs`). */
+internal const val RaftAndroidVideoInlineBottomBarClearanceDp = 68f
 
 internal val RaftAndroidVideoPlaybackSpeeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.5f)
 
@@ -214,6 +218,28 @@ internal fun raftAndroidVideoShouldShowInlineControls(
     widthDp: Float,
     heightDp: Float,
 ): Boolean = widthDp >= RaftAndroidVideoMinOverlaySizeDp && heightDp >= RaftAndroidVideoMinOverlaySizeDp
+
+/**
+ * Computes the top Y coordinate (in px) for the center Play/Replay/Retry button inside the video
+ * overlay container:
+ * - In [fullscreen], always centers vertically at `(containerHeightPx - buttonHeightPx) / 2`.
+ * - Inline (`!fullscreen`), centers vertically on normal video cards and only nudges upward when
+ *   needed to keep the button clear of [bottomBarClearancePx] on compact or panoramic cards, never
+ *   returning a negative offset.
+ */
+internal fun raftAndroidVideoCenterButtonTopPx(
+    containerHeightPx: Int,
+    buttonHeightPx: Int,
+    fullscreen: Boolean,
+    bottomBarClearancePx: Int,
+): Int {
+    if (containerHeightPx <= 0 || buttonHeightPx <= 0) return 0
+    val centeredTop = ((containerHeightPx - buttonHeightPx) / 2).coerceAtLeast(0)
+    if (fullscreen) return centeredTop
+    val safeClearance = bottomBarClearancePx.coerceAtLeast(0)
+    val maxTopAboveBottomBar = (containerHeightPx - safeClearance - buttonHeightPx).coerceAtLeast(0)
+    return minOf(centeredTop, maxTopAboveBottomBar)
+}
 
 /**
  * Tight Media3 [androidx.media3.exoplayer.DefaultLoadControl] thresholds per playback role.
