@@ -117,10 +117,9 @@ import build.raft.designsystem.components.raftClickable
 import kotlinx.serialization.json.JsonObject
 
 // #55 visual parity: the legacy `CREATE_AGENT_DIALOG_BODY_MAX_HEIGHT = 430.dp`
-// cap has been removed. The dialog body now fills the viewport via
-// `Column.fillMaxHeight()` and the LazyColumn uses `weight(1f)` so the
-// Cancel/Create row stays pinned at the bottom. The cap value was kept
-// commented out below for historical reference only; do not reintroduce
+// cap has been removed. On a phone the sheet is as tall as the form, up to its 90%
+// cap, and the LazyColumn (`weight(1f, fill = false)`) scrolls a longer one. The cap
+// value was kept commented out below for historical reference only; do not reintroduce
 // without also reverting the layout change.
 // private val CREATE_AGENT_DIALOG_BODY_MAX_HEIGHT = 430.dp
 
@@ -847,9 +846,8 @@ internal fun SharedCreateAgentDialog(
         onCommit = commit,
         commitEnabled = canSubmit
     ) {
-        // #55 visual parity: no body height cap. The Column fills the viewport, the
-        // LazyColumn takes the leftover space and Cancel/Create stay pinned at the bottom
-        // (React's `card-brutal p-6` dialog).
+        // #55 visual parity: no body height cap of its own. The LazyColumn is as tall as its
+        // items, up to what the dialog leaves it, and scrolls past that (web DialogCard).
         LazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
             // Web `stack-y-1`: every field keeps its own message line open (RaftField reserveMessage).
