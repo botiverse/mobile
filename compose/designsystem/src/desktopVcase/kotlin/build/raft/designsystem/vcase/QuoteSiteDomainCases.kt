@@ -3,6 +3,7 @@ package build.raft.designsystem.vcase
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -57,7 +58,8 @@ fun QuoteGallery() {
 /**
  * [RaftSiteDomain] (raft-ui 0.107.4 SiteDomain): a domain that fits (starts at the left), one with
  * a port, a punycode domain, and a long look-alike domain cut at its start so its real end shows,
- * at the web panel bar's callout 500 and a tab row's muted caption.
+ * at the web panel bar's callout 500 and a tab row's muted caption, and inside a column sized by
+ * its intrinsic width, as a menu is.
  */
 @VCase("ds.site-domain.gallery")
 @Composable
@@ -92,6 +94,13 @@ fun SiteDomainGallery() {
                     style = RaftTheme.typography.caption,
                     color = RaftTheme.colors.foregroundMuted,
                 )
+            }
+        }
+        Caption("Sized like a menu (IntrinsicSize.Max)")
+        CanvasSurface(padded = true) {
+            Column(Modifier.width(IntrinsicSize.Max)) {
+                RaftText("Open in browser", style = RaftTheme.typography.callout)
+                RaftSiteDomain("github.com", style = RaftTheme.typography.caption, color = RaftTheme.colors.foregroundMuted)
             }
         }
     }
