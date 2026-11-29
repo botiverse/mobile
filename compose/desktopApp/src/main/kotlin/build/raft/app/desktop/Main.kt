@@ -61,6 +61,7 @@ fun main(args: Array<String>) {
     RaftDesktopVoiceDictationRecorderHost.install()
 
     application {
+        RaftDesktopUpdater.registerExitApplication(::exitApplication)
         val navigator = RaftDesktopNavigator()
         val windowState = rememberWindowState(size = DpSize(1200.dp, 800.dp))
         val windowFocusCoordinator = remember { RaftFocusCoordinator() }
@@ -100,6 +101,7 @@ fun main(args: Array<String>) {
             },
         ) {
             LaunchedEffect(Unit) { window.minimumSize = Dimension(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT) }
+            LaunchedEffect(Unit) { RaftDesktopUpdater.confirmLaunchOnFirstWindow() }
             RaftDesktopInUseTracker(window)
             // A composition failure is logged before Compose's error dialog closes the window.
             @OptIn(ExperimentalComposeUiApi::class)

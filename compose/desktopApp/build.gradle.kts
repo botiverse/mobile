@@ -40,6 +40,8 @@ dependencies {
     // runtime is JBR (the Gradle daemon JVM, gradle/gradle-daemon-jvm.properties); on any other
     // JDK the API reports itself unavailable and the window takes the apple.awt fallback.
     implementation(libs.jbr.api)
+    // Hands desktop auto-updater (RaftDesktopUpdater): checks, incremental file staging, swap + rollback.
+    implementation(libs.hands.desktop.updater)
     testImplementation(kotlin("test"))
     // RaftDesktopSqliteDriverTest (the shared desktop driver over SQLDelight's JDBC driver).
     testImplementation(libs.sqldelight.sqlite.driver)
@@ -69,6 +71,7 @@ tasks.withType<Test>().configureEach {
 //   carries the JNI bridge to AVFoundation (libNativeVideoPlayer.dylib, macOS arm64 / x86_64).
 // - org.jetbrains.runtime:jbr-api: binds to the JetBrains Runtime's window decorations (the macOS
 //   title bar, RaftDesktopTitleBar).
+// - build.hands:hands-desktop-updater: Hands desktop auto-updater (RaftDesktopUpdater).
 val pinnedDesktopJarSha256 =
     mapOf(
         "io.github.kdroidfilter:wrywebview" to "513d30357154de4c5494abe4b133729fc1c111331cc18100ec3a9bf338b7947f",
@@ -76,6 +79,7 @@ val pinnedDesktopJarSha256 =
         "io.github.vinceglb:filekit-core-jvm" to "2ca385693dbb5960fb80e2c5e67f83e79aa8ca9f2d49263976f3026ebf34f916",
         "io.github.kdroidfilter:composemediaplayer-jvm" to "ef8f7ab9a6fcb8a56052453f217432b978477ae15db03cccdc271354deaf5c24",
         "org.jetbrains.runtime:jbr-api" to "7820798e5325dbd515dd2eea035a897e63db3871e1aaaa515c361bde52851425",
+        "build.hands:hands-desktop-updater" to "bb8223fba7c400cc557a26d6e7c6ac865b20f456699b6a92c5414d1202f8d388",
     )
 val verifyPinnedDesktopJars by tasks.registering {
     val artifacts = configurations.named("runtimeClasspath").flatMap { it.incoming.artifacts.resolvedArtifacts }
@@ -95,6 +99,10 @@ tasks.matching { it.name in setOf("test", "run", "createDistributable", "createR
 
 // macOS requires MAJOR.MINOR.PATCH with MAJOR > 0 for the bundle version.
 val raftDesktopVersion = providers.gradleProperty("raft.desktop.version").orElse("1.0.0")
+val raftDesktopHandsAppSlug =
+    providers.gradleProperty("raft.desktop.handsAppSlug").orElse("raft-desktop-compose")
+val raftDesktopHandsChannel =
+    providers.gradleProperty("raft.desktop.handsChannel").orElse("main")
 val raftDesktopDiagnosticOverrides =
     providers
         .gradleProperty("raft.desktop.diagnosticOverrides")
@@ -158,6 +166,8 @@ compose.desktop {
                 add("-Dapple.awt.application.name=Raft")
                 add("-Draft.desktop.version=${raftDesktopVersion.get()}")
                 add("-Draft.desktop.build=${raftDesktopBuild.get()}")
+                add("-Draft.desktop.handsAppSlug=${raftDesktopHandsAppSlug.get()}")
+                add("-Draft.desktop.handsChannel=${raftDesktopHandsChannel.get()}")
                 if (raftDesktopDiagnosticOverrides.get()) {
                     add("-Draft.desktop.diagnosticOverrides=true")
                 }
@@ -177,8 +187,9 @@ compose.desktop {
             description = "Raft"
             vendor = "Raft"
             // java.sql: SQLDelight's JDBC SQLite driver; jdk.unsupported: OkHttp / Skiko;
-            // java.management + jdk.management: the garbage-collection log lines (RaftDesktopCrashReporting).
-            modules("java.sql", "jdk.unsupported", "java.naming", "java.management", "jdk.management")
+            // java.management + jdk.management: the garbage-collection log lines (RaftDesktopCrashReporting);
+            // java.net.http: HandsDesktopUpdater's HttpClient (RaftDesktopUpdater).
+            modules("java.sql", "jdk.unsupported", "java.naming", "java.management", "jdk.management", "java.net.http")
             macOS {
                 // Not the iOS app's build.raft.app: on Apple Silicon the iOS app can be installed too.
                 bundleID = "build.raft.app.desktop"

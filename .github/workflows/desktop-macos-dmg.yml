@@ -28,6 +28,21 @@ on:
         required: false
         type: string
         default: "raft-desktop-macos-dmg"
+      publish_hands:
+        description: "Publish the signed Raft.app + dmg to Hands app raft-desktop-compose via OIDC"
+        required: false
+        type: boolean
+        default: false
+      hands_channel:
+        description: "Hands desktop channel baked into Raft.app and targeted by publish_hands"
+        required: false
+        type: string
+        default: "main"
+      hands_draft:
+        description: "Create a draft Hands desktop release instead of publishing live immediately"
+        required: false
+        type: boolean
+        default: true
     outputs:
       artifact_name:
         value: ${{ jobs.package-dmg.outputs.artifact_name }}
@@ -48,6 +63,21 @@ on:
         required: false
         type: boolean
         default: false
+      publish_hands:
+        description: "Publish Raft.app + dmg to Hands app raft-desktop-compose via GitHub OIDC (main or v* tags only)"
+        required: false
+        type: boolean
+        default: false
+      hands_channel:
+        description: "Hands desktop channel (main, preview, nightly)"
+        required: false
+        type: string
+        default: "main"
+      hands_draft:
+        description: "Create a draft Hands release instead of active"
+        required: false
+        type: boolean
+        default: true
   # workflow_dispatch only registers once this file reaches the default branch; until then,
   # pushing an edit of THIS FILE on a branch is the trigger (scoped so ordinary source pushes
   # never burn a macOS runner).
@@ -57,6 +87,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   # As a called workflow github.workflow / github.ref are the caller's; the source commit
@@ -85,6 +116,8 @@ jobs:
       - name: Validate version
         env:
           RAFT_DESKTOP_VERSION: ${{ inputs.version || '1.0.0' }}
+          RAFT_DESKTOP_HANDS_CHANNEL: ${{ inputs.hands_channel || 'main' }}
+          RAFT_DESKTOP_PUBLISH_HANDS: ${{ format('{0}', inputs.publish_hands) == 'true' && 'true' || 'false' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -92,6 +125,19 @@ jobs:
             echo "::error::version ${RAFT_DESKTOP_VERSION} is not MAJOR.MINOR.PATCH with MAJOR > 0"
             exit 1
           }
+          [[ "${RAFT_DESKTOP_HANDS_CHANNEL}" =~ ^[a-z0-9][a-z0-9-]{0,31}$ ]] || {
+            echo "::error::hands_channel ${RAFT_DESKTOP_HANDS_CHANNEL} is not a valid channel slug"
+            exit 1
+          }
+          if [ "${RAFT_DESKTOP_PUBLISH_HANDS}" = "true" ]; then
+            case "${GITHUB_REF}" in
+              refs/heads/main|refs/tags/v*) ;;
+              *)
+                echo "::error::publish_hands=true is only allowed from main or v* tags (got ${GITHUB_REF})"
+                exit 1
+                ;;
+            esac
+          fi
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -139,12 +185,14 @@ jobs:
         working-directory: compose
         env:
           RAFT_DESKTOP_VERSION: ${{ inputs.version || '1.0.0' }}
+          RAFT_DESKTOP_HANDS_CHANNEL: ${{ inputs.hands_channel || 'main' }}
           RAFT_DESKTOP_DIAGNOSTIC_OVERRIDES: ${{ format('{0}', inputs.enable_diagnostic_overrides) == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
           GRADLE_ARGS=(
             :desktopApp:createDistributable
             "-Praft.desktop.version=${RAFT_DESKTOP_VERSION}"
+            "-Praft.desktop.handsChannel=${RAFT_DESKTOP_HANDS_CHANNEL}"
             --no-daemon
             --console=plain
             --stacktrace
@@ -158,6 +206,8 @@ jobs:
           ./gradlew "${GRADLE_ARGS[@]}"
           CFG="desktopApp/build/compose/binaries/main/app/Raft.app/Contents/app/Raft.cfg"
           test -f "$CFG"
+          grep -q -- '-Draft\.desktop\.handsAppSlug=raft-desktop-compose' "$CFG"
+          grep -q -- "-Draft\\.desktop\\.handsChannel=${RAFT_DESKTOP_HANDS_CHANNEL}" "$CFG"
           if [ "${RAFT_DESKTOP_DIAGNOSTIC_OVERRIDES}" = "true" ]; then
             grep -q -- '-Draft\.desktop\.diagnosticOverrides=true' "$CFG"
           else
@@ -192,3 +242,54 @@ jobs:
           path: compose/desktopApp/build/compose/binaries/main/dmg/*.dmg
           if-no-files-found: error
           retention-days: 14
+
+      - name: Set up Node for Hands CLI
+        if: ${{ format('{0}', inputs.publish_hands) == 'true' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Hands CLI and mint OIDC token
+        if: ${{ format('{0}', inputs.publish_hands) == 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install -g @botiverse/hands-cli
+          hands github-oidc-login --app raft-desktop-compose
+
+      - name: Publish desktop build to Hands
+        if: ${{ format('{0}', inputs.publish_hands) == 'true' }}
+        working-directory: compose/desktopApp/build/compose/binaries/main
+        env:
+          RAFT_DESKTOP_VERSION: ${{ inputs.version || '1.0.0' }}
+          RAFT_DESKTOP_HANDS_CHANNEL: ${{ inputs.hands_channel || 'main' }}
+          RAFT_DESKTOP_HANDS_DRAFT: ${{ format('{0}', inputs.hands_draft) == 'false' && 'false' || 'true' }}
+        run: |
+          set -euo pipefail
+          arch="$(uname -m)"
+          case "$arch" in
+            arm64|aarch64) target="darwin-arm64" ;;
+            x86_64) target="darwin-x64" ;;
+            *) echo "::error::unsupported macOS arch: $arch"; exit 1 ;;
+          esac
+          IFS='.' read -r major minor patch <<< "${RAFT_DESKTOP_VERSION}"
+          version_code=$(( 10#${major} * 10000000 + 10#${minor} * 100000 + 10#${patch} * 1000 ))
+          archive="dmg/Raft-${RAFT_DESKTOP_VERSION}-${target}.zip"
+          rm -f "$archive"
+          ditto -c -k --sequesterRsrc --keepParent "app/Raft.app" "$archive"
+          dmg="dmg/Raft-${RAFT_DESKTOP_VERSION}.dmg"
+          PUB_ARGS=(
+            builds publish-desktop raft-desktop-compose
+            --target "${target}"
+            --version-name "${RAFT_DESKTOP_VERSION}"
+            --version-code "${version_code}"
+            --bundle "app/Raft.app"
+            --archive "${archive}"
+            --installer "${dmg}"
+            --channel "${RAFT_DESKTOP_HANDS_CHANNEL}"
+            --json
+          )
+          if [ "${RAFT_DESKTOP_HANDS_DRAFT}" = "true" ]; then
+            PUB_ARGS+=(--draft)
+          fi
+          hands "${PUB_ARGS[@]}"
