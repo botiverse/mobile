@@ -32,7 +32,6 @@ components.settings.appearance.page
 components.settings.notifications.page
 components.settings.root.page
 components.settings.server.profile
-components.tasks.panel.states
 components.tasks.status-menu
 components.thread.comment-anchor
 components.thread.composer.as-task-selected

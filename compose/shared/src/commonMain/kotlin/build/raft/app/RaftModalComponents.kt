@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -840,9 +841,10 @@ internal class RaftUnifiedDialogCommit(
 /**
  * [RaftUnifiedDialog] as the web's phone sheet (`DialogCard narrow="sheet"`), inside the dialog's
  * own [Modal] window: the scrim (which never closes it), and the design system's
- * [RaftDialogSheetSurface] docked to the bottom at 90% of the window: × at the start, the one-line
- * title, the commit at the end, no footer ([LocalRaftDialogSheet]), the body in the phone's 16dp
- * margins clear of the home indicator.
+ * [RaftDialogSheetSurface] docked to the bottom, as tall as its body and at most 90% of the window
+ * (a longer body scrolls inside; a body that fills its height holds the sheet at the cap): × at the
+ * start, the one-line title, the commit at the end, no footer ([LocalRaftDialogSheet]), the body in
+ * the phone's 16dp margins clear of the home indicator.
  *
  * It slides up in 240ms as the scrim fades in; × and Back slide it out (180ms) before
  * [onDismiss] runs. While the keyboard is up the sheet sits on it and shrinks, never above the
@@ -945,7 +947,8 @@ private fun RaftUnifiedDialogPhoneSheet(
                     .align(Alignment.BottomCenter)
                     .padding(bottom = keyboardOffset)
                     .graphicsLayer { translationY = (size.height + keyboardOffset.toPx()) * slide.value }
-                    .height(sheetHeight)
+                    // A cap, not a height (RaftDialogSheet, #5933): the web's phone sheet fits its content.
+                    .heightIn(max = sheetHeight)
                     .raftDialogContentPointerBarrier(),
             commitEnabled = commit.enabled && commit.onCommit != null,
             commitLoading = commit.loading,
@@ -961,7 +964,7 @@ private fun RaftUnifiedDialogPhoneSheet(
                 Column(
                     modifier =
                         Modifier
-                            .fillMaxSize()
+                            .fillMaxWidth()
                             .padding(
                                 start = RaftDialogSheetBodyMargin,
                                 top = RaftDialogSheetBodyMargin,
