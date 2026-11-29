@@ -746,13 +746,13 @@ class SettingsFeedbackTicketsPageUiTest {
                 savedRequests,
             )
             assertTrue(openedImagePayloads.isEmpty())
-            onNodeWithTag(settingsFeedbackAttachmentLoadingTag(zipAttachment.id)).assertIsDisplayed()
+            onNodeWithTag(settingsFeedbackAttachmentLoadingTag(zipAttachment.id), useUnmergedTree = true).assertIsDisplayed()
             onNodeWithTag(settingsFeedbackAttachmentRowTag(zipAttachment.id)).assertIsNotEnabled()
 
             // Completing export clears the loading spinner and re-enables the row.
             zipExportGate.complete(Unit)
             waitForIdle()
-            onAllNodesWithTag(settingsFeedbackAttachmentLoadingTag(zipAttachment.id)).assertCountEquals(0)
+            onAllNodesWithTag(settingsFeedbackAttachmentLoadingTag(zipAttachment.id), useUnmergedTree = true).assertCountEquals(0)
             onNodeWithTag(settingsFeedbackAttachmentRowTag(zipAttachment.id)).assertIsEnabled()
 
             // Tapping the image attachment still opens the image preview viewer payload.

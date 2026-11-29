@@ -234,12 +234,16 @@ class SettingsFeedbackTicketAttachmentSaveTest {
             feedbackAttachmentIconName(FeedbackAttachment("3", "computer-diagnostics.zip", "application/octet-stream", 10L, 1L)),
         )
         assertEquals(
-            RaftLucideIconName.FileText,
+            RaftLucideIconName.FileType,
             feedbackAttachmentIconName(FeedbackAttachment("4", "debug.log", "text/plain", 10L, 1L)),
         )
         assertEquals(
+            RaftLucideIconName.FileText,
+            feedbackAttachmentIconName(FeedbackAttachment("5", "report.pdf", "application/pdf", 10L, 1L)),
+        )
+        assertEquals(
             RaftLucideIconName.File,
-            feedbackAttachmentIconName(FeedbackAttachment("5", "dump.bin", "application/octet-stream", 10L, 1L)),
+            feedbackAttachmentIconName(FeedbackAttachment("6", "dump.bin", "application/octet-stream", 10L, 1L)),
         )
     }
 
