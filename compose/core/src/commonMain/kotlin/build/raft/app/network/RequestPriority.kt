@@ -3,9 +3,10 @@ package build.raft.app.network
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.TimeSource
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class RaftRequestPriority {
     Foreground,
@@ -59,6 +60,9 @@ class RaftRequestScheduler(
         timeoutMillis: Long? = null,
         block: suspend () -> T
     ): T {
+        // Fail fast before logging or running any undispatched preamble of [block] if the caller
+        // is already cancelled (e.g. an outer withTimeout expired).
+        currentCoroutineContext().ensureActive()
         val startedAt = TimeSource.Monotonic.markNow()
         logStart(priority, key, reason, queuedMs = 0)
         try {
@@ -74,6 +78,8 @@ class RaftRequestScheduler(
         }
     }
 
+    private class SchedulerOutcome<T>(val value: T)
+
     private suspend fun <T> runWithTimeout(
         priority: RaftRequestPriority,
         key: String?,
@@ -82,14 +88,19 @@ class RaftRequestScheduler(
         block: suspend () -> T
     ): T {
         val effectiveTimeoutMillis = timeoutMillis ?: requestTimeoutMillis
-        return try {
-            withTimeout(effectiveTimeoutMillis) { block() }
-        } catch (timeout: TimeoutCancellationException) {
-            throw RaftRequestTimeoutException(
-                "Raft request timed out after ${effectiveTimeoutMillis}ms " +
-                    "priority=$priority key=${key.orEmpty()} reason=${reason.orEmpty()}"
-            )
-        }
+        // Use withTimeoutOrNull with a value box so kotlinx.coroutines matches timeout ownership
+        // by coroutine identity: outer or inner-block TimeoutCancellationExceptions propagate
+        // untouched, while only this scheduler's own deadline returns null.
+        val outcome = withTimeoutOrNull(effectiveTimeoutMillis) { SchedulerOutcome(block()) }
+        if (outcome != null) return outcome.value
+        // If an outer timeout/cancellation raced with our own deadline (or effectiveTimeoutMillis
+        // was non-positive on an already-cancelled coroutine), rethrow the outer job's own
+        // CancellationException so an outer withTimeoutOrNull still matches its handle.
+        currentCoroutineContext().ensureActive()
+        throw RaftRequestTimeoutException(
+            "Raft request timed out after ${effectiveTimeoutMillis}ms " +
+                "priority=$priority key=${key.orEmpty()} reason=${reason.orEmpty()}"
+        )
     }
 
     private fun logStart(

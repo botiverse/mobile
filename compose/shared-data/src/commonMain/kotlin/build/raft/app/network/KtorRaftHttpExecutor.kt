@@ -23,6 +23,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 import kotlin.time.TimeSource
@@ -314,6 +316,10 @@ import kotlin.time.TimeSource
         }
 
     private suspend fun performTracked(spec: KtorCallSpec): RaftHttpExecutorResponse {
+        // Fail fast if the caller's coroutine is already cancelled (for instance after an outer
+        // withTimeout already expired) instead of logging a fake _start and recording a 0ms
+        // phantom timeout span before the HTTP engine ever begins.
+        currentCoroutineContext().ensureActive()
         val startedAt = TimeSource.Monotonic.markNow()
         val clientRequestId = spec.headers.entries
             .firstOrNull { it.key.equals(KTOR_REQUEST_ID_HEADER, ignoreCase = true) }
