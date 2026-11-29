@@ -35,12 +35,12 @@
 }
 
 /* raft-ui's mask-fade-b-edge, only once a box that follows its content has been
-   cut: a message card's excerpt (ArtifactCardExcerpt), whose frame is max-h-48,
-   so its box is at most 12rem less the frame's padding (1.5rem) and border (1px).
-   The fade's length is 0 until the box (100%, along the gradient) is that tall,
-   then --fade-edge, as --clip-fade below works; 1px of slack for rounding. */
+   cut: a message card's excerpt (ArtifactCardExcerpt), whose box is at most
+   --excerpt-max tall (168px, four lines below 768px). The fade's length is 0
+   until the box (100%, along the gradient) is that tall, then --fade-edge, as
+   --clip-fade below works; 1px of slack for rounding. */
 @utility mask-fade-b-edge-at-max {
-  mask-image: linear-gradient(to top, transparent, oklch(0 0 0) clamp(0px, (100% - 12rem + 1.5rem + 2px) * 1000, var(--fade-edge)));
+  mask-image: linear-gradient(to top, transparent, oklch(0 0 0) clamp(0px, (100% - var(--excerpt-max) + 1px) * 1000, var(--fade-edge)));
 }
 
 /* Every column head shares the shell height (raft-ui `header-height`: 44 with
@@ -1551,7 +1551,7 @@
    its box and width, hidden as above, so collapsing brings it back as it was.
    At every width: where the side area expands it at all (never on a phone, nor
    under a thread covering the row) it covers the row. */
-.thread-layout-container[data-artifact-expanded="true"] > :not([data-testid="channel-side-slot"]),
+.thread-layout-container[data-artifact-expanded="true"] > :not([data-testid="channel-side-slot"]):not([data-frame-host-layer]),
 .thread-layout-container[data-artifact-expanded="true"] > [data-testid="channel-side-slot"] > :not([data-expanded="true"]) {
   visibility: hidden;
   pointer-events: none;

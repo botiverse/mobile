@@ -48,7 +48,7 @@ object RaftStroke {
      * The ink edge of a labeled sticker under 24dp tall: a solid Badge (counts, "Updated",
      * "Mentions you"), the @ marker, an unread count, a small coloured tag. Buttons, avatars and
      * their corner badges, status squares and dots, and anything 24dp or taller keep [Control].
-     * Ahead of raft-ui (Kirby 9c4dcedf): drop this note once raft-ui ships the same.
+     * raft-ui 0.107.3 (raft-design Shape > Stroke widths).
      */
     val StickerLabel = Hairline
     // raft-ui 0.18: inputs, selects and textareas share the control stroke again.
