@@ -49,15 +49,18 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -102,6 +105,10 @@ import kotlin.time.TimeSource
 
 /** Unread-thread jump (task #73): the least space kept below the parent's replies summary block. */
 internal val ThreadRepliesFocusMinBottomReserve = 96.dp
+
+/** Test-only composition observer for [ThreadMessagesListContent] (`#proj-mobile:#460`); null in production. */
+internal val LocalThreadMessagesListCompositionObserver =
+    staticCompositionLocalOf<((threadInstanceKey: String) -> Unit)?> { null }
 /**
  * task #346: state payload of [ThreadMessagesList]. See RaftStructuralHomeShellData for why
  * the flat parameter list had to be grouped (Android dex verifier rejects the
@@ -117,6 +124,7 @@ private data class ThreadMessagesListData(
     val replyMetadataByParentId: Map<String, ThreadReplyMetadata>,
     val activeReplyDraftParentMessageIds: Set<String>,
     val composerKeyboardInsetDp: Float,
+    val composerKeyboardInsetDpState: State<Float>?,
     val linkedTasksProjection: ThreadLinkedTasksProjection, // Task #258: server-scoped identity directory for the inline task detail // panel's assignee row (same pool the thread Tasks tab filters use).,
     val taskAssigneeOptions: List<MemberProfile>,
     val highlightedMentions: Set<String>,
@@ -190,7 +198,8 @@ internal fun ThreadMessagesList(
     timelineSlice: ThreadTimelineSlice,
     replyMetadataByParentId: Map<String, ThreadReplyMetadata>,
     activeReplyDraftParentMessageIds: Set<String>,
-    composerKeyboardInsetDp: Float,
+    composerKeyboardInsetDp: Float = 0f,
+    composerKeyboardInsetDpState: State<Float>? = null,
     linkedTasksProjection: ThreadLinkedTasksProjection,
     // Task #258: server-scoped identity directory for the inline task detail
     // panel's assignee row (same pool the thread Tasks tab filters use).
@@ -263,6 +272,7 @@ internal fun ThreadMessagesList(
                 replyMetadataByParentId = replyMetadataByParentId,
                 activeReplyDraftParentMessageIds = activeReplyDraftParentMessageIds,
                 composerKeyboardInsetDp = composerKeyboardInsetDp,
+                composerKeyboardInsetDpState = composerKeyboardInsetDpState,
                 linkedTasksProjection = linkedTasksProjection,
                 taskAssigneeOptions = taskAssigneeOptions,
                 highlightedMentions = highlightedMentions,
@@ -332,6 +342,7 @@ private fun ThreadMessagesListContent(
     callbacks: ThreadMessagesListCallbacks,
 ) {
     val threadInstanceKey = data.threadInstanceKey
+    LocalThreadMessagesListCompositionObserver.current?.invoke(threadInstanceKey)
     val routeActive = data.routeActive
     val hostForeground = data.hostForeground
     val renderConfig = data.renderConfig
@@ -353,6 +364,7 @@ private fun ThreadMessagesListContent(
     val replyMetadataByParentId = data.replyMetadataByParentId
     val activeReplyDraftParentMessageIds = data.activeReplyDraftParentMessageIds
     val composerKeyboardInsetDp = data.composerKeyboardInsetDp
+    val composerKeyboardInsetDpState = data.composerKeyboardInsetDpState
     val linkedTasksProjection = data.linkedTasksProjection
     val taskAssigneeOptions = data.taskAssigneeOptions
     val highlightedMentions = data.highlightedMentions
@@ -985,20 +997,48 @@ private fun ThreadMessagesListContent(
             source = "adaptive_detail_ready",
         )
     }
-    val measuredThreadViewportHeightDpState = remember(threadInstanceKey) { mutableStateOf(0f) }
-    var measuredThreadViewportHeightDp by measuredThreadViewportHeightDpState
-    val viewportMeasurementReady = threadViewportMeasurementReady(measuredThreadViewportHeightDp)
+    // task #990 kill-switch: the kill-switch gates run inside long-lived
+    // coroutines (the focused session's watch loop, the origin correction's
+    // layout waits) that outlive the recomposition which delivered a new inset.
+    // A captured Float parameter stays 0 forever inside them — which is exactly
+    // the incident timing, where the keyboard rises milliseconds after the
+    // session starts. The gates therefore read this state, whose value is live
+    // at every read, without registering a composition read on ThreadMessagesListContent.
+    val fallbackComposerKeyboardInsetDpState = rememberUpdatedState(composerKeyboardInsetDp)
+    val liveComposerKeyboardInsetDpState = composerKeyboardInsetDpState ?: fallbackComposerKeyboardInsetDpState
+    val measuredThreadViewportHeightDpState = remember { mutableStateOf(0f) }
+    // Stable viewport height for lazy beyond-bounds / markdown preparse sizing (#proj-mobile:#460):
+    // opening the keyboard temporarily compresses height at the same width; shrinking the overscan
+    // window mid-animation would flip integer counts ~10 times and recompose ThreadMessagesListContent.
+    // Width changes (rotation, split-screen, fold) or height growth still update immediately.
+    val lazyWindowViewportHeightDpState = remember { mutableStateOf(0f) }
+    val lazyWindowViewportWidthPxState = remember { mutableIntStateOf(0) }
+    val viewportMeasurementReady by remember(threadInstanceKey) {
+        derivedStateOf { threadViewportMeasurementReady(measuredThreadViewportHeightDpState.value) }
+    }
     // Beyond-bounds budget of about one viewport, from the rows actually measured (0 = not yet).
     // Written only when the resulting item count changes, so scrolling does not churn this scope.
+    // Frozen once initialized while the keyboard compresses the viewport so rows sliding past the
+    // shrinking top edge do not nudge the average row height and flip the budget mid-animation.
     var measuredListBeyondBoundsItems by remember(threadInstanceKey) { mutableStateOf(0) }
     LaunchedEffect(threadInstanceKey, listState, threadDensity.density) {
         val density = threadDensity.density
         var smoothedRowHeightPx = 0f
         snapshotFlow {
-            threadAverageVisibleRowHeightPx(listState.raw.layoutInfo.visibleItemsInfo) to measuredThreadViewportHeightDp
+            val imeCompressed =
+                liveComposerKeyboardInsetDpState.value > 0f ||
+                    (lazyWindowViewportHeightDpState.value > 0f &&
+                        measuredThreadViewportHeightDpState.value > 0f &&
+                        measuredThreadViewportHeightDpState.value + 0.5f < lazyWindowViewportHeightDpState.value)
+            if (imeCompressed && measuredListBeyondBoundsItems > 0) {
+                null
+            } else {
+                threadAverageVisibleRowHeightPx(listState.raw.layoutInfo.visibleItemsInfo) to lazyWindowViewportHeightDpState.value
+            }
         }
             .distinctUntilChanged()
-            .collect { (averageRowHeightPx, viewportHeightDp) ->
+            .collect { sample ->
+                val (averageRowHeightPx, viewportHeightDp) = sample ?: return@collect
                 if (averageRowHeightPx <= 0f || density <= 0f) return@collect
                 smoothedRowHeightPx = threadSmoothedRowHeightPx(smoothedRowHeightPx, averageRowHeightPx)
                 val next =
@@ -1009,12 +1049,15 @@ private fun ThreadMessagesListContent(
                 if (next != measuredListBeyondBoundsItems) measuredListBeyondBoundsItems = next
             }
     }
-    val threadLazyWindowConsumerCounts =
-        threadLazyWindowConsumerCounts(
-            itemCount = lazyItemCount,
-            viewportHeightDp = measuredThreadViewportHeightDp,
-            measuredListBeyondBoundsItems = measuredListBeyondBoundsItems
-        )
+    val threadLazyWindowConsumerCounts by remember(threadInstanceKey, lazyItemCount, measuredListBeyondBoundsItems) {
+        derivedStateOf {
+            threadLazyWindowConsumerCounts(
+                itemCount = lazyItemCount,
+                viewportHeightDp = lazyWindowViewportHeightDpState.value,
+                measuredListBeyondBoundsItems = measuredListBeyondBoundsItems
+            )
+        }
+    }
     val coroutineScope = rememberCoroutineScope()
     val imeTailPixelProbeRunner =
         remember(threadInstanceKey, coroutineScope) {
@@ -1306,17 +1349,14 @@ private fun ThreadMessagesListContent(
             if (holder != null) holder.captureAnchor = null
         }
     }
-    val lastComposerKeyboardInsetDpState = remember(threadInstanceKey) { mutableStateOf(composerKeyboardInsetDp) }
-    // task #990 kill-switch: the kill-switch gates run inside long-lived
-    // coroutines (the focused session's watch loop, the origin correction's
-    // layout waits) that outlive the recomposition which delivered a new inset.
-    // A captured Float parameter stays 0 forever inside them — which is exactly
-    // the incident timing, where the keyboard rises milliseconds after the
-    // session starts. The gates therefore read this state, whose value is live
-    // at every read.
-    val liveComposerKeyboardInsetDpState = rememberUpdatedState(composerKeyboardInsetDp)
-    val liveComposerKeyboardInsetDp by liveComposerKeyboardInsetDpState
-    val lastThreadViewportHeightDpState = remember(threadInstanceKey) { mutableStateOf(measuredThreadViewportHeightDp) }
+    val lastComposerKeyboardInsetDpState =
+        remember(threadInstanceKey) {
+            mutableStateOf(Snapshot.withoutReadObservation { liveComposerKeyboardInsetDpState.value })
+        }
+    val lastThreadViewportHeightDpState =
+        remember(threadInstanceKey) {
+            mutableStateOf(Snapshot.withoutReadObservation { measuredThreadViewportHeightDpState.value })
+        }
     val pendingComposerLayoutBottomAnchorState = remember(threadInstanceKey) { mutableStateOf(false) }
     val composerLayoutViewportRetryGenerationState = remember(threadInstanceKey) { mutableStateOf(0L) }
     val pendingKeyboardBottomAnchorState = remember(threadInstanceKey) { mutableStateOf(false) }
@@ -1395,7 +1435,7 @@ private fun ThreadMessagesListContent(
                             !listState.isRetired &&
                             !stackPageLeavingRef.value &&
                             !threadImeOpenSuppressesProgrammaticViewport(
-                                keyboardInsetDp = liveComposerKeyboardInsetDp,
+                                keyboardInsetDp = liveComposerKeyboardInsetDpState.value,
                                 policy = imeProgrammaticViewportPolicy,
                             )
                     },
@@ -2211,6 +2251,7 @@ private fun ThreadMessagesListContent(
     )
     ThreadMessagesListBottomAnchorEffects(
         threadInstanceKey = threadInstanceKey,
+        routeActive = routeActive,
         renderPayload = renderPayload,
         listState = listState,
         reverseLayout = reverseLayout,
@@ -2220,7 +2261,6 @@ private fun ThreadMessagesListContent(
         initialBottomAnchorTargetItemIndex = initialBottomAnchorTargetItemIndex,
         initialBottomAnchorTrailingPaddingPx = initialBottomAnchorTrailingPaddingPx,
         focusedMessageTargetSignature = focusedMessageTargetSignature,
-        composerKeyboardInsetDp = composerKeyboardInsetDp,
         viewportMeasurementReady = viewportMeasurementReady,
         threadLazyWindowConsumerCounts = threadLazyWindowConsumerCounts,
         shareSelectionCaptureActive = shareSelectionCaptureActive,
@@ -2259,18 +2299,30 @@ private fun ThreadMessagesListContent(
     )
     ThreadReactionAtlasProvider {
     Column(modifier = Modifier.fillMaxSize()) {
-        BoxWithConstraints(
+        Box(
             modifier =
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .onSizeChanged { size ->
+                        val heightDp = with(threadDensity) { size.height.toDp().value }
+                        if (measuredThreadViewportHeightDpState.value != heightDp) {
+                            measuredThreadViewportHeightDpState.value = heightDp
+                        }
+                        val widthChanged = size.width != lazyWindowViewportWidthPxState.intValue
+                        if (widthChanged) {
+                            lazyWindowViewportWidthPxState.intValue = size.width
+                        }
+                        if (widthChanged || heightDp > lazyWindowViewportHeightDpState.value) {
+                            if (lazyWindowViewportHeightDpState.value != heightDp) {
+                                lazyWindowViewportHeightDpState.value = heightDp
+                            }
+                        }
+                    }
                     .onGloballyPositioned { coordinates ->
                         if (imeTailDrawProbe.enabled) viewportPixelProbeBounds.update(coordinates)
                     }
         ) {
-            LaunchedEffect(threadInstanceKey, maxHeight) {
-                measuredThreadViewportHeightDp = maxHeight.value
-            }
             // Search in this thread's bar (web ThreadSearchBar, the strip under the panel's header)
             // lies over the top of the list, right under the header, out of the list's flow like the
             // offline tip: the list reserves its measured height at its top, so the bar never hides
@@ -2847,6 +2899,7 @@ private fun ThreadMessagesListContent(
             renderConfig = renderConfig,
             duplicateMessageRandomIds = duplicateMessageRandomIds,
             listState = listState,
+            listWidthPxState = lazyWindowViewportWidthPxState,
             reverseLayout = reverseLayout,
             agentTyping = agentTyping,
             workerConversation = activeWorkerConversation,

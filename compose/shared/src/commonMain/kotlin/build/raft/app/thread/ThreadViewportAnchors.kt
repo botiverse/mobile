@@ -564,9 +564,19 @@ internal fun resolveThreadComposerInsetViewportAction(
     tailAtRenderedBottom: Boolean
 ): ThreadComposerInsetViewportAction =
     when {
-        !reverseLayout || intent !is LazyViewportIntent.Anchored -> ThreadComposerInsetViewportAction.ReplayIntent
-        tailAtRenderedBottom -> ThreadComposerInsetViewportAction.FollowLatest
-        else -> ThreadComposerInsetViewportAction.KeepRenderedPosition
+        !reverseLayout -> ThreadComposerInsetViewportAction.ReplayIntent
+        intent is LazyViewportIntent.Anchored ->
+            if (tailAtRenderedBottom) {
+                ThreadComposerInsetViewportAction.FollowLatest
+            } else {
+                ThreadComposerInsetViewportAction.KeepRenderedPosition
+            }
+        // Reversed LazyColumn anchors item 0 at the bottom edge by construction; replaying
+        // ContentMutated(InsetChange) when already parked at rendered bottom is a no-op scroll
+        // that triggers per-frame viewport recompositions and scroll commands (#proj-mobile:#460).
+        intent == LazyViewportIntent.FollowingLatest && tailAtRenderedBottom ->
+            ThreadComposerInsetViewportAction.KeepRenderedPosition
+        else -> ThreadComposerInsetViewportAction.ReplayIntent
     }
 
 internal data class ThreadFocusedAnchorPlacementState(

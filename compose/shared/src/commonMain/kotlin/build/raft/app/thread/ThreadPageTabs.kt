@@ -82,6 +82,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -175,6 +176,7 @@ private data class ThreadChatTabData(
     val replyMetadataByParentId: Map<String, ThreadReplyMetadata>,
     val composerDraftPersistSlice: SharedThreadComposerDraftPersistSlice,
     val composerKeyboardInsetDp: Float,
+    val composerKeyboardInsetDpState: State<Float>?,
     val linkedTasksProjection: ThreadLinkedTasksProjection, // Task #258: pass-through to ThreadMessagesList's task detail panel.,
     val taskAssigneeOptions: List<MemberProfile>,
     val highlightedMentions: Set<String>,
@@ -246,7 +248,8 @@ fun ThreadChatTab(
     timelineSlice: ThreadTimelineSlice,
     replyMetadataByParentId: Map<String, ThreadReplyMetadata>,
     composerDraftPersistSlice: SharedThreadComposerDraftPersistSlice,
-    composerKeyboardInsetDp: Float,
+    composerKeyboardInsetDp: Float = 0f,
+    composerKeyboardInsetDpState: State<Float>? = null,
     linkedTasksProjection: ThreadLinkedTasksProjection,
     // Task #258: pass-through to ThreadMessagesList's task detail panel.
     taskAssigneeOptions: List<MemberProfile> = emptyList(),
@@ -317,6 +320,7 @@ fun ThreadChatTab(
                 replyMetadataByParentId = replyMetadataByParentId,
                 composerDraftPersistSlice = composerDraftPersistSlice,
                 composerKeyboardInsetDp = composerKeyboardInsetDp,
+                composerKeyboardInsetDpState = composerKeyboardInsetDpState,
                 linkedTasksProjection = linkedTasksProjection,
                 taskAssigneeOptions = taskAssigneeOptions,
                 highlightedMentions = highlightedMentions,
@@ -393,6 +397,7 @@ private fun ThreadChatTabContent(
     val replyMetadataByParentId = data.replyMetadataByParentId
     val composerDraftPersistSlice = data.composerDraftPersistSlice
     val composerKeyboardInsetDp = data.composerKeyboardInsetDp
+    val composerKeyboardInsetDpState = data.composerKeyboardInsetDpState
     val linkedTasksProjection = data.linkedTasksProjection
     val taskAssigneeOptions = data.taskAssigneeOptions
     val highlightedMentions = data.highlightedMentions
@@ -570,6 +575,7 @@ private fun ThreadChatTabContent(
                     replyMetadataByParentId = replyMetadataByParentId,
                     activeReplyDraftParentMessageIds = activeReplyDraftParentMessageIds,
                     composerKeyboardInsetDp = composerKeyboardInsetDp,
+                    composerKeyboardInsetDpState = composerKeyboardInsetDpState,
                     linkedTasksProjection = linkedTasksProjection,
                     taskAssigneeOptions = taskAssigneeOptions,
                     highlightedMentions = highlightedMentions,
@@ -667,6 +673,7 @@ private fun ThreadChatTabContent(
                     replyMetadataByParentId = replyMetadataByParentId,
                     activeReplyDraftParentMessageIds = activeReplyDraftParentMessageIds,
                     composerKeyboardInsetDp = composerKeyboardInsetDp,
+                    composerKeyboardInsetDpState = composerKeyboardInsetDpState,
                     linkedTasksProjection = linkedTasksProjection,
                     taskAssigneeOptions = taskAssigneeOptions,
                     highlightedMentions = highlightedMentions,
@@ -776,6 +783,7 @@ private fun ThreadChatTabContent(
                 replyMetadataByParentId = replyMetadataByParentId,
                 activeReplyDraftParentMessageIds = activeReplyDraftParentMessageIds,
                 composerKeyboardInsetDp = composerKeyboardInsetDp,
+                composerKeyboardInsetDpState = composerKeyboardInsetDpState,
                 linkedTasksProjection = linkedTasksProjection,
                 taskAssigneeOptions = taskAssigneeOptions,
                 highlightedMentions = highlightedMentions,

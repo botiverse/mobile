@@ -195,6 +195,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
@@ -2853,7 +2855,7 @@ private fun ThreadComposerContentLeafBody(
     var focused by remember(state.instanceId) { mutableStateOf(state.suggestionsOpen) }
     var handledFocusRequestNonce by remember(state.instanceId) { mutableStateOf(state.focusRequestNonce) }
     var handledEditorSessionId by remember(state.instanceId) { mutableStateOf(editorSessionId) }
-    var keyboardInsetDp by remember(state.instanceId) { mutableStateOf(0f) }
+    val keyboardInsetDpState = remember(state.instanceId) { mutableStateOf(0f) }
     // Keep the native editor identity stable while a send clears the state. The logical session
     // still fences stale callbacks below, but recreating the FocusRequester makes the host text
     // field lose first-responder status before the restore effect can run.
@@ -2989,7 +2991,7 @@ private fun ThreadComposerContentLeafBody(
                     explicitFocusRequest = true,
                     editorSessionReplaced = false,
                     editorFocused = focused,
-                    keyboardInsetDp = keyboardInsetDp,
+                    keyboardInsetDp = keyboardInsetDpState.value,
                     explicitKeyboardMode = focusRequestMeta.keyboardMode,
                 )
             } else {
@@ -3001,7 +3003,7 @@ private fun ThreadComposerContentLeafBody(
                     explicitFocusRequest = false,
                     editorSessionReplaced = true,
                     editorFocused = focused,
-                    keyboardInsetDp = keyboardInsetDp,
+                    keyboardInsetDp = keyboardInsetDpState.value,
                 )
             } else {
                 ThreadComposerSessionFocusRestorePlan(requestFocus = false, showKeyboard = false)
@@ -3900,13 +3902,24 @@ private fun ThreadComposerContentLeafBody(
         onDispose { suggestionPortal?.release(suggestionPortalOwner) }
     }
 
-    val hostPaddingBottom =
-        keyboardLiftBottomContentPadding?.let { bottomContentPadding ->
-            threadComposerHostKeyboardLiftBottomPadding(
-                keyboardInsetDp = keyboardInsetDp,
-                bottomContentPadding = bottomContentPadding
-            )
-        } ?: 0.dp
+    val hostBottomPaddingModifier =
+        remember(keyboardLiftBottomContentPadding, keyboardInsetDpState) {
+            if (keyboardLiftBottomContentPadding == null) {
+                Modifier
+            } else {
+                Modifier.layout { measurable, constraints ->
+                    val bottomPx =
+                        threadComposerHostKeyboardLiftBottomPadding(
+                            keyboardInsetDp = keyboardInsetDpState.value,
+                            bottomContentPadding = keyboardLiftBottomContentPadding,
+                        ).roundToPx().coerceAtLeast(0)
+                    val placeable = measurable.measure(constraints.offset(vertical = -bottomPx))
+                    val width = constraints.constrainWidth(placeable.width)
+                    val height = constraints.constrainHeight(placeable.height + bottomPx)
+                    layout(width, height) { placeable.placeRelative(0, 0) }
+                }
+            }
+        }
 
     Box(
         modifier =
@@ -3915,11 +3928,11 @@ private fun ThreadComposerContentLeafBody(
                 .then(if (composerExpanded) Modifier.fillMaxHeight().testTag(ThreadComposerExpandedSurfaceTestTag) else Modifier)
                 .retainInputFocusForInteractions()
                 .background(RaftColor.Canvas)
+                .then(hostBottomPaddingModifier)
                 .padding(
                     start = hostPaddingHorizontal,
                     top = hostPaddingTop,
                     end = hostPaddingHorizontal,
-                    bottom = hostPaddingBottom
                 ),
         contentAlignment = Alignment.TopCenter
     ) {
@@ -4095,8 +4108,8 @@ private fun ThreadComposerContentLeafBody(
                                             nextInsetDp = heightDp,
                                             onKeyboardHeightChange = onKeyboardHeightChange,
                                         )
-                                    if (nextInset != keyboardInsetDp) {
-                                        keyboardInsetDp = nextInset
+                                    if (nextInset != keyboardInsetDpState.value) {
+                                        keyboardInsetDpState.value = nextInset
                                     }
                                 },
                                 onActiveTextChange = { blockId, activeState, serialized ->
@@ -4164,7 +4177,7 @@ private fun ThreadComposerContentLeafBody(
                                     currentVoiceDictationHost?.controller?.onUserEditedComposer(serialized)
                                     emitChange(nextText = serialized)
                                     if (!quoteController.isSegmented) {
-                                        if (keyboardInsetDp > 0f) {
+                                        if (keyboardInsetDpState.value > 0f) {
                                             composerFocusScope.launch {
                                                 composerKeyboardIntent.focusWithKeyboard(
                                                     focusRequester = composerFocusRequester,
@@ -4285,8 +4298,8 @@ private fun ThreadComposerContentLeafBody(
                                         nextInsetDp = params.height,
                                         onKeyboardHeightChange = onKeyboardHeightChange,
                                     )
-                                if (nextInset != keyboardInsetDp) {
-                                    keyboardInsetDp = nextInset
+                                if (nextInset != keyboardInsetDpState.value) {
+                                    keyboardInsetDpState.value = nextInset
                                 }
                             },
                             placeholderColor = RaftColor.ForegroundHint,

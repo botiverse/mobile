@@ -147,7 +147,7 @@ internal fun ThreadRouteTaskHead(
     taskConversationHeaderViewModel: TaskConversationHeaderViewModel?,
     taskHeadScrollState: TaskHeadScrollState,
     taskConversationChannelWritable: Boolean,
-    adaptivePageKeyboardInsetDp: Float,
+    adaptivePageKeyboardUp: Boolean,
     renderedThread: RaftThreadScreenPayload,
     renderedTimelineSlice: ThreadTimelineSlice,
     currentServerId: String?,
@@ -204,7 +204,7 @@ internal fun ThreadRouteTaskHead(
         },
         scrollState = taskHeadScrollState,
         // Typing on a phone: the pulled-down head goes back up.
-        keyboardUp = adaptivePageKeyboardInsetDp > 0f,
+        keyboardUp = adaptivePageKeyboardUp,
         onRetryHistory = { taskConversationDetailsViewModel?.retryHistory() },
         // The offline stand-in refuses writes: its status and assignee are plain facts.
         editable = taskConversationTasksState?.standIn != true,

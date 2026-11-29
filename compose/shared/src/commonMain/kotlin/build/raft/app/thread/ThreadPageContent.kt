@@ -58,6 +58,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.ProvidedValue
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -890,7 +891,9 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
     }
     val composerKeyboardInsetDpState =
         remember(threadInstanceKey) { mutableStateOf(data.initialComposerKeyboardInsetDp) }
-    var composerKeyboardInsetDp by composerKeyboardInsetDpState
+    val composerKeyboardUp by remember(threadInstanceKey) {
+        derivedStateOf { composerKeyboardInsetDpState.value > 0f }
+    }
     val isReplyThread = payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread && !payload.isTaskConversationSurface()
     val originalPullController =
         rememberThreadOriginalPullController(
@@ -899,7 +902,7 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
             selectedTab = selectedTab,
             timelineSlice = timelineSlice,
             linkedTasksProjection = linkedTasksProjection,
-            keyboardUp = composerKeyboardInsetDp > 0f,
+            keyboardUp = composerKeyboardUp,
         )
     val transientBackTarget =
         threadTransientBackTarget(
@@ -1100,8 +1103,8 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                     composerSendKeyEnabled = composerSendKeyEnabled,
                     composerSendKey = composerSendKey,
                     onKeyboardHeightChange = { nextInset ->
-                        if (nextInset != composerKeyboardInsetDp) {
-                            composerKeyboardInsetDp = nextInset
+                        if (nextInset != composerKeyboardInsetDpState.value) {
+                            composerKeyboardInsetDpState.value = nextInset
                             onComposerKeyboardInsetChanged(nextInset)
                         }
                     },

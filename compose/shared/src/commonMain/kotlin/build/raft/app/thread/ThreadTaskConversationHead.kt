@@ -3,6 +3,7 @@ package build.raft.app.thread
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import build.raft.app.HomeMessageOpenRequest
@@ -88,7 +89,9 @@ internal fun rememberThreadTaskConversationHead(
     taskConversationDetailsViewModel: TaskConversationDetailsViewModel?,
     taskConversationDetailsState: TaskConversationDetailsState,
 ): ThreadTaskConversationHead {
-    val adaptivePageKeyboardInsetDp by adaptivePageKeyboardInsetDpState
+    val adaptivePageKeyboardUp by remember(adaptivePageKeyboardInsetDpState) {
+        derivedStateOf { adaptivePageKeyboardInsetDpState.value > 0f }
+    }
     // Task v2: the task channel's people and agents for the assignee picker (web
     // `useChannelMembers(task.channelId)`); a task conversation has no members of its own.
     val taskConversationMembersServerId = currentServerId?.let(::ServerId)
@@ -214,7 +217,7 @@ internal fun rememberThreadTaskConversationHead(
                     taskConversationHeaderViewModel = taskConversationHeaderViewModel,
                     taskHeadScrollState = taskHeadScrollState,
                     taskConversationChannelWritable = taskConversationChannelWritable,
-                    adaptivePageKeyboardInsetDp = adaptivePageKeyboardInsetDp,
+                    adaptivePageKeyboardUp = adaptivePageKeyboardUp,
                     renderedThread = renderedThread,
                     renderedTimelineSlice = renderedTimelineSlice,
                     currentServerId = currentServerId,

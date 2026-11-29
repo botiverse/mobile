@@ -11,9 +11,10 @@ import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.RaftMessageListJumpControls
 import build.raft.designsystem.components.RaftMessageListJumpPill
 import build.raft.designsystem.components.RaftMessageListJumpSide
-import androidx.compose.foundation.layout.BoxWithConstraintsScope
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.State
@@ -22,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import build.raft.app.currentRaftDateTimeContext
@@ -45,13 +47,14 @@ private const val ThreadJumpControlsZIndex = 5f
  */
 @Composable
 @NonRestartableComposable
-internal fun BoxWithConstraintsScope.ThreadMessagesListOverlays(
+internal fun BoxScope.ThreadMessagesListOverlays(
     shareSelectionActive: Boolean,
     shareSelectionCaptureActive: Boolean,
     renderPayload: ThreadTimelineSlice,
     renderConfig: ThreadTimelineRenderConfig,
     duplicateMessageRandomIds: Set<String>,
     listState: ThreadListViewport,
+    listWidthPxState: IntState,
     reverseLayout: Boolean,
     agentTyping: ThreadAgentTypingUi?,
     workerConversation: ThreadWorkerConversationUi? = null,
@@ -113,6 +116,7 @@ internal fun BoxWithConstraintsScope.ThreadMessagesListOverlays(
                 ?.takeIf { it.resolvedTodayEpochDay() != null }
                 ?: renderConfig.timeContext.refreshedAt(defaultNowMillis())
         val outlineMessageTime = rememberRaftMessageTimeFormat()
+        val listWidth = with(LocalDensity.current) { listWidthPxState.intValue.toDp() }
         ThreadOutlineHost(
             state = LocalThreadOutlineState.current,
             leadingMessageId = renderPayload.parentMessageId ?: outlineOriginId,
@@ -121,7 +125,7 @@ internal fun BoxWithConstraintsScope.ThreadMessagesListOverlays(
             viewport = outlineViewport,
             jumpTargetId = renderPayload.focusedMessageId,
             jumpNonce = renderPayload.focusedMessageRequestNonce,
-            listWidth = maxWidth,
+            listWidth = listWidth,
             // The payload's time context has no "today": without the page's live one every row
             // would show the raw UTC wire timestamp. Same day source as the date dividers; the
             // rows' own format (web ConversationOutline: `formatMessageTime`).

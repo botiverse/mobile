@@ -68,13 +68,24 @@ class ThreadComposerInsetViewportActionTest {
     }
 
     @Test
-    fun followingLatestStillReplaysTheLatestCommand() {
+    fun followingLatestSkipsRedundantReplayWhenReversedTailAlreadyAtRenderedBottom() {
         val following = LazyViewportControllerState()
-        listOf(true, false).forEach { reverse ->
-            val (action, next) = applyAction(following, reverseLayout = reverse, tailAtRenderedBottom = true)
-            assertEquals(ThreadComposerInsetViewportAction.ReplayIntent, action)
-            assertEquals(LazyViewportCommandTarget.Latest, next.pendingCommand?.target)
-        }
+        // Forward list always replays so the shrinking viewport keeps the bottom pinned.
+        val (forwardAction, forwardNext) = applyAction(following, reverseLayout = false, tailAtRenderedBottom = true)
+        assertEquals(ThreadComposerInsetViewportAction.ReplayIntent, forwardAction)
+        assertEquals(LazyViewportCommandTarget.Latest, forwardNext.pendingCommand?.target)
+
+        // Reversed list off bottom still replays to recover the tail.
+        val (reversedOffBottomAction, reversedOffBottomNext) =
+            applyAction(following, reverseLayout = true, tailAtRenderedBottom = false)
+        assertEquals(ThreadComposerInsetViewportAction.ReplayIntent, reversedOffBottomAction)
+        assertEquals(LazyViewportCommandTarget.Latest, reversedOffBottomNext.pendingCommand?.target)
+
+        // Reversed list already parked at rendered bottom keeps position without dispatching a redundant command.
+        val (reversedParkedAction, reversedParkedNext) =
+            applyAction(following, reverseLayout = true, tailAtRenderedBottom = true)
+        assertEquals(ThreadComposerInsetViewportAction.KeepRenderedPosition, reversedParkedAction)
+        assertNull(reversedParkedNext.pendingCommand)
     }
 
     @Test
