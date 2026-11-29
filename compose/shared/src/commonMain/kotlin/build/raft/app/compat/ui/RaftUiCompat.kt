@@ -3,6 +3,7 @@ package build.raft.app.compat.ui
 import build.raft.designsystem.components.LocalRaftToastAvoidanceActive
 import build.raft.designsystem.gesture.LocalRaftBackSwipeActive
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -14,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -42,11 +44,13 @@ import coil3.size.Scale
 import coil3.size.Size
 import build.raft.app.image.raftInstallImageLoader
 import build.raft.app.image.raftPlatformMaxDisplayBitmapEdgePx
+import build.raft.app.nav.LocalRaftStackPageInMotion
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 
 /**
@@ -164,13 +168,38 @@ data class KeyboardParams(val height: Float, val duration: Float)
 fun Modifier.keyboardHeightChange(keyboardHeightChange: (KeyboardParams) -> Unit): Modifier =
     composed {
         val density = LocalDensity.current
-        val imeBottom = raftImeBottomPx(density)
-        val navigationBottom =
-            if (raftKeyboardHeightExcludesNavigationBars) WindowInsets.navigationBars.getBottom(density) else 0
-        val keyboardPx = (imeBottom - navigationBottom).coerceAtLeast(0)
+        val ime = WindowInsets.ime
+        val navigationBars = WindowInsets.navigationBars
+        val hostIme = LocalRaftHostImeInsets.current
+        // Covered/leaving stack pages stay composed beneath the top page (RaftStackCoveredKeepsSizePages)
+        // and must not subscribe to window-wide IME progress frames while hidden (#proj-mobile:#460).
+        val imeActive = LocalRaftPageActive.current || LocalRaftStackPageInMotion.current
         val callback by rememberUpdatedState(keyboardHeightChange)
-        val heightDp = with(density) { keyboardPx.toDp().value }
-        LaunchedEffect(heightDp) { callback(KeyboardParams(heightDp, 0f)) }
+        val lastReportedDpState = remember { mutableStateOf<Float?>(null) }
+        LaunchedEffect(imeActive, density, ime, navigationBars, hostIme) {
+            if (!imeActive) {
+                val previous = lastReportedDpState.value
+                if (previous != null && previous != 0f) {
+                    lastReportedDpState.value = 0f
+                    callback(KeyboardParams(0f, 0f))
+                }
+                return@LaunchedEffect
+            }
+            snapshotFlow {
+                val imeBottom = raftImeBottomPx(ime, hostIme, density)
+                val navigationBottom =
+                    if (raftKeyboardHeightExcludesNavigationBars) navigationBars.getBottom(density) else 0
+                val keyboardPx = (imeBottom - navigationBottom).coerceAtLeast(0)
+                with(density) { keyboardPx.toDp().value }
+            }
+                .distinctUntilChanged()
+                .collect { heightDp ->
+                    if (lastReportedDpState.value != heightDp) {
+                        lastReportedDpState.value = heightDp
+                        callback(KeyboardParams(heightDp, 0f))
+                    }
+                }
+        }
         this
     }
 

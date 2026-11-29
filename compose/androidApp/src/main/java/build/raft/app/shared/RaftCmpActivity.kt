@@ -5108,9 +5108,11 @@ internal class RaftBridgeModule(
                             handler.post { deliver(analyzed) }
                         }
                     // Handles both already-cancelled scopes and cancellation while queued before body entry.
-                    analysisJob.invokeOnCompletion {
-                        recycleProbeBitmap()
-                        handler.post { deliver(mapOf("status" to "failed", "message" to "Thread view is not ready")) }
+                    analysisJob.invokeOnCompletion { cause ->
+                        if (cause != null) {
+                            recycleProbeBitmap()
+                            handler.post { deliver(mapOf("status" to "failed", "message" to "Thread view is not ready")) }
+                        }
                     }
                 }
             }

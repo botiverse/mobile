@@ -16,7 +16,6 @@ import build.raft.app.optString
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -30,6 +29,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 @NonRestartableComposable
 internal fun ThreadMessagesListBottomAnchorEffects(
     threadInstanceKey: String,
+    routeActive: Boolean,
     renderPayload: ThreadTimelineSlice,
     listState: ThreadListViewport,
     reverseLayout: Boolean,
@@ -39,7 +39,6 @@ internal fun ThreadMessagesListBottomAnchorEffects(
     initialBottomAnchorTargetItemIndex: Int,
     initialBottomAnchorTrailingPaddingPx: Int,
     focusedMessageTargetSignature: String,
-    composerKeyboardInsetDp: Float,
     viewportMeasurementReady: Boolean,
     threadLazyWindowConsumerCounts: ThreadLazyWindowConsumerCounts,
     shareSelectionCaptureActive: Boolean,
@@ -79,22 +78,10 @@ internal fun ThreadMessagesListBottomAnchorEffects(
     var allowBottomAutoAnchor by allowBottomAutoAnchorState
     var initialBottomAnchorReady by initialBottomAnchorReadyState
     val viewportControllerState by viewportControllerMutableState
-    var viewportLayoutGeneration by viewportLayoutGenerationState
-    val liveComposerKeyboardInsetDp by liveComposerKeyboardInsetDpState
     val adaptiveAnchorRestoreInFlight by adaptiveAnchorRestoreInFlightState
-    val measuredThreadViewportHeightDp by measuredThreadViewportHeightDpState
-    var pendingKeyboardBottomAnchor by pendingKeyboardBottomAnchorState
-    var composerLayoutViewportRetryGeneration by composerLayoutViewportRetryGenerationState
-    var lastComposerKeyboardInsetDp by lastComposerKeyboardInsetDpState
-    var lastThreadViewportHeightDp by lastThreadViewportHeightDpState
-    var pendingComposerLayoutBottomAnchor by pendingComposerLayoutBottomAnchorState
-    var consumedFocusedMessageAnchorIdentity by focusedAnchorState::consumedFocusedMessageAnchorIdentity
-    var correctedFocusedOriginIdentity by focusedAnchorState::correctedFocusedOriginIdentity
-    var focusedAnchorPlacementState by focusedAnchorState::focusedAnchorPlacementState
+    val consumedFocusedMessageAnchorIdentity by focusedAnchorState::consumedFocusedMessageAnchorIdentity
     var bottomAnchorFocusedYieldElapsedMs by focusedAnchorState::bottomAnchorFocusedYieldElapsedMs
     val scrollInterruptedFocusedMessageAnchorIdentity by focusedAnchorState::scrollInterruptedFocusedMessageAnchorIdentity
-    val focusedAnchorSessionIdentity by focusedAnchorState::focusedAnchorSessionIdentity
-    val focusedAnchorStartUserScrollGeneration by focusedAnchorState::focusedAnchorStartUserScrollGeneration
     LaunchedEffect(
         threadInstanceKey,
         renderPayload.focusedMessageId,
@@ -200,7 +187,7 @@ internal fun ThreadMessagesListBottomAnchorEffects(
                 // shrinking window is the trigger every white capture shares.
                 if (
                     suppressInitialBottomRetry(
-                        keyboardInsetDp = liveComposerKeyboardInsetDp,
+                        keyboardInsetDp = liveComposerKeyboardInsetDpState.value,
                         policy = imeProgrammaticViewportPolicy,
                         log = diagnosticsLogger,
                     )
@@ -260,7 +247,7 @@ internal fun ThreadMessagesListBottomAnchorEffects(
             // this coroutine awaited layout stability and can outlive the rise.
             if (
                 suppressAutoBottomHeightChange(
-                    keyboardInsetDp = liveComposerKeyboardInsetDp,
+                    keyboardInsetDp = liveComposerKeyboardInsetDpState.value,
                     policy = imeProgrammaticViewportPolicy,
                     log = diagnosticsLogger,
                 )
@@ -282,6 +269,110 @@ internal fun ThreadMessagesListBottomAnchorEffects(
         enabledRef = postFirstFrameBeyondBoundsEnabledRef,
         diagnosticsLogger = diagnosticsLogger,
     )
+    // Isolate live keyboard inset and viewport height reads inside a restartable leaf so IME
+    // animation frames never invalidate ThreadMessagesListContent or its LazyColumn.
+    ThreadComposerInsetBottomAnchorEffect(
+        threadInstanceKey = threadInstanceKey,
+        routeActive = routeActive,
+        renderPayload = renderPayload,
+        listState = listState,
+        latestItemIndex = latestItemIndex,
+        latestMessageListItemIndex = latestMessageListItemIndex,
+        latestMessageLayoutKey = latestMessageLayoutKey,
+        initialBottomAnchorTrailingPaddingPx = initialBottomAnchorTrailingPaddingPx,
+        newerPageCycleActive = newerPageCycleActive,
+        threadDensity = threadDensity,
+        imeProgrammaticViewportPolicy = imeProgrammaticViewportPolicy,
+        imeTailDrawProbe = imeTailDrawProbe,
+        imeTailPixelProbeRunner = imeTailPixelProbeRunner,
+        viewportPixelProbeBounds = viewportPixelProbeBounds,
+        userScrollGeneration = userScrollGeneration,
+        currentPayloadState = currentPayloadState,
+        currentSparseTopAnchoredState = currentSparseTopAnchoredState,
+        currentThreadInstanceKeyState = currentThreadInstanceKeyState,
+        currentViewportControllerState = currentViewportControllerState,
+        currentViewportLayoutGenerationState = currentViewportLayoutGenerationState,
+        pendingFocusedMessageAnchorIdentityState = pendingFocusedMessageAnchorIdentityState,
+        dispatchViewportEvent = dispatchViewportEvent,
+        awaitViewportCommandSettlement = awaitViewportCommandSettlement,
+        onComposerLayoutProbe = onComposerLayoutProbe,
+        onComposerPixelProbe = onComposerPixelProbe,
+        diagnosticsLogger = diagnosticsLogger,
+        allowBottomAutoAnchorState = allowBottomAutoAnchorState,
+        initialBottomAnchorReadyState = initialBottomAnchorReadyState,
+        viewportControllerMutableState = viewportControllerMutableState,
+        viewportLayoutGenerationState = viewportLayoutGenerationState,
+        liveComposerKeyboardInsetDpState = liveComposerKeyboardInsetDpState,
+        measuredThreadViewportHeightDpState = measuredThreadViewportHeightDpState,
+        pendingKeyboardBottomAnchorState = pendingKeyboardBottomAnchorState,
+        composerLayoutViewportRetryGenerationState = composerLayoutViewportRetryGenerationState,
+        lastComposerKeyboardInsetDpState = lastComposerKeyboardInsetDpState,
+        lastThreadViewportHeightDpState = lastThreadViewportHeightDpState,
+        pendingComposerLayoutBottomAnchorState = pendingComposerLayoutBottomAnchorState,
+        focusedAnchorState = focusedAnchorState,
+    )
+}
+
+@Composable
+private fun ThreadComposerInsetBottomAnchorEffect(
+    threadInstanceKey: String,
+    routeActive: Boolean,
+    renderPayload: ThreadTimelineSlice,
+    listState: ThreadListViewport,
+    latestItemIndex: Int,
+    latestMessageListItemIndex: Int,
+    latestMessageLayoutKey: String,
+    initialBottomAnchorTrailingPaddingPx: Int,
+    newerPageCycleActive: Boolean,
+    threadDensity: Density,
+    imeProgrammaticViewportPolicy: ThreadImeProgrammaticViewportPolicy,
+    imeTailDrawProbe: ThreadImeTailDrawProbe,
+    imeTailPixelProbeRunner: ThreadImeTailPixelProbeRunner,
+    viewportPixelProbeBounds: ThreadViewportPixelProbeBounds,
+    userScrollGeneration: ThreadUserScrollGeneration,
+    currentPayloadState: State<ThreadTimelineSlice>,
+    currentSparseTopAnchoredState: State<Boolean>,
+    currentThreadInstanceKeyState: State<String>,
+    currentViewportControllerState: State<LazyViewportControllerState>,
+    currentViewportLayoutGenerationState: State<Long>,
+    pendingFocusedMessageAnchorIdentityState: State<String?>,
+    dispatchViewportEvent: (LazyViewportEvent) -> Unit,
+    awaitViewportCommandSettlement: suspend (LazyViewportCommandId) -> Unit,
+    onComposerLayoutProbe: (phase: String, metadata: Map<String, String>) -> Unit,
+    onComposerPixelProbe: suspend (Float, Float, Float, Float, Long) -> JSONObject?,
+    diagnosticsLogger: (String) -> Unit,
+    allowBottomAutoAnchorState: MutableState<Boolean>,
+    initialBottomAnchorReadyState: State<Boolean>,
+    viewportControllerMutableState: State<LazyViewportControllerState>,
+    viewportLayoutGenerationState: MutableState<Long>,
+    liveComposerKeyboardInsetDpState: State<Float>,
+    measuredThreadViewportHeightDpState: State<Float>,
+    pendingKeyboardBottomAnchorState: MutableState<Boolean>,
+    composerLayoutViewportRetryGenerationState: MutableState<Long>,
+    lastComposerKeyboardInsetDpState: MutableState<Float>,
+    lastThreadViewportHeightDpState: MutableState<Float>,
+    pendingComposerLayoutBottomAnchorState: MutableState<Boolean>,
+    focusedAnchorState: ThreadFocusedAnchorState,
+) {
+    if (!routeActive) return
+    val composerKeyboardInsetDp by liveComposerKeyboardInsetDpState
+    val measuredThreadViewportHeightDp by measuredThreadViewportHeightDpState
+    var allowBottomAutoAnchor by allowBottomAutoAnchorState
+    val initialBottomAnchorReady by initialBottomAnchorReadyState
+    val viewportControllerState by viewportControllerMutableState
+    var viewportLayoutGeneration by viewportLayoutGenerationState
+    var pendingKeyboardBottomAnchor by pendingKeyboardBottomAnchorState
+    var composerLayoutViewportRetryGeneration by composerLayoutViewportRetryGenerationState
+    var lastComposerKeyboardInsetDp by lastComposerKeyboardInsetDpState
+    var lastThreadViewportHeightDp by lastThreadViewportHeightDpState
+    var pendingComposerLayoutBottomAnchor by pendingComposerLayoutBottomAnchorState
+    var consumedFocusedMessageAnchorIdentity by focusedAnchorState::consumedFocusedMessageAnchorIdentity
+    var correctedFocusedOriginIdentity by focusedAnchorState::correctedFocusedOriginIdentity
+    var focusedAnchorPlacementState by focusedAnchorState::focusedAnchorPlacementState
+    val bottomAnchorFocusedYieldElapsedMs by focusedAnchorState::bottomAnchorFocusedYieldElapsedMs
+    val scrollInterruptedFocusedMessageAnchorIdentity by focusedAnchorState::scrollInterruptedFocusedMessageAnchorIdentity
+    val focusedAnchorSessionIdentity by focusedAnchorState::focusedAnchorSessionIdentity
+    val focusedAnchorStartUserScrollGeneration by focusedAnchorState::focusedAnchorStartUserScrollGeneration
     LaunchedEffect(
         threadInstanceKey,
         pendingComposerLayoutBottomAnchor,
@@ -389,6 +480,24 @@ internal fun ThreadMessagesListBottomAnchorEffects(
                     "bottomAutoAnchor=$handoffTransfersToBottom " +
                     "messageId=${focusedTargetMessageId.orEmpty()}"
             )
+        }
+        // On a reversed list already parked at the rendered bottom with no active focused target,
+        // shrinking or growing the viewport keeps item 0 anchored at the bottom by construction.
+        // Skip per-frame epoch-retry flips, viewport commands, and diagnostic spam (#proj-mobile:#460).
+        val reversedParkedNoOp =
+            listState.reverse &&
+                focusedTargetIdentity == null &&
+                viewportControllerState.intent == LazyViewportIntent.FollowingLatest &&
+                listState.isLatestItemAtRenderedBottom(
+                    latestItemIndex,
+                    allowSparseTopFit = currentSparseTopAnchoredState.value,
+                )
+        if (reversedParkedNoOp) {
+            lastComposerKeyboardInsetDp = composerKeyboardInsetDp
+            lastThreadViewportHeightDp = measuredThreadViewportHeightDp
+            if (pendingComposerLayoutBottomAnchor) pendingComposerLayoutBottomAnchor = false
+            if (pendingKeyboardBottomAnchor) pendingKeyboardBottomAnchor = false
+            return@LaunchedEffect
         }
         val focusedAnchorOwnsViewport =
             focusedMessageAnchorOwnsViewport(
@@ -584,8 +693,10 @@ internal fun ThreadMessagesListBottomAnchorEffects(
             } else {
                 null
             }
+        val skipReversedParkedRelayout =
+            insetViewportAction == ThreadComposerInsetViewportAction.KeepRenderedPosition
         publishImeTailDrawProbe("decision")
-        if (layoutChanged || layoutState.pendingLayoutChange) {
+        if ((layoutChanged || layoutState.pendingLayoutChange) && !skipReversedParkedRelayout) {
             val anchoredIntent = viewportControllerState.intent as? LazyViewportIntent.Anchored
             diagnosticsLogger(
                 "thread_composer_layout_decision actor=composer_inset_relayout " +
@@ -614,12 +725,13 @@ internal fun ThreadMessagesListBottomAnchorEffects(
         }
         lastComposerKeyboardInsetDp = composerKeyboardInsetDp
         lastThreadViewportHeightDp = measuredThreadViewportHeightDp
-        pendingComposerLayoutBottomAnchor = layoutDecision.pendingLayoutChange
-        if (
-            !layoutDecision.shouldAnchor ||
-            insetViewportAction == ThreadComposerInsetViewportAction.KeepRenderedPosition
-        ) {
-            pendingKeyboardBottomAnchor = false
+        if (pendingComposerLayoutBottomAnchor != layoutDecision.pendingLayoutChange) {
+            pendingComposerLayoutBottomAnchor = layoutDecision.pendingLayoutChange
+        }
+        if (!layoutDecision.shouldAnchor || skipReversedParkedRelayout) {
+            if (pendingKeyboardBottomAnchor) {
+                pendingKeyboardBottomAnchor = false
+            }
             return@LaunchedEffect
         }
         pendingKeyboardBottomAnchor = true

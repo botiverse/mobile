@@ -137,7 +137,6 @@ internal fun ThreadTabContent(
     val markdownTagContextSignature = markdownTagResolution.markdownTagContextSignature
     val resolveMarkdownTagLabel = markdownTagResolution.resolveMarkdownTagLabel
     var activeModal by activeModalState
-    val composerKeyboardInsetDp by composerKeyboardInsetDpState
     var insertMentionRequest by insertMentionRequestState
     var insertMentionRequestNonce by insertMentionRequestNonceState
     var selectedShareMessageIds by selectedShareMessageIdsState
@@ -205,7 +204,8 @@ internal fun ThreadTabContent(
                     timelineSlice = timelineSlice,
                     replyMetadataByParentId = replyMetadataByParentId,
                     composerDraftPersistSlice = composerDraftPersistSlice,
-                    composerKeyboardInsetDp = composerKeyboardInsetDp,
+                    composerKeyboardInsetDp = 0f,
+                    composerKeyboardInsetDpState = composerKeyboardInsetDpState,
                     linkedTasksProjection = linkedTasksProjection,
                     taskAssigneeOptions = taskIdentityOptions,
                     highlightedMentions = highlightedMentions,

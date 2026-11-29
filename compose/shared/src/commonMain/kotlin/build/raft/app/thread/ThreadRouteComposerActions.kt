@@ -127,7 +127,6 @@ internal class ThreadRouteComposerActions(
     val localizedAttachmentSkippedManyFn: (count: Int) -> String,
 ) {
     val renderSlice by renderSliceState
-    val adaptivePageKeyboardInsetDp by adaptivePageKeyboardInsetDpState
     var attachmentUploadFilesByLocalId by attachmentUploadFilesByLocalIdState
     var externalShareSendRequested by externalShareSendRequestedState
     var externalShareExpectedAuthority by externalShareExpectedAuthorityState
@@ -902,7 +901,7 @@ internal class ThreadRouteComposerActions(
                             // The picked-photo path: the editor first, compressed after Done
                             // unless the draft asks for the original. The keyboard the paste
                             // came from goes down over the editor and comes back after it (dm #119).
-                            composerKeyboardHandoff.leave(keyboardOpen = adaptivePageKeyboardInsetDp > 0f)
+                            composerKeyboardHandoff.leave(keyboardOpen = adaptivePageKeyboardInsetDpState.value > 0f)
                             openComposerImageAnnotation(files)
                             composerKeyboardHandoff.settle()
                             return@launch
@@ -945,7 +944,7 @@ internal class ThreadRouteComposerActions(
                     // picker, or coming back to the window raises it over the editor (dm #119).
                     // A file pick goes straight into the tray and keeps the keyboard as it is.
                     val opensImageEditor = action != "attachFile"
-                    if (opensImageEditor) composerKeyboardHandoff.leave(keyboardOpen = adaptivePageKeyboardInsetDp > 0f)
+                    if (opensImageEditor) composerKeyboardHandoff.leave(keyboardOpen = adaptivePageKeyboardInsetDpState.value > 0f)
                     coroutineScope.launch {
                         try {
                             val channelId = payload.composerSendTargetChannelId()
@@ -1087,7 +1086,7 @@ internal class ThreadRouteComposerActions(
                     attachmentId?.takeIf { it.isNotBlank() }?.let { id ->
                         // The tile opens its preview or the image editor: the keyboard goes down
                         // first and comes back when that page closes (dm #119).
-                        composerKeyboardHandoff.leave(keyboardOpen = adaptivePageKeyboardInsetDp > 0f)
+                        composerKeyboardHandoff.leave(keyboardOpen = adaptivePageKeyboardInsetDpState.value > 0f)
                         if (openComposerAttachmentPreview(id)) composerKeyboardHandoff.pageOpened()
                         composerKeyboardHandoff.settle()
                     }
