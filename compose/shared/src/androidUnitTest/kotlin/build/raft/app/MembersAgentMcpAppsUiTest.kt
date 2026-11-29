@@ -16,6 +16,7 @@ import build.raft.app.data.AgentAppLoginSnapshot
 import build.raft.app.data.AgentDetailSnapshot
 import build.raft.app.data.AgentDetailSummary
 import build.raft.app.data.DataResult
+import build.raft.app.data.EmptyReason
 import build.raft.app.data.McpAccountKind
 import build.raft.app.data.McpAccountOption
 import build.raft.app.data.McpAgentAccountStep
@@ -118,7 +119,7 @@ class MembersAgentMcpAppsUiTest {
         }
 
         override suspend fun loadConnectionAuthorization(appId: String, agentId: MemberId): DataResult<McpConnectionAuthorizationView> =
-            authView?.let { DataResult.Content(it) } ?: DataResult.Empty
+            authView?.let { DataResult.Content(it) } ?: DataResult.Empty(EmptyReason.NoSettingsAvailable)
 
         override suspend fun runAccountSteps(appId: String, agentId: MemberId, steps: List<McpAgentAccountStep>): DataResult<Unit> {
             stepCalls += steps
@@ -130,7 +131,7 @@ class MembersAgentMcpAppsUiTest {
             agentId: MemberId,
             kind: McpAccountKind,
             connectionName: String,
-        ): DataResult<McpOAuthStartResult> = DataResult.Empty
+        ): DataResult<McpOAuthStartResult> = DataResult.Empty(EmptyReason.NoSettingsAvailable)
 
         override suspend fun pollOAuthAttempt(attemptId: String): DataResult<McpOAuthAttemptResult> =
             DataResult.Content(McpOAuthAttemptResult(attemptId, McpOAuthAttemptStatus.Pending, null))
