@@ -69,6 +69,26 @@ class AddComputerDialogUiTest {
     }
 
     @Test
+    fun waitingStepStallHintMentionsAlreadyAttachedGuidance() = runRobolectricComposeUiTest {
+        showSheet(
+            AddComputerDialogState(
+                step = AddComputerStep.Waiting,
+                commandContext = SettingsComputerCommandContext(serverSlug = "acme", deploymentEnv = "production"),
+            )
+        )
+
+        mainClock.advanceTimeBy(AddComputerWaitingHintDelayMs + 1_000L)
+        waitForIdle()
+
+        onNodeWithTag(AddComputerStillWaitingHintTag).assertIsDisplayed()
+        onNodeWithText("Still waiting?", substring = true).assertIsDisplayed()
+        onNodeWithText(
+            "If it says \"already attached\", the Computer you ran the command on is already connected to this server and you can close this window.",
+            substring = true,
+        ).assertIsDisplayed()
+    }
+
+    @Test
     fun atLimitStaysOnTypeStepWithLimitWarningSingleChoiceAndNextDisabled() = runRobolectricComposeUiTest {
         showSheet(
             AddComputerDialogState(

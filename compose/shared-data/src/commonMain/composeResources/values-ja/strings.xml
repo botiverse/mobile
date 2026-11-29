@@ -3261,6 +3261,7 @@
     <string name="settings_computers_already_installed">このコンピューターに Raft Computer をインストール済みですか？</string>
     <string name="settings_computers_connect_only_description">インストールをスキップして、このサーバーへの接続のみを行います。raft-computer が見つからない場合は、~/.local/bin/raft-computer として実行してください。</string>
     <string name="settings_computers_still_waiting_hint">まだ接続されませんか？コマンドを実行したターミナルを確認してください。Raft Computer がすでに実行中と表示される場合や、インストールに失敗した場合は、上の「このコンピューターに Raft Computer をインストール済みですか？」を使用してください。</string>
+    <string name="settings_computers_still_waiting_already_attached_hint">「already attached」と表示される場合、コマンドを実行したコンピューターはすでにこのサーバーに接続されています。このウィンドウは閉じてかまいません。</string>
     <string name="settings_computers_code_toggle">ターミナルにコードが表示されましたか？ここに入力してください。</string>
     <string name="settings_computers_code_label">ターミナルに表示されたコード</string>
     <string name="settings_computers_code_hint">SSH 経由やブラウザーのない環境で実行すると、コマンドはブラウザーを開く代わりにコードを表示します。ここにそのコードを入力すると、そのコンピューターを承認できます。</string>

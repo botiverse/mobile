@@ -3258,6 +3258,7 @@
     <string name="settings_computers_already_installed">이 컴퓨터에 이미 Raft Computer가 있나요?</string>
     <string name="settings_computers_connect_only_description">설치는 건너뛰고 이 서버에 연결만 하세요. raft-computer를 찾을 수 없다고 나오면 ~/.local/bin/raft-computer로 실행하세요.</string>
     <string name="settings_computers_still_waiting_hint">아직 연결되지 않았나요? 명령을 실행한 터미널을 확인해 보세요. Raft Computer가 이미 실행 중이라고 나오거나 설치에 실패했다면 위의 ‘이 컴퓨터에 이미 Raft Computer가 있나요?’ 항목을 이용하세요.</string>
+    <string name="settings_computers_still_waiting_already_attached_hint">‘already attached’라고 나오면 명령을 실행한 컴퓨터는 이미 이 서버에 연결되어 있으니 이 창을 닫아도 돼요.</string>
     <string name="settings_computers_code_toggle">터미널에 코드가 표시되나요? 여기에 입력하세요.</string>
     <string name="settings_computers_code_label">터미널에 표시된 코드</string>
     <string name="settings_computers_code_hint">SSH로 실행하거나 브라우저가 없는 곳에서 실행하면, 명령어가 브라우저를 여는 대신 코드를 보여 줘요. 그 컴퓨터를 승인하려면 여기에 코드를 입력하세요.</string>
