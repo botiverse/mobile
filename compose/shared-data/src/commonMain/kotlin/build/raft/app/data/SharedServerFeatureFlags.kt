@@ -303,6 +303,14 @@ const val RAIL_PLACES_V0_FEATURE_FLAG_KEY: String = "rail_places_v0"
 const val TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY: String = "tab_bar_places_v0"
 
 /**
+ * Third-party Apps in the mobile navigation bar (`botiverse/slock` #17449, `#proj-mobile:#455`):
+ * per server, default OFF (unresolved or missing evaluates false; non-last-known).
+ * Effective ONLY when [TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY] is ALSO enabled on that server, and
+ * never enabled on Desktop Compose.
+ */
+const val TAB_BAR_APPS_V0_FEATURE_FLAG_KEY: String = "tab_bar_apps_v0"
+
+/**
  * Raft Agent Voice (`#wg-mobile-sync:#95`, botiverse/slock `packages/shared/src/featureFlags.ts`
  * `AGENT_VOICE_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or missing evaluates false).
  * When ON, an agent's profile offers the Voice settings section (`voice-settings` / `voice-questions`,
@@ -497,6 +505,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     RAIL_PLACES_V0_FEATURE_FLAG_KEY,
     // Per-server phone & native tablet/foldable navigation places (botiverse/slock #16964, default OFF).
     TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY,
+    // Third-party Apps in the mobile navigation bar (botiverse/slock #17449, #proj-mobile:#455, default OFF).
+    TAB_BAR_APPS_V0_FEATURE_FLAG_KEY,
     // Raft Agent Voice settings and live voice calls (#wg-mobile-sync:#95, default OFF).
     AGENT_VOICE_FEATURE_FLAG_KEY,
     // Workers v1 (#wg-mobile-sync:#284, default OFF).

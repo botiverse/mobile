@@ -113,6 +113,7 @@ enum GeneratedRealtimeContract {
         static let pinnedUpdated = "pinned:updated"
         static let railPlacesUpdated = "rail_places:updated"
         static let mobilePlacesUpdated = "mobile_places:updated"
+        static let railPlacesAppsChanged = "rail_places:apps_changed"
         static let notificationPush = "notification:push"
         static let notificationRetract = "notification:retract"
         static let notificationBadge = "notification:badge"
@@ -187,6 +188,7 @@ enum GeneratedRealtimeContract {
             SocketEvent.pinnedUpdated,
             SocketEvent.railPlacesUpdated,
             SocketEvent.mobilePlacesUpdated,
+            SocketEvent.railPlacesAppsChanged,
             SocketEvent.notificationPush,
             SocketEvent.notificationRetract,
             SocketEvent.notificationBadge,

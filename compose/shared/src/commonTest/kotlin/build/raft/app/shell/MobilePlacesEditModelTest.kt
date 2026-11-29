@@ -423,4 +423,93 @@ class MobilePlacesEditModelTest {
         assertEquals(listOf("chat", "activity", "tasks", "search"), draggedBack.tabBarIds)
         assertEquals(listOf("artifacts", "computers", "members", "apps"), draggedBack.moreIds)
     }
+
+    @Test
+    fun appsEnabledAllowsPromotingDraggingReorderingAndRemovingInstalledApps() {
+        val vaultId = "22222222-2222-4222-8222-222222222222"
+        val stampApp = RaftRailPlaceApp(stampId, "Stamp", "/stamp.png", "https://stamp.build")
+        val vaultApp = RaftRailPlaceApp(vaultId, "Vault", null, "https://vault.example.test")
+        val withApps =
+            defaultVisibleAll.map(RaftRailPlace::builtIn) +
+                listOf(RaftRailPlace.app(stampApp), RaftRailPlace.app(vaultApp))
+
+        // appsEnabled = false (Step 1 parity): Apps hidden from both Tab bar and More.
+        val appsOff =
+            MobilePlacesEditState.fromMobilePlaces(
+                mobilePlaces = withApps,
+                artifactsEnabled = true,
+                isGuest = false,
+                appsEnabled = false,
+            )
+        assertEquals(listOf("chat", "activity", "tasks", "search"), appsOff.tabBarIds)
+        assertEquals(listOf("artifacts", "members", "computers", "apps"), appsOff.moreIds)
+
+        // appsEnabled = true: installed Apps appear at the end of More in server order.
+        val appsOn =
+            MobilePlacesEditState.fromMobilePlaces(
+                mobilePlaces = withApps,
+                artifactsEnabled = true,
+                isGuest = false,
+                appsEnabled = true,
+            )
+        assertEquals(listOf("chat", "activity", "tasks", "search"), appsOn.tabBarIds)
+        assertEquals(
+            listOf("artifacts", "members", "computers", "apps", "app:$stampId", "app:$vaultId"),
+            appsOn.moreIds,
+        )
+
+        // Adding Stamp from More onto full 4-slot Tab bar bumps search to More[0] and keeps all places intact.
+        val stampOnBar = appsOn.addToTabBar("app:$stampId")
+        assertEquals(listOf("chat", "activity", "tasks", "app:$stampId"), stampOnBar.tabBarIds)
+        assertEquals(
+            listOf("search", "artifacts", "members", "computers", "apps", "app:$vaultId"),
+            stampOnBar.moreIds,
+        )
+
+        // Dragging Stamp to slot 1 via liveDragPreview opens placeholder at TabBar[1].
+        val preview = assertNotNull(stampOnBar.liveDragPreview("app:$stampId", MobilePlacesDropTarget(MobilePlacesEditSection.TabBar, 1)))
+        assertFalse(preview.refused)
+        assertEquals(listOf("chat", "app:$stampId", "activity", "tasks"), preview.state.tabBarIds)
+        assertEquals(MobilePlacesDropTarget(MobilePlacesEditSection.TabBar, 1), preview.placeholder)
+
+        // Removing Stamp back to More shrinks TabBar 4 -> 3 and places Stamp at More[0].
+        val removedBack = preview.state.removeFromTabBar("app:$stampId")
+        assertEquals(listOf("chat", "activity", "tasks"), removedBack.tabBarIds)
+        assertEquals("app:$stampId", removedBack.moreIds.first())
+
+        // Dragging Vault from More onto 3-slot Tab bar grows TabBar 3 -> 4 at slot 0.
+        val vaultAdded = removedBack.moveAcrossSections("app:$vaultId", MobilePlacesEditSection.TabBar, 0)
+        assertEquals(listOf("app:$vaultId", "chat", "activity", "tasks"), vaultAdded.tabBarIds)
+        assertFalse("app:$vaultId" in vaultAdded.moreIds)
+
+        // Uninstalled App disappears cleanly on server reload: trailing places shift up without gaps.
+        val afterUninstall =
+            MobilePlacesEditState.fromMobilePlaces(
+                mobilePlaces =
+                    listOf(
+                        RaftRailPlace.builtIn("chat"),
+                        RaftRailPlace.builtIn("activity"),
+                        RaftRailPlace.builtIn("tasks"),
+                        RaftRailPlace.app(stampApp),
+                        RaftRailPlace.builtIn("search"),
+                    ),
+                artifactsEnabled = true,
+                isGuest = false,
+                tabBarCount = 4,
+                appsEnabled = true,
+            )
+        assertEquals(listOf("chat", "activity", "tasks", "app:$stampId"), afterUninstall.tabBarIds)
+        assertEquals(listOf("search"), afterUninstall.moreIds)
+
+        // Guest with appsEnabled = true still never sees App places.
+        val guestWithApps =
+            MobilePlacesEditState.fromMobilePlaces(
+                mobilePlaces = withApps,
+                artifactsEnabled = false,
+                isGuest = true,
+                appsEnabled = true,
+            )
+        assertEquals(listOf("chat", "activity", "tasks", "search"), guestWithApps.tabBarIds)
+        assertEquals(emptyList(), guestWithApps.moreIds)
+    }
 }

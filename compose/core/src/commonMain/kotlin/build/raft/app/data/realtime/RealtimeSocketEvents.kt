@@ -158,12 +158,21 @@ object RealtimeSocketEvents {
     const val RailPlacesUpdated = GeneratedRealtimeContract.SocketEvent.RailPlacesUpdated
 
     /**
-     * `mobile_places:updated` (botiverse/slock #16964 `routes/servers.ts` `emitMobilePlacesUpdated`):
-     * the person changed their per-server mobile/tablet navigation places (`mobilePlaces`,
-     * `mobilePlacesVersion`) on another client. Sent to `user:<id>` with
-     * `{ serverId, mobilePlaces, mobilePlacesVersion }`.
+     * `mobile_places:updated` (botiverse/slock #16964 + #17449 `routes/servers.ts`
+     * `emitMobilePlacesUpdated`): the person changed their per-server mobile/tablet navigation
+     * places (`mobilePlaces`, `mobilePlacesVersion`, optional `mobileBarCount`) on another client.
+     * Sent to `user:<id>` with `{ serverId, mobilePlaces, mobilePlacesVersion, mobileBarCount }`.
      */
     const val MobilePlacesUpdated = GeneratedRealtimeContract.SocketEvent.MobilePlacesUpdated
+
+    /**
+     * `rail_places:apps_changed` (botiverse/slock #17449 `packages/shared/src/listChangedEvents.ts`
+     * `RAIL_PLACE_APPS_CHANGED_EVENT`): `{ serverId }` to `server:<id>` whenever the Apps a member
+     * may put in their rail or mobile places (installs, pauses, removals, deletions, or homepage,
+     * name, or icon edits) may have changed. Payload-free: clients re-read
+     * `GET /servers/:id/sidebar-order`.
+     */
+    const val RailPlacesAppsChanged = GeneratedRealtimeContract.SocketEvent.RailPlacesAppsChanged
 
     // task #459: server-qualified notification stream, emitted to the caller's
     // `user:<id>` room at the sendPushNotifications call point (server PR

@@ -7,6 +7,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.input.key.key
 import build.raft.app.data.RaftFreshnessTrigger
+import build.raft.app.data.RaftRailAppPlacePrefix
+import build.raft.app.data.RaftRailPlaceApp
+import build.raft.app.data.raftRailAppPlaceClientId
 import build.raft.app.data.SharedAuthGateIntent
 import build.raft.app.data.SharedAuthReadyPhase
 import build.raft.app.data.SharedAuthGateState
@@ -159,6 +162,9 @@ internal fun appShellPhoneBottomTabs(
     membersLabel: String = "",
     computersLabel: String = "",
     appsLabel: String = "",
+    /** Usable App places indexed by canonical `app:<clientId>` key when `tab_bar_apps_v0` is ON. */
+    appPlacesByKey: Map<String, RaftRailPlaceApp> = emptyMap(),
+    resolveAppIconUrl: (String?) -> String? = { it },
 ): List<RaftBottomTabItemPayload> =
     appShellBottomTabs(
         selectedKey = appShellPhoneBottomBarSelectedKey(selectedTab, orderedTabKeys),
@@ -176,25 +182,42 @@ internal fun appShellPhoneBottomTabs(
                 RaftAppDestination.Computers.id -> computersLabel.ifBlank { key.uppercase() }
                 RaftAppDestination.Apps.id -> appsLabel.ifBlank { key.uppercase() }
                 "more" -> moreLabel
-                else -> key.uppercase()
+                else -> {
+                    val appKey = raftRailAppPlaceClientId(key)?.let { "$RaftRailAppPlacePrefix$it" }
+                    appKey?.let { appPlacesByKey[it]?.name } ?: key.uppercase()
+                }
             }
         }
     ).map { item ->
-        if (serverTab == null || item.key != AppShellServerTabKey) {
-            item
-        } else {
-            item.copy(
-                label = serverTab.currentServer.name.ifBlank { moreLabel },
-                iconName = RaftLucideIconName.Server,
-                // It opens the server panel, not a page: never selected (raft-design #712).
-                selected = false,
-                attentionDot = appShellServerTabShowsAttention(serverTab),
-                // No count on iOS (artin 10-23): the panel's rows show other servers' unread.
-                opensPanel = true,
-                accessibilityLabel = serverTabAccessibilityLabel,
-                avatarSource = serverTab.currentServer.toServerSwitcherAvatarPresentation().avatarWireValue,
-                avatarFallbackLabel = serverTab.currentServer.toServerSwitcherAvatarPresentation().fallbackLabel,
-            )
+        val appKey = raftRailAppPlaceClientId(item.key)?.let { "$RaftRailAppPlacePrefix$it" }
+        val appPlace = appKey?.let { appPlacesByKey[it] }
+        when {
+            appPlace != null ->
+                item.copy(
+                    key = appKey,
+                    label = appPlace.name,
+                    iconName = RaftLucideIconName.Blocks,
+                    badgeCount = 0,
+                    attentionDot = false,
+                    nativeBadgeCount = 0,
+                    isAppPlace = true,
+                    avatarSource = resolveAppIconUrl(appPlace.iconUrl),
+                    avatarFallbackLabel = appPlace.name,
+                )
+            serverTab != null && item.key == AppShellServerTabKey ->
+                item.copy(
+                    label = serverTab.currentServer.name.ifBlank { moreLabel },
+                    iconName = RaftLucideIconName.Server,
+                    // It opens the server panel, not a page: never selected (raft-design #712).
+                    selected = false,
+                    attentionDot = appShellServerTabShowsAttention(serverTab),
+                    // No count on iOS (artin 10-23): the panel's rows show other servers' unread.
+                    opensPanel = true,
+                    accessibilityLabel = serverTabAccessibilityLabel,
+                    avatarSource = serverTab.currentServer.toServerSwitcherAvatarPresentation().avatarWireValue,
+                    avatarFallbackLabel = serverTab.currentServer.toServerSwitcherAvatarPresentation().fallbackLabel,
+                )
+            else -> item
         }
     }
 

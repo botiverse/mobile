@@ -497,12 +497,25 @@ private fun RaftBottomTabItem(
             selected = item.selected,
             onClick = { onSelect(item.key) },
             icon = { ink ->
-                RaftLucideIcon(
-                    name = item.iconName,
-                    color = raftArgbHex(ink),
-                    strokeWidth = RaftBottomTabBarSpec.IconStroke,
-                    modifier = Modifier.size(RaftBottomTabBarSpec.IconSize)
-                )
+                if (item.isAppPlace) {
+                    Box(
+                        modifier = Modifier.size(RaftBottomTabBarSpec.IconSize),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        RaftConnectedAppLogo(
+                            name = item.avatarFallbackLabel ?: item.label,
+                            logoUrl = item.avatarSource,
+                            size = RaftAvatarSize.Xs,
+                        )
+                    }
+                } else {
+                    RaftLucideIcon(
+                        name = item.iconName,
+                        color = raftArgbHex(ink),
+                        strokeWidth = RaftBottomTabBarSpec.IconStroke,
+                        modifier = Modifier.size(RaftBottomTabBarSpec.IconSize)
+                    )
+                }
             },
             modifier = modifier,
             attention = item.attentionDot,
