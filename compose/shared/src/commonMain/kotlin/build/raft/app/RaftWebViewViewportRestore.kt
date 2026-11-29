@@ -110,8 +110,8 @@ internal fun raftWebViewViewportRestorePlan(
     val factor = zoom / currentZoom
     val contentWidth = currentContentWidth * factor
     val contentHeight = currentContentHeight * factor
-    val minX = -insetLeft
-    val minY = -insetTop
+    val minX = 0.0 - insetLeft
+    val minY = 0.0 - insetTop
     val maxX = maxOf(minX, contentWidth - viewportWidth + insetRight)
     val maxY = maxOf(minY, contentHeight - viewportHeight + insetBottom)
     val x = wanted.offsetX.coerceIn(minX, maxX)
