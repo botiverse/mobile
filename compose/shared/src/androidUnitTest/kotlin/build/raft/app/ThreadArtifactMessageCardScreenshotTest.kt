@@ -64,10 +64,11 @@ import org.robolectric.annotation.GraphicsMode
  *
  * `thread.artifact-message-cards.screenshot`: the publish check's screenshot under the header (slock
  * #13046): a card whose phone shot is shown (this window is phone width), cover and top-aligned
- * (the shot's top band stays, its bottom is cut), at most 120dp on a phone; then a card still reading its
- * desktop shot, its place kept empty on `fill-muted`. `thread.artifact-message-cards.cover`: a
+ * (the shot's top band stays, its bottom is cut with a 24dp bottom alpha-mask fade via
+ * `raftMaskFadeY`), at most 120dp on a phone; then a card still reading its desktop shot, its place
+ * kept empty on `fill-muted` with the same 24dp bottom fade. `thread.artifact-message-cards.cover`: a
  * Markdown card with a publisher cover image and an excerpt: the cover is its preview (cut from the
- * top, 120dp on a phone) and no excerpt is drawn (Kirby, raft-design #1493). A fake reader answers in place of the network
+ * top with a 24dp bottom fade, 120dp on a phone) and no excerpt is drawn (Kirby, raft-design #1493). A fake reader answers in place of the network
  * and Coil's preview handler draws each file as a flat fixture.
  */
 @RunWith(RobolectricTestRunner::class)
