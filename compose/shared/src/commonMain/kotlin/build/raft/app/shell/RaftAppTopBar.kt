@@ -110,8 +110,9 @@ internal fun RaftAppShellTopBar(
             // The web's names (data-testid), for the visual-testing component comparison.
             modifier = modifier.testTag("app-top-bar"),
             topInset = topSafeArea,
-            // The workspace avatar on the rail's icon column under it.
-            leadingStartPadding = RaftTopBarDefaults.leadingStartPaddingOverRail(raftAppRailWindowMetrics().width),
+            // The workspace button in line with the rail's items under it (web LEAD_PAD).
+            leadingStartPadding =
+                raftAppRailWindowMetrics().let { RaftTopBarDefaults.leadingStartPaddingOverRail(it.width, it.itemSize) },
             leading = {
                 if (currentServer != null) {
                     var stripShown by remember { mutableStateOf(true) }

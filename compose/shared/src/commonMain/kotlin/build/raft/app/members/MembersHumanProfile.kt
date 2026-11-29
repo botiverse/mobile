@@ -91,7 +91,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.isSpecified
 import build.raft.designsystem.components.raftCopyable
-import build.raft.designsystem.components.RaftDescriptionValue
+import build.raft.designsystem.components.RaftDescriptionList
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -775,8 +775,9 @@ private fun MembersHumanInfoSection(
     val roleHelpLabel = stringResource(Res.string.member_title_human_roles)
     val editRoleLabel = stringResource(Res.string.member_action_edit_role)
     MembersHumanSection(title = stringResource(Res.string.member_section_info)) {
-        // Web HumanDetailPanel: `stack-y-3` of KeyValueRows (label `mb-1`, then the value), not a
-        // raft-ui DescriptionList: no 28dp value rows, and the inline icon buttons are `-my-1`.
+        // Web HumanDetailPanel: a `gap-3` column; Role is a hand-built row (label `mb-1`, then the
+        // badge; the inline icon buttons are `-my-1`), Email, Channel and Joined are each a raft-ui
+        // DescriptionList (28dp value rows).
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             MembersHumanKeyValue(
                 term = if (departure != null) {
@@ -903,22 +904,21 @@ private fun MembersHumanInfoSection(
                 }
             }
             member.email?.takeIf { it.isNotBlank() }?.let { email ->
-                MembersHumanKeyValue(term = stringResource(Res.string.member_label_email)) {
-                    RaftDescriptionValue(email)
-                }
+                RaftDescriptionList { Item(term = stringResource(Res.string.member_label_email), value = email) }
             }
             // Web GuestChannelRow: "Channel: Guest in #x" for a Guest whose channel the viewer may read.
             member.guestChannel?.name?.takeIf {
                 it.isNotBlank() && displayedRole == null && member.serverRole.normalizedMembersServerRole() == "guest"
             }?.let { channelName ->
-                MembersHumanKeyValue(term = stringResource(Res.string.member_label_channel)) {
-                    RaftDescriptionValue(stringResource(Res.string.member_guest_in_channel, channelName))
+                RaftDescriptionList {
+                    Item(
+                        term = stringResource(Res.string.member_label_channel),
+                        value = stringResource(Res.string.member_guest_in_channel, channelName)
+                    )
                 }
             }
             joined?.takeIf { it.isNotBlank() }?.let { joinedText ->
-                MembersHumanKeyValue(term = stringResource(Res.string.member_label_joined)) {
-                    RaftDescriptionValue(joinedText, mono = true)
-                }
+                RaftDescriptionList { Item(term = stringResource(Res.string.member_label_joined), value = joinedText, mono = true) }
             }
         }
     }

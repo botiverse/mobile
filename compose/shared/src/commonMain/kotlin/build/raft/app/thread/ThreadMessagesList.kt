@@ -2554,8 +2554,11 @@ private fun ThreadMessagesListContent(
                         top =
                             (if (offlineLastKnownChrome.insetActive) ThreadOfflineLastKnownTipHeight else 0.dp) +
                                 threadFindBarTopInset,
+                        start = threadTimelineOuterInset(),
                         // The thread timeline's rail keeps clear of message content (web `--message-rail-inset`).
-                        end = if (LocalThreadOutlineState.current?.railShown == true) ThreadOutlineRailInset else 0.dp,
+                        end =
+                            threadTimelineOuterInset() +
+                                if (LocalThreadOutlineState.current?.railShown == true) ThreadOutlineRailInset else 0.dp,
                     ),
             ) {
             threadMessageItems(
