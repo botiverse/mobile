@@ -3,7 +3,7 @@ package build.raft.app.data
 /**
  * Shared domain models for Agent View Context and Settings › Administration › Context access
  * for agents (`botiverse/slock` #12980, #13548, #13550, #14072, #14560, #17276, #17284,
- * #17300, #17306, #17311, #17316).
+ * #17300, #17306, #17311, #17316, #17398, #17436).
  *
  * Wire contract sources:
  * - `packages/shared/src/agentContextView.ts`
@@ -589,6 +589,32 @@ const val RAFT_FRAME_GUTTER: String = "\u2502"
 const val RAFT_FRAME_CONTENT_PREFIX: String = "$RAFT_FRAME_GUTTER "
 const val RAFT_FRAME_DOWNLOAD_LABEL: String = "Download: "
 const val RAFT_FRAME_REPLY_LABEL: String = "Reply: "
+/** The sentence right under a `card-status` frame (`RAFT_FRAME_VIEW_LABEL`, `botiverse/slock` #17398). */
+const val RAFT_FRAME_VIEW_LABEL: String = "View: "
+/** Stand-in printed in a frame header slot whose value failed its closed type (`RAFT_HEADER_UNPRINTABLE`, `botiverse/slock` #17398). */
+const val RAFT_HEADER_UNPRINTABLE: String = "?"
+
+/**
+ * Every attached-frame kind a writer prints under a message, in the writer's order
+ * (`RAFT_FRAME_KINDS`, `botiverse/slock` #17398).
+ */
+enum class RaftFrameKind(val wireValue: String) {
+    About("about"),
+    Attachment("attachment"),
+    Task("task"),
+    Value("value"),
+    Card("card"),
+    TaskEdit("task-edit"),
+    Title("title"),
+    Description("description"),
+    Note("note"),
+    Reaction("reaction"),
+    CardStatus("card-status");
+
+    companion object {
+        fun fromWire(raw: String): RaftFrameKind? = entries.firstOrNull { it.wireValue == raw }
+    }
+}
 
 /** Parsed `[raft <kind> key=value ...]` frame header. */
 data class RaftFrameHeader(
@@ -624,9 +650,66 @@ data class RaftAttachedValue(
     val text: String,
 )
 
+/** `[raft card [revision=<int>]]`: a card message's own text, content lines joined. */
+data class RaftAttachedCard(
+    val revision: Long? = null,
+    val text: String,
+)
+
+/**
+ * An edited task's current text (`[raft task-edit ...]`, then `[raft title of=task-edit]` and
+ * `[raft description of=task-edit]`). [editor] is null when no handle is named (including
+ * `editor=?` or `editor_kind=system`); [bySystem] is true when `editor_kind=system`.
+ */
+data class RaftAttachedTaskEdit(
+    val ref: String,
+    val revision: Long? = null,
+    val editor: String? = null,
+    val bySystem: Boolean = false,
+    /** `YYYY-MM-DDTHH:MM:SSZ` (`RAFT_FRAME_TIME_RE`). */
+    val time: String? = null,
+    val title: String? = null,
+    val description: String? = null,
+)
+
+/** `[raft note from=w<int>|? [ended=<time>]]`: what a Worker left when it ended. */
+data class RaftAttachedNote(
+    val worker: String? = null,
+    val ended: String? = null,
+    val text: String,
+)
+
+/**
+ * One emoji's reactions (`[raft reaction emoji=<emoji|?> count=<int> [reactors=...] [more=<int>]]`).
+ * [emoji] is null when `?` was printed; [count] always equals `reactors.size + more`.
+ */
+data class RaftAttachedReaction(
+    val emoji: String?,
+    val count: Long,
+    val reactors: List<String> = emptyList(),
+    val more: Long = 0L,
+)
+
+/**
+ * The `View:` sentence right under a `[raft card-status]` frame.
+ * [command] is true only when [text] matches `isRaftFrameViewCommand` (closed type);
+ * otherwise it is displayed as quoted free text. Display-only either way.
+ */
+data class RaftAttachedCardView(
+    val text: String,
+    val command: Boolean,
+)
+
+/** `[raft card-status]`: state (first content line), detail (remaining lines), optional `View:` sentence. */
+data class RaftAttachedCardStatus(
+    val state: String,
+    val detail: String = "",
+    val view: RaftAttachedCardView? = null,
+)
+
 /**
  * Structured attached frames parsed under a message whose header explicitly carries `frames=1`
- * (`botiverse/slock` #17306, #17311).
+ * (`botiverse/slock` #17306, #17311, #17398).
  */
 data class RaftAttached(
     val about: RaftAttachedAbout? = null,
@@ -634,6 +717,12 @@ data class RaftAttached(
     val tasks: List<RaftAttachedTask> = emptyList(),
     val replyRef: String? = null,
     val values: List<RaftAttachedValue> = emptyList(),
+    val card: RaftAttachedCard? = null,
+    val taskEdit: RaftAttachedTaskEdit? = null,
+    val note: RaftAttachedNote? = null,
+    val reactions: List<RaftAttachedReaction> = emptyList(),
+    val reactionsMore: Long? = null,
+    val cardStatus: RaftAttachedCardStatus? = null,
     val skipped: List<String> = emptyList(),
 )
 
