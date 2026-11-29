@@ -2071,6 +2071,130 @@ class TestCliEndToEnd(unittest.TestCase):
             self.assertEqual(ios_runs[0]["hitch_ms_per_s"], 0.0)
             self.assertTrue(ios_runs[0]["valid"])
 
+    def test_strict_thermal_gate_ab_and_calibration(self) -> None:
+        base_vals = [1000.0, 1005.0, 998.0, 1002.0, 1004.0, 999.0]
+        head_vals = [800.0, 804.0, 799.0, 801.0, 803.0, 798.0]
+        ab_rows: list[dict] = []
+        for idx, (bv, hv) in enumerate(zip(base_vals, head_vals), start=1):
+            ab_rows.append(
+                _make_ab_row(
+                    arm="base",
+                    iteration=idx,
+                    duration_ms=bv,
+                    thermal_start=None if idx == 2 else "none",
+                    thermal_end="none",
+                )
+            )
+            ab_rows.append(
+                _make_ab_row(
+                    arm="head",
+                    iteration=idx,
+                    duration_ms=hv,
+                    thermal_start="none",
+                    thermal_end="none",
+                )
+            )
+
+        # Default (strict_thermal=False): warns but still emits verdict.
+        default_res = ab_verdict.evaluate_ab(ab_rows, primary_metric="duration_ms")
+        self.assertEqual(default_res["verdict"], "improved")
+        self.assertEqual(default_res["thermal_unverified_count"], 1)
+
+        # Strict mode: fails closed as invalid_cohort.
+        strict_res = ab_verdict.evaluate_ab(ab_rows, primary_metric="duration_ms", strict_thermal=True)
+        self.assertEqual(strict_res["verdict"], "invalid_cohort")
+        self.assertTrue(strict_res["strict_thermal"])
+        self.assertEqual(strict_res["thermal_unverified_count"], 1)
+        self.assertTrue(any("strict_thermal" in r for r in strict_res["reasons"]))
+
+        # Verified rows pass strict_thermal=True cleanly.
+        ab_rows[2]["thermal_start"] = "none"
+        verified_res = ab_verdict.evaluate_ab(ab_rows, primary_metric="duration_ms", strict_thermal=True)
+        self.assertEqual(verified_res["verdict"], "improved")
+        self.assertEqual(verified_res["thermal_unverified_count"], 0)
+
+        # CLI ab-verdict --strict-thermal exits 2 on missing or unrecognized thermal, 0 when verified.
+        ab_rows[2]["thermal_start"] = None
+        with tempfile.TemporaryDirectory() as tmp:
+            ab_path = Path(tmp) / "ab.jsonl"
+            write_jsonl(ab_path, ab_rows)
+            code_fail, out_fail, _ = self._run_cli(
+                ["ab-verdict", str(ab_path), "--metric", "duration_ms", "--strict-thermal"]
+            )
+            self.assertEqual(code_fail, 2)
+            self.assertEqual(json.loads(out_fail)["verdict"], "invalid_cohort")
+
+            ab_rows[2]["thermal_start"] = "mystery_state"
+            ab_path.write_text("\n".join(json.dumps(r) for r in ab_rows) + "\n", encoding="utf-8")
+            code_bad, out_bad, _ = self._run_cli(
+                ["ab-verdict", str(ab_path), "--metric", "duration_ms", "--strict-thermal"]
+            )
+            self.assertEqual(code_bad, 2)
+            self.assertEqual(json.loads(out_bad)["verdict"], "invalid_cohort")
+
+            ab_rows[2]["thermal_start"] = "none"
+            write_jsonl(ab_path, ab_rows)
+            code_ok, out_ok, _ = self._run_cli(
+                ["ab-verdict", str(ab_path), "--metric", "duration_ms", "--strict-thermal"]
+            )
+            self.assertEqual(code_ok, 0)
+            self.assertEqual(json.loads(out_ok)["verdict"], "improved")
+
+            # Calibration strict_thermal gate via API and CLI.
+            cal_base = [
+                _make_ab_row(
+                    arm="base",
+                    iteration=i,
+                    run_kind="calibration",
+                    calibration_injected_ms=0.0,
+                    duration_ms=500.0 + i,
+                    thermal_start="none",
+                    thermal_end="none",
+                )
+                for i in range(1, 7)
+            ]
+            cal_inj = [
+                _make_ab_row(
+                    arm="head",
+                    iteration=i,
+                    run_kind="calibration",
+                    calibration_injected_ms=200.0,
+                    duration_ms=700.0 + i,
+                    thermal_start=None if i == 3 else "none",
+                    thermal_end="none",
+                )
+                for i in range(1, 7)
+            ]
+            cal_default = ab_verdict.evaluate_calibration(cal_base, cal_inj, injected_ms=200.0)
+            self.assertTrue(cal_default["passed"])
+            self.assertEqual(cal_default["thermal_unverified_count"], 1)
+
+            cal_strict = ab_verdict.evaluate_calibration(
+                cal_base, cal_inj, injected_ms=200.0, strict_thermal=True
+            )
+            self.assertFalse(cal_strict["passed"])
+            self.assertEqual(cal_strict["verdict"], "invalid_cohort")
+            self.assertTrue(cal_strict["strict_thermal"])
+            self.assertEqual(cal_strict["thermal_unverified_count"], 1)
+
+            cal_b_path = Path(tmp) / "cal_b.jsonl"
+            cal_i_path = Path(tmp) / "cal_i.jsonl"
+            write_jsonl(cal_b_path, cal_base)
+            write_jsonl(cal_i_path, cal_inj)
+            c_cal_fail, out_cal_fail, _ = self._run_cli(
+                ["calibrate", "--base", str(cal_b_path), "--injected", str(cal_i_path), "--injected-ms", "200", "--strict-thermal"]
+            )
+            self.assertEqual(c_cal_fail, 1)
+            self.assertEqual(json.loads(out_cal_fail)["verdict"], "invalid_cohort")
+
+            cal_inj[2]["thermal_start"] = "none"
+            write_jsonl(cal_i_path, cal_inj)
+            c_cal_ok, out_cal_ok, _ = self._run_cli(
+                ["calibrate", "--base", str(cal_b_path), "--injected", str(cal_i_path), "--injected-ms", "200", "--strict-thermal"]
+            )
+            self.assertEqual(c_cal_ok, 0)
+            self.assertEqual(json.loads(out_cal_ok)["verdict"], "pass")
+
 
 if __name__ == "__main__":
     unittest.main()

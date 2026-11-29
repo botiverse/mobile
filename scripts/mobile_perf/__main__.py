@@ -173,6 +173,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ab.add_argument("--abs-floor-ms", type=float)
     p_ab.add_argument("--higher-is-better", action="store_true")
     p_ab.add_argument("--no-filter-thermal", action="store_true")
+    p_ab.add_argument(
+        "--strict-thermal",
+        action="store_true",
+        help="Fail closed as invalid_cohort if any run has missing or unrecognized thermal telemetry",
+    )
     p_ab.add_argument("--out", help="Optional output JSON path")
 
     # calibrate
@@ -198,6 +203,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_cal.add_argument("--min-pairs", type=int, default=6)
     p_cal.add_argument("--alpha", type=float, default=0.05)
     p_cal.add_argument("--no-filter-thermal", action="store_true")
+    p_cal.add_argument(
+        "--strict-thermal",
+        action="store_true",
+        help="Fail closed as invalid_cohort if any calibration run has missing or unrecognized thermal telemetry",
+    )
     p_cal.add_argument("--out", help="Optional output JSON path")
 
     return parser
@@ -386,6 +396,7 @@ def _cmd_ab_verdict(args: argparse.Namespace) -> int:
         abs_floor_ms=args.abs_floor_ms,
         lower_is_better=not args.higher_is_better,
         filter_thermal=not args.no_filter_thermal,
+        strict_thermal=args.strict_thermal,
     )
     rendered = json.dumps(result, indent=2)
     if args.out:
@@ -430,6 +441,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
             min_pairs=args.min_pairs,
             alpha=args.alpha,
             filter_thermal=not args.no_filter_thermal,
+            strict_thermal=args.strict_thermal,
         )
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
