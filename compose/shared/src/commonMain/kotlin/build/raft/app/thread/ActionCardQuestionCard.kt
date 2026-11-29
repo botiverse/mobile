@@ -4,6 +4,7 @@ import build.raft.app.resources.*
 import build.raft.app.submit
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -34,20 +35,35 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import build.raft.app.ACTION_CARD_QUESTION_ANSWER_LINE_KEYS
 import build.raft.app.RAFT_LINK_SLOT
+import build.raft.app.RaftCardTree
+import build.raft.app.RaftCardTreeContext
 import build.raft.app.RaftTraceIdNote
+import build.raft.app.actionCardAnswerMsgText
+import build.raft.app.actionCardContentText
+import build.raft.app.actionCardMsgText
 import build.raft.app.raftSentenceWithLink
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.ACTION_CARD_RAW_TEXT_KEY
 import build.raft.app.data.ActionCardFormIssue
 import build.raft.app.data.ActionCardFormValue
 import build.raft.app.data.ActionCardSpecCard
 import build.raft.app.data.ActionCardSpecChoiceField
+import build.raft.app.data.ActionCardSpecContent
 import build.raft.app.data.ActionCardSpecDisplayElement
 import build.raft.app.data.ActionCardSpecFieldValue
 import build.raft.app.data.ActionCardSpecMsg
 import build.raft.app.data.ActionCardSpecMsgParam
 import build.raft.app.data.ActionCardSpecTree
+import build.raft.app.data.CardStack
+import build.raft.app.data.CardStackRole
+import build.raft.app.data.QUESTION_ANSWER_SUMMARY_ID
 import build.raft.app.data.QuestionAskActionCardType
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.checkActionCardFormValues
@@ -289,13 +305,23 @@ internal fun ThreadActionCard.questionCount(spec: ActionCardSpecCard): Int =
         ?: 0
 
 /**
- * A single question's text: the form's field label while it waits, its row in the body, or its
- * row in the answered record. Null when the card asks several or none can be read.
+ * Whether [this] card's title is raw agent-authored text (slock #17489 `titleIsAgentText`), such as
+ * a single-question `question:ask` card whose title is the question itself.
+ */
+internal fun ActionCardSpecCard.titleIsAgentText(): Boolean = title.key == ACTION_CARD_RAW_TEXT_KEY
+
+/**
+ * A single question's text: the form's field label while it waits, its row in the body, its
+ * row in the legacy answered record, or the card's own raw title (`slock#17489`, where a single
+ * question's title is the question itself even after the form and `q_` row are gone). Null when
+ * the card asks several or none can be read.
  */
 internal fun ActionCardSpecCard.singleQuestionText(locale: String): String? {
     (forms?.values?.firstOrNull()?.fields?.singleOrNull() as? build.raft.app.data.ActionCardSpecKnownField)?.let { return renderActionCardMsgText(it.label, locale) }
     spec.questionRows().singleOrNull()?.let { return it.value.plainText(locale) }
-    return result?.questionRows()?.singleOrNull()?.value?.plainText(locale)
+    result?.questionRows()?.singleOrNull()?.let { return it.value.plainText(locale) }
+    if (titleIsAgentText()) return renderActionCardMsgText(title, locale).takeIf { it.isNotBlank() }
+    return null
 }
 
 /** The answers in an answered card's record (`a_<id>` rows), as plain text, joined with " · ". Null without a record. */
@@ -307,13 +333,269 @@ internal fun ActionCardSpecCard.questionAskerRef(): build.raft.app.data.ActionCa
     forms?.values?.firstNotNullOfOrNull { form -> (form.description?.params?.get("agent") as? ActionCardSpecMsgParam.Entity)?.ref }
 
 /**
- * The body of a slim card (B): without the "For" row (now the description) and, when the card
- * asks one question, without that question's row (now the title). A Stack left empty goes too.
+ * The body of a question card without the frame's own rows (web `withoutQuestionFrameRows`,
+ * slock #17489, raft-design `questions.md` Shape B):
+ * - drops the "For" Field (replaced by the header description line),
+ * - drops the single question's `q_*` Field when [singleQuestion] is true (now the title),
+ * - drops the `reason` Stack (drawn directly as [QuestionCardReason] without a "Reason" label),
+ * - drops any Stacks left empty by the removal (including `properties`).
  */
-internal fun ActionCardSpecTree.withoutSlimQuestionRows(singleQuestion: Boolean): ActionCardSpecTree =
+internal fun ActionCardSpecTree.withoutQuestionFrameRows(singleQuestion: Boolean): ActionCardSpecTree =
     withoutElements { id, node ->
-        node is ActionCardSpecDisplayElement.Field && (node.label.key == QUESTION_FOR_MSG_KEY || (singleQuestion && id.startsWith("q_")))
+        (node is ActionCardSpecDisplayElement.Field && ((id == "for" || node.label.key == QUESTION_FOR_MSG_KEY) || (singleQuestion && id.startsWith("q_")))) ||
+            (node is CardStack && node.role == CardStackRole.Reason)
     }
+
+/** Legacy alias kept for call-sites/tests; delegates to [withoutQuestionFrameRows]. */
+internal fun ActionCardSpecTree.withoutSlimQuestionRows(singleQuestion: Boolean): ActionCardSpecTree =
+    withoutQuestionFrameRows(singleQuestion)
+
+/**
+ * The agent's reason on a question card (web `questionReasonText`, slock #17489): the note of its
+ * `role = "reason"` Stack (its last Text child), or null when none.
+ */
+internal fun ActionCardSpecTree.questionReasonContent(): ActionCardSpecContent? {
+    val stack = elements.values.firstOrNull { it is CardStack && it.role == CardStackRole.Reason } as? CardStack ?: return null
+    val note = stack.children.orEmpty().mapNotNull { elements[it] as? ActionCardSpecDisplayElement.Text }.lastOrNull() ?: return null
+    return note.text
+}
+
+/**
+ * The answered question card's record line, the first element of its result (`summary`, web
+ * `questionRecordLine`, slock #17489). Null on pre-#17489 cards that carried no `summary` element.
+ */
+internal fun ActionCardSpecTree.questionRecordLine(): ActionCardSpecDisplayElement.Text? =
+    elements[QUESTION_ANSWER_SUMMARY_ID] as? ActionCardSpecDisplayElement.Text
+
+/**
+ * The answered question card's result as its open body shows it (web `withoutQuestionRecord`,
+ * slock #17489): on a card of several questions (child Stacks), drops `summary` so it is not
+ * repeated above the per-question answers; on one question, keeps `summary` as its first line.
+ */
+internal fun ActionCardSpecTree.withoutQuestionRecord(): ActionCardSpecTree {
+    val rootNode = elements[root] as? CardStack ?: return this
+    val several = rootNode.children.orEmpty().any { elements[it] is CardStack }
+    return if (several && questionRecordLine() != null) {
+        withoutElements { id, _ -> id == QUESTION_ANSWER_SUMMARY_ID }
+    } else {
+        this
+    }
+}
+
+/** True when [this] tree renders at least one element (false for an empty root Stack). */
+internal fun ActionCardSpecTree.hasVisibleContent(): Boolean {
+    val rootNode = elements[root] ?: return false
+    return if (rootNode is CardStack) rootNode.children.orEmpty().any { it in elements } else true
+}
+
+internal const val ACTION_CARD_QUESTION_REASON_TAG = "action_card_question_reason"
+internal const val ACTION_CARD_QUESTION_RECORD_LINE_TAG = "action_card_question_record_line"
+internal const val ACTION_CARD_QUESTION_ANSWERS_TAG = "action_card_question_answers"
+internal const val ACTION_CARD_QUESTION_ANSWER_LABEL_TAG = "action_card_question_answer_label"
+
+private const val QUESTION_RECORD_WORD_JOINER = "\u2060"
+
+/**
+ * A question card's reason (web `QuestionCardReason`, slock #17489): one hint line at the top of
+ * the body, `footnote` `foregroundMuted`, with no "Reason" label and no quote rule.
+ */
+@Composable
+internal fun QuestionCardReason(
+    reason: ActionCardSpecContent,
+    context: RaftCardTreeContext,
+    modifier: Modifier = Modifier,
+) {
+    RaftText(
+        text = actionCardContentText(reason, context),
+        modifier = modifier.testTag(ACTION_CARD_QUESTION_REASON_TAG),
+        style = RaftTheme.typography.footnote,
+        color = RaftTheme.colors.foregroundMuted,
+    )
+}
+
+/**
+ * Under an answered question card's title while folded (web `QuestionCardRecordLine`, slock #17489,
+ * raft-design `cards-in-messages.md` › The record line): the server's `summary` line with no `✓`
+ * and no arrow, plain person name, only the chosen option semibold, followed by `· <time>` in
+ * `monoMeta` hint style. Clamped to 2 lines while keeping `· <time>` always visible and never
+ * starting a line of its own.
+ */
+@Composable
+internal fun QuestionCardRecordLine(
+    record: ActionCardSpecDisplayElement.Text,
+    timeLabel: String?,
+    context: RaftCardTreeContext,
+    modifier: Modifier = Modifier,
+) {
+    val colors = RaftTheme.colors
+    val typography = RaftTheme.typography
+    val lineStyle = typography.footnote
+    val timeStyle = typography.monoMeta.copy(fontWeight = FontWeight.Normal, fontFeatureSettings = "tnum")
+    val words =
+        when (val content = record.text) {
+            is ActionCardSpecContent.Plain -> AnnotatedString(content.text)
+            is ActionCardSpecContent.Message ->
+                if (content.msg.key in ACTION_CARD_QUESTION_ANSWER_LINE_KEYS) {
+                    actionCardAnswerMsgText(content.msg, context, answerBoldColor = colors.foreground)
+                } else {
+                    actionCardMsgText(content.msg, context)
+                }
+        }
+    val cleanTime = timeLabel?.takeIf { it.isNotBlank() }
+    if (cleanTime == null) {
+        RaftText(
+            text = words,
+            modifier = modifier.testTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG),
+            style = lineStyle,
+            color = colors.foregroundMuted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        return
+    }
+    val timeSpan =
+        SpanStyle(
+            color = colors.foregroundHint,
+            fontSize = timeStyle.fontSize,
+            fontWeight = FontWeight.Normal,
+            fontFamily = timeStyle.fontFamily,
+            fontFeatureSettings = "tnum",
+        )
+    fun combine(prefix: AnnotatedString, ellipsis: Boolean): AnnotatedString =
+        buildAnnotatedString {
+            append(prefix)
+            if (ellipsis) append("…")
+            append(QUESTION_RECORD_WORD_JOINER)
+            withStyle(timeSpan) {
+                append("\u00A0·\u00A0")
+                append(cleanTime.replace(' ', '\u00A0'))
+            }
+        }
+    val textMeasurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val maxWidthPx = constraints.maxWidth
+        val display =
+            remember(words, cleanTime, maxWidthPx, lineStyle, timeStyle) {
+                val full = combine(words, ellipsis = false)
+                if (maxWidthPx == Constraints.Infinity || maxWidthPx <= 0) {
+                    full
+                } else {
+                    val measureConstraints = Constraints(maxWidth = maxWidthPx)
+                    if (!textMeasurer.measure(full, style = lineStyle, maxLines = 2, constraints = measureConstraints).hasVisualOverflow) {
+                        full
+                    } else {
+                        fun safeEnd(n: Int): Int {
+                            var end = n.coerceIn(0, words.length)
+                            if (end > 0 && end < words.length && words[end - 1].isHighSurrogate()) end--
+                            return end
+                        }
+                        var low = 0
+                        var high = words.length
+                        while (low < high) {
+                            val mid = (low + high + 1) / 2
+                            val candidate = combine(words.subSequence(0, safeEnd(mid)), ellipsis = true)
+                            if (!textMeasurer.measure(candidate, style = lineStyle, maxLines = 2, constraints = measureConstraints).hasVisualOverflow) {
+                                low = mid
+                            } else {
+                                high = mid - 1
+                            }
+                        }
+                        var cut = safeEnd(low)
+                        while (cut > 0 && words[cut - 1].isWhitespace()) cut--
+                        cut = safeEnd(cut)
+                        combine(words.subSequence(0, cut), ellipsis = true)
+                    }
+                }
+            }
+        RaftText(
+            text = display,
+            modifier = Modifier.testTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG),
+            style = lineStyle,
+            color = colors.foregroundMuted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private data class QuestionAnswerGroup(
+    val id: String,
+    val question: ActionCardSpecDisplayElement.Text?,
+    val lines: List<ActionCardSpecDisplayElement.Text>,
+)
+
+/** Parses a `slock#17489` answered result tree into per-question groups; null for legacy/other shapes. */
+private fun ActionCardSpecTree.questionAnswerGroups(): List<QuestionAnswerGroup>? {
+    val rootStack = elements[root] as? CardStack ?: return null
+    val groups = mutableListOf<QuestionAnswerGroup>()
+    for (id in rootStack.children.orEmpty()) {
+        when (val node = elements[id]) {
+            is ActionCardSpecDisplayElement.Text -> {
+                val last = groups.lastOrNull()
+                if (last != null && last.question == null) {
+                    groups[groups.lastIndex] = last.copy(lines = last.lines + node)
+                } else {
+                    groups += QuestionAnswerGroup(id = id, question = null, lines = listOf(node))
+                }
+            }
+            is CardStack -> {
+                val texts = node.children.orEmpty().map { elements[it] as? ActionCardSpecDisplayElement.Text ?: return null }
+                val question = texts.firstOrNull() ?: continue
+                groups += QuestionAnswerGroup(id = id, question = question, lines = texts.drop(1))
+            }
+            else -> return null
+        }
+    }
+    return groups.takeIf { it.isNotEmpty() }
+}
+
+/**
+ * An answered question card's open body (web `QuestionCardAnswers`, slock #17489): on a card of
+ * several questions, each question's text in hint-label tier (`footnote` Medium `foregroundHint`),
+ * 4dp over its answer lines (`callout` `foreground`, only chosen option semibold), 12dp between
+ * questions; on one question, the answer lines alone. Falls back to [RaftCardTree] for other shapes.
+ */
+@Composable
+internal fun QuestionCardAnswers(
+    tree: ActionCardSpecTree,
+    context: RaftCardTreeContext,
+    modifier: Modifier = Modifier,
+) {
+    val groups = remember(tree) { tree.questionAnswerGroups() }
+    if (groups == null) {
+        RaftCardTree(tree.root, tree.elements, context)
+        return
+    }
+    val colors = RaftTheme.colors
+    val typography = RaftTheme.typography
+    Column(
+        modifier = modifier.fillMaxWidth().testTag(ACTION_CARD_QUESTION_ANSWERS_TAG),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        groups.forEach { group ->
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                group.question?.let { question ->
+                    RaftText(
+                        text = actionCardContentText(question.text, context),
+                        modifier = Modifier.testTag(ACTION_CARD_QUESTION_ANSWER_LABEL_TAG),
+                        style = typography.footnote.copy(fontWeight = FontWeight.Medium),
+                        color = colors.foregroundHint,
+                    )
+                }
+                group.lines.forEach { line ->
+                    RaftText(
+                        text = actionCardContentText(line.text, context),
+                        style = typography.callout,
+                        color = colors.foreground,
+                    )
+                }
+            }
+        }
+    }
+}
 
 /**
  * C (question-card redesign): no card frame. The question in semibold as the message's last line,

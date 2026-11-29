@@ -124,6 +124,12 @@ object ActionCardSpecLimits {
 /** The display locales a Msg may carry (`DISPLAY_LOCALES`); `en` is always there. */
 val ACTION_CARD_SPEC_LOCALES: List<String> = listOf("en", "es", "pt-br", "ru", "ko", "ja", "zh-cn", "zh-tw")
 
+/** The Msg key the server uses when a card carries raw agent-authored text (e.g. a single question's title). */
+const val ACTION_CARD_RAW_TEXT_KEY = "actionCard.text.raw"
+
+/** Id of an answered question card's record line, the first element of its result (`slock#17489`). */
+const val QUESTION_ANSWER_SUMMARY_ID = "summary"
+
 /**
  * The value a Choice option may not take (schemaVersion 8, `ACTION_CARD_CHOICE_RESERVED_VALUE`): what the
  * person writes in "Other" travels as the value's `other`, never as a selected value.
@@ -293,6 +299,44 @@ fun renderActionCardMsg(msg: ActionCardSpecMsg, displayLocale: String): List<Act
         }
     }
     return segments
+}
+
+/** One piece of a rendered Msg with param provenance preserved ([renderActionCardMsgParts]). */
+@RaftCoreInternalApi sealed interface ActionCardMsgPart {
+    data class Text(val text: String, val paramName: String? = null) : ActionCardMsgPart
+
+    data class Ref(val ref: ActionCardSpecEntityRef, val paramName: String) : ActionCardMsgPart
+}
+
+/**
+ * Like [renderActionCardMsg], but keeps each `{name}` placeholder's [ActionCardMsgPart.Text.paramName]
+ * unmerged so callers (e.g. question answer lines) can style a specific param without guessing.
+ */
+@RaftCoreInternalApi fun renderActionCardMsgParts(msg: ActionCardSpecMsg, displayLocale: String): List<ActionCardMsgPart> {
+    val template = pickActionCardTemplate(msg, displayLocale)
+    val parts = ArrayList<ActionCardMsgPart>()
+    fun pushLiteral(text: String) {
+        if (text.isEmpty()) return
+        val last = parts.lastOrNull()
+        if (last is ActionCardMsgPart.Text && last.paramName == null) {
+            parts[parts.lastIndex] = ActionCardMsgPart.Text(last.text + text)
+        } else {
+            parts.add(ActionCardMsgPart.Text(text))
+        }
+    }
+    for (token in actionCardTemplateTokens(template) ?: listOf(TemplateToken.Text(template))) {
+        when (token) {
+            is TemplateToken.Text -> pushLiteral(token.text)
+            is TemplateToken.Param ->
+                when (val param = msg.params?.get(token.name)) {
+                    null -> pushLiteral("{${token.name}}")
+                    is ActionCardSpecMsgParam.Text -> if (param.value.isNotEmpty()) parts.add(ActionCardMsgPart.Text(param.value, token.name))
+                    is ActionCardSpecMsgParam.Integer -> parts.add(ActionCardMsgPart.Text(param.value.toString(), token.name))
+                    is ActionCardSpecMsgParam.Entity -> parts.add(ActionCardMsgPart.Ref(param.ref, token.name))
+                }
+        }
+    }
+    return parts
 }
 
 /** [renderActionCardMsg] as plain text: entities as their [ActionCardSpecEntityRef.fallback] unless [name] knows them. */

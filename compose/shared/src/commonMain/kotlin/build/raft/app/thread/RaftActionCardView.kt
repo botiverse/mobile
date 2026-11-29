@@ -41,6 +41,7 @@ import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftMessageActionCard
 import build.raft.designsystem.components.RaftMessageActionCardDefaults
 import build.raft.designsystem.components.RaftMessageActionCardHeaderDescription
+import build.raft.designsystem.components.RaftMessageActionCardHeaderMeta
 import build.raft.designsystem.components.RaftMessageActionCardStatusTone
 import build.raft.designsystem.theme.RaftTheme
 
@@ -105,19 +106,25 @@ internal data class RaftActionCardFrameState(
 )
 
 /**
- * A question card's slim frame (B, question-card redesign 2026-11, raft-design questions.md): no
- * icon tile and no "Answer question(s)" title. [title] replaces the card's (a single question's
- * text, or "Fixer has 3 questions"), [description] is the line under it while the card waits
- * ("Fixer is asking you · 7 days left", "Waiting for Maya · 7 days left"). It never folds and wears
- * no status tag: once answered or ended its controls give way to one [statusLine] where they were
- * ("✓ Maya answered **Postgres**" with [statusCheck], "Maya didn't answer within 7 days. Fixer
- * was told.", "Fixer withdrew these questions.").
+ * A question card's slim frame (B, raft-design `questions.md` Shape B + `cards-in-messages.md`,
+ * slock #17489): no icon tile and no "Answer question(s)" title. [title] replaces the card's when
+ * needed (pre-#17489 cards), [description] is the line under it while the card waits
+ * ("Fixer is asking you · 7 days left", "Waiting for Maya · 7 days left"), [reason] is the
+ * agent's note drawn as one plain hint line at the top of the body without a "Reason" label.
+ *
+ * Answered with a server-built `summary` record line (`slock#17489`): folds to the header by
+ * default with `Done` status, showing the record line (no `✓`, no arrow, bold chosen option only)
+ * plus [executedTimeLabel]; expanding shows [executedTimeLabel] alone in the header and
+ * [QuestionCardAnswers] in the body without duplicating `summary`. Legacy pre-#17489 answered
+ * cards (no `summary`) and ended cards keep [statusLine] inline.
  */
 internal data class RaftActionCardSlim(
     val title: String?,
     val description: String?,
     val statusLine: AnnotatedString? = null,
     val statusCheck: Boolean = false,
+    val reason: ActionCardSpecContent? = null,
+    val executedTimeLabel: String? = null,
 )
 
 /**
@@ -203,8 +210,12 @@ internal fun RaftActionCardView(
     val executed = state.status == RaftActionCardStatus.Executed
     val ended = state.status.ended
     val viewOnly = !executed && !ended && (state.readOnly || state.blockedReason != null)
-    // A slim question card never folds (raft-design questions.md).
-    val foldsByDefault = slim == null && (executed || ended || (state.blockedReason != null && state.status == RaftActionCardStatus.Prepared))
+    // Answered question cards carrying the server's `summary` record line (slock #17489) fold to
+    // their header by default and toggle open to show QuestionCardAnswers.
+    val questionRecord = if (slim != null && executed) card.result?.questionRecordLine() else null
+    val foldsByDefault =
+        questionRecord != null ||
+            (slim == null && (executed || ended || (state.blockedReason != null && state.status == RaftActionCardStatus.Prepared)))
     var expanded by remember(foldsByDefault, initiallyExpanded) { mutableStateOf(initiallyExpanded ?: !foldsByDefault) }
     fun context(inSpecOfExecutedCard: Boolean) =
         RaftCardTreeContext(
@@ -233,6 +244,14 @@ internal fun RaftActionCardView(
                 },
             description =
                 when {
+                    questionRecord != null ->
+                        if (expanded) {
+                            slim?.executedTimeLabel?.takeIf { it.isNotBlank() }?.let { time ->
+                                { RaftMessageActionCardHeaderMeta(time) }
+                            }
+                        } else {
+                            { QuestionCardRecordLine(record = questionRecord, timeLabel = slim?.executedTimeLabel, context = context) }
+                        }
                     slim != null ->
                         (state.blockedReason ?: slimDescription)?.takeIf { it.isNotBlank() }?.let { line -> { RaftMessageActionCardHeaderDescription(line) } }
                     executed -> {
@@ -272,7 +291,8 @@ internal fun RaftActionCardView(
                 },
             status =
                 when {
-                    // A slim question card says answered / expired / withdrawn / handled / closed in its status line, not a tag.
+                    // Answered question cards with server summary fold with Done; legacy / ended slim cards use statusLine instead.
+                    questionRecord != null -> stringResource(Res.string.common_done)
                     slim != null && (executed || ended) -> null
                     executed -> stringResource(Res.string.common_done)
                     state.status == RaftActionCardStatus.Closed -> stringResource(Res.string.thread_action_card_status_closed)
@@ -293,13 +313,25 @@ internal fun RaftActionCardView(
                 },
             expanded = expanded,
             onExpandedChange =
-                if (slim == null && (executed || viewOnly || state.status != RaftActionCardStatus.Prepared)) ({ expanded = it }) else null,
+                if (questionRecord != null || (slim == null && (executed || viewOnly || state.status != RaftActionCardStatus.Prepared))) {
+                    { expanded = it }
+                } else {
+                    null
+                },
             toggleLabel = stringResource(Res.string.thread_action_card_toggle_details),
             headerTrailing = headerTrailing,
         ) {
-            RaftCardTree(card.spec.root, card.spec.elements, context)
-            if ((executed || ended) && slim == null) card.result?.let { result -> RaftCardTree(result.root, result.elements, context(inSpecOfExecutedCard = false)) }
-            slim?.statusLine?.takeIf { (executed || ended) && it.isNotBlank() }?.let { line -> QuestionStatusLine(line, check = slim.statusCheck) }
+            slim?.reason?.let { reason -> QuestionCardReason(reason = reason, context = context) }
+            if (card.spec.hasVisibleContent()) {
+                RaftCardTree(card.spec.root, card.spec.elements, context)
+            }
+            if (questionRecord != null) {
+                val resultContext = context(inSpecOfExecutedCard = false)
+                card.result?.let { result -> QuestionCardAnswers(tree = result.withoutQuestionRecord(), context = resultContext) }
+            } else {
+                if ((executed || ended) && slim == null) card.result?.let { result -> RaftCardTree(result.root, result.elements, context(inSpecOfExecutedCard = false)) }
+                slim?.statusLine?.takeIf { (executed || ended) && it.isNotBlank() }?.let { line -> QuestionStatusLine(line, check = slim.statusCheck) }
+            }
             footer?.invoke()
             state.error?.takeIf { it.isNotBlank() }?.let { error ->
                 RaftBanner(description = error, status = RaftBannerStatus.Warning, size = RaftBannerSize.Sm)

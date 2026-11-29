@@ -25,11 +25,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import build.raft.app.ACTION_CARD_QUESTION_ANSWER_LINE_KEYS
 import build.raft.app.RaftCardTree
 import build.raft.app.RaftCardTreeContext
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftTraceIdNote
+import build.raft.app.actionCardAnswerMsgText
 import build.raft.app.actionCardMsgPlain
+import build.raft.app.actionCardMsgText
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.currentRaftDateTimeContext
@@ -443,10 +446,11 @@ internal fun ThreadActionCardSpecView(
             canOperate &&
             !effectiveCard.isExecuted &&
             !effectiveCard.hasEnded
+    val questionReason = remember(rendered, questionLayout) { if (questionLayout != null) rendered.spec.questionReasonContent() else null }
     val shown =
         remember(rendered, inline, questionLayout, singleQuestion, stripPreparedRequestButtons, stripUpgradeAndSeatsButtons, hideZeroExternalInviteResult, pastFree != null, showMcpConnectFooter) {
             val body = if (inline == null) rendered.spec else rendered.spec.withoutInlineQuestions(inline)
-            val layoutBody = if (questionLayout == QuestionCardLayout.SlimCard) body.withoutSlimQuestionRows(singleQuestion) else body
+            val layoutBody = if (questionLayout != null) body.withoutQuestionFrameRows(singleQuestion) else body
             val withoutAddressed = if (stripPreparedRequestButtons) layoutBody.withoutAddressedCardActionButtons() else layoutBody
             val withoutBillingActions = if (stripUpgradeAndSeatsButtons) withoutAddressed.withoutUpgradeAndSeatsButtons() else withoutAddressed
             val finalSpec = if (showMcpConnectFooter) withoutBillingActions.withoutMcpConnectLoginNotice() else withoutBillingActions
@@ -544,6 +548,8 @@ internal fun ThreadActionCardSpecView(
                     description = it.slimDescription,
                     statusLine = if (effectiveCard.isExecuted) it.answeredLine else it.endedLine,
                     statusCheck = effectiveCard.isExecuted,
+                    reason = questionReason,
+                    executedTimeLabel = executedTimeLabel,
                 )
             },
         headerTrailing = closeControl,
@@ -844,6 +850,24 @@ private fun rememberQuestionCardWords(
     val waiting = card.actionCardSpecStatus() == RaftActionCardStatus.Prepared || card.isFrozen
     val answerer = card.executedByUserName?.takeIf { it.isNotBlank() } ?: addressee
     val answer = spec.questionAnswerText(displayLocale)
+    val questionRecord = if (card.isExecuted) spec.result?.questionRecordLine() else null
+    val recordAnnotated =
+        questionRecord?.let { rec ->
+            val recordContext =
+                RaftCardTreeContext(
+                    displayLocale = displayLocale,
+                    entityName = { ref -> names.actionCardSpecEntityName(ref, ref.serverIdOr(card.sourceServerId), viewerServerId) },
+                )
+            when (val content = rec.text) {
+                is ActionCardSpecContent.Plain -> AnnotatedString(content.text)
+                is ActionCardSpecContent.Message ->
+                    if (content.msg.key in ACTION_CARD_QUESTION_ANSWER_LINE_KEYS) {
+                        actionCardAnswerMsgText(content.msg, recordContext, answerBoldColor = RaftTheme.colors.foreground)
+                    } else {
+                        actionCardMsgText(content.msg, recordContext)
+                    }
+            }
+        }
     val closer =
         card.closedBy?.userId?.let { names.name(ThreadActionCardEntityKind.Human, it) }?.takeIf { it.isNotBlank() }
             ?: card.closedBy?.handle?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
@@ -881,9 +905,10 @@ private fun rememberQuestionCardWords(
                 asked -> questionLineWithTimeLeft(stringResource(Res.string.action_card_question_waiting_for_your_answer, asker), timeLeft)
                 else -> stringResource(Res.string.action_card_question_waiting_for_answer, addressee)
             },
-        answeredLine = answer?.let { questionAnsweredText(answerer, it) } ?: record?.let(::AnnotatedString),
+        answeredLine = recordAnnotated ?: answer?.let { questionAnsweredText(answerer, it) } ?: record?.let(::AnnotatedString),
         slimTitle =
             when {
+                spec.titleIsAgentText() || spec.title.key.startsWith("actionCard.question.titleMany.") -> null
                 single -> text
                 count == 1 -> stringResource(Res.string.action_card_question_asker_has_questions_one, asker, count)
                 else -> stringResource(Res.string.action_card_question_asker_has_questions_other, asker, count)

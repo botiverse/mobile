@@ -1,19 +1,34 @@
 package build.raft.app
 
+import androidx.compose.ui.text.font.FontWeight
+import build.raft.app.data.ActionCardMsgPart
+import build.raft.app.data.ActionCardSpecContent
+import build.raft.app.data.ActionCardSpecEntityKind
+import build.raft.app.data.ActionCardSpecEntityRef
+import build.raft.app.data.ActionCardSpecMsg
+import build.raft.app.data.ActionCardSpecMsgParam
+import build.raft.app.data.QUESTION_ANSWER_SUMMARY_ID
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.ThreadActionCardQuestion
 import build.raft.app.data.WireActionCardMetadata
 import build.raft.app.data.actionCardFromMessageMetadata
+import build.raft.app.data.renderActionCardMsgParts
 import build.raft.app.data.toMessageMetadata
 import build.raft.app.data.toThreadActionCard
 import build.raft.app.thread.QuestionCardLayout
 import build.raft.app.thread.QuestionTimeLeft
+import build.raft.app.thread.hasVisibleContent
 import build.raft.app.thread.questionAnswerText
 import build.raft.app.thread.questionAskerRef
 import build.raft.app.thread.questionAsksViewer
 import build.raft.app.thread.questionCardLayout
+import build.raft.app.thread.questionReasonContent
+import build.raft.app.thread.questionRecordLine
 import build.raft.app.thread.questionTimeLeft
 import build.raft.app.thread.singleQuestionText
+import build.raft.app.thread.titleIsAgentText
+import build.raft.app.thread.withoutQuestionFrameRows
+import build.raft.app.thread.withoutQuestionRecord
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -160,5 +175,131 @@ class ActionCardQuestionCardTest {
         assertTrue(paged.questionHasPages)
         assertEquals(listOf(ThreadActionCardQuestion("single", 1, widestOptionColumns = 4)), paged.questions)
         assertEquals(paged, actionCardFromMessageMetadata(paged.toMessageMetadata()))
+    }
+
+    @Test
+    fun answerLineTextBoldsOnlyChosenOptionAndLeavesPersonAndTypedWordsPlain() {
+        val mei = ActionCardSpecEntityRef(ActionCardSpecEntityKind.User, "11111111-1111-4111-8111-111111111111", fallback = "mei")
+        val ctx = RaftCardTreeContext(displayLocale = "en", entityName = { if (it.id == mei.id) "Mei Lin" else null })
+
+        val answered =
+            ActionCardSpecMsg(
+                key = "actionCard.question.answeredLine",
+                text = mapOf("en" to "{user} answered {answer}"),
+                params = mapOf("user" to ActionCardSpecMsgParam.Entity(mei), "answer" to ActionCardSpecMsgParam.Text("Tue 10:00")),
+            )
+        val answeredParts = renderActionCardMsgParts(answered, "en")
+        assertEquals(
+            listOf(
+                ActionCardMsgPart.Ref(mei, "user"),
+                ActionCardMsgPart.Text(" answered ", null),
+                ActionCardMsgPart.Text("Tue 10:00", "answer"),
+            ),
+            answeredParts,
+        )
+        val answeredStyled = actionCardMsgText(answered, ctx)
+        assertEquals("Mei Lin answered Tue 10:00", answeredStyled.text)
+        assertEquals(
+            listOf("Tue 10:00"),
+            answeredStyled.spanStyles.filter { it.item.fontWeight == FontWeight.SemiBold }.map { answeredStyled.text.substring(it.start, it.end) },
+        )
+
+        val answeredMore =
+            ActionCardSpecMsg(
+                key = "actionCard.question.answeredMore",
+                text = mapOf("en" to "{user} answered {answer} +{count}"),
+                params = mapOf(
+                    "user" to ActionCardSpecMsgParam.Entity(mei),
+                    "answer" to ActionCardSpecMsgParam.Text("Tue 10:00"),
+                    "count" to ActionCardSpecMsgParam.Integer(2),
+                ),
+            )
+        val moreStyled = actionCardMsgText(answeredMore, ctx)
+        assertEquals("Mei Lin answered Tue 10:00 +2", moreStyled.text)
+        assertEquals(
+            listOf("Tue 10:00"),
+            moreStyled.spanStyles.filter { it.item.fontWeight == FontWeight.SemiBold }.map { moreStyled.text.substring(it.start, it.end) },
+        )
+
+        val wrote =
+            ActionCardSpecMsg(
+                key = "actionCard.question.wroteLine",
+                text = mapOf("en" to "{user} wrote: {text}"),
+                params = mapOf("user" to ActionCardSpecMsgParam.Entity(mei), "text" to ActionCardSpecMsgParam.Text("Use the company card.")),
+            )
+        val wroteStyled = actionCardMsgText(wrote, ctx)
+        assertEquals("Mei Lin wrote: Use the company card.", wroteStyled.text)
+        assertTrue(wroteStyled.spanStyles.isEmpty(), "typed words and name stay plain")
+
+        val skipped =
+            ActionCardSpecMsg(
+                key = "actionCard.question.skippedLine",
+                text = mapOf("en" to "{user} didn't answer"),
+                params = mapOf("user" to ActionCardSpecMsgParam.Entity(mei)),
+            )
+        val skippedStyled = actionCardMsgText(skipped, ctx)
+        assertEquals("Mei Lin didn't answer", skippedStyled.text)
+        assertTrue(skippedStyled.spanStyles.isEmpty(), "skipped line stays plain")
+    }
+
+    @Test
+    fun frameRowStrippingExtractsReasonDropsForAndWithoutQuestionRecordHandlesSingleAndMany() {
+        val multiCard = ActionCardSpecFixtures.card("question_card")
+        assertEquals(
+            ActionCardSpecContent.Plain("我在准备本周的部署，开始之前需要你拍板。"),
+            multiCard.spec.questionReasonContent(),
+        )
+        val stripped = multiCard.spec.withoutQuestionFrameRows(singleQuestion = false)
+        assertFalse("for" in stripped.elements)
+        assertFalse("reason" in stripped.elements)
+        assertNull(stripped.questionReasonContent())
+        assertTrue(stripped.hasVisibleContent())
+
+        val singleAnswered =
+            spec(
+                """
+                {"catalog":"action-card.v1","icon":"message",
+                 "title":{"key":"actionCard.text.raw","text":{"en":"{t}"},"params":{"t":"Which window?"}},
+                 "spec":{"root":"root","elements":{
+                   "root":{"type":"Stack","props":{},"children":["properties","reason"]},
+                   "properties":{"type":"Stack","props":{},"children":["for"]},
+                   "for":{"type":"Field","props":{"label":{"key":"actionCard.question.for","text":{"en":"For"}},"value":[{"kind":"user","id":"11111111-1111-4111-8111-111111111111","fallback":"mei"}]}},
+                   "reason":{"type":"Stack","props":{"role":"reason"},"children":["reasonLabel","reasonText"]},
+                   "reasonLabel":{"type":"Text","props":{"text":{"key":"actionCard.reason","text":{"en":"Reason"}},"tone":"muted"}},
+                   "reasonText":{"type":"Text","props":{"text":"Before I schedule it."}}}},
+                 "result":{"root":"root","elements":{
+                   "root":{"type":"Stack","props":{},"children":["summary"]},
+                   "summary":{"type":"Text","props":{"text":{"key":"actionCard.question.answeredLine","text":{"en":"{user} answered {answer}"},"params":{"user":{"kind":"user","id":"11111111-1111-4111-8111-111111111111","fallback":"mei"},"answer":"Tue 10:00"}}}}}}}
+                """.trimIndent(),
+            )
+        assertTrue(singleAnswered.titleIsAgentText())
+        assertEquals("Which window?", singleAnswered.singleQuestionText("en"))
+        assertEquals(ActionCardSpecContent.Plain("Before I schedule it."), singleAnswered.spec.questionReasonContent())
+        assertFalse(singleAnswered.spec.withoutQuestionFrameRows(singleQuestion = true).hasVisibleContent())
+        assertNotNull(singleAnswered.result?.questionRecordLine())
+        // Single question keeps `summary` in open result so the answer appears once.
+        assertTrue(QUESTION_ANSWER_SUMMARY_ID in singleAnswered.result!!.withoutQuestionRecord().elements)
+
+        val manyAnswered =
+            spec(
+                """
+                {"catalog":"action-card.v1","icon":"message",
+                 "title":{"key":"actionCard.question.titleMany.other","text":{"en":"{agent} has {count} questions"},"params":{"agent":{"kind":"agent","id":"33333333-3333-4333-8333-333333333333","fallback":"Scout"},"count":2}},
+                 "spec":{"root":"root","elements":{"root":{"type":"Stack","props":{},"children":[]}}},
+                 "result":{"root":"root","elements":{
+                   "root":{"type":"Stack","props":{},"children":["summary","a_window","a_notes"]},
+                   "summary":{"type":"Text","props":{"text":{"key":"actionCard.question.answeredMore","text":{"en":"{user} answered {answer} +{count}"},"params":{"user":{"kind":"user","id":"11111111-1111-4111-8111-111111111111","fallback":"mei"},"answer":"Tue 10:00","count":1}}}},
+                   "a_window":{"type":"Stack","props":{},"children":["q_window","a_window-0"]},
+                   "q_window":{"type":"Text","props":{"text":"Which window?"}},
+                   "a_window-0":{"type":"Text","props":{"text":{"key":"actionCard.question.answeredLine","text":{"en":"{user} answered {answer}"},"params":{"user":{"kind":"user","id":"11111111-1111-4111-8111-111111111111","fallback":"mei"},"answer":"Tue 10:00"}}}},
+                   "a_notes":{"type":"Stack","props":{},"children":["q_notes","a_notes-0"]},
+                   "q_notes":{"type":"Text","props":{"text":"Anything else?"}},
+                   "a_notes-0":{"type":"Text","props":{"text":{"key":"actionCard.question.wroteLine","text":{"en":"{user} wrote: {text}"},"params":{"user":{"kind":"user","id":"11111111-1111-4111-8111-111111111111","fallback":"mei"},"text":"Use the company card."}}}}}}}
+                """.trimIndent(),
+            )
+        assertNotNull(manyAnswered.result?.questionRecordLine())
+        val openMany = manyAnswered.result!!.withoutQuestionRecord()
+        assertFalse(QUESTION_ANSWER_SUMMARY_ID in openMany.elements, "multi-question open body drops summary")
+        assertTrue("a_window" in openMany.elements && "a_notes" in openMany.elements)
     }
 }
