@@ -1,0 +1,407 @@
+package build.raft.app
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextStyle
+import build.raft.app.data.AgentContextViewMenuEntryState
+import build.raft.app.data.AppLocale
+import build.raft.app.data.stringDescLocaleType
+import build.raft.app.resources.StringDesc
+import build.raft.app.thread.RaftThreadMessageItem
+import build.raft.app.thread.SheetCompactMaxFraction
+import build.raft.app.thread.ThreadMessageActionSheet
+import build.raft.app.thread.ThreadMessageActionSheetSelectTextTag
+import build.raft.app.thread.ThreadMessageActionSheetSurfaceTag
+import build.raft.app.thread.ThreadMessageLinkMenuItem
+import build.raft.app.thread.ThreadMessageLinkMenuSection
+import build.raft.app.thread.ThreadMessageSheetRowPressedKey
+import build.raft.app.thread.ThreadMessageSheetTapConfirmMillis
+import build.raft.app.thread.threadMessageLinkMenuActions
+import build.raft.app.thread.toThreadReplyMetadata
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import org.junit.Rule
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * Robolectric Compose UI tests for `#proj-mobile:#462` ([ThreadMessageActionSheet]):
+ * - Compact detent scales to content up to 66% of the viewport (showing typical 9–10 item phone
+ *   menus above the legacy 48% cutoff without clipping, keeping tiny menus compact, and capping
+ *   oversized menus at 66%).
+ * - Action rows show immediate touch-down press feedback on frame 0 (no 100ms scroll delay) and
+ *   clear immediately when dragged past touchSlop so scrolling never sticks a highlight.
+ * - Quick taps fire haptic feedback, latch the press highlight across the brief confirmation
+ *   window, block rapid duplicate/cross-row taps, and execute once after confirmation (or
+ *   immediately when reduced motion is enabled or the action morphs in-place inside the sheet).
+ */
+@OptIn(ExperimentalTestApi::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w390dp-h844dp")
+class ThreadMessageActionSheetUiTest {
+    @get:Rule
+    val activities = RobolectricComposeActivityRule()
+
+    private var previousLocale = StringDesc.localeType
+
+    @BeforeTest
+    fun setUp() {
+        previousLocale = StringDesc.localeType
+        StringDesc.localeType = AppLocale.English.stringDescLocaleType
+    }
+
+    @AfterTest
+    fun tearDown() {
+        StringDesc.localeType = previousLocale
+    }
+
+    private fun sampleMessage(id: String = "m1") =
+        RaftThreadMessageItem(
+            id = id,
+            authorId = "agent-1",
+            authorName = "Lagoon",
+            seq = 1L,
+            body = "Hello from the updated message action sheet.",
+            timestampLabel = "2026-11-29T06:00:00Z",
+        )
+
+    private fun ComposeUiTest.rowNode(label: String) =
+        onNode(hasClickAction() and hasText(label))
+
+    private fun ComposeUiTest.rowPressed(label: String): Boolean =
+        rowNode(label).fetchSemanticsNode().config.getOrNull(ThreadMessageSheetRowPressedKey) == true
+
+    private fun ComposeUiTest.advance(millis: Long) {
+        Snapshot.sendApplyNotifications()
+        mainClock.advanceTimeBy(millis)
+        mainClock.advanceTimeByFrame()
+    }
+
+    @Test
+    fun compactSheetHeightScalesAboveLegacy48PercentWrapsShortMenusAndCapsAt66Percent() =
+        runRobolectricComposeUiTest {
+            var scenario by mutableStateOf("typical")
+            var densityPxPerDp = 1f
+
+            setContent {
+                densityPxPerDp = LocalDensity.current.density
+                val link =
+                    if (scenario == "huge") {
+                        ThreadMessageLinkMenuSection(
+                            url = "https://example.com/docs/mobile-action-sheet",
+                            items = threadMessageLinkMenuActions(isRaftLink = false).map { ThreadMessageLinkMenuItem(it) {} },
+                        )
+                    } else {
+                        null
+                    }
+                val isShort = scenario == "short"
+                val isHuge = scenario == "huge"
+                val message = sampleMessage(id = "msg-$scenario")
+                ThreadMessageActionSheet(
+                    message = message,
+                    replyMetadata = message.toThreadReplyMetadata(),
+                    messageBodyTextStyle = TextStyle.Default,
+                    showReplyAction = !isShort,
+                    showSaveAction = !isShort,
+                    showFollowAction = false,
+                    showTaskStatusAction = false,
+                    showConvertToTaskAction = !isShort,
+                    createTaskFromMessage = true,
+                    showReactionActions = !isShort,
+                    showCopyLinkAction = !isShort,
+                    showShareMessagesAction = !isShort,
+                    showCancelAction = false,
+                    showDeleteAction = false,
+                    showTranslateAction = !isShort,
+                    showForwardAction = !isShort,
+                    showMarkThreadUnreadAction = isHuge,
+                    onDismiss = {},
+                    onCopyLink = {},
+                    onReply = {},
+                    onCopy = {},
+                    onCopyCustomText = {},
+                    onShareMessages = {},
+                    onSave = {},
+                    onFollowThread = {},
+                    onUnfollowThread = {},
+                    onReact = {},
+                    onTaskStatusChange = {},
+                    onConvertToTask = {},
+                    onCancel = {},
+                    onDelete = {},
+                    onTranslate = {},
+                    onForward = {},
+                    onDownloadVideo = if (isHuge) ({}) else null,
+                    link = link,
+                    viewContextState =
+                        if (isShort) {
+                            AgentContextViewMenuEntryState.Hidden
+                        } else {
+                            AgentContextViewMenuEntryState.ShowOpen
+                        },
+                    reducedMotionOverride = true,
+                )
+            }
+            waitForIdle()
+
+            val typicalHeightDp =
+                onNodeWithTag(ThreadMessageActionSheetSurfaceTag).fetchSemanticsNode().size.height / densityPxPerDp
+            assertTrue(
+                typicalHeightDp > 844f * 0.48f,
+                "typical 10-action menu must open taller than legacy 48% (${844f * 0.48f}dp), got ${typicalHeightDp}dp",
+            )
+            assertTrue(
+                typicalHeightDp <= 844f * SheetCompactMaxFraction + 2f,
+                "typical menu must stay within 66% ceiling, got ${typicalHeightDp}dp",
+            )
+            rowNode("Save").assertIsDisplayed()
+            rowNode("Translate").assertIsDisplayed()
+
+            runOnIdle { scenario = "short" }
+            waitForIdle()
+            val shortHeightDp =
+                onNodeWithTag(ThreadMessageActionSheetSurfaceTag).fetchSemanticsNode().size.height / densityPxPerDp
+            assertTrue(
+                shortHeightDp < 844f * 0.35f,
+                "short 2-action menu should wrap snugly instead of filling half the screen, got ${shortHeightDp}dp",
+            )
+            assertTrue(
+                shortHeightDp < typicalHeightDp - 150f,
+                "short menu (${shortHeightDp}dp) should be substantially shorter than typical (${typicalHeightDp}dp)",
+            )
+
+            runOnIdle { scenario = "huge" }
+            waitForIdle()
+            val hugeHeightDp =
+                onNodeWithTag(ThreadMessageActionSheetSurfaceTag).fetchSemanticsNode().size.height / densityPxPerDp
+            assertTrue(
+                hugeHeightDp <= 844f * SheetCompactMaxFraction + 2f,
+                "oversized menu must cap at 66% ceiling (${844f * SheetCompactMaxFraction}dp), got ${hugeHeightDp}dp",
+            )
+            assertTrue(
+                hugeHeightDp >= typicalHeightDp - 1f,
+                "oversized menu (${hugeHeightDp}dp) should be at least as tall as typical (${typicalHeightDp}dp)",
+            )
+        }
+
+    @Test
+    fun actionRowShowsImmediatePressOnTouchDownAndClearsWhenDraggedPastTouchSlop() =
+        runRobolectricComposeUiTest {
+            var copyClicks = 0
+            mainClock.autoAdvance = false
+
+            setContent {
+                val message = sampleMessage()
+                ThreadMessageActionSheet(
+                    message = message,
+                    replyMetadata = message.toThreadReplyMetadata(),
+                    messageBodyTextStyle = TextStyle.Default,
+                    showReplyAction = true,
+                    showSaveAction = true,
+                    showFollowAction = false,
+                    showTaskStatusAction = false,
+                    showConvertToTaskAction = true,
+                    createTaskFromMessage = true,
+                    showReactionActions = true,
+                    showCopyLinkAction = true,
+                    showShareMessagesAction = true,
+                    showCancelAction = false,
+                    showDeleteAction = false,
+                    showTranslateAction = true,
+                    showForwardAction = true,
+                    onDismiss = {},
+                    onCopyLink = {},
+                    onReply = {},
+                    onCopy = { copyClicks++ },
+                    onCopyCustomText = {},
+                    onShareMessages = {},
+                    onSave = {},
+                    onFollowThread = {},
+                    onUnfollowThread = {},
+                    onReact = {},
+                    onTaskStatusChange = {},
+                    onConvertToTask = {},
+                    onCancel = {},
+                    onDelete = {},
+                    reducedMotionOverride = false,
+                )
+            }
+            // Let slide-in finish.
+            advance(300)
+
+            assertFalse(rowPressed("Copy Markdown"), "row starts unpressed")
+
+            // Touch down: immediate frame-0 highlight without waiting for Compose's 100ms scroll delay.
+            rowNode("Copy Markdown").performTouchInput { down(center) }
+            advance(16)
+            assertTrue(rowPressed("Copy Markdown"), "touch-down must light up immediately on frame 0")
+
+            // Drag past touchSlop: clears press highlight immediately so scrolling never leaves a row lit.
+            rowNode("Copy Markdown").performTouchInput { moveBy(Offset(0f, -80f)) }
+            advance(16)
+            assertFalse(rowPressed("Copy Markdown"), "dragging past touchSlop must clear press highlight")
+
+            rowNode("Copy Markdown").performTouchInput { up() }
+            advance(150)
+            assertEquals(0, copyClicks, "dragged gesture must not trigger action click")
+        }
+
+    @Test
+    fun quickTapFiresHapticLatchesHighlightBlocksDuplicateTapsAndExecutesAfterConfirmWindow() =
+        runRobolectricComposeUiTest {
+            var copyClicks = 0
+            var forwardClicks = 0
+            val haptics = mutableListOf<HapticFeedbackType>()
+            val recordingHaptic =
+                object : HapticFeedback {
+                    override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                        haptics += hapticFeedbackType
+                    }
+                }
+            mainClock.autoAdvance = false
+
+            setContent {
+                CompositionLocalProvider(LocalHapticFeedback provides recordingHaptic) {
+                    val message = sampleMessage()
+                    ThreadMessageActionSheet(
+                        message = message,
+                        replyMetadata = message.toThreadReplyMetadata(),
+                        messageBodyTextStyle = TextStyle.Default,
+                        showReplyAction = true,
+                        showSaveAction = true,
+                        showFollowAction = false,
+                        showTaskStatusAction = false,
+                        showConvertToTaskAction = false,
+                        showReactionActions = true,
+                        showCopyLinkAction = true,
+                        showShareMessagesAction = true,
+                        showCancelAction = false,
+                        showDeleteAction = false,
+                        showForwardAction = true,
+                        onDismiss = {},
+                        onCopyLink = {},
+                        onReply = {},
+                        onCopy = { copyClicks++ },
+                        onCopyCustomText = {},
+                        onShareMessages = {},
+                        onSave = {},
+                        onFollowThread = {},
+                        onUnfollowThread = {},
+                        onReact = {},
+                        onTaskStatusChange = {},
+                        onConvertToTask = {},
+                        onCancel = {},
+                        onDelete = {},
+                        onForward = { forwardClicks++ },
+                        reducedMotionOverride = false,
+                    )
+                }
+            }
+            advance(300)
+
+            // Quick tap on Copy Markdown: haptic fires immediately, row stays visibly latched during the 75ms window.
+            rowNode("Copy Markdown").performClick()
+            advance(16)
+            assertEquals(listOf(HapticFeedbackType.TextHandleMove), haptics, "tap must fire tactile haptic tick")
+            assertTrue(rowPressed("Copy Markdown"), "tapped row must stay latched during confirmation window")
+            assertEquals(0, copyClicks, "dismissing action waits for brief visual confirmation flash")
+
+            // Rapid second tap on same row and another row during the confirmation window are ignored.
+            rowNode("Copy Markdown").performClick()
+            rowNode("Forward").performClick()
+            advance(16)
+            assertEquals(1, haptics.size, "duplicate taps during confirm window must not re-fire haptic")
+            assertFalse(rowPressed("Forward"), "second row must not highlight while first tap confirms")
+
+            // Once confirmation window elapses, Copy Markdown fires exactly once and Forward never fires.
+            advance(ThreadMessageSheetTapConfirmMillis + 25L)
+            assertEquals(1, copyClicks, "confirmed action must execute once")
+            assertEquals(0, forwardClicks, "guarded cross-row tap must not execute")
+            assertFalse(rowPressed("Copy Markdown"), "latch clears cleanly after action execution")
+        }
+
+    @Test
+    fun reducedMotionAndInPlaceSelectTextExecuteImmediatelyWithoutDelay() =
+        runRobolectricComposeUiTest {
+            var copyClicks = 0
+            var selectTextOpened = 0
+            var reducedMotion by mutableStateOf(true)
+            mainClock.autoAdvance = false
+
+            setContent {
+                val message = sampleMessage()
+                ThreadMessageActionSheet(
+                    message = message,
+                    replyMetadata = message.toThreadReplyMetadata(),
+                    messageBodyTextStyle = TextStyle.Default,
+                    showReplyAction = false,
+                    showSaveAction = true,
+                    showFollowAction = false,
+                    showTaskStatusAction = false,
+                    showConvertToTaskAction = false,
+                    showReactionActions = false,
+                    showCopyLinkAction = true,
+                    showShareMessagesAction = false,
+                    showCancelAction = false,
+                    showDeleteAction = false,
+                    onDismiss = {},
+                    onCopyLink = {},
+                    onReply = {},
+                    onCopy = { copyClicks++ },
+                    onCopyCustomText = {},
+                    onShareMessages = {},
+                    onSave = {},
+                    onFollowThread = {},
+                    onUnfollowThread = {},
+                    onReact = {},
+                    onTaskStatusChange = {},
+                    onConvertToTask = {},
+                    onCancel = {},
+                    onDelete = {},
+                    onSelectTextOpened = { selectTextOpened++ },
+                    reducedMotionOverride = reducedMotion,
+                )
+            }
+            advance(32)
+
+            // Reduced motion: Copy Markdown fires immediately with 0ms delay.
+            rowNode("Copy Markdown").performClick()
+            advance(16)
+            assertEquals(1, copyClicks, "reduced motion skips confirmation delay")
+
+            // Normal motion + in-place sheet morph (Select text): opens immediately without confirmation delay.
+            runOnUiThread {
+                reducedMotion = false
+                Snapshot.sendApplyNotifications()
+            }
+            advance(32)
+            rowNode("Select text").performClick()
+            advance(16)
+            assertEquals(1, selectTextOpened, "in-place Select text morph must not wait for dismiss delay")
+            onNodeWithTag(ThreadMessageActionSheetSelectTextTag).assertIsDisplayed()
+        }
+}
