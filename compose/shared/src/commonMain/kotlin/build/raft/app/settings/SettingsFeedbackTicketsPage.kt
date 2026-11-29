@@ -1890,7 +1890,7 @@ internal fun feedbackAttachmentDownloadId(attachmentId: String): String {
 
 /**
  * Resolves the MIME type to pass when exporting a non-image ticket attachment. Never promotes a
- * claimed `image/*` metadata type over a server `application/octet-stream` response, while
+ * claimed `image/` metadata type over a server `application/octet-stream` response, while
  * restoring `application/zip` for diagnostics `.zip` archives served as `application/octet-stream`
  * (slock #17377).
  */
@@ -1926,8 +1926,8 @@ internal fun FeedbackOpenedAttachment.toFeedbackAttachmentSaveRequest(): Feedbac
 
 /**
  * Dispatches an authenticated feedback ticket attachment read from the server (slock #17377):
- * `image/*` opens in the in-app image preview viewer; any other file (e.g. Computer diagnostics
- * `.zip`, often served as `application/octet-stream`) saves/exports through the host's
+ * `image/` MIME responses open in the in-app image preview viewer; any other file (e.g. Computer
+ * diagnostics `.zip`, often served as `application/octet-stream`) saves/exports through the host's
  * `saveAttachment` path with a localized completion toast and mobile Open/Share action.
  */
 internal suspend fun raftHandleOpenedFeedbackAttachment(
