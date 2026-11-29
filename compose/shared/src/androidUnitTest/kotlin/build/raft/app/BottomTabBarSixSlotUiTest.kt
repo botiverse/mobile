@@ -45,6 +45,7 @@ import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * Android 6-slot bottom navigation bar contract (`#proj-mobile:#464`, Kirby Design v12 §7):
@@ -57,6 +58,8 @@ import org.robolectric.annotation.Config
  *   keeping exact `35dp` placement on full `56dp` pills.
  */
 @OptIn(ExperimentalTestApi::class)
+// Real text measurement: Robolectric's legacy graphics mode measures glyphs with near-zero width.
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w412dp-h600dp-xxhdpi")
 class BottomTabBarSixSlotUiTest {
