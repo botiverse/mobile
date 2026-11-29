@@ -10058,18 +10058,29 @@ internal fun RaftAppAvatar(
         remember(kind, avatarWireValue, pending) {
             if (pending) null else raftAvatarFaceWireValue(kind, avatarWireValue)
         }
+    // Web `AgentAvatar` (`packages/web/src/components/agent/PixelAvatar.tsx` `ASSISTANT_AVATAR_URL`):
+    // every personal assistant (`pixel:ottie`) renders the waving otter artwork (`otter/wave.webp`)
+    // cropped to fill the frame instead of the 8×8 fallback sprite.
+    val isAssistantOttie = remember(kind, displayAvatarWireValue) {
+        kind == RaftAvatarKind.Agent &&
+            displayAvatarWireValue?.trim().equals(AssistantOttieAvatarWireValue, ignoreCase = true)
+    }
     val httpAvatarSource = remember(displayAvatarWireValue) {
         displayAvatarWireValue?.takeIf {
             it.startsWith("http://") || it.startsWith("https://") || it.isRelativeAppAvatarPath()
         }
     }
-    val isPixelWire = remember(displayAvatarWireValue) {
-        displayAvatarWireValue?.trim()?.startsWith(PixelAvatarProtocolPrefix) == true
+    val isPixelWire = remember(displayAvatarWireValue, isAssistantOttie) {
+        !isAssistantOttie && displayAvatarWireValue?.trim()?.startsWith(PixelAvatarProtocolPrefix) == true
     }
     val pixelAvatarData = if (isPixelWire) RaftPixelAvatarRuntime.observeCurrent() else null
-    val pixelSpec = remember(displayAvatarWireValue, pixelAvatarData) {
-        traceMarkdownSectionNonComposable(RaftAvatarTraceNames.IDENTIFY) {
-            displayAvatarWireValue?.toPixelAvatarSpec()
+    val pixelSpec = remember(displayAvatarWireValue, pixelAvatarData, isAssistantOttie) {
+        if (isAssistantOttie) {
+            null
+        } else {
+            traceMarkdownSectionNonComposable(RaftAvatarTraceNames.IDENTIFY) {
+                displayAvatarWireValue?.toPixelAvatarSpec()
+            }
         }
     }
     // A person's built pixel avatar (`pixel-human:v1:...`, web PersonAvatar → HumanPixelAvatar).
@@ -10077,6 +10088,17 @@ internal fun RaftAppAvatar(
     val fill = fallbackFill
     when {
         pending -> RaftAppAvatarFrame(modifier, avatarSize, borderWidth, fill) {}
+        isAssistantOttie -> traceMarkdownSection(RaftAvatarTraceNames.RENDER, displayAvatarWireValue?.length ?: 0) {
+            RaftAppAvatarFrame(modifier, avatarSize, borderWidth, fill) {
+                Image(
+                    painter = painterResource(Res.drawable.assistant_otter_wave),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
         humanPixelPicture != null -> traceMarkdownSection(RaftAvatarTraceNames.RENDER, displayAvatarWireValue?.length ?: 0) {
             RaftAppAvatarFrame(modifier, avatarSize, borderWidth, humanPixelPicture.background) {
                 RaftNativeHumanPixelAvatar(humanPixelPicture)
@@ -10365,6 +10387,8 @@ internal data class PixelAvatarSpan(
 private const val PixelAvatarGridCellCount = 8
 private const val PixelAvatarProtocolPrefix = "pixel:"
 private const val PixelAvatarRandomPrefix = "random:"
+/** Web `ASSISTANT_AVATAR_URL`: every personal assistant's fixed server-assigned avatar. */
+internal const val AssistantOttieAvatarWireValue = "pixel:ottie"
 // PixelAvatarDefaultKey / PixelAvatarReservedKeys / PixelAvatarPalette(Argb) /
 // PixelAvatarFixedSpecs are GENERATED from the canonical web pixelAvatars.json —
 // see RaftPixelAvatarData.kt (scripts/generate_pixel_avatars.mjs, task #352).

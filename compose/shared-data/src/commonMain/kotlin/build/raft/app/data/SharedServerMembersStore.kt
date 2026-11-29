@@ -2150,6 +2150,13 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         val hadConcrete = existing.avatar?.isConcrete == true
         val lostConcrete = merged.avatar?.isConcrete != true
         if (!hadConcrete || !lostConcrete) return
+        if (
+            existing.kind == MemberKind.Agent &&
+            merged.avatar != null &&
+            !merged.avatar.wireValue.isAgentFallbackAvatarWireValue()
+        ) {
+            return
+        }
         val incomingAvatarKind =
             when {
                 incoming.avatar is AvatarReference.Url -> "url"
@@ -5611,13 +5618,16 @@ private fun MemberProfile.mergeAuthoritativeProfile(
     ) {
         return statusMerged
     }
-    // A pixel/fallback avatar is a render candidate, not authoritative identity. It may
-    // populate an empty slot, but it must never erase a concrete URL learned earlier. A cached
-    // pixel avatar is not a concrete URL: the agent's new pixel avatar replaces it (an agent set
-    // from `pixel:antenna` to `pixel:pencil` on the web kept the antenna, even across restarts,
-    // as the durable roster re-seeded it — Edgar, artin 10-29). A person's built pixel avatar
-    // (`pixel-human:`) is concrete like a photo: either replaces the other.
-    if (!incomingAvatar.isConcrete && this.avatar?.isConcrete == true) {
+    // An agent's explicit non-fallback pixel avatar (`pixel:ottie`, `pixel:pencil`,
+    // `pixel:random:<seed>`, ...) is a server-authoritative identity change (for example,
+    // migrating personal assistants from an earlier custom photo to `pixel:ottie` or switching an
+    // agent from an uploaded photo to a pixel avatar on the web) and must replace a cached photo
+    // URL. Fallback `pixel:robot` / legacy `random:` values are already filtered above, and a
+    // person's concrete photo / `pixel-human:` avatar is still never erased by a non-concrete value.
+    val incomingExplicitAgentPixel =
+        incoming.kind == MemberKind.Agent &&
+            (incomingAvatar is AvatarReference.Pixel || incomingAvatar is AvatarReference.Random)
+    if (!incomingAvatar.isConcrete && !incomingExplicitAgentPixel && this.avatar?.isConcrete == true) {
         return statusMerged.copy(avatar = this.avatar)
     }
     return statusMerged.copy(avatar = incomingAvatar)

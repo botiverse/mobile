@@ -106,6 +106,32 @@ class SharedServerMembersStoreSyncTest {
     }
 
     @Test
+    fun `an agents refresh replaces a cached custom photo with pixel ottie and updates durable refs`() = runTest {
+        val oldPhoto = "https://cdn.raft.build/avatars/agents/old-ottie.webp"
+        val before = agent("a-ottie", "Ottie").copy(avatar = AvatarReference.fromWireValue(oldPhoto))
+        val repository =
+            SyncRosterRepository(
+                members = listOf(human("u-1", "Artea"), before),
+                agents = listOf(before.copy(avatar = AvatarReference.fromWireValue("pixel:ottie"))),
+            )
+        val avatarRefStore = RaftMemberAvatarRefStore(InMemoryRaftKeyValueStore())
+        val store =
+            SharedServerMembersStore(
+                memberRepository = repository,
+                processCore = syncCore(repository),
+                avatarRefStore = avatarRefStore,
+            )
+        store.refreshMembers(serverId, force = true)
+        assertEquals(oldPhoto, store.state.value.currentMemberAvatarWireValue(serverId, "a-ottie"))
+        assertEquals(oldPhoto, store.durableMemberAvatarWireValue(serverId, "a-ottie"))
+
+        store.refreshAgents(serverId, reason = "realtime_agent:updated")
+
+        assertEquals("pixel:ottie", store.state.value.currentMemberAvatarWireValue(serverId, "a-ottie"))
+        assertEquals("pixel:ottie", store.durableMemberAvatarWireValue(serverId, "a-ottie"))
+    }
+
+    @Test
     fun `an agents read older than a synced agent row is dropped`() = runTest {
         val repository =
             SyncRosterRepository(members = listOf(human("u-1", "Ann"), agent("a-1", "Bot")), agents = listOf(agent("a-1", "Stale")))
