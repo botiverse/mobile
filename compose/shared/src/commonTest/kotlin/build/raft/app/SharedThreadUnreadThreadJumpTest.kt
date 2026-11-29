@@ -33,9 +33,11 @@ import build.raft.app.thread.ThreadJumpLoadedRange
 import build.raft.app.thread.ThreadUnreadThreadJump
 import build.raft.app.thread.ThreadUnreadThreadParent
 import build.raft.app.thread.dispatch
+import build.raft.app.thread.isExplicitOriginFocusTarget
 import build.raft.app.thread.key
 import build.raft.app.thread.projectThreadUnreadThreadJump
 import build.raft.app.thread.threadJumpParentCandidates
+import build.raft.app.thread.toThreadTimelineSlice
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -355,6 +357,152 @@ class SharedThreadUnreadThreadJumpTest {
             collector.cancel()
             scopeJob.cancelAndJoin()
         }
+    }
+
+    @Test
+    fun jumpingToReplyThreadOriginMessageFocusesInPlaceWithoutReloadOrFailure() = runTest {
+        val scopeJob = SupervisorJob()
+        val scope = CoroutineScope(scopeJob + StandardTestDispatcher(testScheduler))
+        val repository = repository()
+        val origin =
+            RaftThreadMessageItem(
+                id = "origin-root",
+                authorId = "u1",
+                authorName = "Arkbriar",
+                seq = 10L,
+                body = "Thread root message",
+            )
+        val initialPayload =
+            RaftThreadScreenPayload(
+                instanceId = "reply-stream:thread-1",
+                sourceThreadId = "thread-1",
+                streamChannelId = "thread-1",
+                surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                parentChannelId = ChannelIdValue,
+                parentMessageId = origin.id,
+                originParentMessageId = origin.id,
+                originStatus = "loaded",
+                originMessage = origin,
+                status = "content",
+                messages =
+                    listOf("r1", "r2", "r3", "r4").mapIndexed { index, id ->
+                        RaftThreadMessageItem(
+                            id = id,
+                            authorId = "u2",
+                            authorName = "Artea",
+                            seq = 20L + index,
+                            body = id,
+                        )
+                    },
+                canLoadMoreBefore = false,
+                canSend = true,
+            )
+        val store = SharedThreadStore(dataSource = dataSource(repository), scope = scope, initialPayload = initialPayload)
+        val failures = mutableListOf<ThreadJumpFailure>()
+        val collector = scope.launch { store.jumpFailures.collect { failures += it } }
+
+        try {
+            store.dispatch(SharedThreadIntent.JumpToMessage(origin.id, switchToTab = "chat", unreadThreadPill = false))
+            advanceUntilIdle()
+
+            val firstPayload = store.state.value.payload
+            assertEquals(origin.id, firstPayload.focusedMessageId)
+            assertTrue(firstPayload.focusedMessageRequestNonce > 0)
+            assertTrue(firstPayload.toThreadTimelineSlice().isExplicitOriginFocusTarget(origin.id))
+            assertEquals(0, repository.replyRequests.size, "origin message is already loaded; no reload should fire")
+            assertEquals(0, repository.parentRequests.size)
+            assertEquals(emptyList(), failures, "jumping to loaded origin message must not emit a jump failure")
+
+            // A repeat tap after scrolling away bumps the nonce so the origin jump re-triggers.
+            store.dispatch(SharedThreadIntent.JumpToMessage(origin.id, switchToTab = "chat", unreadThreadPill = false))
+            advanceUntilIdle()
+            val secondPayload = store.state.value.payload
+            assertEquals(origin.id, secondPayload.focusedMessageId)
+            assertTrue(secondPayload.focusedMessageRequestNonce > firstPayload.focusedMessageRequestNonce)
+            assertEquals(emptyList(), failures)
+
+            // Jumping to an ordinary reply still focuses it in place and is not routed as an origin jump.
+            store.dispatch(SharedThreadIntent.JumpToMessage("r2", switchToTab = "chat", unreadThreadPill = false))
+            advanceUntilIdle()
+            val replyPayload = store.state.value.payload
+            assertEquals("r2", replyPayload.focusedMessageId)
+            assertEquals(false, replyPayload.toThreadTimelineSlice().isExplicitOriginFocusTarget("r2"))
+            assertEquals(emptyList(), failures)
+        } finally {
+            collector.cancel()
+            scopeJob.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun explicitOriginFocusTargetDistinguishesJumpRequestsFromInitialOpen() {
+        val origin =
+            RaftThreadMessageItem(
+                id = "origin-root",
+                authorId = "u1",
+                authorName = "Arkbriar",
+                seq = 10L,
+                body = "Thread root message",
+            )
+        val base =
+            RaftThreadScreenPayload(
+                instanceId = "reply-stream:thread-1",
+                sourceThreadId = "thread-1",
+                streamChannelId = "thread-1",
+                surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                parentChannelId = ChannelIdValue,
+                parentMessageId = origin.id,
+                originParentMessageId = origin.id,
+                originStatus = "loaded",
+                originMessage = origin,
+                status = "content",
+                messages =
+                    listOf(
+                        RaftThreadMessageItem(
+                            id = "r1",
+                            authorId = "u2",
+                            authorName = "Artea",
+                            seq = 20L,
+                            body = "reply",
+                        )
+                    ),
+                canLoadMoreBefore = false,
+            )
+
+        // Initial open (nonce == 0) must not trigger an origin jump.
+        assertEquals(
+            false,
+            base.copy(focusedMessageId = origin.id, focusedMessageRequestNonce = 0)
+                .toThreadTimelineSlice()
+                .isExplicitOriginFocusTarget(origin.id),
+        )
+        // Explicit jump (nonce > 0) triggers origin jump whether or not older pages still exist.
+        assertEquals(
+            true,
+            base.copy(focusedMessageId = origin.id, focusedMessageRequestNonce = 1, canLoadMoreBefore = false)
+                .toThreadTimelineSlice()
+                .isExplicitOriginFocusTarget(origin.id),
+        )
+        assertEquals(
+            true,
+            base.copy(focusedMessageId = origin.id, focusedMessageRequestNonce = 1, canLoadMoreBefore = true)
+                .toThreadTimelineSlice()
+                .isExplicitOriginFocusTarget(origin.id),
+        )
+        // Before originMessage finishes hydrating, do not claim the origin jump yet (avoids racing refresh() with loadOlder).
+        assertEquals(
+            false,
+            base.copy(originMessage = null, originStatus = "loading", focusedMessageId = origin.id, focusedMessageRequestNonce = 2)
+                .toThreadTimelineSlice()
+                .isExplicitOriginFocusTarget(origin.id),
+        )
+        // A regular reply is never treated as an origin jump.
+        assertEquals(
+            false,
+            base.copy(focusedMessageId = "r1", focusedMessageRequestNonce = 1)
+                .toThreadTimelineSlice()
+                .isExplicitOriginFocusTarget("r1"),
+        )
     }
 
     private fun repository() =
