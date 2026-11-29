@@ -1344,9 +1344,10 @@ private fun JsonObject.parseRailPlacesUpdatedOrNull(): build.raft.app.model.Rail
 }
 
 /**
- * Strict parser for `mobile_places:updated` (botiverse/slock #16964 + #17449 `routes/servers.ts`
- * `emitMobilePlacesUpdated`): `{ serverId, mobilePlaces, mobilePlacesVersion, mobileBarCount? }`.
- * Optional `mobileBarCount` parses integers in `1..4`, treating absent/null/invalid values safely as null.
+ * Strict parser for `mobile_places:updated` (botiverse/slock #16964 + #17449 + #17482
+ * `routes/servers.ts` `emitMobilePlacesUpdated`): `{ serverId, mobilePlaces, mobilePlacesVersion, mobileBarCount? }`.
+ * Optional `mobileBarCount` accepts any whole positive integer `>= 1` (clamped to `50`), treating
+ * absent/null/invalid values safely as null.
  */
 private fun JsonObject.parseMobilePlacesUpdatedOrNull(): build.raft.app.model.MobilePlacesUpdated? {
     val serverId =

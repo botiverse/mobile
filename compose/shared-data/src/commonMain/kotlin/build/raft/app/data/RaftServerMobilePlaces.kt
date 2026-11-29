@@ -25,14 +25,16 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
-// Per-server mobile & tablet navigation places (botiverse/slock #16964 + #17449; #proj-mobile:#329, #455):
+// Per-server mobile & tablet navigation places (botiverse/slock #16964 + #17449 + #17482; #proj-mobile:#329, #455, #464):
 //
-//   packages/shared/src/railPlaces.ts     RAIL_MOBILE_PLACE_IDS, RAIL_MOBILE_BAR_MIN (1), RAIL_MOBILE_BAR_MAX (4)
+//   packages/shared/src/railPlaces.ts     RAIL_MOBILE_PLACE_IDS, RAIL_MOBILE_BAR_MIN (1),
+//                                         RAIL_MOBILE_BAR_DEFAULT (4), RAIL_PLACES_MAX (50)
 //   GET   /api/servers/:id/sidebar-order  returns optional `mobilePlaces`, `mobilePlacesVersion`,
-//                                         `mobileBarCount` (1..4 | null), `placeableApps`
-//   PATCH /api/servers/:id/sidebar-order  { mobilePlaces?: string[] | null, mobileBarCount?: 1..4 | null,
+//                                         `mobileBarCount` (1..50 | null), `placeableApps`
+//   PATCH /api/servers/:id/sidebar-order  { mobilePlaces?: string[] | null, mobileBarCount?: 1..50 | null,
 //                                           mobilePlacesVersion: number }
 //                                         (NO 50-key cap on mobile writes; list-only, count-only, or both)
 //                                         409 MOBILE_PLACES_VERSION_CONFLICT returns current
@@ -47,8 +49,11 @@ import kotlinx.serialization.json.put
 /** Minimum wire `mobileBarCount` accepted by the server (`RAIL_MOBILE_BAR_MIN`). */
 @RaftCoreInternalApi const val RaftMobileBarCountMin: Int = 1
 
-/** Maximum wire `mobileBarCount` accepted by the server (`RAIL_MOBILE_BAR_MAX`). */
-@RaftCoreInternalApi const val RaftMobileBarCountMax: Int = 4
+/** Default phone bottom-bar place count when wire `mobileBarCount` is null (`RAIL_MOBILE_BAR_DEFAULT`). */
+@RaftCoreInternalApi const val RaftMobileBarCountDefault: Int = 4
+
+/** Wire sanity upper bound for `mobileBarCount` matching `slock` `RAIL_PLACES_MAX` (not a UI cap). */
+@RaftCoreInternalApi const val RaftMobileBarCountWireMax: Int = 50
 
 @RaftCoreInternalApi const val MobilePlacesVersionConflictCode: String = "MOBILE_PLACES_VERSION_CONFLICT"
 
@@ -61,39 +66,42 @@ data class RaftMobilePlacesSnapshot(
     val mobilePlaces: List<RaftRailPlace>,
     val mobilePlacesVersion: Int,
     val placeableApps: List<RaftRailPlaceApp> = emptyList(),
-    /** How many of [mobilePlaces] (from index 0) sit on the phone bottom bar (`1..4`), or null when unset on server. */
+    /** How many of [mobilePlaces] (from index 0) the user prefers on the phone bottom bar (`1..50`), or null when unset on server. */
     val mobileBarCount: Int? = null,
     /**
-     * Whether the server wire payload explicitly carries a valid `mobileBarCount` field (`1..4`
-     * or JSON `null`, as emitted by `slock#17449+`). False on older servers (e.g. prod `v1.45.0`)
-     * that omit `"mobileBarCount"`, so local tab-count edits never snap back when the server omits
-     * the field.
+     * Whether the server wire payload explicitly carries a valid `mobileBarCount` field (any whole
+     * integer `>= 1` or JSON `null`, as emitted by `slock#17449+` / `#17482`). False on older
+     * servers (e.g. prod `v1.45.0`) that omit `"mobileBarCount"`, so local tab-count edits never
+     * snap back when the server omits the field.
      */
     val serverSupportsMobileBarCount: Boolean = mobileBarCount != null,
     /**
-     * Last server-confirmed `mobileBarCount` (`1..4` or `null`) from `GET`, `PATCH`, `409`, or
+     * Last server-confirmed `mobileBarCount` (`1..50` or `null`) from `GET`, `PATCH`, `409`, or
      * `mobile_places:updated` — never mutated by optimistic local writes.
      */
     val confirmedMobileBarCount: Int? = if (serverSupportsMobileBarCount) mobileBarCount else null,
 )
 
-/** Clamps a non-null phone bottom-bar count into the server-accepted wire range `1..4`. */
+/** Clamps a non-null phone bottom-bar count into the wire sanity range `1..50` (`RAIL_MOBILE_BAR_MIN..RAIL_PLACES_MAX`). */
 @RaftCoreInternalApi fun clampWireRaftMobileBarCount(count: Int): Int =
-    count.coerceIn(RaftMobileBarCountMin, RaftMobileBarCountMax)
+    count.coerceIn(RaftMobileBarCountMin, RaftMobileBarCountWireMax)
 
-/** Parses an optional wire `mobileBarCount` (`1..4`), returning null when absent, null, or invalid. */
+/**
+ * Parses an optional wire `mobileBarCount` (any whole positive integer `>= 1`, clamped to
+ * [RaftMobileBarCountWireMax] rather than dropped), returning null when absent, JSON `null`,
+ * or not a positive whole JSON integer (string/float/boolean/<= 0).
+ */
 @RaftCoreInternalApi fun parseRaftMobileBarCountOrNull(element: JsonElement?): Int? {
     val primitive = (element as? JsonPrimitive)?.takeIf { !it.isString } ?: return null
-    val intValue = primitive.intOrNull ?: return null
-    return intValue.takeIf {
-        it in RaftMobileBarCountMin..RaftMobileBarCountMax && primitive.content == intValue.toString()
-    }
+    val longValue = primitive.longOrNull ?: return null
+    if (longValue < RaftMobileBarCountMin.toLong() || primitive.content != longValue.toString()) return null
+    return longValue.coerceAtMost(RaftMobileBarCountWireMax.toLong()).toInt()
 }
 
 /**
- * Whether a wire JSON object explicitly carries a valid `mobileBarCount` field (`1..4` or JSON
- * `null`, as emitted by `slock#17449+`). False when the key is absent (older servers such as prod
- * `v1.45.0`) or carries an unrecognized value.
+ * Whether a wire JSON object explicitly carries a valid `mobileBarCount` field (any whole
+ * positive integer `>= 1` or JSON `null`, as emitted by `slock#17449+` / `#17482`). False when
+ * the key is absent (older servers such as prod `v1.45.0`) or carries an unrecognized value.
  */
 @RaftCoreInternalApi fun hasRaftMobileBarCountField(element: JsonElement?): Boolean =
     element is JsonNull || parseRaftMobileBarCountOrNull(element) != null
@@ -216,9 +224,9 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
 
 /**
  * Builds the `PATCH /servers/:id/sidebar-order` JSON body for writing `mobilePlaces`,
- * `mobileBarCount`, or both under `mobilePlacesVersion` (slock #17449).
- * - Non-null `mobileBarCount` values are always clamped to `1..4` (`RAIL_MOBILE_BAR_MIN..MAX`) so
- *   wire writes never trigger `400 rail_places_invalid`.
+ * `mobileBarCount`, or both under `mobilePlacesVersion` (slock #17449 + #17482).
+ * - Non-null `mobileBarCount` values are clamped to `1..50` (`RAIL_MOBILE_BAR_MIN..RAIL_PLACES_MAX`)
+ *   so wire writes stay within server bounds without hardcoding a platform UI cap.
  * - Mobile list writes have NO 50-key cap.
  */
 @RaftCoreInternalApi fun buildRaftMobilePlacesPatchBody(
@@ -717,7 +725,7 @@ private fun parseMobilePlaceAppElement(element: JsonElement): RaftRailPlaceApp? 
         )
     }
 
-    /** Saves only `mobileBarCount` (`1..4`, clamped on wire, or `null` to clear) without rewriting `mobilePlaces`. */
+    /** Saves only `mobileBarCount` (`1..50`, clamped on wire, or `null` to clear) without rewriting `mobilePlaces`. */
     suspend fun saveBarCount(
         serverId: String,
         mobileBarCount: Int?,

@@ -81,7 +81,6 @@ import build.raft.app.RaftCachedImage
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
 import build.raft.app.data.ArtifactLinkTarget
-import build.raft.app.data.MobilePlacesPatchField
 import build.raft.app.data.RaftRailAppPlacePrefix
 import build.raft.app.data.RaftRailPlace
 import build.raft.app.data.RaftRailPlaceApp
@@ -116,6 +115,7 @@ import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
 import coil3.compose.AsyncImagePainter
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -156,6 +156,7 @@ internal data class RaftServerMenuMobilePlacesConfig(
     val recentlyUsed: List<MobileRecentlyUsedEntry>,
     val resolveAppIconUrl: (String?) -> String?,
     val tabBarPlaceCount: Int = AppShellPhoneDefaultPlaceTabs,
+    val maxTabBarPlaceCount: Int = appShellPhoneMaxPlaceTabs(),
     val phoneTabKeys: List<String>? = null,
     val initialEditMode: Boolean = false,
     val onInitialEditModeConsumed: () -> Unit = {},
@@ -224,6 +225,7 @@ internal fun rememberRaftServerMenuMobilePlacesConfig(
         recentlyUsed = recentItems,
         resolveAppIconUrl = resolveAppIconUrl,
         tabBarPlaceCount = mobilePlacesShell.placeTabCount,
+        maxTabBarPlaceCount = mobilePlacesShell.maxPlaceTabs,
         phoneTabKeys = mobilePlacesShell.activePhoneTabKeys,
         initialEditMode = initialEditMode,
         onInitialEditModeConsumed = onInitialEditModeConsumed,
@@ -318,28 +320,23 @@ internal fun rememberRaftServerMenuMobilePlacesConfig(
                     accountId = readyAccountId,
                     serverId = serverId,
                     count = clampWireRaftMobileBarCount(tabCount),
-                    maxCount = AppShellPhoneMaxPlaceTabs,
                 )
             }
         },
         onSaveEdit = { visibleOrder, tabCount ->
             val serverId = readyServerId?.takeIf { it.isNotBlank() }
             if (serverId != null) {
-                val wireBarCount = clampWireRaftMobileBarCount(tabCount)
-                log("app_shell_mobile_places_edit_save serverId=$serverId count=${visibleOrder.size} barCount=$wireBarCount")
-                sharedStores.mobilePhoneTabCountStore.setTabCount(
-                    accountId = readyAccountId,
+                commitMobilePlacesEdit(
                     serverId = serverId,
-                    count = wireBarCount,
-                    maxCount = AppShellPhoneMaxPlaceTabs,
+                    accountId = readyAccountId,
+                    visibleOrder = visibleOrder,
+                    nextDisplayedTabBarCount = tabCount,
+                    maxTabBarCount = mobilePlacesShell.maxPlaceTabs,
+                    store = mobilePlacesShell.store,
+                    tabCountStore = sharedStores.mobilePhoneTabCountStore,
+                    scope = scope,
+                    log = log,
                 )
-                scope.launch {
-                    mobilePlacesShell.store.saveOrder(
-                        serverId = serverId,
-                        keys = visibleOrder,
-                        mobileBarCount = MobilePlacesPatchField.Set(wireBarCount),
-                    )
-                }
             }
         },
         onResetToDefault = {
@@ -350,7 +347,7 @@ internal fun rememberRaftServerMenuMobilePlacesConfig(
                     accountId = readyAccountId,
                     serverId = serverId,
                 )
-                scope.launch { mobilePlacesShell.store.reset(serverId) }
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { mobilePlacesShell.store.reset(serverId) }
             }
         },
         onEnterEditMode = {

@@ -319,12 +319,13 @@ internal fun RaftAppServerMenuOverlay(
                                 activeMobilePlaces.isGuest,
                                 activeMobilePlaces.appsEnabled,
                                 activeMobilePlaces.tabBarPlaceCount,
+                                activeMobilePlaces.maxTabBarPlaceCount,
                             ) {
                                 MobilePlacesEditState.fromMobilePlaces(
                                     mobilePlaces = activeMobilePlaces.mobilePlaces,
                                     artifactsEnabled = activeMobilePlaces.artifactsEnabled,
                                     isGuest = activeMobilePlaces.isGuest,
-                                    maxTabBarCount = appShellPhoneMaxPlaceTabs(),
+                                    maxTabBarCount = activeMobilePlaces.maxTabBarPlaceCount,
                                     tabBarCount = activeMobilePlaces.tabBarPlaceCount,
                                     appsEnabled = activeMobilePlaces.appsEnabled,
                                 )

@@ -2119,8 +2119,8 @@ data class MobilePlacesUpdated(
     val mobileBarCount: Int? = null,
     /**
      * Whether the wire `mobile_places:updated` payload explicitly included a valid `mobileBarCount`
-     * field (`1..4` or JSON `null`, as emitted by `slock#17449+`). False on older servers (e.g.
-     * prod `v1.45.0`) that omit `"mobileBarCount"`.
+     * field (any whole integer `>= 1` or JSON `null`, as emitted by `slock#17449+` / `#17482`).
+     * False on older servers (e.g. prod `v1.45.0`) that omit `"mobileBarCount"`.
      */
     val serverSupportsMobileBarCount: Boolean = mobileBarCount != null,
 ) : RealtimeEvent

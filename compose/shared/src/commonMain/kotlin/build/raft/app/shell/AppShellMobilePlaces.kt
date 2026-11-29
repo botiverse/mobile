@@ -7,18 +7,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import build.raft.app.RaftAppEntryRequest
 import build.raft.app.RaftLucideIconName
 import build.raft.app.appShellArtifactsShown
 import build.raft.app.compat.json.JSONObject
+import build.raft.app.data.MobilePlacesPatchField
 import build.raft.app.data.RaftLastCountsPersistStorage
-import build.raft.app.data.RaftMobileBarCountMax
+import build.raft.app.data.RaftMobileBarCountDefault
 import build.raft.app.data.RaftMobileBarCountMin
+import build.raft.app.data.RaftMobileBarCountWireMax
 import build.raft.app.data.RaftMobileBuiltInPlaceIds
 import build.raft.app.data.RaftMobilePlacesSnapshot
 import build.raft.app.data.RaftRailAppPlacePrefix
@@ -38,6 +38,7 @@ import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.TAB_BAR_APPS_V0_FEATURE_FLAG_KEY
 import build.raft.app.data.TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY
+import build.raft.app.data.clampWireRaftMobileBarCount
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.isRaftMobileBuiltInPlaceId
 import build.raft.app.data.raftRailAppPlaceClientId
@@ -66,6 +67,7 @@ import build.raft.app.thread.key
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,18 +77,19 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 /** Minimum number of dynamic place tabs placed before the fixed Server tab on both Android and iOS (1 + 1 = 2). */
-internal const val AppShellPhoneMinPlaceTabs: Int = 1
+internal const val AppShellPhoneMinPlaceTabs: Int = RaftMobileBarCountMin
 
 /** Default number of dynamic place tabs placed before the fixed Server tab on both Android and iOS (4 + 1 = 5). */
-internal const val AppShellPhoneDefaultPlaceTabs: Int = 4
+internal const val AppShellPhoneDefaultPlaceTabs: Int = RaftMobileBarCountDefault
 
-/** Maximum number of dynamic place tabs placed before the fixed Server tab on both Android and iOS (4 + 1 = 5). */
+/** Current default per-platform phone bottom-bar editable place tab cap (4 places + Server = 5 tabs). */
 internal const val AppShellPhoneMaxPlaceTabs: Int = 4
 
-/** Platform-resolved phone bottom-bar editable place tab cap (4 places + Server = 5 tabs on both Android and iOS). */
+/** Platform-resolved phone bottom-bar editable place tab cap. */
 internal fun appShellPhoneMaxPlaceTabs(
     @Suppress("UNUSED_PARAMETER") isAndroid: Boolean = raftPlatformIsAndroid(),
 ): Int = AppShellPhoneMaxPlaceTabs
@@ -100,28 +103,61 @@ private const val MOBILE_PHONE_TAB_COUNT_MAX_SERVERS: Int = 64
 internal fun mobilePhoneTabCountStorageKey(accountId: String, serverId: String): String =
     "mobilePhoneTabCount:v1:user:$accountId:server:$serverId"
 
-internal fun encodeMobilePhoneTabCount(count: Int): String =
+/**
+ * Persisted local phone bottom-bar tab-count preference & server sync watermark for one
+ * `(accountId, serverId)` scope:
+ * - [count]: user's raw unclamped preference in `1..50`, or `null` when reset / at default (`4`).
+ * - [syncedVersion]: last confirmed `mobilePlacesVersion` observed from a `slock#17449+` / `#17482`
+ *   server that explicitly carries `"mobileBarCount"`, or `null` when never synced with one.
+ */
+internal data class MobilePhoneTabCountRecord(
+    val count: Int? = null,
+    val syncedVersion: Int? = null,
+)
+
+internal fun encodeMobilePhoneTabCountRecord(record: MobilePhoneTabCountRecord): String =
     buildJsonObject {
         put("v", MOBILE_PHONE_TAB_COUNT_VERSION)
-        put("count", count)
+        record.count?.let { put("count", clampWireRaftMobileBarCount(it)) }
+        record.syncedVersion?.takeIf { it >= 0 }?.let { put("syncedVersion", it) }
     }.toString()
 
-internal fun decodeMobilePhoneTabCount(raw: String?): Int? {
+internal fun encodeMobilePhoneTabCount(count: Int): String =
+    encodeMobilePhoneTabCountRecord(MobilePhoneTabCountRecord(count = count))
+
+internal fun decodeMobilePhoneTabCountRecord(raw: String?): MobilePhoneTabCountRecord? {
     if (raw.isNullOrBlank()) return null
     val root = runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject ?: return null
-    val version = (root["v"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+    val versionPrimitive = (root["v"] as? JsonPrimitive)?.takeIf { !it.isString } ?: return null
+    val version = versionPrimitive.intOrNull?.takeIf { versionPrimitive.content == it.toString() }
     if (version != MOBILE_PHONE_TAB_COUNT_VERSION) return null
-    return (root["count"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+    val countPrimitive = (root["count"] as? JsonPrimitive)?.takeIf { !it.isString }
+    val rawCount =
+        countPrimitive?.let { primitive ->
+            primitive.longOrNull
+                ?.takeIf { it >= RaftMobileBarCountMin.toLong() && primitive.content == it.toString() }
+                ?.coerceAtMost(RaftMobileBarCountWireMax.toLong())
+                ?.toInt()
+        }
+    val syncedVersionPrimitive = (root["syncedVersion"] as? JsonPrimitive)?.takeIf { !it.isString }
+    val syncedVersion =
+        syncedVersionPrimitive?.let { primitive ->
+            primitive.intOrNull?.takeIf { it >= 0 && primitive.content == it.toString() }
+        }
+    if (rawCount == null && syncedVersion == null) return null
+    return MobilePhoneTabCountRecord(count = rawCount, syncedVersion = syncedVersion)
 }
 
+internal fun decodeMobilePhoneTabCount(raw: String?): Int? =
+    decodeMobilePhoneTabCountRecord(raw)?.count
+
 /**
- * Local per-account × per-server phone bottom-bar place tab count store:
- * both Android and iOS default to and cap at [AppShellPhoneMaxPlaceTabs] (4 places + Server = 5
- * tabs), while allowing shrinking down to [AppShellPhoneMinPlaceTabs] (1 place + Server = 2 tabs)
- * without auto-backfilling from the More grid. Legacy persisted counts above
- * [AppShellPhoneMaxPlaceTabs] (such as a previously stored 5 on Android) are safely clamped to
- * [AppShellPhoneMaxPlaceTabs] on read. Persisted locally per account × server without changing the
- * server's flat `mobilePlaces` wire contract.
+ * Local per-account × per-server phone bottom-bar place tab count & server sync watermark store:
+ * - Persists the user's raw preference (`1..50`, never truncated to the current device's cap)
+ *   alongside [MobilePhoneTabCountRecord.syncedVersion] in backward-compatible v1 JSON.
+ * - Platform clamping (`1..platformMax`) is applied ONLY at display/edit time in [tabCount] and
+ *   [resolveEffectiveMobilePhoneTabCount], so a higher synced count (e.g. `5` set on Android) is
+ *   preserved intact on 4-cap devices (iPhone) and never silently cut down.
  */
 internal class MobilePhoneTabCountStore(
     preferenceStore: SharedPreferenceStore? = null,
@@ -139,63 +175,94 @@ internal class MobilePhoneTabCountStore(
                 maxServersPerUser = MOBILE_PHONE_TAB_COUNT_MAX_SERVERS,
             )
         }
-    private val mutableState = MutableStateFlow<Map<MobileRecentlyUsedScope, Int>>(emptyMap())
-    val state: StateFlow<Map<MobileRecentlyUsedScope, Int>> = mutableState.asStateFlow()
+    private val mutableState = MutableStateFlow<Map<MobileRecentlyUsedScope, MobilePhoneTabCountRecord>>(emptyMap())
+    val state: StateFlow<Map<MobileRecentlyUsedScope, MobilePhoneTabCountRecord>> = mutableState.asStateFlow()
 
+    fun record(accountId: String?, serverId: String?): MobilePhoneTabCountRecord? {
+        val scope = scopeOrNull(accountId, serverId) ?: return null
+        return synchronized(lock) { ensureLoadedLocked(scope) }
+    }
+
+    /** Raw stored preference (`1..50`), or null when unset/reset; never clamped to a platform cap. */
+    fun storedCount(accountId: String?, serverId: String?): Int? =
+        record(accountId, serverId)?.count
+
+    /** Last server `mobilePlacesVersion` reconciled from a `#17449+` / `#17482` server, or null. */
+    fun syncedVersion(accountId: String?, serverId: String?): Int? =
+        record(accountId, serverId)?.syncedVersion
+
+    /** Effective displayed tab count clamped to `1..maxCount` (defaulting to [defaultCount]). */
     fun tabCount(
         accountId: String?,
         serverId: String?,
         defaultCount: Int = AppShellPhoneDefaultPlaceTabs,
         maxCount: Int = appShellPhoneMaxPlaceTabs(),
     ): Int {
-        val clampedMax = maxCount.coerceAtLeast(AppShellPhoneMinPlaceTabs)
+        val clampedMax = maxCount.coerceIn(AppShellPhoneMinPlaceTabs, RaftMobileBarCountWireMax)
         val clampedDefault = defaultCount.coerceIn(AppShellPhoneMinPlaceTabs, clampedMax)
         val scope = scopeOrNull(accountId, serverId) ?: return clampedDefault
         val stored = synchronized(lock) { ensureLoadedLocked(scope) }
-        return stored?.coerceIn(AppShellPhoneMinPlaceTabs, clampedMax) ?: clampedDefault
+        return stored?.count?.coerceIn(AppShellPhoneMinPlaceTabs, clampedMax) ?: clampedDefault
     }
 
+    /**
+     * Persists a local preference (`1..50`, clamped only to wire sanity bounds) while keeping any
+     * existing [MobilePhoneTabCountRecord.syncedVersion] watermark intact.
+     */
     fun setTabCount(
         accountId: String?,
         serverId: String?,
         count: Int,
         defaultCount: Int = AppShellPhoneDefaultPlaceTabs,
-        maxCount: Int = appShellPhoneMaxPlaceTabs(),
     ) {
-        val clampedMax = maxCount.coerceAtLeast(AppShellPhoneMinPlaceTabs)
-        val clampedDefault = defaultCount.coerceIn(AppShellPhoneMinPlaceTabs, clampedMax)
-        val clamped = count.coerceIn(AppShellPhoneMinPlaceTabs, clampedMax)
+        val wireCount = clampWireRaftMobileBarCount(count)
+        val wireDefault = clampWireRaftMobileBarCount(defaultCount)
         val scope = scopeOrNull(accountId, serverId) ?: return
         synchronized(lock) {
-            loadedScopes += scope
-            if (clamped == clampedDefault) {
-                val current = mutableState.value
-                if (scope in current) mutableState.value = current - scope
-                storage?.let { store ->
-                    runCatching { store.remove(mobilePhoneTabCountStorageKey(scope.accountId, scope.serverId)) }
-                }
+            val existingVersion = ensureLoadedLocked(scope)?.syncedVersion
+            if (wireCount == wireDefault && existingVersion == null) {
+                writeRecordLocked(scope, null)
             } else {
-                mutableState.value = mutableState.value + (scope to clamped)
-                storage?.let { store ->
-                    runCatching {
-                        store.write(
-                            mobilePhoneTabCountStorageKey(scope.accountId, scope.serverId),
-                            encodeMobilePhoneTabCount(clamped),
-                        )
-                    }
-                }
+                writeRecordLocked(
+                    scope,
+                    MobilePhoneTabCountRecord(count = wireCount, syncedVersion = existingVersion),
+                )
             }
+        }
+    }
+
+    /**
+     * Mirrors a server-confirmed `(count, syncedVersion)` pair into memory and disk without
+     * truncating [count] to any device UI cap.
+     */
+    fun syncFromServer(
+        accountId: String?,
+        serverId: String?,
+        count: Int?,
+        syncedVersion: Int,
+    ) {
+        val scope = scopeOrNull(accountId, serverId) ?: return
+        val normalizedCount = count?.let(::clampWireRaftMobileBarCount)
+        val normalizedVersion = syncedVersion.coerceAtLeast(0)
+        val next = MobilePhoneTabCountRecord(count = normalizedCount, syncedVersion = normalizedVersion)
+        synchronized(lock) {
+            val existing = ensureLoadedLocked(scope)
+            if (existing == next) return
+            writeRecordLocked(scope, next)
         }
     }
 
     fun resetServer(accountId: String?, serverId: String?) {
         val scope = scopeOrNull(accountId, serverId) ?: return
         synchronized(lock) {
-            loadedScopes += scope
-            val current = mutableState.value
-            if (scope in current) mutableState.value = current - scope
-            storage?.let { store ->
-                runCatching { store.remove(mobilePhoneTabCountStorageKey(scope.accountId, scope.serverId)) }
+            val existingVersion = ensureLoadedLocked(scope)?.syncedVersion
+            if (existingVersion == null) {
+                writeRecordLocked(scope, null)
+            } else {
+                writeRecordLocked(
+                    scope,
+                    MobilePhoneTabCountRecord(count = null, syncedVersion = existingVersion),
+                )
             }
         }
     }
@@ -224,13 +291,36 @@ internal class MobilePhoneTabCountStore(
         }
     }
 
-    private fun ensureLoadedLocked(scope: MobileRecentlyUsedScope): Int? {
+    private fun writeRecordLocked(scope: MobileRecentlyUsedScope, record: MobilePhoneTabCountRecord?) {
+        loadedScopes += scope
+        val current = mutableState.value
+        if (record == null || (record.count == null && record.syncedVersion == null)) {
+            if (scope in current) mutableState.value = current - scope
+            storage?.let { store ->
+                runCatching { store.remove(mobilePhoneTabCountStorageKey(scope.accountId, scope.serverId)) }
+            }
+        } else {
+            if (current[scope] != record) {
+                mutableState.value = current + (scope to record)
+            }
+            storage?.let { store ->
+                runCatching {
+                    store.write(
+                        mobilePhoneTabCountStorageKey(scope.accountId, scope.serverId),
+                        encodeMobilePhoneTabCountRecord(record),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun ensureLoadedLocked(scope: MobileRecentlyUsedScope): MobilePhoneTabCountRecord? {
         if (scope in loadedScopes) return mutableState.value[scope]
         loadedScopes += scope
         val store = storage ?: return mutableState.value[scope]
         val decoded =
             runCatching {
-                decodeMobilePhoneTabCount(store.read(mobilePhoneTabCountStorageKey(scope.accountId, scope.serverId)))
+                decodeMobilePhoneTabCountRecord(store.read(mobilePhoneTabCountStorageKey(scope.accountId, scope.serverId)))
             }.getOrNull()
         if (decoded != null) {
             mutableState.value = mutableState.value + (scope to decoded)
@@ -246,12 +336,11 @@ internal class MobilePhoneTabCountStore(
 }
 
 /**
- * Resolves the effective phone bottom-bar place tab count (`1..4`, matching
- * [AppShellPhoneMaxPlaceTabs] and `slock#17449`'s `mobileBarCount`) from server-backed
- * [serverBarCount] (`1..4`, or `null` when never saved on server) and local [localTabCount]
- * ([MobilePhoneTabCountStore]):
- * - When [serverBarCount] is valid (`1..4`): server is always authoritative, clamped to
- *   `1..clampedMax`.
+ * Resolves the effective displayed phone bottom-bar place tab count (`1..maxCount`) from
+ * server-backed [serverBarCount] (`1..50`, or `null` when unset on server) and local
+ * [localTabCount] ([MobilePhoneTabCountStore]):
+ * - When [serverBarCount] is valid (`>= 1`): server is always authoritative, clamped ONLY at
+ *   display/edit time to `1..clampedMax`.
  * - When [serverBarCount] is null or invalid: falls back to [localTabCount], clamped to
  *   `1..clampedMax` (default 4).
  */
@@ -260,81 +349,189 @@ internal fun resolveEffectiveMobilePhoneTabCount(
     localTabCount: Int,
     maxCount: Int = AppShellPhoneMaxPlaceTabs,
 ): Int {
-    val clampedMax = maxCount.coerceIn(AppShellPhoneMinPlaceTabs, AppShellPhoneMaxPlaceTabs)
-    val wire = serverBarCount?.takeIf { it in RaftMobileBarCountMin..RaftMobileBarCountMax }
+    val clampedMax = maxCount.coerceIn(AppShellPhoneMinPlaceTabs, RaftMobileBarCountWireMax)
+    val wire = serverBarCount?.takeIf { it >= RaftMobileBarCountMin }?.coerceAtMost(RaftMobileBarCountWireMax)
     return (wire ?: localTabCount).coerceIn(AppShellPhoneMinPlaceTabs, clampedMax)
 }
 
 /**
- * Mirrors an authoritative server-confirmed `mobileBarCount` (`1..4` or explicit `null` on
- * `slock#17449+` servers) into the local [MobilePhoneTabCountStore] cache so cold-start / offline
- * renders immediately match cross-device edits:
- * - Pre-`#17449` server (`serverSupportsBarCount == false`, `"mobileBarCount"` omitted from wire
- *   JSON): no-op — never touches the local per-server tab count.
- * - Server-confirmed `1..4`: writes [serverBarCount] (clamped `1..clampedMax`) into local cache.
- * - Server-confirmed `null` after a previously server-confirmed non-null count (reset on another
- *   device): resets local cache back to default `4`.
- * - Server-confirmed `null` when never previously confirmed non-null: preserves pre-migration
- *   local count until saved or reset.
- */
-internal fun syncLocalMobilePhoneTabCountFromServer(
-    tabCountStore: MobilePhoneTabCountStore,
-    accountId: String?,
-    serverId: String?,
-    serverBarCount: Int?,
-    previousServerBarCount: Int?,
-    serverSupportsBarCount: Boolean = true,
-    maxCount: Int = AppShellPhoneMaxPlaceTabs,
-) {
-    if (!serverSupportsBarCount) return
-    if (accountId.isNullOrBlank() || serverId.isNullOrBlank()) return
-    val clampedMax = maxCount.coerceIn(AppShellPhoneMinPlaceTabs, AppShellPhoneMaxPlaceTabs)
-    val wire = serverBarCount?.takeIf { it in RaftMobileBarCountMin..RaftMobileBarCountMax }
-    if (wire != null) {
-        tabCountStore.setTabCount(
-            accountId = accountId,
-            serverId = serverId,
-            count = wire.coerceAtMost(clampedMax),
-            maxCount = clampedMax,
-        )
-    } else if (previousServerBarCount != null) {
-        tabCountStore.resetServer(accountId, serverId)
-    }
-}
-
-/**
- * Reconciles a [RaftMobilePlacesSnapshot] into [tabCountStore] and returns the next tracked
- * server-confirmed bar count (`previousConfirmedServerBarCount`):
- * - Pre-`#17449` server (`!snapshot.serverSupportsMobileBarCount`): clears tracking to `null` and
- *   leaves [tabCountStore] untouched so local tab-count edits never snap back when the server omits
- *   `"mobileBarCount"`.
- * - Optimistic write in flight (`snapshot.mobileBarCount != snapshot.confirmedMobileBarCount`):
- *   defers mirroring and keeps [previousConfirmedServerBarCount] untouched until the server
- *   confirms or rolls back.
- * - Confirmed `#17449+` state: mirrors [RaftMobilePlacesSnapshot.confirmedMobileBarCount] via
- *   [syncLocalMobilePhoneTabCountFromServer] and returns the new confirmed count.
+ * Monotonic `mobilePlacesVersion`-driven reconciliation of a [RaftMobilePlacesSnapshot] into
+ * [tabCountStore] (replacing fragile in-memory `prev -> null` heuristics):
+ * - Pre-`#17449` server (`!snapshot.serverSupportsMobileBarCount`): no-op — never touches local count.
+ * - Optimistic write in flight (`snapshot.mobileBarCount != snapshot.confirmedMobileBarCount`): no-op.
+ * - Stale older version (`syncedVersion != null && version < syncedVersion`): no-op.
+ * - Confirmed non-null `mobileBarCount` (`1..50`): persists the raw unclamped count & version when
+ *   `syncedVersion == null || version > syncedVersion || storedCount != confirmedBarCount`.
+ * - Confirmed `null` `mobileBarCount`:
+ *   - First sync (`syncedVersion == null`): preserves any pre-migration local count AND records
+ *     `syncedVersion = version` so a future remote reset at `version + 1` IS detected.
+ *   - Strictly newer version (`version > syncedVersion`): genuine remote reset -> resets local
+ *     count to default (`null`) and advances `syncedVersion = version` (works across cold restarts!).
+ *   - Same version (`version == syncedVersion`): no-op.
  */
 internal fun reconcileLocalMobilePhoneTabCountFromSnapshot(
     tabCountStore: MobilePhoneTabCountStore,
     accountId: String?,
     serverId: String?,
     snapshot: RaftMobilePlacesSnapshot?,
-    previousConfirmedServerBarCount: Int?,
-    maxCount: Int = AppShellPhoneMaxPlaceTabs,
-): Int? {
-    if (snapshot == null) return previousConfirmedServerBarCount
-    if (!snapshot.serverSupportsMobileBarCount) return null
-    if (snapshot.mobileBarCount != snapshot.confirmedMobileBarCount) return previousConfirmedServerBarCount
-    syncLocalMobilePhoneTabCountFromServer(
-        tabCountStore = tabCountStore,
-        accountId = accountId,
-        serverId = serverId,
-        serverBarCount = snapshot.confirmedMobileBarCount,
-        previousServerBarCount = previousConfirmedServerBarCount,
-        serverSupportsBarCount = true,
-        maxCount = maxCount,
-    )
-    return snapshot.confirmedMobileBarCount
+) {
+    if (snapshot == null) return
+    if (!snapshot.serverSupportsMobileBarCount) return
+    if (accountId.isNullOrBlank() || serverId.isNullOrBlank()) return
+    if (snapshot.mobileBarCount != snapshot.confirmedMobileBarCount) return
+
+    val record = tabCountStore.record(accountId, serverId)
+    val storedCount = record?.count
+    val syncedVersion = record?.syncedVersion
+    val version = snapshot.mobilePlacesVersion
+    val confirmedBarCount = snapshot.confirmedMobileBarCount
+
+    if (syncedVersion != null && version < syncedVersion) return
+
+    if (confirmedBarCount != null) {
+        if (syncedVersion == null || version > syncedVersion || storedCount != confirmedBarCount) {
+            tabCountStore.syncFromServer(
+                accountId = accountId,
+                serverId = serverId,
+                count = confirmedBarCount,
+                syncedVersion = version,
+            )
+        }
+    } else {
+        when {
+            syncedVersion == null -> {
+                tabCountStore.syncFromServer(
+                    accountId = accountId,
+                    serverId = serverId,
+                    count = storedCount,
+                    syncedVersion = version,
+                )
+            }
+            version > syncedVersion -> {
+                tabCountStore.syncFromServer(
+                    accountId = accountId,
+                    serverId = serverId,
+                    count = null,
+                    syncedVersion = version,
+                )
+            }
+            else -> Unit
+        }
+    }
+}
+
+/**
+ * Decides the `mobileBarCount` wire patch field for an Edit navigation bar commit so a lower-cap
+ * device (e.g. iPhone capped at `4`) NEVER clobbers a higher stored count (e.g. `5` set on Android):
+ * - Explicit displayed-count change (`nextDisplayedCount != previousDisplayedCount`, e.g. `−`
+ *   shrinking `4 -> 3` or `+` growing under cap `3 -> 4` / `4 -> 5`): writes `Set(nextDisplayedCount)`.
+ * - Displayed count unchanged (`nextDisplayedCount == previousDisplayedCount`, e.g. drag reorder or
+ *   `+` displacing the last tab at a full 4-slot cap):
+ *   - If the server already holds a count `>= platformMaxCount` (e.g. `5` on a 4-cap device) or
+ *     already matches `nextDisplayedCount`: sends [MobilePlacesPatchField.Unchanged].
+ *   - If on a `#17449+` server with `currentServerBarCount == null` while a pre-migration local
+ *     count differs from default (`4`): sends `Set(nextDisplayedCount)` so the version bump does
+ *     not misclassify the server's `null` as a remote reset.
+ *   - Otherwise sends [MobilePlacesPatchField.Unchanged].
+ */
+internal fun resolveMobileBarCountPatchForEdit(
+    previousDisplayedCount: Int,
+    nextDisplayedCount: Int,
+    platformMaxCount: Int,
+    currentServerBarCount: Int?,
+    serverSupportsMobileBarCount: Boolean,
+): MobilePlacesPatchField<Int?> {
+    val clampedNext = clampWireRaftMobileBarCount(nextDisplayedCount)
+    if (nextDisplayedCount != previousDisplayedCount) {
+        return MobilePlacesPatchField.Set(clampedNext)
+    }
+    if (!serverSupportsMobileBarCount) {
+        return MobilePlacesPatchField.Unchanged
+    }
+    if (currentServerBarCount != null) {
+        if (currentServerBarCount >= platformMaxCount || currentServerBarCount == clampedNext) {
+            return MobilePlacesPatchField.Unchanged
+        }
+        return MobilePlacesPatchField.Set(clampedNext)
+    }
+    return if (clampedNext != AppShellPhoneDefaultPlaceTabs) {
+        MobilePlacesPatchField.Set(clampedNext)
+    } else {
+        MobilePlacesPatchField.Unchanged
+    }
+}
+
+/**
+ * Commits an Edit navigation bar change atomically (`mobilePlaces` + conditional `mobileBarCount`):
+ * - Uses [resolveMobileBarCountPatchForEdit] so list-only reorders and full-cap `+` / drag
+ *   displacements on a 4-cap device send `mobileBarCount = Unchanged` and preserve any higher
+ *   stored server count (`5`).
+ * - Launches `store.saveOrder` with [CoroutineStart.UNDISPATCHED] so optimistic snapshot state
+ *   updates synchronously before suspension; on pre-`#17449` servers (or before a snapshot loads),
+ *   updates [tabCountStore] locally whenever `barCountPatch` sets a new count.
+ */
+internal fun commitMobilePlacesEdit(
+    serverId: String,
+    accountId: String?,
+    visibleOrder: List<String>,
+    nextDisplayedTabBarCount: Int,
+    maxTabBarCount: Int,
+    store: SharedMobileRailPlacesStore,
+    tabCountStore: MobilePhoneTabCountStore,
+    scope: CoroutineScope,
+    log: (String) -> Unit = {},
+): MobilePlacesPatchField<Int?> {
+    val snapshot = store.state.value.byServer[serverId]?.snapshot
+    val supportedSnapshot = snapshot?.takeIf { it.serverSupportsMobileBarCount }
+    val serverSupportsBarCount = supportedSnapshot != null
+    val currentServerBarCount = supportedSnapshot?.mobileBarCount
+    val localDisplayedCount =
+        tabCountStore.tabCount(
+            accountId = accountId,
+            serverId = serverId,
+            defaultCount = AppShellPhoneDefaultPlaceTabs,
+            maxCount = maxTabBarCount,
+        )
+    val previousDisplayedCount =
+        resolveEffectiveMobilePhoneTabCount(
+            serverBarCount = currentServerBarCount,
+            localTabCount = localDisplayedCount,
+            maxCount = maxTabBarCount,
+        )
+    val barCountPatch =
+        resolveMobileBarCountPatchForEdit(
+            previousDisplayedCount = previousDisplayedCount,
+            nextDisplayedCount = nextDisplayedTabBarCount,
+            platformMaxCount = maxTabBarCount,
+            currentServerBarCount = currentServerBarCount,
+            serverSupportsMobileBarCount = serverSupportsBarCount,
+        )
+    val barCountLog =
+        when (barCountPatch) {
+            MobilePlacesPatchField.Unchanged -> "unchanged"
+            is MobilePlacesPatchField.Set -> barCountPatch.value?.toString() ?: "null"
+        }
+    log("app_shell_mobile_places_edit_save serverId=$serverId count=${visibleOrder.size} barCount=$barCountLog")
+    if (!serverSupportsBarCount && barCountPatch is MobilePlacesPatchField.Set) {
+        val nextCount = barCountPatch.value
+        if (nextCount != null) {
+            tabCountStore.setTabCount(
+                accountId = accountId,
+                serverId = serverId,
+                count = nextCount,
+            )
+        } else {
+            tabCountStore.resetServer(accountId = accountId, serverId = serverId)
+        }
+    }
+    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        store.saveOrder(
+            serverId = serverId,
+            keys = visibleOrder,
+            mobileBarCount = barCountPatch,
+        )
+    }
+    return barCountPatch
 }
 
 /** Number of columns in the phone Server popover's overflow places grid (4-column grid; Settings lives in action rows). */
@@ -538,7 +735,7 @@ internal fun appShellDynamicPhoneTabKeys(
             appsEnabled = appsEnabled,
         )
             .mapNotNull { place -> raftShellTabKeyForMobilePlace(place.key) }
-            .take(maxPlaceTabs.coerceIn(AppShellPhoneMinPlaceTabs, AppShellPhoneMaxPlaceTabs))
+            .take(maxPlaceTabs.coerceIn(AppShellPhoneMinPlaceTabs, RaftMobileBarCountWireMax))
             .ifEmpty { listOf(RaftAppDestination.Chat.id) }
     return placeTabs + AppShellServerTabKey
 }
@@ -782,6 +979,7 @@ internal data class AppShellMobilePlacesShellState(
     val artifactsEnabled: Boolean,
     val activePhoneTabKeys: List<String>,
     val placeTabCount: Int = AppShellPhoneDefaultPlaceTabs,
+    val maxPlaceTabs: Int = AppShellPhoneMaxPlaceTabs,
     val appPlacesByKey: Map<String, RaftRailPlaceApp> = emptyMap(),
     val resolveAppIconUrl: (String?) -> String? = { it },
 )
@@ -795,6 +993,7 @@ internal fun rememberAppShellMobilePlacesShellState(
     flagRevision: Long,
 ): AppShellMobilePlacesShellState {
     val isDesktopHost = remember { raftPlatformIsDesktop() }
+    val maxPlaceTabs = remember { appShellPhoneMaxPlaceTabs() }
     val enabled =
         remember(sharedStores.serverFeatureFlags, readyServerId, flagRevision, isDesktopHost) {
             appShellTabBarPlacesEnabled(sharedStores.serverFeatureFlags, readyServerId, isDesktop = isDesktopHost)
@@ -809,12 +1008,12 @@ internal fun rememberAppShellMobilePlacesShellState(
     val tabCountMap by sharedStores.mobilePhoneTabCountStore.state.collectAsState()
     val accountId = readySession?.user?.id
     val localPlaceTabCount =
-        remember(tabCountMap, accountId, readyServerId) {
+        remember(tabCountMap, accountId, readyServerId, maxPlaceTabs) {
             sharedStores.mobilePhoneTabCountStore.tabCount(
                 accountId = accountId,
                 serverId = readyServerId,
                 defaultCount = AppShellPhoneDefaultPlaceTabs,
-                maxCount = AppShellPhoneMaxPlaceTabs,
+                maxCount = maxPlaceTabs,
             )
         }
     val activeSnapshot = if (enabled) stateValue.activeSnapshot else null
@@ -822,33 +1021,30 @@ internal fun rememberAppShellMobilePlacesShellState(
     val serverSupportsBarCount = supportedSnapshot != null
     val serverBarCount = supportedSnapshot?.mobileBarCount
     val confirmedServerBarCount = supportedSnapshot?.confirmedMobileBarCount
-    var previousConfirmedServerBarCount by remember(accountId, readyServerId) { mutableStateOf<Int?>(null) }
+    val snapshotVersion = activeSnapshot?.mobilePlacesVersion
     LaunchedEffect(
         enabled,
         accountId,
         readyServerId,
-        activeSnapshot != null,
+        snapshotVersion,
         serverSupportsBarCount,
         confirmedServerBarCount,
         serverBarCount,
     ) {
         if (!enabled || activeSnapshot == null) return@LaunchedEffect
-        previousConfirmedServerBarCount =
-            reconcileLocalMobilePhoneTabCountFromSnapshot(
-                tabCountStore = sharedStores.mobilePhoneTabCountStore,
-                accountId = accountId,
-                serverId = readyServerId,
-                snapshot = activeSnapshot,
-                previousConfirmedServerBarCount = previousConfirmedServerBarCount,
-                maxCount = AppShellPhoneMaxPlaceTabs,
-            )
+        reconcileLocalMobilePhoneTabCountFromSnapshot(
+            tabCountStore = sharedStores.mobilePhoneTabCountStore,
+            accountId = accountId,
+            serverId = readyServerId,
+            snapshot = activeSnapshot,
+        )
     }
     val placeTabCount =
-        remember(serverBarCount, localPlaceTabCount) {
+        remember(serverBarCount, localPlaceTabCount, maxPlaceTabs) {
             resolveEffectiveMobilePhoneTabCount(
                 serverBarCount = serverBarCount,
                 localTabCount = localPlaceTabCount,
-                maxCount = AppShellPhoneMaxPlaceTabs,
+                maxCount = maxPlaceTabs,
             )
         }
     val role =
@@ -901,6 +1097,7 @@ internal fun rememberAppShellMobilePlacesShellState(
         artifactsEnabled = artifactsEnabled,
         activePhoneTabKeys = activePhoneTabKeys,
         placeTabCount = placeTabCount,
+        maxPlaceTabs = maxPlaceTabs,
         appPlacesByKey = appPlacesByKey,
         resolveAppIconUrl = resolveAppIconUrl,
     )
