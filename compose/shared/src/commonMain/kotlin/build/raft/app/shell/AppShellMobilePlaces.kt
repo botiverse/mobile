@@ -64,6 +64,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 
+/** Minimum number of dynamic place tabs placed before the fixed Server tab on both Android and iOS (1 + 1 = 2). */
+internal const val AppShellPhoneMinPlaceTabs: Int = 1
+
 /** Default number of dynamic place tabs placed before the fixed Server tab on both Android and iOS (4 + 1 = 5). */
 internal const val AppShellPhoneDefaultPlaceTabs: Int = 4
 
@@ -102,8 +105,10 @@ internal fun decodeMobilePhoneTabCount(raw: String?): Int? {
 
 /**
  * Local per-account × per-server phone bottom-bar place tab count store:
- * both Android and iOS default to [AppShellPhoneDefaultPlaceTabs] (4 places + Server = 5 tabs),
- * while Android users may manually add a 5th place tab (5 + Server = 6 tabs) persisted locally
+ * both Android and iOS default to [AppShellPhoneDefaultPlaceTabs] (4 places + Server = 5 tabs)
+ * and allow shrinking down to [AppShellPhoneMinPlaceTabs] (1 place + Server = 2 tabs) without
+ * auto-backfilling from the More grid; Android also allows manually expanding to
+ * [AppShellAndroidPhoneMaxPlaceTabs] (5 + Server = 6 tabs). Persisted locally per account × server
  * without changing the server's flat `mobilePlaces` wire contract.
  */
 internal class MobilePhoneTabCountStore(
@@ -131,12 +136,11 @@ internal class MobilePhoneTabCountStore(
         defaultCount: Int = AppShellPhoneDefaultPlaceTabs,
         maxCount: Int = appShellPhoneMaxPlaceTabs(),
     ): Int {
-        val clampedMax = maxCount.coerceAtLeast(1)
-        val clampedDefault = defaultCount.coerceIn(1, clampedMax)
-        if (clampedMax <= clampedDefault) return clampedDefault
+        val clampedMax = maxCount.coerceAtLeast(AppShellPhoneMinPlaceTabs)
+        val clampedDefault = defaultCount.coerceIn(AppShellPhoneMinPlaceTabs, clampedMax)
         val scope = scopeOrNull(accountId, serverId) ?: return clampedDefault
         val stored = synchronized(lock) { ensureLoadedLocked(scope) }
-        return stored?.coerceIn(clampedDefault, clampedMax) ?: clampedDefault
+        return stored?.coerceIn(AppShellPhoneMinPlaceTabs, clampedMax) ?: clampedDefault
     }
 
     fun setTabCount(
@@ -146,9 +150,9 @@ internal class MobilePhoneTabCountStore(
         defaultCount: Int = AppShellPhoneDefaultPlaceTabs,
         maxCount: Int = appShellPhoneMaxPlaceTabs(),
     ) {
-        val clampedMax = maxCount.coerceAtLeast(1)
-        val clampedDefault = defaultCount.coerceIn(1, clampedMax)
-        val clamped = count.coerceIn(clampedDefault, clampedMax)
+        val clampedMax = maxCount.coerceAtLeast(AppShellPhoneMinPlaceTabs)
+        val clampedDefault = defaultCount.coerceIn(AppShellPhoneMinPlaceTabs, clampedMax)
+        val clamped = count.coerceIn(AppShellPhoneMinPlaceTabs, clampedMax)
         val scope = scopeOrNull(accountId, serverId) ?: return
         synchronized(lock) {
             loadedScopes += scope
@@ -229,8 +233,8 @@ internal class MobilePhoneTabCountStore(
     }
 }
 
-/** Number of columns in the phone Server popover's More grid (matches the 5-tab bottom bar density). */
-internal const val AppShellPhoneMoreGridColumns: Int = 5
+/** Number of columns in the phone Server popover's overflow places grid (4-column grid; Settings lives in action rows). */
+internal const val AppShellPhoneMoreGridColumns: Int = 4
 
 /**
  * Whether per-server phone & native tablet/foldable navigation places are enabled for [serverId]
@@ -420,11 +424,11 @@ internal fun raftServerMenuEntryForMobilePlace(placeId: String): RaftServerMenuE
     }
 
 /**
- * Server popover destination entries when `tab_bar_places_v0` is ON:
+ * Server popover destination grid entries when `tab_bar_places_v0` is ON (Kirby v9 #415):
  * - On wide layouts (`wide == true`), returns empty (matches existing rail rule).
- * - On phones, lists every visible built-in place NOT currently on [phoneTabKeys] (in
- *   [mobilePlaces] order — including `Home`, `Activity`, `Tasks`, `Search` if moved off the bar!),
- *   followed by [RaftServerMenuEntry.Settings].
+ * - On phones, lists ONLY the visible built-in places NOT currently on [phoneTabKeys] (in
+ *   [mobilePlaces] order — including `Home`, `Activity`, `Tasks`, `Search` if moved off the bar).
+ *   `Settings` lives in the popover's action rows above the grid, never inside the places grid.
  */
 internal fun appShellMobileServerMenuEntries(
     mobilePlaces: List<RaftRailPlace>?,
@@ -435,15 +439,13 @@ internal fun appShellMobileServerMenuEntries(
 ): List<RaftServerMenuEntry> {
     if (wide) return emptyList()
     val onBarPlaceIds = phoneTabKeys.mapNotNull(::raftMobilePlaceKeyForShellTab).toSet()
-    val overflowPlaces =
-        appShellVisibleMobileBuiltInPlaceIds(
-            mobilePlaces = mobilePlaces,
-            artifactsEnabled = artifacts,
-            isGuest = guest,
-        )
-            .filter { it !in onBarPlaceIds }
-            .mapNotNull(::raftServerMenuEntryForMobilePlace)
-    return overflowPlaces + RaftServerMenuEntry.Settings
+    return appShellVisibleMobileBuiltInPlaceIds(
+        mobilePlaces = mobilePlaces,
+        artifactsEnabled = artifacts,
+        isGuest = guest,
+    )
+        .filter { it !in onBarPlaceIds }
+        .mapNotNull(::raftServerMenuEntryForMobilePlace)
 }
 
 /**
@@ -681,7 +683,7 @@ internal fun appShellResolvedRailTabReorder(
     )
 }
 
-/** Resolves server popover entries (overflow mobile places + Settings when flag ON, legacy list when OFF). */
+/** Resolves server popover grid entries (overflow mobile places when flag ON, legacy list with Settings when OFF). */
 internal fun appShellResolvedServerMenuEntries(
     tabBarPlacesEnabled: Boolean,
     defaultEntries: List<RaftServerMenuEntry>,
