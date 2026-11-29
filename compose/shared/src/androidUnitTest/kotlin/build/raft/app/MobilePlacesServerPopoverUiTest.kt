@@ -1530,9 +1530,10 @@ class MobilePlacesServerPopoverUiTest {
                             maxCount = AppShellPhoneMaxPlaceTabs,
                         )
                     }
-                val serverSupportsBarCount = activeSnapshot?.serverSupportsMobileBarCount == true
-                val serverBarCount = if (serverSupportsBarCount) activeSnapshot?.mobileBarCount else null
-                val confirmedServerBarCount = if (serverSupportsBarCount) activeSnapshot?.confirmedMobileBarCount else null
+                val supportedSnapshot = activeSnapshot?.takeIf { it.serverSupportsMobileBarCount }
+                val serverSupportsBarCount = supportedSnapshot != null
+                val serverBarCount = supportedSnapshot?.mobileBarCount
+                val confirmedServerBarCount = supportedSnapshot?.confirmedMobileBarCount
                 var previousConfirmed by remember { mutableStateOf<Int?>(null) }
                 LaunchedEffect(activeSnapshot != null, serverSupportsBarCount, confirmedServerBarCount, serverBarCount) {
                     if (activeSnapshot == null) return@LaunchedEffect
@@ -1655,7 +1656,7 @@ class MobilePlacesServerPopoverUiTest {
             assertEquals(3, observedSnapshot?.mobilePlacesVersion)
             assertEquals(1, tabCountStore.tabCount("acc-1", "s1", maxCount = 4))
             assertEquals(
-                listOf(
+                listOf<MobilePlacesPatchField<Int?>>(
                     MobilePlacesPatchField.Set(3),
                     MobilePlacesPatchField.Set(2),
                     MobilePlacesPatchField.Set(1),

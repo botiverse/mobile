@@ -818,9 +818,10 @@ internal fun rememberAppShellMobilePlacesShellState(
             )
         }
     val activeSnapshot = if (enabled) stateValue.activeSnapshot else null
-    val serverSupportsBarCount = activeSnapshot?.serverSupportsMobileBarCount == true
-    val serverBarCount = if (serverSupportsBarCount) activeSnapshot?.mobileBarCount else null
-    val confirmedServerBarCount = if (serverSupportsBarCount) activeSnapshot?.confirmedMobileBarCount else null
+    val supportedSnapshot = activeSnapshot?.takeIf { it.serverSupportsMobileBarCount }
+    val serverSupportsBarCount = supportedSnapshot != null
+    val serverBarCount = supportedSnapshot?.mobileBarCount
+    val confirmedServerBarCount = supportedSnapshot?.confirmedMobileBarCount
     var previousConfirmedServerBarCount by remember(accountId, readyServerId) { mutableStateOf<Int?>(null) }
     LaunchedEffect(
         enabled,
