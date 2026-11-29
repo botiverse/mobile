@@ -11,6 +11,7 @@ import build.raft.app.data.BundledRuntimeCatalog
 import build.raft.app.data.RaftRuntimeCatalogNames
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.SharedServerRuntimeCatalogRepository
+import build.raft.app.data.bundledRuntimeEntry
 import build.raft.app.data.followServerRuntimeCatalog
 import build.raft.app.data.MobileRuntimeForms
 import build.raft.app.data.RuntimeCatalogEntry
@@ -124,7 +125,7 @@ internal fun runtimePickerRows(
 
 /** The entry that names [runtimeId]: [catalog] (the server's, its cache, or the bundled table), else the bundled table. */
 private fun ServerRuntimeCatalog.namingEntry(runtimeId: String): RuntimeCatalogEntry? =
-    entry(runtimeId) ?: BundledRuntimeCatalog.entry(runtimeId)
+    entry(runtimeId) ?: bundledRuntimeEntry(runtimeId)
 
 /**
  * Whether this app can set up [row]'s runtime: a form it knows in the naming entry; a runtime no
@@ -201,7 +202,7 @@ private fun catalogPickerRows(
                 listed
             } else {
                 // Rule 5: absent from the catalog (turned off) but this agent still runs it.
-                val fallback = BundledRuntimeCatalog.entry(current) ?: RuntimeCatalogEntry(id = current, displayName = current, forms = emptyList())
+                val fallback = bundledRuntimeEntry(current) ?: RuntimeCatalogEntry(id = current, displayName = current, forms = emptyList())
                 listOf(fallback) + listed
             }
         }

@@ -571,7 +571,7 @@ internal fun MembersAgentRuntimeConfigSection(
             canonicalRuntimeId?.let { id ->
                 runtimeDeprecatedForAgent(id, agentRuntimeOptions, runtimeCatalogServerId) { rt ->
                     val normalized = rt.trim()
-                    (runtimeCatalog?.entry(normalized) ?: build.raft.app.data.BundledRuntimeCatalog.entry(normalized))?.deprecated == true
+                    (runtimeCatalog?.entry(normalized) ?: build.raft.app.data.bundledRuntimeEntry(normalized))?.deprecated == true
                 }
             }
         val liveActivityStatus =

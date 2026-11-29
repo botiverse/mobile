@@ -5,6 +5,7 @@ import build.raft.app.data.ExistingAgentRuntimeOptions
 import build.raft.app.data.RuntimeCatalogSource
 import build.raft.app.data.SharedCreateAgentRuntimeCatalog
 import build.raft.app.data.SharedCreateAgentRuntimeOption
+import build.raft.app.data.bundledRuntimeEntry
 import build.raft.app.data.createAgentRuntimeForOptions
 import build.raft.app.data.runtimeDeprecatedForAgent
 import kotlin.test.Test
@@ -47,6 +48,29 @@ class RuntimeServerVerdictTest {
             runtimePickerRows(BundledRuntimeCatalog, listOf("claude", "codex", "antigravity"), selectedRuntimeId = "claude", showAll = true, options = rows)
         assertTrue(picker.rows.none { it.id == "antigravity" }, "rows=${picker.rows.map { it.id }}")
         assertFalse("antigravity" in BundledRuntimeCatalog.creatableRuntimeIds(options = rows))
+    }
+
+    @Test
+    fun bottegaFailsClosedInBundledCatalogButAdmitsWhenServerOffersItAndGrandfathersCurrent() {
+        // Flag-gated default-off: BundledRuntimeCatalog omits bottega until server catalog/options admit it.
+        assertTrue(BundledRuntimeCatalog.entry("bottega") == null)
+        val offlineCreate = runtimePickerRows(BundledRuntimeCatalog, listOf("claude", "bottega"), selectedRuntimeId = "claude", showAll = true)
+        assertTrue(offlineCreate.rows.none { it.id == "bottega" }, "rows=${offlineCreate.rows.map { it.id }}")
+
+        // Server runtime-options admits bottega -> resolves bundled display name & form v2.
+        val admittedRows = newAgentRows(installed = setOf("claude", "bottega"), extra = listOf(newRow("bottega", installed = true)))
+        val admitted = runtimePickerRows(BundledRuntimeCatalog, listOf("claude", "bottega"), selectedRuntimeId = "claude", showAll = false, options = admittedRows)
+        val bottega = admitted.rows.single { it.id == "bottega" }
+        assertEquals("Bottega", bottega.name)
+        assertEquals(RuntimePickerGroup.Ready, bottega.group)
+        assertTrue(bottega.enabled)
+        assertTrue("bottega" in BundledRuntimeCatalog.creatableRuntimeIds(options = admittedRows))
+
+        // Grandfathered existing agent still resolves "Bottega" even when bundled catalog omits it.
+        val grandfathered = runtimePickerRows(BundledRuntimeCatalog, listOf("claude"), selectedRuntimeId = "bottega", showAll = false, currentRuntimeId = "bottega")
+        assertEquals("Bottega", grandfathered.rows.first().name)
+        assertEquals(RuntimePickerGroup.Current, grandfathered.rows.first().group)
+        assertEquals(true, bundledRuntimeEntry("bottega")?.oarOnly)
     }
 
     @Test
