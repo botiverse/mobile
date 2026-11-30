@@ -19,10 +19,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,20 +35,31 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftDialogFooter
 import build.raft.app.RaftDialogPresentation
+import build.raft.app.RaftLogLevel
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.RaftUnifiedDialog
 import build.raft.app.ThreadLaunchConversationIdentity
 import build.raft.app.buildThreadLaunchConversationIdentity
+import build.raft.app.compat.pager.Pager
 import build.raft.app.currentRaftDateTimeContext
 import build.raft.app.components.RaftUiBanner
 import build.raft.app.components.RaftUiBannerSize
 import build.raft.app.components.RaftUiBannerStatus
 import build.raft.app.data.ArchivedNameCollision
+import build.raft.app.data.CreateChannelRequest
+import build.raft.app.data.CreateChannelResult
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
+import build.raft.app.data.ExternalInviteAnswer
+import build.raft.app.data.ExternalInvitesApi
 import build.raft.app.data.HomeChannelRow
+import build.raft.app.data.InviteConnectableServer
+import build.raft.app.data.RaftNetworkClient
+import build.raft.app.data.RaftSharedStoreRegistry
+import build.raft.app.data.SendExternalInvitesResult
+import build.raft.app.data.ServerConnectOutcome
 import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedHomeIntent
 import build.raft.app.data.SharedHomeState
@@ -53,11 +67,13 @@ import build.raft.app.data.SharedHomeStore
 import build.raft.app.data.SharedServerMembersEntry
 import build.raft.app.data.SharedServerMembersLoadStatus
 import build.raft.app.data.SharedServerMembersStore
+import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.archivedNameCollisionOrNull
 import build.raft.app.data.isActionCardExpiredRefusal
 import build.raft.app.data.isGuestServerRole
 import build.raft.app.data.markedExpired
+import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.members.RaftMemberAvatar
 import build.raft.app.members.RaftMemberAvatarIdentity
 import build.raft.app.members.RaftMemberPickerKey
@@ -66,11 +82,26 @@ import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
+import build.raft.app.model.ServerSummary
 import build.raft.app.raftArgbHex
+import build.raft.app.raftLogger
 import build.raft.app.resources.*
+import build.raft.app.CreateExternalChannelDataSource
+import build.raft.app.CreateExternalChannelEffect
+import build.raft.app.CreateExternalChannelIntent
+import build.raft.app.CreateExternalChannelStore
+import build.raft.app.ExternalInvitesEffect
+import build.raft.app.externalChannelCreateAccess
+import build.raft.app.get
+import build.raft.app.postExternalInviteToasts
+import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.settings.SharedCreateChannelDialog
 import build.raft.app.settings.SharedCreateChannelVisibility
 import build.raft.app.settings.buildAppShellThreadPayload
+import build.raft.app.settings.externalSlotUpgradeContext
+import build.raft.app.settings.openRaftUpgradeDialog
+import build.raft.app.settings.openSettingsBillingPage
+import build.raft.app.settings.settingsBillingOffersUpgrade
 import build.raft.app.toThreadLaunchConversationIdentity
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
@@ -376,6 +407,111 @@ internal fun ThreadAddMembersActionDialog(
     }
 }
 
+/** Server metadata resolved for the `channel:create` action card dialog's External channel flow. */
+internal data class ThreadCreateChannelServerMeta(
+    val serverId: String?,
+    val serverName: String,
+    val serverRole: String?,
+    val viewerEmail: String?,
+)
+
+internal fun resolveThreadCreateChannelServerMeta(
+    currentServerId: String?,
+    homeServer: ServerSummary?,
+    session: StoredAuthSession?,
+): ThreadCreateChannelServerMeta {
+    val cleanServerId = currentServerId?.trim()?.takeIf { it.isNotEmpty() }
+    val matchedHomeServer = homeServer?.takeIf { cleanServerId == null || it.id.value == cleanServerId }
+    val targetSessionServerId = cleanServerId ?: session?.currentServerId
+    val sessionServer =
+        if (targetSessionServerId != null) {
+            session?.servers?.firstOrNull { it.id == targetSessionServerId }
+        } else {
+            null
+        }
+    return ThreadCreateChannelServerMeta(
+        serverId = matchedHomeServer?.id?.value ?: sessionServer?.id ?: cleanServerId,
+        serverName = matchedHomeServer?.name?.takeIf { it.isNotBlank() } ?: sessionServer?.name.orEmpty(),
+        serverRole = matchedHomeServer?.role ?: sessionServer?.role,
+        viewerEmail = session?.user?.email?.trim()?.takeIf { it.isNotEmpty() },
+    )
+}
+
+/**
+ * Decorates a [CreateExternalChannelDataSource] for the `channel:create` action card:
+ * injects `actionCardMessageId` + `actionCardConfirmationVersion`, sanitizes member IDs, and
+ * fires [onChannelCreated] immediately when `POST /channels` succeeds (before external invites
+ * or server connections run, matching web `CreateChannelDialog.tsx` `commitExternal`).
+ */
+internal class ThreadActionCardCreateExternalChannelDataSource(
+    private val delegate: CreateExternalChannelDataSource,
+    private val messageId: String,
+    private val confirmationVersion: Int?,
+    private val createChannel: suspend (CreateChannelRequest) -> DataResult<CreateChannelResult> = delegate::create,
+    private val onChannelCreated: (HomeChannelRow, String) -> Unit = { _, _ -> },
+) : CreateExternalChannelDataSource {
+    override suspend fun freeLimitReached(): Boolean? = delegate.freeLimitReached()
+
+    override suspend fun ownServers(): List<InviteConnectableServer>? = delegate.ownServers()
+
+    override suspend fun previewForNewChannel(emails: List<String>) = delegate.previewForNewChannel(emails)
+
+    override suspend fun create(request: CreateChannelRequest): DataResult<CreateChannelResult> {
+        val decorated =
+            request.copy(
+                agentMemberIds = request.agentMemberIds.cleanActionCardIds(),
+                userMemberIds = request.userMemberIds.cleanActionCardIds(),
+                actionCardMessageId = messageId,
+                actionCardConfirmationVersion = confirmationVersion,
+            )
+        val result = createChannel(decorated)
+        if (result is DataResult.Content) {
+            onChannelCreated(result.data.channel, decorated.name)
+        }
+        return result
+    }
+
+    override suspend fun send(
+        channelId: ChannelId,
+        emails: List<String>,
+        connectMemberEmails: List<String>,
+    ): DataResult<ExternalInviteAnswer<SendExternalInvitesResult>> =
+        delegate.send(channelId, emails, connectMemberEmails)
+
+    override suspend fun connect(
+        channelId: ChannelId,
+        serverIds: List<String>,
+    ): DataResult<ExternalInviteAnswer<List<ServerConnectOutcome>>> =
+        delegate.connect(channelId, serverIds)
+}
+
+private class NetworkExternalInviteCreateDelegate(
+    private val networkClient: RaftNetworkClient,
+    private val createChannel: suspend (CreateChannelRequest) -> DataResult<CreateChannelResult>,
+    private val logger: (String) -> Unit = {},
+) : CreateExternalChannelDataSource {
+    private val api get() = ExternalInvitesApi(networkClient) { logger("create_external_channel $it") }
+
+    override suspend fun freeLimitReached(): Boolean? =
+        ((api.externalAvailability() as? DataResult.Content)?.data as? ExternalInviteAnswer.Ok)?.value?.freeLimitReached
+
+    override suspend fun ownServers(): List<InviteConnectableServer>? =
+        ((api.ownConnectableServers() as? DataResult.Content)?.data as? ExternalInviteAnswer.Ok)?.value?.servers
+
+    override suspend fun previewForNewChannel(emails: List<String>) = api.previewForNewChannel(emails)
+
+    override suspend fun create(request: CreateChannelRequest): DataResult<CreateChannelResult> = createChannel(request)
+
+    override suspend fun send(
+        channelId: ChannelId,
+        emails: List<String>,
+        connectMemberEmails: List<String>,
+    ) = api.send(channelId, emails, makePrivate = false, connectInviteMemberEmails = connectMemberEmails)
+
+    override suspend fun connect(channelId: ChannelId, serverIds: List<String>) =
+        api.connectOwnServers(channelId, serverIds, makePrivate = false)
+}
+
 @Composable
 internal fun ThreadChannelActionDialogsHost(
     dialogStates: ThreadChannelActionDialogStates,
@@ -392,6 +528,11 @@ internal fun ThreadChannelActionDialogsHost(
     coroutineScope: CoroutineScope,
     onOpenThreadPayload: (RaftThreadScreenPayload) -> Unit,
     routeAuthRequired: (DataResult.NoPermission) -> Boolean,
+    pager: Pager? = null,
+    externalDataSourceFactory: ((
+        state: ThreadCreateChannelActionDialogState,
+        onChannelCreated: (HomeChannelRow, String) -> Unit,
+    ) -> CreateExternalChannelDataSource)? = null,
 ) {
     val bridge = data.bridge
     val dataSource = data.dataSource
@@ -439,7 +580,198 @@ internal fun ThreadChannelActionDialogsHost(
                 serverMembersStore?.refreshMembers(cleanServerId, DataRequestPriority.Visible)
             }
         }
+        val homeContent = sharedHomeState.content as? SharedHomeContentState.Content
+        val homeServerNow = homeContent?.snapshot?.server?.takeIf { cleanServerId == null || it.id == cleanServerId }
+        var homeServerLast by remember(state.messageId) { mutableStateOf(homeServerNow) }
+        if (homeServerNow != null && homeServerNow != homeServerLast) {
+            SideEffect { homeServerLast = homeServerNow }
+        }
+        val storedSession by
+            produceState<StoredAuthSession?>(homeContent?.session, data.authStore, state.messageId) {
+                value = runCatchingPreservingCancellation { data.authStore.readSession() }.getOrNull() ?: value
+            }
+        val serverMeta =
+            resolveThreadCreateChannelServerMeta(
+                currentServerId = currentServerId,
+                homeServer = homeServerNow ?: homeServerLast,
+                session = storedSession ?: homeContent?.session,
+            )
+        val latestState by rememberUpdatedState(state)
+        val latestOnExternalChannelCreated by
+            rememberUpdatedState<(HomeChannelRow, String) -> Unit> { channel, fallbackName ->
+                val current = latestState
+                sharedHomeStore?.dispatch(SharedHomeIntent.ChannelCreated(channel))
+                sharedHomeStore?.dispatch(SharedHomeIntent.Refresh)
+                pendingActionCardIds.value = pendingActionCardIds.value + current.messageId
+                coroutineScope.launch {
+                    try {
+                        when (
+                            val marked =
+                                dataSource.markChannelCreateActionCardExecuted(
+                                    messageId = current.messageId,
+                                    card = current.card,
+                                    channel = channel,
+                                    fallbackName = fallbackName,
+                                )
+                        ) {
+                            is DataResult.Content ->
+                                threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(current.messageId, marked.data))
+                            is DataResult.NoPermission ->
+                                if (!routeAuthRequired(marked)) {
+                                    bridge.logWarn("action_card_external_channel_mark_executed_denied messageId=${current.messageId}")
+                                }
+                            is DataResult.Error ->
+                                bridge.logWarn("action_card_external_channel_mark_executed_failed messageId=${current.messageId} code=${marked.error.code}")
+                            is DataResult.Empty ->
+                                bridge.logWarn("action_card_external_channel_mark_executed_empty messageId=${current.messageId}")
+                        }
+                    } finally {
+                        pendingActionCardIds.value = pendingActionCardIds.value - current.messageId
+                    }
+                }
+            }
+        val createExternalStoreForOpening =
+            remember(state.messageId, serverMeta.serverId, externalDataSourceFactory) {
+                val onCreated: (HomeChannelRow, String) -> Unit = { channel, fallbackName ->
+                    latestOnExternalChannelCreated(channel, fallbackName)
+                }
+                val externalDataSource =
+                    externalDataSourceFactory?.invoke(state, onCreated)
+                        ?: run {
+                            val networkClient = RaftSharedStoreRegistry.get(bridge).networkClient(data.storeScope)
+                            val logger = raftLogger("SlockCreateExternalChannel", "create_external_channel", RaftLogLevel.Warn)
+                            ThreadActionCardCreateExternalChannelDataSource(
+                                delegate =
+                                    NetworkExternalInviteCreateDelegate(
+                                        networkClient = networkClient,
+                                        createChannel = dataSource::createChannel,
+                                        logger = logger,
+                                    ),
+                                messageId = state.messageId,
+                                confirmationVersion = state.card.confirmationVersion,
+                                createChannel = dataSource::createChannel,
+                                onChannelCreated = onCreated,
+                            )
+                        }
+                CreateExternalChannelStore(coroutineScope, externalDataSource)
+            }
+        val createExternalStoreState by createExternalStoreForOpening.state.collectAsState()
+        LaunchedEffect(createExternalStoreForOpening, serverMeta.viewerEmail) {
+            createExternalStoreForOpening.dispatch(CreateExternalChannelIntent.SetOwnEmail(serverMeta.viewerEmail))
+        }
+        val createExternalAccess =
+            externalChannelCreateAccess(serverMeta.serverRole) || createExternalStoreState.created != null
+        val createExternalStore = createExternalStoreForOpening.takeIf { createExternalAccess }
+        val createExternalState = createExternalStore?.let { createExternalStoreState }
+        val createChannelNameForToasts = createExternalState?.created?.channel?.name?.removePrefix("#").orEmpty()
+        LaunchedEffect(createExternalState?.effects) {
+            val store = createExternalStore ?: return@LaunchedEffect
+            val pending = createExternalState?.effects.orEmpty()
+            if (pending.isEmpty()) return@LaunchedEffect
+            val toastEffects = mutableListOf<ExternalInvitesEffect>()
+            val finishedChannels = mutableListOf<HomeChannelRow>()
+            pending.forEach { effect ->
+                store.dispatch(CreateExternalChannelIntent.ConsumeEffect(effect))
+                when (effect) {
+                    is CreateExternalChannelEffect.CreateFailed -> {
+                        val current = dialogStates.createChannel.value
+                        if (current != null) {
+                            when (val result = effect.result) {
+                                is DataResult.Error -> {
+                                    if (result.error.isActionCardExpiredRefusal()) {
+                                        threadViewModel.dispatch(
+                                            SharedThreadIntent.ApplyActionCard(current.messageId, current.card.markedExpired()),
+                                        )
+                                        dialogStates.createChannel.value = null
+                                    } else {
+                                        val collision = result.error.archivedNameCollisionOrNull()
+                                        dialogStates.createChannel.value =
+                                            current.copy(
+                                                submitting = false,
+                                                archivedCollision = collision,
+                                                errorMessage =
+                                                    if (collision != null) {
+                                                        null
+                                                    } else {
+                                                        result.error.serverMessage?.takeIf { it.isNotBlank() }
+                                                            ?: labels.actionCardFailureLabels[current.card.type]
+                                                            ?: labels.genericActionCardFailureLabel
+                                                    },
+                                                errorTraceId = result.error.traceId,
+                                            )
+                                    }
+                                }
+                                is DataResult.NoPermission -> {
+                                    if (routeAuthRequired(result)) {
+                                        dialogStates.createChannel.value = null
+                                    } else {
+                                        dialogStates.createChannel.value =
+                                            current.copy(
+                                                submitting = false,
+                                                errorMessage =
+                                                    result.blocker.serverMessage?.takeIf { it.isNotBlank() }
+                                                        ?: labels.actionCardFailureLabels[current.card.type]
+                                                        ?: labels.genericActionCardFailureLabel,
+                                                errorTraceId = result.blocker.traceId,
+                                            )
+                                    }
+                                }
+                                is DataResult.Empty -> {
+                                    dialogStates.createChannel.value =
+                                        current.copy(
+                                            submitting = false,
+                                            errorMessage =
+                                                labels.actionCardFailureLabels[current.card.type]
+                                                    ?: labels.genericActionCardFailureLabel,
+                                        )
+                                }
+                                is DataResult.Content -> Unit
+                            }
+                        }
+                    }
+                    is CreateExternalChannelEffect.Finished -> finishedChannels += effect.channel.channel
+                    is CreateExternalChannelEffect.Toast -> toastEffects += effect.effect
+                }
+            }
+            bridge.postExternalInviteToasts(
+                effects = toastEffects,
+                joint = false,
+                channel = "#$createChannelNameForToasts",
+                host = serverMeta.serverName,
+            )
+            finishedChannels.forEach { channel ->
+                dialogStates.createChannel.value = null
+                openConversationIdentity(
+                    channel.toThreadLaunchConversationIdentity(),
+                    "action_card_created_channel_open",
+                )
+            }
+        }
         SharedCreateChannelDialog(
+            externalStore = createExternalStore,
+            serverName = serverMeta.serverName,
+            onExternalCommitStart = {
+                dialogStates.createChannel.value =
+                    dialogStates.createChannel.value?.copy(
+                        errorMessage = null,
+                        errorTraceId = null,
+                        archivedCollision = null,
+                    )
+            },
+            onExternalUpgrade = {
+                dialogStates.createChannel.value = null
+                val hostPager = pager ?: return@SharedCreateChannelDialog
+                if (settingsBillingOffersUpgrade()) {
+                    val snapshot = (sharedHomeState.content as? SharedHomeContentState.Content)?.snapshot
+                    hostPager.openRaftUpgradeDialog(
+                        gate = RaftUpgradeGate.ExternalChannelFreeLimit,
+                        storeScope = data.storeScope,
+                        externalContext = snapshot?.let { externalSlotUpgradeContext(it.channels, it.server.id.value) },
+                    )
+                } else {
+                    hostPager.openSettingsBillingPage(data.storeScope)
+                }
+            },
             submitting = state.submitting,
             membersLoading = membersLoading,
             members = serverMembers,
@@ -523,7 +855,9 @@ internal fun ThreadChannelActionDialogsHost(
             initialSelectedMemberKeys = initialKeys,
             draftHint = state.card.draftHint,
             onDismiss = {
-                if (!state.submitting) dialogStates.createChannel.value = null
+                if (!state.submitting && createExternalState?.invite?.busy != true) {
+                    dialogStates.createChannel.value = null
+                }
             },
             onSubmit = { name, description, visibility, agentIds, userIds ->
                 if (state.submitting) return@SharedCreateChannelDialog

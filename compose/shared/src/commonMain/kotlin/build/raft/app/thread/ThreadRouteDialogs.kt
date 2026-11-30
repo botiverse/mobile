@@ -573,6 +573,7 @@ internal fun ThreadRouteDialogs(
         coroutineScope = coroutineScope,
         onOpenThreadPayload = states.onOpenThreadPayload,
         routeAuthRequired = routeAuthRequiredForResult,
+        pager = pager,
     )
 }
 

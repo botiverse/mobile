@@ -29,6 +29,8 @@ import build.raft.app.data.ConversationRepository
 import build.raft.app.data.DirectAttachmentUploadOperation
 import build.raft.app.data.RaftExpectedAuthBinding
 import build.raft.app.data.ChannelRepository
+import build.raft.app.data.CreateChannelRequest
+import build.raft.app.data.CreateChannelResult
 import build.raft.app.data.ChannelProfileUpdateResult
 import build.raft.app.data.ReadReceiptResult
 import build.raft.app.data.ReadReceiptCoordinator
@@ -1196,6 +1198,23 @@ internal class SharedThreadDataSource(
             agentMemberIds = agentMemberIds,
             userMemberIds = userMemberIds,
             onChannelCreated = onChannelCreated,
+        )
+
+    suspend fun createChannel(request: CreateChannelRequest): DataResult<CreateChannelResult> =
+        channelRepository?.createChannel(request)
+            ?: DataResult.Error(ScreenError(code = "action_card_channel_repo_missing", retryable = false))
+
+    suspend fun markChannelCreateActionCardExecuted(
+        messageId: String,
+        card: ThreadActionCard,
+        channel: HomeChannelRow,
+        fallbackName: String = card.name,
+    ): DataResult<ThreadActionCard> =
+        actionCardCommands.markChannelCreateActionCardExecuted(
+            messageId = messageId,
+            card = card,
+            channel = channel,
+            fallbackName = fallbackName,
         )
 
     suspend fun unarchiveChannel(channelId: ChannelId): DataResult<HomeChannelRow> =
