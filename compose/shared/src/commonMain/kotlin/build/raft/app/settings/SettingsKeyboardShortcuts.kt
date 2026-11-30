@@ -92,7 +92,7 @@ internal fun raftKeyboardShortcutsHelpShortcut(
     return if (apple) meta && !ctrl else ctrl && !meta
 }
 
-/** The groups, in the web panel's order (Global, then Channels and threads). */
+/** The groups, in the web panel's order (Global, Message box, Channels and threads). */
 internal fun settingsKeyboardShortcutGroups(apple: Boolean): List<SettingsKeyboardShortcutGroup> =
     listOf(
         SettingsKeyboardShortcutGroup(
@@ -115,6 +115,41 @@ internal fun settingsKeyboardShortcutGroups(apple: Boolean): List<SettingsKeyboa
                     Res.string.settings_keyboard_shortcuts_title,
                     Res.string.settings_keyboard_shortcuts_search_where,
                     listOf(modifierKey(apple), "/"),
+                ),
+            ),
+        ),
+        SettingsKeyboardShortcutGroup(
+            Res.string.settings_keyboard_shortcuts_group_message_box,
+            listOf(
+                SettingsKeyboardShortcut(
+                    "format-bold",
+                    Res.string.composer_format_bold,
+                    Res.string.settings_keyboard_shortcuts_format_text_where,
+                    listOf(modifierKey(apple), "B"),
+                ),
+                SettingsKeyboardShortcut(
+                    "format-italic",
+                    Res.string.composer_format_italic,
+                    Res.string.settings_keyboard_shortcuts_format_text_where,
+                    listOf(modifierKey(apple), "I"),
+                ),
+                SettingsKeyboardShortcut(
+                    "format-strikethrough",
+                    Res.string.composer_format_strikethrough,
+                    Res.string.settings_keyboard_shortcuts_format_text_where,
+                    listOf(modifierKey(apple), if (apple) "⇧" else "Shift", "X"),
+                ),
+                SettingsKeyboardShortcut(
+                    "format-code",
+                    Res.string.composer_format_code,
+                    Res.string.settings_keyboard_shortcuts_format_text_where,
+                    listOf(modifierKey(apple), "E"),
+                ),
+                SettingsKeyboardShortcut(
+                    "format-link",
+                    Res.string.composer_format_link,
+                    Res.string.settings_keyboard_shortcuts_format_text_where,
+                    listOf(modifierKey(apple), if (apple) "⇧" else "Shift", "U"),
                 ),
             ),
         ),

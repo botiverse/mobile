@@ -20,17 +20,54 @@ class SettingsKeyboardShortcutsTest {
     fun listsTheAppsOwnShortcutsInTheWebsOrder() {
         val apple = settingsKeyboardShortcutGroups(apple = true)
         assertEquals(
-            listOf(Res.string.settings_keyboard_shortcuts_group_global, Res.string.settings_keyboard_shortcuts_group_channels_threads),
-            apple.map { it.title }
+            listOf(
+                Res.string.settings_keyboard_shortcuts_group_global,
+                Res.string.settings_keyboard_shortcuts_group_message_box,
+                Res.string.settings_keyboard_shortcuts_group_channels_threads,
+            ),
+            apple.map { it.title },
         )
-        assertEquals(listOf("search", "sidebar", "keyboard-shortcuts", "previous-match"), apple.flatMap { group -> group.shortcuts.map { it.id } })
         assertEquals(
-            listOf(listOf("⌘", "K"), listOf("⌘", "\\"), listOf("⌘", "/"), listOf("⇧", "Enter")),
+            listOf(
+                "search",
+                "sidebar",
+                "keyboard-shortcuts",
+                "format-bold",
+                "format-italic",
+                "format-strikethrough",
+                "format-code",
+                "format-link",
+                "previous-match",
+            ),
+            apple.flatMap { group -> group.shortcuts.map { it.id } },
+        )
+        assertEquals(
+            listOf(
+                listOf("⌘", "K"),
+                listOf("⌘", "\\"),
+                listOf("⌘", "/"),
+                listOf("⌘", "B"),
+                listOf("⌘", "I"),
+                listOf("⌘", "⇧", "X"),
+                listOf("⌘", "E"),
+                listOf("⌘", "⇧", "U"),
+                listOf("⇧", "Enter"),
+            ),
             apple.flatMap { group -> group.shortcuts.map { it.keys } },
         )
         val other = settingsKeyboardShortcutGroups(apple = false)
         assertEquals(
-            listOf(listOf("Ctrl", "K"), listOf("Ctrl", "\\"), listOf("Ctrl", "/"), listOf("Shift", "Enter")),
+            listOf(
+                listOf("Ctrl", "K"),
+                listOf("Ctrl", "\\"),
+                listOf("Ctrl", "/"),
+                listOf("Ctrl", "B"),
+                listOf("Ctrl", "I"),
+                listOf("Ctrl", "Shift", "X"),
+                listOf("Ctrl", "E"),
+                listOf("Ctrl", "Shift", "U"),
+                listOf("Shift", "Enter"),
+            ),
             other.flatMap { group -> group.shortcuts.map { it.keys } },
         )
     }

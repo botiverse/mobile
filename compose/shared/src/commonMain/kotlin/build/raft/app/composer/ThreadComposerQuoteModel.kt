@@ -927,6 +927,41 @@ internal class ThreadComposerQuoteController(
     }
 
     /**
+     * Applies a minimal-range edit to the active text block (preserving undo history), or moves only
+     * its selection when [replaceStart] == [replaceEnd] and [replacement] is empty.
+     * Returns the newly serialized draft string when text changed, or `null` for selection-only moves.
+     */
+    fun editActiveTextBlockRange(
+        replaceStart: Int,
+        replaceEnd: Int,
+        replacement: String,
+        nextCursor: Int,
+        nextSelectionEnd: Int = nextCursor,
+    ): String? {
+        val blockId =
+            blocks.firstOrNull { it is ComposerBlock.Text && it.id == activeTextBlockId }?.id
+                ?: defaultActiveTextBlockId(blocks)
+        val block = blocks.firstOrNull { it is ComposerBlock.Text && it.id == blockId } as? ComposerBlock.Text ?: return null
+        val targetState = textFieldStateFor(block)
+        val textMutates = replaceStart != replaceEnd || replacement.isNotEmpty()
+        targetState.edit {
+            if (textMutates) {
+                val safeStart = replaceStart.coerceIn(0, length)
+                val safeEnd = replaceEnd.coerceIn(safeStart, length)
+                replace(safeStart, safeEnd, replacement)
+            }
+            val clampedStart = nextCursor.coerceIn(0, length)
+            val clampedEnd = nextSelectionEnd.coerceIn(clampedStart, length)
+            selection = TextRange(clampedStart, clampedEnd)
+        }
+        if (!textMutates) return null
+        armedDeleteQuoteId = null
+        val nextText = targetState.text.toString()
+        val next = updateTextBlock(blocks, blockId, nextText)
+        return commitBlocks(next, preferredActiveId = blockId, userEditedBlockId = blockId)
+    }
+
+    /**
      * Replaces a specific text block's text & selection when [blockId] still exists in [blocks].
      * Returns the newly serialized draft string, or `null` if that block was removed.
      */
