@@ -1016,7 +1016,7 @@ internal fun MembersAgentArchiveSection(
         // Web `ConfirmDialog`: action-label title, one message line, cancel +
         // danger confirm (the irreversible red lives here, not on the trigger).
         RaftUnifiedDialog(
-            title = stringResource(Res.string.member_archive_action_delete_workspace),
+            title = stringResource(Res.string.member_archive_delete_workspace_confirm_title),
             dismissEnabled = !deleting,
             dismissOnOutsideTap = false,
             contentPadding = 24.dp,

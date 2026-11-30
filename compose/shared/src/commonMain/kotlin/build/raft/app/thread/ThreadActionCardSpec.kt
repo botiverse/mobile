@@ -38,7 +38,6 @@ import build.raft.app.data.ConnectMcpActionCardType
 import build.raft.app.data.DataResult
 import build.raft.app.data.ExecuteActionFormBody
 import build.raft.app.data.FeedbackSubmitActionCardType
-import build.raft.app.data.InstallMarketplaceAppActionCardType
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.expiredAsOf
@@ -46,6 +45,7 @@ import build.raft.app.data.isActionCardExpiredRefusal
 import build.raft.app.data.isConnectMcpAction
 import build.raft.app.data.markedExpired
 import build.raft.app.data.isFeedbackSubmitAction
+import build.raft.app.data.isInstallMarketplaceAppAction
 import build.raft.app.data.isInviteExternalAction
 import build.raft.app.data.resolvedMcpServerId
 import build.raft.app.data.seatRequestEffectiveSeatsShort
@@ -74,12 +74,13 @@ import kotlinx.coroutines.launch
 
 /**
  * Types that keep their typed card (web `TYPED_CARD_ONLY_ACTION_TYPES`, gone on the web since
- * slock #13189): the MCP connect card, whose spec has no button because the web mounts its
- * connection picker under it (the App has no picker: the typed card opens it on the web, titled
- * from its spec, slock #13298); and the install card, whose Install the App still confirms in
- * ThreadInstallAppActionDialog from the set bound to the card.
+ * slock #13189): only the MCP connect card when `mcp_personal_accounts` is off, whose spec has no
+ * button because the web mounts its connection picker under it (the App's typed card opens it on
+ * the web, titled from its spec, slock #13298). `integration:install_marketplace_app` now renders
+ * from its `presentation.card` spec and routes its execute/open_form button to
+ * [ThreadInstallAppActionDialog] by card type (slock #13189 / #13217).
  */
-internal val ThreadActionCardTypedOnlyTypes: Set<String> = setOf(ConnectMcpActionCardType, InstallMarketplaceAppActionCardType)
+internal val ThreadActionCardTypedOnlyTypes: Set<String> = setOf(ConnectMcpActionCardType)
 
 /**
  * The one line a phone shows instead of [this] card, or null to draw the card. `plan:trial` (Cindy's
@@ -313,6 +314,13 @@ internal fun threadActionCardSpecPress(
                 // sends them as Settings › Feedback does and completes the card
                 // (POST /api/product-feedback with action_card_message_id).
                 card.isFeedbackSubmitAction() && raftFeedbackCardEntryEnabled(viewerServerId) -> ThreadActionCardSpecPress.Typed
+                // An install card renders from its `presentation.card` spec, but every execute or
+                // open_form button opens the native record-based install confirmation
+                // (`ThreadInstallAppActionDialog`, slock #13189 / #13217) rather than running the
+                // spec's generic confirm or bare execute.
+                card.isInstallMarketplaceAppAction() &&
+                    (action is ActionCardSpecAction.Execute || action is ActionCardSpecAction.OpenForm) ->
+                    ThreadActionCardSpecPress.Typed
                 action is ActionCardSpecAction.Open && action.intent == ActionCardSpecIntent.AddSeats ->
                     if (card.type.equals(SeatsAddActionCardType, ignoreCase = true)) {
                         ThreadActionCardSpecPress.Store

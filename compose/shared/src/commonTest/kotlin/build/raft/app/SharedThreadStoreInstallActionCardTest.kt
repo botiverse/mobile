@@ -3,6 +3,7 @@ package build.raft.app
 import build.raft.app.data.DataResult
 import build.raft.app.data.HomeNetworkResponse
 import build.raft.app.data.InMemoryRaftAuthSessionStore
+import build.raft.app.data.MarketplaceInstallRecord
 import build.raft.app.data.RaftIntegrationsActionsPushApiClient
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.thread.ThreadInstallAppActionIntent
@@ -25,16 +26,32 @@ import kotlinx.serialization.json.JsonPrimitive
  * card's state and confirmation version; a stale-card 409 keeps the server's code.
  */
 class SharedThreadStoreInstallActionCardTest {
+    private val linearHash = raftSha256Hex("Linear".encodeToByteArray()).lowercase()
+
     private fun installCard(bound: Boolean = true) =
         ThreadActionCard(
             type = "integration:install_marketplace_app",
+            clientId = "app-linear",
+            clientKey = "linear",
             clientName = "Linear",
+            clientNameSha256 = linearHash,
             agentName = "lumen",
             scopes = listOf("openid"),
             installScopes = if (bound) listOf("openid", "profile") else null,
             installGroups = if (bound) emptyList() else null,
             genericApprovalAllowed = true,
             confirmationVersion = 4,
+        )
+
+    private val linearRecord =
+        MarketplaceInstallRecord(
+            id = "app-linear",
+            clientKey = "linear",
+            rawName = "Linear",
+            displayName = "Linear",
+            rawNameSha256 = linearHash,
+            scopes = listOf("openid", "profile"),
+            groups = emptyList(),
         )
 
     @Test
@@ -109,6 +126,7 @@ class SharedThreadStoreInstallActionCardTest {
                 "AGENT_BINDING_CHANGED" to ThreadInstallAppStaleCode.AgentChanged,
             )
         for ((errorCode, expected) in refusals) {
+            var forgets = 0
             val store =
                 threadInstallAppActionDialogStore(
                     scope = backgroundScope,
@@ -121,16 +139,20 @@ class SharedThreadStoreInstallActionCardTest {
                                 errorBodyText = """{"error":"Marketplace app identity changed; prepare a fresh login request","errorCode":"$errorCode"}"""
                             )
                         ),
+                    loadRecord = { _, _ -> DataResult.Content(linearRecord) },
+                    forgetRecords = { forgets++ },
                     applyCard = { _, _ -> },
                     toastInstalled = {},
                     routeAuthRequired = { false },
                 )
             store.dispatch(ThreadInstallAppActionIntent.Open("m-install", installCard()))
+            store.state.first { it?.loadedRecord != null }
             store.dispatch(ThreadInstallAppActionIntent.Confirm)
-            val state = store.state.first { it == null || !it.submitting }
+            val state = store.state.first { it == null || (!it.submitting && (it.staleCode != null || it.failed)) }
 
             assertEquals(expected, state?.staleCode, errorCode)
             assertEquals(true to false, state?.blocked to state?.canInstall, errorCode)
+            assertEquals(1, forgets, errorCode)
         }
     }
 }

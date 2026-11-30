@@ -445,6 +445,14 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
  */
 @RaftCoreInternalApi const val HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY: String = "human_avatar_builder_v0"
 
+/**
+ * App prompt-text consent gate (botiverse/slock `APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY`,
+ * `#proj-mobile:#261`, slock `#13189`): per server, default OFF (unresolved or missing evaluates
+ * false; non-last-known). When ON, the install confirmation dialog shows the Marketplace record's
+ * prompt text and checks `promptTextRevisionId` against the card's bound `installTextRevisionId`.
+ */
+@RaftCoreInternalApi const val APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY: String = "app_prompt_text_consent"
+
 /** Effective Early access policy across a signed-in account's joined servers. */
 data class RaftEarlyAccessFlagPolicy(
     val visible: Boolean = false,
@@ -546,6 +554,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     REFERRAL_SOURCE_PROMPT_FEATURE_FLAG_KEY,
     // Human pixel avatar builder (botiverse/slock HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY, default OFF).
     HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY,
+    // App prompt-text consent in Marketplace install confirmation (botiverse/slock #13189, default OFF).
+    APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY,
     // Minimum supported build (RaftMinBuildGate): the threshold is the flag's variant.
     MOBILE_MIN_BUILD_ANDROID_V1_FEATURE_FLAG_KEY,
     MOBILE_MIN_BUILD_IOS_V1_FEATURE_FLAG_KEY,
@@ -916,6 +926,13 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isMcpPersonalAccountsEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, MCP_PERSONAL_ACCOUNTS_FEATURE_FLAG_KEY)
+
+    /**
+     * App prompt-text consent gate (botiverse/slock `APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY`):
+     * per server, default OFF (unresolved or missing evaluates false).
+     */
+    @RaftCoreInternalApi fun isAppPromptTextConsentEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY)
 
     /**
      * Account-level Data export gate across [serverIds]: personal data export is user-scoped on the

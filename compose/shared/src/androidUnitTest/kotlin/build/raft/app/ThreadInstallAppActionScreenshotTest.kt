@@ -20,6 +20,7 @@ import build.raft.app.compat.pager.PageData
 import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.MarketplaceInstallRecord
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.thread.LocalThreadActionCardNames
 import build.raft.app.thread.ThreadActionCardEntityKind
@@ -27,6 +28,7 @@ import build.raft.app.thread.ThreadActionCardNameLookup
 import build.raft.app.thread.ThreadActionCardView
 import build.raft.app.thread.ThreadInstallAppActionDialogState
 import build.raft.app.thread.ThreadInstallAppActionSheetSurfaceForFixture
+import build.raft.app.thread.ThreadInstallAppRecordLoad
 import build.raft.app.thread.ThreadInstallAppStaleCode
 import build.raft.designsystem.components.RaftDialogSheetDefaults
 import kotlin.test.Test
@@ -51,16 +53,35 @@ class ThreadInstallAppActionScreenshotTest {
     @get:Rule
     val activities = RobolectricComposeActivityRule()
 
+    private val linearHash = raftSha256Hex("Linear".encodeToByteArray()).lowercase()
     private val card =
         ThreadActionCard(
             type = "integration:install_marketplace_app",
+            clientId = "app-linear",
+            clientKey = "linear",
             clientName = "Linear",
+            clientNameSha256 = linearHash,
             agentName = "lumen",
             scopes = listOf("openid", "agent:read"),
             installScopes = listOf("openid", "profile", "agent:read", "agent:event:write", "linear:issues"),
             installGroups = listOf("server", "agent", "agent_reminder_write"),
         )
-    private val waiting = ThreadInstallAppActionDialogState(messageId = "m-install", card = card)
+    private val record =
+        MarketplaceInstallRecord(
+            id = "app-linear",
+            clientKey = "linear",
+            rawName = "Linear",
+            displayName = "Linear",
+            rawNameSha256 = linearHash,
+            scopes = listOf("openid", "profile", "agent:read", "agent:event:write", "linear:issues"),
+            groups = listOf("server", "agent", "agent_reminder_write"),
+        )
+    private val waiting =
+        ThreadInstallAppActionDialogState(
+            messageId = "m-install",
+            card = card,
+            recordLoad = ThreadInstallAppRecordLoad.Loaded(record),
+        )
     private val stale =
         waiting.copy(blocked = true, staleCode = ThreadInstallAppStaleCode.PermissionsChanged)
 

@@ -302,7 +302,7 @@ internal fun RaftComputerDeleteFlowDialog(
         RaftComputerDeletePhase.Confirm -> {
             RaftDialog(
                 onDismissRequest = { if (!busy) onDismiss() },
-                title = stringResource(Res.string.settings_computers_delete_title),
+                title = stringResource(Res.string.settings_computers_delete_confirm_title),
                 size = RaftDialogSize.Sm,
                 description = stringResource(Res.string.settings_computers_delete_confirm_named, computerName),
                 dismissOnClickOutside = !busy,

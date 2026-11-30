@@ -202,7 +202,7 @@ internal fun MembersRowActionDialogs(state: MembersRowDialogState, actions: Memb
     if (stopTarget != null) {
         val close: () -> Unit = { if (!state.busy) state.stopTarget = null }
         RaftUnifiedDialog(
-            title = stringResource(Res.string.member_action_stop_agent).raftDisplayUppercase(),
+            title = stringResource(Res.string.member_action_stop_agent_confirm_title).raftDisplayUppercase(),
             dismissEnabled = !state.busy,
             dismissOnOutsideTap = false,
             maxWidth = 384.dp,

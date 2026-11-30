@@ -292,7 +292,12 @@ internal fun ThreadRouteDialogs(
         liveInstallCard?.let { installAppDialogStore.dispatch(ThreadInstallAppActionIntent.CardUpdated(messageId, it)) }
     }
     installAppDialogState?.let { dialogState ->
-        ThreadInstallAppActionDialog(state = dialogState, onIntent = installAppDialogStore::dispatch)
+        CompositionLocalProvider(
+            LocalThreadActionCardNames provides actionCardNames,
+            LocalThreadViewerServerId provides currentServerId,
+        ) {
+            ThreadInstallAppActionDialog(state = dialogState, onIntent = installAppDialogStore::dispatch)
+        }
     }
     // A4: a spec card's confirm / form / seat-request / external-invite sheet follows the live card (its confirmation version, done elsewhere).
     val actionCardSpecDialogMessageId =

@@ -192,9 +192,10 @@ class ThreadActionCardMcpConnectTest {
             )
         assertNotNull(fromMeta.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, mcpConnectNative = true))
 
-        // Install marketplace app stays typed-only regardless of mcpConnectNative.
+        // Install marketplace app renders from its presentation.card spec regardless of mcpConnectNative (slock #13189).
         val install = ThreadActionCard(type = InstallMarketplaceAppActionCardType, presentationCardJson = connectSpecJson(includeNotice = false))
-        assertNull(install.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, mcpConnectNative = true))
+        assertNotNull(install.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, mcpConnectNative = false))
+        assertNotNull(install.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, mcpConnectNative = true))
     }
 
     @Test
