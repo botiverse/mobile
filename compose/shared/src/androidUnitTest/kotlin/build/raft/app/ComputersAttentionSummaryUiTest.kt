@@ -3,10 +3,12 @@ package build.raft.app
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -14,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.data.ANTHROPIC_VERIFICATION_PORTAL_URL
 import build.raft.app.data.AppLocale
 import build.raft.app.data.BundledRuntimeCatalog
+import build.raft.app.data.COMPUTER_READINESS_ATTENTION_UPDATE_AVAILABLE
 import build.raft.app.data.ComputerReadinessAction
 import build.raft.app.data.ComputerReadinessActor
 import build.raft.app.data.ComputerReadinessAttention
@@ -40,7 +43,6 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -140,7 +142,7 @@ class ComputersAttentionSummaryUiTest {
     }
 
     @Test
-    fun singleItemForOwnerShowsReasonAgentsActionWaitingLineAndHandlesClicks() = runRobolectricComposeUiTest {
+    fun upToThreeItemsShowOneLineEachWithSinglePhraseAndActionButton() = runRobolectricComposeUiTest {
         val verifyForOwner =
             ComputerReadinessAttention(
                 count = 1,
@@ -158,51 +160,58 @@ class ComputersAttentionSummaryUiTest {
                     ),
                 waitingAgents = 0,
             )
-        val waiting =
+        val updateForOwner =
             ComputerReadinessAttention(
-                count = 0,
-                items = emptyList(),
+                count = 1,
+                items =
+                    listOf(
+                        ComputerReadinessAttentionItem(
+                            code = COMPUTER_READINESS_ATTENTION_UPDATE_AVAILABLE,
+                            resource = ComputerReadinessResource.Computer,
+                            actor = ComputerReadinessActor.ComputerOwner,
+                            actorName = "Olive",
+                            action = ComputerReadinessAction.UpdateComputer,
+                            agentIds = listOf("a3"),
+                            agentCount = 1,
+                        ),
+                    ),
                 waitingAgents = 3,
                 waitingUntilMs = now + 5L * MillisPerMinute,
             )
-        val intents = mutableListOf<RaftComputersRackToolbarIntent>()
         val opened = mutableListOf<String>()
 
         show(
-            computers = listOf(computer("oak-linux", attention = verifyForOwner), computer("elm", attention = waiting)),
-            onToolbarIntent = { intents += it },
+            computers = listOf(computer("oak-linux", attention = verifyForOwner), computer("elm", attention = updateForOwner)),
             onOpenComputer = { opened += it },
         )
 
         onNodeWithTag(COMPUTERS_ATTENTION_SUMMARY_TAG).assertIsDisplayed()
-        onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG)
-            .assertIsDisplayed()
-            .assertTextEquals("Claude Code: Account needs verification on oak-linux")
-        onNodeWithText("2 agents").assertIsDisplayed()
-        onNodeWithTag(COMPUTERS_ATTENTION_ACTION_TAG)
-            .assertIsDisplayed()
-            .assertTextEquals("Verify account")
+        onAllNodesWithTag(COMPUTERS_ATTENTION_LINE_TAG).assertCountEquals(2)
+        val phrases = onAllNodesWithTag(COMPUTERS_ATTENTION_WHAT_TAG)
+        phrases.assertCountEquals(2)
+        phrases[0].assertIsDisplayed().assertTextEquals("Claude Code: Account needs verification on oak-linux · 2 agents")
+        phrases[1].assertIsDisplayed().assertTextEquals("Update available on elm · 1 agent")
+        val actions = onAllNodesWithTag(COMPUTERS_ATTENTION_ACTION_TAG)
+        actions.assertCountEquals(2)
+        actions[0].assertIsDisplayed().assertTextEquals("Verify account")
+        actions[1].assertIsDisplayed().assertTextEquals("Update")
+        onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG).assertDoesNotExist()
         onNodeWithTag(COMPUTERS_WAITING_LINE_TAG).assertIsDisplayed()
         onNodeWithText("3 agents waiting").assertIsDisplayed()
         onNodeWithText("back in 5m").assertIsDisplayed()
-        onNodeWithTag(COMPUTERS_RACK_COUNTS_TAG).assertTextContains("1\u00A0need\u00A0attention", substring = true)
+        onNodeWithTag(COMPUTERS_RACK_COUNTS_TAG).assertTextContains("2\u00A0need\u00A0attention", substring = true)
         onNode(
             hasContentDescription("Claude Code: Account needs verification · Olive can verify the account"),
             useUnmergedTree = true,
         ).assertExists()
 
-        onNodeWithTag(COMPUTERS_ATTENTION_ACTION_TAG).performClick()
-        assertEquals(listOf("oak-linux"), opened)
-
-        onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG).performClick()
-        assertTrue(
-            intents.contains(RaftComputersRackToolbarIntent.SetStatus(RaftComputersRackStatusFilter.Attention)),
-            "clicking the needs-attention summary applies Status: Needs attention",
-        )
+        actions[0].performClick()
+        actions[1].performClick()
+        assertEquals(listOf("oak-linux", "elm"), opened)
     }
 
     @Test
-    fun singleItemForMemberShowsWhoActsNeverWhyAndNoActionButton() = runRobolectricComposeUiTest {
+    fun singleItemForMemberShowsWhoActsInsideOnePhraseAndNoActionButton() = runRobolectricComposeUiTest {
         val memberAttention =
             ComputerReadinessAttention(
                 count = 1,
@@ -221,16 +230,18 @@ class ComputersAttentionSummaryUiTest {
             )
         show(listOf(computer("oak-linux", attention = memberAttention)))
 
-        onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG).assertTextEquals("Needs attention on oak-linux")
-        onNodeWithText("2 agents can't run").assertIsDisplayed()
-        onNodeWithText("Olive can fix it").assertIsDisplayed()
+        onAllNodesWithTag(COMPUTERS_ATTENTION_LINE_TAG).assertCountEquals(1)
+        onNodeWithTag(COMPUTERS_ATTENTION_WHAT_TAG)
+            .assertIsDisplayed()
+            .assertTextEquals("Needs attention on oak-linux · 2 agents can't run · Olive can fix it")
+        onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG).assertDoesNotExist()
         onNodeWithTag(COMPUTERS_ATTENTION_ACTION_TAG).assertDoesNotExist()
         onNodeWithTag(COMPUTERS_WAITING_LINE_TAG).assertDoesNotExist()
         onNode(hasContentDescription("Needs attention · Olive can fix it"), useUnmergedTree = true).assertExists()
     }
 
     @Test
-    fun singleItemForGuestUsesRoleCopyWithoutOwnerName() = runRobolectricComposeUiTest {
+    fun singleItemForGuestUsesRoleCopyInsideOnePhraseWithoutOwnerName() = runRobolectricComposeUiTest {
         val guestAttention =
             ComputerReadinessAttention(
                 count = 1,
@@ -249,24 +260,27 @@ class ComputersAttentionSummaryUiTest {
             )
         show(listOf(computer("oak-linux", attention = guestAttention)))
 
-        onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG).assertTextEquals("Needs attention on oak-linux")
-        onNodeWithText("1 agent can't run").assertIsDisplayed()
-        onNodeWithText("The computer's owner can fix it").assertIsDisplayed()
+        onNodeWithTag(COMPUTERS_ATTENTION_WHAT_TAG)
+            .assertIsDisplayed()
+            .assertTextEquals("Needs attention on oak-linux · 1 agent can't run · The computer's owner can fix it")
+        onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG).assertDoesNotExist()
         onNodeWithTag(COMPUTERS_ATTENTION_ACTION_TAG).assertDoesNotExist()
         onNode(hasContentDescription("Needs attention · The computer's owner can fix it"), useUnmergedTree = true).assertExists()
     }
 
     @Test
-    fun multipleComputersSummaryAppliesFilterAndRestartingWindowShowsRestartingTone() = runRobolectricComposeUiTest {
+    fun moreThanThreeItemsCollapseToStrongFilterLinkAndRestartingWindowShowsRestartingTone() = runRobolectricComposeUiTest {
         val flagged =
             ComputerReadinessAttention(
                 count = 1,
                 items =
                     listOf(
                         ComputerReadinessAttentionItem(
+                            code = COMPUTER_READINESS_ATTENTION_UPDATE_AVAILABLE,
+                            resource = ComputerReadinessResource.Computer,
                             actor = ComputerReadinessActor.ComputerOwner,
                             actorName = "Olive",
-                            action = ComputerReadinessAction.Fix,
+                            action = ComputerReadinessAction.UpdateComputer,
                             agentCount = 1,
                         ),
                     ),
@@ -295,15 +309,20 @@ class ComputersAttentionSummaryUiTest {
                 listOf(
                     computer("a", attention = flagged),
                     computer("b", attention = flagged.copy(waitingAgents = 4, waitingUntilMs = now + 6L * MillisPerDay)),
-                    computer("c", online = false, attention = ComputerReadinessAttention(count = 0), readiness = restartingReadiness),
+                    computer("c", attention = flagged),
+                    computer("d", attention = flagged),
+                    computer("e", online = false, attention = ComputerReadinessAttention(count = 0), readiness = restartingReadiness),
                 ),
             onToolbarIntent = { intents += it },
         )
 
-        onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG).assertTextEquals("2 computers need attention")
+        onAllNodesWithTag(COMPUTERS_ATTENTION_LINE_TAG).assertCountEquals(1)
+        onNodeWithTag(COMPUTERS_ATTENTION_ACTION_TAG).assertDoesNotExist()
+        onNodeWithTag(COMPUTERS_ATTENTION_WHAT_TAG).assertDoesNotExist()
+        onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG).assertTextEquals("4 computers need attention")
         onNodeWithText("4 agents waiting").assertIsDisplayed()
         onNodeWithText("back in 6d").assertIsDisplayed()
-        onNodeWithTag(COMPUTERS_RACK_COUNTS_TAG).assertTextContains("2\u00A0need\u00A0attention", substring = true)
+        onNodeWithTag(COMPUTERS_RACK_COUNTS_TAG).assertTextContains("4\u00A0need\u00A0attention", substring = true)
         onNode(hasContentDescription("Restarting…"), useUnmergedTree = true).assertExists()
 
         onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG).performClick()
@@ -313,6 +332,43 @@ class ComputersAttentionSummaryUiTest {
             ),
             intents.toList(),
         )
+    }
+
+    @Test
+    fun threeItemsStayThreeLinesWithOwnButtonsAndNoFilterLink() = runRobolectricComposeUiTest {
+        val update =
+            ComputerReadinessAttention(
+                count = 1,
+                items =
+                    listOf(
+                        ComputerReadinessAttentionItem(
+                            code = COMPUTER_READINESS_ATTENTION_UPDATE_AVAILABLE,
+                            resource = ComputerReadinessResource.Computer,
+                            actor = ComputerReadinessActor.ComputerOwner,
+                            actorName = "Olive",
+                            action = ComputerReadinessAction.UpdateComputer,
+                            agentCount = 1,
+                        ),
+                    ),
+                waitingAgents = 0,
+            )
+        show(
+            computers =
+                listOf(
+                    computer("a", attention = update),
+                    computer("b", attention = update),
+                    computer("c", attention = update),
+                ),
+        )
+
+        onAllNodesWithTag(COMPUTERS_ATTENTION_LINE_TAG).assertCountEquals(3)
+        onAllNodesWithTag(COMPUTERS_ATTENTION_ACTION_TAG).assertCountEquals(3)
+        onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG).assertDoesNotExist()
+        val phrases = onAllNodesWithTag(COMPUTERS_ATTENTION_WHAT_TAG)
+        phrases.assertCountEquals(3)
+        phrases[0].assertTextEquals("Update available on a · 1 agent")
+        phrases[1].assertTextEquals("Update available on b · 1 agent")
+        phrases[2].assertTextEquals("Update available on c · 1 agent")
     }
 
     @Test

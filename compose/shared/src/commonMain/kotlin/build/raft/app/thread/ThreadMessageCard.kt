@@ -1172,11 +1172,12 @@ private fun ThreadMessageCardContent(
     val externalAuthorName = externalAuthor?.let { externalAuthorShownName(it, it.displayName, externalAuthorFallbackName) }.orEmpty()
     val authorPreviewCard: (@Composable ColumnScope.(RaftPreviewCardState) -> Unit)? =
         if (memberPreviewCardSource != null && authorProfileIdentity != null && !shareSelectionActive) {
-            { _ ->
+            { previewState ->
                 RaftMemberPreviewCardContent(
                     source = memberPreviewCardSource,
                     identity = authorProfileIdentity,
                     fallbackHandle = null,
+                    onDismiss = previewState::dismiss,
                 )
             }
         } else if (externalAuthor != null && !shareSelectionActive) {

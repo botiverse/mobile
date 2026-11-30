@@ -147,6 +147,7 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import build.raft.designsystem.components.RaftSidebarSectionHeader
+import build.raft.designsystem.components.RaftTooltip
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.compat.pager.LocalActivity
 import androidx.compose.ui.semantics.contentDescription
@@ -2194,17 +2195,22 @@ internal fun ThreadMembersPagerRow(
             when {
                 runtimeRetired != null -> {
                     {
-                        RaftText(
-                            text = runtimeRetired.shortText,
-                            style = RaftTheme.typography.caption,
-                            color = RaftTheme.colors.foregroundHint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier =
-                                Modifier
-                                    .testTag(AgentRuntimeRetiredTestTags.MemberRowStatus)
-                                    .semantics { contentDescription = runtimeRetired.detail },
-                        )
+                        // Web channelMemberParts RetiredRuntimeLine (slock #17649): plain text
+                        // next step ("Change runtime" / "Computer update required") with why on
+                        // hover and for screen readers; nothing on the row is pressable.
+                        RaftTooltip(text = runtimeRetired.detail) {
+                            RaftText(
+                                text = runtimeRetired.shortText,
+                                style = RaftTheme.typography.caption,
+                                color = RaftTheme.colors.foregroundHint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier =
+                                    Modifier
+                                        .testTag(AgentRuntimeRetiredTestTags.MemberRowStatus)
+                                        .semantics { contentDescription = runtimeRetired.detail },
+                            )
+                        }
                     }
                 }
                 readinessCopy != null -> {

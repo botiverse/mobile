@@ -29,6 +29,7 @@ import build.raft.designsystem.components.RaftIconToggleButton
 import build.raft.designsystem.components.RaftBackButton
 import build.raft.designsystem.components.RaftSideAction
 import build.raft.designsystem.components.RaftTextLink
+import build.raft.designsystem.components.RaftTextLinkVariant
 import build.raft.designsystem.components.RaftTooltip
 import build.raft.designsystem.components.RaftBackButtonDefaults
 import build.raft.app.RAFT_ADAPTIVE_DETAIL_IDENTITY_KEY
@@ -50,6 +51,7 @@ import build.raft.app.RaftLiveRootAnchorRef
 import build.raft.app.RaftLoungeAvatar
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
+import build.raft.app.members.LocalRaftMemberPreviewCardSource
 import build.raft.app.members.RaftMemberAvatarResolver
 import build.raft.app.members.iconName
 import build.raft.app.RaftMonoFamily
@@ -80,6 +82,7 @@ import build.raft.app.agentConversationNativeTitleMenu
 import build.raft.app.agentConversationOtherSideUnreadText
 import build.raft.app.agentLoungeTitle
 import build.raft.app.formatAgentConversationTriggerAccessibilityLabel
+import build.raft.app.data.AgentBlockedState
 import build.raft.app.data.RAFT_SHELL_OVERLAY_REQUEST_EVENT
 import build.raft.app.data.RAFT_SHELL_OVERLAY_RESULT_EVENT
 import build.raft.app.data.RaftConversationHeaderAction
@@ -394,6 +397,8 @@ internal fun ThreadPageHeader(
     phoneHeaderPrimaryConfig: PhoneConversationHeaderPrimaryConfig = LocalPhoneConversationHeaderPrimaryConfig.current,
     /** Reply thread head task summary and first-message pull-down (web #17200); null elsewhere. */
     originalPull: ThreadHeaderOriginalPullChrome? = null,
+    /** Opens an agent's Computer page from an offline/update-required DM status link (slock #17649). */
+    onOpenComputer: ((String) -> Unit)? = LocalRaftMemberPreviewCardSource.current?.onOpenComputer,
 ) {
     // Agent Lounge v0 (web ChatPanel `lounge-header`): a Lounge is headed "{Name}'s Lounge" with its
     // agent's face and the Lounge mark; no # tile, no description. A thread in it names the Lounge.
@@ -960,6 +965,7 @@ internal fun ThreadPageHeader(
                                 ThreadDmAgentActivity(
                                     state = it,
                                     agentName = localizedHeaderTitle,
+                                    onOpenComputer = onOpenComputer,
                                     modifier = Modifier.layoutId(ThreadHeaderYieldingSlot)
                                 )
                             }
@@ -2046,6 +2052,7 @@ private fun ThreadHeaderInlineTitleRow(
 private fun ThreadDmAgentActivity(
     state: RaftAgentStatusIndicatorState,
     agentName: String? = null,
+    onOpenComputer: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     // Web ChatPanel AgentDMStatus (#10446): stuck on one tool call reads as that, in the
@@ -2090,6 +2097,12 @@ private fun ThreadDmAgentActivity(
     }
     val readinessCopy = if (toolStuck == null) rememberAgentReadinessDisplayCopy(state) else null
     if (readinessCopy != null) {
+        val openComputerMachineId =
+            state.machineId?.trim()?.takeIf {
+                it.isNotEmpty() &&
+                    onOpenComputer != null &&
+                    (readinessCopy.code == "computer_offline" || readinessCopy.code == "computer_too_old")
+            }
         Row(
             modifier =
                 modifier
@@ -2102,18 +2115,36 @@ private fun ThreadDmAgentActivity(
                 color = readinessCopy.light.dotColor(),
                 size = ThreadHeaderDmAgentActivityDotSize,
             )
-            Text(
-                text = readinessCopy.title,
-                style =
-                    RaftType.Caption.copy(
-                        color = RaftColor.ForegroundHint,
-                        fontFamily = RaftMonoFamily
-                    ),
-                color = RaftColor.ForegroundHint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.testTag(AgentReadinessTestTags.DmHeaderStatus)
-            )
+            if (openComputerMachineId != null && onOpenComputer != null) {
+                // Web AgentComputerOfflineStatusLink (slock #17649): strong link so it stands
+                // apart from grey status words and opens that Computer.
+                RaftTooltip(
+                    text = readinessCopy.title,
+                    modifier = Modifier.weight(1f, fill = false),
+                ) {
+                    RaftTextLink(
+                        text = readinessCopy.title,
+                        onClick = { onOpenComputer(openComputerMachineId) },
+                        variant = RaftTextLinkVariant.Strong,
+                        style = RaftTheme.typography.monoMeta,
+                        maxLines = 1,
+                        modifier = Modifier.testTag(AgentReadinessTestTags.DmHeaderStatus),
+                    )
+                }
+            } else {
+                Text(
+                    text = readinessCopy.title,
+                    style =
+                        RaftType.Caption.copy(
+                            color = RaftColor.ForegroundHint,
+                            fontFamily = RaftMonoFamily
+                        ),
+                    color = RaftColor.ForegroundHint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag(AgentReadinessTestTags.DmHeaderStatus)
+                )
+            }
         }
         return
     }
@@ -2225,6 +2256,14 @@ private fun ThreadDmAgentActivity(
     }
     val label = if (toolStuck != null) localizedAgentToolStuckText(toolStuck) else effectiveState.localizedMemberStatusLabel()
     val labelColor = if (toolStuck != null) RaftColor.WarningStrong else RaftColor.ForegroundHint
+    val openComputerMachineId =
+        effectiveState.machineId?.trim()?.takeIf {
+            it.isNotEmpty() &&
+                !effectiveState.external &&
+                toolStuck == null &&
+                onOpenComputer != null &&
+                effectiveState.blocked == AgentBlockedState.ComputerUpdateRequired
+        }
     Row(
         modifier =
             modifier
@@ -2237,19 +2276,35 @@ private fun ThreadDmAgentActivity(
             color = effectiveState.color,
             size = ThreadHeaderDmAgentActivityDotSize,
         )
-        Text(
-            text = label,
-            style =
-                RaftType.Caption.copy(
-                    color = labelColor,
-                    fontFamily = RaftMonoFamily
-                ),
-            color = labelColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            // The dot stays; the words give way (web AgentDMStatus `truncate`).
-            modifier = Modifier.weight(1f, fill = false)
-        )
+        if (openComputerMachineId != null && onOpenComputer != null) {
+            RaftTooltip(
+                text = label,
+                modifier = Modifier.weight(1f, fill = false),
+            ) {
+                RaftTextLink(
+                    text = label,
+                    onClick = { onOpenComputer(openComputerMachineId) },
+                    variant = RaftTextLinkVariant.Strong,
+                    style = RaftTheme.typography.monoMeta,
+                    maxLines = 1,
+                    modifier = Modifier.testTag(AgentReadinessTestTags.DmHeaderStatus),
+                )
+            }
+        } else {
+            Text(
+                text = label,
+                style =
+                    RaftType.Caption.copy(
+                        color = labelColor,
+                        fontFamily = RaftMonoFamily
+                    ),
+                color = labelColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                // The dot stays; the words give way (web AgentDMStatus `truncate`).
+                modifier = Modifier.weight(1f, fill = false)
+            )
+        }
     }
 }
 

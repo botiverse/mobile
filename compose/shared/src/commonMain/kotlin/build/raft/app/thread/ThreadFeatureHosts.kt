@@ -33,6 +33,8 @@ import build.raft.app.assistant.ThreadAssistantOtter
 import build.raft.app.assistant.newAssistantOtterHostId
 import build.raft.app.assistant.rememberThreadAssistantOtter
 import build.raft.app.base.BridgeModule
+import build.raft.app.compat.pager.LocalActivity
+import build.raft.app.compat.pager.Pager
 import build.raft.app.data.RaftKnownEntityResolver
 import build.raft.app.data.RaftRealtimeEvents
 import build.raft.app.data.RaftSharedStoreProvider
@@ -67,6 +69,8 @@ import build.raft.app.markdown.RaftMessagePermalinkLabelResolver
 import build.raft.app.markdown.raftMarkdownProvidedValuesWith
 import build.raft.app.memberDetailIdentity
 import build.raft.app.messages
+import build.raft.app.openSettingsComputerPage
+import build.raft.app.settingsComputerRouteIdentity
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberKind
@@ -339,8 +343,22 @@ internal fun rememberThreadFeatureHosts(
                 knownServers = channelJointServers,
             )
         }
+    val openComputerPager = LocalActivity.current.getPager() as? Pager
+    val openComputerServerId = headerProjectionServerId?.value ?: currentServerId ?: storeScope.initialServerId
     val memberPreviewCardSource =
-        remember(serverMembersStore, headerProjectionServerId, agentStatusResolver, memberAvatarResolver, threadMembersServerId, threadMembersChannelId, channelJointServers, threadViewerIsGuest) {
+        remember(
+            serverMembersStore,
+            headerProjectionServerId,
+            agentStatusResolver,
+            memberAvatarResolver,
+            threadMembersServerId,
+            threadMembersChannelId,
+            channelJointServers,
+            threadViewerIsGuest,
+            openComputerPager,
+            openComputerServerId,
+            storeScope,
+        ) {
             RaftMemberPreviewCardSource(
                 serverMembersStore = serverMembersStore,
                 serverId = headerProjectionServerId?.value,
@@ -369,6 +387,16 @@ internal fun rememberThreadFeatureHosts(
                             .firstOrNull { it.id == projectionId }
                     }
                 },
+                onOpenComputer =
+                    if (openComputerPager != null && !openComputerServerId.isNullOrBlank()) {
+                        { machineId ->
+                            settingsComputerRouteIdentity(openComputerServerId, machineId)?.let { target ->
+                                openComputerPager.openSettingsComputerPage(storeScope, target)
+                            }
+                        }
+                    } else {
+                        null
+                    },
             )
         }
     // Member labels (web #14535/#15817): viewer's joined servers overlaid with this external

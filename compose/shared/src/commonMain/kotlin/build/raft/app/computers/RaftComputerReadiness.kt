@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.ANTHROPIC_VERIFICATION_PORTAL_URL
@@ -53,6 +54,7 @@ import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.RaftStatusVariant
 import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.components.RaftTextLinkVariant
+import build.raft.designsystem.components.RaftTooltip
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.LocalRaftContentColor
@@ -72,12 +74,15 @@ import org.jetbrains.compose.resources.StringResource
 
 internal const val COMPUTERS_ATTENTION_SUMMARY_TAG = "computers-attention-summary"
 internal const val COMPUTERS_ATTENTION_LINE_TAG = "computers-attention-line"
+internal const val COMPUTERS_ATTENTION_WHAT_TAG = "computers-attention-what"
 internal const val COMPUTERS_ATTENTION_FILTER_TAG = "computers-attention-filter"
 internal const val COMPUTERS_ATTENTION_ACTION_TAG = "computers-attention-action"
 internal const val COMPUTERS_WAITING_LINE_TAG = "computers-waiting-line"
 internal const val COMPUTERS_RACK_COUNTS_TAG = "computers-rack-counts"
 internal const val RUNTIME_READINESS_NOTICE_TAG = "runtime-readiness-notice"
 internal const val RUNTIME_READINESS_LINK_TAG = "runtime-readiness-link"
+
+private const val MAX_COMPUTERS_ATTENTION_ITEM_LINES = 3
 
 internal fun computerStatusDotTag(machineId: String): String = "computer-status-dot-$machineId"
 
@@ -132,16 +137,19 @@ internal fun raftWaitBackInReset(untilMs: Long?, nowMillis: Long): RaftRackReset
     }
 }
 
-/** Headline of the Computers page top needs-attention summary (`ComputersAttentionSummary.tsx`). */
-internal sealed interface RaftComputersAttentionHeadline {
-    /** Exactly one flagged Computer with exactly one attention item. */
-    data class SingleItem(
-        val machineId: String,
-        val machineName: String,
-        val item: ComputerReadinessAttentionItem,
-    ) : RaftComputersAttentionHeadline
+/** One actionable line in the Computers page top needs-attention summary (`ComputersAttentionSummary.tsx`). */
+internal data class RaftComputersAttentionLineItem(
+    val machineId: String,
+    val machineName: String,
+    val item: ComputerReadinessAttentionItem,
+)
 
-    /** Multiple flagged Computers, or one flagged Computer with multiple items (or count > 0 and items != 1). */
+/** Headline of the Computers page top needs-attention summary (`ComputersAttentionSummary.tsx`, slock #17649). */
+internal sealed interface RaftComputersAttentionHeadline {
+    /** Up to [MAX_COMPUTERS_ATTENTION_ITEM_LINES] attention items across flagged Computers, one line each. */
+    data class Items(val items: List<RaftComputersAttentionLineItem>) : RaftComputersAttentionHeadline
+
+    /** More than [MAX_COMPUTERS_ATTENTION_ITEM_LINES] items (or flagged computers with empty item details). */
     data class MultipleComputers(val count: Int) : RaftComputersAttentionHeadline
 }
 
@@ -166,16 +174,21 @@ internal fun raftComputersAttentionSummary(
     val waitingAgents = summarized.sumOf { (_, attention) -> attention.waitingAgents }
     if (flagged.isEmpty() && waitingAgents <= 0) return null
     val waitingUntilMs = summarized.mapNotNull { (_, attention) -> attention.waitingUntilMs }.minOrNull()
-    val headline =
-        when {
-            flagged.size == 1 && flagged[0].second.items.size == 1 -> {
-                val (machine, attention) = flagged[0]
-                RaftComputersAttentionHeadline.SingleItem(
+    val itemLines =
+        flagged.flatMap { (machine, attention) ->
+            val machineName = machine.name.trim().ifBlank { machine.id }
+            attention.items.map { item ->
+                RaftComputersAttentionLineItem(
                     machineId = machine.id,
-                    machineName = machine.name.trim().ifBlank { machine.id },
-                    item = attention.items[0],
+                    machineName = machineName,
+                    item = item,
                 )
             }
+        }
+    val headline =
+        when {
+            itemLines.isNotEmpty() && itemLines.size <= MAX_COMPUTERS_ATTENTION_ITEM_LINES ->
+                RaftComputersAttentionHeadline.Items(itemLines)
             flagged.isNotEmpty() -> RaftComputersAttentionHeadline.MultipleComputers(flagged.size)
             else -> null
         }
@@ -590,82 +603,102 @@ internal fun RaftComputersAttentionSummary(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         val headline = summary.headline
-        if (headline != null) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth().testTag(COMPUTERS_ATTENTION_LINE_TAG),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                when (headline) {
-                    is RaftComputersAttentionHeadline.SingleItem -> {
-                        val item = headline.item
-                        val formatted = raftFormatAttentionItem(item, runtimeCatalog, nowMillis)
-                        val itemCode = item.code
-                        RaftTextLink(
-                            text =
-                                stringResource(
-                                    Res.string.settings_computers_readiness_attention_on_computer,
-                                    formatted.title,
-                                    headline.machineName,
-                                ),
-                            onClick = onFilterAttention,
-                            modifier = Modifier.testTag(COMPUTERS_ATTENTION_FILTER_TAG),
-                            variant = RaftTextLinkVariant.Muted,
-                            style = typography.callout,
+        when (headline) {
+            is RaftComputersAttentionHeadline.Items -> {
+                // Web ComputersAttentionSummary (slock #17649): up to 3 things to do, one line each:
+                // a single truncating phrase (whole text in tooltip) with its chip-height outline
+                // action button aligned at the end of the line (never a dot-joined run of links).
+                headline.items.forEach { line ->
+                    val item = line.item
+                    val formatted = raftFormatAttentionItem(item, runtimeCatalog, nowMillis)
+                    val itemCode = item.code
+                    val what =
+                        stringResource(
+                            Res.string.settings_computers_readiness_attention_on_computer,
+                            formatted.title,
+                            line.machineName,
                         )
+                    val agents =
                         if (item.agentCount > 0) {
-                            RaftAttentionSummaryDot()
-                            val agentsText =
-                                if (itemCode != null) {
-                                    if (item.agentCount == 1) {
-                                        stringResource(Res.string.settings_computers_rack_agent_count_one, item.agentCount)
-                                    } else {
-                                        stringResource(Res.string.settings_computers_rack_agent_count_other, item.agentCount)
-                                    }
+                            if (itemCode != null) {
+                                if (item.agentCount == 1) {
+                                    stringResource(Res.string.settings_computers_rack_agent_count_one, item.agentCount)
                                 } else {
-                                    if (item.agentCount == 1) {
-                                        stringResource(Res.string.settings_computers_readiness_attention_agents_cant_run_one, item.agentCount)
-                                    } else {
-                                        stringResource(Res.string.settings_computers_readiness_attention_agents_cant_run_other, item.agentCount)
-                                    }
+                                    stringResource(Res.string.settings_computers_rack_agent_count_other, item.agentCount)
                                 }
-                            RaftText(agentsText, style = typography.callout, color = colors.foregroundMuted)
+                            } else {
+                                if (item.agentCount == 1) {
+                                    stringResource(Res.string.settings_computers_readiness_attention_agents_cant_run_one, item.agentCount)
+                                } else {
+                                    stringResource(Res.string.settings_computers_readiness_attention_agents_cant_run_other, item.agentCount)
+                                }
+                            }
+                        } else {
+                            null
+                        }
+                    val withAgents =
+                        if (agents != null) {
+                            stringResource(Res.string.settings_computers_readiness_attention_item_with_who, what, agents)
+                        } else {
+                            what
+                        }
+                    val phrase =
+                        if (itemCode == null && formatted.who != null) {
+                            stringResource(Res.string.settings_computers_readiness_attention_item_with_who, withAgents, formatted.who)
+                        } else {
+                            withAgents
+                        }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().testTag(COMPUTERS_ATTENTION_LINE_TAG),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RaftTooltip(
+                            text = phrase,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            RaftText(
+                                text = phrase,
+                                modifier = Modifier.testTag(COMPUTERS_ATTENTION_WHAT_TAG),
+                                style = typography.callout,
+                                color = colors.foregroundMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         if (itemCode != null) {
-                            RaftAttentionSummaryDot()
-                            RaftTextLink(
+                            AgentStatusRowActionButton(
                                 text = raftReadinessDoLabel(item.action),
-                                onClick = { onOpenComputer(headline.machineId) },
+                                onClick = { onOpenComputer(line.machineId) },
                                 modifier = Modifier.testTag(COMPUTERS_ATTENTION_ACTION_TAG),
-                                variant = RaftTextLinkVariant.Muted,
-                                style = typography.callout,
                             )
-                        } else {
-                            val who = formatted.who
-                            if (who != null) {
-                                RaftAttentionSummaryDot()
-                                RaftText(who, style = typography.callout, color = colors.foregroundMuted)
-                            }
                         }
-                    }
-                    is RaftComputersAttentionHeadline.MultipleComputers -> {
-                        val countText =
-                            if (headline.count == 1) {
-                                stringResource(Res.string.settings_computers_readiness_attention_computers_one, headline.count)
-                            } else {
-                                stringResource(Res.string.settings_computers_readiness_attention_computers_other, headline.count)
-                            }
-                        RaftTextLink(
-                            text = countText,
-                            onClick = onFilterAttention,
-                            modifier = Modifier.testTag(COMPUTERS_ATTENTION_FILTER_TAG),
-                            variant = RaftTextLinkVariant.Muted,
-                            style = typography.callout,
-                        )
                     }
                 }
             }
+            is RaftComputersAttentionHeadline.MultipleComputers -> {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().testTag(COMPUTERS_ATTENTION_LINE_TAG),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val countText =
+                        if (headline.count == 1) {
+                            stringResource(Res.string.settings_computers_readiness_attention_computers_one, headline.count)
+                        } else {
+                            stringResource(Res.string.settings_computers_readiness_attention_computers_other, headline.count)
+                        }
+                    RaftTextLink(
+                        text = countText,
+                        onClick = onFilterAttention,
+                        modifier = Modifier.testTag(COMPUTERS_ATTENTION_FILTER_TAG),
+                        variant = RaftTextLinkVariant.Strong,
+                        style = typography.callout,
+                    )
+                }
+            }
+            null -> Unit
         }
         if (summary.waitingAgents > 0) {
             val waitingText =

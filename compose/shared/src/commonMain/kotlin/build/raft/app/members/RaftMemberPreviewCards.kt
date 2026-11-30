@@ -70,6 +70,8 @@ internal class RaftMemberPreviewCardSource(
     },
     /** Looks up a Slack-bridge external member by projection id for `externalMentionSpans` cards. */
     val resolveExternalMember: (projectionId: String) -> ChannelExternalMemberProfile? = { null },
+    /** Opens an agent's Computer page from an offline/update-required status link (slock #17649). */
+    val onOpenComputer: ((machineId: String) -> Unit)? = null,
 )
 
 internal val LocalRaftMemberPreviewCardSource = compositionLocalOf<RaftMemberPreviewCardSource?> { null }
@@ -86,8 +88,18 @@ internal fun RaftMemberPreviewCardContent(
     identity: MemberDetailIdentity,
     fallbackHandle: String?,
     readReceipt: RaftProfilePreviewReadReceipt? = null,
+    onDismiss: (() -> Unit)? = null,
 ) {
-    RaftProfilePreviewCardContent(model = source.model(identity, fallbackHandle, readReceipt))
+    RaftProfilePreviewCardContent(
+        model = source.model(identity, fallbackHandle, readReceipt),
+        onOpenComputer =
+            source.onOpenComputer?.let { open ->
+                { machineId ->
+                    onDismiss?.invoke()
+                    open(machineId)
+                }
+            },
+    )
 }
 
 /** String annotation over an @mention's words in rendered message text; the item is the mention's label as written. */
@@ -305,6 +317,7 @@ internal class RaftMarkdownMentionPreviewCards(
                             } else {
                                 null
                             },
+                        onDismiss = state::dismiss,
                     )
                 }
             }

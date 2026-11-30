@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.AgentBlockedState
 import build.raft.app.data.AgentDetailSummary
 import build.raft.app.data.AppLocale
 import build.raft.app.data.ComputerReadinessAction
@@ -30,6 +31,8 @@ import build.raft.app.data.SettingsComputersSnapshot
 import build.raft.app.data.SharedServerMemberStatus
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.members.MembersAgentProfileHeader
+import build.raft.app.members.RaftProfilePreviewCardContent
+import build.raft.app.members.RaftProfilePreviewCardModel
 import build.raft.app.model.AgentReadiness
 import build.raft.app.model.AgentReadinessFact
 import build.raft.app.model.AgentReadinessResource
@@ -529,12 +532,154 @@ class AgentAttentionReadinessUiTest {
             onNodeWithTag(AgentAttentionTestTags.DmHeaderStatus, useUnmergedTree = true)
                 .assertExists()
                 .assertTextEquals("Model unavailable")
-            onNodeWithTag(COMPUTERS_ATTENTION_FILTER_TAG)
+            onNodeWithTag(COMPUTERS_ATTENTION_WHAT_TAG)
                 .assertIsDisplayed()
-                .assertTextEquals("$runtimeName: Model unavailable on mac-mini")
+                .assertTextEquals("$runtimeName: Model unavailable on mac-mini · 1 agent")
             onNodeWithTag(COMPUTERS_ATTENTION_ACTION_TAG)
                 .assertIsDisplayed()
                 .assertTextEquals("Change model")
+        }
+
+    @Test
+    fun computerOfflineAndTooOldRenderStrongClickableLinksInDmHeaderAndProfilePreviewCard() =
+        runRobolectricComposeUiTest {
+            val offlineReadiness =
+                AgentReadiness(
+                    state = "blocked",
+                    primary =
+                        AgentReadinessFact(
+                            resource = AgentReadinessResource(kind = "computer"),
+                            code = "computer_offline",
+                            behaviour = "blocked",
+                            since = 1_000L,
+                        ),
+                    scope = "computer",
+                    actor = "computer_owner",
+                )
+            val offlineState =
+                RaftAgentStatusIndicatorState(
+                    status = AgentStatus.Offline,
+                    color = RaftColor.ForegroundMuted,
+                    label = "Computer offline",
+                    external = false,
+                    machineId = "machine-oak",
+                    readiness = offlineReadiness,
+                )
+            val tooOldFallbackState =
+                RaftAgentStatusIndicatorState(
+                    status = AgentStatus.Error,
+                    color = RaftColor.AccentOrange,
+                    label = "Computer update required",
+                    external = false,
+                    blocked = AgentBlockedState.ComputerUpdateRequired,
+                    machineId = "machine-elm",
+                )
+            val openedFromHeader = mutableListOf<String>()
+            val openedFromCard = mutableListOf<String>()
+
+            setContent {
+                RaftTheme(appearance = RaftAppearance.Light) {
+                    Column(Modifier.fillMaxSize()) {
+                        ThreadPageHeader(
+                            payload = RaftThreadScreenPayload(instanceId = "dm-offline", surfaceKind = RaftThreadSurfaceKind.DirectMessage, status = "content"),
+                            headerDisplay =
+                                ThreadHeaderDisplayModel(
+                                    title = "Oak Agent",
+                                    subtitle = null,
+                                    surfaceKind = RaftThreadSurfaceKind.DirectMessage,
+                                    channelKind = "dm",
+                                    dmPeerAvatarLabel = "OA",
+                                    dmPeerIdentity = MemberDetailIdentity(MemberId("agent-oak"), MemberKind.Agent),
+                                ),
+                            agentStatusResolver = { flowOf(offlineState) },
+                            applyTopSafeArea = false,
+                            onBack = {},
+                            onOpenInChannel = {},
+                            onOpenMemberProfile = {},
+                            onOpenSearch = {},
+                            onShowMembers = {},
+                            onShowSettings = {},
+                            onOpenComputer = { openedFromHeader += it },
+                        )
+                        ThreadPageHeader(
+                            payload = RaftThreadScreenPayload(instanceId = "dm-too-old", surfaceKind = RaftThreadSurfaceKind.DirectMessage, status = "content"),
+                            headerDisplay =
+                                ThreadHeaderDisplayModel(
+                                    title = "Elm Agent",
+                                    subtitle = null,
+                                    surfaceKind = RaftThreadSurfaceKind.DirectMessage,
+                                    channelKind = "dm",
+                                    dmPeerAvatarLabel = "EA",
+                                    dmPeerIdentity = MemberDetailIdentity(MemberId("agent-elm"), MemberKind.Agent),
+                                ),
+                            agentStatusResolver = { flowOf(tooOldFallbackState) },
+                            applyTopSafeArea = false,
+                            onBack = {},
+                            onOpenInChannel = {},
+                            onOpenMemberProfile = {},
+                            onOpenSearch = {},
+                            onShowMembers = {},
+                            onShowSettings = {},
+                            onOpenComputer = { openedFromHeader += it },
+                        )
+                        RaftProfilePreviewCardContent(
+                            model =
+                                RaftProfilePreviewCardModel(
+                                    memberId = "agent-oak",
+                                    kind = MemberKind.Agent,
+                                    displayName = "Oak Agent",
+                                    handle = "oak",
+                                    status = offlineState,
+                                ),
+                            onOpenComputer = { openedFromCard += it },
+                        )
+                        RaftProfilePreviewCardContent(
+                            model =
+                                RaftProfilePreviewCardModel(
+                                    memberId = "agent-elm",
+                                    kind = MemberKind.Agent,
+                                    displayName = "Elm Agent",
+                                    handle = "elm",
+                                    status = tooOldFallbackState,
+                                ),
+                            onOpenComputer = { openedFromCard += it },
+                        )
+                        RaftProfilePreviewCardContent(
+                            model =
+                                RaftProfilePreviewCardModel(
+                                    memberId = "agent-external",
+                                    kind = MemberKind.Agent,
+                                    displayName = "External Agent",
+                                    handle = "ext",
+                                    status = offlineState,
+                                    external = true,
+                                ),
+                            onOpenComputer = { openedFromCard += it },
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+
+            val dmStatusLinks = onAllNodesWithTag(AgentReadinessTestTags.DmHeaderStatus, useUnmergedTree = true)
+            dmStatusLinks.assertCountEquals(2)
+            dmStatusLinks[0].assertIsDisplayed().assertTextEquals("Computer offline").performClick()
+            dmStatusLinks[1].assertIsDisplayed().assertTextEquals("Computer update required").performClick()
+            assertEquals(listOf("machine-oak", "machine-elm"), openedFromHeader)
+
+            // Only the local offline agent renders a clickable Computer offline link; the external agent omits it.
+            onAllNodesWithTag(AgentReadinessTestTags.ProfilePreviewComputerOfflineLink).assertCountEquals(1)
+            onNodeWithTag(AgentReadinessTestTags.ProfilePreviewComputerOfflineLink)
+                .assertIsDisplayed()
+                .assertTextEquals("Computer offline")
+                .performClick()
+
+            onNodeWithTag(AgentReadinessTestTags.ProfilePreviewComputerTooOldLink)
+                .assertIsDisplayed()
+                .assertTextEquals("Computer update required")
+                .performClick()
+
+            assertEquals(listOf("machine-oak", "machine-elm"), openedFromCard)
         }
 
     @Test
