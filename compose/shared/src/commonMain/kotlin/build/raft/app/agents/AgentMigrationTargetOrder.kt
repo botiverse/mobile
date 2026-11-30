@@ -1,0 +1,313 @@
+package build.raft.app
+
+import build.raft.app.data.AgentMigrationTargetCapabilityDetail
+import build.raft.app.data.AgentMigrationTargetNotReadyDetail
+import build.raft.app.data.AgentMigrationTargetReason
+import build.raft.app.data.AgentMigrationTargetReasonOwner
+import build.raft.app.data.AgentMigrationTargetSort
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
+import kotlin.math.floor
+
+/*
+ * Pure ordering, runtime filtering, duration helpers, and reason text formatting for the
+ * Move Agent dialog's target computer picker
+ * (web `targetOrder.ts` and `targetEligibility.ts`, botiverse/slock #17635).
+ */
+
+/** Group sections of the Move dialog's target list, in display order (`TARGET_GROUPS`). */
+internal enum class AgentMigrationTargetGroup {
+    Mine,
+    Others,
+    Cloud,
+    CantMove,
+}
+
+/** Readiness tier used for ordering within a group (`TARGET_READINESS_RANK`). */
+internal enum class AgentMigrationTargetReadiness(val rank: Int) {
+    Ready(0),
+    Warning(1),
+    Unavailable(2),
+}
+
+/** Minimal fields needed to order two target computers within a group. */
+internal data class AgentMigrationTargetOrderFields(
+    val name: String,
+    val readiness: AgentMigrationTargetReadiness,
+    val usageLeft: Double?,
+    val agentCount: Int?,
+    val thisDevice: Boolean = false,
+)
+
+private fun usageTier(usageLeft: Double?): Int =
+    when {
+        usageLeft == null -> 1
+        usageLeft > 0.0 -> 0
+        else -> 2
+    }
+
+/**
+ * Web `compareTargets` (`targetOrder.ts`, slock #17635):
+ * - An available "This device" leads its group (an offline/unavailable one stays at the bottom).
+ * - Unavailable targets always come last.
+ * - Then orders by [sort]: Recommended (readiness -> usage tier -> agent count -> name),
+ *   Usage (usage tier -> highest usageLeft -> agent count -> name), Agents (count -> name),
+ *   or Name (natural numeric, case/accent-insensitive via [raftRackCompareText]).
+ */
+internal fun compareAgentMigrationTargets(
+    sort: AgentMigrationTargetSort,
+    a: AgentMigrationTargetOrderFields,
+    b: AgentMigrationTargetOrderFields,
+): Int {
+    val aPinned = a.thisDevice && a.readiness != AgentMigrationTargetReadiness.Unavailable
+    val bPinned = b.thisDevice && b.readiness != AgentMigrationTargetReadiness.Unavailable
+    if (aPinned != bPinned) return if (bPinned) 1 else -1
+
+    val aUnavailable = a.readiness == AgentMigrationTargetReadiness.Unavailable
+    val bUnavailable = b.readiness == AgentMigrationTargetReadiness.Unavailable
+    if (aUnavailable != bUnavailable) return if (aUnavailable) 1 else -1
+
+    val byName = { raftRackCompareText(a.name, b.name) }
+    val byAgents = {
+        val countA = a.agentCount ?: Int.MAX_VALUE
+        val countB = b.agentCount ?: Int.MAX_VALUE
+        countA.compareTo(countB)
+    }
+
+    return when (sort) {
+        AgentMigrationTargetSort.Name -> byName()
+        AgentMigrationTargetSort.Agents -> byAgents().takeIf { it != 0 } ?: byName()
+        AgentMigrationTargetSort.Usage -> {
+            val tierDiff = usageTier(a.usageLeft).compareTo(usageTier(b.usageLeft))
+            if (tierDiff != 0) return tierDiff
+            val leftDiff = (b.usageLeft ?: 0.0).compareTo(a.usageLeft ?: 0.0)
+            if (leftDiff != 0) return leftDiff
+            byAgents().takeIf { it != 0 } ?: byName()
+        }
+        AgentMigrationTargetSort.Recommended -> {
+            val readinessDiff = a.readiness.rank.compareTo(b.readiness.rank)
+            if (readinessDiff != 0) return readinessDiff
+            val tierDiff = usageTier(a.usageLeft).compareTo(usageTier(b.usageLeft))
+            if (tierDiff != 0) return tierDiff
+            byAgents().takeIf { it != 0 } ?: byName()
+        }
+    }
+}
+
+/** Sorts [targets] by [sort] without mutating the input list. */
+internal fun <T> orderAgentMigrationTargets(
+    targets: List<T>,
+    sort: AgentMigrationTargetSort,
+    fieldsOf: (T) -> AgentMigrationTargetOrderFields,
+): List<T> = targets.sortedWith { a, b -> compareAgentMigrationTargets(sort, fieldsOf(a), fieldsOf(b)) }
+
+/**
+ * Web `targetRunsRuntime` (`targetOrder.ts`, slock #17635): whether a Computer reporting [runtimes]
+ * can run [runtime] (`cursor` is always runnable; `pi-sdk` also matches legacy `"pi"`).
+ */
+internal fun agentMigrationTargetRunsRuntime(runtimes: List<String>, runtime: String): Boolean {
+    if (runtime == "cursor") return true
+    if (runtime == "pi-sdk" && "pi" in runtimes) return true
+    return runtime in runtimes
+}
+
+/**
+ * Web `targetHasRuntime` (`targetOrder.ts`, slock #17635): keeps Computers whose reported runtimes
+ * are empty (not yet reported / older daemon) or match at least one runtime in [chosen].
+ * When [chosen] is empty (e.g. agent runtime unknown), keeps every Computer.
+ */
+internal fun agentMigrationTargetHasRuntime(runtimes: List<String>, chosen: List<String>): Boolean {
+    if (chosen.isEmpty()) return true
+    return runtimes.isEmpty() || chosen.any { agentMigrationTargetRunsRuntime(runtimes, it) }
+}
+
+/** One entry in the Move dialog's runtime filter menu. */
+internal data class AgentMigrationRuntimeChoice(
+    val runtime: String,
+    val count: Int,
+)
+
+/**
+ * Web `targetRuntimeChoices` (`targetOrder.ts`, slock #17635): the agent's runtime leads at index 0
+ * (even if 0 computers currently report it), followed by all other runtimes reported on [computers],
+ * ordered by count descending then name.
+ */
+internal fun agentMigrationTargetRuntimeChoices(
+    agentRuntime: String?,
+    computers: List<AgentMigrationComputer>,
+): List<AgentMigrationRuntimeChoice> {
+    val lead = agentRuntime?.trim()?.takeIf { it.isNotEmpty() }
+    val seen = LinkedHashSet<String>()
+    if (lead != null) seen += lead
+    computers.forEach { computer ->
+        computer.runtimes.forEach { runtime ->
+            val trimmed = runtime.trim()
+            if (trimmed.isNotEmpty()) seen += trimmed
+        }
+    }
+    val all =
+        seen.map { runtime ->
+            AgentMigrationRuntimeChoice(
+                runtime = runtime,
+                count = computers.count { agentMigrationTargetRunsRuntime(it.runtimes, runtime) },
+            )
+        }
+    if (lead == null) {
+        return all.sortedWith(
+            compareByDescending<AgentMigrationRuntimeChoice> { it.count }
+                .thenComparator { a, b -> raftRackCompareText(a.runtime, b.runtime) },
+        )
+    }
+    val head = all.first { it.runtime == lead }
+    val rest =
+        all.filter { it.runtime != lead }.sortedWith(
+            compareByDescending<AgentMigrationRuntimeChoice> { it.count }
+                .thenComparator { a, b -> raftRackCompareText(a.runtime, b.runtime) },
+        )
+    return listOf(head) + rest
+}
+
+/**
+ * Web `resetUntilDuration` (`targetEligibility.ts`, slock #17635): coarse time until a usage-limit
+ * reset (`resetAt`), hours under 24h (at least 1), days from 24h up. Null if missing, invalid, or
+ * already in the past.
+ */
+internal fun agentMigrationResetUntilDuration(
+    resetAt: String?,
+    nowMillis: Long,
+): Pair<AgentMigrationDurationUnit, Int>? {
+    val at = resetAt?.let { parseRaftTimestampEpochMillisOrNull(it) } ?: return null
+    val remaining = at - nowMillis
+    if (remaining <= 0L) return null
+    val hours = maxOf(1, floor(remaining.toDouble() / 3_600_000.0 + 0.5).toInt())
+    return if (hours < 24) {
+        AgentMigrationDurationUnit.Hours to hours
+    } else {
+        AgentMigrationDurationUnit.Days to floor(hours.toDouble() / 24.0 + 0.5).toInt()
+    }
+}
+
+/** Localized strings for [agentMigrationTargetReasonText] and [agentMigrationLocalRuntimeReasonText]. */
+internal class AgentMigrationTargetReasonCopy(
+    val offline: String,
+    val offlineSince: (duration: String) -> String,
+    val withActor: (reason: String, actor: String) -> String,
+    val computerTooOld: String,
+    val runtimeMissing: (runtime: String) -> String,
+    val runtimeDetecting: (runtime: String) -> String,
+    val diskFull: String,
+    val signedOut: (runtime: String) -> String,
+    val rejected: (runtime: String) -> String,
+    val usageLimit: (runtime: String) -> String,
+    val backIn: (duration: String) -> String,
+    val needsAction: String,
+    val canUpdateSelf: String,
+    val canUpdateOther: (name: String) -> String,
+    val canInstallSelf: String,
+    val canInstallOther: (name: String) -> String,
+    val canSignInSelf: String,
+    val canSignInOther: (name: String) -> String,
+    val canSignInAgainSelf: String,
+    val canSignInAgainOther: (name: String) -> String,
+    val canFixSelf: String,
+    val canFixOther: (name: String) -> String,
+    val formatDuration: (unit: AgentMigrationDurationUnit, count: Int) -> String,
+)
+
+private fun ownerNameOrNull(owner: AgentMigrationTargetReasonOwner): String? =
+    when (owner) {
+        AgentMigrationTargetReasonOwner.Self -> null
+        is AgentMigrationTargetReasonOwner.MachineOwner -> owner.name.trim().takeIf { it.isNotEmpty() }
+        is AgentMigrationTargetReasonOwner.Admin -> owner.name.trim().takeIf { it.isNotEmpty() }
+    }
+
+private fun formatOwnerAction(
+    owner: AgentMigrationTargetReasonOwner,
+    selfText: String,
+    otherText: (String) -> String,
+): String? =
+    when (owner) {
+        AgentMigrationTargetReasonOwner.Self -> selfText
+        is AgentMigrationTargetReasonOwner.MachineOwner,
+        is AgentMigrationTargetReasonOwner.Admin -> ownerNameOrNull(owner)?.let(otherText)
+    }
+
+/**
+ * Web `targetReasonText` (`targetEligibility.ts`, slock #17635): formats one eligibility reason
+ * (blocking or non-blocking warning) with its optional actor or reset countdown.
+ */
+internal fun agentMigrationTargetReasonText(
+    reason: AgentMigrationTargetReason,
+    runtimeName: String,
+    lastHeartbeat: String?,
+    offlineObservedAtMs: Long?,
+    nowMillis: Long,
+    copy: AgentMigrationTargetReasonCopy,
+): String =
+    when (reason) {
+        is AgentMigrationTargetReason.TargetComputerOffline -> {
+            val duration =
+                agentMigrationOfflineDuration(lastHeartbeat, nowMillis, offlineObservedAtMs)
+                    ?.let { (unit, count) -> copy.formatDuration(unit, count) }
+            if (duration != null) copy.offlineSince(duration) else copy.offline
+        }
+        is AgentMigrationTargetReason.MigrationResumableCapabilityRequired -> {
+            val actor = formatOwnerAction(reason.owner, copy.canUpdateSelf, copy.canUpdateOther)
+            if (actor != null) copy.withActor(copy.computerTooOld, actor) else copy.computerTooOld
+        }
+        is AgentMigrationTargetReason.ComputerCapabilityInsufficient ->
+            when (reason.detail) {
+                AgentMigrationTargetCapabilityDetail.ComputerTooOld -> {
+                    val actor = formatOwnerAction(reason.owner, copy.canUpdateSelf, copy.canUpdateOther)
+                    if (actor != null) copy.withActor(copy.computerTooOld, actor) else copy.computerTooOld
+                }
+                AgentMigrationTargetCapabilityDetail.RuntimeMissing -> {
+                    val headline = copy.runtimeMissing(runtimeName)
+                    val actor = formatOwnerAction(reason.owner, copy.canInstallSelf, copy.canInstallOther)
+                    if (actor != null) copy.withActor(headline, actor) else headline
+                }
+            }
+        is AgentMigrationTargetReason.TargetRuntimeDetectionPending ->
+            copy.runtimeDetecting(runtimeName)
+        is AgentMigrationTargetReason.MigrationTargetDiskFull ->
+            copy.diskFull
+        is AgentMigrationTargetReason.TargetRuntimeNotReady ->
+            when (reason.detail) {
+                AgentMigrationTargetNotReadyDetail.UsageLimit -> {
+                    val headline = copy.usageLimit(runtimeName)
+                    val until =
+                        agentMigrationResetUntilDuration(reason.resetAt, nowMillis)
+                            ?.let { (unit, count) -> copy.formatDuration(unit, count) }
+                    if (until != null) copy.withActor(headline, copy.backIn(until)) else headline
+                }
+                AgentMigrationTargetNotReadyDetail.Rejected -> {
+                    val headline = copy.rejected(runtimeName)
+                    val actor = formatOwnerAction(reason.owner, copy.canSignInAgainSelf, copy.canSignInAgainOther)
+                    if (actor != null) copy.withActor(headline, actor) else headline
+                }
+                AgentMigrationTargetNotReadyDetail.SignedOut -> {
+                    val headline = copy.signedOut(runtimeName)
+                    val actor = formatOwnerAction(reason.owner, copy.canSignInSelf, copy.canSignInOther)
+                    if (actor != null) copy.withActor(headline, actor) else headline
+                }
+            }
+        is AgentMigrationTargetReason.TargetNeedsOwnerAction ->
+            formatOwnerAction(reason.owner, copy.canFixSelf, copy.canFixOther) ?: copy.needsAction
+    }
+
+/**
+ * Web `localRuntimeReasonText` (`targetEligibility.ts`, slock #17635): local fallback reason when
+ * `GET /api/agents/:id/migration-targets` returned 404 (older server) and an online Computer does
+ * not report the agent's runtime.
+ */
+internal fun agentMigrationLocalRuntimeReasonText(
+    detecting: Boolean,
+    runtimeName: String,
+    copy: AgentMigrationTargetReasonCopy,
+): String = if (detecting) copy.runtimeDetecting(runtimeName) else copy.runtimeMissing(runtimeName)
+
+/**
+ * Keeps each `" · "`-separated phrase intact when wrapping (web `keepReasonPhrasesWhole`:
+ * breaks between `" · "` segments rather than mid-phrase like `"back in 6 days"`).
+ */
+internal fun keepReasonPhrasesWhole(text: String): String =
+    text.split(" · ").joinToString(" · ") { segment -> segment.replace(' ', '\u00A0') }

@@ -120,7 +120,10 @@ private fun target(
     disk: ComputerSizeStatus? = null,
     agents: Int? = 0,
     online: Boolean = true,
-    lastHeartbeat: String? = null
+    lastHeartbeat: String? = null,
+    mine: Boolean = true,
+    ownerName: String? = null,
+    runtimes: List<String> = listOf("claude", "codex"),
 ) = AgentMigrationComputer(
     id = id,
     name = name,
@@ -131,7 +134,10 @@ private fun target(
     agentCount = agents,
     diskStatus = disk,
     memoryStatus = memory,
-    attachedByCurrentUser = true
+    attachedByCurrentUser = mine,
+    mine = mine,
+    ownerName = ownerName,
+    runtimes = runtimes,
 )
 
 private const val SOURCE = "m-source"
@@ -139,10 +145,10 @@ private const val SOURCE = "m-source"
 private val threeComputers =
     listOf(
         target(SOURCE, "artin-debian-agent", agents = 4),
-        target("m-1", "Studio Mac", memory = size(12.0, 32.0), disk = size(120.0, 500.0), agents = 3),
-        target("m-2", "Lab Box", memory = size(3.4, 16.0), disk = size(48.2, 256.0), agents = 1),
+        target("m-1", "Studio Mac", memory = size(12.0, 32.0), disk = size(120.0, 500.0), agents = 3, mine = true, runtimes = listOf("claude", "codex")),
+        target("m-2", "Lab Box", memory = size(3.4, 16.0), disk = size(48.2, 256.0), agents = 1, mine = false, ownerName = "Tao", runtimes = listOf("claude")),
         // Offline for three hours at the fixture's now (2026-10-22T02:10Z).
-        target("m-3", "Build Box", memory = size(8.0, 16.0), disk = size(30.0, 120.0), agents = 2, online = false, lastHeartbeat = "2026-10-21T23:10:00.000Z")
+        target("m-3", "Build Box", memory = size(8.0, 16.0), disk = size(30.0, 120.0), agents = 2, online = false, lastHeartbeat = "2026-10-21T23:10:00.000Z", mine = true, runtimes = listOf("claude"))
     )
 
 // Labels as the Computer sends them for Claude (OAR); ids are opaque.

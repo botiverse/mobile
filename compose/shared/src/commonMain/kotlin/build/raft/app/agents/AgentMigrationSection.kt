@@ -56,13 +56,16 @@ import build.raft.app.data.AgentMigrationLeaveOutCandidate
 import build.raft.app.data.AgentMigrationNotice
 import build.raft.app.data.AgentMigrationState
 import build.raft.app.data.AgentMigrationTarget
+import build.raft.app.data.AgentMigrationTargetSort
 import build.raft.app.data.ComputerSizeStatus
 import build.raft.app.data.HOSTED_ARRIVAL_ATTENTION_REASONS
+import build.raft.app.data.KeyValueAgentMigrationTargetPreferenceRepository
 import build.raft.app.data.MigrationErrorContext
 import build.raft.app.data.MigrationFailureComputers
 import build.raft.app.data.migrationFailurePresentation
 import build.raft.app.data.migrationLeaveOutCandidates
 import build.raft.app.data.RaftProGateDecision
+import build.raft.app.data.raftSharedPreferenceStore
 import build.raft.app.data.canCancel
 import build.raft.app.data.cannotRespondReason
 import build.raft.app.data.endedComputerMigration
@@ -1128,26 +1131,88 @@ internal fun AgentMigrationStartDialog(
     onStart: (AgentMigrationTarget, Boolean, List<String>) -> Unit,
     onDismiss: () -> Unit,
     leaveOutCandidates: List<AgentMigrationLeaveOutCandidate>? = null,
+    sortPreferences: KeyValueAgentMigrationTargetPreferenceRepository? = null,
 ) {
     val targets = remember(inputs.computers, inputs.sourceMachineId) { agentMigrationTargets(inputs) }
-    var choice by remember(targets, initialTarget) {
-        mutableStateOf(targets.firstOrNull { it.online && it.id == initialTarget }?.id ?: targets.firstOrNull { it.online }?.id)
+    val statusRefreshKey =
+        remember(targets) {
+            targets.joinToString(",") { "${it.id}:${if (it.online) "online" else "offline"}" }
+        }
+    LaunchedEffect(state.agentId, statusRefreshKey) {
+        if (state.agentId != null) inputs.onIntent(AgentMigrationIntent.LoadTargetEligibility)
     }
+
+    val resolvedPrefs =
+        sortPreferences
+            ?: remember {
+                runCatching { KeyValueAgentMigrationTargetPreferenceRepository(raftSharedPreferenceStore()) }.getOrNull()
+            }
+    var sort by remember(resolvedPrefs) { mutableStateOf(resolvedPrefs?.readSort() ?: AgentMigrationTargetSort.Default) }
+    val defaultRuntimeFilter =
+        remember(inputs.agentRuntime) {
+            listOfNotNull(inputs.agentRuntime?.trim()?.takeIf { it.isNotEmpty() })
+        }
+    var runtimeFilter by remember(defaultRuntimeFilter) { mutableStateOf(defaultRuntimeFilter) }
+    val runtimesAreDefault = runtimeFilter == defaultRuntimeFilter
+
+    // Read here: the sheet's content is hosted outside the page, where the local does not reach.
+    val usage = LocalMembersRuntimeAccountUsageAccess.current
+    val hostedOption = if (inputs.offersHosted) stringResource(Res.string.agent_migration_hosted_option) else null
+    val timeContext = currentRaftTimeContextProvider?.current
+    val nowMillis = timeContext?.nowEpochMillis ?: inputs.nowMillis()
+    val picker =
+        rememberAgentMigrationTargetPickerModel(
+            targets = targets,
+            hostedOption = hostedOption,
+            agentRuntime = inputs.agentRuntime,
+            usage = usage,
+            eligibility = state.targetEligibility,
+            sort = sort,
+            runtimeFilter = runtimeFilter,
+            nowMillis = nowMillis,
+        )
+
+    var targetComputer by remember(initialTarget) { mutableStateOf(initialTarget) }
     var leaveOut by remember(leaveOutCandidates) { mutableStateOf<List<String>>(emptyList()) }
     var typedLeaveOut by remember(leaveOutCandidates) { mutableStateOf<List<String>>(emptyList()) }
-    val selected = agentMigrationResolvedTarget(choice, targets, inputs.offersHosted)
+
+    val hostedSelected =
+        picker.cloudListed &&
+            (targetComputer == HOSTED_TARGET_CHOICE || picker.selectableTargetComputers.isEmpty())
+    val selected =
+        when {
+            hostedSelected -> HOSTED_TARGET_CHOICE
+            targetComputer != null && targetComputer in picker.selectableTargetComputers -> targetComputer
+            else -> picker.defaultTargetComputer
+        }
+    val listSettled = state.targetEligibilityLoaded && picker.usageSettled
+    val choiceHeld =
+        if (targetComputer == HOSTED_TARGET_CHOICE) {
+            hostedSelected
+        } else {
+            targetComputer != null && targetComputer in picker.selectableTargetComputers
+        }
+    LaunchedEffect(listSettled, selected, choiceHeld) {
+        if (listSettled && selected != null && !choiceHeld && targetComputer != selected) {
+            targetComputer = selected
+        }
+    }
+
+    fun keepChoice() {
+        if (selected != null) targetComputer = selected
+    }
+
     // #proj-raft-computer:#135 (slock #16567): the refused target offers "Move anyway" and sends
     // `preflightOverride: true`; switching to another target resets the button and asks fresh.
     val moveAnyway = selected != null && selected != HOSTED_TARGET_CHOICE && state.notReadyTargetId == selected
     val offersLeaveOut =
         leaveOutCandidates != null && selected != HOSTED_TARGET_CHOICE && !inputs.placesWithoutSource
-    // Read here: the sheet's content is hosted outside the page, where the local does not reach.
-    val usage = LocalMembersRuntimeAccountUsageAccess.current
     RaftDialogSheet(
         onDismissRequest = { if (!state.starting) onDismiss() },
         title = agentMigrationStartDialogTitle(inputs),
         commitLabel = agentMigrationStartCommitLabel(state, inputs, selected, moveAnyway = moveAnyway),
         onCommit = {
+            keepChoice()
             val target = selected ?: return@RaftDialogSheet
             onStart(
                 if (target == HOSTED_TARGET_CHOICE) AgentMigrationTarget.Cloud else AgentMigrationTarget.Computer(target),
@@ -1167,13 +1232,39 @@ internal fun AgentMigrationStartDialog(
             inputs = inputs,
             targets = targets,
             selected = selected,
-            onSelect = { choice = it },
+            onSelect = { targetComputer = it },
             usage = usage,
             leaveOutCandidates = leaveOutCandidates,
             leaveOut = leaveOut,
             onLeaveOutChange = { leaveOut = it },
             typedLeaveOut = typedLeaveOut,
             onTypedLeaveOutChange = { typedLeaveOut = it },
+            sort = sort,
+            onSortChange = { next ->
+                keepChoice()
+                sort = next
+                resolvedPrefs?.writeSort(next)
+            },
+            runtimeFilter = runtimeFilter,
+            runtimesAreDefault = runtimesAreDefault,
+            onToggleRuntime = { runtime ->
+                keepChoice()
+                runtimeFilter =
+                    if (runtime in runtimeFilter) {
+                        if (runtimeFilter.size > 1) runtimeFilter - runtime else runtimeFilter
+                    } else {
+                        runtimeFilter + runtime
+                    }
+            },
+            onResetRuntimes = {
+                keepChoice()
+                runtimeFilter = defaultRuntimeFilter
+            },
+            onShowAllRuntimes = {
+                keepChoice()
+                runtimeFilter = picker.runtimeChoices.map { it.runtime }
+            },
+            pickerModelOverride = picker,
         )
     }
 }
@@ -1221,6 +1312,14 @@ internal fun ColumnScope.AgentMigrationStartForm(
     onLeaveOutChange: (List<String>) -> Unit = {},
     typedLeaveOut: List<String> = emptyList(),
     onTypedLeaveOutChange: ((List<String>) -> Unit)? = null,
+    sort: AgentMigrationTargetSort = AgentMigrationTargetSort.Default,
+    onSortChange: (AgentMigrationTargetSort) -> Unit = {},
+    runtimeFilter: List<String> = listOfNotNull(inputs.agentRuntime?.trim()?.takeIf { it.isNotEmpty() }),
+    runtimesAreDefault: Boolean = true,
+    onToggleRuntime: (String) -> Unit = {},
+    onResetRuntimes: () -> Unit = {},
+    onShowAllRuntimes: () -> Unit = {},
+    pickerModelOverride: AgentMigrationTargetPickerModel? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -1255,7 +1354,17 @@ internal fun ColumnScope.AgentMigrationStartForm(
             usage = usage,
             onSelect = onSelect,
             initialQuery = initialQuery,
-            computerAgents = inputs.computerAgents
+            computerAgents = inputs.computerAgents,
+            agentName = inputs.agentName,
+            eligibility = state.targetEligibility,
+            sort = sort,
+            onSortChange = onSortChange,
+            runtimeFilter = runtimeFilter,
+            runtimesAreDefault = runtimesAreDefault,
+            onToggleRuntime = onToggleRuntime,
+            onResetRuntimes = onResetRuntimes,
+            onShowAllRuntimes = onShowAllRuntimes,
+            pickerModelOverride = pickerModelOverride,
         )
         if (offersLeaveOut) {
             AgentMigrationLeaveOutPicker(

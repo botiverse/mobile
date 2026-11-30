@@ -385,6 +385,27 @@ private val agentControlsRequestJson = Json { explicitNulls = false }
             parse = ::parseSharedAgentMigrationStatus
         )
 
+    override suspend fun migrationTargets(
+        agentId: MemberId
+    ): DataResult<Map<String, AgentMigrationTargetEligibility>?> =
+        try {
+            val response =
+                networkClient.request(
+                    priority = DataRequestPriority.Visible,
+                    path = "agents/${agentId.value}/migration-targets",
+                    method = "GET",
+                )
+            when {
+                response.code == 404 -> DataResult.Content(null)
+                !response.isSuccessful -> agentControlsErrorResult(response)
+                else -> DataResult.Content(parseSharedAgentMigrationTargets(response.bodyText.orEmpty()))
+            }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            DataResult.Error(ScreenError(AgentControlErrorCodes.NetworkError, traceId = null))
+        }
+
     override suspend fun startMigration(
         agentId: MemberId,
         target: AgentMigrationTarget,

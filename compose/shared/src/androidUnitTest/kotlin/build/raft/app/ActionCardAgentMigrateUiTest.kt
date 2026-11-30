@@ -82,9 +82,9 @@ class ActionCardAgentMigrateUiTest {
 
     private val computers =
         listOf(
-            AgentMigrationComputer(id = sourceId, name = "Source", isComputer = true, online = true),
-            AgentMigrationComputer(id = otherId, name = "Other", isComputer = true, online = true),
-            AgentMigrationComputer(id = suggestedId, name = "Suggested", isComputer = true, online = true),
+            AgentMigrationComputer(id = sourceId, name = "Source", isComputer = true, online = true, runtimes = listOf("claude")),
+            AgentMigrationComputer(id = otherId, name = "Workstation", isComputer = true, online = true, runtimes = listOf("claude")),
+            AgentMigrationComputer(id = suggestedId, name = "Suggested", isComputer = true, online = true, runtimes = listOf("claude")),
         )
 
     private class FakeCardMigrationDataSource(

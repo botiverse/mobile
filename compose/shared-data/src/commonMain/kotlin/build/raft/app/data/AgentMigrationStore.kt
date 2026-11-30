@@ -24,6 +24,9 @@ import kotlinx.coroutines.launch
     suspend fun confirmHostedMigration(agentId: MemberId, migrationRef: String, expectedRevision: Int): DataResult<Unit>
     suspend fun dismissMigration(agentId: MemberId, migrationRef: String, expectedRevision: Int): DataResult<Unit>
     suspend fun billingPlan(): DataResult<RaftBillingPlanSnapshot>
+    /** `GET /api/agents/:agentId/migration-targets` (slock #17633/#17635). Content(null) = 404 or unreadable body. */
+    suspend fun migrationTargets(agentId: MemberId): DataResult<Map<String, AgentMigrationTargetEligibility>?> =
+        DataResult.Content(null)
 }
 
 /** A refused migration request: the server `code` (when sent), its text, and parsed preflight/disk details. */
@@ -67,7 +70,11 @@ import kotlinx.coroutines.launch
     val effect: AgentMigrationEffect? = null,
     /** Advisory plan for the Pro gate; null when unknown (not readable by this viewer). */
     val billingPlan: String? = null,
-    val billingChecking: Boolean = false
+    val billingChecking: Boolean = false,
+    /** True once the latest `GET /agents/:id/migration-targets` request has settled. */
+    val targetEligibilityLoaded: Boolean = false,
+    /** Server-computed per-target eligibility map, or null when unsupported (404) / unavailable. */
+    val targetEligibility: Map<String, AgentMigrationTargetEligibility>? = null,
 )
 
 @RaftCoreInternalApi sealed interface AgentMigrationIntent {
@@ -79,6 +86,8 @@ import kotlinx.coroutines.launch
     /** The page became visible / hidden (covered or app backgrounded): the poll pauses while hidden. */
     data class SetPageVisible(val visible: Boolean) : AgentMigrationIntent
     data object Refresh : AgentMigrationIntent
+    /** Read `GET /agents/:id/migration-targets` for the Move dialog's target picker. */
+    data object LoadTargetEligibility : AgentMigrationIntent
     data class Start(
         val target: AgentMigrationTarget,
         val preflightOverride: Boolean = false,
@@ -117,7 +126,9 @@ import kotlinx.coroutines.launch
 
     private var readJob: Job? = null
     private var pollJob: Job? = null
+    private var eligibilityJob: Job? = null
     private var readGeneration = 0L
+    private var eligibilityGeneration = 0L
     private var watchedActiveRef: String? = null
     private var watchedHostedSwitchRef: String? = null
     private var watching = false
@@ -131,6 +142,7 @@ import kotlinx.coroutines.launch
             AgentMigrationIntent.StopWatching -> stopWatching()
             is AgentMigrationIntent.SetPageVisible -> setPageVisible(intent.visible)
             AgentMigrationIntent.Refresh -> refresh(DataRequestPriority.Visible)
+            AgentMigrationIntent.LoadTargetEligibility -> loadTargetEligibility()
             is AgentMigrationIntent.Start -> start(intent.target, intent.preflightOverride, intent.leaveOut)
             AgentMigrationIntent.Cancel -> cancel()
             AgentMigrationIntent.ConfirmHosted -> confirmHosted()
@@ -183,10 +195,33 @@ import kotlinx.coroutines.launch
         watching = false
         pollHeldWhileHidden = false
         readGeneration += 1
+        eligibilityGeneration += 1
         readJob?.cancel()
         pollJob?.cancel()
+        eligibilityJob?.cancel()
         readJob = null
         pollJob = null
+        eligibilityJob = null
+    }
+
+    private fun loadTargetEligibility() {
+        val agentId = mutableState.value.agentId ?: return
+        eligibilityJob?.cancel()
+        eligibilityGeneration += 1
+        val generation = eligibilityGeneration
+        update { it.copy(targetEligibilityLoaded = false) }
+        eligibilityJob =
+            scope.launch {
+                val result = guarded { dataSource.migrationTargets(agentId) }
+                if (generation != eligibilityGeneration || mutableState.value.agentId != agentId) return@launch
+                when (result) {
+                    is DataResult.Content ->
+                        update { it.copy(targetEligibilityLoaded = true, targetEligibility = result.data) }
+                    else ->
+                        // Keep any prior answer for this agent on transient failures (web AgentMigrationDialog).
+                        update { it.copy(targetEligibilityLoaded = true) }
+                }
+            }
     }
 
     private fun setPageVisible(visible: Boolean) {

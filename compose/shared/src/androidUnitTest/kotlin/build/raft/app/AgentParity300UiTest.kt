@@ -281,8 +281,8 @@ class AgentParity300UiTest {
                 "xx 的 macbook air，🚫使用 <b>not bold</b> — shared build box for the infra team, ask in #infra before parking a long-running agent here"
             val targets =
                 listOf(
-                    AgentMigrationComputer(id = "m-noted", name = "Air", isComputer = true, online = true, agentCount = 2, description = note),
-                    AgentMigrationComputer(id = "m-plain", name = "Studio", isComputer = true, online = true, agentCount = 1, description = "   "),
+                    AgentMigrationComputer(id = "m-noted", name = "Air", isComputer = true, online = true, agentCount = 2, description = note, runtimes = listOf("codex")),
+                    AgentMigrationComputer(id = "m-plain", name = "Studio", isComputer = true, online = true, agentCount = 1, description = "   ", runtimes = listOf("codex")),
                 )
             setContent {
                 RaftDesignSystemTheme {
