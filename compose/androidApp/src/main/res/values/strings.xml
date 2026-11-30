@@ -102,6 +102,14 @@
     <string name="push_title_task_in_lounge">Task in %1$s’s Lounge</string>
     <string name="push_subtitle_lounge">%1$s’s Lounge</string>
     <string name="push_subtitle_lounge_server">%1$s’s Lounge · %2$s</string>
+    <!-- MCP App/account revoke & account-request decline notices (preview key set 6, slock #17645, #17647). -->
+    <string name="push_title_mcp_agent_app_revoked">%1$s can no longer use %2$s</string>
+    <string name="push_body_mcp_agent_app_revoked">%1$s turned off %2$s for %3$s on %4$s.</string>
+    <string name="push_title_mcp_agent_account_revoked">%1$s can no longer use %2$s’s %3$s account</string>
+    <string name="push_body_mcp_agent_account_revoked">%1$s took it back on %2$s. %3$s uses the shared account, if there is one.</string>
+    <string name="push_body_mcp_agent_account_removed">%1$s removed %2$s’s %3$s account on %4$s. %5$s uses the shared account, if there is one.</string>
+    <string name="push_title_mcp_account_request_declined">%1$s didn’t share their %2$s account with %3$s</string>
+    <string name="push_body_mcp_account_request_declined">%1$s asked on %2$s and won’t ask them again for now.</string>
     <string name="notification_unread_general_channel_name">Unread messages</string>
     <string name="notification_unread_general_channel_description">General unread Raft message notifications.</string>
     <string name="notification_unread_channel_channel_name">Channel unread messages</string>

@@ -10,7 +10,9 @@ import build.raft.app.data.MCP_CONNECTION_RESULT_MISMATCH_ERROR_CODE
 import build.raft.app.data.MCP_OAUTH_UNSAFE_URL_ERROR_CODE
 import build.raft.app.data.McpAccountKind
 import build.raft.app.data.McpAccountOption
+import build.raft.app.data.McpAgentAppRowState
 import build.raft.app.data.McpAppErrorCode
+import build.raft.app.data.McpAppStatusReason
 import build.raft.app.data.McpCardAccountChoice
 import build.raft.app.data.McpConnectionAuthKind
 import build.raft.app.data.McpConnectionAuthorizationApp
@@ -42,6 +44,7 @@ import build.raft.app.data.buildMcpOAuthStartBody
 import build.raft.app.data.initialMcpCardChoice
 import build.raft.app.data.isSafeMcpAuthorizationUrl
 import build.raft.app.data.isShownMcpMarkExecutedRefusal
+import build.raft.app.data.mcpAgentConnectionReason
 import build.raft.app.data.mcpAppErrorCode
 import build.raft.app.data.mcpCardAccountChoices
 import build.raft.app.data.mcpCardChoiceUsable
@@ -408,7 +411,7 @@ class ThreadActionCardMcpConnectTest {
                               "status": "ready",
                               "agentIds": ["ag-1", "ag-2"],
                               "allAgents": true,
-                              "signedInBy": { "id": "u-1", "displayName": "Ada" }
+                              "signedInBy": { "id": "u-1", "displayName": "Ada", "signedInAt": "2026-11-28T10:15:00Z" }
                             }
                           ],
                           "canConnectShared": true
@@ -433,7 +436,18 @@ class ThreadActionCardMcpConnectTest {
         assertEquals("ada@acme.com", authRes.data.options?.personal?.connections?.first()?.label)
         assertEquals(true, authRes.data.options?.shared?.connections?.first()?.allAgents)
         assertEquals("Ada", authRes.data.options?.shared?.connections?.first()?.signedInByDisplayName)
+        assertEquals("2026-11-28T10:15:00Z", authRes.data.options?.shared?.connections?.first()?.signedInByAt)
         assertEquals("Bob", authRes.data.account?.ownerDisplayName)
+
+        // Agent profile Apps reason mapping (slock #17650): OAuth vs API-key login_required, expired, disabled.
+        assertEquals(McpAppStatusReason.SignInExpired, mcpAgentConnectionReason(McpAgentAppRowState.AuthorizationExpired, McpConnectionAuthKind.OAuth))
+        assertEquals(McpAppStatusReason.NeedsSignIn, mcpAgentConnectionReason(McpAgentAppRowState.LoginRequired, McpConnectionAuthKind.OAuth))
+        assertEquals(McpAppStatusReason.NeedsApiKey, mcpAgentConnectionReason(McpAgentAppRowState.LoginRequired, McpConnectionAuthKind.Headers))
+        assertEquals(McpAppStatusReason.Disabled, mcpAgentConnectionReason(McpAgentAppRowState.Disabled, McpConnectionAuthKind.OAuth))
+        assertEquals(null, mcpAgentConnectionReason(McpAgentAppRowState.Default, McpConnectionAuthKind.OAuth))
+        assertEquals(null, mcpAgentConnectionReason(McpAgentAppRowState.Pinned, McpConnectionAuthKind.OAuth))
+        assertEquals(null, mcpAgentConnectionReason(McpAgentAppRowState.NoConnection, McpConnectionAuthKind.OAuth))
+        assertEquals(null, mcpAgentConnectionReason(McpAgentAppRowState.Off, McpConnectionAuthKind.OAuth))
 
         // Unsafe authorizationUrl fails closed with mcp_oauth_unsafe_url + traceId.
         val unsafeTraceId = "4bf92f3577b34da6a3ce929d0e0e4736"

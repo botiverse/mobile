@@ -35,6 +35,7 @@ import build.raft.app.data.McpAgentAppView
 import build.raft.app.data.McpAgentConnectionMode
 import build.raft.app.data.McpAgentConnectionStatus
 import build.raft.app.data.McpAppErrorCode
+import build.raft.app.data.McpAppStatusReason
 import build.raft.app.data.McpConnectionAuthKind
 import build.raft.app.data.McpConnectionAuthorizationView
 import build.raft.app.data.McpConnectionStatus
@@ -50,6 +51,7 @@ import build.raft.app.data.mcpAgentAccountAfterSignIn
 import build.raft.app.data.mcpAgentAccountBlock
 import build.raft.app.data.mcpAgentAccountModel
 import build.raft.app.data.mcpAgentAccountSteps
+import build.raft.app.data.mcpAgentConnectionReason
 import build.raft.app.data.mcpAgentLegacyConnectionInitialChoice
 import build.raft.app.data.mcpAppErrorCode
 import build.raft.app.data.mcpOAuthProviderError
@@ -274,36 +276,37 @@ internal fun MembersAgentMcpAppRow(
         }
     val accountLine = listOfNotNull(label, gave).joinToString(" · ").takeIf { it.isNotEmpty() }
 
+    val reason = mcpAgentConnectionReason(state, app.authKind)
+    val attentionLabel =
+        when (reason) {
+            McpAppStatusReason.SignInExpired -> stringResource(Res.string.member_mcp_status_sign_in_expired)
+            McpAppStatusReason.NeedsSignIn -> stringResource(Res.string.member_mcp_status_not_signed_in)
+            McpAppStatusReason.NeedsApiKey -> stringResource(Res.string.member_mcp_status_needs_api_key)
+            McpAppStatusReason.Disabled -> stringResource(Res.string.member_mcp_status_disabled)
+            McpAppStatusReason.Unreachable -> null
+            null ->
+                when (state) {
+                    McpAgentAppRowState.NoConnection -> stringResource(Res.string.member_mcp_status_no_connection)
+                    McpAgentAppRowState.Off -> stringResource(Res.string.member_mcp_status_off)
+                    McpAgentAppRowState.Default,
+                    McpAgentAppRowState.Pinned,
+                    McpAgentAppRowState.LoginRequired,
+                    McpAgentAppRowState.AuthorizationExpired,
+                    McpAgentAppRowState.Disabled,
+                    -> null
+                }
+        }
     val attention =
-        when (state) {
-            McpAgentAppRowState.Default,
-            McpAgentAppRowState.Pinned,
-            -> null
-            McpAgentAppRowState.NoConnection ->
-                MembersAgentAppRowAttention(
-                    label = stringResource(Res.string.member_mcp_status_no_connection),
-                    variant = RaftBadgeVariant.Warning,
-                )
-            McpAgentAppRowState.LoginRequired ->
-                MembersAgentAppRowAttention(
-                    label = stringResource(Res.string.thread_action_card_mcp_status_needs_auth),
-                    variant = RaftBadgeVariant.Warning,
-                )
-            McpAgentAppRowState.AuthorizationExpired ->
-                MembersAgentAppRowAttention(
-                    label = stringResource(Res.string.member_mcp_status_sign_in_expired),
-                    variant = RaftBadgeVariant.Warning,
-                )
-            McpAgentAppRowState.Disabled ->
-                MembersAgentAppRowAttention(
-                    label = stringResource(Res.string.member_mcp_status_disabled),
-                    variant = RaftBadgeVariant.Muted,
-                )
-            McpAgentAppRowState.Off ->
-                MembersAgentAppRowAttention(
-                    label = stringResource(Res.string.member_mcp_status_off),
-                    variant = RaftBadgeVariant.Muted,
-                )
+        attentionLabel?.let { labelText ->
+            MembersAgentAppRowAttention(
+                label = labelText,
+                variant =
+                    if (state == McpAgentAppRowState.Disabled || state == McpAgentAppRowState.Off) {
+                        RaftBadgeVariant.Muted
+                    } else {
+                        RaftBadgeVariant.Warning
+                    },
+            )
         }
 
     MembersAgentAppRow(

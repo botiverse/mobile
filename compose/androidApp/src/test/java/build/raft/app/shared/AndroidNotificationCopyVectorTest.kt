@@ -1,7 +1,7 @@
 package build.raft.app.shared
 
 // Vendored from packages/shared/src/notificationCopy.ts (NOTIFICATION_COPY) at
-//   github.com/botiverse/slock PR #16691 (merged to staging) @ 827ab8e3b96aaf5dd99148ad887ec31d3fb25e6d
+//   github.com/botiverse/slock PR #17647 (merged to staging) @ af2bf70ef6fd45a8dfeb7f1dedd2d9c8ef16a251
 // (scripts/check_notification_copy_vector.sh keeps this header, the test's assertion and
 // AndroidPushCopyKeys.SLOCK_SHA in step). To update: re-copy the catalogue, add the new keys to the
 // string files and AndroidPushCopyKeys, and bump all three pins together.
@@ -77,13 +77,20 @@ class AndroidNotificationCopyVectorTest {
             CopyKey("push.title.task_in_lounge", "Task in {0}’s Lounge", 5),
             CopyKey("push.subtitle.lounge", "{0}’s Lounge", 5),
             CopyKey("push.subtitle.lounge_server", "{0}’s Lounge · {1}", 5),
+            CopyKey("push.title.mcp_agent_app_revoked", "{0} can no longer use {1}", 6),
+            CopyKey("push.body.mcp_agent_app_revoked", "{0} turned off {1} for {2} on {3}.", 6),
+            CopyKey("push.title.mcp_agent_account_revoked", "{0} can no longer use {1}’s {2} account", 6),
+            CopyKey("push.body.mcp_agent_account_revoked", "{0} took it back on {1}. {2} uses the shared account, if there is one.", 6),
+            CopyKey("push.body.mcp_agent_account_removed", "{0} removed {1}’s {2} account on {3}. {4} uses the shared account, if there is one.", 6),
+            CopyKey("push.title.mcp_account_request_declined", "{0} didn’t share their {1} account with {2}", 6),
+            CopyKey("push.body.mcp_account_request_declined", "{0} asked on {1} and won’t ask them again for now.", 6),
         )
 
     @Test
     fun pinnedToTheSlockCatalogue() {
-        assertEquals("827ab8e3b96aaf5dd99148ad887ec31d3fb25e6d", AndroidPushCopyKeys.SLOCK_SHA)
-        assertEquals(5, RAFT_ANDROID_PUSH_PREVIEW_KEY_SET)
-        assertEquals(46, catalogue.size)
+        assertEquals("af2bf70ef6fd45a8dfeb7f1dedd2d9c8ef16a251", AndroidPushCopyKeys.SLOCK_SHA)
+        assertEquals(6, RAFT_ANDROID_PUSH_PREVIEW_KEY_SET)
+        assertEquals(53, catalogue.size)
     }
 
     @Test

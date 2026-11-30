@@ -7674,7 +7674,9 @@
     <string name="member_mcp_undo_revoke_failed">Не удалось вернуть доступ к приложению. Выдайте доступ снова.</string>
     <string name="member_mcp_revoke_failed">Не удалось отозвать доступ к этому приложению.</string>
     <string name="member_mcp_status_no_connection">Нет подключения</string>
-    <string name="member_mcp_status_disabled">Отключено на сервере</string>
+    <string name="member_mcp_status_disabled">Отключено</string>
+    <string name="member_mcp_status_not_signed_in">Вход не выполнен</string>
+    <string name="member_mcp_status_needs_api_key">Требуется API-ключ</string>
     <string name="member_mcp_status_off">Отозвано</string>
     <string name="member_mcp_row_uses_default">Использует подключение по умолчанию</string>
     <string name="member_mcp_row_uses_default_named">Использует подключение по умолчанию · %1$s</string>

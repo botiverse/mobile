@@ -7675,7 +7675,9 @@
     <string name="member_mcp_undo_revoke_failed">没能恢复这个应用的访问权限。请重新授权。</string>
     <string name="member_mcp_revoke_failed">无法撤销这个应用的访问权限。</string>
     <string name="member_mcp_status_no_connection">未选择连接</string>
-    <string name="member_mcp_status_disabled">已在本服务器停用</string>
+    <string name="member_mcp_status_disabled">已关闭</string>
+    <string name="member_mcp_status_not_signed_in">未登录</string>
+    <string name="member_mcp_status_needs_api_key">需要 API 密钥</string>
     <string name="member_mcp_status_off">已撤销</string>
     <string name="member_mcp_row_uses_default">使用服务器默认连接</string>
     <string name="member_mcp_row_uses_default_named">使用服务器默认连接 · %1$s</string>

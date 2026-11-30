@@ -120,6 +120,7 @@ private val managedMcpConnectJson = Json {
     val signedInByDisplayName: String? = null,
     val signedInByDeparted: Boolean = false,
     val signedInByPresent: Boolean = false,
+    val signedInByAt: String? = null,
 ) {
     fun toAccountOption(): McpAccountOption =
         McpAccountOption(
@@ -228,6 +229,47 @@ private val managedMcpConnectJson = Json {
     Disabled,
     Off,
 }
+
+/**
+ * Why an MCP App can't be used now (parity with `botiverse/slock#17645` / `#17650`
+ * `McpAppStatusReason` & `mcpAgentConnectionReason`, `#wg-apps-ux:#51`).
+ */
+@RaftCoreInternalApi enum class McpAppStatusReason(val wire: String) {
+    SignInExpired("sign_in_expired"),
+    NeedsSignIn("needs_sign_in"),
+    NeedsApiKey("needs_api_key"),
+    Unreachable("unreachable"),
+    Disabled("disabled");
+
+    companion object {
+        fun fromWire(raw: String?): McpAppStatusReason? =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) }
+    }
+}
+
+/**
+ * Maps an Agent profile › Apps row state and App [authKind] to the shared [McpAppStatusReason]
+ * wording used across the Apps list, App details, and Agent Apps tab (`slock#17650`).
+ */
+@RaftCoreInternalApi fun mcpAgentConnectionReason(
+    state: McpAgentAppRowState,
+    authKind: McpConnectionAuthKind,
+): McpAppStatusReason? =
+    when (state) {
+        McpAgentAppRowState.AuthorizationExpired -> McpAppStatusReason.SignInExpired
+        McpAgentAppRowState.LoginRequired ->
+            if (authKind == McpConnectionAuthKind.Headers) {
+                McpAppStatusReason.NeedsApiKey
+            } else {
+                McpAppStatusReason.NeedsSignIn
+            }
+        McpAgentAppRowState.Disabled -> McpAppStatusReason.Disabled
+        McpAgentAppRowState.Default,
+        McpAgentAppRowState.Pinned,
+        McpAgentAppRowState.NoConnection,
+        McpAgentAppRowState.Off,
+        -> null
+    }
 
 @RaftCoreInternalApi data class McpAgentAppConnectionView(
     val mode: McpAgentConnectionMode = McpAgentConnectionMode.Default,
@@ -951,6 +993,7 @@ private data class McpUserRefDto(
     val userId: String? = null,
     val departed: Boolean = false,
     val displayName: String? = null,
+    val signedInAt: String? = null,
 )
 
 @Serializable
@@ -1133,6 +1176,7 @@ private fun McpConnectionAuthorizationViewDto.toDomain(): McpConnectionAuthoriza
                                 signedInByDisplayName = conn.signedInBy?.displayName?.trim()?.takeIf { it.isNotEmpty() },
                                 signedInByDeparted = conn.signedInBy?.departed == true,
                                 signedInByPresent = conn.signedInBy != null,
+                                signedInByAt = conn.signedInBy?.signedInAt?.trim()?.takeIf { it.isNotEmpty() },
                             )
                         }
                     McpSharedAccountOptions(

@@ -510,4 +510,76 @@ class MembersAgentMcpAppsUiTest {
         onNodeWithTag(MembersAgentMcpDialogOwnerOnlyTag).performScrollTo().assertIsDisplayed()
         onNodeWithTag(MembersAgentMcpDialogAdminsPinTag).performScrollTo().assertIsDisplayed()
     }
+
+    @Test
+    fun attentionBadgesMatchSharedMcpStatusReasons() = runRobolectricComposeUiTest {
+        val oauthNeedsSignIn =
+            McpAgentAppView(
+                id = "mcp-oauth-login",
+                name = "Figma",
+                authKind = McpConnectionAuthKind.OAuth,
+                agentConnection =
+                    McpAgentAppConnectionView(
+                        mode = McpAgentConnectionMode.Default,
+                        status = McpAgentConnectionStatus.LoginRequired,
+                        account = null,
+                        accountPresent = true,
+                    ),
+            )
+        val headersNeedsApiKey =
+            McpAgentAppView(
+                id = "mcp-headers-key",
+                name = "Stripe",
+                authKind = McpConnectionAuthKind.Headers,
+                agentConnection =
+                    McpAgentAppConnectionView(
+                        mode = McpAgentConnectionMode.Default,
+                        status = McpAgentConnectionStatus.LoginRequired,
+                        account = null,
+                        accountPresent = true,
+                    ),
+            )
+        val disabledApp =
+            McpAgentAppView(
+                id = "mcp-disabled",
+                name = "Sentry",
+                authKind = McpConnectionAuthKind.OAuth,
+                agentConnection =
+                    McpAgentAppConnectionView(
+                        mode = McpAgentConnectionMode.Default,
+                        status = McpAgentConnectionStatus.Disabled,
+                        account = null,
+                        accountPresent = true,
+                    ),
+            )
+        val host = FakeMcpAppsHost(viewerUserId = viewerId, apps = listOf(oauthNeedsSignIn, headersNeedsApiKey, disabledApp))
+
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                MembersAgentAppsTab(
+                    agentId = agentId,
+                    detail = detailSnapshot(),
+                    timeContext = timeContext,
+                    onOpenUrl = {},
+                    appEventsLoader = null,
+                    appEventLoader = null,
+                    appAccess = MembersAgentAppAccessBinding(store = revokeStore(), canManage = { false }, mcpApps = host),
+                )
+            }
+        }
+        waitForIdle()
+
+        onNodeWithTag(membersAgentAppAttentionTag("mcp-oauth-login"))
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assert(hasAnyDescendant(hasText("Not signed in")))
+        onNodeWithTag(membersAgentAppAttentionTag("mcp-headers-key"))
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assert(hasAnyDescendant(hasText("Needs an API key")))
+        onNodeWithTag(membersAgentAppAttentionTag("mcp-disabled"))
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assert(hasAnyDescendant(hasText("Turned off")))
+    }
 }

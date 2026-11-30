@@ -69,14 +69,14 @@ internal fun interface PushPreviewStrings {
 }
 
 /**
- * The banner copy keys of preview key set 5 (contract §1.5, slock `packages/shared/src/notificationCopy.ts`)
+ * The banner copy keys of preview key set 6 (contract §1.5, slock `packages/shared/src/notificationCopy.ts`)
  * and the string resource of each, `{0}` / `{1}` = `%1$s` / `%2$s`. Every key the server can send to a
  * registration of [build.raft.app.data.RAFT_ANDROID_PUSH_PREVIEW_KEY_SET] must be here (or in
  * [PushPreviewKeys]); AndroidNotificationCopyVectorTest pins the list to the slock catalogue.
  */
 internal object AndroidPushCopyKeys {
     /** The botiverse/slock commit whose notificationCopy.ts this table follows (scripts/check_notification_copy_vector.sh). */
-    const val SLOCK_SHA = "827ab8e3b96aaf5dd99148ad887ec31d3fb25e6d"
+    const val SLOCK_SHA = "af2bf70ef6fd45a8dfeb7f1dedd2d9c8ef16a251"
 
     /** key -> (string resource, number of positional args). */
     val resources: Map<String, Pair<Int, Int>> =
@@ -131,7 +131,15 @@ internal object AndroidPushCopyKeys {
             "push.title.thread_in_lounge" to (R.string.push_title_thread_in_lounge to 1),
             "push.title.task_in_lounge" to (R.string.push_title_task_in_lounge to 1),
             "push.subtitle.lounge" to (R.string.push_subtitle_lounge to 1),
-            "push.subtitle.lounge_server" to (R.string.push_subtitle_lounge_server to 2)
+            "push.subtitle.lounge_server" to (R.string.push_subtitle_lounge_server to 2),
+            // MCP App/account revoke & account-request decline notices (key set 6, slock #17645, #17647).
+            "push.title.mcp_agent_app_revoked" to (R.string.push_title_mcp_agent_app_revoked to 2),
+            "push.body.mcp_agent_app_revoked" to (R.string.push_body_mcp_agent_app_revoked to 4),
+            "push.title.mcp_agent_account_revoked" to (R.string.push_title_mcp_agent_account_revoked to 3),
+            "push.body.mcp_agent_account_revoked" to (R.string.push_body_mcp_agent_account_revoked to 3),
+            "push.body.mcp_agent_account_removed" to (R.string.push_body_mcp_agent_account_removed to 5),
+            "push.title.mcp_account_request_declined" to (R.string.push_title_mcp_account_request_declined to 3),
+            "push.body.mcp_account_request_declined" to (R.string.push_body_mcp_account_request_declined to 2)
         )
 
     /** The generic task title: sender_only stands it in for a task title (content) this device redacts. */

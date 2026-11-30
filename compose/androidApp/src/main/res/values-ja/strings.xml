@@ -96,6 +96,13 @@
     <string name="push_title_task_in_lounge">%1$s のラウンジのタスク</string>
     <string name="push_subtitle_lounge">%1$s のラウンジ</string>
     <string name="push_subtitle_lounge_server">%1$s のラウンジ · %2$s</string>
+    <string name="push_title_mcp_agent_app_revoked">%1$s は %2$s を使えなくなりました</string>
+    <string name="push_body_mcp_agent_app_revoked">%1$s が %4$s で %3$s の %2$s をオフにしました。</string>
+    <string name="push_title_mcp_agent_account_revoked">%1$s は %2$s さんの %3$s アカウントを使えなくなりました</string>
+    <string name="push_body_mcp_agent_account_revoked">%1$s が %2$s で取り戻しました。%3$s は共有アカウントがあればそれを使います。</string>
+    <string name="push_body_mcp_agent_account_removed">%1$s が %4$s で %2$s さんの %3$s アカウントを削除しました。%5$s は共有アカウントがあればそれを使います。</string>
+    <string name="push_title_mcp_account_request_declined">%1$s さんは %2$s アカウントを %3$s に共有しませんでした</string>
+    <string name="push_body_mcp_account_request_declined">%1$s は %2$s でリクエストしました。しばらくは再度依頼しません。</string>
     <string name="notification_unread_general_channel_name">未読メッセージ</string>
     <string name="notification_unread_general_channel_description">Raft の一般的な未読メッセージ通知。</string>
     <string name="notification_unread_channel_channel_name">チャンネルの未読メッセージ</string>
