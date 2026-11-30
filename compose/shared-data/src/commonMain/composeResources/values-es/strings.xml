@@ -7001,6 +7001,7 @@
     <string name="agent_readiness_verification_required_title">Cuenta sin verificar</string>
     <string name="agent_readiness_verification_required_detail">La cuenta de %1$s con la que se inició sesión aquí no puede recibir respuestas hasta que se verifique. Quien sea titular de la cuenta debe completar el paso en el portal de verificación de Anthropic y luego elegir “Reintentar”. Los mensajes se conservan y se entregarán.</string>
     <string name="agent_readiness_verification_required_link">Abrir el portal de verificación de Anthropic</string>
+    <string name="agent_readiness_verification_required_step">Verificar cuenta</string>
     <string name="agent_readiness_computer_offline_title">Computadora sin conexión</string>
     <string name="agent_readiness_computer_offline_detail">Esta computadora está sin conexión. Los mensajes se conservan y se entregarán cuando se vuelva a conectar.</string>
     <string name="agent_readiness_computer_reconnecting_title">Reconectando</string>

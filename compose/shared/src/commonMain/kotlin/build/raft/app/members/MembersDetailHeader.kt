@@ -59,7 +59,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.zIndex
 import build.raft.app.AgentLoungeIcon
 import build.raft.app.AgentLoungeSystemSymbol
@@ -1503,9 +1506,7 @@ internal fun MembersAgentRuntimeErrorBanner(
         MembersAgentBillingBanner(
             title = errorText,
             agentName = billingAgentName,
-            canViewPrivate = canViewPrivate,
             onOpenModelSettings = onOpenModelSettings,
-            onCopyInfo = onCopyInfo,
             modifier = modifier
         )
         return
@@ -1549,52 +1550,57 @@ internal object MembersAgentBillingBannerTestTags {
 }
 
 /**
- * Web AgentRuntimeErrorNotice's billing banner (botiverse/slock #13435, task #1351): the title, a
- * body naming the agent, and one action — View model settings for whoever may open them, otherwise
- * who can fix it. Catalog copy, so every viewer gets it (never the provider's 402 text, which stays
- * in Copy Info for whoever may see details). No dismissal of its own: it goes when the error does.
+ * Web AgentRuntimeErrorNotice's billing banner (botiverse/slock #13435, #17643): a non-live
+ * warning [RaftBanner] inset to the panel's margins and closed by a bottom seam, showing the
+ * title, a body naming the agent, and one outline action — View model settings for whoever may
+ * open them, otherwise who can fix it. No diagnostic copy button (running out of credit is not
+ * a fault to diagnose; its log stays on the Activity tab). Catalog copy, so every viewer gets
+ * it, and no dismissal of its own: it goes when the error does.
  */
 @Composable
 private fun MembersAgentBillingBanner(
     title: String,
     agentName: String,
-    canViewPrivate: Boolean,
     onOpenModelSettings: (() -> Unit)?,
-    onCopyInfo: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    RaftPanelNotice(
-        message = title,
-        modifier = modifier.testTag(MembersAgentBillingBannerTestTags.Banner),
-        status = RaftBannerStatus.Warning,
-        maxLines = Int.MAX_VALUE,
-        stackActions = true,
-        details =
-            listOfNotNull(
-                stringResource(Res.string.agent_runtime_error_billing_exhausted_body, agentName),
-                if (onOpenModelSettings == null) stringResource(Res.string.agent_runtime_error_billing_exhausted_ask_admin) else null
-            ),
-        actions =
-            if (onOpenModelSettings != null || canViewPrivate) {
-                {
-                    if (onOpenModelSettings != null) {
+    val seam = RaftTheme.colors.lineSeam
+    val body = stringResource(Res.string.agent_runtime_error_billing_exhausted_body, agentName)
+    val description =
+        if (onOpenModelSettings == null) {
+            "$body\n${stringResource(Res.string.agent_runtime_error_billing_exhausted_ask_admin)}"
+        } else {
+            body
+        }
+    Box(
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    val w = RaftStroke.Hairline.toPx()
+                    drawLine(seam, Offset(0f, size.height - w / 2f), Offset(size.width, size.height - w / 2f), strokeWidth = w)
+                }
+                .raftSafeAreaHorizontalPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        RaftBanner(
+            description = AnnotatedString(description),
+            status = RaftBannerStatus.Warning,
+            modifier = Modifier.fillMaxWidth().testTag(MembersAgentBillingBannerTestTags.Banner),
+            title = title,
+            live = false,
+            action =
+                onOpenModelSettings?.let { open ->
+                    {
                         RaftButton(
                             text = stringResource(Res.string.agent_runtime_error_billing_exhausted_view_model_settings),
-                            onClick = onOpenModelSettings,
-                            variant = RaftButtonVariant.Ghost,
-                            modifier = Modifier.testTag(MembersAgentBillingBannerTestTags.ModelSettings)
+                            onClick = open,
+                            variant = RaftButtonVariant.Default,
+                            size = RaftButtonSize.Md,
+                            modifier = Modifier.testTag(MembersAgentBillingBannerTestTags.ModelSettings),
                         )
                     }
-                    if (canViewPrivate) {
-                        RaftButton(
-                            text = stringResource(Res.string.member_action_copy_info),
-                            onClick = onCopyInfo,
-                            variant = RaftButtonVariant.Ghost
-                        )
-                    }
-                }
-            } else {
-                null
-            }
-    )
+                },
+        )
+    }
 }

@@ -7002,6 +7002,7 @@
     <string name="agent_readiness_verification_required_title">账户需要验证</string>
     <string name="agent_readiness_verification_required_detail">这里登录的 %1$s 账户在完成验证前无法收到回复。账户持有人需要在 Anthropic 验证门户完成验证，然后选择“重试”。消息会保留，之后送达。</string>
     <string name="agent_readiness_verification_required_link">打开 Anthropic 验证门户</string>
+    <string name="agent_readiness_verification_required_step">验证账号</string>
     <string name="agent_readiness_computer_offline_title">Computer 离线</string>
     <string name="agent_readiness_computer_offline_detail">这台 Computer 已离线。消息会保留，重新连接后送达。</string>
     <string name="agent_readiness_computer_reconnecting_title">正在重新连接</string>

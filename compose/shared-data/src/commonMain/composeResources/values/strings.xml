@@ -7003,6 +7003,7 @@
     <string name="agent_readiness_verification_required_title">Account needs verification</string>
     <string name="agent_readiness_verification_required_detail">The %1$s account signed in here can't receive replies until it is verified. The account holder must finish the step in the Anthropic Verification Portal, then choose Retry. Messages are kept and will be delivered.</string>
     <string name="agent_readiness_verification_required_link">Open the Anthropic verification portal</string>
+    <string name="agent_readiness_verification_required_step">Verify account</string>
     <string name="agent_readiness_computer_offline_title">Computer offline</string>
     <string name="agent_readiness_computer_offline_detail">This Computer is offline. Messages are kept and will be delivered when it reconnects.</string>
     <string name="agent_readiness_computer_reconnecting_title">Reconnecting</string>

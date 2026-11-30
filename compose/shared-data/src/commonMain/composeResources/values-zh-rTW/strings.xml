@@ -7001,6 +7001,7 @@
     <string name="agent_readiness_verification_required_title">帳號需要驗證</string>
     <string name="agent_readiness_verification_required_detail">在這裡登入的 %1$s 帳號完成驗證前，無法收到回覆。帳號持有人必須在 Anthropic 驗證入口網站完成這個步驟，然後選擇「重試」。訊息會保留，之後送達。</string>
     <string name="agent_readiness_verification_required_link">開啟 Anthropic 驗證入口網站</string>
+    <string name="agent_readiness_verification_required_step">驗證帳號</string>
     <string name="agent_readiness_computer_offline_title">電腦離線</string>
     <string name="agent_readiness_computer_offline_detail">這台電腦已離線。訊息會保留，重新連線後送達。</string>
     <string name="agent_readiness_computer_reconnecting_title">重新連線中</string>

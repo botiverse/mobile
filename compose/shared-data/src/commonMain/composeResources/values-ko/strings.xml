@@ -7001,6 +7001,7 @@
     <string name="agent_readiness_verification_required_title">계정 인증 필요</string>
     <string name="agent_readiness_verification_required_detail">여기에 로그인된 %1$s 계정은 인증을 마칠 때까지 응답을 받을 수 없어요. 계정 소유자가 Anthropic 인증 포털에서 절차를 마친 다음 ‘다시 시도’를 선택해야 해요. 메시지는 그대로 남아 있다가 전달돼요.</string>
     <string name="agent_readiness_verification_required_link">Anthropic 인증 포털 열기</string>
+    <string name="agent_readiness_verification_required_step">계정 인증</string>
     <string name="agent_readiness_computer_offline_title">컴퓨터 오프라인</string>
     <string name="agent_readiness_computer_offline_detail">이 컴퓨터가 오프라인이에요. 메시지는 그대로 남아 있다가 다시 연결되면 전달돼요.</string>
     <string name="agent_readiness_computer_reconnecting_title">재연결 중</string>

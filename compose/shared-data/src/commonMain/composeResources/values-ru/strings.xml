@@ -7001,6 +7001,7 @@
     <string name="agent_readiness_verification_required_title">Аккаунт не подтверждён</string>
     <string name="agent_readiness_verification_required_detail">Аккаунт %1$s, в который здесь выполнен вход, не сможет получать ответы, пока не будет подтверждён. Владелец аккаунта должен пройти этот шаг на портале проверки Anthropic, а затем нажать «Повторить». Сообщения сохранятся и будут доставлены.</string>
     <string name="agent_readiness_verification_required_link">Открыть портал проверки Anthropic</string>
+    <string name="agent_readiness_verification_required_step">Подтвердить аккаунт</string>
     <string name="agent_readiness_computer_offline_title">Компьютер не в сети</string>
     <string name="agent_readiness_computer_offline_detail">Этот компьютер не в сети. Сообщения сохранятся и будут доставлены, когда он снова подключится.</string>
     <string name="agent_readiness_computer_reconnecting_title">Переподключение</string>
