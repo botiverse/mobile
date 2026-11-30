@@ -46,6 +46,10 @@ def build_perfetto_config(
     buffer_kb: int = 65536,
     metadata_buffer_kb: int = 4096,
     proc_stats_poll_ms: int = 250,
+    include_perf: bool = False,
+    perf_frequency_hz: int = 100,
+    perf_ring_buffer_pages: int = 128,
+    perf_buffer_kb: int = 32768,
 ) -> str:
     """Generate a valid Perfetto protobuf-text (.pbtx) trace configuration.
 
@@ -55,6 +59,9 @@ def build_perfetto_config(
     - ``android.surfaceflinger.frametimeline``
     - ``linux.process_stats``
     - ``android.log``
+    - Optionally ``linux.perf`` (``traced_perf`` CPU callstack sampling for
+      ``package``) when ``include_perf=True`` (for cloud Android images with
+      ``traced_perf`` enabled, e.g. TestBed InstaBox 60Hz).
     """
     if not isinstance(package, str) or not package.strip():
         raise ValueError(f"package must be a non-empty string, got {package!r}")
@@ -64,6 +71,60 @@ def build_perfetto_config(
         raise ValueError(f"duration_ms must be a positive integer, got {duration_ms!r}")
     if buffer_kb <= 0 or metadata_buffer_kb <= 0:
         raise ValueError("buffer sizes must be positive integers")
+    if include_perf:
+        if (
+            not isinstance(perf_frequency_hz, int)
+            or isinstance(perf_frequency_hz, bool)
+            or perf_frequency_hz <= 0
+        ):
+            raise ValueError(f"perf_frequency_hz must be a positive integer, got {perf_frequency_hz!r}")
+        if (
+            not isinstance(perf_ring_buffer_pages, int)
+            or isinstance(perf_ring_buffer_pages, bool)
+            or perf_ring_buffer_pages <= 0
+            or (perf_ring_buffer_pages & (perf_ring_buffer_pages - 1)) != 0
+        ):
+            raise ValueError(
+                f"perf_ring_buffer_pages must be a positive power of two, got {perf_ring_buffer_pages!r}"
+            )
+        if not isinstance(perf_buffer_kb, int) or isinstance(perf_buffer_kb, bool) or perf_buffer_kb <= 0:
+            raise ValueError(f"perf_buffer_kb must be a positive integer, got {perf_buffer_kb!r}")
+
+    perf_buffer_block = (
+        f"""buffers: {{
+  size_kb: {perf_buffer_kb}
+  fill_policy: RING_BUFFER
+}}
+"""
+        if include_perf
+        else ""
+    )
+
+    perf_data_source_block = (
+        f"""
+data_sources: {{
+  config {{
+    name: "linux.perf"
+    target_buffer: 2
+    perf_event_config {{
+      timebase {{
+        frequency: {perf_frequency_hz}
+        timestamp_clock: PERF_CLOCK_BOOTTIME
+      }}
+      callstack_sampling {{
+        scope {{
+          target_cmdline: "{package}"
+        }}
+      }}
+      ring_buffer_read_period_ms: 100
+      ring_buffer_pages: {perf_ring_buffer_pages}
+    }}
+  }}
+}}
+"""
+        if include_perf
+        else ""
+    )
 
     return f"""buffers: {{
   size_kb: {buffer_kb}
@@ -73,7 +134,7 @@ buffers: {{
   size_kb: {metadata_buffer_kb}
   fill_policy: DISCARD
 }}
-
+{perf_buffer_block}
 duration_ms: {duration_ms}
 flush_period_ms: 2500
 
@@ -128,7 +189,7 @@ data_sources: {{
     }}
   }}
 }}
-"""
+{perf_data_source_block}"""
 
 
 # ---------------------------------------------------------------------------
@@ -254,6 +315,30 @@ JOIN process_counter_track pct ON c.track_id = pct.id
 JOIN process p ON pct.upid = p.upid
 WHERE p.name = '{package}'
   AND pct.name IN ('mem.rss', 'mem.rss.anon', 'Heap size (KB)');
+"""
+
+PERFETTO_PERF_CALLSTACK_HOTSPOTS_SQL = """\
+SELECT
+  COALESCE(sps.name, spf.name) AS symbol,
+  CASE
+    WHEN t.is_main_thread = 1 THEN 'main'
+    ELSE COALESCE(t.name, 'unknown')
+  END AS thread,
+  COUNT(*) AS self_samples
+FROM perf_sample ps
+JOIN thread t ON ps.utid = t.utid
+JOIN process p ON t.upid = p.upid
+JOIN stack_profile_callsite spc ON ps.callsite_id = spc.id
+JOIN stack_profile_frame spf ON spc.frame_id = spf.id
+LEFT JOIN stack_profile_symbol sps
+  ON spf.symbol_set_id = sps.symbol_set_id AND sps.id = (
+    SELECT MIN(s2.id) FROM stack_profile_symbol s2 WHERE s2.symbol_set_id = spf.symbol_set_id
+  )
+WHERE p.name = '{package}'
+  AND ps.callsite_id IS NOT NULL
+GROUP BY symbol, thread
+ORDER BY self_samples DESC
+LIMIT 25;
 """
 
 
