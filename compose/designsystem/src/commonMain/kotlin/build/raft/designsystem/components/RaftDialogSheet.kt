@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -202,7 +203,9 @@ private fun RaftDialogSheetSurfaceImpl(
                         },
                     ),
             ) {
-                Column(Modifier.fillMaxWidth().weight(1f, fill = false), content = content)
+                Column(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                    CompositionLocalProvider(LocalRaftDialogSheetCentered provides false) { content() }
+                }
                 if (footerLink != null) {
                     RaftButton(
                         text = footerLink.label,
@@ -222,6 +225,36 @@ private fun RaftDialogSheetSurfaceImpl(
             }
         }
     }
+}
+
+/**
+ * True inside [RaftDialogSheet]'s centred dialog (a tablet, a large screen), false inside its
+ * phone sheet; null outside either.
+ */
+val LocalRaftDialogSheetCentered = staticCompositionLocalOf<Boolean?> { null }
+
+/**
+ * The web's `DialogSheetFooterLink` written in the body (raft-ui: "in a phone sheet, at the end of
+ * the body, since the footer is hidden there") for a body that scrolls itself: its scrolling
+ * column's last item, scrolling with it rather than pinned under it as [RaftDialogSheet]'s
+ * `footerLink` is. In the phone sheet it is that same full-width outline button; in the centred
+ * dialog nothing (the caller puts its footer's button in `footerStart`).
+ */
+@Composable
+fun RaftDialogSheetBodyLink(link: RaftDialogSheetLink?, modifier: Modifier = Modifier) {
+    if (link == null || LocalRaftDialogSheetCentered.current != false) return
+    RaftButton(
+        text = link.label,
+        onClick = link.onClick,
+        modifier =
+            modifier
+                .fillMaxWidth()
+                .then(link.testTag?.let { Modifier.testTag(it) } ?: Modifier),
+        variant = RaftButtonVariant.Default,
+        size = RaftButtonSize.Md,
+        enabled = link.enabled,
+        widenTouchTarget = true,
+    )
 }
 
 /** Metrics of [RaftDialogSheet]. */
@@ -311,6 +344,7 @@ fun RaftDialogSheet(
     footerStart: (@Composable RowScope.() -> Unit)? = null,
     cancelVisible: Boolean = true,
     footerLink: RaftDialogSheetLink? = null,
+    centeredMaxHeight: Dp = RaftDialogSheetDefaults.CenteredMaxHeight,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val hostWindowWidthPx = LocalWindowInfo.current.containerSize.width
@@ -352,6 +386,7 @@ fun RaftDialogSheet(
                         footerStart = footerStart,
                         cancelVisible = cancelVisible,
                         footerLink = footerLink,
+                        maxHeight = centeredMaxHeight,
                         content = content,
                     )
                 }
@@ -497,6 +532,7 @@ fun RaftDialogSheetCenteredSurface(
     footerStart: (@Composable RowScope.() -> Unit)? = null,
     cancelVisible: Boolean = true,
     footerLink: RaftDialogSheetLink? = null,
+    maxHeight: Dp = RaftDialogSheetDefaults.CenteredMaxHeight,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = RaftTheme.colors
@@ -505,14 +541,13 @@ fun RaftDialogSheetCenteredSurface(
             modifier
                 .widthIn(max = RaftDialogSheetDefaults.CenteredWidth)
                 .fillMaxWidth()
-                .heightIn(max = RaftDialogSheetDefaults.CenteredMaxHeight)
+                .heightIn(max = maxHeight)
                 .raftOverlaySurface(colors.layerPopover, colors.lineSeam, RaftTheme.isDark, RaftRadius.Dialog),
         ) {
             RaftDialogHeader(title = title, onClose = onClose, closeLabel = closeLabel, closeEnabled = closeEnabled)
-            Column(
-                Modifier.fillMaxWidth().weight(1f, fill = false).padding(top = 6.dp),
-                content = content,
-            )
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).padding(top = 6.dp)) {
+                CompositionLocalProvider(LocalRaftDialogSheetCentered provides true) { content() }
+            }
             Row(
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),

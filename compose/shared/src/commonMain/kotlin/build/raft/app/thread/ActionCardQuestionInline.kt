@@ -37,6 +37,8 @@ import build.raft.app.data.ActionCardSpecMsg
 import build.raft.app.data.ActionCardSpecTree
 import build.raft.app.data.ActionCardSpecElement
 import build.raft.app.data.CardStack
+import build.raft.app.data.CardStackDirection
+import build.raft.app.data.CardStackRole
 import build.raft.app.data.QuestionAskActionCardType
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.checkActionCardFormValues
@@ -456,4 +458,83 @@ internal fun ActionCardQuestionInlineForm(
                 }
         }
     }
+}
+
+/** A done card's body with its result rows in it ([withResultRows]): the two trees the card draws, in order. */
+internal data class ActionCardBodyAndResult(val body: ActionCardSpecTree, val result: ActionCardSpecTree)
+
+/**
+ * A done card's body with its result in it (web `withResultRows`, actionCardTreeParts.ts; Tenny,
+ * #triage:#700), after everything the person checked and before the agent's reason: one list
+ * lines up its labels. The Fields straight in the result's root column join the body's first
+ * property list after its last row; the result's other items (a summary, a note, a group) go just
+ * before the body's tail, its reason, else its buttons, else its end. The result keeps only its
+ * buttons, drawn under the body as the card's last row. Unchanged when either root is not a Stack
+ * or the result has nothing to move.
+ */
+internal fun withResultRows(body: ActionCardSpecTree, result: ActionCardSpecTree): ActionCardBodyAndResult {
+    val unchanged = ActionCardBodyAndResult(body, result)
+    val resultRoot = result.elements[result.root] as? CardStack ?: return unchanged
+    val bodyRoot = body.elements[body.root] as? CardStack ?: return unchanged
+    fun allButtons(stack: CardStack, elements: Map<String, ActionCardSpecElement>): Boolean =
+        stack.children.orEmpty().isNotEmpty() && stack.children.orEmpty().all { elements[it] is ActionCardSpecButton }
+    fun isResultButtons(node: ActionCardSpecElement?): Boolean =
+        node is ActionCardSpecButton ||
+            (node is CardStack && (node.role == CardStackRole.Actions || (node.direction == CardStackDirection.Row && allButtons(node, result.elements))))
+    val top = resultRoot.children.orEmpty()
+    val rows = top.filter { result.elements[it] is ActionCardSpecDisplayElement.Field }
+    val items = top.filter { val node = result.elements[it]; node !is ActionCardSpecDisplayElement.Field && !isResultButtons(node) }
+    if (rows.isEmpty() && items.isEmpty()) return unchanged
+    val elements = LinkedHashMap(body.elements)
+    // Copied in under ids of their own (a group with its children): the two trees name their elements independently.
+    fun copy(id: String, depth: Int): String? {
+        val node = result.elements[id] ?: return null
+        if (depth > 8) return null
+        var copyId = "result.$id"
+        while (elements.containsKey(copyId)) copyId = "${copyId}_"
+        elements[copyId] = node
+        if (node is CardStack && node.children != null) {
+            elements[copyId] = node.copy(children = node.children.orEmpty().mapNotNull { child -> copy(child, depth + 1) })
+        }
+        return copyId
+    }
+    val rowIds = rows.mapNotNull { copy(it, 0) }
+    val itemIds = items.mapNotNull { copy(it, 0) }
+    fun isField(id: String) = elements[id] is ActionCardSpecDisplayElement.Field
+    // The first Stack (the root column included) holding a Field: the body's property list.
+    fun listStack(id: String, depth: Int): String? {
+        val node = elements[id] as? CardStack ?: return null
+        if (depth > 8 || node.role != null || node.direction == CardStackDirection.Row) return null
+        val children = node.children.orEmpty()
+        if (children.any(::isField)) return id
+        return children.firstNotNullOfOrNull { listStack(it, depth + 1) }
+    }
+    val rootChildren = bodyRoot.children.orEmpty().toMutableList()
+    // The body's tail: its reason, its buttons (an actions row, or a row or run of Buttons).
+    fun isTail(id: String): Boolean {
+        val node = elements[id]
+        return node is ActionCardSpecButton ||
+            (node is CardStack && (node.role != null || (node.direction == CardStackDirection.Row && allButtons(node, elements))))
+    }
+    fun tailAt(): Int = rootChildren.indexOfFirst(::isTail).let { if (it == -1) rootChildren.size else it }
+    val target = listStack(body.root, 0)
+    if (target != null) {
+        val stack = elements[target] as CardStack
+        val children = (if (target == body.root) rootChildren.toList() else stack.children.orEmpty()).toMutableList()
+        var end = children.indexOfFirst(::isField)
+        while (end + 1 < children.size && isField(children[end + 1])) end++
+        children.addAll(end + 1, rowIds)
+        if (target == body.root) {
+            rootChildren.clear()
+            rootChildren.addAll(children)
+        } else {
+            elements[target] = stack.copy(children = children)
+        }
+    } else {
+        rootChildren.addAll(tailAt(), rowIds)
+    }
+    rootChildren.addAll(tailAt(), itemIds)
+    elements[body.root] = (elements[body.root] as CardStack).copy(children = rootChildren)
+    val moved = (rows + items).toSet()
+    return ActionCardBodyAndResult(ActionCardSpecTree(body.root, elements), result.withoutElements { id, _ -> id in moved })
 }

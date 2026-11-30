@@ -1,10 +1,12 @@
 package build.raft.app.thread
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -24,11 +26,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.currentRaftDateTimeContext
 import build.raft.app.currentRaftTimeContextProvider
+import build.raft.app.rememberRaftMessageTimeFormat
 import build.raft.app.data.AgentMigrationBatchApi
 import build.raft.app.data.AgentMigrationBatchCheck
 import build.raft.app.data.AgentMigrationBatchItemPrecheck
@@ -59,6 +63,7 @@ import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftDialogSheet
+import build.raft.designsystem.components.RaftDialogSheetBodyLink
 import build.raft.designsystem.components.RaftDialogSheetLink
 import build.raft.designsystem.components.RaftStatusDot
 import build.raft.designsystem.components.RaftStatusSize
@@ -182,8 +187,10 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
 ) {
     val dateTimeContext = currentRaftDateTimeContext(null)
     val timeContextProvider = currentRaftTimeContextProvider
+    // Web `formatMessageTime`: the expiry and the checks' time as a message row writes its time.
+    val messageTime = rememberRaftMessageTimeFormat()
     val resolveTimestamp: (String) -> String? =
-        formatTimestamp ?: { raw -> dateTimeContext?.formatTimestampLabel(raw)?.takeIf { it != raw } }
+        formatTimestamp ?: { raw -> messageTime.format(raw, dateTimeContext) ?: dateTimeContext?.formatTimestampLabel(raw)?.takeIf { it != raw } }
     val resolveNowMillis: () -> Long =
         nowMillis ?: { timeContextProvider?.current?.nowEpochMillis ?: defaultNowMillis() }
     val scope = rememberCoroutineScope()
@@ -423,7 +430,27 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
             closeLabel = closeLabel,
             cancelLabel = closeLabel,
             closeEnabled = busy != AgentMigrationBatchBusy.Confirm,
-            footerLink = withdrawLink,
+            // Web: a ghost Withdraw before Close in the dialog's footer; in the phone sheet the
+            // body's last item (RaftDialogSheetBodyLink below), scrolling with it.
+            footerStart =
+                if (withdrawLink != null) {
+                    {
+                        Spacer(Modifier.weight(1f))
+                        RaftButton(
+                            text = withdrawLink.label,
+                            onClick = withdrawLink.onClick,
+                            variant = RaftButtonVariant.Ghost,
+                            size = RaftButtonSize.Lg,
+                            enabled = withdrawLink.enabled,
+                            loading = busy == AgentMigrationBatchBusy.Withdraw,
+                            modifier = Modifier.testTag("agent-migration-batch-withdraw"),
+                        )
+                    }
+                } else {
+                    null
+                },
+            // Web Dialog `md`: as tall as the window allows (`max-h-[calc(100dvh-2rem)]`), no 640dp cap.
+            centeredMaxHeight = Dp.Unspecified,
         ) {
             Column(
                 modifier =
@@ -433,52 +460,50 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
                         .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(
+                // Web `flex flex-wrap items-center gap-2`: the state, the expiry and the checks' time
+                // run on as far as they fit, Refresh (`ms-auto`) at the end of the last line.
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FlowRow(
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (state != null) {
-                            RaftBadge(
-                                text = batchStateLabel(state, shownExpired, batch?.confirmedAt),
-                                appearance = RaftBadgeAppearance.Soft,
-                                variant = if (pending && !shownExpired) RaftBadgeVariant.Default else RaftBadgeVariant.Muted,
-                                modifier = Modifier.testTag("agent-migration-batch-state"),
-                            )
-                        }
-                        if (expiresTimeLabel != null) {
-                            RaftText(
-                                text = stringResource(Res.string.agent_migration_batch_expires_at, expiresTimeLabel),
-                                style = typography.monoMeta,
-                                color = colors.foregroundMuted,
-                            )
-                        }
-                        if (checkedTimeLabel != null) {
-                            RaftText(
-                                text = stringResource(Res.string.agent_migration_batch_checked_at, checkedTimeLabel),
-                                style = typography.monoMeta,
-                                color = colors.foregroundMuted,
-                            )
-                        }
+                    if (state != null) {
+                        RaftBadge(
+                            text = batchStateLabel(state, shownExpired, batch?.confirmedAt),
+                            appearance = RaftBadgeAppearance.Soft,
+                            variant = if (pending && !shownExpired) RaftBadgeVariant.Default else RaftBadgeVariant.Muted,
+                            modifier = Modifier.testTag("agent-migration-batch-state"),
+                        )
                     }
-                    RaftButton(
-                        text =
-                            stringResource(
-                                if (loading) Res.string.common_refreshing else Res.string.agent_migration_batch_refresh,
-                            ),
-                        onClick = ::onRefresh,
-                        variant = RaftButtonVariant.Ghost,
-                        size = RaftButtonSize.Md,
-                        enabled = busy == null && !loading,
-                        loading = loading,
-                        modifier = Modifier.testTag("agent-migration-batch-refresh"),
-                    )
+                    if (expiresTimeLabel != null) {
+                        RaftText(
+                            text = stringResource(Res.string.agent_migration_batch_expires_at, expiresTimeLabel),
+                            style = typography.monoMeta,
+                            color = colors.foregroundMuted,
+                        )
+                    }
+                    if (checkedTimeLabel != null) {
+                        RaftText(
+                            text = stringResource(Res.string.agent_migration_batch_checked_at, checkedTimeLabel),
+                            style = typography.monoMeta,
+                            color = colors.foregroundMuted,
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                        RaftButton(
+                            text =
+                                stringResource(
+                                    if (loading) Res.string.common_refreshing else Res.string.agent_migration_batch_refresh,
+                                ),
+                            onClick = ::onRefresh,
+                            variant = RaftButtonVariant.Ghost,
+                            size = RaftButtonSize.Md,
+                            enabled = busy == null && !loading,
+                            loading = loading,
+                            modifier = Modifier.testTag("agent-migration-batch-refresh"),
+                        )
+                    }
                 }
 
                 if (pending) {
@@ -494,6 +519,7 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
                         description = message,
                         status = RaftBannerStatus.Warning,
                         size = RaftBannerSize.Sm,
+                        showIcon = false,
                         modifier = Modifier.testTag("agent-migration-batch-load-error"),
                     )
                     RaftTraceIdNote(loadErrorTraceId)
@@ -504,6 +530,7 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
                         description = stringResource(Res.string.agent_migration_batch_expired),
                         status = RaftBannerStatus.Warning,
                         size = RaftBannerSize.Sm,
+                        showIcon = false,
                         modifier = Modifier.testTag("agent-migration-batch-expired"),
                     )
                 }
@@ -513,6 +540,7 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
                         description = stringResource(Res.string.agent_migration_batch_blocked),
                         status = RaftBannerStatus.Warning,
                         size = RaftBannerSize.Sm,
+                        showIcon = false,
                         modifier = Modifier.testTag("agent-migration-batch-blocked"),
                     )
                 }
@@ -522,6 +550,7 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
                         description = message,
                         status = RaftBannerStatus.Warning,
                         size = RaftBannerSize.Sm,
+                        showIcon = false,
                         modifier = Modifier.testTag("agent-migration-batch-notice"),
                     )
                     RaftTraceIdNote(noticeTraceId)
@@ -615,6 +644,7 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
                         color = colors.foregroundMuted,
                     )
                 }
+                RaftDialogSheetBodyLink(withdrawLink, Modifier.padding(top = 16.dp))
             }
         }
     }
@@ -640,7 +670,8 @@ private fun AgentMigrationBatchCheckRow(
     ) {
         RaftStatusDot(
             variant = batchCheckStatusTone(check.status),
-            size = RaftStatusSize.Sm,
+            // Web `<Status>` at its default `md` size.
+            size = RaftStatusSize.Md,
             modifier = Modifier.padding(top = 5.dp),
         )
         Column(modifier = Modifier.weight(1f)) {

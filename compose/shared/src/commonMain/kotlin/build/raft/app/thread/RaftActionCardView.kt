@@ -352,14 +352,21 @@ internal fun RaftActionCardView(
             headerTrailing = headerTrailing,
         ) {
             slim?.reason?.let { reason -> QuestionCardReason(reason = reason, context = context) }
-            if (card.spec.hasVisibleContent()) {
-                RaftCardTree(card.spec.root, card.spec.elements, context)
+            // Done or ended (web ActionCardSpecCard `withResultRows`): the result's rows join the body's
+            // property list and its other items go before the body's reason; the rest (its buttons) follows.
+            val merged =
+                remember(card.spec, card.result, executed, ended, slim == null) {
+                    card.result?.takeIf { (executed || ended) && slim == null }?.let { result -> withResultRows(card.spec, result) }
+                }
+            val body = merged?.body ?: card.spec
+            if (body.hasVisibleContent()) {
+                RaftCardTree(body.root, body.elements, context)
             }
             if (questionRecord != null) {
                 val resultContext = context(inSpecOfExecutedCard = false)
                 card.result?.let { result -> QuestionCardAnswers(tree = result.withoutQuestionRecord(), context = resultContext) }
             } else {
-                if ((executed || ended) && slim == null) card.result?.let { result -> RaftCardTree(result.root, result.elements, context(inSpecOfExecutedCard = false)) }
+                merged?.result?.takeIf { it.hasVisibleContent() }?.let { result -> RaftCardTree(result.root, result.elements, context(inSpecOfExecutedCard = false)) }
                 slim?.statusLine?.takeIf { (executed || ended) && it.isNotBlank() }?.let { line -> QuestionStatusLine(line, check = slim.statusCheck) }
             }
             footer?.invoke()
