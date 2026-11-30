@@ -267,7 +267,7 @@ class AgentAppGrantAccessApiTest {
                         """.trimIndent(),
                 ),
             )
-        val client = RaftManagedMcpConnectApiClient(network)
+        val client = RaftManagedMcpConnectApiClient(RaftManagedMcpConnectNetworkApi(network))
         val ok = assertIs<DataResult.Content<List<McpAgentAppView>>>(client.getAgentMcpApps("ag-1"))
         assertEquals(3, ok.data.size)
 
@@ -308,7 +308,7 @@ class AgentAppGrantAccessApiTest {
                 ),
             )
         val client = RaftIntegrationsActionsPushApiClient(RaftIntegrationsActionsPushNetworkApi(network))
-        val ok = assertIs<DataResult.Content<List<AgentAppLoginItem>>>(client.agentAppLogins(MemberId("ag-1")))
-        assertEquals("https://stamp.build/logo.png", ok.data.single().clientLogoUrl)
+        val ok = assertIs<DataResult.Content<AgentIntegrationsPage>>(client.agentIntegrations(MemberId("ag-1")))
+        assertEquals("https://stamp.build/logo.png", ok.data.items.single().clientLogoUrl)
     }
 }
