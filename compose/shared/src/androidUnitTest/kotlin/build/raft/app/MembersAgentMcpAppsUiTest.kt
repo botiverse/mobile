@@ -522,6 +522,7 @@ class MembersAgentMcpAppsUiTest {
                     McpAgentAppConnectionView(
                         mode = McpAgentConnectionMode.Default,
                         status = McpAgentConnectionStatus.LoginRequired,
+                        grant = McpAgentGrantKind.Automatic,
                         account = null,
                         accountPresent = true,
                     ),
@@ -535,6 +536,7 @@ class MembersAgentMcpAppsUiTest {
                     McpAgentAppConnectionView(
                         mode = McpAgentConnectionMode.Default,
                         status = McpAgentConnectionStatus.LoginRequired,
+                        grant = McpAgentGrantKind.Automatic,
                         account = null,
                         accountPresent = true,
                     ),
@@ -548,23 +550,27 @@ class MembersAgentMcpAppsUiTest {
                     McpAgentAppConnectionView(
                         mode = McpAgentConnectionMode.Default,
                         status = McpAgentConnectionStatus.Disabled,
+                        grant = McpAgentGrantKind.Automatic,
                         account = null,
                         accountPresent = true,
                     ),
             )
         val host = FakeMcpAppsHost(viewerUserId = viewerId, apps = listOf(oauthNeedsSignIn, headersNeedsApiKey, disabledApp))
 
+        val store = revokeStore()
         setContent {
             RaftTheme(appearance = RaftAppearance.Light) {
-                MembersAgentAppsTab(
-                    agentId = agentId,
-                    detail = detailSnapshot(),
-                    timeContext = timeContext,
-                    onOpenUrl = {},
-                    appEventsLoader = null,
-                    appEventLoader = null,
-                    appAccess = MembersAgentAppAccessBinding(store = revokeStore(), canManage = { false }, mcpApps = host),
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    MembersAgentAppsTab(
+                        agentId = agentId,
+                        detail = detailSnapshot(),
+                        timeContext = timeContext,
+                        onOpenUrl = {},
+                        appEventsLoader = null,
+                        appEventLoader = null,
+                        appAccess = MembersAgentAppAccessBinding(store = store, canManage = { false }, mcpApps = host),
+                    )
+                }
             }
         }
         waitForIdle()

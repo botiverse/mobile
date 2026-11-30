@@ -2,6 +2,7 @@
 type: changed
 area: notifications
 platforms: [android, ios, desktop]
+pull_request: 6224
 rollout: full
 ---
 
