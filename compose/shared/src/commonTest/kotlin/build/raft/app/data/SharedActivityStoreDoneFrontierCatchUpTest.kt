@@ -295,6 +295,9 @@ class SharedActivityStoreDoneFrontierCatchUpTest {
         val noMarkerStore = testStore(noMarkerInbox, noMarkerTraces)
         noMarkerStore.dispatch(SharedActivityIntent.LoadInitial)
         runCurrent()
+        // Server omits the row after the Done write succeeds (normal case); a stale relist is
+        // covered separately as `after_commit_sync_reread` with `held = false` (`slock #17518`).
+        noMarkerInbox.serving = snapshot(emptyList())
         noMarkerStore.dispatch(SharedActivityIntent.MarkDone(noMarkerStore.state.value.items.single()))
         runCurrent()
 
@@ -305,6 +308,8 @@ class SharedActivityStoreDoneFrontierCatchUpTest {
         assertEquals(ActivityDoneTraceRowKind.Channel, nullMarkerEvent.rowKind)
         assertEquals(false, nullMarkerEvent.wasUnreadAtClick)
         assertEquals(ActivitySeqChange.None, nullMarkerEvent.seqChanged)
+        assertEquals(null, nullMarkerEvent.held)
+        assertEquals(false, "held" in nullMarkerEvent.toTraceAttrs())
     }
 
     @Test

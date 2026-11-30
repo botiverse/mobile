@@ -14,8 +14,11 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -132,6 +135,8 @@ class SharedActivityStoreDoneReappearedAfterCommitTest {
         assertEquals(true, event.wasUnreadAtClick)
         assertEquals(ActivitySeqChange.None, event.seqChanged)
         assertEquals(ActivityLocalMutationHoldMillis + 5_000L, event.msSinceClick)
+        assertEquals(true, event.held)
+        assertEquals(true, event.toTraceAttrs()["held"]?.jsonPrimitive?.boolean)
 
         // A second refresh must not report again.
         store.dispatch(SharedActivityIntent.PullRefresh)
@@ -512,5 +517,152 @@ class SharedActivityStoreDoneReappearedAfterCommitTest {
         assertNull(store.state.value.errorCode)
         assertEquals(2, inbox.loadInitialCount, "404 on thread Done must trigger background refresh")
         assertTrue(traces.reappeared().isEmpty(), "404 on thread Done must not emit done_failed")
+    }
+
+    private fun unmarkedRow(
+        channelId: String = "ch-unmarked",
+        unread: Int = 1,
+        latestActivitySeq: String = "10",
+    ): InboxItem =
+        InboxItem(
+            key = "channel:$channelId",
+            kind = InboxItemKind.Channel,
+            channelId = ChannelId(channelId),
+            channelName = channelId,
+            channelKind = ConversationKind.Channel,
+            channelType = "channel",
+            unreadCount = unread,
+            firstUnreadMessageId = null,
+            lastMessageId = null,
+            latestActivityMessageId = null,
+            latestActivitySeq = latestActivitySeq,
+            readStateLatestActivitySeq = null,
+            doneFrontierSeq = null,
+            doneFrontierSeqPresent = false,
+        )
+
+    @Test
+    fun unheldMarkerNullDoneRelistReportsAfterCommitSyncRereadWithHeldFalseOnce() = runTest {
+        val row = unmarkedRow(unread = 1, latestActivitySeq = "10")
+        val inbox = MutableInboxRepository(snapshot(listOf(row)))
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        advanceTimeBy(1_000L)
+        inbox.serving = snapshot(emptyList())
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+
+        val initialReappeared = traces.reappeared()
+        assertEquals(1, initialReappeared.size)
+        assertEquals(ActivityReappearCause.MarkerNull, initialReappeared.single().cause)
+        assertNull(initialReappeared.single().held)
+        assertFalse("held" in initialReappeared.single().toTraceAttrs())
+
+        traces.clear()
+        advanceTimeBy(2_000L)
+        inbox.serving = snapshot(listOf(row))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+
+        val relistEvents = traces.reappeared()
+        assertEquals(1, relistEvents.size)
+        val event = relistEvents.single()
+        assertEquals(ActivityReappearCause.AfterCommitSyncReread, event.cause)
+        assertEquals(false, event.held)
+        assertEquals(false, event.toTraceAttrs()["held"]?.jsonPrimitive?.boolean)
+        assertEquals(true, event.wasUnreadAtClick)
+        assertEquals(ActivitySeqChange.None, event.seqChanged)
+
+        // Once per Done: a second refresh must not report again.
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertEquals(1, traces.reappeared().size)
+    }
+
+    @Test
+    fun unheldMarkerNullDoneRelistWithNewerActivityReportsAfterCommitNewMessageWithHeldFalse() = runTest {
+        val row = unmarkedRow(unread = 1, latestActivitySeq = "10")
+        val inbox = MutableInboxRepository(snapshot(listOf(row)))
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        inbox.serving = snapshot(emptyList())
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+        traces.clear()
+
+        inbox.serving = snapshot(listOf(unmarkedRow(unread = 1, latestActivitySeq = "12")))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+
+        val event = traces.reappeared().single()
+        assertEquals(ActivityReappearCause.AfterCommitNewMessage, event.cause)
+        assertEquals(false, event.held)
+        assertEquals(ActivitySeqChange.Latest, event.seqChanged)
+    }
+
+    @Test
+    fun unheldMarkerNullDoneStaysRememberedAcrossInFlightListRefresh() = runTest {
+        val row = unmarkedRow(unread = 1, latestActivitySeq = "10")
+        val gate = CompletableDeferred<Unit>()
+        val inbox = MutableInboxRepository(snapshot(listOf(row)), doneGate = gate)
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        inbox.serving = snapshot(emptyList())
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+
+        // While the unheld write is in flight, a list refresh past the hold window must not wipe unheld state.
+        advanceTimeBy(ActivityLocalMutationHoldMillis + 1_000L)
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+
+        gate.complete(Unit)
+        runCurrent()
+        traces.clear()
+
+        inbox.serving = snapshot(listOf(row))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+
+        val event = traces.reappeared().single()
+        assertEquals(ActivityReappearCause.AfterCommitSyncReread, event.cause)
+        assertEquals(false, event.held)
+    }
+
+    @Test
+    fun unheldMarkerNullDoneFailureDoesNotReportAfterCommitRelist() = runTest {
+        val row = unmarkedRow(unread = 1, latestActivitySeq = "10")
+        val inbox = MutableInboxRepository(snapshot(listOf(row)), failNextDone = true)
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+
+        assertEquals(
+            listOf(ActivityReappearCause.MarkerNull, ActivityReappearCause.DoneFailed),
+            traces.reappeared().map { it.cause },
+        )
+        assertTrue(traces.reappeared().all { it.held == null })
+        traces.clear()
+
+        inbox.serving = snapshot(emptyList())
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        inbox.serving = snapshot(listOf(row))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertTrue(traces.reappeared().isEmpty(), "Failed unheld Done must not arm after_commit tracking")
     }
 }

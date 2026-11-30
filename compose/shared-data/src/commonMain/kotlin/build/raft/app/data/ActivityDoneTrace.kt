@@ -88,6 +88,8 @@ import kotlinx.serialization.json.put
         val wasUnreadAtClick: Boolean,
         val msSinceClick: Long,
         val seqChanged: ActivitySeqChange,
+        /** `after_commit_*` / `unknown` only; absent on other causes (`slock #17518`). */
+        val held: Boolean? = null,
     ) : ActivityDoneTraceEvent {
         override val traceName: String = ActivityItemReappearedTraceName
 
@@ -98,6 +100,7 @@ import kotlinx.serialization.json.put
                 put("was_unread_at_click", wasUnreadAtClick)
                 put("ms_since_click", msSinceClick.coerceAtLeast(0L))
                 put("seq_changed", seqChanged.wireValue)
+                if (held != null) put("held", held)
             }
     }
 
@@ -122,29 +125,70 @@ import kotlinx.serialization.json.put
 }
 
 /**
- * Remembers conversation rows whose Done write succeeded with an armed hold, and reports once per
- * Done if the row enters the Activity list again (mirroring `botiverse/slock` `#17177`
+ * Remembers conversation rows whose Done write succeeded — either with an armed hold (`held = true`)
+ * or after reporting `marker_null` without a hold (`held = false`) — and reports once per Done if
+ * the row enters the Activity list again (mirroring `botiverse/slock` `#17177` / `#17518`
  * `packages/web/src/store/inboxDoneRows.ts`).
  */
 @RaftCoreInternalApi class ActivityDoneReappearTrace(
     private val nowMillis: () -> Long,
     private val maxCommitted: Int = ActivityDoneReappearMaxCommitted,
 ) {
+    private data class UnheldDone(
+        val latestActivitySeq: String?,
+        val rowKind: ActivityDoneTraceRowKind,
+        val wasUnreadAtClick: Boolean,
+        val clickedAtMillis: Long,
+    )
+
     private data class CommittedDone(
         val latestActivitySeq: String?,
         val doneFrontierSeq: String?,
         val rowKind: ActivityDoneTraceRowKind,
         val wasUnreadAtClick: Boolean,
         val clickedAtMillis: Long,
+        val held: Boolean,
         var otherDeviceCleared: Boolean = false,
     )
 
     private val lock = SynchronizedObject()
+    private val unheld = LinkedHashMap<String, UnheldDone>()
     private val committed = LinkedHashMap<String, CommittedDone>()
+
+    fun noteUnheld(key: String, item: InboxItem, meta: ActivityLocalDoneMeta) {
+        if (item.activityDoneTraceRowKind() == null) return
+        synchronized(lock) {
+            unheld.remove(key)
+            unheld[key] =
+                UnheldDone(
+                    latestActivitySeq = item.latestActivitySeq?.takeIf(::isCanonicalActivitySeq),
+                    rowKind = meta.rowKind,
+                    wasUnreadAtClick = meta.wasUnreadAtClick,
+                    clickedAtMillis = meta.clickedAtMillis,
+                )
+            while (unheld.size > maxCommitted) {
+                val oldestKey = unheld.keys.firstOrNull() ?: break
+                unheld.remove(oldestKey)
+            }
+        }
+    }
+
+    fun forgetUnheld(key: String) {
+        synchronized(lock) {
+            unheld.remove(key)
+        }
+    }
+
+    fun forgetCommitted(key: String) {
+        synchronized(lock) {
+            committed.remove(key)
+        }
+    }
 
     fun noteCommitted(key: String, item: InboxItem, meta: ActivityLocalDoneMeta) {
         if (item.activityDoneTraceRowKind() == null) return
         synchronized(lock) {
+            unheld.remove(key)
             committed.remove(key)
             committed[key] =
                 CommittedDone(
@@ -153,6 +197,29 @@ import kotlinx.serialization.json.put
                     rowKind = meta.rowKind,
                     wasUnreadAtClick = meta.wasUnreadAtClick,
                     clickedAtMillis = meta.clickedAtMillis,
+                    held = true,
+                    otherDeviceCleared = false,
+                )
+            while (committed.size > maxCommitted) {
+                val oldestKey = committed.keys.firstOrNull() ?: break
+                committed.remove(oldestKey)
+            }
+        }
+    }
+
+    fun commitUnheld(key: String, item: InboxItem) {
+        if (item.activityDoneTraceRowKind() == null) return
+        synchronized(lock) {
+            val pending = unheld.remove(key) ?: return
+            committed.remove(key)
+            committed[key] =
+                CommittedDone(
+                    latestActivitySeq = pending.latestActivitySeq,
+                    doneFrontierSeq = item.doneFrontierSeq?.takeIf { it.isNotBlank() },
+                    rowKind = pending.rowKind,
+                    wasUnreadAtClick = pending.wasUnreadAtClick,
+                    clickedAtMillis = pending.clickedAtMillis,
+                    held = false,
                     otherDeviceCleared = false,
                 )
             while (committed.size > maxCommitted) {
@@ -164,6 +231,7 @@ import kotlinx.serialization.json.put
 
     fun forget(key: String) {
         synchronized(lock) {
+            unheld.remove(key)
             committed.remove(key)
         }
     }
@@ -180,6 +248,7 @@ import kotlinx.serialization.json.put
 
     fun reset() {
         synchronized(lock) {
+            unheld.clear()
             committed.clear()
         }
     }
@@ -227,6 +296,7 @@ import kotlinx.serialization.json.put
                         wasUnreadAtClick = done.wasUnreadAtClick,
                         msSinceClick = (now - done.clickedAtMillis).coerceAtLeast(0L),
                         seqChanged = seqChanged,
+                        held = done.held,
                     )
             }
             events
