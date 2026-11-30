@@ -165,7 +165,7 @@ class MarketplaceInstallRecordApiTest {
                 installScopes = listOf("openid", "profile"),
                 installGroups = listOf("agent"),
             )
-        val metadata = card.toActionCardMessageMetadata()
+        val metadata = card.toMessageMetadata()
         val restored = assertNotNull(actionCardFromMessageMetadata(metadata))
         assertEquals(hash, restored.clientNameSha256)
         assertEquals("app-linear", restored.clientId)
