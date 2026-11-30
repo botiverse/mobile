@@ -448,6 +448,13 @@ internal fun ThreadMessageMultiDetentDrawer(
     state: ThreadMessageMultiDetentDrawerState,
     keepsHostKeyboard: Boolean,
     onDismissRequest: () -> Unit,
+    /**
+     * Optional interceptor for system Back / Escape presses (Hands `2f6f6b46`): returns `true`
+     * when handled internally (such as stepping from `EmojiPicker` or `SelectText` back to
+     * `Actions`), or `false` to run the animated sheet dismissal. Scrim taps, swipe-down dismiss,
+     * and page-cover dismissal always close the sheet directly.
+     */
+    onBackRequest: (() -> Boolean)? = null,
     preferredCompactHeightDp: () -> Dp? = { null },
     reducedMotionOverride: Boolean? = null,
     content: @Composable ColumnScope.(dragModifier: Modifier, nestedScrollConnection: NestedScrollConnection) -> Unit,
@@ -456,6 +463,7 @@ internal fun ThreadMessageMultiDetentDrawer(
     val reducedMotion = reducedMotionOverride ?: systemReducedMotion
     val scope = rememberCoroutineScope()
     val dismiss by rememberUpdatedState(onDismissRequest)
+    val backRequest by rememberUpdatedState(onBackRequest)
     val flingPx = with(LocalDensity.current) { SheetFlingVelocity.toPx() }
     val slideProgress = remember { Animatable(if (reducedMotion) 1f else 0f) }
     var closing by remember { mutableStateOf(false) }
@@ -488,6 +496,12 @@ internal fun ThreadMessageMultiDetentDrawer(
             slideProgress.animateTo(0f, tween(SheetExitMillis, easing = SheetExitEasing))
             dismiss()
         }
+    }
+
+    fun requestBackOrDismiss() {
+        if (closing) return
+        if (backRequest?.invoke() == true) return
+        requestAnimatedDismiss()
     }
 
     val dragModifier =
@@ -557,7 +571,8 @@ internal fun ThreadMessageMultiDetentDrawer(
         }
 
     RaftWindowDialog(
-        onDismissRequest = ::requestAnimatedDismiss,
+        onDismissRequest = ::requestBackOrDismiss,
+        onPageCover = ::requestAnimatedDismiss,
         properties =
             RaftWindowDialogProperties(
                 drawScrim = false,
@@ -1082,6 +1097,19 @@ internal fun ThreadMessageActionSheet(
             state = sheetState,
             keepsHostKeyboard = mode == ThreadMessageSheetMode.Actions,
             onDismissRequest = onDismiss,
+            onBackRequest = {
+                when {
+                    mode != ThreadMessageSheetMode.Actions -> {
+                        returnToActions()
+                        true
+                    }
+                    confirmDeleteLocal -> {
+                        confirmDeleteLocal = false
+                        true
+                    }
+                    else -> false
+                }
+            },
             preferredCompactHeightDp = { animatedCompactContentHeightDp },
             reducedMotionOverride = reducedMotion,
         ) { dragModifier, nestedScrollConnection ->

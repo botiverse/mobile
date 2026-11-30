@@ -1,5 +1,6 @@
 package build.raft.app
 
+import androidx.activity.ComponentDialog
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,6 +29,7 @@ import build.raft.app.resources.StringDesc
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.SheetCompactMaxFraction
 import build.raft.app.thread.ThreadMessageActionSheet
+import build.raft.app.thread.ThreadMessageActionSheetEmojiPickerTag
 import build.raft.app.thread.ThreadMessageActionSheetSelectTextTag
 import build.raft.app.thread.ThreadMessageActionSheetSurfaceTag
 import build.raft.app.thread.ThreadMessageActionSheetTag
@@ -41,12 +43,14 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 /**
  * Robolectric Compose UI tests for `#proj-mobile:#462` ([ThreadMessageActionSheet]):
@@ -100,6 +104,14 @@ class ThreadMessageActionSheetUiTest {
         Snapshot.sendApplyNotifications()
         mainClock.advanceTimeBy(millis)
         waitForIdle()
+    }
+
+    private fun ComposeUiTest.pressDialogBack() {
+        runOnIdle {
+            val window = assertNotNull(ShadowDialog.getLatestDialog() as? ComponentDialog, "the sheet's dialog window")
+            window.onBackPressedDispatcher.onBackPressed()
+        }
+        advance(400)
     }
 
     @Test
@@ -396,5 +408,182 @@ class ThreadMessageActionSheetUiTest {
             rowNode("Copy Markdown").performClick()
             advance(16)
             assertEquals(1, copyClicks, "returning from Select text must leave actions unlocked")
+        }
+
+    @Test
+    fun systemBackFromEmojiPickerReturnsToActionsThenSecondBackDismissesSheet() =
+        runRobolectricComposeUiTest {
+            var dismissed = 0
+            var emojiPickerOpened = 0
+            mainClock.autoAdvance = false
+
+            setContent {
+                val message = sampleMessage()
+                ThreadMessageActionSheet(
+                    message = message,
+                    replyMetadata = message.toThreadReplyMetadata(),
+                    messageBodyTextStyle = TextStyle.Default,
+                    showReplyAction = false,
+                    showSaveAction = true,
+                    showFollowAction = false,
+                    showTaskStatusAction = false,
+                    showConvertToTaskAction = false,
+                    showReactionActions = true,
+                    showAddReactionAction = true,
+                    showCopyLinkAction = true,
+                    showShareMessagesAction = false,
+                    showCancelAction = false,
+                    showDeleteAction = false,
+                    onDismiss = { dismissed++ },
+                    onCopyLink = {},
+                    onReply = {},
+                    onCopy = {},
+                    onCopyCustomText = {},
+                    onShareMessages = {},
+                    onSave = {},
+                    onFollowThread = {},
+                    onUnfollowThread = {},
+                    onReact = {},
+                    onTaskStatusChange = {},
+                    onConvertToTask = {},
+                    onCancel = {},
+                    onDelete = {},
+                    onEmojiPickerOpened = { emojiPickerOpened++ },
+                    reducedMotionOverride = false,
+                )
+            }
+            advance(300)
+
+            onNode(hasClickAction() and hasContentDescription("Add reaction")).performClick()
+            advance(300)
+            assertEquals(1, emojiPickerOpened)
+            onNodeWithTag(ThreadMessageActionSheetEmojiPickerTag).assertIsDisplayed()
+
+            // First system Back steps back from Add reaction sub-page to the Actions menu (Hands 2f6f6b46).
+            pressDialogBack()
+            assertEquals(0, dismissed, "first system Back from EmojiPicker must return to Actions, not dismiss the sheet")
+            onNodeWithTag(ThreadMessageActionSheetTag).assertIsDisplayed()
+            onNodeWithTag(ThreadMessageActionSheetEmojiPickerTag).assertDoesNotExist()
+
+            // Second system Back dismisses the sheet cleanly.
+            pressDialogBack()
+            assertEquals(1, dismissed, "second system Back from Actions must dismiss the sheet")
+        }
+
+    @Test
+    fun systemBackFromSelectTextReturnsToActionsThenSecondBackDismissesSheet() =
+        runRobolectricComposeUiTest {
+            var dismissed = 0
+            mainClock.autoAdvance = false
+
+            setContent {
+                val message = sampleMessage()
+                ThreadMessageActionSheet(
+                    message = message,
+                    replyMetadata = message.toThreadReplyMetadata(),
+                    messageBodyTextStyle = TextStyle.Default,
+                    showReplyAction = false,
+                    showSaveAction = true,
+                    showFollowAction = false,
+                    showTaskStatusAction = false,
+                    showConvertToTaskAction = false,
+                    showReactionActions = false,
+                    showCopyLinkAction = true,
+                    showShareMessagesAction = false,
+                    showCancelAction = false,
+                    showDeleteAction = false,
+                    onDismiss = { dismissed++ },
+                    onCopyLink = {},
+                    onReply = {},
+                    onCopy = {},
+                    onCopyCustomText = {},
+                    onShareMessages = {},
+                    onSave = {},
+                    onFollowThread = {},
+                    onUnfollowThread = {},
+                    onReact = {},
+                    onTaskStatusChange = {},
+                    onConvertToTask = {},
+                    onCancel = {},
+                    onDelete = {},
+                    reducedMotionOverride = false,
+                )
+            }
+            advance(300)
+
+            rowNode("Select text").performClick()
+            advance(300)
+            onNodeWithTag(ThreadMessageActionSheetSelectTextTag).assertIsDisplayed()
+
+            // First system Back steps back from Select text sub-page to the Actions menu.
+            pressDialogBack()
+            assertEquals(0, dismissed, "first system Back from SelectText must return to Actions, not dismiss the sheet")
+            onNodeWithTag(ThreadMessageActionSheetTag).assertIsDisplayed()
+            onNodeWithTag(ThreadMessageActionSheetSelectTextTag).assertDoesNotExist()
+
+            // Second system Back dismisses the sheet cleanly.
+            pressDialogBack()
+            assertEquals(1, dismissed, "second system Back from Actions must dismiss the sheet")
+        }
+
+    @Test
+    fun systemBackCancelsInlineDeleteConfirmAndSubHeaderCloseStillDismisses() =
+        runRobolectricComposeUiTest {
+            var dismissed = 0
+            mainClock.autoAdvance = false
+
+            setContent {
+                val message = sampleMessage()
+                ThreadMessageActionSheet(
+                    message = message,
+                    replyMetadata = message.toThreadReplyMetadata(),
+                    messageBodyTextStyle = TextStyle.Default,
+                    showReplyAction = false,
+                    showSaveAction = true,
+                    showFollowAction = false,
+                    showTaskStatusAction = false,
+                    showConvertToTaskAction = false,
+                    showReactionActions = true,
+                    showAddReactionAction = true,
+                    showCopyLinkAction = true,
+                    showShareMessagesAction = false,
+                    showCancelAction = false,
+                    showDeleteAction = true,
+                    onDismiss = { dismissed++ },
+                    onCopyLink = {},
+                    onReply = {},
+                    onCopy = {},
+                    onCopyCustomText = {},
+                    onShareMessages = {},
+                    onSave = {},
+                    onFollowThread = {},
+                    onUnfollowThread = {},
+                    onReact = {},
+                    onTaskStatusChange = {},
+                    onConvertToTask = {},
+                    onCancel = {},
+                    onDelete = {},
+                    reducedMotionOverride = false,
+                )
+            }
+            advance(300)
+
+            rowNode("Delete").performClick()
+            advance(200)
+            rowNode("Cancel").assertIsDisplayed()
+
+            // First system Back exits inline delete confirmation back to Actions without dismissing the sheet.
+            pressDialogBack()
+            assertEquals(0, dismissed)
+            rowNode("Cancel").assertDoesNotExist()
+            rowNode("Select text").assertIsDisplayed()
+
+            // Entering EmojiPicker and tapping explicit Close (×) still dismisses immediately.
+            onNode(hasClickAction() and hasContentDescription("Add reaction")).performClick()
+            advance(300)
+            onNodeWithTag(ThreadMessageActionSheetEmojiPickerTag).assertIsDisplayed()
+            onNode(hasClickAction() and hasContentDescription("Close")).performClick()
+            advance(300)
+            assertEquals(1, dismissed, "explicit Close button in sub-page header must dismiss the sheet directly")
         }
 }
