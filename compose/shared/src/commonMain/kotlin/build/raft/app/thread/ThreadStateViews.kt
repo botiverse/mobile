@@ -29,7 +29,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import build.raft.app.RaftColor
 import build.raft.app.shell.RaftFloatingOverlayHostZIndex
-import build.raft.app.RaftNotificationLevelTarget
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.RaftType
 import build.raft.app.shell.raftTopSafeAreaPadding
@@ -211,30 +210,4 @@ internal fun ThreadStateActionMessage(
             ThreadHeaderAction(label = actionLabel, onClick = onClick)
         }
     }
-}
-
-/**
- * The level target of a reply thread or task conversation page: its own channel id under its
- * server, inheriting from [parentChannelId]. Null on a channel / DM page (those have their level in
- * the sidebar menu and the channel settings) or while the server or channel is not known.
- */
-internal fun threadNotificationLevelTarget(
-    serverId: String?,
-    replyThreadOrTask: Boolean,
-    threadChannelId: String?,
-    parentChannelId: String?,
-    parentIsDirectMessage: Boolean,
-    muted: Boolean
-): RaftNotificationLevelTarget? {
-    if (!replyThreadOrTask) return null
-    val server = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val thread = threadChannelId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return RaftNotificationLevelTarget(
-        serverId = server,
-        scope = build.raft.app.data.RaftNotificationLevelScope.Thread,
-        id = thread,
-        parentChannelId = parentChannelId?.trim()?.takeIf { it.isNotEmpty() && it != thread },
-        isDirectMessage = parentIsDirectMessage,
-        muted = muted
-    )
 }
