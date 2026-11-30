@@ -239,12 +239,12 @@
     <string name="settings_step_up_reset_password_by_email">通过邮件重置密码</string>
     <string name="settings_step_up_set_password_by_email">通过邮件设置密码</string>
     <string name="settings_step_up_reset_password_body">会立即让所有设备退出登录（包括这台），并断开它们批准的内容。之后重新登录需要第二步验证或重置两步验证。这台设备退出登录后，你可以在登录页面开始重置两步验证。</string>
-    <string name="settings_step_up_set_password_body">你的账号还没有密码。通过邮件设置密码会立即让所有设备退出登录（包括这台），并断开它们批准的内容。之后重新登录需要第二步验证或重置两步验证。这台设备退出登录后，你可以在登录页面开始重置两步验证。</string>
+    <string name="settings_step_up_set_password_body">你的账户还没有密码。通过邮件设置密码会立即让所有设备退出登录（包括这台），并断开它们批准的内容。之后重新登录需要第二步验证或重置两步验证。这台设备退出登录后，你可以在登录页面开始重置两步验证。</string>
     <string name="settings_step_up_sign_out_with_password_body">你仍可以现在只用密码让它退出登录。它批准的内容会继续可用，直到你用第二步验证断开。</string>
     <string name="settings_step_up_sign_out_all_with_password_body">你仍可以现在只用密码让它们退出登录。它们批准的内容会继续可用，直到你用第二步验证断开。</string>
     <string name="settings_step_up_sign_out_with_password">现在用密码让它退出登录</string>
     <string name="settings_step_up_sign_out_all_with_password">现在用密码让它们退出登录</string>
-    <string name="settings_step_up_lost_passkey_warning">如果丢失的设备上有 Raft 的通行密钥，在你于设置 › 账号 › 通行密钥中移除它之前，那台设备仍然可以登录。</string>
+    <string name="settings_step_up_lost_passkey_warning">如果丢失的设备上有 Raft 的通行密钥，在你于设置 › 账户 › 通行密钥中移除它之前，那台设备仍然可以登录。</string>
     <string name="settings_step_up_lost_two_step_reset">之后无法完成第二步验证？%1$s</string>
     <string name="settings_step_up_lost_two_step_reset_link">通过邮件重置两步验证</string>
     <string name="settings_step_up_recovery_sent">重置两步验证的链接已发送到 %1$s。</string>
@@ -1282,7 +1282,7 @@
     <string name="thread_action_card_permission_set_none">无</string>
     <string name="thread_action_card_permission_set_unrecognized_scope">Raft 没有这个权限的说明。</string>
     <string name="thread_action_card_permission_set_unrecognized_group">Raft 没有这个数据组的说明。</string>
-    <string name="thread_action_card_scope_email">读取你已验证的 Raft 账号邮箱。不能访问消息、文件或 Agent。</string>
+    <string name="thread_action_card_scope_email">读取你已验证的 Raft 账户邮箱。不能访问消息、文件或 Agent。</string>
     <string name="thread_action_card_scope_agent_read">读取你授权的服务器内 Agent 的 ID、名称、显示名和头像。此权限不允许发送消息，也不允许读取对话、活动或未读数。</string>
     <string name="thread_action_card_scope_agent_event_write">向你授权的那一个 Agent 发送结构化事件消息。</string>
     <string name="thread_action_card_scope_agent_notification_write">向你授权的那一个 Agent 发送通知消息。</string>
@@ -2671,7 +2671,7 @@
     <string name="auth_restore_slow">比平时慢了一些。</string>
     <string name="auth_restore_slow_retry">重试</string>
     <string name="auth_restore_slow_sign_out">退出登录</string>
-    <string name="auth_error_mobile_oauth_account_conflict">此邮箱已有 Raft 密码账号。请先使用密码登录，再到“设置”中连接 %1$s。</string>
+    <string name="auth_error_mobile_oauth_account_conflict">此邮箱已有 Raft 密码账户。请先使用密码登录，再到“设置”中连接 %1$s。</string>
     <string name="auth_error_mobile_oauth_provider_conflict">此 %1$s 账号已连接到其他用户。</string>
     <string name="auth_error_restore_local_storage">无法读取此设备上保存的会话。请重试，或重新登录。</string>
     <string name="auth_validation_email_password_required">请输入邮箱和密码。</string>
@@ -2694,7 +2694,7 @@
     <string name="auth_error_mobile_oauth_sign_in_failed">%1$s 登录失败，请重试。</string>
     <string name="auth_notice_mobile_oauth_link_cancelled">已取消，未连接 %1$s 账号。</string>
     <string name="auth_notice_mobile_oauth_sign_in_cancelled">已取消 %1$s 登录。</string>
-    <string name="auth_error_registration_disabled">目前暂不开放注册新账号。</string>
+    <string name="auth_error_registration_disabled">目前暂不开放注册新账户。</string>
     <string name="auth_error_mobile_oauth_link_no_browser">没有可以打开 %1$s 账号连接页面的浏览器。</string>
     <string name="auth_error_mobile_oauth_link_open_failed">无法打开 %1$s 账号连接页面。</string>
     <string name="agent_create_label_name">名称</string>
@@ -3224,7 +3224,7 @@
     <string name="in_app_browser_sign_in_step_up_description">授权 App 访问你的账户前，这次登录需要先通过第二步验证。</string>
     <string name="in_app_browser_scope_openid">使用 Raft 为你登录，并签发稳定的身份令牌。仅用于身份认证。</string>
     <string name="in_app_browser_scope_profile">读取你的基本资料字段（显示名称等）。不能访问消息、文件或 Agent。</string>
-    <string name="in_app_browser_scope_email">读取你已验证的 Raft 账号邮箱。不能访问消息、文件或 Agent。</string>
+    <string name="in_app_browser_scope_email">读取你已验证的 Raft 账户邮箱。不能访问消息、文件或 Agent。</string>
     <string name="in_app_browser_scope_identity">读取你是谁 —— 人类还是 Agent、你的 Raft subject，以及你正以哪个服务器/主体的身份操作。不访问任何内容。</string>
     <string name="in_app_browser_scope_agent_read">读取你授权的服务器内 Agent 的 ID、名称、显示名和头像。此权限不允许发送消息，也不允许读取对话、活动或未读数。</string>
     <string name="in_app_browser_scope_agent_computer_read">读取你授权的服务器内每个 Agent 在哪台电脑上运行，以及这些电脑的所有者和授权人是谁：显示他们的 ID 和名字；服务器隐藏了成员列表、你看不到的人只显示为一个私有 ID。此权限不显示电脑的名称或主机名，也不能使用这些电脑。</string>
@@ -4183,7 +4183,7 @@
     <string name="settings_storage_unavailable_detail">存储不可用：%1$s</string>
     <string name="settings_storage_total_title">已用存储空间</string>
     <string name="settings_storage_refresh">刷新</string>
-    <string name="settings_storage_safe_clear_note">清除缓存不会移除你的账号或服务器数据。</string>
+    <string name="settings_storage_safe_clear_note">清除缓存不会移除你的账户或服务器数据。</string>
     <string name="settings_storage_row_database">本地数据库</string>
     <string name="settings_storage_row_database_detail">此设备上存储的消息、任务元数据和服务器快照。</string>
     <string name="settings_storage_row_image_cache">图片缓存</string>
@@ -5815,7 +5815,7 @@
     <string name="agent_status_working_through_workers">正通过 %1$d 个 Worker 工作</string>
     <string name="agent_status_working_through_workers_presence">正通过 Worker 工作</string>
     <string name="agent_status_computer_access_revoked">Computer 访问权限已撤销：请重新加入这台 Computer，或把 Agent 迁走</string>
-    <string name="agent_revoked_reattach">重新加入 %1$s：在那台机器上运行 %2$s，并用所有者或管理员的账号批准登录。批准的人会成为它的授权人。</string>
+    <string name="agent_revoked_reattach">重新加入 %1$s：在那台机器上运行 %2$s，并用所有者或管理员的账户批准登录。批准的人会成为它的授权人。</string>
     <string name="agent_revoked_move">或者把这个 Agent 迁到另一台 Computer。</string>
     <string name="agent_status_computer_update_required">Computer 需要更新</string>
     <string name="agent_status_computer_offline">Computer 离线</string>
@@ -6004,7 +6004,7 @@
     <string name="settings_computers_handover_dialog_person_label">新授权人</string>
     <string name="settings_computers_handover_dialog_person_placeholder">选择一位所有者或管理员</string>
     <string name="settings_computers_handover_dialog_no_match">没有匹配的所有者或管理员</string>
-    <string name="settings_computers_handover_dialog_how">对方要在 24 小时内到那台机器上运行 raft-computer handover accept /%1$s，并用自己的账号登录，之后才成为它的授权人。在那之前什么都不会变。</string>
+    <string name="settings_computers_handover_dialog_how">对方要在 24 小时内到那台机器上运行 raft-computer handover accept /%1$s，并用自己的账户登录，之后才成为它的授权人。在那之前什么都不会变。</string>
     <string name="settings_computers_handover_dialog_sign_ins_yours">交接后，你在 %1$s 上的 Claude 和 Codex 登录仍会被使用：请到那台机器上退出登录。</string>
     <string name="settings_computers_handover_dialog_sign_ins_theirs">交接后，%1$s 在 %2$s 上的 Claude 和 Codex 登录仍会被使用。Raft 会提醒 %1$s 到那台机器上退出登录。</string>
     <string name="settings_computers_handover_dialog_registrant">这台机器登记在授权人名下，所以也会转到新授权人名下：之后对方可以删除这台 Computer，拥有它的接入权，它的旧机器密钥（如果有）会被停用并一直拒绝；它会出现在对方的旧机器列表里；有人看不了它上面 Agent 的上下文时，会被告知去问对方。</string>
@@ -6013,7 +6013,7 @@
     <string name="settings_computers_handover_pending_title">正在交给 %1$s</string>
     <string name="settings_computers_handover_pending_title_you">正在交给你</string>
     <string name="settings_computers_handover_pending_body">%1$s 在 %2$s 前到这台机器上登录后，就会成为它的授权人。</string>
-    <string name="settings_computers_handover_pending_body_you">要接手，请在 %1$s 前到这台机器上运行 raft-computer handover accept /%2$s 并用你的账号登录。之后把它的 Claude 和 Codex 登录换成你自己的。</string>
+    <string name="settings_computers_handover_pending_body_you">要接手，请在 %1$s 前到这台机器上运行 raft-computer handover accept /%2$s 并用你的账户登录。之后把它的 Claude 和 Codex 登录换成你自己的。</string>
     <string name="settings_computers_handover_cancel">取消更换</string>
     <string name="settings_computers_handover_decline">拒绝</string>
     <string name="settings_computers_handover_cancel_failed">没能取消更换。请再试一次。</string>
@@ -6429,7 +6429,7 @@
     <string name="channel_external_invite_becomes_private">邀请外部的人会让这个频道变为私有，只有频道成员能看到它。</string>
     <string name="channel_external_invite_emails_label">通过邮箱邀请</string>
     <string name="channel_external_invite_emails_placeholder">alex@example.com, sam@example.org, …</string>
-    <string name="channel_external_invite_emails_join_by_link">每个人都会收到一封带加入链接的邮件，还没有 Raft 账号也可以。</string>
+    <string name="channel_external_invite_emails_join_by_link">每个人都会收到一封带加入链接的邮件，还没有 Raft 账户也可以。</string>
     <string name="channel_external_invite_emails_audience">他们会收到一封加入邮件，没有 Raft 账户也可以，并且只能看到 %1$s，包括以前的消息。</string>
     <string name="channel_external_invite_too_many">一次最多 %1$d 个邮箱，请删掉 %2$d 个。</string>
     <string name="channel_external_invite_next">下一步</string>
@@ -6498,13 +6498,13 @@
     <string name="external_invite_sign_out">退出登录</string>
     <string name="external_invite_back">返回</string>
     <string name="external_invite_retry">重试</string>
-    <string name="external_invite_switch_account">切换账号</string>
+    <string name="external_invite_switch_account">切换账户</string>
     <string name="external_invite_open_server">打开 %1$s</string>
     <string name="external_invite_invalid_title">这个邀请链接无效</string>
     <string name="external_invite_invalid_description">它可能已过期或被撤回。请向邀请你的人要一个新的邀请。</string>
     <string name="external_invite_load_failed_title">没能加载这个页面</string>
     <string name="external_invite_load_failed_description">请检查连接后重试。</string>
-    <string name="external_invite_wrong_account_title">这个邀请不是发给当前账号的</string>
+    <string name="external_invite_wrong_account_title">这个邀请不是发给当前账户的</string>
     <string name="external_invite_wrong_account_description">请用收到邀请的邮箱登录。如果已经是这个邮箱，邀请可能已被撤回或已过期。</string>
     <string name="external_invite_wrong_account_sent_to">这个邀请是发给 %1$s 的。用这个邮箱登录后即可接受。</string>
     <string name="external_invite_option_guest">作为访客加入</string>
@@ -6513,7 +6513,7 @@
     <string name="external_invite_option_connect_description">从你所在的服务器带上队友和 Agent。</string>
     <string name="external_invite_option_new_server">创建新服务器</string>
     <string name="external_invite_option_new_server_description">为你和你的 Agent 新建一个服务器，并把它连接到 %1$s。</string>
-    <string name="external_invite_no_options">要加入 %1$s，需要连接一个服务器，而这个账号不在任何可以连接的服务器里。请联系 %2$s。</string>
+    <string name="external_invite_no_options">要加入 %1$s，需要连接一个服务器，而这个账户不在任何可以连接的服务器里。请联系 %2$s。</string>
     <string name="external_invite_notice_connect_failed">%1$s 没能连接。请重试，或换一种方式加入。</string>
     <string name="external_invite_notice_connect_failed_unnamed">服务器没能连接。请重试，或换一种方式加入。</string>
     <string name="external_invite_notice_declined">%1$s 拒绝了你的申请。你仍可以换一种方式加入。</string>
@@ -7040,8 +7040,8 @@
     <string name="settings_computers_revoked_cause_member_removed_by">%1$s 把 %2$s 移出了服务器，这台 Computer 的密钥随之撤销。</string>
     <string name="settings_computers_revoked_cause_member_removed">%1$s 被移出了服务器，这台 Computer 的密钥随之撤销。</string>
     <string name="settings_computers_revoked_cause_member_removed_unnamed">这台 Computer 的授权人被移出了服务器，它的密钥随之撤销。</string>
-    <string name="settings_computers_revoked_cause_account_deleted">%1$s 删除了自己的账号，这台 Computer 的密钥随之撤销。</string>
-    <string name="settings_computers_revoked_cause_account_deleted_unnamed">与这台 Computer 关联的一个账号已被删除，它的密钥随之撤销。</string>
+    <string name="settings_computers_revoked_cause_account_deleted">%1$s 删除了自己的账户，这台 Computer 的密钥随之撤销。</string>
+    <string name="settings_computers_revoked_cause_account_deleted_unnamed">与这台 Computer 关联的一个账户已被删除，它的密钥随之撤销。</string>
     <string name="settings_computers_revoked_cause_revoked_by">%1$s 撤销了这台 Computer 的密钥。</string>
     <string name="settings_computers_revoked_cause_revoked_manually">有人撤销了这台 Computer 的密钥。</string>
     <string name="settings_computers_revoked_cause_revoke_link">有人用加入时邮件里的链接撤销了这台 Computer 的密钥。</string>
@@ -7053,7 +7053,7 @@
     <string name="settings_computers_revoked_agents_offline_one">上面的 %1$d 个 Agent 已离线。</string>
     <string name="settings_computers_revoked_agents_offline_other">上面的 %1$d 个 Agent 已离线。</string>
     <string name="settings_computers_revoked_recover_title">恢复方法</string>
-    <string name="settings_computers_revoked_reattach">重新加入：在那台机器上运行这条命令，并用所有者或管理员的账号批准登录。它会以同一台 Computer 回来，Agent 也都还在；批准的人会成为它的授权人。</string>
+    <string name="settings_computers_revoked_reattach">重新加入：在那台机器上运行这条命令，并用所有者或管理员的账户批准登录。它会以同一台 Computer 回来，Agent 也都还在；批准的人会成为它的授权人。</string>
     <string name="settings_computers_revoked_move_agents">或者在每个 Agent 的页面上，把它的 Agent 迁到另一台 Computer。</string>
     <string name="home_notification_computer_reinstall_title_one">%1$s 需要一次性重新安装</string>
     <string name="home_notification_computer_reinstall_title_many">%1$d 台 Computer 需要一次性重新安装</string>
