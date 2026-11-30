@@ -89,6 +89,7 @@ import build.raft.app.RaftType
 import build.raft.app.channelAnnouncementNoticeLine
 import kotlinx.coroutines.delay
 import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.theme.RaftTheme
 
 private val ThreadSystemMessageTimeColor: Color get() = RaftColor.TextBlack.copy(alpha = 0.4f)
 private val ThreadSystemMessageBodyColor: Color get() = RaftColor.TextBlack.copy(alpha = 0.5f)
@@ -304,11 +305,22 @@ internal fun ThreadHistoryStatusRow(
                 )
                 Spacer(Modifier.width(6.dp))
             }
-            Text(
-                text = spec.label.localized(),
-                style = RaftType.Caption.copy(color = RaftColor.TextMutedGray),
-                color = RaftColor.TextMutedGray
-            )
+            if (spec.loading) {
+                Text(
+                    text = spec.label.localized(),
+                    style = RaftType.Caption.copy(color = RaftColor.TextMutedGray),
+                    color = RaftColor.TextMutedGray
+                )
+            } else {
+                // Web HistoryTopState: the boundary ("Beginning of messages") and the notice in its
+                // place are `font-mono text-mono-meta text-foreground-hint`, centred.
+                Text(
+                    text = spec.label.localized(),
+                    style = RaftTheme.typography.monoMeta,
+                    color = RaftTheme.colors.foregroundHint,
+                    textAlign = TextAlign.Center
+                )
+            }
         }
         val secondaryText =
             when (val count = spec.secondaryReplyCount) {

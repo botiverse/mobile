@@ -430,6 +430,9 @@ fun RaftPickerTriggerButton(
     leadingIcon: (@Composable () -> Unit)? = null,
     size: RaftPickerTriggerSize = RaftPickerTriggerSize.Default,
     interactionSource: MutableInteractionSource? = null,
+    // A trigger given way to its icon (raft-ui FitToolbar picker `data-fit-label:gap-1 data-fit-label:px-2`) sets its own.
+    horizontalPadding: Dp = size.horizontalPadding,
+    contentGap: Dp = 6.dp,
 ) {
     val colors = RaftTheme.colors
     val source = interactionSource ?: remember { MutableInteractionSource() }
@@ -452,10 +455,11 @@ fun RaftPickerTriggerButton(
             .border(RaftStroke.Hairline, look.ring, shape)
             .raftPointerHover(source)
             .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = size.horizontalPadding, vertical = size.verticalPadding),
+            .padding(horizontal = horizontalPadding, vertical = size.verticalPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RaftPickerTriggerContent(
+            gap = contentGap,
             leading =
                 leadingIcon?.let { icon ->
                     {
@@ -499,6 +503,7 @@ fun RaftPickerTriggerButton(
  */
 @Composable
 private fun RaftPickerTriggerContent(
+    gap: Dp,
     leading: (@Composable () -> Unit)?,
     label: @Composable () -> Unit,
     trailing: (@Composable () -> Unit)?,
@@ -510,19 +515,19 @@ private fun RaftPickerTriggerContent(
             if (trailing != null) Box(Modifier.layoutId(PickerTriggerTrailingId)) { trailing() }
         },
     ) { measurables, constraints ->
-        val gap = 6.dp.roundToPx()
+        val gapPx = gap.roundToPx()
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val leadingPlaceable = measurables.firstOrNull { it.layoutId == PickerTriggerLeadingId }?.measure(loose)
         val trailingPlaceable = measurables.firstOrNull { it.layoutId == PickerTriggerTrailingId }?.measure(loose)
         val fixed =
-            (leadingPlaceable?.let { it.width + gap } ?: 0) +
-                (trailingPlaceable?.let { it.width + gap } ?: 0)
+            (leadingPlaceable?.let { it.width + gapPx } ?: 0) +
+                (trailingPlaceable?.let { it.width + gapPx } ?: 0)
         val labelMax =
             if (constraints.hasBoundedWidth) (constraints.maxWidth - fixed).coerceAtLeast(0) else Constraints.Infinity
         val labelPlaceable = measurables.first { it.layoutId == PickerTriggerLabelId }.measure(loose.copy(maxWidth = labelMax))
         // No label (an icon-and-chevron trigger, web `max-md:hidden` on the label): one gap
         // between the marks, as a flex row skips a hidden child.
-        val labelGap = if (labelPlaceable.width == 0 && leadingPlaceable != null && trailingPlaceable != null) gap else 0
+        val labelGap = if (labelPlaceable.width == 0 && leadingPlaceable != null && trailingPlaceable != null) gapPx else 0
         val width = (fixed - labelGap + labelPlaceable.width).coerceIn(constraints.minWidth, constraints.maxWidth)
         val height =
             maxOf(labelPlaceable.height, leadingPlaceable?.height ?: 0, trailingPlaceable?.height ?: 0)
@@ -531,11 +536,11 @@ private fun RaftPickerTriggerContent(
             var x = 0
             leadingPlaceable?.let {
                 it.placeRelative(x, (height - it.height) / 2)
-                x += it.width + gap
+                x += it.width + gapPx
             }
             labelPlaceable.placeRelative(x, (height - labelPlaceable.height) / 2)
             x += labelPlaceable.width - labelGap
-            trailingPlaceable?.placeRelative(x + gap, (height - trailingPlaceable.height) / 2)
+            trailingPlaceable?.placeRelative(x + gapPx, (height - trailingPlaceable.height) / 2)
         }
     }
 }

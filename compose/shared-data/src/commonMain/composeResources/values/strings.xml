@@ -1467,7 +1467,7 @@
     <string name="thread_state_loading_new">Loading new messages…</string>
     <string name="thread_offline_last_known_tip">Offline content — may be out of date</string>
     <string name="thread_offline_older_unavailable">Older messages are not available offline</string>
-    <string name="thread_state_beginning_conversation">Beginning of conversation</string>
+    <string name="thread_state_beginning_conversation">Beginning of messages</string>
     <string name="thread_state_beginning_replies">Beginning of replies</string>
     <string name="thread_date_divider_today">TODAY</string>
     <string name="thread_date_divider_yesterday">YESTERDAY</string>

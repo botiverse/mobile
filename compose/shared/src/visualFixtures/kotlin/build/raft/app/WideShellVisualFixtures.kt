@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
@@ -27,6 +28,9 @@ import build.raft.app.data.ServerTaskCounts
 import build.raft.app.data.ServerTaskMineCounts
 import build.raft.app.data.ServerTaskRelation
 import build.raft.app.data.SettingsAppearanceSnapshot
+import build.raft.app.data.StoredAuthServer
+import build.raft.app.data.StoredAuthSession
+import build.raft.app.data.StoredAuthUser
 import build.raft.app.data.TasksLaneState
 import build.raft.app.data.TasksPageQuery
 import build.raft.app.data.TasksPageScope
@@ -35,6 +39,8 @@ import build.raft.app.data.TasksContent
 import build.raft.app.data.TasksPresentationState
 import build.raft.app.data.TasksUiState
 import build.raft.app.data.TasksViewMode
+import build.raft.app.data.TaskConversationDetailsState
+import build.raft.app.data.TaskConversationHeaderState
 import build.raft.app.data.parseSharedServerTasksPayload
 import build.raft.app.data.summaryCounts
 import build.raft.app.data.tasksCountsKey
@@ -42,7 +48,11 @@ import build.raft.app.data.tasksQueryLanes
 import build.raft.app.data.tasksQueryScopeFilters
 import build.raft.app.iconName
 import build.raft.app.members.iconName
+import build.raft.app.model.AvatarReference
+import build.raft.app.model.ChannelId
+import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.settings.SettingsAppearanceContent
@@ -55,6 +65,8 @@ import build.raft.app.settings.appShellSettingsHomePayload
 import build.raft.app.settings.iconName
 import build.raft.app.settings.observe
 import build.raft.app.settings.rememberSettingsSearchState
+import build.raft.app.settings.settingsAppearanceShowsModeCard
+import build.raft.app.settings.settingsThemeServer
 import build.raft.app.shell.LocalRaftAppShellTopBar
 import build.raft.app.shell.LocalRaftPaneGridStore
 import build.raft.app.shell.LocalRaftSidePanePage
@@ -77,8 +89,10 @@ import build.raft.app.thread.ThreadHeaderSideCardToggles
 import build.raft.app.thread.ThreadHistoryStatusRow
 import build.raft.app.thread.ThreadMessageCard
 import build.raft.app.thread.ThreadPageHeader
+import build.raft.app.thread.ThreadReplyPageTitle
 import build.raft.app.thread.ThreadSplitDetailEdgeInset
 import build.raft.app.thread.threadComposerBottomPadding
+import build.raft.app.thread.threadHeaderFallbackDisplayModel
 import build.raft.app.thread.threadOlderMessagesStatusSpec
 import build.raft.app.thread.threadTimelineOuterInset
 import build.raft.app.thread.key
@@ -294,10 +308,48 @@ private fun WideTaskPage() {
                     onToggleFollow = {},
                 ),
         )
-        // A task's conversation reads as replies (ThreadMessagesList: taskConversationSurface).
-        WideMessages(Modifier.weight(1f).fillMaxWidth(), wideTaskMessages, replies = true)
+        // A task's conversation reads as replies (ThreadMessagesList: taskConversationSurface). Its first
+        // row is the task's head (ThreadMessagesListItems: LocalTaskConversationHeadRow, as ThreadPage
+        // provides it for a task conversation at every width), above where the replies begin.
+        WideMessages(Modifier.weight(1f).fillMaxWidth(), wideTaskMessages, replies = true, head = { WideTaskHead() })
         WideComposer("Message this task", asTask = false)
     }
+}
+
+/**
+ * The task's head as ThreadRouteBannerSubtrees draws it in the list's first row
+ * ([TaskConversationHeadRoute], [TaskHeadPlacement.FirstRow]): the title, Status, Assignee, Created
+ * by and History from the task as the stubs answer it; the channel's members name the people.
+ */
+@Composable
+private fun WideTaskHead() {
+    val scrollState = remember { TaskHeadScrollState() }
+    val owner = VisualFixtureData.Humans.Owner
+    TaskConversationHeadRoute(
+        task = wideOpenTask,
+        state = TaskConversationHeaderState(ChannelId(VisualFixtureData.WideShell.TASK_CONVERSATION_ID), lastSeenTask = wideOpenTask),
+        details = TaskConversationDetailsState(taskId = wideOpenTask.id),
+        statusUpdating = false,
+        assigneeCandidates =
+            listOf(
+                MemberProfile(id = MemberId(owner.ID), displayName = owner.DISPLAY_NAME, handle = owner.HANDLE, kind = MemberKind.Human),
+                MemberProfile(
+                    id = MemberId(VisualFixtureData.Agents.Cindy.ID),
+                    displayName = VisualFixtureData.Agents.Cindy.DISPLAY_NAME,
+                    handle = VisualFixtureData.Agents.Cindy.NAME,
+                    kind = MemberKind.Agent,
+                    avatar = AvatarReference.fromWireValue(VisualFixtureData.Agents.Cindy.AVATAR),
+                ),
+            ),
+        timeContext = homeVisualFixtureTimeContext,
+        onUpdateStatus = {},
+        onAssign = {},
+        onOpenSource = null,
+        onOpenEarlierDiscussion = null,
+        scrollState = scrollState,
+        placement = TaskHeadPlacement.FirstRow,
+        viewerUserId = owner.ID,
+    )
 }
 
 // ---- Channel (and its thread) ---------------------------------------------------------------
@@ -421,6 +473,21 @@ private fun WideConversation(
     Column(modifier.background(RaftColor.SurfaceWhite)) {
         ThreadPageHeader(
             payload = payload,
+            // As ThreadPageContent passes them: a reply thread's head names its channel from the
+            // directory (threadHeaderDisplayModelFromDirectory: "#announcements") and counts its
+            // replies (threadHeaderReplyCount), "#announcements · 2 replies" under "Thread".
+            headerDisplay =
+                if (thread) {
+                    ThreadHeaderDisplayModel(
+                        title = ThreadReplyPageTitle,
+                        subtitle = "#${VisualFixtureData.HomeChannelList.Channels1.NAME}",
+                        surfaceKind = RaftThreadSurfaceKind.ReplyThread,
+                        channelKind = payload.channelKind,
+                    )
+                } else {
+                    payload.threadHeaderFallbackDisplayModel()
+                },
+            originReplyCount = if (thread) messages.size - 1 else null,
             applyTopSafeArea = false,
             // The detail pane of the split, beside the sidebar: no Back (as ThreadPageContent).
             showBack = false,
@@ -461,6 +528,7 @@ private fun WideMessages(
     dateLabel: String? = null,
     replies: Boolean = false,
     originRows: Int = 0,
+    head: (@Composable () -> Unit)? = null,
 ) {
     // ThreadMessagesList's history boundary row: the whole history is shown, so it says where the
     // conversation (or the replies) begins, after the origin row and above the first message.
@@ -470,10 +538,15 @@ private fun WideMessages(
         modifier.background(RaftColor.Canvas).padding(top = RaftAppSpacing.Sm).padding(horizontal = threadTimelineOuterInset()),
         verticalArrangement = if (dateLabel != null) Arrangement.Bottom else Arrangement.Top,
     ) {
+        head?.invoke()
         if (originRows == 0) beginning?.let { ThreadHistoryStatusRow(it, loadingRevealDelayMs = 0L) }
         dateLabel?.let { ThreadDateDivider(it) }
         messages.forEachIndexed { index, message ->
-            if (originRows > 0 && index == originRows) beginning?.let { ThreadHistoryStatusRow(it, loadingRevealDelayMs = 0L) }
+            if (originRows > 0 && index == originRows) {
+                // ThreadOriginCard ends the thread's root with its hairline.
+                Box(Modifier.fillMaxWidth().height(RaftAppStroke.Thin).background(RaftColor.BorderHairline))
+                beginning?.let { ThreadHistoryStatusRow(it, loadingRevealDelayMs = 0L) }
+            }
             ThreadMessageCard(
                 message = message,
                 messageBodyTextStyle = raftMessageBodyTextStyle("md"),
@@ -497,16 +570,21 @@ private fun WideMessages(
 private fun WideComposer(placeholder: String, asTask: Boolean) {
     // Every conversation here is a split's pane: the dock's edges as ThreadPageContent sets them there,
     // and the bottom as the route's (no content padding; the resting threadComposerBottomPadding under it).
-    ThreadComposerDock(
-        edgePadding = ThreadSplitDetailEdgeInset,
-        composerModifier = Modifier.padding(bottom = threadComposerBottomPadding(keyboardInsetDp = 0f, bottomSafeArea = 0.dp)),
-    ) {
-        ThreadComposerContent(
-            payload = RaftThreadComposerPayload(instanceId = "wide-composer", placeholder = placeholder, showAsTaskToggle = asTask),
-            onEvent = { _, _, _, _ -> },
-            attachmentPreviewEnabled = false,
-            contentPaddingBottom = 0.dp,
-        )
+    // The route's conversation column holds the composer's Expand state (ThreadRouteSupport), so a
+    // wide window's composer shows Expand before Send (web ComposerExpandButton).
+    val expandState = remember { ThreadComposerExpandState() }
+    CompositionLocalProvider(LocalThreadComposerExpandState provides expandState) {
+        ThreadComposerDock(
+            edgePadding = ThreadSplitDetailEdgeInset,
+            composerModifier = Modifier.padding(bottom = threadComposerBottomPadding(keyboardInsetDp = 0f, bottomSafeArea = 0.dp)),
+        ) {
+            ThreadComposerContent(
+                payload = RaftThreadComposerPayload(instanceId = "wide-composer", placeholder = placeholder, showAsTaskToggle = asTask),
+                onEvent = { _, _, _, _ -> },
+                attachmentPreviewEnabled = false,
+                contentPaddingBottom = 0.dp,
+            )
+        }
     }
 }
 
@@ -514,8 +592,12 @@ private fun WideComposer(placeholder: String, asTask: Boolean) {
 
 @Composable
 private fun WideSettingsAppearance() {
+    // Signed in on the open server, as the app always is here: the list's "On <server>" group (Theme,
+    // Notifications, App authorizations) and Appearance's "Theme on <server>" row instead of its own
+    // Light / Dark card (settingsAppearanceShowsModeCard) come from the session's current server.
+    val session = wideSettingsSession
     SettingsWideListDetail(
-        payload = appShellSettingsHomePayload(session = null, imBridgesEnabled = false, billingOpensExternally = false, serverRole = "owner"),
+        payload = appShellSettingsHomePayload(session = session, imBridgesEnabled = false, billingOpensExternally = false, serverRole = "owner"),
         widths = remember { RaftListPaneWidths(store = null) },
         active = true,
         picked = SettingsNativeDetailPage.Appearance.key,
@@ -544,13 +626,38 @@ private fun WideSettingsAppearance() {
                         onFontSizeDraftChange = {},
                         onSave = {},
                         onRetry = {},
-                        showModeCard = true,
+                        showModeCard = settingsAppearanceShowsModeCard(session),
+                        themeServerName = session.settingsThemeServer()?.name,
                     )
                 }
             }
         },
     )
 }
+
+/** The owner signed in on the fixture's server (its name and slug as the sidebar's). */
+private val wideSettingsSession =
+    StoredAuthSession(
+        user =
+            StoredAuthUser(
+                id = VisualFixtureData.Humans.Owner.ID,
+                email = "artin@raft.build",
+                displayName = VisualFixtureData.Humans.Owner.DISPLAY_NAME,
+            ),
+        accessToken = "visual-access-token",
+        refreshToken = "visual-refresh-token",
+        selectedServerId = VisualFixtureData.Server.ID,
+        selectedServerSlug = VisualFixtureData.Server.SLUG,
+        servers =
+            listOf(
+                StoredAuthServer(
+                    id = VisualFixtureData.Server.ID,
+                    name = VisualFixtureData.HomeChannelList.SERVER_NAME,
+                    slug = VisualFixtureData.Server.SLUG,
+                    role = "owner",
+                ),
+            ),
+    )
 
 // ---- Tasks + task ---------------------------------------------------------------------------
 
