@@ -1,4 +1,13 @@
 # Cases compared with the web. Written by check_visual_pairs.py --manifest sharedCases.json --write.
+components.action-card.agent-migrate-batch
+components.action-card.agent-migrate-batch-dialog
+components.action-card.agent-migrate-batch-dialog-phone
+components.action-card.agent-migrate-batch-dialog-running
+components.action-card.agent-migrate-batch-running
+components.action-card.question-answered
+components.action-card.question-answered-many
+components.action-card.question-answered-many-zh
+components.action-card.question-answered-zh
 components.channel.members.add-panel
 components.channel.settings.panel
 components.home.activity.results
@@ -10,6 +19,7 @@ components.home.search.results
 components.home.titlebar.states
 components.members.agent-detail.profile
 components.members.agent-lifecycle-actions
+components.members.agent-now-card.held-retry-narrow
 components.members.avatar-management
 components.members.create-agent.dialog
 components.members.create-agent.dialog-empty
