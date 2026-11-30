@@ -51,3 +51,11 @@
 "push.title.task_in_lounge" = "%1$@ のラウンジのタスク";
 "push.subtitle.lounge" = "%1$@ のラウンジ";
 "push.subtitle.lounge_server" = "%1$@ のラウンジ · %2$@";
+/* MCP App/account revoke & account-request decline notices (preview key set 6, slock #17645, #17647). */
+"push.title.mcp_agent_app_revoked" = "%1$@ は %2$@ を使えなくなりました";
+"push.body.mcp_agent_app_revoked" = "%1$@ が %4$@ で %3$@ の %2$@ をオフにしました。";
+"push.title.mcp_agent_account_revoked" = "%1$@ は %2$@ さんの %3$@ アカウントを使えなくなりました";
+"push.body.mcp_agent_account_revoked" = "%1$@ が %2$@ で取り戻しました。%3$@ は共有アカウントがあればそれを使います。";
+"push.body.mcp_agent_account_removed" = "%1$@ が %4$@ で %2$@ さんの %3$@ アカウントを削除しました。%5$@ は共有アカウントがあればそれを使います。";
+"push.title.mcp_account_request_declined" = "%1$@ さんは %2$@ アカウントを %3$@ に共有しませんでした";
+"push.body.mcp_account_request_declined" = "%1$@ は %2$@ でリクエストしました。しばらくは再度依頼しません。";

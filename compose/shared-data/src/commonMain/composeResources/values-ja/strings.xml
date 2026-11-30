@@ -7675,7 +7675,9 @@
     <string name="member_mcp_undo_revoke_failed">アプリのアクセスを復元できませんでした。もう一度許可してください。</string>
     <string name="member_mcp_revoke_failed">このアプリのアクセスを取り消せませんでした。</string>
     <string name="member_mcp_status_no_connection">接続なし</string>
-    <string name="member_mcp_status_disabled">このサーバーで無効</string>
+    <string name="member_mcp_status_disabled">オフ</string>
+    <string name="member_mcp_status_not_signed_in">未ログイン</string>
+    <string name="member_mcp_status_needs_api_key">API キーが必要です</string>
     <string name="member_mcp_status_off">取り消し済み</string>
     <string name="member_mcp_row_uses_default">サーバー既定の接続を使用</string>
     <string name="member_mcp_row_uses_default_named">サーバー既定の接続を使用 · %1$s</string>

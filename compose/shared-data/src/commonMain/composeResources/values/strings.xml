@@ -7676,7 +7676,9 @@
     <string name="member_mcp_undo_revoke_failed">Couldn't give the app back. Grant access again.</string>
     <string name="member_mcp_revoke_failed">Couldn't revoke access to this app.</string>
     <string name="member_mcp_status_no_connection">No connection</string>
-    <string name="member_mcp_status_disabled">Disabled on this server</string>
+    <string name="member_mcp_status_disabled">Turned off</string>
+    <string name="member_mcp_status_not_signed_in">Not signed in</string>
+    <string name="member_mcp_status_needs_api_key">Needs an API key</string>
     <string name="member_mcp_status_off">Revoked</string>
     <string name="member_mcp_row_uses_default">Uses the server default</string>
     <string name="member_mcp_row_uses_default_named">Uses the server default · %1$s</string>

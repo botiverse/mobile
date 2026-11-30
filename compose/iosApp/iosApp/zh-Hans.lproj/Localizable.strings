@@ -51,3 +51,11 @@
 "push.title.task_in_lounge" = "%1$@ 的会客厅中的任务";
 "push.subtitle.lounge" = "%1$@ 的会客厅";
 "push.subtitle.lounge_server" = "%1$@ 的会客厅 · %2$@";
+/* MCP App/account revoke & account-request decline notices (preview key set 6, slock #17645, #17647). */
+"push.title.mcp_agent_app_revoked" = "%1$@ 无法再使用 %2$@";
+"push.body.mcp_agent_app_revoked" = "%1$@ 在 %4$@ 为 %3$@ 关闭了 %2$@。";
+"push.title.mcp_agent_account_revoked" = "%1$@ 无法再使用 %2$@ 的 %3$@ 账号";
+"push.body.mcp_agent_account_revoked" = "%1$@ 在 %2$@ 收回了它。%3$@ 会改用共享账号（如果有）。";
+"push.body.mcp_agent_account_removed" = "%1$@ 在 %4$@ 移除了 %2$@ 的 %3$@ 账号。%5$@ 会改用共享账号（如果有）。";
+"push.title.mcp_account_request_declined" = "%1$@ 没有把 %2$@ 账号给 %3$@ 用";
+"push.body.mcp_account_request_declined" = "%1$@ 在 %2$@ 请求过，暂时不会再问。";

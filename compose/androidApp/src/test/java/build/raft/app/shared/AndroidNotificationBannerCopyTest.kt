@@ -170,6 +170,39 @@ class AndroidNotificationBannerCopyTest {
         assertEquals("Task in Tenny’s Lounge", titleOf(loungeTask))
     }
 
+    @Test
+    fun mcpRevokeAndDeclineNoticesRenderFromKeySet6Keys() {
+        val revoked =
+            build(
+                fcm(
+                    "category" to "agent",
+                    "title" to "fallback title",
+                    "body" to "fallback body",
+                    "titleKey" to "push.title.mcp_agent_app_revoked",
+                    "titleArgs" to """["Penny","Notion"]""",
+                    "bodyKey" to "push.body.mcp_agent_app_revoked",
+                    "bodyArgs" to """["Ada","Notion","Penny","Acme"]"""
+                )
+            )
+        assertEquals("Penny can no longer use Notion", titleOf(revoked))
+        assertEquals("Ada turned off Notion for Penny on Acme.", bodyOf(revoked))
+
+        val declined =
+            build(
+                fcm(
+                    "category" to "agent",
+                    "title" to "fallback title",
+                    "body" to "fallback body",
+                    "titleKey" to "push.title.mcp_account_request_declined",
+                    "titleArgs" to """["Bob","Notion","Penny"]""",
+                    "bodyKey" to "push.body.mcp_account_request_declined",
+                    "bodyArgs" to """["Penny","Acme"]"""
+                )
+            )
+        assertEquals("Bob didn’t share their Notion account with Penny", titleOf(declined))
+        assertEquals("Penny asked on Acme and won’t ask them again for now.", bodyOf(declined))
+    }
+
     private fun baseFcm(): Map<String, String> =
         mapOf(
             "serverId" to "server-1",
@@ -200,4 +233,12 @@ class AndroidNotificationBannerCopyTest {
             ?.let { it.conversationTitle ?: it.messages.last().person?.name }
             ?.toString()
             ?: notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+
+    private fun bodyOf(notification: Notification): String =
+        NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+            ?.messages
+            ?.lastOrNull()
+            ?.text
+            ?.toString()
+            ?: notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
 }

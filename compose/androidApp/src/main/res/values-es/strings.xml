@@ -97,6 +97,13 @@
     <string name="push_title_task_in_lounge">Tarea en el Salón de %1$s</string>
     <string name="push_subtitle_lounge">Salón de %1$s</string>
     <string name="push_subtitle_lounge_server">Salón de %1$s · %2$s</string>
+    <string name="push_title_mcp_agent_app_revoked">%1$s ya no puede usar %2$s</string>
+    <string name="push_body_mcp_agent_app_revoked">%1$s desactivó %2$s para %3$s en %4$s.</string>
+    <string name="push_title_mcp_agent_account_revoked">%1$s ya no puede usar la cuenta de %3$s de %2$s</string>
+    <string name="push_body_mcp_agent_account_revoked">%1$s la retiró en %2$s. %3$s usa la cuenta compartida, si hay una.</string>
+    <string name="push_body_mcp_agent_account_removed">%1$s quitó la cuenta de %3$s de %2$s en %4$s. %5$s usa la cuenta compartida, si hay una.</string>
+    <string name="push_title_mcp_account_request_declined">%1$s no compartió su cuenta de %2$s con %3$s</string>
+    <string name="push_body_mcp_account_request_declined">%1$s lo pidió en %2$s y no volverá a pedirlo por ahora.</string>
     <string name="notification_unread_general_channel_name">Mensajes no leídos</string>
     <string name="notification_unread_general_channel_description">Notificaciones generales de mensajes de Raft sin leer.</string>
     <string name="notification_unread_channel_channel_name">Mensajes de canales sin leer</string>

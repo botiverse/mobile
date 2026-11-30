@@ -7674,7 +7674,9 @@
     <string name="member_mcp_undo_revoke_failed">No se pudo restaurar la app. Concede el acceso de nuevo.</string>
     <string name="member_mcp_revoke_failed">No se pudo revocar el acceso a esta app.</string>
     <string name="member_mcp_status_no_connection">Sin conexión</string>
-    <string name="member_mcp_status_disabled">Desactivada en este servidor</string>
+    <string name="member_mcp_status_disabled">Desactivado</string>
+    <string name="member_mcp_status_not_signed_in">Sin sesión iniciada</string>
+    <string name="member_mcp_status_needs_api_key">Necesita una clave de API</string>
     <string name="member_mcp_status_off">Revocada</string>
     <string name="member_mcp_row_uses_default">Usa la predeterminada del servidor</string>
     <string name="member_mcp_row_uses_default_named">Usa la predeterminada del servidor · %1$s</string>

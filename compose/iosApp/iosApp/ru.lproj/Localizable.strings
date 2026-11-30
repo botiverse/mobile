@@ -53,3 +53,11 @@
 "push.title.task_in_lounge" = "Задача в гостиной агента %1$@";
 "push.subtitle.lounge" = "Гостиная агента %1$@";
 "push.subtitle.lounge_server" = "Гостиная агента %1$@ · %2$@";
+/* MCP App/account revoke & account-request decline notices (preview key set 6, slock #17645, #17647). */
+"push.title.mcp_agent_app_revoked" = "%1$@ больше не может использовать %2$@";
+"push.body.mcp_agent_app_revoked" = "%1$@ отключил(а) %2$@ для %3$@ на сервере %4$@.";
+"push.title.mcp_agent_account_revoked" = "%1$@ больше не может использовать аккаунт %3$@ пользователя %2$@";
+"push.body.mcp_agent_account_revoked" = "%1$@ забрал(а) его на сервере %2$@. %3$@ использует общий аккаунт, если он есть.";
+"push.body.mcp_agent_account_removed" = "%1$@ удалил(а) аккаунт %3$@ пользователя %2$@ на сервере %4$@. %5$@ использует общий аккаунт, если он есть.";
+"push.title.mcp_account_request_declined" = "%1$@ не поделился(-ась) аккаунтом %2$@ с %3$@";
+"push.body.mcp_account_request_declined" = "%1$@ запросил(а) доступ на сервере %2$@ и пока не будет просить снова.";

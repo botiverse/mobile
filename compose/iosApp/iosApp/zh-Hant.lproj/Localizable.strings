@@ -53,3 +53,11 @@
 "push.title.task_in_lounge" = "%1$@ 的會客廳中的任務";
 "push.subtitle.lounge" = "%1$@ 的會客廳";
 "push.subtitle.lounge_server" = "%1$@ 的會客廳 · %2$@";
+/* MCP App/account revoke & account-request decline notices (preview key set 6, slock #17645, #17647). */
+"push.title.mcp_agent_app_revoked" = "%1$@ 無法再使用 %2$@";
+"push.body.mcp_agent_app_revoked" = "%1$@ 在 %4$@ 為 %3$@ 關閉了 %2$@。";
+"push.title.mcp_agent_account_revoked" = "%1$@ 無法再使用 %2$@ 的 %3$@ 帳號";
+"push.body.mcp_agent_account_revoked" = "%1$@ 在 %2$@ 收回了它。%3$@ 會改用共用帳號（如果有）。";
+"push.body.mcp_agent_account_removed" = "%1$@ 在 %4$@ 移除了 %2$@ 的 %3$@ 帳號。%5$@ 會改用共用帳號（如果有）。";
+"push.title.mcp_account_request_declined" = "%1$@ 沒有把 %2$@ 帳號給 %3$@ 用";
+"push.body.mcp_account_request_declined" = "%1$@ 在 %2$@ 請求過，暫時不會再問。";

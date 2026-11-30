@@ -97,6 +97,13 @@
     <string name="push_title_task_in_lounge">%1$s 的會客廳中的任務</string>
     <string name="push_subtitle_lounge">%1$s 的會客廳</string>
     <string name="push_subtitle_lounge_server">%1$s 的會客廳 · %2$s</string>
+    <string name="push_title_mcp_agent_app_revoked">%1$s 無法再使用 %2$s</string>
+    <string name="push_body_mcp_agent_app_revoked">%1$s 在 %4$s 為 %3$s 關閉了 %2$s。</string>
+    <string name="push_title_mcp_agent_account_revoked">%1$s 無法再使用 %2$s 的 %3$s 帳號</string>
+    <string name="push_body_mcp_agent_account_revoked">%1$s 在 %2$s 收回了它。%3$s 會改用共用帳號（如果有）。</string>
+    <string name="push_body_mcp_agent_account_removed">%1$s 在 %4$s 移除了 %2$s 的 %3$s 帳號。%5$s 會改用共用帳號（如果有）。</string>
+    <string name="push_title_mcp_account_request_declined">%1$s 沒有把 %2$s 帳號給 %3$s 用</string>
+    <string name="push_body_mcp_account_request_declined">%1$s 在 %2$s 請求過，暫時不會再問。</string>
     <string name="notification_unread_general_channel_name">未讀訊息</string>
     <string name="notification_unread_general_channel_description">Raft 的一般未讀訊息通知。</string>
     <string name="notification_unread_channel_channel_name">頻道未讀訊息</string>

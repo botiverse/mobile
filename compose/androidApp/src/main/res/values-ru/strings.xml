@@ -99,6 +99,13 @@
     <string name="push_title_task_in_lounge">Задача в гостиной агента %1$s</string>
     <string name="push_subtitle_lounge">Гостиная агента %1$s</string>
     <string name="push_subtitle_lounge_server">Гостиная агента %1$s · %2$s</string>
+    <string name="push_title_mcp_agent_app_revoked">%1$s больше не может использовать %2$s</string>
+    <string name="push_body_mcp_agent_app_revoked">%1$s отключил(а) %2$s для %3$s на сервере %4$s.</string>
+    <string name="push_title_mcp_agent_account_revoked">%1$s больше не может использовать аккаунт %3$s пользователя %2$s</string>
+    <string name="push_body_mcp_agent_account_revoked">%1$s забрал(а) его на сервере %2$s. %3$s использует общий аккаунт, если он есть.</string>
+    <string name="push_body_mcp_agent_account_removed">%1$s удалил(а) аккаунт %3$s пользователя %2$s на сервере %4$s. %5$s использует общий аккаунт, если он есть.</string>
+    <string name="push_title_mcp_account_request_declined">%1$s не поделился(-ась) аккаунтом %2$s с %3$s</string>
+    <string name="push_body_mcp_account_request_declined">%1$s запросил(а) доступ на сервере %2$s и пока не будет просить снова.</string>
     <string name="notification_unread_general_channel_name">Непрочитанные сообщения</string>
     <string name="notification_unread_general_channel_description">Общие уведомления Raft о непрочитанных сообщениях.</string>
     <string name="notification_unread_channel_channel_name">Непрочитанные в каналах</string>

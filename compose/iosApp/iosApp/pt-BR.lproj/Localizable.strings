@@ -53,3 +53,11 @@
 "push.title.task_in_lounge" = "Tarefa no Lounge de %1$@";
 "push.subtitle.lounge" = "Lounge de %1$@";
 "push.subtitle.lounge_server" = "Lounge de %1$@ · %2$@";
+/* MCP App/account revoke & account-request decline notices (preview key set 6, slock #17645, #17647). */
+"push.title.mcp_agent_app_revoked" = "%1$@ não pode mais usar %2$@";
+"push.body.mcp_agent_app_revoked" = "%1$@ desativou %2$@ para %3$@ em %4$@.";
+"push.title.mcp_agent_account_revoked" = "%1$@ não pode mais usar a conta do %3$@ de %2$@";
+"push.body.mcp_agent_account_revoked" = "%1$@ a retirou em %2$@. %3$@ usa a conta compartilhada, se houver uma.";
+"push.body.mcp_agent_account_removed" = "%1$@ removeu a conta do %3$@ de %2$@ em %4$@. %5$@ usa a conta compartilhada, se houver uma.";
+"push.title.mcp_account_request_declined" = "%1$@ não compartilhou a conta do %2$@ com %3$@";
+"push.body.mcp_account_request_declined" = "%1$@ pediu em %2$@ e não vai pedir de novo por enquanto.";

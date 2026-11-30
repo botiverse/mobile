@@ -7674,7 +7674,9 @@
     <string name="member_mcp_undo_revoke_failed">앱 액세스를 복구하지 못했습니다. 다시 권한을 부여해 주세요.</string>
     <string name="member_mcp_revoke_failed">이 앱의 액세스를 취소하지 못했습니다.</string>
     <string name="member_mcp_status_no_connection">연결 없음</string>
-    <string name="member_mcp_status_disabled">이 서버에서 비활성화됨</string>
+    <string name="member_mcp_status_disabled">꺼짐</string>
+    <string name="member_mcp_status_not_signed_in">로그인 안 됨</string>
+    <string name="member_mcp_status_needs_api_key">API 키 필요</string>
     <string name="member_mcp_status_off">취소됨</string>
     <string name="member_mcp_row_uses_default">서버 기본 연결 사용</string>
     <string name="member_mcp_row_uses_default_named">서버 기본 연결 사용 · %1$s</string>
