@@ -1178,6 +1178,7 @@
     <string name="thread_action_card_status_withdrawn">Withdrawn</string>
     <string name="thread_action_card_status_closed">Closed</string>
     <string name="thread_action_card_status_declined">Declined</string>
+    <string name="thread_action_card_status_waiting">Waiting</string>
     <string name="thread_action_card_status_waiting_on">Waiting on %1$s</string>
     <string name="thread_action_card_expired_line">Expired on %1$s. Ask the agent to send a new request.</string>
     <string name="thread_action_card_expired_line_own">Expired on %1$s. Send a new request.</string>
@@ -5403,7 +5404,7 @@
     <string name="action_card_question_asking_you">%1$s is asking you</string>
     <string name="action_card_question_waiting_for">Waiting for %1$s</string>
     <string name="action_card_question_waiting_for_your_answer">%1$s is waiting for your answer</string>
-    <string name="action_card_question_waiting_for_answer">Waiting for %1$s to answer</string>
+    <string name="action_card_question_waiting_for_answer">Waiting on %1$s to answer</string>
     <string name="action_card_question_answered_by">%1$s answered %2$s</string>
     <string name="action_card_question_someone">Someone</string>
     <string name="action_card_question_expired_line">%1$s didn't answer within %2$s. %3$s was told.</string>

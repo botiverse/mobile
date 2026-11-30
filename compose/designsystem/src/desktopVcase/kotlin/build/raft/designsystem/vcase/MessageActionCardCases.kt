@@ -5,6 +5,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonVariant
@@ -61,6 +66,70 @@ fun MessageActionCardStates() {
         FoldedChannelCard("Done", RaftMessageActionCardStatusTone.Success, "Created by Ada · 10:51 → #release-review", check = true)
         FoldedChannelCard("Declined", RaftMessageActionCardStatusTone.Neutral, "Declined by Ada. Nothing was changed.")
         FoldedChannelCard("View only", RaftMessageActionCardStatusTone.Neutral, "Join this channel to act on this card.")
+    }
+}
+
+/**
+ * A card waiting on someone else, as another reader sees it (design B, #proj-raft-ui:#337), in a
+ * 390dp phone column: the header's status is the short "Waiting", so a long title keeps its width;
+ * "Waiting on {name} to answer" is the last row, where the buttons would be, from the content's
+ * start edge, the name bold and whole (raft-design #1542).
+ */
+@VCase("ds.message-action-card.waiting-on")
+@Composable
+fun MessageActionCardWaitingOn() {
+    Column(Modifier.width(390.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Caption("Short title and name")
+        WaitingCard("Use Martin's Notion account", "Martin")
+        Caption("Long title, long name")
+        WaitingCard(
+            "qa52-c wants to use WA member's Notion account for the integration review",
+            "Maximilian Alexander Hohenzollern-Wittelsbach",
+        )
+        Caption("Folded: the header's word alone")
+        RaftMessageActionCard(
+            title = "qa52-c wants to use WA member's Notion account for the integration review",
+            icon = { RaftGlyphIcon(RaftGlyph.Lock, size = RaftMessageActionCardDefaults.HeaderGlyphSize) },
+            status = "Waiting",
+            expanded = false,
+            onExpandedChange = {},
+            toggleLabel = "Show or hide details",
+            waitingOn = waitingOn("Maximilian Alexander Hohenzollern-Wittelsbach"),
+        ) {
+            WaitingProperties()
+        }
+    }
+}
+
+@Composable
+private fun WaitingCard(title: String, name: String) {
+    RaftMessageActionCard(
+        title = title,
+        icon = { RaftGlyphIcon(RaftGlyph.Lock, size = RaftMessageActionCardDefaults.HeaderGlyphSize) },
+        status = "Waiting",
+        expanded = true,
+        onExpandedChange = {},
+        toggleLabel = "Show or hide details",
+        waitingOn = waitingOn(name),
+    ) {
+        WaitingProperties()
+    }
+}
+
+/** "Waiting on **{name}** to answer", the name as web's `MessageReferenceText variant="secondary"`. */
+@Composable
+private fun waitingOn(name: String): AnnotatedString =
+    buildAnnotatedString {
+        append("Waiting on ")
+        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = RaftTheme.colors.foreground)) { append(name) }
+        append(" to answer")
+    }
+
+@Composable
+private fun WaitingProperties() {
+    RaftMessageActionCardProperties {
+        RaftMessageActionCardProperty("App", "Notion")
+        RaftMessageActionCardProperty("Account", "WA member's Notion")
     }
 }
 

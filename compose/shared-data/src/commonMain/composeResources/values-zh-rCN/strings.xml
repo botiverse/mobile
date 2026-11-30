@@ -1178,6 +1178,7 @@
     <string name="thread_action_card_status_withdrawn">已撤回</string>
     <string name="thread_action_card_status_closed">已关闭</string>
     <string name="thread_action_card_status_declined">已拒绝</string>
+    <string name="thread_action_card_status_waiting">等待中</string>
     <string name="thread_action_card_status_waiting_on">等待 %1$s</string>
     <string name="thread_action_card_expired_line">已于 %1$s 过期。请让 Agent 重新发送请求。</string>
     <string name="thread_action_card_expired_line_own">已于 %1$s 过期。请重新发送请求。</string>
@@ -5402,7 +5403,7 @@
     <string name="action_card_question_asking_you">%1$s 在问你</string>
     <string name="action_card_question_waiting_for">等待 %1$s</string>
     <string name="action_card_question_waiting_for_your_answer">%1$s 在等你回答</string>
-    <string name="action_card_question_waiting_for_answer">等待 %1$s 回答</string>
+    <string name="action_card_question_waiting_for_answer">等 %1$s 回答</string>
     <string name="action_card_question_answered_by">%1$s 回答了：%2$s</string>
     <string name="action_card_question_someone">某人</string>
     <string name="action_card_question_expired_line">%1$s 在 %2$s 内没有回答，已告知 %3$s。</string>

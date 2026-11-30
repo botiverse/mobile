@@ -2,6 +2,10 @@ package build.raft.app.thread
 
 import build.raft.app.resources.*
 import build.raft.app.isSafeOAuthReturnUrl
+import build.raft.app.MemberDetailIdentity
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.ServerId
 import build.raft.app.settings.settingsBillingOffersUpgrade
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -325,6 +329,8 @@ internal fun ThreadActionCardSpecView(
     modifier: Modifier = Modifier,
     /** The message's sender, for a question card: the agent that asks ("Fixer is asking you"). */
     askerName: String? = null,
+    /** Opens a person's profile: the name in a waiting card's "Waiting on {name} to answer" (raft-design #1542). */
+    onOpenMember: ((MemberDetailIdentity) -> Unit)? = null,
     onAction: (elementId: String) -> Unit,
 ) {
     val host = LocalThreadActionCardSpecHost.current
@@ -394,7 +400,8 @@ internal fun ThreadActionCardSpecView(
             else -> null
         }
     // Web `waitingOnName` (botiverse/slock #17527): addressed to someone else (when no higher-priority
-    // block applies). Shown as neutral "Waiting on {name}" in the header while keeping the card open.
+    // block applies). The header says the neutral "Waiting", the card's last row "Waiting on {name} to answer"
+    // (design B, #proj-raft-ui:#337), and the card stays open.
     val waitingOnName =
         when {
             effectiveDone || effectiveCard.hasEnded -> null
@@ -634,6 +641,11 @@ internal fun ThreadActionCardSpecView(
             outcomeLine = outcomeLine,
             blockedReason = blockedReason,
             waitingOnName = waitingOnName,
+            // The name opens the person (web ActionCardEntityChip), on this server only (useIsNavigableTarget).
+            onOpenWaitingOn =
+                effectiveCard.questionAddresseeUserId
+                    ?.takeIf { waitingOnName != null && onOpenMember != null && (effectiveCard.sourceServerId == null || effectiveCard.sourceServerId == viewerServerId) }
+                    ?.let { id -> { onOpenMember?.invoke(MemberDetailIdentity(MemberId(id), MemberKind.Human, viewerServerId?.let(::ServerId))) } },
             readOnly = !commitEnabled,
             // Someone else's question (or a close waiting for Undo / in flight): the same card, its controls disabled.
             controlsDisabled = question?.asked == false || closeWaiting || closingInFlight,

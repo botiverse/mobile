@@ -1815,6 +1815,7 @@ private fun ThreadMessageCardContent(
                                     executedTimeLabel = data.actionCardExecutedTimeLabel,
                                     modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
                                     askerName = localizedAuthorName,
+                                    onOpenMember = callbacks.onOpenMember,
                                     onAction = { elementId ->
                                         when (val press = threadActionCardSpecPress(shownActionCard, specCard, elementId, viewerServerId)) {
                                             ThreadActionCardSpecPress.Ignore -> Unit
@@ -1852,6 +1853,7 @@ private fun ThreadMessageCardContent(
                                     modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
                                     onOpenInWeb = { specHost.openUnsupportedInWeb(message.id, shownActionCard.type) },
                                     onOpenExternalUrl = specHost.openExternalUrl,
+                                    onOpenMember = callbacks.onOpenMember,
                                     onCommit = { onCommitActionCard(message.id) }
                                 )
                             }

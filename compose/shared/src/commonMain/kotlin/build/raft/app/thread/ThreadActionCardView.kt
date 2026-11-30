@@ -43,6 +43,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import build.raft.app.MemberDetailIdentity
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.ServerId
 import build.raft.app.RaftCardTreeContext
 import build.raft.app.RaftColor
 import build.raft.app.RaftLucideIcon
@@ -86,6 +90,8 @@ internal fun ThreadActionCardView(
     modifier: Modifier = Modifier,
     onOpenInWeb: () -> Unit = {},
     onOpenExternalUrl: (String) -> Unit = {},
+    /** Opens a person's profile: the name in a waiting card's "Waiting on {name} to answer" (raft-design #1542). */
+    onOpenMember: ((MemberDetailIdentity) -> Unit)? = null,
     onCommit: () -> Unit
 ) {
     val title = card.localizedActionCardTitle()
@@ -161,6 +167,22 @@ internal fun ThreadActionCardView(
             (blockedReason != null && !card.isFrozen && !card.needsReconfirmation)
     var expanded by remember(foldsByDefault) { mutableStateOf(!foldsByDefault) }
     val feedbackEntryEnabled = LocalThreadFeedbackCardEntryEnabled.current
+    val waitingStatus = stringResource(Res.string.thread_action_card_status_waiting)
+    val status =
+        when {
+            effectiveDone -> stringResource(Res.string.common_done)
+            card.isDeclined -> stringResource(Res.string.thread_action_card_status_declined)
+            card.isClosed -> stringResource(Res.string.thread_action_card_status_closed)
+            card.isExpired -> stringResource(Res.string.thread_action_card_status_expired)
+            card.isHandled -> stringResource(Res.string.action_card_question_status_handled)
+            card.isWithdrawn -> stringResource(Res.string.thread_action_card_status_withdrawn)
+            card.isUnknownState -> stringResource(Res.string.thread_action_card_view_only)
+            card.isFrozen -> stringResource(Res.string.thread_action_card_frozen)
+            card.needsReconfirmation -> stringResource(Res.string.thread_action_card_status_reconfirm)
+            waitingOnName != null -> waitingStatus
+            viewOnly -> stringResource(Res.string.thread_action_card_view_only)
+            else -> null
+        }
     RaftDesignSystemTheme {
         RaftMessageActionCard(
             title = title,
@@ -178,21 +200,7 @@ internal fun ThreadActionCardView(
                 doneLine?.let { line -> { RaftMessageActionCardHeaderDescription(line, check = true) } }
                     ?: endedLine?.takeIf { ended }?.let { line -> { RaftMessageActionCardHeaderDescription(line) } }
                     ?: blockedReason?.takeIf { waitingOnName == null && foldsByDefault }?.let { reason -> { RaftMessageActionCardHeaderDescription(reason) } },
-            status =
-                when {
-                    effectiveDone -> stringResource(Res.string.common_done)
-                    card.isDeclined -> stringResource(Res.string.thread_action_card_status_declined)
-                    card.isClosed -> stringResource(Res.string.thread_action_card_status_closed)
-                    card.isExpired -> stringResource(Res.string.thread_action_card_status_expired)
-                    card.isHandled -> stringResource(Res.string.action_card_question_status_handled)
-                    card.isWithdrawn -> stringResource(Res.string.thread_action_card_status_withdrawn)
-                    card.isUnknownState -> stringResource(Res.string.thread_action_card_view_only)
-                    card.isFrozen -> stringResource(Res.string.thread_action_card_frozen)
-                    card.needsReconfirmation -> stringResource(Res.string.thread_action_card_status_reconfirm)
-                    waitingOnName != null -> stringResource(Res.string.thread_action_card_status_waiting_on, waitingOnName)
-                    viewOnly -> stringResource(Res.string.thread_action_card_view_only)
-                    else -> null
-                },
+            status = status,
             statusTone =
                 when {
                     effectiveDone -> RaftMessageActionCardStatusTone.Success
@@ -204,6 +212,16 @@ internal fun ThreadActionCardView(
             onExpandedChange =
                 if (effectiveDone || ended || card.isFrozen || card.needsReconfirmation || waitingOnName != null || viewOnly) ({ expanded = it }) else null,
             toggleLabel = stringResource(Res.string.thread_action_card_toggle_details),
+            // Design B (#proj-raft-ui:#337): the header says "Waiting"; whom, in full, where the buttons were.
+            waitingOn =
+                waitingOnName?.takeIf { status == waitingStatus }?.let { name ->
+                    // The name opens the person (web ActionCardEntityChip), on this server only.
+                    val personId = card.questionAddresseeUserId?.takeIf { onOpenMember != null && !crossServer }
+                    actionCardWaitingOnLine(
+                        name,
+                        personId?.let { id -> { onOpenMember?.invoke(MemberDetailIdentity(MemberId(id), MemberKind.Human, viewerServerId?.let(::ServerId))) } },
+                    )
+                },
         ) {
             card.actionCardNotice()?.let { notice -> RaftMessageActionCardNotice(notice) }
             if (properties.isNotEmpty()) {

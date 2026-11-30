@@ -12,9 +12,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftCardButtonState
@@ -103,10 +106,13 @@ internal data class RaftActionCardFrameState(
     val outcomeLine: String? = null,
     val blockedReason: String? = null,
     /**
-     * Addressed to someone else (web `waitingOnName`, botiverse/slock #17527): header shows
-     * neutral "Waiting on {name}", card stays open with collapse toggle, buttons disabled/stripped.
+     * Addressed to someone else (web `waitingOnName`, botiverse/slock #17527): the header shows
+     * the neutral "Waiting" and the card's last row "Waiting on {name} to answer" where the buttons were
+     * (design B, #proj-raft-ui:#337); the card stays open with a collapse toggle, buttons disabled/stripped.
      */
     val waitingOnName: String? = null,
+    /** Opens [waitingOnName]'s profile from the name in the waiting row; null keeps the name plain. */
+    val onOpenWaitingOn: (() -> Unit)? = null,
     val readOnly: Boolean = false,
     val busyElementKey: String? = null,
     val error: String? = null,
@@ -271,6 +277,7 @@ internal fun RaftActionCardView(
         if ((executed || ended) && slim == null && !state.hideFoldedResult) card.result?.let { result -> actionCardFoldedResult(result, cardTitle, context) } else null
     RaftDesignSystemTheme {
         val iconColor = raftArgbHex(RaftTheme.colors.foregroundMuted)
+        val waitingStatus = stringResource(Res.string.thread_action_card_status_waiting)
         val statusText =
             state.statusLabelOverride
                 ?: when {
@@ -286,7 +293,7 @@ internal fun RaftActionCardView(
                     state.status == RaftActionCardStatus.Ended -> stringResource(Res.string.thread_action_card_view_only)
                     state.status == RaftActionCardStatus.Frozen -> stringResource(Res.string.thread_action_card_frozen)
                     state.status == RaftActionCardStatus.ReconfirmRequired -> stringResource(Res.string.thread_action_card_status_reconfirm)
-                    waitingOnName != null -> stringResource(Res.string.thread_action_card_status_waiting_on, waitingOnName)
+                    waitingOnName != null -> waitingStatus
                     viewOnly && (slim == null || state.blockedReason != null) -> stringResource(Res.string.thread_action_card_view_only)
                     else -> null
                 }
@@ -374,6 +381,8 @@ internal fun RaftActionCardView(
             onExpandedChange = if (statusText != null) ({ expanded = it }) else null,
             toggleLabel = stringResource(Res.string.thread_action_card_toggle_details),
             headerTrailing = headerTrailing,
+            // Design B (#proj-raft-ui:#337): the header says "Waiting"; whom, in full, where the buttons were.
+            waitingOn = waitingOnName?.takeIf { statusText == waitingStatus }?.let { actionCardWaitingOnLine(it, state.onOpenWaitingOn) },
         ) {
             slim?.reason?.let { reason -> QuestionCardReason(reason = reason, context = context) }
             // Done or ended (web ActionCardSpecCard `withResultRows`): the result's rows join the body's
@@ -436,6 +445,31 @@ internal fun actionCardFoldedResult(result: ActionCardSpecTree, title: String, c
     val text = visit(result.root, 0)?.first?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     fun word(value: String) = value.trim().lowercase().removePrefix("#").removePrefix("@")
     return text.takeIf { word(it) !in word(title) }
+}
+
+/**
+ * The waiting row's words (web `ActionCardWaitingOnRow`, raft-design #1542): "Waiting on **{name}**
+ * to answer", one sentence for every card kind; the name bold in `foreground` (MessageReferenceText
+ * `secondary`) and, with [onOpen], a link that opens the person as a card's names do.
+ */
+@Composable
+internal fun actionCardWaitingOnLine(name: String, onOpen: (() -> Unit)?): AnnotatedString {
+    val text = stringResource(Res.string.action_card_question_waiting_for_answer, name)
+    val nameStyle = SpanStyle(fontWeight = FontWeight.Bold, color = RaftTheme.colors.foreground)
+    return buildAnnotatedString {
+        val at = text.indexOf(name)
+        if (at < 0) {
+            append(text)
+            return@buildAnnotatedString
+        }
+        append(text.substring(0, at))
+        if (onOpen != null) {
+            withLink(LinkAnnotation.Clickable("waiting-on", TextLinkStyles(nameStyle)) { onOpen() }) { append(name) }
+        } else {
+            withStyle(nameStyle) { append(name) }
+        }
+        append(text.substring(at + name.length))
+    }
 }
 
 /** A done card's "Committed by {name} · {time}": [text] is the localized sentence with [name] in it. */

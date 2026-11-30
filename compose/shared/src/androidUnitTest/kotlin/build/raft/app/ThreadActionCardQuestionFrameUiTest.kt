@@ -213,8 +213,10 @@ class ThreadActionCardQuestionFrameUiTest {
             )
         renderQuestionCard(card, viewerId = adaId, executedTimeLabel = null)
 
-        // Header shows neutral "Waiting on Mei Lin" and drops redundant "Waiting for Mei Lin" under title (#17527).
-        onNodeWithText("Waiting on Mei Lin").assertExists()
+        // Header shows the neutral "Waiting"; "Waiting on Mei Lin to answer" is the last row, where the buttons
+        // were (design B, #proj-raft-ui:#337); no redundant "Waiting for Mei Lin" under the title (#17527).
+        onNodeWithText("Waiting").assertExists()
+        onNodeWithText("Waiting on Mei Lin to answer").assertExists()
         onAllNodesWithText("View only").assertCountEquals(0)
         onNodeWithText("7 days left").assertExists()
         onAllNodesWithText("Waiting for Mei Lin", substring = true).assertCountEquals(0)
@@ -251,7 +253,7 @@ class ThreadActionCardQuestionFrameUiTest {
         )
 
         onNodeWithText("View only").assertExists()
-        onAllNodesWithText("Waiting on Mei Lin").assertCountEquals(0)
+        onAllNodesWithText("Waiting on Mei Lin to answer").assertCountEquals(0)
         onNodeWithTag(ACTION_CARD_QUESTION_REASON_TAG).assertDoesNotExist()
         onNodeWithContentDescription("Show or hide details").performClick()
         waitForIdle()

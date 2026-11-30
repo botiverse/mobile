@@ -717,7 +717,7 @@
     {
       "id": "ds.message-action-card.content",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/MessageActionCardCases.kt:89",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/MessageActionCardCases.kt:158",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -726,7 +726,7 @@
     {
       "id": "ds.message-action-card.header-meta",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/MessageActionCardCases.kt:70",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/MessageActionCardCases.kt:139",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -735,7 +735,16 @@
     {
       "id": "ds.message-action-card.states",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/MessageActionCardCases.kt:43",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/MessageActionCardCases.kt:48",
+      "fixture": null,
+      "axes": {},
+      "parity": [],
+      "divergences": []
+    },
+    {
+      "id": "ds.message-action-card.waiting-on",
+      "kind": "component",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/MessageActionCardCases.kt:80",
       "fixture": null,
       "axes": {},
       "parity": [],
