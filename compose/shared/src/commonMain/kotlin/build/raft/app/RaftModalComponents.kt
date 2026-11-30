@@ -969,8 +969,9 @@ private fun RaftUnifiedDialogPhoneSheet(
                                 start = RaftDialogSheetBodyMargin,
                                 top = RaftDialogSheetBodyMargin,
                                 end = RaftDialogSheetBodyMargin,
-                                // Clear of the home indicator; on the keyboard there is none.
-                                bottom = RaftDialogSheetBodyMargin + if (keyboardOffset > 0.dp) 0.dp else bottomSafeArea
+                                // Web `pb-[max(16px,env(safe-area-inset-bottom))]`: the margin or the home
+                                // indicator, whichever is taller, not both; on the keyboard there is none.
+                                bottom = if (keyboardOffset > 0.dp) RaftDialogSheetBodyMargin else maxOf(RaftDialogSheetBodyMargin, bottomSafeArea)
                             ),
                     verticalArrangement = Arrangement.spacedBy(contentSpacing)
                 ) {

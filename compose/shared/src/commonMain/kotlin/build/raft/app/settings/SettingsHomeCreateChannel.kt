@@ -407,7 +407,8 @@ internal fun SharedCreateChannelDialog(
                 RaftField(
                     label = stringResource(Res.string.channel_create_label_name),
                     modifier = Modifier.fillMaxWidth(),
-                    description = stringResource(Res.string.channel_create_hint_name_format),
+                    // No format hint under the name: the web's Create channel shows none (a bad name
+                    // still gets its error here).
                     error = nameError?.takeIf { it.isNotBlank() },
                     enabled = !submitting,
                     required = true
@@ -441,15 +442,15 @@ internal fun SharedCreateChannelDialog(
                     enabled = !submitting,
                     optional = true
                 ) {
-                    // Two field lines (web `<textarea rows={2}>`): 42dp, growing to two 24dp lines in
-                    // the textarea's 10dp vertical padding (68dp), then it scrolls.
+                    // Web `<Textarea rows={2}>` draws at raft-ui Textarea's min height, 96dp (the
+                    // design system's TextareaMinHeight), the same box as Create agent's; then it scrolls.
                     RaftTextarea(
                         value = description,
                         onValueChange = { description = it },
                         modifier = Modifier.fillMaxWidth(),
                         placeholder = stringResource(Res.string.channel_create_placeholder_description),
-                        minHeight = 42.dp,
-                        maxHeight = maxOf(42.dp, 24.dp * 2 + 20.dp),
+                        minHeight = RaftTextFieldDefaults.TextareaMinHeight,
+                        maxHeight = RaftTextFieldDefaults.TextareaMinHeight,
                         inputModifier =
                             rememberRaftTextareaEditorModifier(
                                 onFocus = {

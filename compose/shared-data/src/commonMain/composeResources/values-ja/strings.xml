@@ -2837,7 +2837,6 @@
     <string name="channel_create_external_created">#%1$s を作成しましたが、招待は送信されませんでした。もう一度試すか、スキップして後で招待してください。</string>
     <string name="channel_create_label_name">名前</string>
     <string name="channel_create_placeholder_name">例: ai-research</string>
-    <string name="channel_create_hint_name_format">先頭は文字にしてください。任意の言語の文字、数字、ハイフン、アンダースコアが使用できます（最大 32 文字）。</string>
     <string name="channel_create_error_name_format">先頭は文字にし、任意の言語の文字、数字、ハイフン、アンダースコアのみ使用してください（最大 32 文字）。</string>
     <string name="channel_create_label_description">説明</string>
     <string name="channel_create_placeholder_description">このチャンネルは何のためのものですか？</string>

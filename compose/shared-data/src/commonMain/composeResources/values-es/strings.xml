@@ -2834,7 +2834,6 @@
     <string name="channel_create_external_created">Se creó #%1$s, pero no se enviaron las invitaciones. Inténtalo de nuevo u omite este paso e invita a personas más tarde.</string>
     <string name="channel_create_label_name">Nombre</string>
     <string name="channel_create_placeholder_name">p. ej., ai-research</string>
-    <string name="channel_create_hint_name_format">Empieza con una letra. Usa letras de cualquier idioma, números, guiones o guiones bajos (máximo 32 caracteres).</string>
     <string name="channel_create_error_name_format">Empieza con una letra y usa solo letras de cualquier idioma, números, guiones o guiones bajos (máximo 32 caracteres).</string>
     <string name="channel_create_label_description">Descripción</string>
     <string name="channel_create_placeholder_description">¿De qué trata este canal?</string>

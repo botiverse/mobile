@@ -2834,7 +2834,6 @@
     <string name="channel_create_external_created">已建立 #%1$s，但邀請未能傳送。請再試一次，或先略過，之後再邀請。</string>
     <string name="channel_create_label_name">名稱</string>
     <string name="channel_create_placeholder_name">例如 ai-research</string>
-    <string name="channel_create_hint_name_format">請以字母開頭，可使用任何語言的字母、數字、連字號或底線（最多 32 個字元）。</string>
     <string name="channel_create_error_name_format">頻道名稱必須以字母開頭，且只能使用任何語言的字母、數字、連字號或底線（最多 32 個字元）。</string>
     <string name="channel_create_label_description">說明</string>
     <string name="channel_create_placeholder_description">這個頻道的用途是什麼？</string>

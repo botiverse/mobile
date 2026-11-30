@@ -2834,7 +2834,6 @@
     <string name="channel_create_external_created">Канал #%1$s создан, но приглашения не отправлены. Попробуйте ещё раз или пропустите этот шаг и пригласите людей позже.</string>
     <string name="channel_create_label_name">Название</string>
     <string name="channel_create_placeholder_name">например, ai-research</string>
-    <string name="channel_create_hint_name_format">Начните с буквы. Можно использовать буквы любого алфавита, цифры, дефисы и подчёркивания (не более 32 символов).</string>
     <string name="channel_create_error_name_format">Название должно начинаться с буквы и содержать только буквы любого алфавита, цифры, дефисы и подчёркивания (не более 32 символов).</string>
     <string name="channel_create_label_description">Описание</string>
     <string name="channel_create_placeholder_description">О чём этот канал?</string>
