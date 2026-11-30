@@ -159,7 +159,7 @@ class AgentMigrationBatchApiTest {
         assertEquals("batch-123", card.batchId)
         assertEquals("running", card.resultBatchState)
 
-        val roundTripped = assertNotNull(ThreadActionCard.fromMetadata(card.toMetadata()))
+        val roundTripped = assertNotNull(actionCardFromMessageMetadata(card.toMessageMetadata()))
         assertEquals("batch-123", roundTripped.batchId)
         assertEquals("running", roundTripped.resultBatchState)
 
