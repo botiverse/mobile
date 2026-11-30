@@ -50,11 +50,139 @@ private val INERT_WHITESPACE = Regex("\\s+")
     }
 }
 
+/** Which agents an installation opens a Marketplace App to (slock `AppAgentAccessMode`). */
+@RaftCoreInternalApi enum class MarketplaceAppAgentAccessMode {
+    All,
+    Selected,
+}
+
+/** Known Raft login-scope privacy lines in canonical order (slock `appPrivacyLines.ts`). */
+@RaftCoreInternalApi enum class AppPrivacyScopeLineKind {
+    Profile,
+    Identity,
+    Email,
+    AgentRead,
+    AgentComputerRead,
+    AppRead,
+    AgentMessaging,
+    AgentActionRequest,
+    AgentVoice,
+}
+
+/** Known installation data-group privacy lines in canonical order (slock `appPrivacyLines.ts`). */
+@RaftCoreInternalApi enum class AppPrivacyGroupLineKind {
+    Server,
+    Agent,
+    Channel,
+    Computer,
+    AgentReminderWrite,
+}
+
+/** One line of "What it can see in Raft" (slock `AppPrivacyLine`). */
+@RaftCoreInternalApi sealed interface AppPrivacyLine {
+    val key: String
+
+    data class KnownScope(override val key: String, val kind: AppPrivacyScopeLineKind) : AppPrivacyLine
+    data class KnownGroup(override val key: String, val kind: AppPrivacyGroupLineKind) : AppPrivacyLine
+    data class Unknown(override val key: String, val rawName: String) : AppPrivacyLine
+}
+
+private val AppPrivacyScopeOrder: List<String> =
+    listOf(
+        "profile",
+        "identity",
+        "email",
+        "agent:read",
+        "agent_computer:read",
+        "app:read",
+        "agent:event:write",
+        "agent:notification:write",
+        "agent:action_request:write",
+        "agent:voice",
+        "openid",
+    )
+
+private val AppPrivacyScopeKinds: Map<String, AppPrivacyScopeLineKind?> =
+    mapOf(
+        "openid" to null,
+        "profile" to AppPrivacyScopeLineKind.Profile,
+        "identity" to AppPrivacyScopeLineKind.Identity,
+        "email" to AppPrivacyScopeLineKind.Email,
+        "agent:read" to AppPrivacyScopeLineKind.AgentRead,
+        "agent_computer:read" to AppPrivacyScopeLineKind.AgentComputerRead,
+        "app:read" to AppPrivacyScopeLineKind.AppRead,
+        "agent:event:write" to AppPrivacyScopeLineKind.AgentMessaging,
+        "agent:notification:write" to AppPrivacyScopeLineKind.AgentMessaging,
+        "agent:action_request:write" to AppPrivacyScopeLineKind.AgentActionRequest,
+        "agent:voice" to AppPrivacyScopeLineKind.AgentVoice,
+    )
+
+private val AppPrivacyGroupOrder: List<String> =
+    listOf("server", "agent", "channel", "computer", "agent_reminder_write")
+
+private val AppPrivacyGroupKinds: Map<String, AppPrivacyGroupLineKind> =
+    mapOf(
+        "server" to AppPrivacyGroupLineKind.Server,
+        "agent" to AppPrivacyGroupLineKind.Agent,
+        "channel" to AppPrivacyGroupLineKind.Channel,
+        "computer" to AppPrivacyGroupLineKind.Computer,
+        "agent_reminder_write" to AppPrivacyGroupLineKind.AgentReminderWrite,
+    )
+
+/**
+ * Login-scope lines for "What it can see in Raft" (slock `appPrivacySeesLines`): fixed canonical
+ * order, `openid` omitted, agent-messaging scopes collapsed to one line, and unknown scopes
+ * preserved as [AppPrivacyLine.Unknown] so nothing granted is ever dropped.
+ */
+@RaftCoreInternalApi fun appPrivacySeesLines(scopes: List<String>): List<AppPrivacyLine> {
+    val normalized = scopes.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    val sorted =
+        normalized.sortedBy { scope ->
+            val index = AppPrivacyScopeOrder.indexOf(scope)
+            if (index == -1) AppPrivacyScopeOrder.size else index
+        }
+    val lines = mutableListOf<AppPrivacyLine>()
+    val seenKinds = mutableSetOf<AppPrivacyScopeLineKind>()
+    sorted.forEach { scope ->
+        if (!AppPrivacyScopeKinds.containsKey(scope)) {
+            lines += AppPrivacyLine.Unknown(key = "scope:$scope", rawName = scope)
+        } else {
+            val kind = AppPrivacyScopeKinds[scope] ?: return@forEach
+            if (seenKinds.add(kind)) {
+                lines += AppPrivacyLine.KnownScope(key = "scope:$scope", kind = kind)
+            }
+        }
+    }
+    return lines
+}
+
+/**
+ * Installation data-group lines for "Without anyone signing in, it can also read:" (slock
+ * `appPrivacyReadsLines`): fixed canonical order, unknown groups preserved as
+ * [AppPrivacyLine.Unknown].
+ */
+@RaftCoreInternalApi fun appPrivacyReadsLines(groups: List<String>): List<AppPrivacyLine> {
+    val normalized = groups.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    val sorted =
+        normalized.sortedBy { group ->
+            val index = AppPrivacyGroupOrder.indexOf(group)
+            if (index == -1) AppPrivacyGroupOrder.size else index
+        }
+    return sorted.map { group ->
+        val kind = AppPrivacyGroupKinds[group]
+        if (kind != null) {
+            AppPrivacyLine.KnownGroup(key = "group:$group", kind = kind)
+        } else {
+            AppPrivacyLine.Unknown(key = "group:$group", rawName = group)
+        }
+    }
+}
+
 /**
  * An App's Marketplace record from `GET integrations/marketplace`, holding the authoritative fields
  * shown and compared by `ThreadInstallAppActionDialog` (web `InstallAppCardDialog`, slock #13189 /
- * #13217, Q1 Tenny 6cad605e). What the admin consents to comes from this record, never from card
- * fields.
+ * #13217 / #17268, Q1 Tenny 6cad605e). What the admin consents to comes from this record, never
+ * from card fields.
  */
 @RaftCoreInternalApi data class MarketplaceInstallRecord(
     val id: String,
@@ -72,6 +200,15 @@ private val INERT_WHITESPACE = Regex("\\s+")
     val promptText: ThreadActionCardInstallText? = null,
     /** Still installable via an install card: public third_party_global Marketplace App. */
     val installable: Boolean = true,
+    /** Which agents executing the card opens it to (`agentAccessDefault`; absent reads [MarketplaceAppAgentAccessMode.All]). */
+    val agentAccess: MarketplaceAppAgentAccessMode = MarketplaceAppAgentAccessMode.All,
+    /** The App's bot handle when it ships one (`bot.handle`); null when it ships none. */
+    val botHandle: String? = null,
+)
+
+@Serializable
+private data class WireMarketplaceInstallBot(
+    val handle: String? = null,
 )
 
 @Serializable
@@ -87,6 +224,8 @@ private data class WireMarketplaceInstallRecord(
     val allowedScopes: List<String>? = null,
     val appNotificationGroups: List<String>? = null,
     val promptTextRevisionId: String? = null,
+    val agentAccessDefault: String? = null,
+    val bot: WireMarketplaceInstallBot? = null,
 )
 
 private val marketplaceInstallJson = Json { ignoreUnknownKeys = true }
@@ -102,6 +241,13 @@ private val marketplaceInstallJson = Json { ignoreUnknownKeys = true }
                     wire.appType == "third_party_global" &&
                         wire.humanMarketplaceVisible &&
                         (wire.publishStatus == "published" || wire.publishStatus == "unpublish_requested")
+                val agentAccess =
+                    if (wire.agentAccessDefault?.trim()?.equals("selected", ignoreCase = true) == true) {
+                        MarketplaceAppAgentAccessMode.Selected
+                    } else {
+                        MarketplaceAppAgentAccessMode.All
+                    }
+                val botHandle = wire.bot?.handle?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
                 MarketplaceInstallRecord(
                     id = wire.id,
                     clientKey = wire.clientId,
@@ -120,6 +266,8 @@ private val marketplaceInstallJson = Json { ignoreUnknownKeys = true }
                             )
                         },
                     installable = installable,
+                    agentAccess = agentAccess,
+                    botHandle = botHandle,
                 )
             }
     }.getOrNull()
