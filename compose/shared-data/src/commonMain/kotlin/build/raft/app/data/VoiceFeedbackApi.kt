@@ -83,26 +83,21 @@ enum class VoiceFeedbackClientPlatform(val wire: String) {
     Mobile("mobile"),
 }
 
-/** Closed stream route source enum matching `VOICE_STREAM_URL_SOURCES` in `@botiverse/raft-shared` (`slock#17491`, `slock#17549`). */
+/** Fallback `stream_url_source` trace value when server omits `streamUrlSource` or sends a malformed value (`#raft-feature-flag:#33`). */
 @RaftCoreInternalApi
-enum class VoiceStreamUrlSource(val wire: String) {
-    Direct("direct"),
-    Accel("accel"),
-    HkEdge("hk_edge"),
-    HkEdgeFallback("hk_edge_fallback"),
-    ;
+const val VOICE_STREAM_URL_SOURCE_UNKNOWN: String = "unknown"
 
-    companion object {
-        fun fromWireOrNull(raw: String?): VoiceStreamUrlSource? =
-            when (raw?.trim()) {
-                Direct.wire -> Direct
-                Accel.wire -> Accel
-                HkEdge.wire -> HkEdge
-                HkEdgeFallback.wire -> HkEdgeFallback
-                else -> null
-            }
-    }
-}
+private val VoiceStreamUrlSourcePattern = Regex("^[a-z0-9_]{1,32}$")
+
+/**
+ * Validates a server-issued `streamUrlSource` route label (`^[a-z0-9_]{1,32}$`, `#raft-feature-flag:#33`).
+ * Clients do not maintain a closed allowlist of edge POP names: valid values pass through verbatim
+ * to client traces, while missing or malformed values return `null` (never failing permit parsing
+ * or WebSocket connection; trace serialization records [VOICE_STREAM_URL_SOURCE_UNKNOWN]).
+ */
+@RaftCoreInternalApi
+fun sanitizeVoiceStreamUrlSource(raw: String?): String? =
+    raw?.takeIf { VoiceStreamUrlSourcePattern.matches(it) }
 
 /** Resolves the closed client platform value for this KMP host (`"desktop"` on Desktop Compose, `"mobile"` on Android/iOS). */
 @RaftCoreInternalApi

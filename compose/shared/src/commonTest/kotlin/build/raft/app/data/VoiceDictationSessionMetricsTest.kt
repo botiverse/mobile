@@ -22,7 +22,7 @@ class VoiceDictationSessionMetricsTest {
     fun snapshotMetricsTrackMultiUtteranceGapsTimingsAndIgnoreRefinedFrames() {
         val metrics = VoiceDictationSessionMetrics(mode = VoiceDictationSessionMode.Tap, startedAtMs = 10_000L)
         metrics.micReadyAtMs = 10_120L
-        metrics.streamUrlSource = VoiceStreamUrlSource.Direct
+        metrics.streamUrlSource = "direct"
         metrics.preReadyChunksQueued = 3
         metrics.connectedAtMs = 10_600L
         metrics.preReadyChunksSent = 3
@@ -134,7 +134,7 @@ class VoiceDictationSessionMetricsTest {
         assertEquals(600L, summary.connectMs)
         assertEquals(1_100L, summary.firstPartialMs)
         assertEquals(950L, summary.finishingMs)
-        assertEquals(VoiceStreamUrlSource.Direct, summary.streamUrlSource)
+        assertEquals("direct", summary.streamUrlSource)
         assertNull(summary.errorCode)
 
         // Single-emission guarantee: subsequent buildSummary calls return null.
@@ -151,7 +151,7 @@ class VoiceDictationSessionMetricsTest {
     @Test
     fun snapshotAdvancingStableLenWithNewPartialCommitsPrefixAndOpensNextUtterance() {
         val metrics = VoiceDictationSessionMetrics(mode = VoiceDictationSessionMode.Hold, startedAtMs = 1_000L)
-        metrics.streamUrlSource = VoiceStreamUrlSource.Accel
+        metrics.streamUrlSource = "accel"
 
         // First partial opens utterance 1.
         metrics.recordSnapshot("Hello", stableLen = 0, refined = false, timestampMs = 1_400L, isActiveSession = true)
@@ -179,7 +179,7 @@ class VoiceDictationSessionMetricsTest {
         assertEquals(350L, summary.maxMidSentenceGapMs)
         assertEquals(0L, summary.maxGapBetweenFinalsMs)
         assertEquals(400L, summary.firstPartialMs)
-        assertEquals(VoiceStreamUrlSource.Accel, summary.streamUrlSource)
+        assertEquals("accel", summary.streamUrlSource)
     }
 
     @Test
@@ -226,7 +226,7 @@ class VoiceDictationSessionMetricsTest {
                 connectMs = 646L,
                 firstPartialMs = 890L,
                 finishingMs = 1_180L,
-                streamUrlSource = VoiceStreamUrlSource.Direct,
+                streamUrlSource = "direct",
                 // Must be ignored when stoppedBy != Error.
                 errorCode = VoiceDictationSessionErrorCode.ConnectionLost,
             )
@@ -271,13 +271,20 @@ class VoiceDictationSessionMetricsTest {
         assertFalse("error_code" in attrs)
         assertFalse("client_scheme" in attrs)
 
-        val accelAttrs = voiceDictationSessionTraceAttrs(fullSummary.copy(streamUrlSource = VoiceStreamUrlSource.Accel))
+        val accelAttrs = voiceDictationSessionTraceAttrs(fullSummary.copy(streamUrlSource = "accel"))
         assertEquals("accel", accelAttrs["stream_url_source"]?.jsonPrimitive?.content)
-        val hkEdgeAttrs = voiceDictationSessionTraceAttrs(fullSummary.copy(streamUrlSource = VoiceStreamUrlSource.HkEdge))
+        val hkEdgeAttrs = voiceDictationSessionTraceAttrs(fullSummary.copy(streamUrlSource = "hk_edge"))
         assertEquals("hk_edge", hkEdgeAttrs["stream_url_source"]?.jsonPrimitive?.content)
         val hkFallbackAttrs =
-            voiceDictationSessionTraceAttrs(fullSummary.copy(streamUrlSource = VoiceStreamUrlSource.HkEdgeFallback))
+            voiceDictationSessionTraceAttrs(fullSummary.copy(streamUrlSource = "hk_edge_fallback"))
         assertEquals("hk_edge_fallback", hkFallbackAttrs["stream_url_source"]?.jsonPrimitive?.content)
+        val futurePopAttrs = voiceDictationSessionTraceAttrs(fullSummary.copy(streamUrlSource = "jp_edge_2"))
+        assertEquals("jp_edge_2", futurePopAttrs["stream_url_source"]?.jsonPrimitive?.content)
+        // Malformed route labels coerce to "unknown" without throwing (#raft-feature-flag:#33).
+        for (bad in listOf("", "UPPER", "bad-dash", " has_space", "a".repeat(33))) {
+            val badAttrs = voiceDictationSessionTraceAttrs(fullSummary.copy(streamUrlSource = bad))
+            assertEquals("unknown", badAttrs["stream_url_source"]?.jsonPrimitive?.content)
+        }
         assertFalse("permit_ms" in attrs)
         assertFalse("ws_connect_ms" in attrs)
 
@@ -333,6 +340,7 @@ class VoiceDictationSessionMetricsTest {
                 "finals_count",
                 "pre_ready_chunks_queued",
                 "pre_ready_chunks_sent",
+                "stream_url_source",
                 "error_code",
                 "client_scheme",
             ),
@@ -345,6 +353,7 @@ class VoiceDictationSessionMetricsTest {
         assertEquals(0, errorAttrs["finals_count"]?.jsonPrimitive?.int)
         assertEquals(0, errorAttrs["pre_ready_chunks_queued"]?.jsonPrimitive?.int)
         assertEquals(0, errorAttrs["pre_ready_chunks_sent"]?.jsonPrimitive?.int)
+        assertEquals("unknown", errorAttrs["stream_url_source"]?.jsonPrimitive?.content)
         assertEquals("failed", errorAttrs["error_code"]?.jsonPrimitive?.content)
         assertEquals("app", errorAttrs["client_scheme"]?.jsonPrimitive?.content)
 
@@ -478,7 +487,7 @@ class VoiceDictationSessionMetricsTest {
         val metrics = VoiceDictationSessionMetrics(mode = VoiceDictationSessionMode.Hold, startedAtMs = 1_000L)
         metrics.micReadyAtMs = 1_080L
         metrics.connectedAtMs = 1_300L
-        metrics.streamUrlSource = VoiceStreamUrlSource.Accel
+        metrics.streamUrlSource = "accel"
         metrics.preReadyChunksQueued = 2
         metrics.preReadyChunksSent = 2
         val secretTranscript = "SECRET_SPOKEN_TRANSCRIPT_SHOULD_NEVER_LEAK"

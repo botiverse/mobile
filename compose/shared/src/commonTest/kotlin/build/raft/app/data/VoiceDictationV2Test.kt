@@ -1793,11 +1793,14 @@ class VoiceDictationV2Test {
         val enriched = assertNotNull(parseVoiceDictationV2Permit(enrichedJson))
         assertEquals("jti_0123456789abcdef", enriched.sessionId)
         assertEquals(upperTraceId.lowercase(), enriched.traceId)
-        assertEquals(VoiceStreamUrlSource.Accel, enriched.streamUrlSource)
+        assertEquals("accel", enriched.streamUrlSource)
 
-        // Retired raft_edge wire value fails soft to null (slock#17491).
-        val retiredEdgeJson = enrichedJson.replace("\"accel\"", "\"raft_edge\"")
-        assertNull(assertNotNull(parseVoiceDictationV2Permit(retiredEdgeJson)).streamUrlSource)
+        // Arbitrary future server-issued route labels matching ^[a-z0-9_]{1,32}$ pass through verbatim (#raft-feature-flag:#33).
+        val futureEdgeJson = enrichedJson.replace("\"accel\"", "\"jp_edge_2\"")
+        assertEquals("jp_edge_2", assertNotNull(parseVoiceDictationV2Permit(futureEdgeJson)).streamUrlSource)
+        val maxLenRoute = "a".repeat(32)
+        val maxLenJson = enrichedJson.replace("\"accel\"", "\"$maxLenRoute\"")
+        assertEquals(maxLenRoute, assertNotNull(parseVoiceDictationV2Permit(maxLenJson)).streamUrlSource)
 
         // Direct source parses cleanly; invalid traceId/sessionId/streamUrlSource fail soft to null (permit still valid).
         val invalidMetaJson =
@@ -1815,24 +1818,28 @@ class VoiceDictationV2Test {
               },
               "sessionId": "${"x".repeat(VOICE_FEEDBACK_SESSION_ID_MAX_CHARS + 1)}",
               "traceId": "00000000000000000000000000000000",
-              "streamUrlSource": "unknown_route"
+              "streamUrlSource": "INVALID-ROUTE!"
             }
             """.trimIndent()
         val invalidMeta = assertNotNull(parseVoiceDictationV2Permit(invalidMetaJson))
         assertNull(invalidMeta.sessionId)
         assertNull(invalidMeta.traceId)
         assertNull(invalidMeta.streamUrlSource)
+        for (bad in listOf("", "UPPER_CASE", "bad-dash", " hk_edge ", "a".repeat(33))) {
+            val badPermit = assertNotNull(parseVoiceDictationV2Permit(enrichedJson.replace("\"accel\"", "\"$bad\"")))
+            assertNull(badPermit.streamUrlSource, "expected malformed streamUrlSource '$bad' to fail soft to null")
+        }
 
         val directJson =
             enrichedJson.replace("\"accel\"", "\"direct\"")
-        assertEquals(VoiceStreamUrlSource.Direct, assertNotNull(parseVoiceDictationV2Permit(directJson)).streamUrlSource)
+        assertEquals("direct", assertNotNull(parseVoiceDictationV2Permit(directJson)).streamUrlSource)
 
-        // HK edge & HK edge fallback routes parse cleanly (slock#17549).
+        // HK edge & HK edge fallback routes pass through cleanly (slock#17549, #raft-feature-flag:#33).
         val hkEdgeJson = enrichedJson.replace("\"accel\"", "\"hk_edge\"")
-        assertEquals(VoiceStreamUrlSource.HkEdge, assertNotNull(parseVoiceDictationV2Permit(hkEdgeJson)).streamUrlSource)
+        assertEquals("hk_edge", assertNotNull(parseVoiceDictationV2Permit(hkEdgeJson)).streamUrlSource)
         val hkFallbackJson = enrichedJson.replace("\"accel\"", "\"hk_edge_fallback\"")
         assertEquals(
-            VoiceStreamUrlSource.HkEdgeFallback,
+            "hk_edge_fallback",
             assertNotNull(parseVoiceDictationV2Permit(hkFallbackJson)).streamUrlSource,
         )
 
@@ -1857,14 +1864,14 @@ class VoiceDictationV2Test {
             }
             """.trimIndent()
         val accel = assertNotNull(parseVoiceDictationV2Permit(accelJson))
-        assertEquals(VoiceStreamUrlSource.Accel, accel.streamUrlSource)
+        assertEquals("accel", accel.streamUrlSource)
         assertEquals("wss://api.raft.build/live/v1/stream", accel.fallbackUrl)
         assertNull(legacy.fallbackUrl)
 
         val unsafeFallbackJson =
             accelJson.replace("wss://api.raft.build/live/v1/stream", "http://evil.example/v1/stream")
         val unsafeFallback = assertNotNull(parseVoiceDictationV2Permit(unsafeFallbackJson))
-        assertEquals(VoiceStreamUrlSource.Accel, unsafeFallback.streamUrlSource)
+        assertEquals("accel", unsafeFallback.streamUrlSource)
         assertNull(unsafeFallback.fallbackUrl)
     }
 
@@ -2067,7 +2074,7 @@ class VoiceDictationV2Test {
                         defaultPermitOutcome(
                             sessionId = "jti_sent_asis",
                             traceId = "4bf92f3577b34da6a3ce929d0e0e4736",
-                            streamUrlSource = VoiceStreamUrlSource.Accel,
+                            streamUrlSource = "accel",
                         ),
                     ),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> ws1 },
@@ -2387,7 +2394,7 @@ class VoiceDictationV2Test {
         permitGate.complete(
             defaultPermitOutcome(
                 sessionId = "jti_session_telemetry",
-                streamUrlSource = VoiceStreamUrlSource.Accel,
+                streamUrlSource = "accel",
             ),
         )
         runCurrent()
@@ -2461,7 +2468,7 @@ class VoiceDictationV2Test {
         assertEquals(600L, summary.connectMs)
         assertEquals(1_100L, summary.firstPartialMs)
         assertEquals(950L, summary.finishingMs)
-        assertEquals(VoiceStreamUrlSource.Accel, summary.streamUrlSource)
+        assertEquals("accel", summary.streamUrlSource)
         assertNull(summary.errorCode)
 
         val attrs = voiceDictationSessionTraceAttrs(summary)
@@ -2511,7 +2518,7 @@ class VoiceDictationV2Test {
         val blurEmissions = mutableListOf<VoiceDictationSessionSummary>()
         val cBlur =
             VoiceDictationV2Controller(
-                permitApi = FakeDictationPermitApi(defaultPermitOutcome(streamUrlSource = VoiceStreamUrlSource.Direct)),
+                permitApi = FakeDictationPermitApi(defaultPermitOutcome(streamUrlSource = "direct")),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsBlur },
                 scope = backgroundScope,
                 audioRecorderProvider = { FakeDictationAudioRecorder() },
@@ -2531,7 +2538,7 @@ class VoiceDictationV2Test {
         assertEquals(1, blurEmissions.size)
         assertEquals(VoiceDictationStopReason.Blur, blurEmissions.single().stoppedBy)
         assertEquals(180L, blurEmissions.single().finishingMs)
-        assertEquals(VoiceStreamUrlSource.Direct, blurEmissions.single().streamUrlSource)
+        assertEquals("direct", blurEmissions.single().streamUrlSource)
 
         // 3. Esc cancel (discardProvisional = true) -> stoppedBy = Esc, finishingMs = null.
         val wsEsc = FakeDictationWebSocketSession()
@@ -3869,7 +3876,7 @@ class VoiceDictationV2Test {
                                 resetsAtIso = "2026-11-27T00:00:00.000Z",
                                 resetsAtEpochMs = 1_795_737_600_000L,
                             ),
-                        streamUrlSource = VoiceStreamUrlSource.Accel,
+                        streamUrlSource = "accel",
                     ),
                 usedCallerContextFallback = true,
             ),
@@ -3971,7 +3978,7 @@ class VoiceDictationV2Test {
         quotaDegraded: Boolean = false,
         sessionId: String? = null,
         traceId: String? = null,
-        streamUrlSource: VoiceStreamUrlSource? = null,
+        streamUrlSource: String? = null,
     ): VoiceDictationV2PermitOutcome =
         VoiceDictationV2PermitOutcome.Issued(
             permit =

@@ -575,7 +575,7 @@ class VoiceDictationV2Controller(
         var micFlushed: Boolean = false
         var sessionId: String? = null
         var traceId: String? = null
-        var streamUrlSource: VoiceStreamUrlSource? = null
+        var streamUrlSource: String? = null
         var connectedAtMs: Long? = null
         var firstPartialAtMs: Long? = null
         var permitStartedAtMs: Long? = null
@@ -2200,7 +2200,7 @@ class VoiceDictationV2Controller(
             append(" callerContextFallback=").append(timing.callerContextFallback)
             append(" preReadyQueued=").append(summary.preReadyChunksQueued.coerceAtLeast(0))
             append(" preReadySent=").append(summary.preReadyChunksSent.coerceAtLeast(0))
-            append(" streamSource=").append(summary.streamUrlSource?.wire ?: "none")
+            append(" streamSource=").append(sanitizeVoiceStreamUrlSource(summary.streamUrlSource) ?: VOICE_STREAM_URL_SOURCE_UNKNOWN)
             append(" errorCode=").append(summary.errorCode?.wire ?: "none")
         }
 

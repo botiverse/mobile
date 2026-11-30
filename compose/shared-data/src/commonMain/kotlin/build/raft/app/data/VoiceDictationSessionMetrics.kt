@@ -123,7 +123,7 @@ data class VoiceDictationSessionSummary(
     val connectMs: Long?,
     val firstPartialMs: Long?,
     val finishingMs: Long?,
-    val streamUrlSource: VoiceStreamUrlSource?,
+    val streamUrlSource: String?,
     val errorCode: VoiceDictationSessionErrorCode?,
     /** `POST /api/voice/dictation/permits` round-trip duration in whole ms, omitted if not reached. */
     val permitMs: Long? = null,
@@ -144,7 +144,7 @@ class VoiceDictationSessionMetrics(
     var micReadyAtMs: Long? = null
     var connectedAtMs: Long? = null
     var firstPartialAtMs: Long? = null
-    var streamUrlSource: VoiceStreamUrlSource? = null
+    var streamUrlSource: String? = null
     var stopRequestedAtMs: Long? = null
         private set
     var stoppedBy: VoiceDictationStopReason? = null
@@ -317,12 +317,13 @@ class VoiceDictationSessionMetrics(
 }
 
 /**
- * Serializes [summary] into closed-set / whole-number snake_case attributes for
- * `slock.composer.voice_dictation_session`.
+ * Serializes [summary] into snake_case attributes for `slock.composer.voice_dictation_session`.
  *
  * Follows mobile `RaftClientTraceEvents` conventions (`RaftAttachmentUploadTelemetry.kt`,
  * `ActivityUnreadFlipTrace.kt`):
- * - Absent nullable values are omitted (never written as `0` or `"null"`).
+ * - Absent nullable timing values are omitted (never written as `0` or `"null"`).
+ * - `stream_url_source` is always emitted as a format-validated (`^[a-z0-9_]{1,32}$`) server-issued
+ *   route label, falling back to `"unknown"` when missing or malformed (`#raft-feature-flag:#33`).
  * - `error_code` is emitted strictly when `stopped_by == "error"` (defaulting to `"failed"` if null).
  * - `client_scheme` is omitted by default on mobile (`null`), where `RaftClientTraceEventSender`
  *   identifies clients via `clientPlatform` (`android` / `ios` / `desktop`) and `appVersion`.
@@ -350,7 +351,7 @@ fun voiceDictationSessionTraceAttrs(
         summary.connectMs?.let { put("connect_ms", it.coerceAtLeast(0L)) }
         summary.firstPartialMs?.let { put("first_partial_ms", it.coerceAtLeast(0L)) }
         summary.finishingMs?.let { put("finishing_ms", it.coerceAtLeast(0L)) }
-        summary.streamUrlSource?.let { put("stream_url_source", it.wire) }
+        put("stream_url_source", sanitizeVoiceStreamUrlSource(summary.streamUrlSource) ?: VOICE_STREAM_URL_SOURCE_UNKNOWN)
         if (summary.stoppedBy == VoiceDictationStopReason.Error) {
             put("error_code", (summary.errorCode ?: VoiceDictationSessionErrorCode.Failed).wire)
         }

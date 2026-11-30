@@ -142,8 +142,8 @@ data class VoiceDictationV2Permit(
     val sessionId: String? = null,
     /** Server-generated 32-hex W3C trace ID forwarded via `?tp=` on `/v1/stream` (`slock#17246`). */
     val traceId: String? = null,
-    /** Which stream route the server issued (`direct`, `accel`, `hk_edge`, or `hk_edge_fallback`; `slock#17246`, `slock#17414`, `slock#17491`, `slock#17549`). */
-    val streamUrlSource: VoiceStreamUrlSource? = null,
+    /** Server-issued stream route label validated against `^[a-z0-9_]{1,32}$` (`#raft-feature-flag:#33`); null when omitted or malformed. */
+    val streamUrlSource: String? = null,
     /**
      * Present when [url] is routed via `accel`: baseline (`direct`) WebSocket URL
      * reserved for connect/TLS-timeout fallback (`slock#17414`, `#wg-live:#26`). Validated at the
@@ -296,7 +296,7 @@ fun parseVoiceDictationV2Permit(bodyText: String): VoiceDictationV2Permit? {
         root.strictString("sessionId")
             ?.takeIf { it.isNotBlank() && it.length <= VOICE_FEEDBACK_SESSION_ID_MAX_CHARS }
     val traceId = raftValidTraceIdOrNull(root.strictString("traceId"))
-    val streamUrlSource = VoiceStreamUrlSource.fromWireOrNull(root.strictString("streamUrlSource"))
+    val streamUrlSource = sanitizeVoiceStreamUrlSource(root.strictString("streamUrlSource"))
     val fallbackUrl = root.strictString("fallbackUrl")?.takeIf(::isValidVoiceDictationStreamUrl)
 
     return VoiceDictationV2Permit(
