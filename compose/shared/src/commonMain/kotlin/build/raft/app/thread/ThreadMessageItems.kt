@@ -113,6 +113,16 @@ internal data class RaftThreadMessageItem(
      * message. Only [withActivityPreviewSettled] sets it; the canonical message replaces it.
      */
     val activityPreviewLoadFailed: Boolean = false,
+    /**
+     * Transient marker set only on stand-in messages seeded from an Activity inbox preview
+     * ([threadActivityOpenSeedMessages]). An Activity preview lacks structured `actionMetadata`
+     * (action cards, message cards, notices), attachments, and reactions even when the preview text
+     * is under 140 chars; marking it lets [withLocalFullMessages] and [withActivitySeedBodiesFrom]
+     * upgrade it immediately as soon as any canonical copy (memory, disk, or superseded fetch) is
+     * available.
+     */
+    @Transient
+    val activityPreviewSeed: Boolean = false,
     val randomId: String? = null,
     val threadChannelId: String? = null,
     val replyCount: Int = 0,

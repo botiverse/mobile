@@ -1175,6 +1175,7 @@
     <string name="thread_action_card_status_expired">期限切れ</string>
     <string name="thread_action_card_status_withdrawn">取り下げ済み</string>
     <string name="thread_action_card_status_closed">クローズ済み</string>
+    <string name="thread_action_card_status_declined">拒否済み</string>
     <string name="thread_action_card_status_waiting_on">%1$s を待っています</string>
     <string name="thread_action_card_expired_line">%1$s に期限切れになりました。エージェントに新しいリクエストを送ってもらってください。</string>
     <string name="thread_action_card_expired_line_own">%1$s に期限切れになりました。新しいリクエストを送ってください。</string>

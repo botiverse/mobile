@@ -180,11 +180,16 @@ class ThreadActionCardPreparedRequestTest {
         assertTrue(isRegressingActionCardState(withdrawn.toMessageMetadata(), open.toMessageMetadata()))
 
         val declined = wireCard(state = "declined")
+        assertTrue(declined.isDeclined)
+        assertFalse(declined.isExpired)
         assertTrue(declined.hasEnded)
-        assertEquals(RaftActionCardStatus.Ended, declined.actionCardSpecStatus())
+        assertTrue(declined.isTerminalState)
+        assertEquals(RaftActionCardStatus.Declined, declined.actionCardSpecStatus())
+        assertTrue(isRegressingActionCardState(declined.toMessageMetadata(), open.toMessageMetadata()))
 
         val expired = wireCard(state = "expired")
         assertTrue(expired.isExpired)
+        assertFalse(expired.isDeclined)
         assertTrue(expired.hasEnded)
         assertTrue(expired.isTerminalState)
         assertEquals(RaftActionCardStatus.Expired, expired.actionCardSpecStatus())
