@@ -2,7 +2,7 @@
 type: improved
 area: composer
 platforms: [android, ios, desktop]
-pull_request: TBD
+pull_request: 6235
 rollout: full
 ---
 
