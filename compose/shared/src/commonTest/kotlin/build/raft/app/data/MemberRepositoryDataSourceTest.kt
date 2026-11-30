@@ -949,6 +949,10 @@ class MemberRepositoryDataSourceTest {
                     calls += "DELETE agents/agent-1 body=${bodyText.orEmpty()}"
                     ok("""{"ok":true}""")
                 }
+                normalized == "agents/agent-1/external-status" && method == "GET" -> {
+                    calls += "GET agents/agent-1/external-status"
+                    ok("""{"setupState":"connected","credentialLastUsedAt":null,"lastActivityAt":null}""")
+                }
                 normalized == "channels/channel-empty" && method == "GET" -> channelDetailResponse
                 normalized.startsWith("channels/channel-empty/members/") && normalized.endsWith("/role") && method == "PATCH" ->
                     channelRoleResponse
