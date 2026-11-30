@@ -71,6 +71,9 @@ import build.raft.app.RaftCoreInternalApi
     /** `request:prepare` addressed to someone other than the viewer. */
     data class PreparedRequestWaiting(val addresseeName: String?) : ThreadActionCardBlockedReason
 
+    /** Addressed `integration:connect_mcp` account-request card asking someone other than the viewer. */
+    data class McpAccountRequestWaiting(val addresseeName: String?) : ThreadActionCardBlockedReason
+
     /** Viewer sent the request (`requesterUserId == viewerUserId`). */
     data object OwnRequest : ThreadActionCardBlockedReason
 }
@@ -148,6 +151,9 @@ import build.raft.app.RaftCoreInternalApi
     }
     if (card.isPreparedRequestAction && !preparedRequestAddressedToViewer) {
         return ThreadActionCardBlockedReason.PreparedRequestWaiting(preparedRequestAddresseeName?.trim()?.takeIf { it.isNotEmpty() })
+    }
+    if (card.isMcpAccountRequestAction && !card.mcpAccountRequestAsksViewer(viewerUserId)) {
+        return ThreadActionCardBlockedReason.McpAccountRequestWaiting(preparedRequestAddresseeName?.trim()?.takeIf { it.isNotEmpty() })
     }
     // 10. Viewer sent the request (`requesterUserId == viewerUserId`).
     val cleanRequester = card.requesterUserId?.trim()?.takeIf { it.isNotEmpty() }

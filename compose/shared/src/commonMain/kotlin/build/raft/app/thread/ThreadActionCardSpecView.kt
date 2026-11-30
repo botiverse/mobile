@@ -14,6 +14,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -72,8 +73,10 @@ import build.raft.app.data.installedAppSetupUrl
 import build.raft.app.data.isAgentMigrateAction
 import build.raft.app.data.isAgentMigrateBatchAction
 import build.raft.app.data.isConnectMcpAction
+import build.raft.app.data.isMcpAccountRequestAction
 import build.raft.app.data.isPreparedRequestAction
 import build.raft.app.data.isInviteExternalAction
+import build.raft.app.data.mcpAccountRequestAsksViewer
 import build.raft.app.data.upgradeCardPastFreeLine
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberProfile
@@ -128,6 +131,10 @@ internal data class ThreadActionCardSpecHost(
     val mcpPersonalAccountsEnabled: Boolean = false,
     /** Collaborator driving `integration:connect_mcp` native account choice when [mcpPersonalAccountsEnabled] is true. */
     val mcpConnectCardHost: ThreadMcpConnectCardHost? = null,
+    /** Thread-scoped coroutine scope for flush-on-leave card actions (e.g. MCP account-request Not now undo flush). */
+    val coroutineScope: CoroutineScope? = null,
+    /** Shows a transient toast (e.g. settled MCP account-request "Don't ask again" refusal). */
+    val onShowToast: (String) -> Unit = {},
     /** Opens the native confirm / live-progress dialog for a running `agent:migrate_batch` card (`#wg-mobile-sync:#398`). */
     val onOpenMigrateAgentBatch: (messageId: String, card: ThreadActionCard) -> Unit = { _, _ -> },
     /**
@@ -349,8 +356,10 @@ internal fun ThreadActionCardSpecView(
         }
     val isPreparedRequest = effectiveCard.isPreparedRequestAction
     val isQuestion = effectiveCard.type.equals(QuestionAskActionCardType, ignoreCase = true)
+    val isMcpAccountRequest = effectiveCard.isMcpAccountRequestAction
     val preparedRequestForOther = isPreparedRequest && !effectiveCard.preparedRequestAddressedToViewer(host.viewerUserId)
     val questionForOther = isQuestion && !effectiveCard.questionAsksViewer(host.viewerUserId)
+    val mcpAccountRequestForOther = isMcpAccountRequest && !effectiveCard.mcpAccountRequestAsksViewer(host.viewerUserId)
     val inviteExternalAccess =
         if (!effectiveDone && !effectiveCard.hasEnded && effectiveCard.isInviteExternalAction()) {
             host.evaluateInviteExternalAccess(effectiveCard)
@@ -393,9 +402,11 @@ internal fun ThreadActionCardSpecView(
                 hostBlockedReason.addresseeName?.takeIf { it.isNotBlank() } ?: effectiveCard.localizedAddresseeName()
             hostBlockedReason is ThreadActionCardBlockedReason.QuestionWaiting ->
                 hostBlockedReason.addresseeName?.takeIf { it.isNotBlank() } ?: effectiveCard.localizedAddresseeName()
+            hostBlockedReason is ThreadActionCardBlockedReason.McpAccountRequestWaiting ->
+                hostBlockedReason.addresseeName?.takeIf { it.isNotBlank() } ?: effectiveCard.localizedAddresseeName()
             hostBlockedReason != null -> null
             fallbackBlockedReason != null -> null
-            preparedRequestForOther || questionForOther -> effectiveCard.localizedAddresseeName()
+            preparedRequestForOther || questionForOther || mcpAccountRequestForOther -> effectiveCard.localizedAddresseeName()
             else -> null
         }
     val blockedReason =
@@ -481,7 +492,23 @@ internal fun ThreadActionCardSpecView(
             waitingOnName == null &&
             !isOwnRequest &&
             (question?.asked ?: true) &&
-            !preparedRequestForOther
+            !preparedRequestForOther &&
+            !mcpAccountRequestForOther
+    val accountRequest =
+        rememberMcpAccountRequestCardState(
+            messageId = messageId,
+            card = effectiveCard,
+            spec = rendered,
+            viewerUserId = host.viewerUserId,
+            viewerServerId = viewerServerId,
+            canOperate = canOperate,
+            executedTimeLabel = executedTimeLabel,
+            nowMillis = nowMillis,
+            host = host.mcpConnectCardHost,
+            submitScope = host.coroutineScope,
+            onOpenInWeb = { host.openInWeb(messageId) },
+            onShowToast = host.onShowToast,
+        )
     val hideZeroExternalInviteResult =
         effectiveCard.isInviteExternalAction() &&
             effectiveCard.resultKind == "external-invites" &&
@@ -490,18 +517,20 @@ internal fun ThreadActionCardSpecView(
     val stripUpgradeAndSeatsButtons = !canOperate
     val showMcpConnectFooter =
         effectiveCard.isConnectMcpAction() &&
-            host.mcpPersonalAccountsEnabled &&
             canOperate &&
             !effectiveCard.isExecuted &&
-            !effectiveCard.hasEnded
+            !effectiveCard.hasEnded &&
+            ((!isMcpAccountRequest && host.mcpPersonalAccountsEnabled) ||
+                (isMcpAccountRequest && (effectiveCard.needsReconfirmation || effectiveCard.isFrozen)))
+    val stripMcpConnectLines = effectiveCard.isConnectMcpAction()
     val questionReason = remember(rendered, questionLayout) { if (questionLayout != null) rendered.spec.questionReasonContent() else null }
     val shown =
-        remember(rendered, inline, questionLayout, singleQuestion, stripAddressedButtons, stripUpgradeAndSeatsButtons, hideZeroExternalInviteResult, pastFree != null, showMcpConnectFooter) {
+        remember(rendered, inline, questionLayout, singleQuestion, stripAddressedButtons, stripUpgradeAndSeatsButtons, hideZeroExternalInviteResult, pastFree != null, stripMcpConnectLines) {
             val body = if (inline == null) rendered.spec else rendered.spec.withoutInlineQuestions(inline)
             val layoutBody = if (questionLayout != null) body.withoutQuestionFrameRows(singleQuestion) else body
             val withoutAddressed = if (stripAddressedButtons) layoutBody.withoutAddressedCardActionButtons() else layoutBody
             val withoutBillingActions = if (stripUpgradeAndSeatsButtons) withoutAddressed.withoutUpgradeAndSeatsButtons() else withoutAddressed
-            val finalSpec = if (showMcpConnectFooter) withoutBillingActions.withoutMcpConnectLoginNotice() else withoutBillingActions
+            val finalSpec = if (stripMcpConnectLines) withoutBillingActions.withoutMcpConnectCardLines() else withoutBillingActions
             rendered.copy(
                 spec = finalSpec,
                 result = if (hideZeroExternalInviteResult || pastFree != null) null else rendered.result,
@@ -590,9 +619,16 @@ internal fun ThreadActionCardSpecView(
                 RaftMessageActionCardStatusTone.Neutral
             else -> null
         }
+    val frameStatus =
+        when {
+            accountRequest?.answered == true -> RaftActionCardStatus.Executed
+            accountRequest?.expired == true -> RaftActionCardStatus.Expired
+            pastFree != null -> RaftActionCardStatus.Executed
+            else -> effectiveCard.actionCardSpecStatus()
+        }
     val frame =
         RaftActionCardFrameState(
-            status = if (pastFree != null) RaftActionCardStatus.Executed else effectiveCard.actionCardSpecStatus(),
+            status = frameStatus,
             record = record,
             committedByLine = committedByLine,
             outcomeLine = outcomeLine,
@@ -602,11 +638,13 @@ internal fun ThreadActionCardSpecView(
             // Someone else's question (or a close waiting for Undo / in flight): the same card, its controls disabled.
             controlsDisabled = question?.asked == false || closeWaiting || closingInFlight,
             busyElementKey = slice.busyElement(typedPending),
-            error = error.takeUnless { effectiveDone },
-            errorTraceId = slice.error.traceIdOrNull().takeUnless { effectiveDone },
+            error = error.takeUnless { effectiveDone || accountRequest?.answered == true || accountRequest?.expired == true },
+            errorTraceId = slice.error.traceIdOrNull().takeUnless { effectiveDone || accountRequest?.answered == true || accountRequest?.expired == true },
             endedLine = endedLine,
-            statusLabelOverride = batchStatusLabel,
-            statusToneOverride = batchStatusTone,
+            statusLabelOverride = accountRequest?.statusLabelOverride ?: batchStatusLabel,
+            statusToneOverride = accountRequest?.statusToneOverride ?: batchStatusTone,
+            titleOverride = accountRequest?.titleOverride,
+            hideFoldedResult = accountRequest != null,
             keepUnfolded = batchRunning,
         )
     RaftActionCardView(
@@ -632,6 +670,7 @@ internal fun ThreadActionCardSpecView(
                 )
             },
         headerTrailing = closeControl,
+        descriptionOverride = accountRequest?.descriptionOverride,
         footer =
             when {
                 inline != null -> {
@@ -663,6 +702,7 @@ internal fun ThreadActionCardSpecView(
                         )
                     }
                 }
+                accountRequest?.footer != null -> accountRequest.footer
                 showMcpConnectFooter -> {
                     {
                         ThreadMcpConnectCardFooter(
@@ -908,6 +948,11 @@ internal fun ThreadActionCardBlockedReason.localizedActionCardBlockedReason(card
         is ThreadActionCardBlockedReason.PreparedRequestWaiting ->
             stringResource(
                 Res.string.thread_action_card_prepared_request_waiting,
+                addresseeName ?: card.localizedAddresseeName(),
+            )
+        is ThreadActionCardBlockedReason.McpAccountRequestWaiting ->
+            stringResource(
+                Res.string.thread_action_card_status_waiting_on,
                 addresseeName ?: card.localizedAddresseeName(),
             )
         ThreadActionCardBlockedReason.OwnRequest ->

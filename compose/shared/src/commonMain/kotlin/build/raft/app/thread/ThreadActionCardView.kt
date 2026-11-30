@@ -9,7 +9,9 @@ import build.raft.app.data.map
 import build.raft.app.data.QuestionAskActionCardType
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.ThreadActionCardBlockedReason
+import build.raft.app.data.isMcpAccountRequestAction
 import build.raft.app.data.isPreparedRequestAction
+import build.raft.app.data.mcpAccountRequestAsksViewer
 import build.raft.app.data.AGENT_CREATE_NAME_CONFUSABLE
 import build.raft.app.data.AGENT_CREATE_NAME_TAKEN
 import build.raft.app.data.runsInApp
@@ -123,13 +125,16 @@ internal fun ThreadActionCardView(
     val crossServer = card.sourceServerId != null && viewerServerId != null && card.sourceServerId != viewerServerId
     val addressedToOther =
         (card.isPreparedRequestAction && !card.preparedRequestAddressedToViewer(specHost.viewerUserId)) ||
-            (card.type.equals(QuestionAskActionCardType, ignoreCase = true) && !card.questionAsksViewer(specHost.viewerUserId))
+            (card.type.equals(QuestionAskActionCardType, ignoreCase = true) && !card.questionAsksViewer(specHost.viewerUserId)) ||
+            (card.isMcpAccountRequestAction && !card.mcpAccountRequestAsksViewer(specHost.viewerUserId))
     val waitingOnName =
         when {
             effectiveDone || ended -> null
             hostBlockedReason is ThreadActionCardBlockedReason.PreparedRequestWaiting ->
                 hostBlockedReason.addresseeName?.takeIf { it.isNotBlank() } ?: card.localizedAddresseeName()
             hostBlockedReason is ThreadActionCardBlockedReason.QuestionWaiting ->
+                hostBlockedReason.addresseeName?.takeIf { it.isNotBlank() } ?: card.localizedAddresseeName()
+            hostBlockedReason is ThreadActionCardBlockedReason.McpAccountRequestWaiting ->
                 hostBlockedReason.addresseeName?.takeIf { it.isNotBlank() } ?: card.localizedAddresseeName()
             hostBlockedReason != null || crossServer -> null
             addressedToOther -> card.localizedAddresseeName()

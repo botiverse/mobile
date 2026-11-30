@@ -9,10 +9,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
@@ -365,6 +367,122 @@ private val managedMcpConnectJson = Json {
     val connectionId: String?,
 )
 
+// ── Addressed MCP Account-Request Card (`slock#17647` / `#17657`, `#wg-apps-ux:#46`) ──
+
+@RaftCoreInternalApi data class McpAccountRequestAccount(
+    val connectionId: String,
+    val name: String?,
+    val label: String?,
+)
+
+@RaftCoreInternalApi data class McpAccountRequestAppRef(
+    val id: String,
+    val name: String,
+)
+
+@RaftCoreInternalApi data class McpAccountRequestAgentRef(
+    val id: String,
+    val name: String,
+)
+
+@RaftCoreInternalApi data class McpAccountRequestAgentOwner(
+    val userId: String,
+    val displayName: String?,
+)
+
+@RaftCoreInternalApi data class McpAccountRequestSubject(
+    val app: McpAccountRequestAppRef,
+    val agent: McpAccountRequestAgentRef,
+    val agentIsYours: Boolean,
+    /** Null when no live person owns the Agent on this server. */
+    val agentOwner: McpAccountRequestAgentOwner?,
+)
+
+@RaftCoreInternalApi enum class McpAccountRequestAnswerKind(val wire: String) {
+    Granted("granted"),
+    Declined("declined");
+
+    companion object {
+        fun fromWire(raw: String?): McpAccountRequestAnswerKind? =
+            entries.firstOrNull { it.wire == raw }
+    }
+}
+
+/** Addressee's private view of an addressed MCP account-request card (`GET /mcp/account-requests/:messageId`). */
+@RaftCoreInternalApi data class McpAccountRequestView(
+    val subject: McpAccountRequestSubject,
+    val myAnswer: McpAccountRequestAnswerKind?,
+    val account: McpAccountRequestAccount?,
+    val stopAsking: Boolean,
+)
+
+/**
+ * Outcome of `POST /mcp/account-requests/:messageId/use`. `tools.readOnlyCount` is intentionally
+ * never read (App's own unchecked claim, Tenny `#wg-apps-ux:#49`).
+ */
+@RaftCoreInternalApi sealed interface McpAccountRequestUseOutcome {
+    val subject: McpAccountRequestSubject
+
+    data class Granted(
+        override val subject: McpAccountRequestSubject,
+        val account: McpAccountRequestAccount?,
+    ) : McpAccountRequestUseOutcome
+
+    data class Confirm(
+        override val subject: McpAccountRequestSubject,
+        val accounts: List<McpAccountRequestAccount>,
+        val toolCount: Int,
+    ) : McpAccountRequestUseOutcome
+
+    data class SignIn(
+        override val subject: McpAccountRequestSubject,
+    ) : McpAccountRequestUseOutcome
+}
+
+/**
+ * Result wrapper for `/mcp/account-requests/:messageId` calls branching on HTTP status (never on
+ * error codes): 410 expired, 404 not this viewer's, 409 conflict (re-read `GET`), 401 auth required.
+ */
+@RaftCoreInternalApi sealed interface McpAccountRequestCallResult<out T> {
+    data class Success<T>(val value: T) : McpAccountRequestCallResult<T>
+
+    data object Expired : McpAccountRequestCallResult<Nothing>
+
+    data object NotAddressee : McpAccountRequestCallResult<Nothing>
+
+    data class Conflict(val serverCode: String?, val error: ScreenError) : McpAccountRequestCallResult<Nothing>
+
+    data class Error(val error: ScreenError) : McpAccountRequestCallResult<Nothing>
+
+    data class NoPermission(val blocker: PermissionBlocker) : McpAccountRequestCallResult<Nothing>
+}
+
+@RaftCoreInternalApi const val MCP_ACCOUNT_REQUEST_APP_DISABLED_CODE: String = "MCP_ACCOUNT_REQUEST_APP_DISABLED"
+
+/** Body of `POST /api/mcp/account-requests/:messageId/use`. */
+@RaftCoreInternalApi fun buildMcpAccountRequestUseBody(
+    connectionId: String? = null,
+    confirmed: Boolean = false,
+): String =
+    buildJsonObject {
+        val cleanConnectionId = connectionId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanConnectionId != null) {
+            put("connectionId", cleanConnectionId)
+        } else if (confirmed) {
+            put("confirmed", true)
+        }
+    }.toString()
+
+/** Body of `POST /api/mcp/account-requests/:messageId/decline`. */
+@RaftCoreInternalApi fun buildMcpAccountRequestDeclineBody(
+    stopAsking: Boolean = false,
+): String =
+    buildJsonObject {
+        if (stopAsking) {
+            put("stopAsking", true)
+        }
+    }.toString()
+
 /**
  * One radio choice in the Connect card account picker (mirror of web `mcpCardAccountChoices.ts`,
  * `#16087` + `#16241`).
@@ -704,6 +822,23 @@ private data class McpOAuthStartBody(
         attemptId: String,
         serverIdOverride: ServerId? = null,
     ): HomeNetworkResponse
+
+    suspend fun getAccountRequest(
+        messageId: String,
+        serverIdOverride: ServerId? = null,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
+
+    suspend fun useAccountRequest(
+        messageId: String,
+        body: String,
+        serverIdOverride: ServerId? = null,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
+
+    suspend fun declineAccountRequest(
+        messageId: String,
+        body: String,
+        serverIdOverride: ServerId? = null,
+    ): HomeNetworkResponse = HomeNetworkResponse(code = 501, bodyText = null)
 }
 
 @RaftCoreInternalApi class RaftManagedMcpConnectNetworkApi(
@@ -790,6 +925,42 @@ private data class McpOAuthStartBody(
         networkClient.request(
             priority = DataRequestPriority.Visible,
             path = "mcp/oauth/attempts/${encodeMcpPathSegment(attemptId)}",
+            serverIdOverride = serverIdOverride,
+        )
+
+    override suspend fun getAccountRequest(
+        messageId: String,
+        serverIdOverride: ServerId?,
+    ): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Visible,
+            path = "mcp/account-requests/${encodeMcpPathSegment(messageId)}",
+            serverIdOverride = serverIdOverride,
+        )
+
+    override suspend fun useAccountRequest(
+        messageId: String,
+        body: String,
+        serverIdOverride: ServerId?,
+    ): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Foreground,
+            path = "mcp/account-requests/${encodeMcpPathSegment(messageId)}/use",
+            method = "POST",
+            bodyText = body,
+            serverIdOverride = serverIdOverride,
+        )
+
+    override suspend fun declineAccountRequest(
+        messageId: String,
+        body: String,
+        serverIdOverride: ServerId?,
+    ): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Foreground,
+            path = "mcp/account-requests/${encodeMcpPathSegment(messageId)}/decline",
+            method = "POST",
+            bodyText = body,
             serverIdOverride = serverIdOverride,
         )
 }
@@ -966,6 +1137,56 @@ private data class McpOAuthStartBody(
                 connectionId = wire.connectionId?.trim()?.takeIf { it.isNotEmpty() },
             )
         )
+    }
+
+    suspend fun getAccountRequest(
+        messageId: String,
+        serverIdOverride: ServerId? = null,
+    ): McpAccountRequestCallResult<McpAccountRequestView> {
+        val response = transport.getAccountRequest(messageId, serverIdOverride)
+        if (!response.isSuccessful) return response.toMcpAccountRequestFailure("mcp_account_request_get_failed")
+        val body =
+            response.bodyText?.takeIf { it.isNotBlank() }
+                ?: return McpAccountRequestCallResult.Error(
+                    ScreenError(code = "mcp_account_request_get_contract_mismatch", retryable = false, traceId = response.traceId)
+                )
+        val parsed = parseMcpAccountRequestView(body)
+            ?: return McpAccountRequestCallResult.Error(
+                ScreenError(code = "mcp_account_request_get_contract_mismatch", retryable = false, traceId = response.traceId)
+            )
+        return McpAccountRequestCallResult.Success(parsed)
+    }
+
+    suspend fun useAccountRequest(
+        messageId: String,
+        connectionId: String? = null,
+        confirmed: Boolean = false,
+        serverIdOverride: ServerId? = null,
+    ): McpAccountRequestCallResult<McpAccountRequestUseOutcome> {
+        val bodyText = buildMcpAccountRequestUseBody(connectionId = connectionId, confirmed = confirmed)
+        val response = transport.useAccountRequest(messageId, bodyText, serverIdOverride)
+        if (!response.isSuccessful) return response.toMcpAccountRequestFailure("mcp_account_request_use_failed")
+        val body =
+            response.bodyText?.takeIf { it.isNotBlank() }
+                ?: return McpAccountRequestCallResult.Error(
+                    ScreenError(code = "mcp_account_request_use_contract_mismatch", retryable = false, traceId = response.traceId)
+                )
+        val parsed = parseMcpAccountRequestUseOutcome(body)
+            ?: return McpAccountRequestCallResult.Error(
+                ScreenError(code = "mcp_account_request_use_contract_mismatch", retryable = false, traceId = response.traceId)
+            )
+        return McpAccountRequestCallResult.Success(parsed)
+    }
+
+    suspend fun declineAccountRequest(
+        messageId: String,
+        stopAsking: Boolean = false,
+        serverIdOverride: ServerId? = null,
+    ): McpAccountRequestCallResult<Unit> {
+        val bodyText = buildMcpAccountRequestDeclineBody(stopAsking = stopAsking)
+        val response = transport.declineAccountRequest(messageId, bodyText, serverIdOverride)
+        if (!response.isSuccessful) return response.toMcpAccountRequestFailure("mcp_account_request_decline_failed")
+        return McpAccountRequestCallResult.Success(Unit)
     }
 }
 
@@ -1325,6 +1546,123 @@ private fun HomeNetworkResponse.toMcpFailure(fallbackCode: String): DataResult<N
             traceId = resolvedTraceId,
         )
     )
+}
+
+private fun HomeNetworkResponse.toMcpAccountRequestFailure(fallbackCode: String): McpAccountRequestCallResult<Nothing> {
+    if (code == 410) return McpAccountRequestCallResult.Expired
+    if (code == 404) return McpAccountRequestCallResult.NotAddressee
+    return when (val mapped = toMcpFailure(fallbackCode)) {
+        is DataResult.NoPermission -> McpAccountRequestCallResult.NoPermission(mapped.blocker)
+        is DataResult.Error ->
+            if (code == 409) {
+                McpAccountRequestCallResult.Conflict(serverCode = mapped.error.serverCode, error = mapped.error)
+            } else {
+                McpAccountRequestCallResult.Error(mapped.error)
+            }
+        else -> McpAccountRequestCallResult.Error(ScreenError(code = fallbackCode, retryable = false, traceId = traceId))
+    }
+}
+
+private fun JsonObject.strictStringOrNull(key: String): String? =
+    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+private fun JsonObject.strictBooleanOrNull(key: String): Boolean? =
+    (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
+
+private fun JsonObject.strictIntOrNull(key: String): Int? =
+    (this[key] as? JsonPrimitive)
+        ?.takeIf { !it.isString }
+        ?.content
+        ?.toDoubleOrNull()
+        ?.takeIf { it.isFinite() && it % 1.0 == 0.0 && it >= Int.MIN_VALUE && it <= Int.MAX_VALUE }
+        ?.toInt()
+
+private fun parseMcpAccountRequestAccount(element: JsonElement?): McpAccountRequestAccount? {
+    val obj = element as? JsonObject ?: return null
+    val connectionId = obj.strictStringOrNull("connectionId") ?: return null
+    return McpAccountRequestAccount(
+        connectionId = connectionId,
+        name = obj.strictStringOrNull("name"),
+        label = obj.strictStringOrNull("label"),
+    )
+}
+
+private fun parseMcpAccountRequestSubject(obj: JsonObject): McpAccountRequestSubject? {
+    val appObj = obj["app"] as? JsonObject ?: return null
+    val appId = appObj.strictStringOrNull("id") ?: return null
+    val appName = appObj.strictStringOrNull("name") ?: return null
+    val agentObj = obj["agent"] as? JsonObject ?: return null
+    val agentId = agentObj.strictStringOrNull("id") ?: return null
+    val agentName = agentObj.strictStringOrNull("name") ?: return null
+    val agentIsYours = obj.strictBooleanOrNull("agentIsYours") ?: return null
+    val ownerObj = obj["agentOwner"] as? JsonObject
+    val owner =
+        if (ownerObj != null) {
+            val ownerUserId = ownerObj.strictStringOrNull("userId")
+            val rawDisplayName = ownerObj["displayName"]
+            val validDisplayName =
+                rawDisplayName == null ||
+                    rawDisplayName is JsonNull ||
+                    (rawDisplayName is JsonPrimitive && rawDisplayName.isString)
+            if (ownerUserId != null && validDisplayName) {
+                McpAccountRequestAgentOwner(
+                    userId = ownerUserId,
+                    displayName = ownerObj.strictStringOrNull("displayName"),
+                )
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+    return McpAccountRequestSubject(
+        app = McpAccountRequestAppRef(id = appId, name = appName),
+        agent = McpAccountRequestAgentRef(id = agentId, name = agentName),
+        agentIsYours = agentIsYours,
+        agentOwner = owner,
+    )
+}
+
+@RaftCoreInternalApi fun parseMcpAccountRequestView(raw: String): McpAccountRequestView? {
+    val obj = runCatching { managedMcpConnectJson.parseToJsonElement(raw) }.getOrNull() as? JsonObject ?: return null
+    val subject = parseMcpAccountRequestSubject(obj) ?: return null
+    val myAnswer = McpAccountRequestAnswerKind.fromWire(obj.strictStringOrNull("myAnswer"))
+    return McpAccountRequestView(
+        subject = subject,
+        myAnswer = myAnswer,
+        account = parseMcpAccountRequestAccount(obj["account"]),
+        stopAsking = obj.strictBooleanOrNull("stopAsking") == true,
+    )
+}
+
+@RaftCoreInternalApi fun parseMcpAccountRequestUseOutcome(raw: String): McpAccountRequestUseOutcome? {
+    val obj = runCatching { managedMcpConnectJson.parseToJsonElement(raw) }.getOrNull() as? JsonObject ?: return null
+    val subject = parseMcpAccountRequestSubject(obj) ?: return null
+    return when (obj.strictStringOrNull("outcome")) {
+        "granted" ->
+            McpAccountRequestUseOutcome.Granted(
+                subject = subject,
+                account = parseMcpAccountRequestAccount(obj["account"]),
+            )
+        "sign_in" -> McpAccountRequestUseOutcome.SignIn(subject = subject)
+        "confirm" -> {
+            val rawAccounts = obj["accounts"] as? JsonArray ?: return null
+            val toolsObj = obj["tools"] as? JsonObject ?: return null
+            // `tools.readOnlyCount` is intentionally never read (Tenny, `#wg-apps-ux:#49`).
+            val toolCount = toolsObj.strictIntOrNull("count") ?: return null
+            val accounts = ArrayList<McpAccountRequestAccount>(rawAccounts.size)
+            for (entry in rawAccounts) {
+                val parsed = parseMcpAccountRequestAccount(entry) ?: return null
+                accounts += parsed
+            }
+            McpAccountRequestUseOutcome.Confirm(
+                subject = subject,
+                accounts = accounts,
+                toolCount = toolCount,
+            )
+        }
+        else -> null
+    }
 }
 
 private fun encodeMcpPathSegment(raw: String): String {

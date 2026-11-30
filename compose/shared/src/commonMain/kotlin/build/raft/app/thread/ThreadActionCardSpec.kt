@@ -44,6 +44,7 @@ import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.expiredAsOf
 import build.raft.app.data.isActionCardExpiredRefusal
 import build.raft.app.data.isConnectMcpAction
+import build.raft.app.data.isMcpAccountRequestAction
 import build.raft.app.data.markedExpired
 import build.raft.app.data.isFeedbackSubmitAction
 import build.raft.app.data.isInstallMarketplaceAppAction
@@ -111,10 +112,11 @@ internal fun ThreadActionCard.actionCardSpecToRender(
 ): ActionCardSpecCard? {
     if (type in ThreadActionCardTypedOnlyTypes) {
         val renderNativeMcpConnect =
-            mcpConnectNative &&
-                isConnectMcpAction() &&
-                !resolvedMcpServerId.isNullOrBlank() &&
-                !agentId.isNullOrBlank()
+            isMcpAccountRequestAction ||
+                (mcpConnectNative &&
+                    isConnectMcpAction() &&
+                    !resolvedMcpServerId.isNullOrBlank() &&
+                    !agentId.isNullOrBlank())
         if (!renderNativeMcpConnect) return null
     }
     val read = presentationCard ?: return null

@@ -21,10 +21,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftTraceIdNote
+import build.raft.app.data.ActionCardSpecContent
 import build.raft.app.data.ActionCardSpecDisplayElement
 import build.raft.app.data.ActionCardSpecTree
 import build.raft.app.data.DataResult
 import build.raft.app.data.McpAccountKind
+import build.raft.app.data.McpAccountRequestCallResult
+import build.raft.app.data.McpAccountRequestUseOutcome
+import build.raft.app.data.McpAccountRequestView
 import build.raft.app.data.McpAppErrorCode
 import build.raft.app.data.McpCardAccountChoice
 import build.raft.app.data.McpConnectionAuthKind
@@ -67,6 +71,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal const val ACTION_CARD_MCP_LOGIN_REQUIRED_NOTICE_KEY: String = "actionCard.mcp.loginRequired"
+internal const val ACTION_CARD_MCP_ACCOUNT_REQUEST_ASKED_OF_KEY: String = "actionCard.mcpAccountRequest.askedOf"
 
 internal const val MCP_OAUTH_POLL_INTERVAL_MILLIS: Long = 2_000L
 internal const val MCP_OAUTH_POLL_TIMEOUT_MILLIS: Long = 10L * 60L * 1_000L
@@ -97,6 +102,19 @@ internal fun ActionCardSpecTree.withoutMcpConnectLoginNotice(): ActionCardSpecTr
     withoutElements { _, node ->
         node is ActionCardSpecDisplayElement.Notice &&
             node.text.key == ACTION_CARD_MCP_LOGIN_REQUIRED_NOTICE_KEY
+    }
+
+/**
+ * Strips both the legacy `actionCard.mcp.loginRequired` Notice and the server's muted
+ * `actionCard.mcpAccountRequest.askedOf` Text from an `integration:connect_mcp` card spec
+ * (mirror of web `withoutConnectCardLines`, `slock#17657`): the header names whom it waits on,
+ * and the addressee reads the card's own line.
+ */
+internal fun ActionCardSpecTree.withoutMcpConnectCardLines(): ActionCardSpecTree =
+    withoutElements { _, node ->
+        (node is ActionCardSpecDisplayElement.Notice && node.text.key == ACTION_CARD_MCP_LOGIN_REQUIRED_NOTICE_KEY) ||
+            (node is ActionCardSpecDisplayElement.Text &&
+                (node.text as? ActionCardSpecContent.Message)?.msg?.key == ACTION_CARD_MCP_ACCOUNT_REQUEST_ASKED_OF_KEY)
     }
 
 /** Outcome of finalizing an `integration:connect_mcp` grant (`mark-executed`). */
@@ -152,6 +170,30 @@ internal interface ThreadMcpConnectCardHost {
     ): DataResult<ThreadMcpConnectFinishOutcome>
 
     fun openAuthorizationUrl(url: String)
+
+    /** Addressee's private view of an addressed MCP account-request card (`GET /mcp/account-requests/:messageId`). */
+    suspend fun getAccountRequest(
+        messageId: String,
+        sourceServerId: String?,
+    ): McpAccountRequestCallResult<McpAccountRequestView> =
+        McpAccountRequestCallResult.Error(ScreenError(code = "http_501"))
+
+    /** Addressee's press of Use my account / confirm dialog (`POST /mcp/account-requests/:messageId/use`). */
+    suspend fun useAccountRequest(
+        messageId: String,
+        connectionId: String? = null,
+        confirmed: Boolean = false,
+        sourceServerId: String?,
+    ): McpAccountRequestCallResult<McpAccountRequestUseOutcome> =
+        McpAccountRequestCallResult.Error(ScreenError(code = "http_501"))
+
+    /** Addressee's press of Not now or Don't ask again (`POST /mcp/account-requests/:messageId/decline`). */
+    suspend fun declineAccountRequest(
+        messageId: String,
+        stopAsking: Boolean = false,
+        sourceServerId: String?,
+    ): McpAccountRequestCallResult<Unit> =
+        McpAccountRequestCallResult.Error(ScreenError(code = "http_501"))
 
     /**
      * Whether this host shares a cookie jar between `POST /api/mcp/apps/:appId/connections/oauth/start`
@@ -273,6 +315,39 @@ internal class RealThreadMcpConnectCardHost(
 
     override fun openAuthorizationUrl(url: String) {
         openExternalUrl(url)
+    }
+
+    override suspend fun getAccountRequest(
+        messageId: String,
+        sourceServerId: String?,
+    ): McpAccountRequestCallResult<McpAccountRequestView> {
+        val result = apiClient.getAccountRequest(messageId, serverIdOverride(sourceServerId))
+        if (result is McpAccountRequestCallResult.NoPermission) onNoPermission(DataResult.NoPermission(result.blocker))
+        return result
+    }
+
+    override suspend fun useAccountRequest(
+        messageId: String,
+        connectionId: String?,
+        confirmed: Boolean,
+        sourceServerId: String?,
+    ): McpAccountRequestCallResult<McpAccountRequestUseOutcome> {
+        val result = apiClient.useAccountRequest(messageId, connectionId, confirmed, serverIdOverride(sourceServerId))
+        if (result is McpAccountRequestCallResult.NoPermission) onNoPermission(DataResult.NoPermission(result.blocker))
+        if (result is McpAccountRequestCallResult.Success && result.value is McpAccountRequestUseOutcome.Granted) {
+            onApproved()
+        }
+        return result
+    }
+
+    override suspend fun declineAccountRequest(
+        messageId: String,
+        stopAsking: Boolean,
+        sourceServerId: String?,
+    ): McpAccountRequestCallResult<Unit> {
+        val result = apiClient.declineAccountRequest(messageId, stopAsking, serverIdOverride(sourceServerId))
+        if (result is McpAccountRequestCallResult.NoPermission) onNoPermission(DataResult.NoPermission(result.blocker))
+        return result
     }
 
     private suspend fun completeMarkExecuted(
@@ -911,7 +986,7 @@ private fun mcpDisplayErrorMessage(error: McpCardDisplayError): String =
     }
 
 @Composable
-private fun mcpScreenErrorMessage(error: ScreenError): String =
+internal fun mcpScreenErrorMessage(error: ScreenError): String =
     when (error.mcpAppErrorCode()) {
         McpAppErrorCode.RateLimited -> stringResource(Res.string.thread_action_card_mcp_error_rate_limited)
         McpAppErrorCode.Unreachable -> stringResource(Res.string.thread_action_card_mcp_error_unreachable)
