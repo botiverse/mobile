@@ -27,6 +27,7 @@ import build.raft.app.members.MembersAgentAppEventsSection
 import build.raft.app.members.MembersAgentAppEventsState
 import build.raft.app.members.MembersAgentAppGrantGroup
 import build.raft.app.members.MembersAgentAppGrantsCard
+import build.raft.app.members.membersAgentAppRowNameTag
 import build.raft.app.members.MembersAgentAppPendingRequestRow
 import build.raft.app.members.membersAgentAppPendingApproveTag
 import build.raft.app.members.membersAgentAppPendingDenyTag
@@ -199,14 +200,16 @@ class MembersAgentAppEventsUiTest {
         }
 
     @Test
-    fun multiGrantAppRowLaysOutPlainPermissionsFlatWithoutDetailsAccordion(): Unit =
+    fun multiGrantAppRowShowsCompactSignsInAsItselfWithoutDetailsOrRawScopes(): Unit =
         runRobolectricComposeUiTest {
+            val openedUrls = mutableListOf<String>()
             val group =
                 MembersAgentAppGrantGroup(
                     clientId = "stamp",
                     name = "Stamp",
                     description = "GitHub reviews for Raft agents.",
                     homepageUrl = "https://stamp.build",
+                    logoUrl = "https://stamp.build/logo.png",
                     since = "2026-11-20T09:00:00Z",
                     grants =
                         listOf(
@@ -236,20 +239,26 @@ class MembersAgentAppEventsUiTest {
                         group = group,
                         canManage = true,
                         timeContext = timeContext,
-                        onOpenUrl = {},
+                        onOpenUrl = { openedUrls += it },
                         onRevoke = { _, _ -> },
                     )
                 }
             }
             waitForIdle()
-            // Per-grant details are visible immediately without a collapsed "Details" accordion.
+            // v33 D2 compact row: "Signs in as itself" / "Never with anyone's account", no description,
+            // no "Active" badge, no "Details" breakdown, no "View service" button, and no raw scopes.
+            onNodeWithText("Signs in as itself", useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithText("Never with anyone's account", useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithText("Revoke", useUnmergedTree = true).assertIsDisplayed()
+            onAllNodesWithText("Active", useUnmergedTree = true).assertCountEquals(0)
             onAllNodesWithText("Details", useUnmergedTree = true).assertCountEquals(0)
-            onNodeWithText("Sign in as this agent", useUnmergedTree = true).assertIsDisplayed()
-            onNodeWithText("Send it notifications", useUnmergedTree = true).assertIsDisplayed()
-            // Unknown scope falls back to raw name, while known scopes do not show raw tokens.
-            onNodeWithText("custom:scope", useUnmergedTree = true).assertIsDisplayed()
-            onAllNodesWithText("openid / profile", useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithText("View service", useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithText("GitHub reviews for Raft agents.", useUnmergedTree = true).assertCountEquals(0)
             onAllNodesWithText("agent:notification:write", useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithText("custom:scope", useUnmergedTree = true).assertCountEquals(0)
+            // App name links directly to its homepage.
+            onNodeWithTag(membersAgentAppRowNameTag("stamp")).performClick()
+            assertEquals(listOf("https://stamp.build"), openedUrls)
         }
 
     @Test

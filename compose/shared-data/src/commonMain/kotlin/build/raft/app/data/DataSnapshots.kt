@@ -1431,6 +1431,7 @@ data class AgentAppLoginItem(
     val clientName: String,
     val clientDescription: String? = null,
     val clientHomepageUrl: String? = null,
+    val clientLogoUrl: String? = null,
     val clientReturnUrl: String? = null,
     val clientAgentManifestUrl: String? = null,
     val scopes: List<String> = emptyList(),

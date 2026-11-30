@@ -24,8 +24,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftAppSpacing
-import build.raft.app.RaftContentLucideIcon
-import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.data.DataResult
 import build.raft.app.data.McpAccountKind
@@ -34,7 +32,8 @@ import build.raft.app.data.McpAgentAccountChoice
 import build.raft.app.data.McpAgentAccountStep
 import build.raft.app.data.McpAgentAppRowState
 import build.raft.app.data.McpAgentAppView
-import build.raft.app.data.McpAgentGrantKind
+import build.raft.app.data.McpAgentConnectionMode
+import build.raft.app.data.McpAgentConnectionStatus
 import build.raft.app.data.McpAppErrorCode
 import build.raft.app.data.McpConnectionAuthKind
 import build.raft.app.data.McpConnectionAuthorizationView
@@ -58,10 +57,8 @@ import build.raft.app.data.rowState
 import build.raft.app.data.runMcpAgentAccountSteps
 import build.raft.app.get
 import build.raft.app.model.MemberId
-import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.ServerId
 import build.raft.app.resources.*
-import build.raft.app.shell.rememberRaftLinkOpensInRaft
 import build.raft.app.thread.MCP_OAUTH_POLL_INTERVAL_MILLIS
 import build.raft.app.thread.MCP_OAUTH_POLL_TIMEOUT_MILLIS
 import build.raft.app.traceId
@@ -76,10 +73,8 @@ import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftDialogSize
-import build.raft.designsystem.components.RaftPresence
 import build.raft.designsystem.components.RaftRadioGroup
 import build.raft.designsystem.components.RaftRadioRow
-import build.raft.designsystem.components.RaftStatusDot
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import kotlinx.coroutines.delay
@@ -100,6 +95,9 @@ internal fun membersAgentMcpBehaviorTag(appId: String): String = "agent-mcp-app-
 internal fun membersAgentMcpRevokeTag(appId: String): String = "agent-mcp-app-revoke-$appId"
 
 internal fun membersAgentMcpChangeTag(appId: String): String = "agent-mcp-app-change-$appId"
+
+internal const val MembersAgentMcpRevokeConfirmTag: String = "agent-mcp-app-revoke-confirm"
+internal const val MembersAgentMcpRevokeErrorTag: String = "agent-mcp-app-revoke-error"
 
 internal const val MembersAgentMcpDialogCurrentTag: String = "mcp-agent-account-current"
 internal const val MembersAgentMcpDialogErrorTag: String = "mcp-agent-connection-error"
@@ -204,80 +202,38 @@ internal class ProductionMembersAgentMcpAppsHost(
 }
 
 /**
- * One MCP App row inside the Agent profile's Apps section (mirror of web `AgentMcpAppRow.tsx`,
- * slock `#16240`).
+ * One MCP App row inside the Agent profile's Apps section (v33 D2 `agent-penny`, `#wg-apps-ux:#45`,
+ * parity with `botiverse/slock#17617` `AgentMcpAppRow.tsx`): App logo + name (linking to homepage),
+ * which account this Agent uses ("Team account", "Your account", "Bob's account") with its label
+ * and who gave it under it, an attention badge only when the account needs attention (no "Active"),
+ * and Change account / Revoke actions.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MembersAgentMcpAppRow(
     app: McpAgentAppView,
+    agentName: String,
     viewerUserId: String?,
     canManage: Boolean,
-    timeContext: RaftTimeContext,
     onOpenUrl: (String) -> Unit,
     onChange: (McpAgentAppView) -> Unit,
     onRevoke: (McpAgentAppView) -> Unit,
     revoking: Boolean = false,
 ) {
-    val colors = RaftTheme.colors
-    val typography = RaftTheme.typography
     val connection = app.effectiveConnection()
     val state = connection.rowState()
-    val grant = app.effectiveGrant()
-    val homepageUrl = app.homepageUrl?.takeIf { it.isNotBlank() }
+    val effectiveAgentName =
+        agentName.trim().takeIf { it.isNotEmpty() }
+            ?: stringResource(Res.string.member_mcp_accounts_this_agent)
 
-    val grantSourceRes =
-        when (grant) {
-            McpAgentGrantKind.Automatic -> Res.string.member_app_grant_source_app_request
-            McpAgentGrantKind.Person -> Res.string.member_app_grant_source_person
-            McpAgentGrantKind.Revoked,
-            McpAgentGrantKind.NotGranted,
-            -> null
-        }
-
-    val statusText =
-        when (state) {
-            McpAgentAppRowState.Default,
-            McpAgentAppRowState.Pinned,
-            -> stringResource(Res.string.member_label_active)
-            McpAgentAppRowState.NoConnection -> stringResource(Res.string.member_mcp_status_no_connection)
-            McpAgentAppRowState.LoginRequired -> stringResource(Res.string.thread_action_card_mcp_status_needs_auth)
-            McpAgentAppRowState.AuthorizationExpired -> stringResource(Res.string.thread_action_card_mcp_status_expired)
-            McpAgentAppRowState.Disabled -> stringResource(Res.string.member_mcp_status_disabled)
-            McpAgentAppRowState.Off -> stringResource(Res.string.member_mcp_status_off)
-        }
-    val statusVariant =
-        when (state) {
-            McpAgentAppRowState.Default,
-            McpAgentAppRowState.Pinned,
-            -> RaftBadgeVariant.Success
-            McpAgentAppRowState.NoConnection,
-            McpAgentAppRowState.LoginRequired,
-            McpAgentAppRowState.AuthorizationExpired,
-            -> RaftBadgeVariant.Warning
-            McpAgentAppRowState.Disabled,
-            McpAgentAppRowState.Off,
-            -> RaftBadgeVariant.Muted
-        }
-
-    // RFC 087 (`mcp_personal_accounts` ON): `account` carries `connectionId` ONLY for a manager or
-    // the personal account's owner; observers get only whose account it is, never its connection name.
+    // RFC 087 (`mcp_personal_accounts` ON): `account` carries `label` ONLY for a manager or the
+    // personal account's owner; observers get only whose account it is, never its connection name.
     val account = connection.account
-    val accountLine =
-        when {
-            account == null -> null
-            account.connectionId != null -> mcpAgentAccountLineText(account, viewerUserId)
-            else -> mcpAgentAccountWhoText(account, viewerUserId)
-        }
     val connectionName = connection.connectionName
-    val connectionLine =
+    val legacyLine =
         when {
-            app.authKind == McpConnectionAuthKind.None ->
-                stringResource(Res.string.member_mcp_row_no_connection_needed)
-            accountLine != null -> accountLine
             connection.connectionMissing ->
                 stringResource(Res.string.member_mcp_row_no_connection)
-            connection.mode == build.raft.app.data.McpAgentConnectionMode.Pinned ->
+            connection.mode == McpAgentConnectionMode.Pinned ->
                 if (connectionName != null) {
                     stringResource(Res.string.member_mcp_row_pinned_named, connectionName)
                 } else {
@@ -290,146 +246,171 @@ internal fun MembersAgentMcpAppRow(
                     stringResource(Res.string.member_mcp_row_uses_default)
                 }
         }
+    val accountTitle =
+        when {
+            app.authKind == McpConnectionAuthKind.None ->
+                stringResource(Res.string.member_mcp_row_no_connection_needed)
+            account != null ->
+                mcpAgentAccountWhoText(account, viewerUserId)
+            connection.accountPresent &&
+                connection.status != McpAgentConnectionStatus.Ready &&
+                !connection.connectionMissing ->
+                stringResource(Res.string.member_mcp_accounts_no_account)
+            else -> legacyLine
+        }
 
-    val toolsText =
-        if (app.toolCount == 1) {
-            stringResource(Res.string.member_mcp_row_tools_one, app.toolCount)
+    val label = account?.label?.trim()?.takeIf { it.isNotEmpty() }
+    val gave =
+        if (account?.kind == McpAccountKind.Personal) {
+            val owner =
+                if (viewerUserId != null && account.ownerUserId == viewerUserId) {
+                    stringResource(Res.string.member_mcp_row_you)
+                } else {
+                    mcpAgentAccountOwnerNameText(account)
+                }
+            stringResource(Res.string.member_mcp_accounts_gave_it, owner, effectiveAgentName)
         } else {
-            stringResource(Res.string.member_mcp_row_tools_other, app.toolCount)
+            null
         }
-    val lastUsedText =
-        app.lastInvokedAt?.let {
-            stringResource(Res.string.member_mcp_row_last_used, it.membersReminderShortDateTime(timeContext))
-        }
-    val showSharedBehaviorHint =
-        app.authKind != McpConnectionAuthKind.None &&
-            connection.mode != build.raft.app.data.McpAgentConnectionMode.Off &&
-            account?.kind != McpAccountKind.Personal
+    val accountLine = listOfNotNull(label, gave).joinToString(" · ").takeIf { it.isNotEmpty() }
 
-    Column(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .testTag(membersAgentMcpRowTag(app.id)),
-        verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                RaftText(
-                    text = app.name,
-                    style = typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.foreground,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+    val attention =
+        when (state) {
+            McpAgentAppRowState.Default,
+            McpAgentAppRowState.Pinned,
+            -> null
+            McpAgentAppRowState.NoConnection ->
+                MembersAgentAppRowAttention(
+                    label = stringResource(Res.string.member_mcp_status_no_connection),
+                    variant = RaftBadgeVariant.Warning,
                 )
-                grantSourceRes?.let { res ->
-                    RaftText(
-                        text = stringResource(res),
-                        style = typography.caption,
-                        color = colors.foregroundHint,
-                    )
-                }
-            }
-            RaftBadge(
-                text = statusText,
-                appearance = RaftBadgeAppearance.Soft,
-                variant = statusVariant,
-                icon =
-                    if (statusVariant == RaftBadgeVariant.Success) {
-                        { RaftStatusDot(presence = RaftPresence.Online) }
-                    } else {
-                        null
-                    },
-            )
+            McpAgentAppRowState.LoginRequired ->
+                MembersAgentAppRowAttention(
+                    label = stringResource(Res.string.thread_action_card_mcp_status_needs_auth),
+                    variant = RaftBadgeVariant.Warning,
+                )
+            McpAgentAppRowState.AuthorizationExpired ->
+                MembersAgentAppRowAttention(
+                    label = stringResource(Res.string.member_mcp_status_sign_in_expired),
+                    variant = RaftBadgeVariant.Warning,
+                )
+            McpAgentAppRowState.Disabled ->
+                MembersAgentAppRowAttention(
+                    label = stringResource(Res.string.member_mcp_status_disabled),
+                    variant = RaftBadgeVariant.Muted,
+                )
+            McpAgentAppRowState.Off ->
+                MembersAgentAppRowAttention(
+                    label = stringResource(Res.string.member_mcp_status_off),
+                    variant = RaftBadgeVariant.Muted,
+                )
         }
 
-        app.description?.takeIf { it.isNotBlank() }?.let { desc ->
-            RaftText(text = desc, style = typography.callout, color = colors.foregroundMuted)
-        }
-
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            RaftText(
-                text = connectionLine,
-                style = typography.caption,
-                color = colors.foregroundHint,
-                modifier = Modifier.testTag(membersAgentMcpSubtitleTag(app.id)),
-            )
-            RaftText(text = toolsText, style = typography.caption, color = colors.foregroundHint)
-            lastUsedText?.let { text ->
-                RaftText(text = text, style = typography.caption, color = colors.foregroundHint)
-            }
-        }
-
-        if (showSharedBehaviorHint) {
-            val hintRes =
-                when {
-                    connection.connectionMissing -> Res.string.member_mcp_hint_no_connection
-                    connection.mode == build.raft.app.data.McpAgentConnectionMode.Pinned -> Res.string.member_mcp_hint_pinned
-                    else -> Res.string.member_mcp_hint_follows_default
-                }
-            RaftText(
-                text = stringResource(hintRes),
-                style = typography.caption,
-                color = colors.foregroundMuted,
-                modifier = Modifier.testTag(membersAgentMcpBehaviorTag(app.id)),
-            )
-        }
-
-        if (canManage || homepageUrl != null) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
-                verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
-            ) {
-                if (canManage) {
+    MembersAgentAppRow(
+        rowTag = membersAgentMcpRowTag(app.id),
+        rowKey = app.id,
+        name = app.name,
+        logoUrl = app.logoUrl,
+        homepageUrl = app.homepageUrl,
+        account = accountTitle,
+        accountLine = accountLine,
+        attention = attention,
+        onOpenUrl = onOpenUrl,
+        actions =
+            if (canManage) {
+                {
+                    if (app.authKind != McpConnectionAuthKind.None) {
+                        val changeDesc = stringResource(Res.string.member_mcp_row_change_label, app.name)
+                        RaftButton(
+                            text = stringResource(Res.string.member_mcp_row_change),
+                            onClick = { onChange(app) },
+                            modifier =
+                                Modifier
+                                    .testTag(membersAgentMcpChangeTag(app.id))
+                                    .semantics { contentDescription = changeDesc },
+                            variant = RaftButtonVariant.Default,
+                            size = RaftButtonSize.Md,
+                            enabled = !revoking,
+                        )
+                    }
+                    val revokeDesc = stringResource(Res.string.member_app_revoke_access_for, app.name)
                     RaftButton(
                         text = stringResource(Res.string.member_app_revoke),
                         onClick = { onRevoke(app) },
-                        modifier = Modifier.testTag(membersAgentMcpRevokeTag(app.id)),
-                        variant = RaftButtonVariant.Default,
+                        modifier =
+                            Modifier
+                                .testTag(membersAgentMcpRevokeTag(app.id))
+                                .semantics { contentDescription = revokeDesc },
+                        variant = RaftButtonVariant.Ghost,
                         size = RaftButtonSize.Md,
                         enabled = !revoking,
                         loading = revoking,
                     )
                 }
-                if (canManage && app.authKind != McpConnectionAuthKind.None) {
-                    val changeDesc = stringResource(Res.string.member_mcp_row_change_label, app.name)
-                    RaftButton(
-                        text = stringResource(Res.string.member_mcp_row_change),
-                        onClick = { onChange(app) },
-                        modifier =
-                            Modifier
-                                .testTag(membersAgentMcpChangeTag(app.id))
-                                .semantics { contentDescription = changeDesc },
-                        variant = RaftButtonVariant.Default,
-                        size = RaftButtonSize.Md,
-                        enabled = !revoking,
-                    )
-                }
-                if (homepageUrl != null) {
-                    val leavesRaft = !rememberRaftLinkOpensInRaft(homepageUrl)
-                    RaftButton(
-                        text = stringResource(Res.string.member_action_view_service),
-                        onClick = { onOpenUrl(homepageUrl) },
-                        variant = RaftButtonVariant.Ghost,
-                        size = RaftButtonSize.Md,
-                        trailingIcon =
-                            if (leavesRaft) {
-                                { RaftContentLucideIcon(RaftLucideIconName.ArrowUpRight, size = 14.dp) }
-                            } else {
-                                null
-                            },
-                    )
-                }
+            } else {
+                null
+            },
+    )
+}
+
+/**
+ * Confirmation dialog for revoking an MCP App from an Agent (v33 D2 `agent-revoke`,
+ * `#wg-apps-ux:#45`, parity with `botiverse/slock#17617` `AgentAppAccessTab.tsx`).
+ * A revoke failure stays inside the dialog with why and trace ID so the viewer can retry or cancel.
+ */
+@Composable
+internal fun MembersAgentMcpRevokeDialog(
+    app: McpAgentAppView,
+    agentDisplayName: String?,
+    inFlight: Boolean,
+    error: Pair<String, String?>?,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val effectiveAgentName =
+        agentDisplayName?.trim()?.takeIf { it.isNotEmpty() }
+            ?: stringResource(Res.string.member_mcp_accounts_this_agent)
+    val safeDismiss = { if (!inFlight) onDismiss() }
+    RaftDialog(
+        onDismissRequest = safeDismiss,
+        title = stringResource(Res.string.member_app_revoke_from_title, app.name, effectiveAgentName),
+        size = RaftDialogSize.Sm,
+        dismissOnClickOutside = false,
+        closeLabel = stringResource(Res.string.common_close),
+        footer = {
+            RaftButton(
+                text = stringResource(Res.string.common_cancel),
+                onClick = safeDismiss,
+                variant = RaftButtonVariant.Ghost,
+                size = RaftButtonSize.Lg,
+                enabled = !inFlight,
+            )
+            RaftButton(
+                text = stringResource(Res.string.member_app_revoke),
+                onClick = onConfirm,
+                modifier = Modifier.testTag(MembersAgentMcpRevokeConfirmTag),
+                variant = RaftButtonVariant.Danger,
+                size = RaftButtonSize.Lg,
+                enabled = !inFlight,
+                loading = inFlight,
+                loadingLabel = stringResource(Res.string.member_app_revoking),
+            )
+        },
+    ) {
+        RaftText(
+            text = stringResource(Res.string.member_mcp_revoke_confirm_message, effectiveAgentName, app.name),
+            style = RaftTheme.typography.subhead,
+            color = RaftTheme.colors.foreground,
+        )
+        error?.let { (message, traceId) ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                RaftBanner(
+                    description = message,
+                    status = RaftBannerStatus.Warning,
+                    size = RaftBannerSize.Sm,
+                    modifier = Modifier.testTag(MembersAgentMcpRevokeErrorTag),
+                )
+                RaftTraceIdNote(traceId)
             }
         }
     }

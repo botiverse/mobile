@@ -213,4 +213,102 @@ class AgentAppGrantAccessApiTest {
         val noReadyStep = buildMcpGrantAssignmentStep(McpConnectionAuthKind.OAuth, listOf(expiredDefault), null)
         assertEquals(McpAgentAccountStep.Assignment(includeConnectionId = true, connectionId = null, enabled = true), noReadyStep)
     }
+
+    @Test
+    fun getAgentMcpAppsDistinguishesAbsentAccountFromExplicitNullAccount() = runTest {
+        val network =
+            RecordingNetworkClient(
+                HomeNetworkResponse(
+                    code = 200,
+                    bodyText =
+                        """
+                        {
+                          "servers": [
+                            {
+                              "id": "mcp-legacy",
+                              "name": "Legacy",
+                              "authMode": "oauth",
+                              "agentConnection": {
+                                "mode": "default",
+                                "status": "ready",
+                                "connectionName": "Team",
+                                "grant": "automatic"
+                              }
+                            },
+                            {
+                              "id": "mcp-refused",
+                              "name": "Notion",
+                              "authMode": "oauth",
+                              "agentConnection": {
+                                "mode": "default",
+                                "status": "login_required",
+                                "grant": "automatic",
+                                "account": null
+                              }
+                            },
+                            {
+                              "id": "mcp-shared",
+                              "name": "Linear",
+                              "authMode": "oauth",
+                              "agentConnection": {
+                                "mode": "default",
+                                "status": "ready",
+                                "grant": "automatic",
+                                "account": {
+                                  "kind": "shared",
+                                  "connectionId": "c-1",
+                                  "name": "Team",
+                                  "label": "team@acme.com"
+                                }
+                              }
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                ),
+            )
+        val client = RaftManagedMcpConnectApiClient(network)
+        val ok = assertIs<DataResult.Content<List<McpAgentAppView>>>(client.getAgentMcpApps("ag-1"))
+        assertEquals(3, ok.data.size)
+
+        val legacy = ok.data[0].effectiveConnection()
+        assertEquals(false, legacy.accountPresent)
+        assertNull(legacy.account)
+
+        val refused = ok.data[1].effectiveConnection()
+        assertEquals(true, refused.accountPresent)
+        assertNull(refused.account)
+        assertEquals(McpAgentConnectionStatus.LoginRequired, refused.status)
+
+        val shared = ok.data[2].effectiveConnection()
+        assertEquals(true, shared.accountPresent)
+        assertEquals("team@acme.com", shared.account?.label)
+    }
+
+    @Test
+    fun agentAppLoginsDecodesClientLogoUrl() = runTest {
+        val network =
+            RecordingNetworkClient(
+                HomeNetworkResponse(
+                    code = 200,
+                    bodyText =
+                        """
+                        [
+                          {
+                            "id": "g-1",
+                            "type": "active",
+                            "clientId": "stamp",
+                            "clientName": "Stamp",
+                            "clientHomepageUrl": "https://stamp.build",
+                            "clientLogoUrl": "https://stamp.build/logo.png",
+                            "scopes": ["openid", "profile"]
+                          }
+                        ]
+                        """.trimIndent(),
+                ),
+            )
+        val client = RaftIntegrationsActionsPushApiClient(RaftIntegrationsActionsPushNetworkApi(network))
+        val ok = assertIs<DataResult.Content<List<AgentAppLoginItem>>>(client.agentAppLogins(MemberId("ag-1")))
+        assertEquals("https://stamp.build/logo.png", ok.data.single().clientLogoUrl)
+    }
 }

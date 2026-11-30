@@ -9,9 +9,12 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
 
 private val managedMcpConnectJson = Json {
@@ -233,6 +236,8 @@ private val managedMcpConnectJson = Json {
     val connectionMissing: Boolean = false,
     val grant: McpAgentGrantKind? = null,
     val account: McpCurrentAccountSummary? = null,
+    /** True when the server included the `account` field (even as JSON `null`, meaning `mcp_personal_accounts` is on and no usable account is admitted). */
+    val accountPresent: Boolean = account != null,
 )
 
 @RaftCoreInternalApi data class McpAgentAppView(
@@ -1034,6 +1039,8 @@ private data class McpAgentUsageSummaryDto(
     val lastInvokedAt: String? = null,
 )
 
+private val MCP_ABSENT_ACCOUNT_SENTINEL: JsonElement = JsonPrimitive("__raft_absent_account__")
+
 @Serializable
 private data class McpAgentConnectionDto(
     val mode: String? = null,
@@ -1041,7 +1048,7 @@ private data class McpAgentConnectionDto(
     val connectionName: String? = null,
     val connectionMissing: Boolean = false,
     val grant: String? = null,
-    val account: McpCurrentAccountSummaryDto? = null,
+    val account: JsonElement? = MCP_ABSENT_ACCOUNT_SENTINEL,
 )
 
 @Serializable
@@ -1200,13 +1207,24 @@ private fun McpAgentServerDto.toDomain(): McpAgentAppView? {
     val mappedAuthKind = McpConnectionAuthKind.fromWire(authMode) ?: McpConnectionAuthKind.OAuth
     val mappedConnection =
         agentConnection?.let { conn ->
+            val rawAccount = conn.account
+            val accountPresent = rawAccount != MCP_ABSENT_ACCOUNT_SENTINEL
+            val decodedAccount =
+                if (rawAccount is JsonObject) {
+                    runCatching {
+                        managedMcpConnectJson.decodeFromJsonElement<McpCurrentAccountSummaryDto>(rawAccount).toDomain()
+                    }.getOrNull()
+                } else {
+                    null
+                }
             McpAgentAppConnectionView(
                 mode = McpAgentConnectionMode.fromWire(conn.mode) ?: McpAgentConnectionMode.Default,
                 status = McpAgentConnectionStatus.fromWire(conn.status) ?: McpAgentConnectionStatus.Ready,
                 connectionName = conn.connectionName?.trim()?.takeIf { it.isNotEmpty() },
                 connectionMissing = conn.connectionMissing,
                 grant = McpAgentGrantKind.fromWire(conn.grant),
-                account = conn.account?.toDomain(),
+                account = decodedAccount,
+                accountPresent = accountPresent,
             )
         }
     return McpAgentAppView(
