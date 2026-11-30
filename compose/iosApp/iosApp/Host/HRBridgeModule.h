@@ -46,7 +46,7 @@ FOUNDATION_EXTERN void RaftIosDiagnosticsRecordUnhandledException(
     NSString *stack
 );
 /**
- * Active `launch-*/raft-diagnostics.jsonl` file path on disk (does not touch the serial
+ * Active launch session's `raft-diagnostics.jsonl` file path on disk (does not touch the serial
  * diagnostics owner queue, so tests can verify synchronous durability without draining it).
  */
 FOUNDATION_EXTERN NSString *RaftIosDiagnosticsActiveLogPath(void);
