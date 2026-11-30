@@ -218,6 +218,7 @@ data class VoiceDictationOutcomeCaptureInput(
     val connectedAtMs: Long? = null,
     val firstPartialAtMs: Long? = null,
     val sentBeforeRefineDone: Boolean = false,
+    val usedFallback: Boolean = false,
 )
 
 /**
@@ -243,6 +244,7 @@ class VoiceDictationOutcomeTracker(
         val clientConnectMs: Int?,
         val clientFirstPartialMs: Int?,
         val sentBeforeRefineDone: Boolean,
+        val usedFallback: Boolean,
     )
 
     private val lock = SynchronizedObject()
@@ -299,6 +301,7 @@ class VoiceDictationOutcomeTracker(
                     clientConnectMs = connectMs,
                     clientFirstPartialMs = firstPartialMs,
                     sentBeforeRefineDone = input.sentBeforeRefineDone,
+                    usedFallback = input.usedFallback,
                 )
         }
         if (input.sentBeforeRefineDone) return null
@@ -341,6 +344,7 @@ class VoiceDictationOutcomeTracker(
                         clientConnectMs = current.clientConnectMs,
                         clientFirstPartialMs = current.clientFirstPartialMs,
                         clientPlatform = clientPlatformProvider(),
+                        usedFallback = current.usedFallback,
                     ),
             ),
         )
@@ -396,6 +400,7 @@ class VoiceDictationOutcomeTracker(
                         clientConnectMs = current.clientConnectMs,
                         clientFirstPartialMs = current.clientFirstPartialMs,
                         clientPlatform = clientPlatformProvider(),
+                        usedFallback = current.usedFallback,
                     ),
             ),
         )

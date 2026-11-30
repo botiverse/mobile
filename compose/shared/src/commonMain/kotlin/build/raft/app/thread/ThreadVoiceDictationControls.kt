@@ -77,6 +77,7 @@ import build.raft.app.data.VoiceDictationV2Error
 import build.raft.app.data.VoiceDictationV2ErrorCode
 import build.raft.app.data.VoiceDictationV2PermitApi
 import build.raft.app.data.VoiceDictationV2PermitFailure
+import build.raft.app.data.VoiceDictationQuotaWarningLevel
 import build.raft.app.data.VoiceDictationV2Phase
 import build.raft.app.data.VoiceDictationV2Quota
 import build.raft.app.data.VoiceDictationV2State
@@ -113,7 +114,6 @@ import build.raft.designsystem.tokens.RaftStroke
 import build.raft.designsystem.tokens.RaftUiPalette
 import build.raft.realtime.socket.KtorRaftWebSocketConnector
 import build.raft.realtime.socket.createRaftRealtimeHttpClient
-import kotlin.math.ceil
 import kotlin.time.Clock
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -145,13 +145,6 @@ private const val VOICE_DICTATION_HALO_ALPHA_MAX: Float = 0.60f
 
 /** Fixed still halo alpha under reduced motion (matches web HALO_OPACITY_REDUCED_MOTION). */
 private const val VOICE_DICTATION_HALO_ALPHA_REDUCED_MOTION: Float = 0.35f
-
-/** Low-quota warning thresholds (in seconds): remaining > 0 and <= ~10% of limit, clamped to [150 s, 600 s]. */
-private const val VOICE_DICTATION_MIN_LOW_QUOTA_SECONDS: Int = 150
-private const val VOICE_DICTATION_MAX_LOW_QUOTA_SECONDS: Int = 600
-private const val VOICE_DICTATION_CRITICAL_LOW_QUOTA_SECONDS: Int = 120
-private const val VOICE_DICTATION_DEGRADED_FAIL_OPEN_CAP_SECONDS: Int = 180
-private const val VOICE_DICTATION_LOW_QUOTA_FRACTION: Double = 0.10
 
 private const val VOICE_DICTATION_HOLD_CLOCK_TICK_MS: Long = 250L
 private const val VOICE_DICTATION_MAX_RESET_TIMER_MS: Long = 86_400_000L
@@ -215,28 +208,18 @@ internal fun voiceDictationHaloAlpha(
 }
 
 /**
- * Returns true when daily dictation quota is nearly exhausted (remaining > 0 and <= ~10% of limit,
- * clamped to `[150 s, 600 s]`), suppressing degraded fail-open snapshots (`quotaDegraded == true`
- * or `usedSeconds == 0 && remainingSeconds <= 180 && limitSeconds > remainingSeconds`).
+ * Returns true when daily dictation quota warning should be shown, driven strictly by the
+ * server-authoritative `clientPolicy.quotaWarning` (`low` | `critical`, `slock#17593` / `#17604`).
+ * Older servers omitting `clientPolicy` resolve to [VoiceDictationQuotaWarningLevel.None] and
+ * degrade silently to hidden without guessing from client threshold constants.
  */
 internal fun isVoiceDictationV2QuotaLow(
     quota: VoiceDictationV2Quota?,
-    quotaDegraded: Boolean = false,
+    quotaWarning: VoiceDictationQuotaWarningLevel = VoiceDictationQuotaWarningLevel.None,
 ): Boolean {
-    if (quota == null || quotaDegraded) return false
-    val limit = quota.limitSeconds
-    val remaining = quota.remainingSeconds
-    if (limit <= 0 || remaining <= 0) return false
-    if (
-        quota.usedSeconds == 0 &&
-        remaining <= VOICE_DICTATION_DEGRADED_FAIL_OPEN_CAP_SECONDS &&
-        limit > remaining
-    ) {
-        return false
-    }
-    val proportional = ceil(limit * VOICE_DICTATION_LOW_QUOTA_FRACTION).toInt()
-    val threshold = proportional.coerceIn(VOICE_DICTATION_MIN_LOW_QUOTA_SECONDS, VOICE_DICTATION_MAX_LOW_QUOTA_SECONDS)
-    return remaining <= threshold
+    if (quota == null || quota.limitSeconds <= 0 || quota.remainingSeconds <= 0) return false
+    return quotaWarning == VoiceDictationQuotaWarningLevel.Low ||
+        quotaWarning == VoiceDictationQuotaWarningLevel.Critical
 }
 
 /** Returns the banner status for a [VoiceDictationV2Error]: Info for session length limit, Warning otherwise. */
@@ -300,27 +283,49 @@ private object SharedVoiceDictationStreamConnector : VoiceDictationV2StreamConne
  * is currently displayed.
  */
 internal class ThreadVoiceDictationLowQuotaDismissState {
-    private var dismissedResetsAt by mutableStateOf<String?>(null)
-    private var dismissedRemaining by mutableStateOf<Int?>(null)
+    private data class DismissedQuotaWarning(
+        val serverId: String?,
+        val level: VoiceDictationQuotaWarningLevel,
+        val remainingSeconds: Int,
+        val resetsAtIso: String,
+    )
 
-    fun shouldShowLowQuota(state: VoiceDictationV2State): Boolean {
-        if (state.error != null) return false
+    private var dismissed by mutableStateOf<DismissedQuotaWarning?>(null)
+
+    fun shouldShowLowQuota(
+        state: VoiceDictationV2State,
+        serverId: String? = state.owner?.serverId,
+    ): Boolean {
+        if (state.error != null || state.quotaDegraded) return false
         val quota = state.quota ?: return false
-        if (!isVoiceDictationV2QuotaLow(quota = quota, quotaDegraded = state.quotaDegraded)) return false
-        val currentResetsKey = quota.resetsAtIso ?: ""
-        val dismissedForThisWindow =
-            dismissedResetsAt == currentResetsKey &&
-                dismissedRemaining != null &&
-                !(
-                    quota.remainingSeconds <= VOICE_DICTATION_CRITICAL_LOW_QUOTA_SECONDS &&
-                        quota.remainingSeconds < (dismissedRemaining ?: 0)
-                )
-        return !dismissedForThisWindow
+        val warning = state.quotaWarning
+        if (!isVoiceDictationV2QuotaLow(quota = quota, quotaWarning = warning)) return false
+        val currentDismissed = dismissed ?: return true
+        if (currentDismissed.serverId != serverId) return true
+        if (currentDismissed.resetsAtIso != quota.resetsAtIso) return true
+        if (
+            warning == VoiceDictationQuotaWarningLevel.Critical &&
+            (currentDismissed.level != VoiceDictationQuotaWarningLevel.Critical ||
+                quota.remainingSeconds < currentDismissed.remainingSeconds)
+        ) {
+            return true
+        }
+        return false
     }
 
-    fun dismiss(quota: VoiceDictationV2Quota?) {
-        dismissedResetsAt = quota?.resetsAtIso ?: ""
-        dismissedRemaining = quota?.remainingSeconds
+    fun dismiss(
+        state: VoiceDictationV2State,
+        serverId: String? = state.owner?.serverId,
+    ) {
+        val quota = state.quota ?: return
+        if (state.quotaWarning == VoiceDictationQuotaWarningLevel.None) return
+        dismissed =
+            DismissedQuotaWarning(
+                serverId = serverId,
+                level = state.quotaWarning,
+                remainingSeconds = quota.remainingSeconds,
+                resetsAtIso = quota.resetsAtIso,
+            )
     }
 }
 
@@ -625,13 +630,13 @@ internal fun ThreadVoiceDictationNoticeSlot(
     val canShowSurface = host.canShow(composerEditable)
     if (error == null && !canShowSurface) return
 
-    val showLowQuota = host.lowQuotaDismissState.shouldShowLowQuota(state)
+    val showLowQuota = host.lowQuotaDismissState.shouldShowLowQuota(state, serverId = host.serverId)
     ThreadVoiceDictationNotice(
         error = error,
         quota = quota,
         showLowQuota = showLowQuota,
         onDismissError = host.controller::clearError,
-        onDismissLowQuota = { host.lowQuotaDismissState.dismiss(quota) },
+        onDismissLowQuota = { host.lowQuotaDismissState.dismiss(state, serverId = host.serverId) },
         modifier = modifier,
     )
 }
@@ -656,7 +661,7 @@ internal fun ThreadVoiceDictationFeedbackOverlaySlot(
     val privacyMode by RaftTelemetryPrivacy.state.collectAsState()
     if (!host.canShow(composerEditable)) return
 
-    val showLowQuota = host.lowQuotaDismissState.shouldShowLowQuota(state)
+    val showLowQuota = host.lowQuotaDismissState.shouldShowLowQuota(state, serverId = host.serverId)
     val recentFeedbackTarget = state.recentFeedbackTarget
     if (
         !canShowVoiceDictationFeedbackStrip(

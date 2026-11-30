@@ -249,6 +249,7 @@ class VoiceDictationSessionMetricsTest {
                 "first_partial_ms",
                 "finishing_ms",
                 "stream_url_source",
+                "used_fallback",
             ),
             attrs.keys,
         )
@@ -268,8 +269,12 @@ class VoiceDictationSessionMetricsTest {
         assertEquals(890L, attrs["first_partial_ms"]?.jsonPrimitive?.long)
         assertEquals(1_180L, attrs["finishing_ms"]?.jsonPrimitive?.long)
         assertEquals("direct", attrs["stream_url_source"]?.jsonPrimitive?.content)
+        assertEquals("false", attrs["used_fallback"]?.jsonPrimitive?.content)
         assertFalse("error_code" in attrs)
         assertFalse("client_scheme" in attrs)
+
+        val fallbackAttrs = voiceDictationSessionTraceAttrs(fullSummary.copy(usedFallback = true))
+        assertEquals("true", fallbackAttrs["used_fallback"]?.jsonPrimitive?.content)
 
         val accelAttrs = voiceDictationSessionTraceAttrs(fullSummary.copy(streamUrlSource = "accel"))
         assertEquals("accel", accelAttrs["stream_url_source"]?.jsonPrimitive?.content)
@@ -341,6 +346,7 @@ class VoiceDictationSessionMetricsTest {
                 "pre_ready_chunks_queued",
                 "pre_ready_chunks_sent",
                 "stream_url_source",
+                "used_fallback",
                 "error_code",
                 "client_scheme",
             ),

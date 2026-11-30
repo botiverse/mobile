@@ -52,6 +52,7 @@ import build.raft.app.data.RaftAndroidSqlDatabaseContext
 import build.raft.app.data.RaftVoiceDictationAudioRecorder
 import build.raft.app.data.VoiceDictationAudioStartResult
 import build.raft.app.data.VoiceDictationGestureMode
+import build.raft.app.data.VoiceDictationQuotaWarningLevel
 import build.raft.app.data.VOICE_DICTATION_CLOSE_REASON_SUBMIT
 import build.raft.app.data.VOICE_DICTATION_DEFAULT_STOP_POST_ROLL_MS
 import build.raft.app.data.VOICE_DICTATION_HOLD_THRESHOLD_MS
@@ -85,6 +86,7 @@ import build.raft.app.thread.ThreadVoiceDictationErrorTestTag
 import build.raft.app.thread.ThreadVoiceDictationHaloTestTag
 import build.raft.app.thread.ThreadVoiceDictationHoldPillTestTag
 import build.raft.app.thread.ThreadVoiceDictationHost
+import build.raft.app.thread.ThreadVoiceDictationLowQuotaDismissState
 import build.raft.app.thread.ThreadVoiceDictationNotice
 import build.raft.app.thread.ThreadVoiceDictationNoticeSlot
 import build.raft.app.thread.ThreadVoiceDictationToolbarButton
@@ -989,7 +991,7 @@ class ThreadVoiceDictationUiTest {
     @Test
     fun lowQuotaBannerFormatsRoundedMinutesUnderMinuteAndSuppressesDegradedFailOpen() =
         runRobolectricComposeUiTest {
-            // Pure helper & fail-open guard assertions
+            // Pure helper assertions driven strictly by server-authoritative `quotaWarning`
             val degradedQuota =
                 VoiceDictationV2Quota(
                     usedSeconds = 0,
@@ -997,15 +999,23 @@ class ThreadVoiceDictationUiTest {
                     remainingSeconds = 180,
                     resetsAtIso = "2026-11-27T00:00:00Z",
                 )
-            assertFalse(isVoiceDictationV2QuotaLow(degradedQuota, quotaDegraded = true))
+            assertFalse(isVoiceDictationV2QuotaLow(degradedQuota, quotaWarning = VoiceDictationQuotaWarningLevel.None))
             assertFalse(
-                isVoiceDictationV2QuotaLow(degradedQuota, quotaDegraded = false),
-                "fail-open signature (used=0, remaining<=180, limit>remaining) must never warn as low quota",
+                isVoiceDictationV2QuotaLow(
+                    VoiceDictationV2Quota(usedSeconds = 7_200, limitSeconds = 7_200, remainingSeconds = 0, resetsAtIso = "2026-11-27T00:00:00Z"),
+                    quotaWarning = VoiceDictationQuotaWarningLevel.Critical,
+                ),
             )
             assertTrue(
                 isVoiceDictationV2QuotaLow(
                     VoiceDictationV2Quota(usedSeconds = 6_900, limitSeconds = 7_200, remainingSeconds = 300, resetsAtIso = "2026-11-27T00:00:00Z"),
-                    quotaDegraded = false,
+                    quotaWarning = VoiceDictationQuotaWarningLevel.Low,
+                ),
+            )
+            assertTrue(
+                isVoiceDictationV2QuotaLow(
+                    VoiceDictationV2Quota(usedSeconds = 7_100, limitSeconds = 7_200, remainingSeconds = 100, resetsAtIso = "2026-11-27T00:00:00Z"),
+                    quotaWarning = VoiceDictationQuotaWarningLevel.Critical,
                 ),
             )
             assertNull(voiceDictationLowQuotaRemainingMinutes(45))
@@ -1050,7 +1060,7 @@ class ThreadVoiceDictationUiTest {
                             ThreadVoiceDictationNotice(
                                 error = null,
                                 quota = degradedQuota,
-                                showLowQuota = isVoiceDictationV2QuotaLow(degradedQuota, quotaDegraded = false),
+                                showLowQuota = isVoiceDictationV2QuotaLow(degradedQuota, quotaWarning = VoiceDictationQuotaWarningLevel.None),
                                 onDismissError = {},
                                 onDismissLowQuota = {},
                             )
@@ -1065,6 +1075,53 @@ class ThreadVoiceDictationUiTest {
             onNodeWithText("Less than 1 minute of voice dictation left today. Back tomorrow at 00:00.").assertIsDisplayed()
             onNodeWithText("About 3 minutes of voice dictation left today. Back tomorrow at 00:00.").assertDoesNotExist()
         }
+
+    @Test
+    fun lowQuotaDismissStateEscalatesLowToCriticalAndIsolatesByServerAndResetDay() {
+        val dismissState = ThreadVoiceDictationLowQuotaDismissState()
+        val resetDay1 = "2026-11-27T00:00:00Z"
+        val resetDay2 = "2026-11-28T00:00:00Z"
+
+        val noneState =
+            VoiceDictationV2State(
+                quota = VoiceDictationV2Quota(0, 7_200, 180, resetDay1),
+                quotaWarning = VoiceDictationQuotaWarningLevel.None,
+            )
+        assertFalse(dismissState.shouldShowLowQuota(noneState, serverId = "srv-1"))
+
+        val lowState =
+            VoiceDictationV2State(
+                quota = VoiceDictationV2Quota(6_800, 7_200, 400, resetDay1),
+                quotaWarning = VoiceDictationQuotaWarningLevel.Low,
+            )
+        assertTrue(dismissState.shouldShowLowQuota(lowState, serverId = "srv-1"))
+        dismissState.dismiss(lowState, serverId = "srv-1")
+        assertFalse(dismissState.shouldShowLowQuota(lowState, serverId = "srv-1"))
+        // Still hidden at Low on same server + same reset day even if remaining drops slightly.
+        val lowLowerState = lowState.copy(quota = VoiceDictationV2Quota(6_900, 7_200, 300, resetDay1))
+        assertFalse(dismissState.shouldShowLowQuota(lowLowerState, serverId = "srv-1"))
+
+        // Escalating Low -> Critical re-displays immediately.
+        val criticalState =
+            VoiceDictationV2State(
+                quota = VoiceDictationV2Quota(7_110, 7_200, 90, resetDay1),
+                quotaWarning = VoiceDictationQuotaWarningLevel.Critical,
+            )
+        assertTrue(dismissState.shouldShowLowQuota(criticalState, serverId = "srv-1"))
+        dismissState.dismiss(criticalState, serverId = "srv-1")
+        assertFalse(dismissState.shouldShowLowQuota(criticalState, serverId = "srv-1"))
+
+        // Further Critical remaining drop re-displays again.
+        val criticalLowerState = criticalState.copy(quota = VoiceDictationV2Quota(7_150, 7_200, 50, resetDay1))
+        assertTrue(dismissState.shouldShowLowQuota(criticalLowerState, serverId = "srv-1"))
+
+        // Different server is isolated even on the same reset day and Low level.
+        assertTrue(dismissState.shouldShowLowQuota(lowState, serverId = "srv-2"))
+
+        // New UTC reset day re-displays even on the same server and Low level.
+        val nextDayLowState = lowState.copy(quota = VoiceDictationV2Quota(6_800, 7_200, 400, resetDay2))
+        assertTrue(dismissState.shouldShowLowQuota(nextDayLowState, serverId = "srv-1"))
+    }
 
     @Test
     fun holdToTalkPillRendersOnlyWhileHoldingAndReducedMotionHaloUsesFixedValues() =

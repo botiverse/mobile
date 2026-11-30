@@ -129,6 +129,8 @@ data class VoiceDictationSessionSummary(
     val permitMs: Long? = null,
     /** WebSocket handshake duration (`connect` start -> open) in whole ms, omitted if not reached. */
     val wsConnectMs: Long? = null,
+    /** True when the session switched from primary `url` to `fallbackUrl` before `ready`. */
+    val usedFallback: Boolean = false,
 )
 
 /**
@@ -145,6 +147,7 @@ class VoiceDictationSessionMetrics(
     var connectedAtMs: Long? = null
     var firstPartialAtMs: Long? = null
     var streamUrlSource: String? = null
+    var usedFallback: Boolean = false
     var stopRequestedAtMs: Long? = null
         private set
     var stoppedBy: VoiceDictationStopReason? = null
@@ -307,6 +310,7 @@ class VoiceDictationSessionMetrics(
             finishingMs = finishingMs?.coerceAtLeast(0L),
             streamUrlSource = streamUrlSource,
             errorCode = errorCode,
+            usedFallback = usedFallback,
         )
     }
 
@@ -352,6 +356,7 @@ fun voiceDictationSessionTraceAttrs(
         summary.firstPartialMs?.let { put("first_partial_ms", it.coerceAtLeast(0L)) }
         summary.finishingMs?.let { put("finishing_ms", it.coerceAtLeast(0L)) }
         put("stream_url_source", sanitizeVoiceStreamUrlSource(summary.streamUrlSource) ?: VOICE_STREAM_URL_SOURCE_UNKNOWN)
+        put("used_fallback", summary.usedFallback)
         if (summary.stoppedBy == VoiceDictationStopReason.Error) {
             put("error_code", (summary.errorCode ?: VoiceDictationSessionErrorCode.Failed).wire)
         }
