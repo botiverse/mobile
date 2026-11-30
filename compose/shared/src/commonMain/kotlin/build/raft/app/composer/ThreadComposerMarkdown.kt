@@ -93,11 +93,45 @@ internal fun threadComposerMarkdownEdit(
     }
 }
 
+/** The 5 inline format tools that toggle on/off, show pressed state, and have hardware shortcuts (slock #17601, #17609). */
+internal enum class ThreadComposerInlineFormatTool(
+    val id: String,
+    val style: LiveMarkdownInlineStyle,
+    val wrap: ThreadComposerMarkdownTool.Wrap,
+) {
+    Bold(
+        id = "bold",
+        style = LiveMarkdownInlineStyle.Strong,
+        wrap = ThreadComposerMarkdownTool.Wrap(before = "**", after = "**"),
+    ),
+    Italic(
+        id = "italic",
+        style = LiveMarkdownInlineStyle.Emphasis,
+        wrap = ThreadComposerMarkdownTool.Wrap(before = "_", after = "_"),
+    ),
+    Strikethrough(
+        id = "strikethrough",
+        style = LiveMarkdownInlineStyle.Delete,
+        wrap = ThreadComposerMarkdownTool.Wrap(before = "~~", after = "~~"),
+    ),
+    Code(
+        id = "code",
+        style = LiveMarkdownInlineStyle.InlineCode,
+        wrap = ThreadComposerMarkdownTool.Wrap(before = "`", after = "`"),
+    ),
+    Link(
+        id = "link",
+        style = LiveMarkdownInlineStyle.Link,
+        wrap = ThreadComposerMarkdownTool.Wrap(before = "[", after = "](https://)"),
+    ),
+}
+
 internal data class ThreadComposerFormatAction(
     val id: String,
     val labelRes: StringResource,
     val icon: RaftLucideIconName,
     val tool: ThreadComposerMarkdownTool,
+    val inlineTool: ThreadComposerInlineFormatTool? = null,
 )
 
 /**
@@ -110,36 +144,41 @@ internal val ThreadComposerInlineFormatGroups: List<List<ThreadComposerFormatAct
     listOf(
         listOf(
             ThreadComposerFormatAction(
-                id = "bold",
+                id = ThreadComposerInlineFormatTool.Bold.id,
                 labelRes = Res.string.composer_format_bold,
                 icon = RaftLucideIconName.Bold,
-                tool = ThreadComposerMarkdownTool.Wrap(before = "**", after = "**"),
+                tool = ThreadComposerInlineFormatTool.Bold.wrap,
+                inlineTool = ThreadComposerInlineFormatTool.Bold,
             ),
             ThreadComposerFormatAction(
-                id = "italic",
+                id = ThreadComposerInlineFormatTool.Italic.id,
                 labelRes = Res.string.composer_format_italic,
                 icon = RaftLucideIconName.Italic,
-                tool = ThreadComposerMarkdownTool.Wrap(before = "_", after = "_"),
+                tool = ThreadComposerInlineFormatTool.Italic.wrap,
+                inlineTool = ThreadComposerInlineFormatTool.Italic,
             ),
             ThreadComposerFormatAction(
-                id = "strikethrough",
+                id = ThreadComposerInlineFormatTool.Strikethrough.id,
                 labelRes = Res.string.composer_format_strikethrough,
                 icon = RaftLucideIconName.Strikethrough,
-                tool = ThreadComposerMarkdownTool.Wrap(before = "~~", after = "~~"),
+                tool = ThreadComposerInlineFormatTool.Strikethrough.wrap,
+                inlineTool = ThreadComposerInlineFormatTool.Strikethrough,
             ),
         ),
         listOf(
             ThreadComposerFormatAction(
-                id = "code",
+                id = ThreadComposerInlineFormatTool.Code.id,
                 labelRes = Res.string.composer_format_code,
                 icon = RaftLucideIconName.Code,
-                tool = ThreadComposerMarkdownTool.Wrap(before = "`", after = "`"),
+                tool = ThreadComposerInlineFormatTool.Code.wrap,
+                inlineTool = ThreadComposerInlineFormatTool.Code,
             ),
             ThreadComposerFormatAction(
-                id = "link",
+                id = ThreadComposerInlineFormatTool.Link.id,
                 labelRes = Res.string.composer_format_link,
                 icon = RaftLucideIconName.Link,
-                tool = ThreadComposerMarkdownTool.Wrap(before = "[", after = "](https://)"),
+                tool = ThreadComposerInlineFormatTool.Link.wrap,
+                inlineTool = ThreadComposerInlineFormatTool.Link,
             ),
         ),
     )

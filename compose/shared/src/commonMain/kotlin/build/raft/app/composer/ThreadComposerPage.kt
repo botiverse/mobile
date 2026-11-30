@@ -109,6 +109,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -1050,6 +1051,39 @@ internal class ThreadComposerEditorOwner(
         val snapshot = currentSnapshot()
         lastObservedSnapshot = snapshot
         if (publishAsSynced) {
+            lastPublishedText = snapshot.text
+        }
+        return true
+    }
+
+    /**
+     * Minimal-range programmatic edit (for format toggle & shortcuts, preserving a single undo step)
+     * or selection-only caret move when [replaceStart] == [replaceEnd] and [replacement] is empty.
+     */
+    fun applyProgrammaticRangeEdit(
+        sourceSessionId: Long,
+        replaceStart: Int,
+        replaceEnd: Int,
+        replacement: String,
+        cursor: Int,
+        selectionEnd: Int = cursor,
+        publishAsSynced: Boolean = true,
+    ): Boolean {
+        if (!isActiveSession(sourceSessionId)) return false
+        val textMutates = replaceStart != replaceEnd || replacement.isNotEmpty()
+        textFieldState.edit {
+            if (textMutates) {
+                val safeStart = replaceStart.coerceIn(0, length)
+                val safeEnd = replaceEnd.coerceIn(safeStart, length)
+                replace(safeStart, safeEnd, replacement)
+            }
+            val clampedStart = cursor.coerceIn(0, length)
+            val clampedEnd = selectionEnd.coerceIn(clampedStart, length)
+            selection = TextRange(clampedStart, clampedEnd)
+        }
+        val snapshot = currentSnapshot()
+        lastObservedSnapshot = snapshot
+        if (textMutates && publishAsSynced) {
             lastPublishedText = snapshot.text
         }
         return true
@@ -3428,27 +3462,31 @@ private fun ThreadComposerContentLeafBody(
         return true
     }
 
-    fun applyMarkdownFormat(tool: ThreadComposerMarkdownTool) {
+    fun applyMarkdownEdit(edit: ThreadComposerMarkdownEdit) {
         if (!composerEnabled) return
         val segmentedNow = quoteController.isSegmented
-        val liveState =
-            if (segmentedNow) {
-                quoteController.activeTextFieldState() ?: return
-            } else {
-                editorOwner.textFieldState
-            }
-        val liveText = liveState.text.toString()
-        val liveSelStart = minOf(liveState.selection.start, liveState.selection.end).coerceIn(0, liveText.length)
-        val liveSelEnd = maxOf(liveState.selection.start, liveState.selection.end).coerceIn(liveSelStart, liveText.length)
-        val edit = threadComposerMarkdownEdit(liveText, liveSelStart, liveSelEnd, tool)
-        currentVoiceDictationHost?.controller?.onUserEditedComposer(null)
+        val selectionOnly = edit.start == edit.end && edit.text.isEmpty()
+        if (!selectionOnly) {
+            currentVoiceDictationHost?.controller?.onUserEditedComposer(null)
+        }
         if (segmentedNow) {
             val serialized =
-                quoteController.replaceActiveTextBlock(
-                    nextText = edit.nextValue,
+                quoteController.editActiveTextBlockRange(
+                    replaceStart = edit.start,
+                    replaceEnd = edit.end,
+                    replacement = edit.text,
                     nextCursor = edit.selectionStart,
                     nextSelectionEnd = edit.selectionEnd,
                 )
+            if (selectionOnly) {
+                suggestionSelectionDispatcher.updateDraft(
+                    text = edit.nextValue,
+                    selectionStart = edit.selectionStart,
+                    selectionEnd = edit.selectionEnd,
+                )
+                return
+            }
+            if (serialized == null) return
             if (!editorOwner.applyProgrammaticText(editorOwner.editorSessionId, serialized, cursor = serialized.length, publishAsSynced = true)) {
                 return
             }
@@ -3461,9 +3499,11 @@ private fun ThreadComposerContentLeafBody(
             return
         }
         if (
-            !editorOwner.applyProgrammaticText(
+            !editorOwner.applyProgrammaticRangeEdit(
                 sourceSessionId = editorOwner.editorSessionId,
-                nextText = edit.nextValue,
+                replaceStart = edit.start,
+                replaceEnd = edit.end,
+                replacement = edit.text,
                 cursor = edit.selectionStart,
                 selectionEnd = edit.selectionEnd,
                 publishAsSynced = true,
@@ -3476,8 +3516,40 @@ private fun ThreadComposerContentLeafBody(
             selectionStart = edit.selectionStart,
             selectionEnd = edit.selectionEnd,
         )
-        emitChange(nextText = edit.nextValue)
+        if (!selectionOnly) {
+            emitChange(nextText = edit.nextValue)
+        }
         runCatching { composerFocusRequester.requestFocus() }
+    }
+
+    fun applyMarkdownFormat(tool: ThreadComposerMarkdownTool) {
+        if (!composerEnabled) return
+        val liveState =
+            if (quoteController.isSegmented) {
+                quoteController.activeTextFieldState() ?: return
+            } else {
+                editorOwner.textFieldState
+            }
+        val liveText = liveState.text.toString()
+        val liveSelStart = minOf(liveState.selection.start, liveState.selection.end).coerceIn(0, liveText.length)
+        val liveSelEnd = maxOf(liveState.selection.start, liveState.selection.end).coerceIn(liveSelStart, liveText.length)
+        val edit = threadComposerMarkdownEdit(liveText, liveSelStart, liveSelEnd, tool)
+        applyMarkdownEdit(edit)
+    }
+
+    fun toggleInlineMarkdownFormat(tool: ThreadComposerInlineFormatTool) {
+        if (!composerEnabled) return
+        val liveState =
+            if (quoteController.isSegmented) {
+                quoteController.activeTextFieldState() ?: return
+            } else {
+                editorOwner.textFieldState
+            }
+        val liveText = liveState.text.toString()
+        val liveSelStart = minOf(liveState.selection.start, liveState.selection.end).coerceIn(0, liveText.length)
+        val liveSelEnd = maxOf(liveState.selection.start, liveState.selection.end).coerceIn(liveSelStart, liveText.length)
+        val edit = threadComposerFormatToggleEdit(liveText, liveSelStart, liveSelEnd, tool) ?: return
+        applyMarkdownEdit(edit)
     }
 
     // Read by the mention effect after it waited out a composition: the field's live TextFieldState
@@ -3741,6 +3813,13 @@ private fun ThreadComposerContentLeafBody(
     // only while this composer's list is on screen, read when the key arrives. Enter and Tab go
     // through the row's own click, so they insert exactly what a click inserts, never send.
     val suggestionKeyPresses = remember(state.instanceId) { ThreadComposerSuggestionKeyPresses() }
+    val shortcutsUseCommand = remember { raftPlatformShortcutsUseCommand() }
+    val formatShortcutPresses = remember(state.instanceId) { ThreadComposerFormatShortcutPresses() }
+    LaunchedEffect(composerEnabled, focused) {
+        if (!composerEnabled || !focused) {
+            formatShortcutPresses.clear()
+        }
+    }
     fun handleSuggestionKeyDown(key: Key, shift: Boolean): Boolean {
         val shown = suggestionPortal?.presentation?.takeIf { it.owner === suggestionPortalOwner }
         if (shown != null) {
@@ -4048,10 +4127,27 @@ private fun ThreadComposerContentLeafBody(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (composerExpanded) {
+                        val activeInlineFormats by
+                            remember(isSegmentedQuoteComposer, quoteController, editorOwner) {
+                                derivedStateOf {
+                                    val live =
+                                        if (isSegmentedQuoteComposer) {
+                                            quoteController.activeTextFieldState() ?: editorOwner.textFieldState
+                                        } else {
+                                            editorOwner.textFieldState
+                                        }
+                                    val text = live.text.toString()
+                                    val sel = live.selection
+                                    threadComposerActiveFormats(text, sel.start, sel.end)
+                                }
+                            }
                         ThreadComposerFormatBar(
                             enabled = composerEnabled,
                             hardwareKeyboardConnected = hardwareKeyboardConnected,
+                            shortcutsUseCommand = shortcutsUseCommand,
+                            activeFormats = activeInlineFormats,
                             editorFocusRequester = composerFocusRequester,
+                            onToggleInlineFormat = ::toggleInlineMarkdownFormat,
                             onApplyFormat = ::applyMarkdownFormat,
                             onCollapse = {
                                 expandState?.collapse()
@@ -4128,6 +4224,9 @@ private fun ThreadComposerContentLeafBody(
                                 inputTransformation = imagePasteInputTransformation,
                                 suggestionKeyPresses = suggestionKeyPresses,
                                 onSuggestionKeyDown = { key, shift -> handleSuggestionKeyDown(key, shift) },
+                                shortcutsUseCommand = shortcutsUseCommand,
+                                formatShortcutPresses = formatShortcutPresses,
+                                onToggleInlineFormat = ::toggleInlineMarkdownFormat,
                                 onKeyboardHeightChange = { heightDp ->
                                     val nextInset =
                                         dispatchThreadComposerHostKeyboardInset(
@@ -4359,6 +4458,13 @@ private fun ThreadComposerContentLeafBody(
                                 .threadComposerPasteAttachments {
                                     onEvent(ThreadComposerPasteAttachmentsAction, null, null, null)
                                 }
+                                .threadComposerFormatShortcuts(
+                                    enabled = composerEnabled,
+                                    apple = shortcutsUseCommand,
+                                    isComposing = { fieldState.composition != null },
+                                    presses = formatShortcutPresses,
+                                    onToggleFormat = ::toggleInlineMarkdownFormat,
+                                )
                                 // The open list's keys, ahead of the editor behaviour TextField
                                 // chains after this modifier (the hardware-Enter send among it).
                                 .threadComposerSuggestionKeys(suggestionKeyPresses) { key, shift ->

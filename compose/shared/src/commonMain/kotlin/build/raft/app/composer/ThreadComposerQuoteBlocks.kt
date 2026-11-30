@@ -88,6 +88,9 @@ internal fun ThreadComposerQuoteBlocks(
     inputTransformation: InputTransformation? = null,
     suggestionKeyPresses: ThreadComposerSuggestionKeyPresses,
     onSuggestionKeyDown: (Key, Boolean) -> Boolean,
+    shortcutsUseCommand: Boolean = false,
+    formatShortcutPresses: ThreadComposerFormatShortcutPresses? = null,
+    onToggleInlineFormat: ((ThreadComposerInlineFormatTool) -> Unit)? = null,
     onKeyboardHeightChange: (Float) -> Unit,
     onActiveTextChange: (blockId: String, state: TextFieldState, serialized: String) -> Unit,
     onActiveFocus: (blockId: String) -> Unit,
@@ -251,6 +254,9 @@ internal fun ThreadComposerQuoteBlocks(
                             voiceDictationHost = if (block.id == voiceDictationTargetBlockId) voiceDictationHost else null,
                             suggestionKeyPresses = suggestionKeyPresses,
                             onSuggestionKeyDown = onSuggestionKeyDown,
+                            shortcutsUseCommand = shortcutsUseCommand,
+                            formatShortcutPresses = formatShortcutPresses,
+                            onToggleInlineFormat = onToggleInlineFormat,
                             onKeyboardHeightChange = onKeyboardHeightChange,
                             onPasteAttachments = onPasteAttachments,
                             onTextChange = { nextText ->
@@ -389,6 +395,9 @@ private fun ComposerSegmentedTextBlockRow(
     voiceDictationHost: ThreadVoiceDictationHost?,
     suggestionKeyPresses: ThreadComposerSuggestionKeyPresses,
     onSuggestionKeyDown: (Key, Boolean) -> Boolean,
+    shortcutsUseCommand: Boolean = false,
+    formatShortcutPresses: ThreadComposerFormatShortcutPresses? = null,
+    onToggleInlineFormat: ((ThreadComposerInlineFormatTool) -> Unit)? = null,
     onKeyboardHeightChange: (Float) -> Unit,
     onPasteAttachments: () -> Unit,
     onTextChange: (String) -> Unit,
@@ -472,6 +481,19 @@ private fun ComposerSegmentedTextBlockRow(
                         }
                     }
                     .threadComposerPasteAttachments(onPasteAttachments)
+                    .then(
+                        if (formatShortcutPresses != null && onToggleInlineFormat != null) {
+                            Modifier.threadComposerFormatShortcuts(
+                                enabled = composerEnabled,
+                                apple = shortcutsUseCommand,
+                                isComposing = { fieldState.composition != null },
+                                presses = formatShortcutPresses,
+                                onToggleFormat = onToggleInlineFormat,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
                     .threadComposerSuggestionKeys(suggestionKeyPresses) { key, shift ->
                         onSuggestionKeyDown(key, shift)
                     }

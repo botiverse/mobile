@@ -107,6 +107,28 @@ internal fun threadComposerLiveMarkdownSpans(
     return spans.sortedWith(compareBy<LiveMarkdownSpan> { it.from }.thenByDescending { it.to })
 }
 
+/**
+ * Extracts inline live-preview spans from the children of [parent] (e.g. a GFM table cell whose
+ * parent table is skipped by [threadComposerLiveMarkdownSpans] for drawing, but whose inline spans
+ * still participate in format toggling, botiverse/slock #17609).
+ */
+internal fun collectComposerLiveMarkdownChildSpans(
+    source: String,
+    parent: ASTNode,
+    spans: MutableList<LiveMarkdownSpan>,
+) {
+    parent.children.forEach { child ->
+        visitLiveMarkdownNode(
+            source = source,
+            node = child,
+            listContext = null,
+            inQuote = false,
+            listItemIndex = 0,
+            spans = spans,
+        )
+    }
+}
+
 private fun visitLiveMarkdownNode(
     source: String,
     node: ASTNode,

@@ -13,6 +13,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -188,7 +190,25 @@ class ThreadComposerExpandUiTest {
             onNodeWithContentDescription("Bold").assertExists().performClick()
             waitForIdle()
             assertEquals("- hello****", events.valueOf("change"))
+            onNodeWithTag(threadComposerFormatToolTestTag("bold"), useUnmergedTree = true).assertIsOn()
             editor.assertIsFocused()
+
+            // Second press toggles Bold back off and clears the pressed state.
+            onNodeWithContentDescription("Bold").performClick()
+            waitForIdle()
+            assertEquals("- hello", events.valueOf("change"))
+            onNodeWithTag(threadComposerFormatToolTestTag("bold"), useUnmergedTree = true).assertIsOff()
+            editor.assertIsFocused()
+
+            // Hardware shortcut Ctrl+I at word end uses `*` (since `_` cannot open/close next to a word char) and toggles back off.
+            editor.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.I) } }
+            waitForIdle()
+            assertEquals("- hello**", events.valueOf("change"))
+            onNodeWithTag(threadComposerFormatToolTestTag("italic"), useUnmergedTree = true).assertIsOn()
+            editor.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.I) } }
+            waitForIdle()
+            assertEquals("- hello", events.valueOf("change"))
+            onNodeWithTag(threadComposerFormatToolTestTag("italic"), useUnmergedTree = true).assertIsOff()
         }
 
     @Test
