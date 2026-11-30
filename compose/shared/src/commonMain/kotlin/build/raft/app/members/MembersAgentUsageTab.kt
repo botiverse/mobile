@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftContentLucideIcon
 import build.raft.app.RaftLucideIcon
@@ -172,6 +173,7 @@ internal fun MembersAgentUsageTab(
     timeContext: RaftTimeContext,
     onOpenComputer: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    bottomSafeArea: Dp = 0.dp,
     nowMillisProvider: () -> Long = ::defaultNowMillis,
     state: MembersAgentUsageTabState = remember(agentId.value, serverId?.value) { MembersAgentUsageTabState() },
 ) {
@@ -252,6 +254,7 @@ internal fun MembersAgentUsageTab(
                 state.attempt += 1
             },
             onOpenComputer = onOpenComputer,
+            bottomSafeArea = bottomSafeArea,
             modifier = modifier,
         )
     }
@@ -270,6 +273,7 @@ internal fun MembersAgentUsageTabBody(
     onRetry: () -> Unit,
     onOpenComputer: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    bottomSafeArea: Dp = 0.dp,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -450,7 +454,7 @@ internal fun MembersAgentUsageTabBody(
                     AgentUsageModelsSection(figures = summary.figures)
                 }
 
-                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(24.dp + bottomSafeArea.coerceAtLeast(0.dp)))
             }
         }
     }

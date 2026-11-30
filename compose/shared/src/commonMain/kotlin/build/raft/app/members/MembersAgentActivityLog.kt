@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -21,6 +22,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.ui.NestedScrollMode
 import build.raft.app.compat.ui.nestedScroll
@@ -108,6 +110,7 @@ internal fun <T> MembersAgentActivityLogList(
     followLatest: Boolean,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
+    bottomSafeArea: Dp = 0.dp,
     listState: LazyListState = rememberLazyListState(initialFirstVisibleItemIndex = membersAgentActivityInitialFirstVisibleIndex(rows.size)),
     row: @Composable (index: Int, item: T) -> Unit,
 ) {
@@ -145,7 +148,11 @@ internal fun <T> MembersAgentActivityLogList(
         if (followLatest && !tail.following && rows.isNotEmpty()) {
             val scope = rememberCoroutineScope()
             RaftMessageListJumpControls(
-                modifier = Modifier.align(Alignment.BottomCenter).raftNativeDispatchCapture(),
+                modifier =
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = bottomSafeArea.coerceAtLeast(0.dp))
+                        .raftNativeDispatchCapture(),
             ) {
                 RaftMessageListJumpPill(
                     text = when {
@@ -168,7 +175,8 @@ internal fun <T> MembersAgentActivityLogList(
 private fun LazyListState.isMembersActivityLogAtBottom(): Boolean {
     val lastIndex = layoutInfo.totalItemsCount - 1
     if (lastIndex <= 0 || !canScrollForward) return true
+    val visibleBottom = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
     return layoutInfo.visibleItemsInfo.any { item ->
-        item.index == lastIndex && item.offset + item.size <= layoutInfo.viewportEndOffset + 4
+        item.index == lastIndex && item.offset + item.size <= visibleBottom + 4
     }
 }

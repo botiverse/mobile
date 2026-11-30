@@ -96,7 +96,9 @@ import build.raft.app.memberDetailIdentity
 import build.raft.app.memberDetailIdentityFromWire
 import build.raft.app.memberKindWireValue
 import build.raft.app.members.iconName
+import build.raft.app.settings.LocalRaftPhoneTabRootBottomInset
 import build.raft.app.settings.toSaveRequest
+import build.raft.app.shell.raftBottomSafeAreaPadding
 import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.mergedSharedConversationDirectoryState
 import build.raft.app.data.RealChannelRepository
@@ -463,6 +465,7 @@ internal fun MemberDetailPageContent(
 ) {
     val pager = LocalActivity.current.getPager() as Pager
     val bridge = Utils.bridgeModule(pager.pagerId)
+    val bottomSafeArea = LocalRaftPhoneTabRootBottomInset.current ?: raftBottomSafeAreaPadding()
     val errorStrings = localizedErrorPresentationStrings()
     val linkNavigator = rememberRaftLinkNavigator(pager, bridge)
     val memberIdCopied = stringResource(Res.string.member_notice_member_id_copied)
@@ -1675,6 +1678,7 @@ internal fun MemberDetailPageContent(
                         timeContext = timeContext,
                         presentation = MembersAgentDetailPresentation(
                             pageVisibleTick = pageVisibleTick,
+                            bottomSafeArea = bottomSafeArea,
                             // A Members row's Edit agent (only where the reader may see the private tabs).
                             openRuntimeEditor = payload.openRuntimeEditor && current.accessMode.allowsPrivateAgentSurfaces,
                             initialAgentTab =
@@ -2032,6 +2036,7 @@ internal fun MemberDetailPageContent(
                     timeContext = timeContext,
                     presentation = MembersAgentDetailPresentation(
                         pageVisibleTick = pageVisibleTick,
+                        bottomSafeArea = bottomSafeArea,
                         initialAgentTab = initialAgentTab,
                         agentPanelTabOrder = payload.agentPanelTabOrder
                     ),

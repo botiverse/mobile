@@ -110,6 +110,8 @@ internal fun MembersAgentActivityTab(
     subagentStop: MembersAgentSubagentStop? = null,
     /** Worker v1 (`worker_v1` on for a Computer agent): renames the segment to Workers and lists live Workers first. */
     workers: MembersAgentWorkersBinding? = null,
+    /** Bottom system/tab-bar safe area so jump pills and scroll lists clear Android 3-button nav & iOS home indicator. */
+    bottomSafeArea: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
     val copySucceeded =
         diagnosticActionState?.actionKey == "copy" && diagnosticActionState.successLabel != null
@@ -320,6 +322,7 @@ internal fun MembersAgentActivityTab(
                             onOpenComputer = onOpenComputer,
                             onOpenUrl = onOpenUrl,
                             onOpenMessage = { channelId, messageId -> onOpenMessage(channelId, messageId.value) },
+                            bottomSafeArea = bottomSafeArea,
                             modifier = Modifier.fillMaxWidth().weight(1f)
                         )
                     }
@@ -332,6 +335,7 @@ internal fun MembersAgentActivityTab(
                             stop = subagentStop,
                             onBack = { openSubagentKey = null },
                             horizontalInset = MembersPageInset,
+                            bottomSafeArea = bottomSafeArea,
                             modifier = contentModifier,
                         ) { _, entry, last ->
                             MembersAgentActivityRow(entry, timeContext, onOpenUrl, last = last)
@@ -355,6 +359,7 @@ internal fun MembersAgentActivityTab(
                             onRefresh = { workers.onTimelineIntent?.invoke(AgentWorkerTimelineIntent.Refresh) },
                             onWorkersIntent = workers.onIntent,
                             onOpenMessage = { messageId -> workers.onOpenTimelineMessage?.invoke(messageId) },
+                            bottomSafeArea = bottomSafeArea,
                             modifier = contentModifier,
                         )
                     } else if (workers != null) {
@@ -364,7 +369,7 @@ internal fun MembersAgentActivityTab(
                             groups = subagents,
                             timeContext = timeContext,
                             onOpenSubagent = { openSubagentKey = it },
-                            contentPadding = PaddingValues(start = MembersPageInset, end = MembersPageInset, bottom = RaftAppSpacing.Md),
+                            contentPadding = PaddingValues(start = MembersPageInset, end = MembersPageInset, bottom = RaftAppSpacing.Md + bottomSafeArea),
                             modifier = contentModifier,
                         )
                     } else {
@@ -372,7 +377,7 @@ internal fun MembersAgentActivityTab(
                             groups = subagents,
                             timeContext = timeContext,
                             onOpen = { openSubagentKey = it },
-                            contentPadding = PaddingValues(start = MembersPageInset, end = MembersPageInset, bottom = RaftAppSpacing.Md),
+                            contentPadding = PaddingValues(start = MembersPageInset, end = MembersPageInset, bottom = RaftAppSpacing.Md + bottomSafeArea),
                             modifier = contentModifier,
                         )
                     }
@@ -386,6 +391,7 @@ internal fun MembersAgentActivityTab(
                         timeContext = timeContext,
                         onOpenUrl = onOpenUrl,
                         subagentLink = subagentLink,
+                        bottomSafeArea = bottomSafeArea,
                     )
             }
         }
@@ -402,6 +408,7 @@ private fun ColumnScope.MembersAgentActivityRawLog(
     timeContext: RaftTimeContext,
     onOpenUrl: (String) -> Unit,
     subagentLink: MembersAgentActivitySubagentLink?,
+    bottomSafeArea: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
     val errorStrings = localizedErrorPresentationStrings()
     val rows =
@@ -448,8 +455,15 @@ private fun ColumnScope.MembersAgentActivityRawLog(
             rowKey = { it.activityTimelineKey() },
             resetKey = resetKey,
             followLatest = autoScrollToLatest,
-            // Web: the log's `py-3` plus each entry's `py-1.5` above the first and under the last.
-            contentPadding = PaddingValues(horizontal = MembersPageInset, vertical = MembersActivityLogPaddingY),
+            // Web: the log's `py-3` plus each entry's `py-1.5` above the first and under the last,
+            // plus the system bottom safe area so the newest row clears Android 3-button nav & iOS home indicator.
+            contentPadding = PaddingValues(
+                start = MembersPageInset,
+                top = MembersActivityLogPaddingY,
+                end = MembersPageInset,
+                bottom = MembersActivityLogPaddingY + bottomSafeArea,
+            ),
+            bottomSafeArea = bottomSafeArea,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
