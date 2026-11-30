@@ -217,6 +217,12 @@ object RaftFitToolbarDefaults {
     /** A field's room besides its placeholder: 13.5dp edges (inside the 1.5dp border), the 18dp icon and 8dp after it. */
     internal val SearchChrome: Dp = 13.5.dp + 18.dp + 8.dp + 13.5.dp
 
+    /** A picker given way to its icon: raft-ui FitToolbar `data-fit-label:px-2`. */
+    internal val IconPickerPadding: Dp = 8.dp
+
+    /** A filter given way to its icon: raft-ui FitToolbar `data-fit-label:gap-1` (icon to chevron). */
+    internal val IconFilterGap: Dp = 4.dp
+
     /** raft-ui ButtonSplitMenu `md`: `w-7`. */
     internal val SplitMenuWidth: Dp = 28.dp
 }
@@ -367,12 +373,12 @@ fun RaftFitToolbar(
                     ),
                 display =
                     group(
-                        display.mapIndexed { i, c -> natural("measure-display-$i") { RaftFitToolbarPicker(c, false, controlHeight) } } +
+                        display.mapIndexed { i, c -> natural("measure-display-$i") { RaftFitToolbarPicker(c, false, controlHeight, display = true) } } +
                             listOfNotNull(viewWidths?.first),
                     ),
                 displayIcons =
                     group(
-                        display.mapIndexed { i, c -> natural("measure-display-icon-$i") { RaftFitToolbarPicker(c, true, controlHeight) } } +
+                        display.mapIndexed { i, c -> natural("measure-display-icon-$i") { RaftFitToolbarPicker(c, true, controlHeight, display = true) } } +
                             listOfNotNull(viewWidths?.second),
                     ),
                 secondary = group(secondary.mapIndexed { i, a -> natural("measure-secondary-$i") { RaftFitToolbarActionButton(a, false) } }),
@@ -441,7 +447,7 @@ fun RaftFitToolbar(
             }
         } else {
             display.forEach { choice ->
-                parts += RaftFitPart(shown("display-${choice.key}") { RaftFitToolbarPicker(choice, forms.displayIcons, controlHeight) })
+                parts += RaftFitPart(shown("display-${choice.key}") { RaftFitToolbarPicker(choice, forms.displayIcons, controlHeight, display = true) })
             }
             if (view != null) {
                 parts += RaftFitPart(shown("view") { RaftFitToolbarViewSwitch(view, forms.displayIcons) })
@@ -676,10 +682,19 @@ private fun RaftFitToolbarSearchField(
 /**
  * A filter or display control (web FitToolbarPicker on a Select): the trigger and its menu of
  * options; with [withPopup] (a filter the toolbar shows, not one it measures) the page's own
- * [RaftFitToolbarChoice.popup] next to the trigger.
+ * [RaftFitToolbarChoice.popup] next to the trigger. Given way to its icon it is raft-ui's
+ * `data-fit-label:gap-1 data-fit-label:px-2`: 8dp ends, and 4dp between the icon and the
+ * chevron of a filter (PickerTriggerButton); a [display] control's SelectTrigger keeps its
+ * own 6dp (web Tasks page: filters 48px, Sort 50px).
  */
 @Composable
-private fun RaftFitToolbarPicker(choice: RaftFitToolbarChoice, iconsOnly: Boolean, controlHeight: Dp, withPopup: Boolean = false) {
+private fun RaftFitToolbarPicker(
+    choice: RaftFitToolbarChoice,
+    iconsOnly: Boolean,
+    controlHeight: Dp,
+    withPopup: Boolean = false,
+    display: Boolean = false,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         val trigger: @Composable () -> Unit = {
@@ -694,6 +709,8 @@ private fun RaftFitToolbarPicker(choice: RaftFitToolbarChoice, iconsOnly: Boolea
                         .raftFitTag(choice.testTag),
                 hasValue = choice.applied,
                 leadingIcon = choice.icon,
+                horizontalPadding = if (iconsOnly) RaftFitToolbarDefaults.IconPickerPadding else RaftPickerTriggerSize.Default.horizontalPadding,
+                contentGap = if (iconsOnly && !display) RaftFitToolbarDefaults.IconFilterGap else 6.dp,
             )
         }
         if (iconsOnly) RaftTooltip(choice.contentDescription) { trigger() } else trigger()

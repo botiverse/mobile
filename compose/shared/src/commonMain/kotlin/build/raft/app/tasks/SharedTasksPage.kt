@@ -151,6 +151,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.rotate
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
+import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.RaftTheme
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
@@ -454,13 +455,15 @@ internal fun SharedTasksPanel(
 private fun SharedTasksHeader(
     subtitle: String? = null,
     refreshing: Boolean = false,
-    startPadding: Dp = RaftMainTabHeaderStartPadding
+    startPadding: Dp = RaftMainTabHeaderStartPadding,
+    countSubtitle: Boolean = false,
 ) {
     RaftMainTabPageHeader(
         title = stringResource(Res.string.tasks_title),
         subtitle = subtitle ?: stringResource(Res.string.tasks_header_channel_tasks),
         refreshing = refreshing,
-        contentStartPadding = startPadding
+        contentStartPadding = startPadding,
+        inlineSubtitleStyle = if (countSubtitle) RaftTheme.typography.monoMeta else RaftType.Caption,
     )
 }
 
@@ -1166,6 +1169,8 @@ private fun SharedTasksLoadedBodyContent(
 
     // artin task #22: a pulled refresh shows the pull indicator only, not the header spinner too.
     val tasksPullState = rememberRaftStorePullRefreshState()
+    // The head's meta sits beside the title on a wide window (RaftTopPageHeader `subtitleInline`).
+    val wideCountHead = RaftTheme.scale == RaftScale.Wide
     Column(modifier = Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)) {
         if (showHeader) {
             SharedTasksHeader(
@@ -1174,7 +1179,10 @@ private fun SharedTasksLoadedBodyContent(
                         // Web TasksPage head: the view's count, "N / total" when narrowed. Under the
                         // title it is named as tasks, so it reads as a count (artin 11-22: a bare
                         // "111" under "Tasks" said nothing; the web's narrow head has the same line).
-                        queryState.headNumber()?.let { stringResource(Res.string.tasks_header_view_count, it) }.orEmpty()
+                        // Beside the title (wide) it is the web's bare number in mono-meta ("Tasks 3").
+                        queryState.headNumber()?.let { number ->
+                            if (wideCountHead) number else stringResource(Res.string.tasks_header_view_count, number)
+                        }.orEmpty()
                     } else {
                         localizedTasksHeaderSubtitle(
                             totalTasks = content.tasks.size,
@@ -1182,6 +1190,7 @@ private fun SharedTasksLoadedBodyContent(
                         )
                     },
                 refreshing = tasksPullState.headerRefreshing(state.refreshing),
+                countSubtitle = queryState != null && wideCountHead,
                 // Web TasksPage: head and toolbar in `px-4 @min-md/tasks:px-(--surface-inset)`.
                 startPadding = if (showChannelFilter && !narrowContainer) surfaceInset else RaftMainTabHeaderStartPadding
             )
@@ -2734,7 +2743,8 @@ private fun SharedTasksQueryList(
             )
         else -> {
             val sectioned = state.query.scope == TasksPageScope.Mine
-            val sectionGap = RaftTheme.sizes.sectionGap
+            // Web `TasksListView` Mine: its sections `gap-9` apart, at every width.
+            val sectionGap = 36.dp
             LazyColumn(
                 state = listState,
                 // Web `TasksListView` + `COMPACT_LIST_PAGE`: grouped compact rows inset from the safe area.

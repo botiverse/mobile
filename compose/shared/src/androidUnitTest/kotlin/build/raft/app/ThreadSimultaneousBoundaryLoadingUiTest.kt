@@ -533,7 +533,7 @@ class ThreadSimultaneousBoundaryLoadingUiTest {
         const val LoadingNewer = "Loading new messages…"
         const val RetryOlder = "Retry older messages"
         const val RetryNewer = "Retry new messages"
-        const val BeginningOfConversation = "Beginning of conversation"
+        const val BeginningOfConversation = "Beginning of messages"
         const val OfflineOlderUnavailable = "Older messages are not available offline"
 
         fun message(seq: Int, body: String) =

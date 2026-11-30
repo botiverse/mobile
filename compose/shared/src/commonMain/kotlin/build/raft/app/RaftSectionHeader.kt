@@ -210,6 +210,9 @@ internal fun RaftTopPageHeader(
     // first (`md:shrink-1000`). The wide layout's column heads (raft-design desktop-density rule 2:
     // "by touch from 768px a head is one line too").
     subtitleInline: Boolean = RaftTheme.scale == RaftScale.Wide,
+    // The inline [subtitle]'s style when it is not raft-ui PanelMeta's caption: a bare count
+    // (web Tasks page head: `text-mono-meta text-foreground-hint` beside the title).
+    inlineSubtitleStyle: TextStyle = RaftType.Caption,
     // Long-press copy (raftCopyable) of the title when it is an identifier (a file name).
     titleCopyText: String? = null,
     // PROTOTYPE (native nav bar): what a host-drawn UINavigationBar shows for this head.
@@ -363,7 +366,7 @@ internal fun RaftTopPageHeader(
                             text = shownSubtitle,
                             modifier = Modifier.raftSlot("panel-meta").weight(1f).alignByBaseline(),
                             // raft-ui PanelMeta: font-sans text-caption (12/16 500).
-                            style = RaftType.Caption,
+                            style = inlineSubtitleStyle,
                             color = RaftColor.ForegroundHint,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -690,6 +693,7 @@ internal fun RaftMainTabPageHeader(
     leadingContent: (@Composable BoxScope.() -> Unit)? = null,
     // PROTOTYPE (native nav bar): a title tap on the host bar (the head's own modifier click).
     nativeOnTitleClick: (() -> Unit)? = null,
+    inlineSubtitleStyle: TextStyle = RaftType.Caption,
 ) {
     // Wide main tabs sit under the wide top bar / beside the rail on the canvas surface (matching
     // Activity, Artifacts, Members and Computers); only phone top-level tabs wear the yellow Frame band.
@@ -706,6 +710,7 @@ internal fun RaftMainTabPageHeader(
         refreshing = refreshing,
         leadingContent = leadingContent,
         nativeOnTitleClick = nativeOnTitleClick,
+        inlineSubtitleStyle = inlineSubtitleStyle,
     )
 }
 

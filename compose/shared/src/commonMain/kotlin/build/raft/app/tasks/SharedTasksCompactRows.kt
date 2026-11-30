@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
@@ -24,6 +25,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.IntrinsicMeasurable
@@ -291,18 +293,24 @@ internal fun SharedTasksCompactRow(
             modifier = rowModifier,
             narrow = narrow,
             wrapTitle = wrapTitle,
-            hasCheck = selecting,
+            // Web Tasks page (`COMPACT_ROW_SELECT_GUTTER` + `COMPACT_ROW_SELECTABLE_BUTTON`): every
+            // row keeps its check box's 20dp slot and 8dp after it, the box shown only while
+            // selecting, so the rows don't move when selecting starts.
+            hasCheck = selecting || variant == SharedTasksCompactRowVariant.Page,
+            checkGapWidth = if (variant == SharedTasksCompactRowVariant.Page) SharedTasksCompactRowPageCheckGap else 10.dp,
             hasLeadingRef = leadingRef.isNotEmpty(),
             hasMeta = hasMeta,
             minHeightPx = minHeightPx,
             calloutLineHeightPx = calloutLineHeightPx,
             leadingCheck = {
-                if (selecting) {
-                    RaftCheckboxIndicator(
-                        checked = selected,
-                        enabled = !task.isLegacy,
-                        modifier = Modifier.testTag(SharedTasksBulkTags.RowCheckbox),
-                    )
+                Box(Modifier.size(SharedTasksCompactRowCheckSlot), contentAlignment = Alignment.Center) {
+                    if (selecting) {
+                        RaftCheckboxIndicator(
+                            checked = selected,
+                            enabled = !task.isLegacy,
+                            modifier = Modifier.testTag(SharedTasksBulkTags.RowCheckbox),
+                        )
+                    }
                 }
             },
             leadingRef = {
@@ -557,7 +565,7 @@ private fun SharedTasksCompactReplyCount(
 }
 
 /**
- * Web `TasksListView` empty Mine section box (`TaskBoardColumnEmpty`): quiet rounded hairline box
+ * Web `TasksListView` empty Mine section box (`TaskBoardColumnEmpty`): a dashed `line-seam` box, no fill,
  * with muted copy ("No tasks").
  */
 @Composable
@@ -566,15 +574,25 @@ internal fun SharedTasksEmptySectionBox(
     modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
-    val shape = RoundedCornerShape(RaftRadius.Container)
     Box(
         modifier =
             modifier
                 .fillMaxWidth()
-                .clip(shape)
-                .background(colors.layerCard, shape)
-                .border(RaftStroke.Hairline, colors.lineHairline, shape)
-                .padding(horizontal = 12.dp, vertical = 14.dp),
+                // raft-ui TaskBoardColumnEmpty: `min-h-16`, `rounded-container border border-dashed
+                // border-line-seam`, no fill; Chromium's 1px dashes are 3px long, 2px apart.
+                .heightIn(min = 64.dp)
+                .drawBehind {
+                    val stroke = RaftStroke.Hairline.toPx()
+                    val inset = stroke / 2f
+                    drawRoundRect(
+                        color = colors.lineSeam,
+                        topLeft = Offset(inset, inset),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        cornerRadius = CornerRadius((RaftRadius.Container.toPx() - inset).coerceAtLeast(0f)),
+                        style = Stroke(width = stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx()))),
+                    )
+                }
+                .padding(12.dp),
         contentAlignment = Alignment.Center,
     ) {
         RaftText(
@@ -721,6 +739,7 @@ private fun SharedTasksCompactRowLayout(
     narrow: Boolean,
     wrapTitle: Boolean,
     hasCheck: Boolean,
+    checkGapWidth: Dp,
     hasLeadingRef: Boolean,
     hasMeta: Boolean,
     minHeightPx: Int,
@@ -740,7 +759,7 @@ private fun SharedTasksCompactRowLayout(
         },
     ) { measurables, constraints ->
         val gapX = 8.dp.roundToPx()
-        val checkGapX = 10.dp.roundToPx()
+        val checkGapX = checkGapWidth.roundToPx()
         val gapY = 4.dp.roundToPx()
         val padY = SharedTasksCompactRowVerticalPadding.roundToPx()
         val titleBasis = SharedTasksCompactRowTitleBasis.roundToPx()
@@ -964,6 +983,12 @@ private const val MetaSlotChevron = "chevron"
 
 // not a token: web COMPACT_LIST_PAGE `--compact-row-inset: 0.75rem`
 private val SharedTasksCompactRowPageInset: Dp = 12.dp
+
+/** Web `COMPACT_ROW_SELECT_GUTTER`'s `size-5` slot for the row's check box. */
+private val SharedTasksCompactRowCheckSlot: Dp = 20.dp
+
+/** Web `COMPACT_ROW_SELECTABLE_BUTTON` `pl-2`: the row's content 8dp after the check box's slot. */
+private val SharedTasksCompactRowPageCheckGap: Dp = 8.dp
 private val SharedTasksCompactRowVerticalPadding: Dp = 6.dp
 private val SharedTasksCompactRowTitleBasis: Dp = 160.dp
 private val SharedTasksCompactAssigneeMaxWidth: Dp = 192.dp
