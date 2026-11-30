@@ -2834,7 +2834,6 @@
     <string name="channel_create_external_created">#%1$s 채널을 만들었지만 초대를 보내지 못했어요. 다시 시도하거나, 건너뛰고 나중에 초대해 주세요.</string>
     <string name="channel_create_label_name">이름</string>
     <string name="channel_create_placeholder_name">예: ai-research</string>
-    <string name="channel_create_hint_name_format">문자로 시작해 주세요. 모든 언어의 문자, 숫자, 하이픈, 밑줄을 사용할 수 있어요 (최대 32자).</string>
     <string name="channel_create_error_name_format">문자로 시작하고 모든 언어의 문자, 숫자, 하이픈, 밑줄만 사용해 주세요 (최대 32자).</string>
     <string name="channel_create_label_description">설명</string>
     <string name="channel_create_placeholder_description">이 채널은 어떤 용도인가요?</string>

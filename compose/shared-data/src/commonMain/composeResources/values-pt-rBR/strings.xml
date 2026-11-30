@@ -2834,7 +2834,6 @@
     <string name="channel_create_external_created">#%1$s foi criado, mas os convites não foram enviados. Tente novamente ou pule esta etapa e convide pessoas depois.</string>
     <string name="channel_create_label_name">Nome</string>
     <string name="channel_create_placeholder_name">ex.: ai-research</string>
-    <string name="channel_create_hint_name_format">Comece com uma letra. Use letras de qualquer idioma, números, hifens ou sublinhados (máximo de 32 caracteres).</string>
     <string name="channel_create_error_name_format">Comece com uma letra e use apenas letras de qualquer idioma, números, hifens ou sublinhados (máximo de 32 caracteres).</string>
     <string name="channel_create_label_description">Descrição</string>
     <string name="channel_create_placeholder_description">Sobre o que é este canal?</string>
