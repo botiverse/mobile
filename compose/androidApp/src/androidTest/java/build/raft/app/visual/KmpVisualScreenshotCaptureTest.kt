@@ -1574,11 +1574,6 @@ class KmpVisualScreenshotCaptureTest {
                     {
                         val base = currentDisplaySizePx().also { baseDisplay = it }
                         val density = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
-                        // The phone emulator's camera cutout stays in `safeDrawing` with the bars
-                        // hidden (~39dp at the top), and the centred dialog clears it: the browser
-                        // case has no cutout, so the dialog sat ~38dp lower than the web's. Capture
-                        // it as on a display without one (task #490).
-                        runShellCommand("cmd overlay enable $NO_CUTOUT_OVERLAY")
                         resizeDisplayWidth(caseId, (1280 * density).roundToInt(), (800 * density).roundToInt())
                         Thread.sleep(1_000)
                         waitForIdleBounded()
@@ -1589,7 +1584,7 @@ class KmpVisualScreenshotCaptureTest {
             afterScreenshot =
                 if (wide) {
                     {
-                        runShellCommand("cmd overlay disable $NO_CUTOUT_OVERLAY")
+                        logFixtureWindowInsets(caseId)
                         baseDisplay?.let { restoreDisplaySize(caseId, it) }
                     }
                 } else {
@@ -3696,6 +3691,27 @@ class KmpVisualScreenshotCaptureTest {
                     View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
                     View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        }
+    }
+
+    /** Logs the insets each fixture window (a dialog) sees: what its `safeDrawing` is made of. */
+    private fun logFixtureWindowInsets(caseId: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        onActivityNoIdle { activity ->
+            (listOf(activity.window.decorView.rootView) + fixtureOwnedWindowViews(activity)).forEach { view ->
+                val insets = view.rootWindowInsets
+                val location = IntArray(2).also(view::getLocationOnScreen)
+                Log.i(
+                    VISUAL_LOG_TAG,
+                    "$caseId window insets: view=${view.javaClass.simpleName} at=${location.toList()} size=${view.width}x${view.height} " +
+                        "statusBars=${insets?.getInsets(WindowInsets.Type.statusBars())} " +
+                        "statusVisible=${insets?.isVisible(WindowInsets.Type.statusBars())} " +
+                        "navBars=${insets?.getInsets(WindowInsets.Type.navigationBars())} " +
+                        "cutout=${insets?.getInsets(WindowInsets.Type.displayCutout())} " +
+                        "ime=${insets?.getInsets(WindowInsets.Type.ime())} " +
+                        "stableTop=${insets?.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars())}"
+                )
+            }
         }
     }
 
@@ -5821,8 +5837,6 @@ class KmpVisualScreenshotCaptureTest {
         // sentinel token. 7500px ≈ 3 viewports, under common GL texture limits.
         private const val FULL_HEIGHT_TOKEN_TIMEOUT_MS = 20_000L
         private const val FULL_HEIGHT_POLL_MS = 250L
-        /** Android's display-cutout emulation overlay for "no cutout" (emulator system images ship it). */
-        private const val NO_CUTOUT_OVERLAY = "com.android.internal.display.cutout.emulation.noCutout"
         // Full-length capture (sharedCases.json capture.fullLength).
         private const val FULL_LENGTH_MAX_SCROLL_STEPS = 40
         private const val FULL_LENGTH_SCROLL_SETTLE_MS = 350L
