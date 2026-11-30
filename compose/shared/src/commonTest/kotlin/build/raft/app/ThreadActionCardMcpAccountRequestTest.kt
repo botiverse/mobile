@@ -323,7 +323,7 @@ class ThreadActionCardMcpAccountRequestTest {
         assertEquals(McpAccountRequestCallResult.Expired, client.useAccountRequest("msg-1", serverIdOverride = ServerId("srv-1")))
         val conflict = assertIs<McpAccountRequestCallResult.Conflict>(client.declineAccountRequest("msg-1", stopAsking = true, serverIdOverride = ServerId("srv-1")))
         assertEquals(MCP_ACCOUNT_REQUEST_APP_DISABLED_CODE, conflict.serverCode)
-        assertEquals(listOf("srv-1", "srv-1", "srv-1"), seenServerIds)
+        assertEquals(listOf<String?>("srv-1", "srv-1", "srv-1"), seenServerIds)
 
         nextDecline = HomeNetworkResponse(code = 204, bodyText = null)
         assertEquals(McpAccountRequestCallResult.Success(Unit), client.declineAccountRequest("msg-1"))

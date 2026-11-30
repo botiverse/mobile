@@ -298,7 +298,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
     }
 
     @Test
-    fun addresseeOpenCardShowsLineButtonsAndOneTapGrantFoldsAsAnswered() = runRobolectricUiTest(activities) {
+    fun addresseeOpenCardShowsLineButtonsAndOneTapGrantFoldsAsAnswered() = runRobolectricComposeUiTest {
         var viewAnswer: McpAccountRequestAnswerKind? = null
         var viewAccount: McpAccountRequestAccount? = null
         val host =
@@ -326,14 +326,14 @@ class ThreadActionCardMcpAccountRequestUiTest {
         onNodeWithTag(ThreadActionCardMcpAccountRequestUseTag).performClick()
         waitForIdle()
 
-        assertEquals(listOf(null to false), host.useCalls)
+        assertEquals(listOf<Pair<String?, Boolean>>(null to false), host.useCalls)
         onNodeWithText("Answered").assertExists()
         onNodeWithText("You gave Scout your ava@acme.com account").assertExists()
         onNodeWithTag(ThreadActionCardMcpAccountRequestUseTag).assertDoesNotExist()
     }
 
     @Test
-    fun nonAddresseeSeesRewrittenTitleWaitingStatusAndNeverCallsPrivateEndpoint() = runRobolectricUiTest(activities) {
+    fun nonAddresseeSeesRewrittenTitleWaitingStatusAndNeverCallsPrivateEndpoint() = runRobolectricComposeUiTest {
         val host = FakeAccountRequestHost()
         renderAccountRequestCard(
             card = accountRequestCard(),
@@ -351,7 +351,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
     }
 
     @Test
-    fun confirmSheetForOtherOwnerAgentShowsOwnerAccountTotalToolsAndSubmitsChoice() = runRobolectricUiTest(activities) {
+    fun confirmSheetForOtherOwnerAgentShowsOwnerAccountTotalToolsAndSubmitsChoice() = runRobolectricComposeUiTest {
         var viewAnswer: McpAccountRequestAnswerKind? = null
         val host =
             FakeAccountRequestHost(
@@ -395,7 +395,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
     }
 
     @Test
-    fun confirmSheetForOwnAgentWithTwoAccountsRequiresSelection() = runRobolectricUiTest(activities) {
+    fun confirmSheetForOwnAgentWithTwoAccountsRequiresSelection() = runRobolectricComposeUiTest {
         var viewAnswer: McpAccountRequestAnswerKind? = null
         var viewAccount: McpAccountRequestAccount? = null
         val host =
@@ -439,7 +439,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
     }
 
     @Test
-    fun confirmSheetWithNoAccountsAndNoOwnerConfirmsThenOpensWebWhenNativeOAuthUnsupported() = runRobolectricUiTest(activities) {
+    fun confirmSheetWithNoAccountsAndNoOwnerConfirmsThenOpensWebWhenNativeOAuthUnsupported() = runRobolectricComposeUiTest {
         val noOwnerSubject = otherSubject.copy(agentOwner = null)
         var openedInWeb = 0
         val host =
@@ -469,12 +469,12 @@ class ThreadActionCardMcpAccountRequestUiTest {
         onNodeWithText("Sign in with Notion").assertIsEnabled().performClick()
         waitForIdle()
 
-        assertEquals(listOf(null to false, null to true), host.useCalls)
+        assertEquals(listOf<Pair<String?, Boolean>>(null to false, null to true), host.useCalls)
         assertEquals(1, openedInWeb)
     }
 
     @Test
-    fun notNowWaitsUndoThenDeclinesAndDontAskAgainSendsStopAsking() = runRobolectricUiTest(activities) {
+    fun notNowWaitsUndoThenDeclinesAndDontAskAgainSendsStopAsking() = runRobolectricComposeUiTest {
         var viewAnswer: McpAccountRequestAnswerKind? = null
         var stopAskingState = false
         val host =
@@ -522,7 +522,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
     }
 
     @Test
-    fun settledCardShowsAnsweredByToOthersAndExpiredCardHidesButtons() = runRobolectricUiTest(activities) {
+    fun settledCardShowsAnsweredByToOthersAndExpiredCardHidesButtons() = runRobolectricComposeUiTest {
         val host = FakeAccountRequestHost()
         renderAccountRequestCard(
             card = accountRequestCard(state = "executed", executedByUserName = "Ava"),
@@ -537,7 +537,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
     }
 
     @Test
-    fun pastDeadlineRendersExpiredAnd410TransitionsOpenCardToExpired() = runRobolectricUiTest(activities) {
+    fun pastDeadlineRendersExpiredAnd410TransitionsOpenCardToExpired() = runRobolectricComposeUiTest {
         val host =
             FakeAccountRequestHost(
                 onUse = { _, _, _ -> McpAccountRequestCallResult.Expired },
@@ -553,7 +553,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
     }
 
     @Test
-    fun pastDeadlineDeclinedCardHidesDontAskAgainLink() = runRobolectricUiTest(activities) {
+    fun pastDeadlineDeclinedCardHidesDontAskAgainLink() = runRobolectricComposeUiTest {
         val host =
             FakeAccountRequestHost(
                 onGet = {
@@ -574,7 +574,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
     }
 
     @Test
-    fun conflictAppDisabledShowsLocalizedWordsAnd404RemovesButtons() = runRobolectricUiTest(activities) {
+    fun conflictAppDisabledShowsLocalizedWordsAnd404RemovesButtons() = runRobolectricComposeUiTest {
         var nextUse: McpAccountRequestCallResult<McpAccountRequestUseOutcome> =
             McpAccountRequestCallResult.Conflict(
                 serverCode = MCP_ACCOUNT_REQUEST_APP_DISABLED_CODE,
