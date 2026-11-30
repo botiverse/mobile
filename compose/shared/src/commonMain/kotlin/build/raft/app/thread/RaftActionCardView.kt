@@ -93,6 +93,8 @@ internal enum class RaftActionCardStatus {
 internal data class RaftActionCardFrameState(
     val status: RaftActionCardStatus = RaftActionCardStatus.Prepared,
     val record: String? = null,
+    /** [record] with web `CommittedByLine`'s styled runs (bold name, mono time); drawn instead of [record] when set. */
+    val recordText: AnnotatedString? = null,
     /** Executed `seats:add` outcome line drawn under [record] (or alone with check when [record] is absent). */
     val outcomeLine: String? = null,
     val blockedReason: String? = null,
@@ -294,13 +296,15 @@ internal fun RaftActionCardView(
                             ?.takeIf { it.isNotBlank() }
                             ?.let { line -> { RaftMessageActionCardHeaderDescription(line) } }
                     executed -> {
-                        val recordLine = state.record?.takeIf { it.isNotBlank() }
+                        val recordLine =
+                            state.recordText?.takeIf { it.isNotBlank() }
+                                ?: state.record?.takeIf { it.isNotBlank() }?.let(::AnnotatedString)
                         val outcome = state.outcomeLine?.takeIf { it.isNotBlank() }
                         if (recordLine != null || outcome != null) {
                             {
                                 // Folded, what came of it after an arrow (web ActionCardFoldedResult): "✓ By Ada · 20:28 → Sent to Raft".
                                 val shownRecord = recordLine?.let { line ->
-                                    foldedResult?.takeIf { !expanded }?.let { "$line $ACTION_CARD_RESULT_ARROW$it" } ?: line
+                                    foldedResult?.takeIf { !expanded }?.let { line + AnnotatedString(" $ACTION_CARD_RESULT_ARROW$it") } ?: line
                                 }
                                 if (shownRecord != null && outcome != null) {
                                     Column {

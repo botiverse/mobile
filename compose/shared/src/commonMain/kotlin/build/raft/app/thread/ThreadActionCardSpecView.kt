@@ -24,6 +24,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import build.raft.app.ACTION_CARD_QUESTION_ANSWER_LINE_KEYS
 import build.raft.app.RaftCardTree
@@ -425,6 +429,17 @@ internal fun ThreadActionCardSpecView(
         } else {
             committedBy?.let { by -> executedTimeLabel?.let { "$by · $it" } ?: by } ?: executedTimeLabel
         }
+    // Web `CommittedByLine`: the name `font-semibold text-foreground`, the time `font-mono text-mono-meta`.
+    val recordText =
+        if (pastFree == null && committedBy != null) {
+            actionCardCommittedByText(
+                committedBy = committedBy,
+                name = effectiveCard.executedByUserName.orEmpty(),
+                timeLabel = executedTimeLabel?.takeIf { it.isNotBlank() },
+            )
+        } else {
+            null
+        }
     val outcomeLine =
         if (pastFree == null && effectiveCard.isExecuted) {
             threadSeatOutcomeText(card = effectiveCard, viewerUserId = host.viewerUserId)
@@ -583,6 +598,7 @@ internal fun ThreadActionCardSpecView(
         RaftActionCardFrameState(
             status = if (pastFree != null) RaftActionCardStatus.Executed else effectiveCard.actionCardSpecStatus(),
             record = record,
+            recordText = recordText,
             outcomeLine = outcomeLine,
             blockedReason = blockedReason,
             waitingOnName = waitingOnName,
@@ -1231,4 +1247,36 @@ internal fun ActionCardSpecCard.referencesComputer(): Boolean {
             }
         }
     return title.msgNames() || spec.treeNames() || result?.treeNames() == true
+}
+
+/**
+ * Web `CommittedByLine` (slock actionCardCommon.tsx): "Committed by **Ava** · `11/29 17:41`", the
+ * name in `font-semibold text-foreground`, the time after a dot in `font-mono text-mono-meta`;
+ * the rest keeps the line's `foreground-muted`.
+ */
+@Composable
+internal fun actionCardCommittedByText(committedBy: String, name: String, timeLabel: String?): AnnotatedString {
+    val colors = RaftTheme.colors
+    val timeStyle = RaftTheme.typography.monoMeta
+    return buildAnnotatedString {
+        val at = if (name.isBlank()) -1 else committedBy.indexOf(name)
+        if (at < 0) {
+            append(committedBy)
+        } else {
+            append(committedBy.substring(0, at))
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.foreground)) { append(name) }
+            append(committedBy.substring(at + name.length))
+        }
+        if (timeLabel != null) {
+            append(" · ")
+            withStyle(
+                SpanStyle(
+                    fontFamily = timeStyle.fontFamily,
+                    fontSize = timeStyle.fontSize,
+                    fontWeight = FontWeight.Normal,
+                    fontFeatureSettings = "tnum",
+                ),
+            ) { append(timeLabel) }
+        }
+    }
 }
