@@ -12,17 +12,23 @@ import build.raft.app.data.ActionCardSpecDisplayElement
 import build.raft.app.data.ActionCardSpecElement
 import build.raft.app.data.ActionCardSpecMsg
 import build.raft.app.data.ActionCardSpecTree
+import build.raft.app.data.AppLocale
 import build.raft.app.data.CardStack
 import build.raft.app.data.CardStackDirection
+import build.raft.app.data.stringDescLocaleType
+import build.raft.app.resources.StringDesc
 import build.raft.app.thread.RaftActionCardFrameState
 import build.raft.app.thread.RaftActionCardStatus
 import build.raft.app.thread.RaftActionCardView
 import build.raft.designsystem.theme.RaftAppearance
 import build.raft.designsystem.theme.RaftTheme
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * Folded `ended` action cards (declined / expired / withdrawn / closed) surface `card.result` in
@@ -31,9 +37,23 @@ import org.robolectric.RobolectricTestRunner
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w390dp-h844dp-xxhdpi")
 class RaftActionCardEndedResultUiTest {
     @get:Rule
-    val fonts = RaftRobolectricFontRule()
+    val activities = RobolectricComposeActivityRule()
+
+    private var previousLocale = StringDesc.localeType
+
+    @BeforeTest
+    fun english() {
+        previousLocale = StringDesc.localeType
+        StringDesc.localeType = AppLocale.English.stringDescLocaleType
+    }
+
+    @AfterTest
+    fun restore() {
+        StringDesc.localeType = previousLocale
+    }
 
     private fun declinedCard(withResult: Boolean = true): ActionCardSpecCard =
         ActionCardSpecCard(
