@@ -107,7 +107,12 @@ class AgentMigrationTargetListUiTest {
             leaveOut: List<String>,
         ): DataResult<AgentMigrationStartResult> {
             starts += target
-            return DataResult.Content(AgentMigrationStartResult("mig_1", (target as? AgentMigrationTarget.Computer)?.machineId))
+            return DataResult.Content(
+                AgentMigrationStartResult(
+                    migrationRef = "mig_1",
+                    targetMachineId = (target as? AgentMigrationTarget.Computer)?.machineId,
+                )
+            )
         }
         override suspend fun cancelMigration(agentId: MemberId, migrationRef: String, expectedRevision: Int) = DataResult.Content(Unit)
         override suspend fun confirmHostedMigration(agentId: MemberId, migrationRef: String, expectedRevision: Int) = DataResult.Content(Unit)
