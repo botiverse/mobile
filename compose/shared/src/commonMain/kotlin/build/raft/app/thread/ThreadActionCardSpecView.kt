@@ -425,6 +425,17 @@ internal fun ThreadActionCardSpecView(
         } else {
             committedBy?.let { by -> executedTimeLabel?.let { "$by · $it" } ?: by } ?: executedTimeLabel
         }
+    // Web `CommittedByLine`: the name `font-semibold text-foreground`, the time `font-mono text-mono-meta`.
+    val committedByLine =
+        if (pastFree == null && committedBy != null) {
+            ActionCardCommittedByLine(
+                text = committedBy,
+                name = effectiveCard.executedByUserName.orEmpty(),
+                timeLabel = executedTimeLabel?.takeIf { it.isNotBlank() },
+            )
+        } else {
+            null
+        }
     val outcomeLine =
         if (pastFree == null && effectiveCard.isExecuted) {
             threadSeatOutcomeText(card = effectiveCard, viewerUserId = host.viewerUserId)
@@ -583,6 +594,7 @@ internal fun ThreadActionCardSpecView(
         RaftActionCardFrameState(
             status = if (pastFree != null) RaftActionCardStatus.Executed else effectiveCard.actionCardSpecStatus(),
             record = record,
+            committedByLine = committedByLine,
             outcomeLine = outcomeLine,
             blockedReason = blockedReason,
             waitingOnName = waitingOnName,

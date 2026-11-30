@@ -292,6 +292,21 @@ fun RaftMessageActionCardHeaderDescription(
     check: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
+    RaftMessageActionCardHeaderDescription(AnnotatedString(text), modifier, check, trailing)
+}
+
+/**
+ * [RaftMessageActionCardHeaderDescription] with styled runs, e.g. web `CommittedByLine`'s
+ * `font-semibold text-foreground` name and `font-mono text-mono-meta` time; unstyled text
+ * stays `foreground-muted`.
+ */
+@Composable
+fun RaftMessageActionCardHeaderDescription(
+    text: AnnotatedString,
+    modifier: Modifier = Modifier,
+    check: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
+) {
     val colors = RaftTheme.colors
     val style = RaftTheme.typography.footnote
     Row(modifier, verticalAlignment = Alignment.Top) {

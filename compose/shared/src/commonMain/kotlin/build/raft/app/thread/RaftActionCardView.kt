@@ -12,6 +12,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftCardButtonState
 import build.raft.app.RaftCardTree
@@ -93,6 +97,8 @@ internal enum class RaftActionCardStatus {
 internal data class RaftActionCardFrameState(
     val status: RaftActionCardStatus = RaftActionCardStatus.Prepared,
     val record: String? = null,
+    /** [record] as web `CommittedByLine` draws it (bold name, mono time); drawn instead of [record] when set. */
+    val committedByLine: ActionCardCommittedByLine? = null,
     /** Executed `seats:add` outcome line drawn under [record] (or alone with check when [record] is absent). */
     val outcomeLine: String? = null,
     val blockedReason: String? = null,
@@ -294,13 +300,16 @@ internal fun RaftActionCardView(
                             ?.takeIf { it.isNotBlank() }
                             ?.let { line -> { RaftMessageActionCardHeaderDescription(line) } }
                     executed -> {
-                        val recordLine = state.record?.takeIf { it.isNotBlank() }
+                        val committedByLine = state.committedByLine
+                        val plainRecord = state.record?.takeIf { it.isNotBlank() }
                         val outcome = state.outcomeLine?.takeIf { it.isNotBlank() }
-                        if (recordLine != null || outcome != null) {
+                        if (committedByLine != null || plainRecord != null || outcome != null) {
                             {
+                                // Styled in the card's slot, where the theme's typography is provided.
+                                val recordLine = committedByLine?.annotated() ?: plainRecord?.let(::AnnotatedString)
                                 // Folded, what came of it after an arrow (web ActionCardFoldedResult): "✓ By Ada · 20:28 → Sent to Raft".
                                 val shownRecord = recordLine?.let { line ->
-                                    foldedResult?.takeIf { !expanded }?.let { "$line $ACTION_CARD_RESULT_ARROW$it" } ?: line
+                                    foldedResult?.takeIf { !expanded }?.let { line + AnnotatedString(" $ACTION_CARD_RESULT_ARROW$it") } ?: line
                                 }
                                 if (shownRecord != null && outcome != null) {
                                     Column {
@@ -412,4 +421,39 @@ internal fun actionCardFoldedResult(result: ActionCardSpecTree, title: String, c
     val text = visit(result.root, 0)?.first?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     fun word(value: String) = value.trim().lowercase().removePrefix("#").removePrefix("@")
     return text.takeIf { word(it) !in word(title) }
+}
+
+/** A done card's "Committed by {name} · {time}": [text] is the localized sentence with [name] in it. */
+internal data class ActionCardCommittedByLine(val text: String, val name: String, val timeLabel: String?)
+
+/**
+ * Web `CommittedByLine` (slock actionCardCommon.tsx): "Committed by **Ava** · `11/29 17:41`", the
+ * name in `font-semibold text-foreground`, the time after a dot in `font-mono text-mono-meta`;
+ * the rest keeps the line's `foreground-muted`.
+ */
+@Composable
+private fun ActionCardCommittedByLine.annotated(): AnnotatedString {
+    val colors = RaftTheme.colors
+    val timeStyle = RaftTheme.typography.monoMeta
+    return buildAnnotatedString {
+        val at = if (name.isBlank()) -1 else text.indexOf(name)
+        if (at < 0) {
+            append(text)
+        } else {
+            append(text.substring(0, at))
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.foreground)) { append(name) }
+            append(text.substring(at + name.length))
+        }
+        if (timeLabel != null) {
+            append(" · ")
+            withStyle(
+                SpanStyle(
+                    fontFamily = timeStyle.fontFamily,
+                    fontSize = timeStyle.fontSize,
+                    fontWeight = FontWeight.Normal,
+                    fontFeatureSettings = "tnum",
+                ),
+            ) { append(timeLabel) }
+        }
+    }
 }
