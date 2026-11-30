@@ -7603,6 +7603,9 @@
     <string name="member_skills_loading">Cargando habilidades…</string>
     <string name="member_skills_load_failed">No se pudieron cargar las habilidades</string>
     <string name="member_skills_unavailable">No se pudieron cargar a tiempo las habilidades de esta computadora. Inténtalo de nuevo más tarde.</string>
+    <string name="member_skills_no_computer">Este agente no se ejecuta en un Raft Computer, así que Raft no puede listar sus habilidades. Se gestionan donde se ejecuta.</string>
+    <string name="member_skills_no_computer_assigned">Sin Raft Computer asignado. Migra este agente a una computadora para ver sus habilidades.</string>
+    <string name="member_skills_computer_offline">La computadora del agente está sin conexión, así que ahora no se pueden leer sus habilidades.</string>
     <string name="member_skills_stale">Esta computadora no respondió a tiempo, así que esta lista de habilidades puede estar desactualizada.</string>
     <string name="member_skills_retry">Reintentar</string>
     <string name="markdown_mermaid_copied_source">Código fuente de Mermaid copiado</string>

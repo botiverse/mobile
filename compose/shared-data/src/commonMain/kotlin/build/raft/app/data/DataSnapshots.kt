@@ -1122,7 +1122,9 @@ data class AgentDetailSnapshot(
      * external, the caller lacks `editAgents`/creator authority (403), or the
      * request failed. Consumers must not read null as "waiting for login".
      */
-    val externalStatus: ExternalAgentStatusSnapshot? = null
+    val externalStatus: ExternalAgentStatusSnapshot? = null,
+    /** True when constructed locally from a roster [MemberProfile] before `GET /agents/:id` resolves. */
+    val fromSeed: Boolean = false,
 )
 
 /**
@@ -1385,10 +1387,13 @@ data class AgentWorkspaceFilePreviewSnapshot(
     val preview: RaftWorkspaceFilePreview
 )
 
+const val AGENT_SKILLS_MACHINE_OFFLINE_ERROR_CODE = "machine_offline"
+
 enum class AgentSkillsState {
     Ok,
     Stale,
     Unavailable,
+    ComputerOffline,
     LoadFailed,
 }
 

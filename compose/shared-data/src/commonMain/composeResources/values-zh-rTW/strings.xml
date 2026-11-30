@@ -7603,6 +7603,9 @@
     <string name="member_skills_loading">正在載入技能…</string>
     <string name="member_skills_load_failed">無法載入技能</string>
     <string name="member_skills_unavailable">無法及時從這台電腦載入技能，請稍後再試。</string>
+    <string name="member_skills_no_computer">這個 Agent 不在 Raft Computer 上執行，因此 Raft 無法列出它的技能。技能在它執行的環境中管理。</string>
+    <string name="member_skills_no_computer_assigned">未指派 Raft Computer。將這個 Agent 遷移到一台電腦後即可查看它的技能。</string>
+    <string name="member_skills_computer_offline">這個 Agent 的電腦已離線，暫時無法讀取它的技能。</string>
     <string name="member_skills_stale">這台電腦未能及時回應，技能清單可能不是最新的。</string>
     <string name="member_skills_retry">重試</string>
     <string name="markdown_mermaid_copied_source">已複製 Mermaid 原始碼</string>

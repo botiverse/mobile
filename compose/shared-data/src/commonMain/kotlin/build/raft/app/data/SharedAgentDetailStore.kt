@@ -808,6 +808,7 @@ private fun MemberProfile.toAgentDetailSeed(activity: List<AgentActivityEntry>):
             name = fallbackName,
             displayName = display,
             runtime = roleDescription,
+            isExternal = isExternal,
             avatarUrl = avatar?.wireValue,
             activityDetail = description,
             machineName = permissionBadges.firstNotNullOfOrNull { it.memberComputerLabelOrNull() },
@@ -815,7 +816,8 @@ private fun MemberProfile.toAgentDetailSeed(activity: List<AgentActivityEntry>):
         ),
         directMessages = emptyList(),
         reminders = emptyList(),
-        activity = activity
+        activity = activity,
+        fromSeed = true,
     )
 }
 

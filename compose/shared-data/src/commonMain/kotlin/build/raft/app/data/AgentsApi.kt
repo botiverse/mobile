@@ -678,7 +678,12 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
         if (!response.isSuccessful) {
             return DataResult.Error(
                 ScreenError(
-                    code = "agent_skills_load_failed",
+                    code =
+                        if (response.isMachineOfflineError()) {
+                            AGENT_SKILLS_MACHINE_OFFLINE_ERROR_CODE
+                        } else {
+                            "agent_skills_load_failed"
+                        },
                     traceId = response.traceId,
                 )
             )
@@ -1150,6 +1155,10 @@ private fun HomeNetworkResponse.serverErrorCodeOrNull(): String? {
     return looseRefusalCode(code = dto.code, errorCode = dto.errorCode)
 }
 
+/** Web `isMachineOfflineError` (slock #17612): server refused because the agent's Computer is offline (`machine_offline`). */
+internal fun HomeNetworkResponse.isMachineOfflineError(): Boolean =
+    !isSuccessful && serverErrorCodeOrNull() == AGENT_SKILLS_MACHINE_OFFLINE_ERROR_CODE
+
 private fun HomeNetworkResponse.agentNameConflictCodeOrNull(): String? {
     if (code != 409) return null
     // Refusal P3 B4 (slock #16912/#16913) & confusable handles (slock #17291): prefer listed machine codes.
@@ -1370,7 +1379,9 @@ private fun AgentWireDto.toSummary(): AgentSummary? {
         // version only; the edit form's Fast mode / Speed start from the same value.
         runtimeMode = runtimeConfig?.takeIf { it.version == RUNTIME_CONFIG_VERSION }?.mode?.toReadKind(),
         executionMode = executionMode ?: currentProfile?.executionMode,
-        machineId = machineId ?: currentProfile?.machineId,
+        // Top-level `agents.machineId` is the source of truth (slock #17612): when a Raft agent is
+        // unbound/released, the server clears `machineId` to null while leaving `runtimeProfile.current`.
+        machineId = machineId?.takeIf { it.isNotBlank() },
         machineName = currentProfile?.machineName,
         daemonVersion = daemonVersion ?: currentProfile?.daemonVersion,
         workspacePath = currentProfile?.workspacePathRef.runtimeProfileRefPath(),

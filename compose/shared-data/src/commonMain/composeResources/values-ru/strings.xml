@@ -7603,6 +7603,9 @@
     <string name="member_skills_loading">Загрузка навыков…</string>
     <string name="member_skills_load_failed">Не удалось загрузить навыки</string>
     <string name="member_skills_unavailable">Не удалось вовремя загрузить навыки с этого компьютера. Попробуйте позже.</string>
+    <string name="member_skills_no_computer">Этот агент работает не на Raft Computer, поэтому Raft не может показать его навыки. Они управляются там, где он работает.</string>
+    <string name="member_skills_no_computer_assigned">Raft Computer не назначен. Перенесите агента на компьютер, чтобы увидеть его навыки.</string>
+    <string name="member_skills_computer_offline">Компьютер агента не в сети, поэтому сейчас нельзя прочитать его навыки.</string>
     <string name="member_skills_stale">Этот компьютер не ответил вовремя, поэтому список навыков может быть устаревшим.</string>
     <string name="member_skills_retry">Повторить</string>
     <string name="markdown_mermaid_copied_source">Исходный код Mermaid скопирован</string>

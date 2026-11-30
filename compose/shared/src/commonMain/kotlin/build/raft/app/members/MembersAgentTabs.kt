@@ -54,6 +54,7 @@ import build.raft.app.data.SharedServerMembersState
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
+import build.raft.app.model.isExternalAgentRuntime
 import build.raft.app.raftArgbHex
 import build.raft.app.raftAvatarCacheIdentity
 import build.raft.app.raftLogWarn
@@ -152,6 +153,7 @@ import build.raft.designsystem.components.RaftEmptyStateDefaults
  * InlineCode path + "(n)" (`mb-2`) over one card of one-line skill rows split by hairlines.
  */
 internal const val MEMBERS_AGENT_SKILLS_ERROR_TAG = "members-agent-skills-error"
+internal const val MEMBERS_AGENT_SKILLS_NO_COMPUTER_TAG = "members-agent-skills-no-computer"
 internal const val MEMBERS_AGENT_SKILLS_STALE_TAG = "members-agent-skills-stale"
 internal const val MEMBERS_AGENT_SKILLS_RETRY_TAG = "members-agent-skills-retry"
 
@@ -168,6 +170,10 @@ internal fun MembersAgentSkillsSection(
     // The owner's assistant settings come before Skills (web `AssistantOwnerSection`), emitted here
     // rather than in [MembersAgentProfileTab], whose body is shape-sensitive.
     if (detail != null && detail.summary?.deletedAt.isNullOrBlank()) MembersAgentAssistantOwnerSection(detail.agentId)
+    val summary = detail?.summary
+    val isExternal = summary?.isExternal == true || isExternalAgentRuntime(summary?.runtime)
+    val hasNoComputer =
+        detail != null && summary != null && summary.machineId.isNullOrBlank() && (!detail.fromSeed || isExternal)
     val skillsSnapshot = detail?.skills
     val skillsState = skillsSnapshot?.state ?: AgentSkillsState.Ok
     val groups =
@@ -180,6 +186,31 @@ internal fun MembersAgentSkillsSection(
     Column(modifier = Modifier.fillMaxWidth()) {
         MembersProfileFullBleedDivider()
         when {
+            hasNoComputer -> {
+                Row(
+                    modifier = Modifier.padding(top = MembersProfileSectionPaddingY),
+                    horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MembersDetailSectionTitle(stringResource(Res.string.member_section_skills))
+                }
+                RaftText(
+                    text =
+                        stringResource(
+                            if (isExternal) {
+                                Res.string.member_skills_no_computer
+                            } else {
+                                Res.string.member_skills_no_computer_assigned
+                            }
+                        ),
+                    style = RaftTheme.typography.caption,
+                    color = colors.foregroundMuted,
+                    modifier =
+                        Modifier
+                            .padding(top = MembersProfileEyebrowGap)
+                            .testTag(MEMBERS_AGENT_SKILLS_NO_COMPUTER_TAG),
+                )
+            }
             skillsRetrying -> {
                 Row(
                     modifier = Modifier.padding(top = MembersProfileSectionPaddingY),
@@ -195,7 +226,9 @@ internal fun MembersAgentSkillsSection(
                     modifier = Modifier.padding(top = MembersProfileEyebrowGap),
                 )
             }
-            skillsState == AgentSkillsState.LoadFailed || skillsState == AgentSkillsState.Unavailable -> {
+            skillsState == AgentSkillsState.LoadFailed ||
+                skillsState == AgentSkillsState.Unavailable ||
+                skillsState == AgentSkillsState.ComputerOffline -> {
                 Row(
                     modifier = Modifier.padding(top = MembersProfileSectionPaddingY),
                     horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
@@ -209,10 +242,10 @@ internal fun MembersAgentSkillsSection(
                 ) {
                     RaftText(
                         text =
-                            if (skillsState == AgentSkillsState.Unavailable) {
-                                stringResource(Res.string.member_skills_unavailable)
-                            } else {
-                                stringResource(Res.string.member_skills_load_failed)
+                            when (skillsState) {
+                                AgentSkillsState.Unavailable -> stringResource(Res.string.member_skills_unavailable)
+                                AgentSkillsState.ComputerOffline -> stringResource(Res.string.member_skills_computer_offline)
+                                else -> stringResource(Res.string.member_skills_load_failed)
                             },
                         style = RaftTheme.typography.callout,
                         color = colors.warningStrong,
