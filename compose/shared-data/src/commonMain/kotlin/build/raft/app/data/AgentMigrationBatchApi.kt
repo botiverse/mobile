@@ -221,7 +221,7 @@ private val agentMigrationBatchJson = Json {
                 method = "GET",
             )
         if (response.code in 200..299) {
-            val view = parseAgentMigrationBatchView(response.bodyText)
+            val view = response.bodyText?.let(::parseAgentMigrationBatchView)
             if (view != null) return AgentMigrationBatchResult.Ok(view)
             return AgentMigrationBatchResult.Refused(
                 AgentMigrationBatchRefusal.Other(
@@ -245,7 +245,7 @@ private val agentMigrationBatchJson = Json {
                 priority = DataRequestPriority.Foreground,
                 path = "${batchPath(batchId)}/confirm",
                 method = "POST",
-                body = body,
+                bodyText = body,
             )
         return if (response.code in 200..299) {
             AgentMigrationBatchResult.Ok(Unit)
@@ -262,7 +262,7 @@ private val agentMigrationBatchJson = Json {
                 priority = DataRequestPriority.Foreground,
                 path = "${batchPath(batchId)}/stop",
                 method = "POST",
-                body = "{}",
+                bodyText = "{}",
             )
         return if (response.code in 200..299) {
             AgentMigrationBatchResult.Ok(Unit)
@@ -279,7 +279,7 @@ private val agentMigrationBatchJson = Json {
                 priority = DataRequestPriority.Foreground,
                 path = "${batchPath(batchId)}/withdraw",
                 method = "POST",
-                body = "{}",
+                bodyText = "{}",
             )
         return if (response.code in 200..299) {
             AgentMigrationBatchResult.Ok(Unit)
