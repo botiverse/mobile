@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshots.Snapshot
@@ -74,7 +75,11 @@ internal fun Modifier.raftThreadComposerLiveKeyboardPadding(
     val hostIme = LocalRaftHostImeInsets.current
     val padding =
         remember(ime, navigationBars, hostIme, bottomSafeArea, keyboardInsetExcludesBottomSafeArea) {
+            val measureMemory = RaftThreadComposerStableMeasureMemory()
+            val reclampGeneration = mutableIntStateOf(0)
             Modifier.layout { measurable, constraints ->
+                @Suppress("UNUSED_VARIABLE")
+                val reclamp = reclampGeneration.intValue
                 val keyboardPx =
                     raftThreadKeyboardInsetPx(
                         imeBottomPx = raftImeBottomPx(ime, hostIme, this),
@@ -91,10 +96,49 @@ internal fun Modifier.raftThreadComposerLiveKeyboardPadding(
                 // the slot less the keyboard, so it keeps its own height; where the slot is too short for it above the
                 // keyboard (a landscape phone in the wide shell) it rises over what is above it instead of being
                 // squashed (raftThreadComposerKeptPlacement).
-                val placeable =
-                    measurable.measure(
-                        raftThreadComposerKeptConstraints(constraints, bottomPx, RAFT_THREAD_COMPOSER_KEPT_HEIGHT.roundToPx())
+                // #486: keep child measure constraints identical across IME frames while the composer fits comfortably
+                // below `wanted.maxHeight` so Compose skips re-measuring the entire composer subtree on every frame.
+                val wanted =
+                    raftThreadComposerKeptConstraints(
+                        constraints = constraints,
+                        bottomPx = bottomPx,
+                        keptPx = RAFT_THREAD_COMPOSER_KEPT_HEIGHT.roundToPx(),
                     )
+                val measureConstraints =
+                    if (
+                        raftThreadComposerCanReuseMeasureConstraints(
+                            stable = measureMemory.stableConstraints,
+                            wanted = wanted,
+                            lastMeasuredHeightPx = measureMemory.lastMeasuredHeightPx,
+                            wasCapped = measureMemory.wasCapped,
+                        )
+                    ) {
+                        requireNotNull(measureMemory.stableConstraints)
+                    } else {
+                        wanted
+                    }
+                val placeable = measurable.measure(measureConstraints)
+                val overflowedWanted =
+                    measureConstraints != wanted &&
+                        wanted.maxHeight != Constraints.Infinity &&
+                        placeable.height > wanted.maxHeight
+                val clippedByStaleStable =
+                    measureConstraints != wanted &&
+                        measureConstraints.maxHeight != Constraints.Infinity &&
+                        (wanted.maxHeight == Constraints.Infinity || measureConstraints.maxHeight < wanted.maxHeight) &&
+                        placeable.height >= measureConstraints.maxHeight
+                if (overflowedWanted || clippedByStaleStable) {
+                    measureMemory.stableConstraints = null
+                    measureMemory.lastMeasuredHeightPx = placeable.height
+                    measureMemory.wasCapped = true
+                    reclampGeneration.intValue += 1
+                } else {
+                    measureMemory.stableConstraints = measureConstraints
+                    measureMemory.lastMeasuredHeightPx = placeable.height
+                    measureMemory.wasCapped =
+                        measureConstraints.maxHeight != Constraints.Infinity &&
+                            placeable.height >= measureConstraints.maxHeight
+                }
                 val kept = raftThreadComposerKeptPlacement(constraints.maxHeight, placeable.height, bottomPx)
                 layout(placeable.width, constraints.constrainHeight(kept.heightPx)) {
                     placeable.place(0, kept.yPx)
@@ -102,6 +146,30 @@ internal fun Modifier.raftThreadComposerLiveKeyboardPadding(
             }
         }
     return this.then(padding)
+}
+
+private class RaftThreadComposerStableMeasureMemory {
+    var stableConstraints: Constraints? = null
+    var lastMeasuredHeightPx: Int = 0
+    var wasCapped: Boolean = false
+}
+
+/**
+ * Whether [raftThreadComposerLiveKeyboardPadding] can pass the previously cached [stable]
+ * constraints instead of [wanted] during an IME animation frame, avoiding a full composer subtree
+ * re-measure when the composer's intrinsic height is well below [wanted].maxHeight (`#proj-mobile:#486`).
+ */
+internal fun raftThreadComposerCanReuseMeasureConstraints(
+    stable: Constraints?,
+    wanted: Constraints,
+    lastMeasuredHeightPx: Int,
+    wasCapped: Boolean,
+): Boolean {
+    if (stable == null || wasCapped) return false
+    if (stable.minWidth != wanted.minWidth || stable.maxWidth != wanted.maxWidth) return false
+    if (stable.minHeight != wanted.minHeight) return false
+    if (wanted.maxHeight == Constraints.Infinity) return stable.maxHeight == Constraints.Infinity
+    return lastMeasuredHeightPx < wanted.maxHeight
 }
 
 /**
@@ -240,6 +308,13 @@ internal data class ThreadTailLayoutAnchorState(
     /** The task #990 kill-switch policy; `SuppressWhileImeOpen` disables the anchor entirely. */
     val imeProgrammaticViewportPolicy: ThreadImeProgrammaticViewportPolicy =
         ThreadImeProgrammaticViewportPolicy.AllowWhileImeOpen,
+    /**
+     * True when the list was at the top (`!canScrollBackward && !canScrollForward`) and all
+     * previously laid-out content plus content padding still fits inside [nextViewportPx]. A
+     * viewport shrink cannot push the tail below the fold then, so calling `requestScrollToItem`
+     * on every IME frame is wasted layout churn (`#proj-mobile:#486`).
+     */
+    val previousContentFitsNextViewport: Boolean = false,
 )
 
 /**
@@ -280,7 +355,7 @@ internal fun resolveThreadTailLayoutAnchor(state: ThreadTailLayoutAnchorState): 
             state.previousLastMessageId == state.nextLastMessageId
     return when {
         tailAppended -> ThreadTailLayoutAnchor.PinTail
-        viewportShrank && sameItems -> ThreadTailLayoutAnchor.PinTail
+        viewportShrank && sameItems && !state.previousContentFitsNextViewport -> ThreadTailLayoutAnchor.PinTail
         else -> ThreadTailLayoutAnchor.None
     }
 }
@@ -357,6 +432,8 @@ internal fun Modifier.raftThreadTailLayoutAnchor(
                                 newerPageCycleActive = next.newerPageCycleActive,
                                 newerHistoryAvailable = next.newerHistoryAvailable,
                                 imeProgrammaticViewportPolicy = next.imeProgrammaticViewportPolicy,
+                                previousContentFitsNextViewport =
+                                    listState.raw.threadContentFitsViewport(nextViewportPx),
                             )
                         }
                     if (resolveThreadTailLayoutAnchor(state) == ThreadTailLayoutAnchor.PinTail) {
@@ -420,3 +497,37 @@ internal fun threadTailParkedInPreviousLayout(
 
 internal fun threadTailEndsAtViewportEnd(tailOffsetPx: Int, tailSizePx: Int, viewportEndPx: Int): Boolean =
     kotlin.math.abs(tailOffsetPx + tailSizePx - viewportEndPx) <= ThreadBackToBottomTolerancePx
+
+/**
+ * Whether a forward list's previously laid-out content (including before/after content padding)
+ * still fits completely inside [nextViewportPx] without scrolling. Used by
+ * [raftThreadTailLayoutAnchor] to avoid redundant `requestScrollToItem` calls on every IME frame
+ * when all rows already fit above the keyboard (`#proj-mobile:#486`).
+ */
+internal fun androidx.compose.foundation.lazy.LazyListState.threadContentFitsViewport(nextViewportPx: Int): Boolean {
+    if (nextViewportPx <= 0 || canScrollBackward || canScrollForward) return false
+    val info = layoutInfo
+    if (info.totalItemsCount <= 0) return false
+    val last = info.visibleItemsInfo.lastOrNull() ?: return false
+    if (last.index != info.totalItemsCount - 1) return false
+    return threadContentFitsViewport(
+        viewportStartOffsetPx = info.viewportStartOffset,
+        afterContentPaddingPx = info.afterContentPadding,
+        tailOffsetPx = last.offset,
+        tailSizePx = last.size,
+        nextViewportPx = nextViewportPx,
+    )
+}
+
+internal fun threadContentFitsViewport(
+    viewportStartOffsetPx: Int,
+    afterContentPaddingPx: Int,
+    tailOffsetPx: Int,
+    tailSizePx: Int,
+    nextViewportPx: Int,
+): Boolean {
+    if (nextViewportPx <= 0) return false
+    val beforeContentPaddingPx = (-viewportStartOffsetPx).coerceAtLeast(0)
+    val contentBottomPx = beforeContentPaddingPx + tailOffsetPx + tailSizePx + afterContentPaddingPx.coerceAtLeast(0)
+    return contentBottomPx <= nextViewportPx
+}

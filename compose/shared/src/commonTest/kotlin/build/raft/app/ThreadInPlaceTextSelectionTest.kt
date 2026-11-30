@@ -144,6 +144,41 @@ class ThreadInPlaceTextSelectionTest {
     }
 
     @Test
+    fun viewportUpdatesDeferSnapshotStateWritesUntilSelectionOrToolbarIsActive() {
+        val host = ThreadInPlaceTextSelectionHost(enabled = true, copyText = {})
+        val initialBounds = Rect(0f, 200f, 1080f, 1600f)
+        val imeBounds = Rect(0f, 200f, 1080f, 960f)
+        val liveBounds = Rect(0f, 200f, 1080f, 1100f)
+        val postReleaseBounds = Rect(0f, 200f, 1080f, 1500f)
+
+        // While idle (no active selection or toolbar), updateViewport buffers only in a plain field.
+        host.updateViewport(initialBounds)
+        host.updateViewport(imeBounds)
+        assertEquals(null, host.viewportInWindow)
+
+        // Activating a selection immediately publishes the latest buffered viewport and tracks live changes.
+        val selection = FakeSelection(messageId = "m1", hasSelection = true)
+        host.activate(selection)
+        assertEquals(imeBounds, host.viewportInWindow)
+        host.updateViewport(liveBounds)
+        assertEquals(liveBounds, host.viewportInWindow)
+
+        // Once released, viewport updates stop mutating snapshot state again until next observation.
+        host.release(selection)
+        host.updateViewport(postReleaseBounds)
+        assertEquals(liveBounds, host.viewportInWindow)
+
+        // Toolbar observation (mouse selection path) also syncs immediately and tracks live changes.
+        host.beginViewportObservation()
+        assertEquals(postReleaseBounds, host.viewportInWindow)
+        host.updateViewport(initialBounds)
+        assertEquals(initialBounds, host.viewportInWindow)
+        host.endViewportObservation()
+        host.updateViewport(imeBounds)
+        assertEquals(initialBounds, host.viewportInWindow)
+    }
+
+    @Test
     fun backClearsTheSelectionOnlyWhenNoMenuIsOpenAboveIt() {
         assertEquals(
             ThreadInPlaceSelectionBackOwner.MessageMenu,

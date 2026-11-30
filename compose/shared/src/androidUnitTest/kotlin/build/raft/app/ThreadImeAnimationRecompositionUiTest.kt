@@ -11,14 +11,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
+import kotlin.math.roundToInt
 import build.raft.app.base.BridgeModule
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.IModuleCreator
@@ -46,15 +51,19 @@ import build.raft.app.data.SharedApiEnvironmentStore
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.nav.LocalRaftStackPageInMotion
 import build.raft.app.resources.StringDesc
+import build.raft.app.thread.LocalThreadImeFrameRecompositionProbe
 import build.raft.app.thread.LocalThreadMessagesListCompositionObserver
 import build.raft.app.thread.LocalThreadReverseLayout
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.ThreadEventHandler
+import build.raft.app.thread.ThreadImeFrameRecompositionProbe
 import build.raft.app.thread.ThreadLatestJumpOutcome
 import build.raft.app.thread.ThreadLinkedTasksProjection
 import build.raft.app.thread.ThreadMessagesList
 import build.raft.app.thread.ThreadNewerPageLoadOutcome
+import build.raft.app.thread.raftThreadComposerLiveKeyboardPadding
+import build.raft.app.thread.threadComposerBottomPadding
 import build.raft.app.thread.toThreadTimelineRenderConfig
 import build.raft.app.thread.toThreadTimelineSlice
 import kotlin.test.AfterTest
@@ -205,6 +214,7 @@ class ThreadImeAnimationRecompositionUiTest {
         runRobolectricComposeUiTest {
             val keyboardInsetDpState = mutableStateOf(0f)
             val logs = mutableListOf<String>()
+            val probe = ThreadImeFrameRecompositionProbe()
             var pixelProbeCalls = 0
             var hostCompositions = 0
             var internalListContentCompositions = 0
@@ -252,6 +262,7 @@ class ThreadImeAnimationRecompositionUiTest {
                     LocalActivity provides RaftPageActivity(livePager),
                     LocalThreadReverseLayout provides true,
                     LocalThreadMessagesListCompositionObserver provides { internalListContentCompositions += 1 },
+                    LocalThreadImeFrameRecompositionProbe provides probe,
                 ) {
                     RaftDesignSystemTheme {
                         SideEffect { hostCompositions += 1 }
@@ -293,6 +304,7 @@ class ThreadImeAnimationRecompositionUiTest {
             val compositionsBeforeIme = hostCompositions
             val internalListCompositionsBeforeIme = internalListContentCompositions
             assertTrue(internalListCompositionsBeforeIme > 0, "Expected ThreadMessagesListContent to compose before IME")
+            probe.reset()
             logs.clear()
 
             // Drive 20 keyboard open + close inset frames while parked at the rendered bottom
@@ -309,11 +321,142 @@ class ThreadImeAnimationRecompositionUiTest {
                 internalListContentCompositions,
                 "ThreadMessagesListContent itself must not recompose internally across keyboard viewport shrinks",
             )
+            assertEquals(
+                0,
+                probe.composerInsetEffectRecompositions["thread-ime-recomp"] ?: 0,
+                "ThreadComposerInsetBottomAnchorEffect must not recompose or churn LaunchedEffect across IME frames",
+            )
             assertEquals(0, pixelProbeCalls, "Reversed parked-bottom IME animation must not invoke pixel probe")
             val decisionLogs = logs.filter { it.startsWith("thread_composer_layout_decision") }
             assertTrue(
                 decisionLogs.isEmpty(),
                 "Reversed parked-bottom IME animation must emit 0 layout decision logs, got ${decisionLogs.size}",
+            )
+        }
+
+    @Test
+    fun composerLiveKeyboardPaddingSkipsComposerSubtreeRemeasureAcross54ImeFrames() =
+        runRobolectricComposeUiTest {
+            val hostIme = RaftHostImeInsets()
+            var draftHeightDp by mutableStateOf(64.dp)
+            var composerChildMeasureCount = 0
+            var composerChildMeasuredHeightPx = 0
+            var composerBottomPx = -1
+            var rootHeightPx = -1
+            var densityPxPerDp = 2f
+
+            setContent {
+                densityPxPerDp = LocalDensity.current.density
+                CompositionLocalProvider(LocalRaftHostImeInsets provides hostIme) {
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .onGloballyPositioned { rootHeightPx = it.size.height },
+                    ) {
+                        Box(Modifier.weight(1f).fillMaxWidth())
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .raftThreadComposerLiveKeyboardPadding(
+                                        bottomSafeArea = 0.dp,
+                                        keyboardInsetExcludesBottomSafeArea = true,
+                                    ),
+                        ) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .layout { measurable, constraints ->
+                                            composerChildMeasureCount += 1
+                                            val placeable = measurable.measure(constraints)
+                                            composerChildMeasuredHeightPx = placeable.height
+                                            layout(placeable.width, placeable.height) {
+                                                placeable.place(0, 0)
+                                            }
+                                        }
+                                        .height(draftHeightDp)
+                                        .onGloballyPositioned {
+                                            composerBottomPx = (it.positionInRoot().y + it.size.height).roundToInt()
+                                        },
+                            )
+                        }
+                    }
+                }
+            }
+            waitForIdle()
+
+            fun expectedBottomPx(keyboardPx: Int): Int {
+                val paddingPx =
+                    (threadComposerBottomPadding(
+                        keyboardInsetDp = keyboardPx / densityPxPerDp,
+                        bottomSafeArea = 0.dp,
+                        keyboardInsetExcludesBottomSafeArea = true,
+                    ).value * densityPxPerDp).roundToInt()
+                return rootHeightPx - paddingPx
+            }
+
+            val initialMeasureCount = composerChildMeasureCount
+            assertTrue(initialMeasureCount > 0, "Expected initial composer measure")
+            assertEquals(expectedBottomPx(0), composerBottomPx, "Composer resting position before IME")
+
+            // Drive 54 frames: 27 opening (0 -> 600px) + 27 closing (600px -> 0).
+            val peakKeyboardPx = 600
+            val rising = (1..27).map { step -> (peakKeyboardPx * step) / 27 }
+            val falling = (26 downTo 0).map { step -> (peakKeyboardPx * step) / 27 }
+            var peakMeasuredBottomPx = -1
+            for (imePx in rising + falling) {
+                runOnIdle { hostIme.imeBottomPx = imePx }
+                Snapshot.sendApplyNotifications()
+                mainClock.advanceTimeByFrame()
+                waitForIdle()
+                if (imePx == peakKeyboardPx) {
+                    peakMeasuredBottomPx = composerBottomPx
+                }
+            }
+
+            assertEquals(
+                expectedBottomPx(peakKeyboardPx),
+                peakMeasuredBottomPx,
+                "Composer must follow the live keyboard height at peak without re-measuring its subtree",
+            )
+            assertEquals(
+                expectedBottomPx(0),
+                composerBottomPx,
+                "Composer must return to its resting bottom position after closing",
+            )
+            assertEquals(
+                initialMeasureCount,
+                composerChildMeasureCount,
+                "Composer subtree must incur 0 redundant re-measures across 54 IME frames",
+            )
+
+            // Edge case: while keyboard is open, growing the draft past `wanted.maxHeight` must
+            // trigger reclamping instead of leaking stale looser constraints.
+            runOnIdle { hostIme.imeBottomPx = peakKeyboardPx }
+            Snapshot.sendApplyNotifications()
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+
+            runOnIdle { draftHeightDp = 900.dp }
+            Snapshot.sendApplyNotifications()
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+            val maxAllowedWithKeyboardPx = rootHeightPx - (rootHeightPx - expectedBottomPx(peakKeyboardPx))
+            assertTrue(
+                composerChildMeasuredHeightPx <= maxAllowedWithKeyboardPx,
+                "Tall draft ($composerChildMeasuredHeightPx px) must clamp within slot above keyboard ($maxAllowedWithKeyboardPx px)",
+            )
+
+            // Closing the keyboard after clamping must let the capped composer expand back to full slot height.
+            runOnIdle { hostIme.imeBottomPx = 0 }
+            Snapshot.sendApplyNotifications()
+            mainClock.advanceTimeByFrame()
+            waitForIdle()
+            assertTrue(
+                composerChildMeasuredHeightPx > maxAllowedWithKeyboardPx,
+                "Previously capped composer must expand once the keyboard closes (got=$composerChildMeasuredHeightPx, capped=$maxAllowedWithKeyboardPx)",
             )
         }
 }

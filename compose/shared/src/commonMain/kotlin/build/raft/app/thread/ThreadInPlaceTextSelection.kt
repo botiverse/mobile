@@ -139,12 +139,40 @@ internal class ThreadInPlaceTextSelectionHost(
      */
     var insertQuoteIntoComposer by mutableStateOf<((ThreadComposerQuoteInsert) -> Unit)?>(null)
 
-    /** The thread list's visible viewport in window space; the bar never leaves it. */
-    var viewportInWindow by mutableStateOf<Rect?>(null)
-        private set
+    /**
+     * The thread list's visible viewport in window space; the bar never leaves it.
+     *
+     * Kept in a plain field while no selection or toolbar is active so per-frame IME/scroll
+     * `onGloballyPositioned` updates do not trigger Compose snapshot state writes (#proj-mobile:#486).
+     */
+    private var latestViewportInWindow: Rect? = null
+    private var viewportInWindowState by mutableStateOf<Rect?>(null)
+    private var viewportObserverCount: Int = 0
+
+    val viewportInWindow: Rect?
+        get() = viewportInWindowState
 
     internal fun updateViewport(bounds: Rect) {
-        if (bounds != viewportInWindow) viewportInWindow = bounds
+        latestViewportInWindow = bounds
+        if ((active != null || viewportObserverCount > 0) && bounds != viewportInWindowState) {
+            viewportInWindowState = bounds
+        }
+    }
+
+    internal fun syncViewport() {
+        val latest = latestViewportInWindow
+        if (latest != null && latest != viewportInWindowState) {
+            viewportInWindowState = latest
+        }
+    }
+
+    internal fun beginViewportObservation() {
+        viewportObserverCount += 1
+        syncViewport()
+    }
+
+    internal fun endViewportObservation() {
+        viewportObserverCount = (viewportObserverCount - 1).coerceAtLeast(0)
     }
 
     /**
@@ -171,6 +199,7 @@ internal class ThreadInPlaceTextSelectionHost(
         val previous = active
         if (previous != null && previous !== target) previous.clear()
         active = target
+        syncViewport()
     }
 
     internal fun release(target: ThreadInPlaceSelectionTarget) {
@@ -517,6 +546,7 @@ internal class ThreadInPlaceSelectionController(
     }
 
     internal fun onBodyMouseRelease(position: Offset) {
+        host.syncViewport()
         mouseReleaseInBody = position
     }
 
@@ -809,6 +839,10 @@ internal fun ThreadInPlaceSelectableBody(
             platformToolbarRequested = controller.menuRequested,
         )
     if (toolbarKind != ThreadInPlaceSelectionToolbarKind.None) {
+        DisposableEffect(host) {
+            host.beginViewportObservation()
+            onDispose { host.endViewportObservation() }
+        }
         val quoteIntoComposer = host.quoteIntoComposer
         val insertQuoteIntoComposer = host.insertQuoteIntoComposer
         val quoteReplyHost = LocalThreadQuoteReplyHost.current
