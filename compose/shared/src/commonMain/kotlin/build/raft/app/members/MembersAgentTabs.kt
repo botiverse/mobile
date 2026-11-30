@@ -1118,6 +1118,9 @@ internal fun MembersAgentAppsTab(
     }
 }
 
+internal const val MembersAgentAppsTitleTag: String = "agent-apps-title"
+internal const val MembersAgentAppsSubtitleTag: String = "agent-apps-subtitle"
+
 @Composable
 private fun MembersAgentAppsSection(
     agentId: MemberId,
@@ -1137,19 +1140,18 @@ private fun MembersAgentAppsSection(
     val items = appLogins?.items.orEmpty()
     val pending = remember(items) { membersAgentAppPendingRequests(items) }
 
-    // Managed MCP Apps for this Agent (`GET /api/mcp/agents/:agentId`, slock `#16234/#16240/#16243`).
+    // Managed MCP Apps for this Agent (`GET /api/mcp/agents/:agentId`, slock `#16234/#16240/#16243/#17617`).
     // Keyed by `agentId` so switching Agents drops old rows, errors, and open dialogs immediately.
     var mcpApps by remember(agentId, mcpHost) { mutableStateOf<List<McpAgentAppView>>(emptyList()) }
     var mcpError by remember(agentId, mcpHost) { mutableStateOf<Pair<String, String?>?>(null) }
     var changingMcpApp by remember(agentId, mcpHost) { mutableStateOf<McpAgentAppView?>(null) }
-    var revokingMcpAppId by remember(agentId, mcpHost) { mutableStateOf<String?>(null) }
+    var revokingMcpApp by remember(agentId, mcpHost) { mutableStateOf<McpAgentAppView?>(null) }
+    var revokingMcpInFlight by remember(agentId, mcpHost) { mutableStateOf(false) }
+    var revokingMcpError by remember(agentId, mcpHost) { mutableStateOf<Pair<String, String?>?>(null) }
     var mcpReloadNonce by remember(agentId, mcpHost) { mutableStateOf(0) }
     val currentShownAgentId = rememberUpdatedState(agentId)
     val mcpLoadFailedText = stringResource(Res.string.member_mcp_load_failed)
     val mcpRevokeFailedText = stringResource(Res.string.member_mcp_revoke_failed)
-    val mcpUndoRevokeFailedText = stringResource(Res.string.member_mcp_undo_revoke_failed)
-    val mcpRevokeUndoLabel = stringResource(Res.string.member_mcp_revoke_undo)
-    val mcpRevokedToastTemplate = stringResource(Res.string.member_mcp_revoked_toast, "__APP__")
 
     LaunchedEffect(agentId, mcpHost, mcpReloadNonce) {
         val activeHost = mcpHost ?: return@LaunchedEffect
@@ -1221,26 +1223,39 @@ private fun MembersAgentAppsSection(
             }
         }
         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                RaftText(
-                    text = stringResource(Res.string.member_section_connected_apps),
-                    style = RaftTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                    color = RaftTheme.colors.foreground,
-                    modifier = Modifier.weight(1f),
-                )
-                if (canOfferGrant && !granting) {
-                    RaftButton(
-                        text = stringResource(Res.string.member_app_grant_access),
-                        onClick = { granting = true },
-                        modifier = Modifier.testTag(MembersAgentGrantAccessButtonTag),
-                        variant = RaftButtonVariant.Default,
-                        size = RaftButtonSize.Md,
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    RaftText(
+                        text =
+                            if (agentDisplayName != null) {
+                                stringResource(Res.string.member_app_list_title, agentDisplayName)
+                            } else {
+                                stringResource(Res.string.member_section_connected_apps)
+                            },
+                        style = RaftTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        color = RaftTheme.colors.foreground,
+                        modifier = Modifier.weight(1f).testTag(MembersAgentAppsTitleTag),
                     )
+                    if (canOfferGrant && !granting) {
+                        RaftButton(
+                            text = stringResource(Res.string.member_app_grant_access),
+                            onClick = { granting = true },
+                            modifier = Modifier.testTag(MembersAgentGrantAccessButtonTag),
+                            variant = RaftButtonVariant.Default,
+                            size = RaftButtonSize.Md,
+                        )
+                    }
                 }
+                RaftText(
+                    text = stringResource(Res.string.member_app_list_subtitle),
+                    style = RaftTheme.typography.footnote,
+                    color = RaftTheme.colors.foregroundHint,
+                    modifier = Modifier.testTag(MembersAgentAppsSubtitleTag),
+                )
             }
             when (appLogins?.loadState) {
                 AgentAppLoginLoadState.NoPermission ->
@@ -1314,63 +1329,16 @@ private fun MembersAgentAppsSection(
                                 key("mcp:${mcpApp.id}") {
                                     MembersAgentMcpAppRow(
                                         app = mcpApp,
+                                        agentName = agentDisplayName.orEmpty(),
                                         viewerUserId = mcpHost?.viewerUserId,
                                         canManage = canManage,
-                                        timeContext = timeContext,
                                         onOpenUrl = onOpenUrl,
                                         onChange = { target -> changingMcpApp = target },
-                                        revoking = revokingMcpAppId == mcpApp.id,
+                                        revoking = revokingMcpInFlight && revokingMcpApp?.id == mcpApp.id,
                                         onRevoke = { target ->
-                                            val activeHost = mcpHost ?: return@MembersAgentMcpAppRow
-                                            if (revokingMcpAppId != null) return@MembersAgentMcpAppRow
-                                            val capturedAgentId = agentId
-                                            revokingMcpAppId = target.id
-                                            mcpError = null
-                                            scope.launch {
-                                                val res = activeHost.setMcpAppEnabled(capturedAgentId, target.id, enabled = false)
-                                                if (currentShownAgentId.value == capturedAgentId) {
-                                                    revokingMcpAppId = null
-                                                }
-                                                when (res) {
-                                                    is DataResult.Content -> {
-                                                        if (currentShownAgentId.value == capturedAgentId) {
-                                                            mcpReloadNonce += 1
-                                                        }
-                                                        val toastText = mcpRevokedToastTemplate.replace("__APP__", target.name)
-                                                        activeHost.showRevokedUndoToast(toastText, mcpRevokeUndoLabel) {
-                                                            scope.launch {
-                                                                val restored = activeHost.setMcpAppEnabled(capturedAgentId, target.id, enabled = true)
-                                                                if (currentShownAgentId.value == capturedAgentId) {
-                                                                    when (restored) {
-                                                                        is DataResult.Content -> mcpReloadNonce += 1
-                                                                        is DataResult.Error ->
-                                                                            mcpError = (restored.error.serverMessage ?: mcpUndoRevokeFailedText) to restored.error.traceId
-                                                                        is DataResult.NoPermission ->
-                                                                            mcpError = (restored.blocker.serverMessage ?: mcpUndoRevokeFailedText) to restored.blocker.traceId
-                                                                        is DataResult.Empty ->
-                                                                            mcpError = mcpUndoRevokeFailedText to null
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                    is DataResult.Error -> {
-                                                        if (currentShownAgentId.value == capturedAgentId) {
-                                                            mcpError = (res.error.serverMessage ?: mcpRevokeFailedText) to res.error.traceId
-                                                        }
-                                                    }
-                                                    is DataResult.NoPermission -> {
-                                                        if (currentShownAgentId.value == capturedAgentId) {
-                                                            mcpError = (res.blocker.serverMessage ?: mcpRevokeFailedText) to res.blocker.traceId
-                                                        }
-                                                    }
-                                                    is DataResult.Empty -> {
-                                                        if (currentShownAgentId.value == capturedAgentId) {
-                                                            mcpError = mcpRevokeFailedText to null
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                            if (revokingMcpInFlight) return@MembersAgentMcpAppRow
+                                            revokingMcpApp = target
+                                            revokingMcpError = null
                                         }
                                     )
                                 }
@@ -1404,6 +1372,50 @@ private fun MembersAgentAppsSection(
             }
         }
     }
+    // Web `revokingMcp && canManageAgentAccess`: MCP App Revoke asks first (v33 D2 `agent-revoke`),
+    // keeping any failure inside the dialog so the viewer can retry or cancel.
+    val pendingRevokeMcp = revokingMcpApp?.takeIf { canManage }
+    if (pendingRevokeMcp != null && mcpHost != null) {
+        MembersAgentMcpRevokeDialog(
+            app = pendingRevokeMcp,
+            agentDisplayName = agentDisplayName,
+            inFlight = revokingMcpInFlight,
+            error = revokingMcpError,
+            onDismiss = {
+                if (!revokingMcpInFlight) {
+                    revokingMcpApp = null
+                    revokingMcpError = null
+                }
+            },
+            onConfirm = {
+                if (revokingMcpInFlight) return@MembersAgentMcpRevokeDialog
+                val capturedAgentId = agentId
+                revokingMcpInFlight = true
+                revokingMcpError = null
+                scope.launch {
+                    val res = mcpHost.setMcpAppEnabled(capturedAgentId, pendingRevokeMcp.id, enabled = false)
+                    if (currentShownAgentId.value != capturedAgentId) return@launch
+                    revokingMcpInFlight = false
+                    when (res) {
+                        is DataResult.Content -> {
+                            revokingMcpApp = null
+                            revokingMcpError = null
+                            mcpReloadNonce += 1
+                        }
+                        is DataResult.Error -> {
+                            revokingMcpError = (res.error.serverMessage ?: mcpRevokeFailedText) to res.error.traceId
+                        }
+                        is DataResult.NoPermission -> {
+                            revokingMcpError = (res.blocker.serverMessage ?: mcpRevokeFailedText) to res.blocker.traceId
+                        }
+                        is DataResult.Empty -> {
+                            revokingMcpError = mcpRevokeFailedText to null
+                        }
+                    }
+                }
+            }
+        )
+    }
     // Web `revoking && canManageAgentAccess`: this agent's confirmation, listing the grants it
     // still takes as the list now has them (the revoked ones gone).
     val revoking = revokeState.revoking?.takeIf { it.agentId == agentId && canManage }
@@ -1412,7 +1424,8 @@ private fun MembersAgentAppsSection(
             revoke = revoking,
             grants = detail?.appLogins?.items.orEmpty().filter { it.isActiveGrant && it.id in revoking.grantIds },
             inFlight = revokeState.inFlight,
-            onIntent = { intent -> appAccess?.store?.dispatch(intent) }
+            onIntent = { intent -> appAccess?.store?.dispatch(intent) },
+            agentName = agentDisplayName
         )
     }
     val editingMcpApp = changingMcpApp?.takeIf { canManage }

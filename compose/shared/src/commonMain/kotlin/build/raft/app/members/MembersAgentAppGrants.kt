@@ -22,8 +22,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftAppSpacing
-import build.raft.app.RaftContentLucideIcon
-import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.data.AgentAppGrantRevokeFailure
 import build.raft.app.data.AgentAppGrantsRevoke
@@ -33,10 +31,8 @@ import build.raft.app.data.AgentAppLoginType
 import build.raft.app.data.DataResult
 import build.raft.app.data.isActiveGrant
 import build.raft.app.get
-import build.raft.app.jointMemberConnectNames
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.resources.*
-import build.raft.app.shell.rememberRaftLinkOpensInRaft
 import build.raft.app.traceId
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
@@ -49,8 +45,6 @@ import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftDialogSize
-import build.raft.designsystem.components.RaftPresence
-import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.RaftStatusDot
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -102,6 +96,7 @@ internal data class MembersAgentAppGrantGroup(
     val name: String,
     val description: String?,
     val homepageUrl: String?,
+    val logoUrl: String? = null,
     /** The earliest grant's time: when the App first got access (null when no grant says). */
     val since: String?,
     val grants: List<AgentAppLoginItem>,
@@ -120,11 +115,16 @@ internal fun membersAgentAppGrantGroups(items: List<AgentAppLoginItem>): List<Me
                     name = item.clientName,
                     description = item.clientDescription,
                     homepageUrl = item.clientHomepageUrl,
+                    logoUrl = item.clientLogoUrl,
                     since = item.createdAt,
                     grants = listOf(item),
                 )
             } else {
-                group.copy(grants = group.grants + item, since = earliestGrantTime(group.since, item.createdAt))
+                group.copy(
+                    logoUrl = group.logoUrl ?: item.clientLogoUrl,
+                    grants = group.grants + item,
+                    since = earliestGrantTime(group.since, item.createdAt),
+                )
             }
     }
     return groups.values.toList()
@@ -144,14 +144,6 @@ internal fun MembersAgentAppGrantGroup.onlyGrantSource(): String? = grants.map {
 /** Web `grantsBySource`: the grants by how access was granted (null: not recorded), sources in first-seen order. */
 internal fun membersAgentAppGrantsBySource(grants: List<AgentAppLoginItem>): List<Pair<String?, List<AgentAppLoginItem>>> =
     grants.groupBy { it.grantSource }.toList()
-
-/** Web `grantSourceLabelId`: a grant older than the field has none recorded ("Granted earlier"); a source this build doesn't know shows as itself. */
-@Composable
-private fun membersAgentAppGrantSourceTitle(source: String?): String =
-    when (source) {
-        null -> stringResource(Res.string.member_app_grant_source_unknown)
-        else -> membersAgentAppGrantSourceLabel(source)?.let { stringResource(it) } ?: source
-    }
 
 /**
  * One pending App access request on the Apps tab (web AgentAppAccessTab pending section,
@@ -277,13 +269,12 @@ internal fun MembersAgentAppPendingRequestRow(
 }
 
 /**
- * One App row inside the Apps tab's flat [RaftListRowGroup] (web AgentAppGrantsRow, App detail v6):
- * its name, since when, how it got access (when one way for all grants), status badge, description,
- * and one plain line of what it can do across its grants. With more than one grant, individual
- * grants are laid out flat under the row with hairline dividers (no collapsed accordion or nested
- * box). [canManage] adds Revoke access (every grant, [onRevoke] with `whole`) and per-grant Revoke.
+ * One ordinary Raft App row inside the Apps tab's flat [RaftListRowGroup] (v33 D2 `agent-penny`,
+ * `#wg-apps-ux:#45`, parity with `botiverse/slock#17617` `AgentAppGrantsRow.tsx`):
+ * App logo + name (linking to its homepage), "Signs in as itself" / "Never with anyone's account",
+ * and a Ghost "Revoke" button for managers (taking every grant after confirmation).
+ * No "Active" badge, description, dates, grant source, per-grant details, or raw scopes on the row.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MembersAgentAppGrantsCard(
     group: MembersAgentAppGrantGroup,
@@ -292,191 +283,36 @@ internal fun MembersAgentAppGrantsCard(
     onOpenUrl: (String) -> Unit,
     onRevoke: (whole: Boolean, grantIds: List<String>) -> Unit,
 ) {
-    val multiple = group.grants.size > 1
-    val colors = RaftTheme.colors
-    val typography = RaftTheme.typography
-    val homepageUrl = group.homepageUrl?.takeIf { it.isNotBlank() }
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).testTag(membersAgentAppRowTag(group.clientId)),
-        verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
-            verticalAlignment = Alignment.Top
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                RaftText(
-                    text = group.name,
-                    style = typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.foreground,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                group.since?.let {
-                    RaftText(
-                        text = stringResource(
-                            Res.string.member_label_connected_since,
-                            // A clock alone read as today for a grant from any day (artin 11-06).
-                            it.membersReminderShortDateTime(timeContext)
-                        ),
-                        style = typography.caption,
-                        color = colors.foregroundHint
-                    )
-                }
-                // Several sources: individual grant rows below say how each grant arrived.
-                group.onlyGrantSource()?.let(::membersAgentAppGrantSourceLabel)?.let { label ->
-                    RaftText(
-                        text = stringResource(label),
-                        style = typography.caption,
-                        color = colors.foregroundHint,
-                        modifier = Modifier.testTag(MembersAgentAppSourceTag)
-                    )
-                }
-            }
-            RaftBadge(
-                text = stringResource(Res.string.member_label_active),
-                appearance = RaftBadgeAppearance.Soft,
-                variant = RaftBadgeVariant.Success,
-                icon = { RaftStatusDot(presence = RaftPresence.Online) }
-            )
-        }
-        group.description?.takeIf { it.isNotBlank() }?.let {
-            RaftText(text = it, style = typography.callout, color = colors.foregroundMuted)
-        }
-        // Web (slock #14769): one sentence with the App as its subject ("Stamp can sign in as
-        // this agent and send notifications"), not raw scope chips; the manifest isn't on the row.
-        membersAgentAppCanSummary(group.name, group.grants.flatMap { it.scopes })?.let { summary ->
-            RaftText(
-                text = summary,
-                style = typography.callout,
-                color = colors.foreground,
-                modifier = Modifier.testTag(MembersAgentAppAbilitiesTag)
-            )
-        }
-        if (multiple) {
-            MembersAgentAppGrantDetails(group = group, canManage = canManage, timeContext = timeContext, onRevoke = onRevoke)
-        }
-        if (canManage || homepageUrl != null) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm),
-                verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Sm)
-            ) {
-                if (canManage) {
+    MembersAgentAppRow(
+        rowTag = membersAgentAppRowTag(group.clientId),
+        rowKey = group.clientId,
+        name = group.name,
+        logoUrl = group.logoUrl,
+        homepageUrl = group.homepageUrl,
+        account = stringResource(Res.string.member_app_row_signs_in_as_itself),
+        accountLine = stringResource(Res.string.member_app_row_never_anyones_account),
+        attention = null,
+        onOpenUrl = onOpenUrl,
+        actions =
+            if (canManage) {
+                {
                     val revokeAccessFor = stringResource(Res.string.member_app_revoke_access_for, group.name)
                     RaftButton(
-                        text = stringResource(Res.string.member_app_revoke_access),
+                        text = stringResource(Res.string.member_app_revoke),
                         onClick = { onRevoke(true, group.grants.map { it.id }) },
-                        modifier = Modifier
-                            .testTag(membersAgentAppRevokeTag(group.clientId))
-                            .semantics { contentDescription = revokeAccessFor },
-                        variant = RaftButtonVariant.Default,
-                        size = RaftButtonSize.Md
-                    )
-                }
-                if (homepageUrl != null) {
-                    val leavesRaft = !rememberRaftLinkOpensInRaft(homepageUrl)
-                    RaftButton(
-                        text = stringResource(Res.string.member_action_view_service),
-                        onClick = { onOpenUrl(homepageUrl) },
+                        modifier =
+                            Modifier
+                                .testTag(membersAgentAppRevokeTag(group.clientId))
+                                .semantics { contentDescription = revokeAccessFor },
                         variant = RaftButtonVariant.Ghost,
                         size = RaftButtonSize.Md,
-                        // raft-ui 0.26 (#758) & slock #16676: show ↗ only when the click leaves Raft.
-                        trailingIcon =
-                            if (leavesRaft) {
-                                { RaftContentLucideIcon(RaftLucideIconName.ArrowUpRight, size = 16.dp) }
-                            } else {
-                                null
-                            },
                     )
                 }
-            }
-        }
-    }
-}
-
-/** Flat per-grant breakdown under a multi-grant App row: grouped by source with hairline separators, no nested box. */
-@Composable
-private fun MembersAgentAppGrantDetails(
-    group: MembersAgentAppGrantGroup,
-    canManage: Boolean,
-    timeContext: RaftTimeContext,
-    onRevoke: (whole: Boolean, grantIds: List<String>) -> Unit,
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth().testTag(membersAgentAppGrantDetailsTag(group.clientId)),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        RaftSeparator()
-        membersAgentAppGrantsBySource(group.grants).forEach { (source, grants) ->
-            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                RaftText(
-                    text = membersAgentAppGrantSourceTitle(source),
-                    style = RaftTheme.typography.footnote.copy(fontWeight = FontWeight.SemiBold),
-                    color = RaftTheme.colors.foregroundMuted
-                )
-                grants.forEachIndexed { index, grant ->
-                    if (index > 0) RaftSeparator()
-                    MembersAgentAppGrantDetailRow(
-                        grant = grant,
-                        appName = group.name,
-                        canManage = canManage,
-                        timeContext = timeContext,
-                        onRevoke = { onRevoke(false, listOf(grant.id)) }
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** Web GrantDetailRow: what one grant lets the App do, when, and its Revoke (named for the grant and the App). */
-@Composable
-private fun MembersAgentAppGrantDetailRow(
-    grant: AgentAppLoginItem,
-    appName: String,
-    canManage: Boolean,
-    timeContext: RaftTimeContext,
-    onRevoke: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).testTag(membersAgentAppGrantTag(grant.id)),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            MembersAgentAppGrantAbilities(grant.scopes)
-            grant.createdAt?.let {
-                RaftText(
-                    text = it.membersReminderShortDateTime(timeContext),
-                    style = RaftTheme.typography.monoMeta,
-                    color = RaftTheme.colors.foregroundHint
-                )
-            }
-        }
-        if (canManage) {
-            val grantWords = membersAgentAppGrantWords(grant.scopes)
-            val revokeGrantFor = stringResource(Res.string.member_app_revoke_grant_for, grantWords, appName)
-            RaftButton(
-                text = stringResource(Res.string.member_app_revoke),
-                onClick = onRevoke,
-                modifier = Modifier
-                    .testTag(membersAgentAppRevokeGrantTag(grant.id))
-                    .semantics { contentDescription = revokeGrantFor },
-                variant = RaftButtonVariant.Default,
-                size = RaftButtonSize.Md
-            )
-        }
-    }
-}
-
-/** A grant's abilities as one phrase ("Sign in as this agent and Send it notifications"), for its Revoke's name. */
-@Composable
-private fun membersAgentAppGrantWords(scopes: List<String>): String =
-    jointMemberConnectNames(
-        membersAgentAppAbilities(scopes).map { item -> item.ability?.let { stringResource(it.long) } ?: item.rawScope.orEmpty() }
+            } else {
+                null
+            },
     )
+}
 
 /**
  * Plain-word permission list (web `PlainScope` / `AppGrantAbilities`, botiverse/slock#17263):
@@ -512,13 +348,21 @@ internal fun MembersAgentAppRevokeDialog(
     grants: List<AgentAppLoginItem>,
     inFlight: Boolean,
     onIntent: (AgentAppGrantsRevokeIntent) -> Unit,
+    agentName: String? = null,
 ) {
     val failures = revoke.failures
     val onlyRefused = revoke.onlyRefused
     val dismiss = { onIntent(AgentAppGrantsRevokeIntent.Close) }
+    val cleanAgentName = agentName?.trim()?.takeIf { it.isNotEmpty() }
+    val title =
+        if (cleanAgentName != null) {
+            stringResource(Res.string.member_app_revoke_from_title, revoke.appName, cleanAgentName)
+        } else {
+            stringResource(if (revoke.whole) Res.string.member_app_revoke_confirm_title else Res.string.member_app_revoke_grant_confirm_title)
+        }
     RaftDialog(
         onDismissRequest = dismiss,
-        title = stringResource(if (revoke.whole) Res.string.member_app_revoke_confirm_title else Res.string.member_app_revoke_grant_confirm_title),
+        title = title,
         size = RaftDialogSize.Sm,
         dismissOnClickOutside = false,
         closeLabel = stringResource(Res.string.common_close),
@@ -538,7 +382,7 @@ internal fun MembersAgentAppRevokeDialog(
                         when {
                             onlyRefused -> Res.string.common_close
                             failures != null -> Res.string.member_app_revoke_retry
-                            else -> Res.string.member_app_revoke_confirm_label
+                            else -> Res.string.member_app_revoke
                         }
                     ),
                 onClick = { onIntent(AgentAppGrantsRevokeIntent.Confirm) },
