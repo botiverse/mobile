@@ -179,6 +179,32 @@ class ActionCardGatesAndDialogsTest {
         )
         assertNull(eval(card = ThreadActionCard(type = "seats:add"), viewerServerRole = "owner"))
 
+        // 9. question:ask / request:prepare addressed to someone else (higher-priority NotMember wins)
+        assertEquals(
+            ThreadActionCardBlockedReason.QuestionWaiting("Mei Lin"),
+            eval(
+                card = ThreadActionCard(type = "question:ask", questionAddresseeUserId = "u-mei"),
+                viewerUserId = "u-viewer",
+                preparedRequestAddresseeName = "Mei Lin",
+            ),
+        )
+        assertNull(
+            eval(
+                card = ThreadActionCard(type = "question:ask", questionAddresseeUserId = "u-viewer"),
+                viewerUserId = "u-viewer",
+                preparedRequestAddresseeName = "Viewer",
+            ),
+        )
+        assertEquals(
+            ThreadActionCardBlockedReason.NotMember("general"),
+            eval(
+                card = ThreadActionCard(type = "question:ask", questionAddresseeUserId = "u-mei"),
+                viewerUserId = "u-viewer",
+                carrierJoined = false,
+                preparedRequestAddresseeName = "Mei Lin",
+            ),
+        )
+
         // 10. Own request blocked when requesterUserId matches viewerUserId
         assertEquals(
             ThreadActionCardBlockedReason.OwnRequest,

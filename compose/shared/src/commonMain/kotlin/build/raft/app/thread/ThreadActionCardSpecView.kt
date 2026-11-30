@@ -343,8 +343,9 @@ internal fun ThreadActionCardSpecView(
             null
         }
     val isPreparedRequest = effectiveCard.isPreparedRequestAction
+    val isQuestion = effectiveCard.type.equals(QuestionAskActionCardType, ignoreCase = true)
     val preparedRequestForOther = isPreparedRequest && !effectiveCard.preparedRequestAddressedToViewer(host.viewerUserId)
-    val preparedRequestAddresseeName = if (preparedRequestForOther) effectiveCard.localizedAddresseeName() else null
+    val questionForOther = isQuestion && !effectiveCard.questionAsksViewer(host.viewerUserId)
     val inviteExternalAccess =
         if (!effectiveDone && !effectiveCard.hasEnded && effectiveCard.isInviteExternalAction()) {
             host.evaluateInviteExternalAccess(effectiveCard)
@@ -362,10 +363,10 @@ internal fun ThreadActionCardSpecView(
         } else {
             null
         }
-    val blockedReason =
+    val fallbackBlockedReason =
         when {
             effectiveDone || effectiveCard.hasEnded -> null
-            hostBlockedReason != null -> hostBlockedReason.localizedActionCardBlockedReason(effectiveCard)
+            hostBlockedReason != null -> null
             effectiveCard.sourceServerId != null && viewerServerId != null && effectiveCard.sourceServerId != viewerServerId ->
                 effectiveCard.targetServerName?.let { stringResource(Res.string.thread_action_card_blocked_target_server, it) }
                     ?: stringResource(Res.string.thread_action_card_blocked_source_workspace)
@@ -374,12 +375,31 @@ internal fun ThreadActionCardSpecView(
                     Res.string.thread_action_card_blocked_need_migrate_agents,
                     migrateAgentAccess.agentName ?: stringResource(Res.string.thread_agent_typing_agent_fallback)
                 )
-            preparedRequestForOther ->
-                stringResource(Res.string.thread_action_card_prepared_request_waiting, preparedRequestAddresseeName.orEmpty())
             inviteExternalAccess != null && !inviteExternalAccess.canInvite ->
                 stringResource(Res.string.thread_action_card_blocked_need_federate_channels)
-            isOwnRequest ->
-                stringResource(Res.string.thread_action_card_blocked_own_request)
+            else -> null
+        }
+    // Web `waitingOnName` (botiverse/slock #17527): addressed to someone else (when no higher-priority
+    // block applies). Shown as neutral "Waiting on {name}" in the header while keeping the card open.
+    val waitingOnName =
+        when {
+            effectiveDone || effectiveCard.hasEnded -> null
+            hostBlockedReason is ThreadActionCardBlockedReason.PreparedRequestWaiting ->
+                hostBlockedReason.addresseeName?.takeIf { it.isNotBlank() } ?: effectiveCard.localizedAddresseeName()
+            hostBlockedReason is ThreadActionCardBlockedReason.QuestionWaiting ->
+                hostBlockedReason.addresseeName?.takeIf { it.isNotBlank() } ?: effectiveCard.localizedAddresseeName()
+            hostBlockedReason != null -> null
+            fallbackBlockedReason != null -> null
+            preparedRequestForOther || questionForOther -> effectiveCard.localizedAddresseeName()
+            else -> null
+        }
+    val blockedReason =
+        when {
+            effectiveDone || effectiveCard.hasEnded -> null
+            waitingOnName != null -> null
+            hostBlockedReason != null -> hostBlockedReason.localizedActionCardBlockedReason(effectiveCard)
+            fallbackBlockedReason != null -> fallbackBlockedReason
+            isOwnRequest -> stringResource(Res.string.thread_action_card_blocked_own_request)
             else -> null
         }
     val endedLine = if (pastFree != null) null else effectiveCard.actionCardEndedLine()
@@ -425,12 +445,24 @@ internal fun ThreadActionCardSpecView(
     val inline = remember(rendered, effectiveCard) { effectiveCard.inlineQuestionForm(rendered) }
     // A question card (redesign 2026-11): C, a button row without a card, or B, a slim card.
     val questionLayout = remember(rendered, effectiveCard) { effectiveCard.questionCardLayout(rendered) }
-    val question = questionLayout?.let { rememberQuestionCardWords(messageId, effectiveCard, rendered, askerName, displayLocale, record) }
+    val question =
+        questionLayout?.let {
+            rememberQuestionCardWords(
+                messageId = messageId,
+                card = effectiveCard,
+                spec = rendered,
+                askerName = askerName,
+                displayLocale = displayLocale,
+                record = record,
+                headerNamesPerson = waitingOnName != null,
+            )
+        }
     val singleQuestion = question?.single == true
     // Only the person asked (or anyone, on a card for anyone) may answer; only the named person may decide a request card (RFC 085 §4.2).
     val canOperate =
         commitEnabled &&
             blockedReason == null &&
+            waitingOnName == null &&
             !isOwnRequest &&
             (question?.asked ?: true) &&
             !preparedRequestForOther
@@ -438,7 +470,7 @@ internal fun ThreadActionCardSpecView(
         effectiveCard.isInviteExternalAction() &&
             effectiveCard.resultKind == "external-invites" &&
             effectiveCard.resultAddresses == 0
-    val stripPreparedRequestButtons = isPreparedRequest && !canOperate
+    val stripAddressedButtons = (isPreparedRequest || isQuestion) && !canOperate
     val stripUpgradeAndSeatsButtons = !canOperate
     val showMcpConnectFooter =
         effectiveCard.isConnectMcpAction() &&
@@ -448,10 +480,10 @@ internal fun ThreadActionCardSpecView(
             !effectiveCard.hasEnded
     val questionReason = remember(rendered, questionLayout) { if (questionLayout != null) rendered.spec.questionReasonContent() else null }
     val shown =
-        remember(rendered, inline, questionLayout, singleQuestion, stripPreparedRequestButtons, stripUpgradeAndSeatsButtons, hideZeroExternalInviteResult, pastFree != null, showMcpConnectFooter) {
+        remember(rendered, inline, questionLayout, singleQuestion, stripAddressedButtons, stripUpgradeAndSeatsButtons, hideZeroExternalInviteResult, pastFree != null, showMcpConnectFooter) {
             val body = if (inline == null) rendered.spec else rendered.spec.withoutInlineQuestions(inline)
             val layoutBody = if (questionLayout != null) body.withoutQuestionFrameRows(singleQuestion) else body
-            val withoutAddressed = if (stripPreparedRequestButtons) layoutBody.withoutAddressedCardActionButtons() else layoutBody
+            val withoutAddressed = if (stripAddressedButtons) layoutBody.withoutAddressedCardActionButtons() else layoutBody
             val withoutBillingActions = if (stripUpgradeAndSeatsButtons) withoutAddressed.withoutUpgradeAndSeatsButtons() else withoutAddressed
             val finalSpec = if (showMcpConnectFooter) withoutBillingActions.withoutMcpConnectLoginNotice() else withoutBillingActions
             rendered.copy(
@@ -522,6 +554,7 @@ internal fun ThreadActionCardSpecView(
             record = record,
             outcomeLine = outcomeLine,
             blockedReason = blockedReason,
+            waitingOnName = waitingOnName,
             readOnly = !commitEnabled,
             // Someone else's question (or a close waiting for Undo / in flight): the same card, its controls disabled.
             controlsDisabled = question?.asked == false || closeWaiting || closingInFlight,
@@ -794,6 +827,11 @@ internal fun ThreadActionCardBlockedReason.localizedActionCardBlockedReason(card
             stringResource(Res.string.thread_action_card_blocked_need_federate_channels)
         ThreadActionCardBlockedReason.OwnerOnly ->
             stringResource(Res.string.thread_action_card_blocked_owner_only)
+        is ThreadActionCardBlockedReason.QuestionWaiting ->
+            stringResource(
+                Res.string.action_card_question_waiting_for,
+                addresseeName ?: card.localizedAddresseeName(),
+            )
         is ThreadActionCardBlockedReason.PreparedRequestWaiting ->
             stringResource(
                 Res.string.thread_action_card_prepared_request_waiting,
@@ -808,7 +846,7 @@ internal fun ThreadActionCardBlockedReason.localizedActionCardBlockedReason(card
  * from this server's member directory by id, else the handle without `@`, else "Someone".
  */
 @Composable
-private fun ThreadActionCard.localizedAddresseeName(): String {
+internal fun ThreadActionCard.localizedAddresseeName(): String {
     val names = LocalThreadActionCardNames.current
     val someone = stringResource(Res.string.action_card_question_someone)
     return questionAddresseeUserId?.let { names.name(ThreadActionCardEntityKind.Human, it) }?.takeIf { it.isNotBlank() }
@@ -830,6 +868,7 @@ private fun rememberQuestionCardWords(
     askerName: String?,
     displayLocale: String,
     record: String?,
+    headerNamesPerson: Boolean = false,
 ): QuestionCardWords {
     val host = LocalThreadActionCardSpecHost.current
     val names = LocalThreadActionCardNames.current
@@ -917,6 +956,7 @@ private fun rememberQuestionCardWords(
             when {
                 !waiting -> null
                 asked -> questionLineWithTimeLeft(stringResource(Res.string.action_card_question_asking_you, asker), timeLeft)
+                headerNamesPerson -> timeLeft
                 else -> questionLineWithTimeLeft(stringResource(Res.string.action_card_question_waiting_for, addressee), timeLeft)
             },
         endedLine = endedLine,

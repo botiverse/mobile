@@ -93,6 +93,11 @@ internal data class RaftActionCardFrameState(
     /** Executed `seats:add` outcome line drawn under [record] (or alone with check when [record] is absent). */
     val outcomeLine: String? = null,
     val blockedReason: String? = null,
+    /**
+     * Addressed to someone else (web `waitingOnName`, botiverse/slock #17527): header shows
+     * neutral "Waiting on {name}", card stays open with collapse toggle, buttons disabled/stripped.
+     */
+    val waitingOnName: String? = null,
     val readOnly: Boolean = false,
     val busyElementKey: String? = null,
     val error: String? = null,
@@ -156,7 +161,7 @@ internal fun actionCardFrameButtonState(
         link -> if (linkNavigable) RaftCardButtonState.Enabled else RaftCardButtonState.Disabled
         state.readOnly || state.status == RaftActionCardStatus.Executed || state.status.ended -> RaftCardButtonState.Hidden
         elementId == state.busyElementKey -> RaftCardButtonState.Busy
-        state.busyElementKey != null || state.status == RaftActionCardStatus.Frozen || state.blockedReason != null || state.controlsDisabled -> RaftCardButtonState.Disabled
+        state.busyElementKey != null || state.status == RaftActionCardStatus.Frozen || state.blockedReason != null || state.waitingOnName != null || state.controlsDisabled -> RaftCardButtonState.Disabled
         else -> RaftCardButtonState.Enabled
     }
 }
@@ -209,13 +214,16 @@ internal fun RaftActionCardView(
 ) {
     val executed = state.status == RaftActionCardStatus.Executed
     val ended = state.status.ended
-    val viewOnly = !executed && !ended && (state.readOnly || state.blockedReason != null)
+    val waitingOnName = state.waitingOnName?.takeIf { !executed && !ended && it.isNotBlank() }
+    val viewOnly = !executed && !ended && waitingOnName == null && (state.readOnly || state.blockedReason != null)
     // Answered question cards carrying the server's `summary` record line (slock #17489) fold to
-    // their header by default and toggle open to show QuestionCardAnswers.
+    // their header by default and toggle open to show QuestionCardAnswers. Cards waiting on someone
+    // else (slock #17527) stay open; other blocked prepared cards fold as View only.
     val questionRecord = if (slim != null && executed) card.result?.questionRecordLine() else null
     val foldsByDefault =
         questionRecord != null ||
-            (slim == null && (executed || ended || (state.blockedReason != null && state.status == RaftActionCardStatus.Prepared)))
+            (slim == null && (executed || ended)) ||
+            (state.blockedReason != null && waitingOnName == null && state.status == RaftActionCardStatus.Prepared)
     var expanded by remember(foldsByDefault, initiallyExpanded) { mutableStateOf(initiallyExpanded ?: !foldsByDefault) }
     fun context(inSpecOfExecutedCard: Boolean) =
         RaftCardTreeContext(
@@ -234,6 +242,23 @@ internal fun RaftActionCardView(
         if ((executed || ended) && slim == null) card.result?.let { result -> actionCardFoldedResult(result, cardTitle, context) } else null
     RaftDesignSystemTheme {
         val iconColor = raftArgbHex(RaftTheme.colors.foregroundMuted)
+        val statusText =
+            when {
+                // Answered question cards with server summary fold with Done; legacy / ended slim cards use statusLine instead.
+                questionRecord != null -> stringResource(Res.string.common_done)
+                slim != null && (executed || ended) -> null
+                executed -> stringResource(Res.string.common_done)
+                state.status == RaftActionCardStatus.Closed -> stringResource(Res.string.thread_action_card_status_closed)
+                state.status == RaftActionCardStatus.Expired -> stringResource(Res.string.thread_action_card_status_expired)
+                state.status == RaftActionCardStatus.Handled -> stringResource(Res.string.action_card_question_status_handled)
+                state.status == RaftActionCardStatus.Withdrawn -> stringResource(Res.string.thread_action_card_status_withdrawn)
+                state.status == RaftActionCardStatus.Ended -> stringResource(Res.string.thread_action_card_view_only)
+                state.status == RaftActionCardStatus.Frozen -> stringResource(Res.string.thread_action_card_frozen)
+                state.status == RaftActionCardStatus.ReconfirmRequired -> stringResource(Res.string.thread_action_card_status_reconfirm)
+                waitingOnName != null -> stringResource(Res.string.thread_action_card_status_waiting_on, waitingOnName)
+                viewOnly && (slim == null || state.blockedReason != null) -> stringResource(Res.string.thread_action_card_view_only)
+                else -> null
+            }
         RaftMessageActionCard(
             title = title,
             modifier = modifier,
@@ -253,7 +278,9 @@ internal fun RaftActionCardView(
                             { QuestionCardRecordLine(record = questionRecord, timeLabel = slim?.executedTimeLabel, context = context) }
                         }
                     slim != null ->
-                        (state.blockedReason ?: slimDescription)?.takeIf { it.isNotBlank() }?.let { line -> { RaftMessageActionCardHeaderDescription(line) } }
+                        (if (waitingOnName != null) slimDescription else (state.blockedReason ?: slimDescription))
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { line -> { RaftMessageActionCardHeaderDescription(line) } }
                     executed -> {
                         val recordLine = state.record?.takeIf { it.isNotBlank() }
                         val outcome = state.outcomeLine?.takeIf { it.isNotBlank() }
@@ -297,24 +324,9 @@ internal fun RaftActionCardView(
                             }
                         shownEnded?.let { line -> { RaftMessageActionCardHeaderDescription(line) } }
                     }
-                    else -> state.blockedReason?.takeIf { foldsByDefault }?.let { reason -> { RaftMessageActionCardHeaderDescription(reason) } }
+                    else -> state.blockedReason?.takeIf { waitingOnName == null && foldsByDefault }?.let { reason -> { RaftMessageActionCardHeaderDescription(reason) } }
                 },
-            status =
-                when {
-                    // Answered question cards with server summary fold with Done; legacy / ended slim cards use statusLine instead.
-                    questionRecord != null -> stringResource(Res.string.common_done)
-                    slim != null && (executed || ended) -> null
-                    executed -> stringResource(Res.string.common_done)
-                    state.status == RaftActionCardStatus.Closed -> stringResource(Res.string.thread_action_card_status_closed)
-                    state.status == RaftActionCardStatus.Expired -> stringResource(Res.string.thread_action_card_status_expired)
-                    state.status == RaftActionCardStatus.Handled -> stringResource(Res.string.action_card_question_status_handled)
-                    state.status == RaftActionCardStatus.Withdrawn -> stringResource(Res.string.thread_action_card_status_withdrawn)
-                    state.status == RaftActionCardStatus.Ended -> stringResource(Res.string.thread_action_card_view_only)
-                    state.status == RaftActionCardStatus.Frozen -> stringResource(Res.string.thread_action_card_frozen)
-                    state.status == RaftActionCardStatus.ReconfirmRequired -> stringResource(Res.string.thread_action_card_status_reconfirm)
-                    viewOnly && (slim == null || state.blockedReason != null) -> stringResource(Res.string.thread_action_card_view_only)
-                    else -> null
-                },
+            status = statusText,
             statusTone =
                 when {
                     executed -> RaftMessageActionCardStatusTone.Success
@@ -322,12 +334,7 @@ internal fun RaftActionCardView(
                     else -> RaftMessageActionCardStatusTone.Neutral
                 },
             expanded = expanded,
-            onExpandedChange =
-                if (questionRecord != null || (slim == null && (executed || viewOnly || state.status != RaftActionCardStatus.Prepared))) {
-                    { expanded = it }
-                } else {
-                    null
-                },
+            onExpandedChange = if (statusText != null) ({ expanded = it }) else null,
             toggleLabel = stringResource(Res.string.thread_action_card_toggle_details),
             headerTrailing = headerTrailing,
         ) {

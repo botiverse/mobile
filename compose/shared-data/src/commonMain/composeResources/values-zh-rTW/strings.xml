@@ -1175,6 +1175,7 @@
     <string name="thread_action_card_status_expired">已過期</string>
     <string name="thread_action_card_status_withdrawn">已撤回</string>
     <string name="thread_action_card_status_closed">已關閉</string>
+    <string name="thread_action_card_status_waiting_on">等待 %1$s</string>
     <string name="thread_action_card_expired_line">已於 %1$s 過期。請讓 Agent 重新傳送請求。</string>
     <string name="thread_action_card_expired_line_own">已於 %1$s 過期。請重新傳送請求。</string>
     <string name="thread_action_card_expired_line_from_person">已於 %1$s 過期。請讓 %2$s 重新傳送請求。</string>

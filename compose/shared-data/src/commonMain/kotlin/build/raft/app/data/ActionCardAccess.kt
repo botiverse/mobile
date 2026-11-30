@@ -65,6 +65,9 @@ import build.raft.app.RaftCoreInternalApi
     /** `seats:add` requires Server Owner billing permission. */
     data object OwnerOnly : ThreadActionCardBlockedReason
 
+    /** `question:ask` addressed to someone other than the viewer. */
+    data class QuestionWaiting(val addresseeName: String?) : ThreadActionCardBlockedReason
+
     /** `request:prepare` addressed to someone other than the viewer. */
     data class PreparedRequestWaiting(val addresseeName: String?) : ThreadActionCardBlockedReason
 
@@ -135,7 +138,14 @@ import build.raft.app.RaftCoreInternalApi
     if (normalizedType == "seats:add" && normalizedRole != null && !isOwner) {
         return ThreadActionCardBlockedReason.OwnerOnly
     }
-    // 9. `request:prepare` addressed to someone else.
+    // 9. `question:ask` / `request:prepare` addressed to someone else.
+    if (normalizedType == QuestionAskActionCardType && !card.questionAsksAnyone) {
+        val addressee = card.questionAddresseeUserId?.trim()?.takeIf { it.isNotEmpty() }
+        val viewer = viewerUserId?.trim()?.takeIf { it.isNotEmpty() }
+        if (addressee != null && (viewer == null || !addressee.equals(viewer, ignoreCase = true))) {
+            return ThreadActionCardBlockedReason.QuestionWaiting(preparedRequestAddresseeName?.trim()?.takeIf { it.isNotEmpty() })
+        }
+    }
     if (card.isPreparedRequestAction && !preparedRequestAddressedToViewer) {
         return ThreadActionCardBlockedReason.PreparedRequestWaiting(preparedRequestAddresseeName?.trim()?.takeIf { it.isNotEmpty() })
     }
