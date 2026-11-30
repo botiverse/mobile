@@ -21,9 +21,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonTransformingSerializer
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.Json
 
 private const val ActionCardMetadataPrefix = "actionCard."
@@ -618,6 +621,18 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     val delegatedReceipts: JsonElement? = null,
     val joinedChannels: JsonElement? = null,
     val joinedNotForwarded: JsonElement? = null,
+    /*
+     * A delivery-hold owner notice's facts (`kind: "delivery-hold-notice"`, DeliveryHoldNotice.kt,
+     * botiverse/slock #17582): kept as JSON so malformed/newer fields never break message decoding.
+     */
+    val notice: JsonElement? = null,
+    val computerName: JsonElement? = null,
+    val agents: JsonElement? = null,
+    val detail: JsonElement? = null,
+    val window: JsonElement? = null,
+    val model: JsonElement? = null,
+    val untilMs: JsonElement? = null,
+    val noticeAtMs: JsonElement? = null,
 )
 
 /** The delegated-send receipt's metadata string this `actionMetadata` projects to; empty for anything else. */
@@ -669,12 +684,55 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     )
 }
 
+/** The delivery-hold owner notice this `actionMetadata` carries, read as the web reads it; null for anything else. */
+@RaftCoreInternalApi fun WireActionCardMetadata.deliveryHoldNotice(): DeliveryHoldNotice? {
+    if (kind != DELIVERY_HOLD_NOTICE_KIND) return null
+    return readDeliveryHoldNotice(
+        JsonObject(
+            buildMap {
+                put("kind", JsonPrimitive(DELIVERY_HOLD_NOTICE_KIND))
+                version?.let { put("version", JsonPrimitive(it)) }
+                notice?.let { put("notice", it) }
+                computerName?.let { put("computerName", it) }
+                agents?.let { put("agents", it) }
+                reason?.let { put("reason", it) }
+                detail?.let { put("detail", it) }
+                window?.let { put("window", it) }
+                model?.let { put("model", it) }
+                untilMs?.let { put("untilMs", it) }
+                noticeAtMs?.let { put("noticeAtMs", it) }
+            }
+        )
+    )
+}
+
 @OptIn(ExperimentalSerializationApi::class)
 @RaftCoreInternalApi object WireActionCardMetadataSerializer :
     JsonTransformingSerializer<WireActionCardMetadata>(WireActionCardMetadata.generatedSerializer()) {
     override fun transformDeserialize(element: JsonElement): JsonElement {
         if (element !is JsonObject) return element
-        return JsonObject(element + ("previousAssigneePresent" to JsonPrimitive("previousAssignee" in element)))
+        val updated = LinkedHashMap<String, JsonElement>(element.size + 1)
+        updated.putAll(element)
+        updated["previousAssigneePresent"] = JsonPrimitive("previousAssignee" in element)
+        val kindValue = (element["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+        if (kindValue == DELIVERY_HOLD_NOTICE_KIND && "version" in element) {
+            val rawVersion = element["version"] as? JsonPrimitive
+            val intVersion =
+                if (rawVersion != null && !rawVersion.isString) {
+                    rawVersion.longOrNull?.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt()
+                        ?: rawVersion.doubleOrNull?.takeIf { it.isFinite() && it == DELIVERY_HOLD_NOTICE_VERSION.toDouble() }?.toInt()
+                } else {
+                    null
+                }
+            if (intVersion != null) {
+                updated["version"] = JsonPrimitive(intVersion)
+            } else {
+                // Malformed/non-integer version on delivery-hold-notice must not fail whole-message decode;
+                // stripping it yields version=null so readDeliveryHoldNotice cleanly falls back to message text.
+                updated.remove("version")
+            }
+        }
+        return JsonObject(updated)
     }
 
     override fun transformSerialize(element: JsonElement): JsonElement =

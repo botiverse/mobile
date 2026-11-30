@@ -40,6 +40,7 @@ import build.raft.app.markdown.raftTaskStatusPixelStyle
 import build.raft.app.messages
 import build.raft.app.data.isChannelAnnouncementNoticeMetadataKey
 import build.raft.app.data.isTaskAssignmentNoticeMetadataKey
+import build.raft.app.data.isDeliveryHoldNoticeMetadataKey
 import build.raft.app.data.isDelegatedReceiptMetadataKey
 import build.raft.app.model.TaskStatus
 import build.raft.app.network.sync.ThreadRepliesReadModel
@@ -1319,7 +1320,7 @@ internal fun RaftThreadMessageItem.expandedSystemDetails(): String =
     buildList {
         systemEventType?.takeIf { it.isNotBlank() }?.let { add("Type: ${it.sanitizeThreadSystemText()}") }
         metadata.entries.sortedBy { it.key }.forEach { (key, value) ->
-            if (key.isNotBlank() && value.isNotBlank() && !isChannelAnnouncementNoticeMetadataKey(key) && !isTaskAssignmentNoticeMetadataKey(key) && !isDelegatedReceiptMetadataKey(key)) {
+            if (key.isNotBlank() && value.isNotBlank() && !isChannelAnnouncementNoticeMetadataKey(key) && !isTaskAssignmentNoticeMetadataKey(key) && !isDeliveryHoldNoticeMetadataKey(key) && !isDelegatedReceiptMetadataKey(key)) {
                 add("${key.sanitizeThreadSystemText()}: ${value.sanitizeThreadSystemText()}")
             }
         }

@@ -19,6 +19,8 @@ import build.raft.app.model.delegatedGroupKey
 import build.raft.app.markdown.ThreadMarkdownTag
 import build.raft.app.data.WORKER_ENDED_RECORD_SUBTYPE
 import build.raft.app.data.channelAnnouncementNoticeOf
+import build.raft.app.data.deliveryHoldNoticeOf
+import build.raft.app.deliveryHoldNoticeLine
 import build.raft.app.fill
 import build.raft.app.get
 import build.raft.app.iconName
@@ -147,10 +149,15 @@ internal fun ThreadSystemMessageRow(
     // text is the English record; web MessageItem `channelAnnouncementNoticeLine`).
     val announcementNotice = remember(message.metadata) { channelAnnouncementNoticeOf(message.metadata) }
     val announcementLine = announcementNotice?.let { channelAnnouncementNoticeLine(it, isDm = isDm) }
+    // Owner notice of a long delivery hold or recovery, in the reader's language and time zone
+    // (its stored text is the English UTC record; web MessageItem `deliveryHoldNoticeLine`).
+    val deliveryHoldNotice = remember(message.metadata) { deliveryHoldNoticeOf(message.metadata) }
+    val deliveryHoldLine = deliveryHoldNotice?.let { deliveryHoldNoticeLine(it) }
     val systemBody =
-        remember(message.body, message.metadata, message.systemEventType, expanded, announcementLine) {
+        remember(message.body, message.metadata, message.systemEventType, expanded, announcementLine, deliveryHoldLine) {
             when {
                 announcementLine != null -> announcementLine
+                deliveryHoldLine != null -> deliveryHoldLine
                 expanded -> message.expandedSystemContent()
                 else -> message.systemContentSummary()
             }
