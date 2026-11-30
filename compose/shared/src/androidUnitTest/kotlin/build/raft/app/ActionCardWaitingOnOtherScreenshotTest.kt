@@ -30,7 +30,7 @@ import org.robolectric.annotation.GraphicsMode
  * not theirs, so they are gone), at a 390dp phone width in English and Chinese: a short title and
  * name, then the staging case (#proj-raft-ui:7bc161cb, qa52-c's Notion request) with a long title
  * and a long name. Design B (artin, 2026-11-30, #proj-raft-ui:#337): the header's status is the
- * short "Waiting", so the title keeps its width; "Waiting on {name}" is the card's last row,
+ * short "Waiting", so the title keeps its width; "Waiting on {name} to answer" (the name bold) is the card's last row,
  * where the buttons would be, with the whole name. CJK goldens are recorded by CI
  * ([RaftRobolectricScreenshot]).
  */
@@ -72,7 +72,7 @@ private fun WaitingCard(json: String, name: String, locale: String) {
     val card = remember(json) { ActionCardSpecFixtures.cardFromJson(json) }
     RaftActionCardView(
         card = card,
-        state = RaftActionCardFrameState(waitingOnName = name),
+        state = RaftActionCardFrameState(waitingOnName = name, onOpenWaitingOn = {}),
         entityName = { _, _ -> null },
         onAction = {},
         displayLocale = locale,

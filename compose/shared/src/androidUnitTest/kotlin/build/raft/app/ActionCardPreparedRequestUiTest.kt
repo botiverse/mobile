@@ -185,7 +185,7 @@ class ActionCardPreparedRequestUiTest {
             onNodeWithText("Start agent", useUnmergedTree = true).assertExists().performClick()
             assertEquals("decide", tappedElement)
             onAllNodesWithText("Open in web", useUnmergedTree = true).assertCountEquals(0)
-            onAllNodesWithText("Waiting on Ada Lovelace", useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithText("Waiting on Ada Lovelace to answer", useUnmergedTree = true).assertCountEquals(0)
             onAllNodesWithText("Waiting for Ada Lovelace to confirm.", useUnmergedTree = true).assertCountEquals(0)
         }
 
@@ -213,10 +213,10 @@ class ActionCardPreparedRequestUiTest {
                     }
                 }
             }
-            // "Waiting" in the header, "Waiting on Ada Lovelace" where Decide was (design B, #proj-raft-ui:#337);
+            // "Waiting" in the header, "Waiting on Ada Lovelace to answer" where Decide was (design B, #proj-raft-ui:#337);
             // the card stays open by default, no duplicate subtitle, Decide stripped (#17527).
             onNodeWithText("Waiting", useUnmergedTree = true).assertExists()
-            onNodeWithText("Waiting on Ada Lovelace", useUnmergedTree = true).assertExists()
+            onNodeWithText("Waiting on Ada Lovelace to answer", useUnmergedTree = true).assertExists()
             onAllNodesWithText("View only", useUnmergedTree = true).assertCountEquals(0)
             onAllNodesWithText("Waiting for Ada Lovelace to confirm.", useUnmergedTree = true).assertCountEquals(0)
             onNodeWithText("@builder", useUnmergedTree = true).assertExists()
@@ -285,7 +285,7 @@ class ActionCardPreparedRequestUiTest {
                     }
                 }
             }
-            onNodeWithText("Waiting on Someone", useUnmergedTree = true).assertExists()
+            onNodeWithText("Waiting on Someone to answer", useUnmergedTree = true).assertExists()
             onNodeWithText("@builder", useUnmergedTree = true).assertExists()
             onAllNodesWithText("Start agent", useUnmergedTree = true).assertCountEquals(0)
         }
@@ -319,7 +319,7 @@ class ActionCardPreparedRequestUiTest {
                 }
             }
             onNodeWithText("View only", useUnmergedTree = true).assertExists()
-            onAllNodesWithText("Waiting on Ada Lovelace", useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithText("Waiting on Ada Lovelace to answer", useUnmergedTree = true).assertCountEquals(0)
             onAllNodesWithText("@builder", useUnmergedTree = true).assertCountEquals(0)
             onAllNodesWithText("Start agent", useUnmergedTree = true).assertCountEquals(0)
         }

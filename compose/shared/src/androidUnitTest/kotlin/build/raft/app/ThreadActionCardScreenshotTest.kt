@@ -71,7 +71,7 @@ class ThreadActionCardScreenshotTest {
 
     /**
      * The redesigned question cards waiting (2026-11): C, a button row, for Maya (enabled, "Fixer is
-     * waiting for your answer · 7 days left") and for Ada (disabled, "Waiting for Maya to answer");
+     * waiting for your answer · 7 days left") and for Ada (disabled, "Waiting on Maya to answer");
      * B, a slim card, with five options in it, then one answered in the sheet for someone else.
      */
     @Test

@@ -5,6 +5,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonVariant
@@ -67,7 +72,8 @@ fun MessageActionCardStates() {
 /**
  * A card waiting on someone else, as another reader sees it (design B, #proj-raft-ui:#337), in a
  * 390dp phone column: the header's status is the short "Waiting", so a long title keeps its width;
- * "Waiting on {name}" is the last row, where the buttons would be, with a long name whole.
+ * "Waiting on {name} to answer" is the last row, where the buttons would be, from the content's
+ * start edge, the name bold and whole (raft-design #1542).
  */
 @VCase("ds.message-action-card.waiting-on")
 @Composable
@@ -88,7 +94,7 @@ fun MessageActionCardWaitingOn() {
             expanded = false,
             onExpandedChange = {},
             toggleLabel = "Show or hide details",
-            waitingOn = "Waiting on Maximilian Alexander Hohenzollern-Wittelsbach",
+            waitingOn = waitingOn("Maximilian Alexander Hohenzollern-Wittelsbach"),
         ) {
             WaitingProperties()
         }
@@ -104,11 +110,20 @@ private fun WaitingCard(title: String, name: String) {
         expanded = true,
         onExpandedChange = {},
         toggleLabel = "Show or hide details",
-        waitingOn = "Waiting on $name",
+        waitingOn = waitingOn(name),
     ) {
         WaitingProperties()
     }
 }
+
+/** "Waiting on **{name}** to answer", the name as web's `MessageReferenceText variant="secondary"`. */
+@Composable
+private fun waitingOn(name: String): AnnotatedString =
+    buildAnnotatedString {
+        append("Waiting on ")
+        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = RaftTheme.colors.foreground)) { append(name) }
+        append(" to answer")
+    }
 
 @Composable
 private fun WaitingProperties() {
