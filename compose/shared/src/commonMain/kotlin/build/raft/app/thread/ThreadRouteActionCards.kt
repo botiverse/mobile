@@ -11,6 +11,7 @@ import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.base.BridgeModule
 import build.raft.app.compat.pager.Pager
 import build.raft.app.data.DataResult
+import build.raft.app.data.NetworkMarketplaceInstallRecordDataSource
 import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.RaftManagedMcpConnectApiClient
 import build.raft.app.data.RaftManagedMcpConnectNetworkApi
@@ -93,12 +94,36 @@ internal fun rememberThreadRouteActionCards(
             threadActionCardStepUpCoordinator(sharedStores.networkClient(storeScope))
         }
     val actionCardStepUpStateHolder = actionCardStepUp.state.collectAsState()
-    // web InstallAppCardDialog: an install card's button opens this; only its Install executes.
+    // web InstallAppCardDialog: an install card's button opens this; only its Install executes,
+    // and what the admin consents to comes from the App's live Marketplace record.
+    val marketplaceInstallRecordDataSource =
+        remember(sharedStores, storeScope) {
+            NetworkMarketplaceInstallRecordDataSource(sharedStores.networkClient(storeScope))
+        }
+    val latestCurrentServerId by rememberUpdatedState(currentServerId)
     val installAppDialogStore =
         remember(threadInstanceKey) {
             threadInstallAppActionDialogStore(
                 scope = coroutineScope,
                 dataSource = dataSource,
+                loadRecord = { card, fresh ->
+                    val serverId = card.sourceServerId?.takeIf { it.isNotBlank() } ?: latestCurrentServerId
+                    marketplaceInstallRecordDataSource.loadRecord(
+                        clientId = card.clientId.orEmpty(),
+                        serverIdOverride = serverId,
+                        fresh = fresh,
+                    )
+                },
+                forgetRecords = { card ->
+                    val serverId = card.sourceServerId?.takeIf { it.isNotBlank() } ?: latestCurrentServerId
+                    marketplaceInstallRecordDataSource.forget(serverIdOverride = serverId)
+                },
+                isPromptTextConsentEnabled = { card ->
+                    val serverId = card.sourceServerId?.takeIf { it.isNotBlank() } ?: latestCurrentServerId
+                    sharedStores.serverFeatureFlags.isAppPromptTextConsentEnabled(
+                        serverId?.takeIf { it.isNotBlank() }?.let(::ServerId),
+                    )
+                },
                 applyCard = { messageId, card -> threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(messageId, card)) },
                 // The card's done line names what was installed.
                 toastInstalled = { bridge.toast(genericActionCardSuccessLabel) },

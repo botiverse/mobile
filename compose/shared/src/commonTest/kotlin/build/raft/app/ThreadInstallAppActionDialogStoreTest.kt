@@ -1,19 +1,25 @@
 package build.raft.app
 
+import build.raft.app.core.raftSha256Hex
 import build.raft.app.data.DataResult
+import build.raft.app.data.MarketplaceInstallRecord
 import build.raft.app.data.ScreenError
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.ThreadActionCardInstallText
 import build.raft.app.thread.ThreadInstallAppActionDialogStore
 import build.raft.app.thread.ThreadInstallAppActionIntent
+import build.raft.app.thread.ThreadInstallAppBeforeInstallStale
+import build.raft.app.thread.ThreadInstallAppRecordLoad
 import build.raft.app.thread.ThreadInstallAppStaleCode
 import build.raft.app.thread.dispatch
 import build.raft.app.thread.threadAppPromptTextLines
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.advanceTimeBy
@@ -21,43 +27,77 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
 /**
- * web InstallAppCardDialog: an install card's button only opens the confirmation of the bound
- * set; only its Install executes, once; × / Cancel runs nothing. Virtual time throughout.
+ * web InstallAppCardDialog (slock #13189 / #13217): an install card's button opens the
+ * confirmation and loads the App's live Marketplace record; consent data comes only from that
+ * record; mismatches/unavailable/409s block Add and drop cached Marketplace reads; only Add
+ * executes, once; × / Cancel runs nothing. Virtual time throughout.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ThreadInstallAppActionDialogStoreTest {
+    private val linearHash = raftSha256Hex("Linear".encodeToByteArray()).lowercase()
     private val card =
         ThreadActionCard(
             type = "integration:install_marketplace_app",
+            clientId = "app-linear",
+            clientKey = "linear",
             clientName = "Linear",
+            clientNameSha256 = linearHash,
+            agentId = "agent-lumen",
             agentName = "lumen",
             scopes = listOf("openid"),
             installScopes = listOf("openid", "profile"),
             installGroups = listOf("agent"),
             confirmationVersion = 2,
         )
+    private val matchingRecord =
+        MarketplaceInstallRecord(
+            id = "app-linear",
+            clientKey = "linear",
+            rawName = "Linear",
+            displayName = "Linear",
+            rawNameSha256 = linearHash,
+            scopes = listOf("openid", "profile"),
+            groups = listOf("agent"),
+        )
     private val executed = card.copy(state = "executed", resultKind = "marketplace-app-installation", resultName = "Linear")
 
     private class Recorder {
         val installs = mutableListOf<String>()
         val applied = mutableListOf<Pair<String, ThreadActionCard>>()
+        val loadFreshFlags = mutableListOf<Boolean>()
+        var forgets = 0
     }
 
     @Test
-    fun openShowsTheConfirmationAndExecutesNothing() = runTest {
+    fun openLoadsRecordAndExecutesNothing() = runTest {
         val recorder = Recorder()
+        val gate = CompletableDeferred<DataResult<MarketplaceInstallRecord?>>()
         val store =
             ThreadInstallAppActionDialogStore(
                 scope = backgroundScope,
                 install = { id, _ -> recorder.installs += id; DataResult.Content(executed) },
+                loadRecord = { _, fresh ->
+                    recorder.loadFreshFlags += fresh
+                    gate.await()
+                },
             )
 
         store.dispatch(ThreadInstallAppActionIntent.Open("m-install", card))
         runCurrent()
 
-        val state = assertNotNull(store.state.value)
-        assertEquals("m-install", state.messageId)
-        assertTrue(state.canInstall)
+        val loading = assertNotNull(store.state.value)
+        assertEquals("m-install", loading.messageId)
+        assertEquals(ThreadInstallAppRecordLoad.Loading, loading.recordLoad)
+        assertFalse(loading.canInstall)
+        assertTrue(recorder.installs.isEmpty())
+        assertEquals(listOf(false), recorder.loadFreshFlags)
+
+        gate.complete(DataResult.Content(matchingRecord))
+        runCurrent()
+
+        val loaded = assertNotNull(store.state.value)
+        assertEquals(matchingRecord, loaded.loadedRecord)
+        assertTrue(loaded.canInstall)
         assertTrue(recorder.installs.isEmpty())
     }
 
@@ -68,10 +108,12 @@ class ThreadInstallAppActionDialogStoreTest {
             ThreadInstallAppActionDialogStore(
                 scope = backgroundScope,
                 install = { id, _ -> recorder.installs += id; DataResult.Content(executed) },
+                loadRecord = { _, _ -> DataResult.Content(matchingRecord) },
                 onInstalled = { id, c -> recorder.applied += id to c },
             )
 
         store.dispatch(ThreadInstallAppActionIntent.Open("m-install", card))
+        runCurrent()
         store.dispatch(ThreadInstallAppActionIntent.Dismiss)
         runCurrent()
 
@@ -95,10 +137,12 @@ class ThreadInstallAppActionDialogStoreTest {
                     delay(500)
                     DataResult.Content(executed)
                 },
+                loadRecord = { _, _ -> DataResult.Content(matchingRecord) },
                 onInstalled = { id, c -> recorder.applied += id to c },
             )
 
         store.dispatch(ThreadInstallAppActionIntent.Open("m-install", card))
+        runCurrent()
         store.dispatch(ThreadInstallAppActionIntent.Confirm)
         runCurrent()
         // In flight: a second tap, × and Back don't run or close anything.
@@ -118,11 +162,105 @@ class ThreadInstallAppActionDialogStoreTest {
     }
 
     @Test
-    fun aNewerPromptTextRevisionShowsTheTextChangedCopy() = runTest {
-        val withText =
-            card.copy(
-                installTextRevisionId = "rev-1",
-                installText = ThreadActionCardInstallText(name = "Linear", whenToUse = "Filing issues"),
+    fun failedRecordLoadCanRetryWithFreshRead() = runTest {
+        val recorder = Recorder()
+        var attempt = 0
+        val store =
+            ThreadInstallAppActionDialogStore(
+                scope = backgroundScope,
+                install = { id, _ -> recorder.installs += id; DataResult.Content(executed) },
+                loadRecord = { _, fresh ->
+                    recorder.loadFreshFlags += fresh
+                    if (attempt++ == 0) {
+                        DataResult.Error(ScreenError(code = "marketplace_http_500", retryable = true))
+                    } else {
+                        DataResult.Content(matchingRecord)
+                    }
+                },
+            )
+
+        store.dispatch(ThreadInstallAppActionIntent.Open("m-install", card))
+        runCurrent()
+        assertEquals(ThreadInstallAppRecordLoad.Failed, store.state.value?.recordLoad)
+        assertEquals(false, store.state.value?.canInstall)
+
+        store.dispatch(ThreadInstallAppActionIntent.RetryRecordLoad)
+        runCurrent()
+        assertEquals(listOf(false, true), recorder.loadFreshFlags)
+        assertEquals(matchingRecord, store.state.value?.loadedRecord)
+        assertEquals(true, store.state.value?.canInstall)
+    }
+
+    @Test
+    fun unavailableAppAndBeforeInstallStaleBlockAndForgetCache() = runTest {
+        val recorder = Recorder()
+        var currentRecord: MarketplaceInstallRecord? = null
+        var promptTextConsent = false
+        val store =
+            ThreadInstallAppActionDialogStore(
+                scope = backgroundScope,
+                install = { id, _ -> recorder.installs += id; DataResult.Content(executed) },
+                loadRecord = { _, _ -> DataResult.Content(currentRecord) },
+                forgetRecords = { recorder.forgets++ },
+                isPromptTextConsentEnabled = { promptTextConsent },
+            )
+
+        // 1. App absent from Marketplace list -> unavailable + forgetRecords + Add disabled.
+        store.dispatch(ThreadInstallAppActionIntent.Open("m-1", card))
+        runCurrent()
+        assertNull(store.state.value?.loadedRecord)
+        assertEquals(false, store.state.value?.canInstall)
+        assertEquals(1, recorder.forgets)
+
+        // 2. Raw name SHA-256 mismatch -> AppChanged + forgetRecords.
+        currentRecord = matchingRecord.copy(rawName = "Linear Renamed", rawNameSha256 = raftSha256Hex("Linear Renamed".encodeToByteArray()).lowercase())
+        store.dispatch(ThreadInstallAppActionIntent.Open("m-2", card))
+        runCurrent()
+        assertEquals(ThreadInstallAppBeforeInstallStale.AppChanged, store.state.value?.beforeInstallStale)
+        assertEquals(false, store.state.value?.canInstall)
+        assertEquals(2, recorder.forgets)
+
+        // 3. Unpublish / non-installable -> AppChanged + forgetRecords.
+        currentRecord = matchingRecord.copy(installable = false)
+        store.dispatch(ThreadInstallAppActionIntent.Open("m-3", card))
+        runCurrent()
+        assertEquals(ThreadInstallAppBeforeInstallStale.AppChanged, store.state.value?.beforeInstallStale)
+        assertEquals(3, recorder.forgets)
+
+        // 4. Scopes mismatch -> PermissionsChanged + forgetRecords.
+        currentRecord = matchingRecord.copy(scopes = listOf("openid", "profile", "agent:read"))
+        store.dispatch(ThreadInstallAppActionIntent.Open("m-4", card))
+        runCurrent()
+        assertEquals(ThreadInstallAppBeforeInstallStale.PermissionsChanged, store.state.value?.beforeInstallStale)
+        assertEquals(false, store.state.value?.canInstall)
+        assertEquals(4, recorder.forgets)
+
+        // 5. Prompt text revision mismatch: ignored when app_prompt_text_consent is OFF, blocked + forget when ON.
+        val cardWithRev = card.copy(installTextRevisionId = "rev-1")
+        currentRecord = matchingRecord.copy(promptTextRevisionId = "rev-2")
+        promptTextConsent = false
+        store.dispatch(ThreadInstallAppActionIntent.Open("m-5", cardWithRev))
+        runCurrent()
+        assertNull(store.state.value?.beforeInstallStale)
+        assertEquals(true, store.state.value?.canInstall)
+        assertEquals(4, recorder.forgets)
+
+        promptTextConsent = true
+        store.dispatch(ThreadInstallAppActionIntent.Open("m-6", cardWithRev))
+        runCurrent()
+        assertEquals(ThreadInstallAppBeforeInstallStale.TextChanged, store.state.value?.beforeInstallStale)
+        assertEquals(false, store.state.value?.canInstall)
+        assertEquals(5, recorder.forgets)
+    }
+
+    @Test
+    fun aNewerPromptTextRevisionOn409ShowsTheTextChangedCopyAndForgetsCache() = runTest {
+        val recorder = Recorder()
+        val withText = card.copy(installTextRevisionId = "rev-1")
+        val recordWithText =
+            matchingRecord.copy(
+                promptTextRevisionId = "rev-1",
+                promptText = ThreadActionCardInstallText(name = "Linear", whenToUse = "Filing issues"),
             )
         val store =
             ThreadInstallAppActionDialogStore(
@@ -136,13 +274,36 @@ class ThreadInstallAppActionDialogStoreTest {
                         )
                     )
                 },
+                loadRecord = { _, _ -> DataResult.Content(recordWithText) },
+                forgetRecords = { recorder.forgets++ },
+                isPromptTextConsentEnabled = { true },
             )
 
         store.dispatch(ThreadInstallAppActionIntent.Open("m-install", withText))
+        runCurrent()
         store.dispatch(ThreadInstallAppActionIntent.Confirm)
         runCurrent()
 
         assertEquals(ThreadInstallAppStaleCode.TextChanged, store.state.value?.staleCode)
+        assertEquals(false, store.state.value?.canInstall)
+        assertEquals(1, recorder.forgets)
+    }
+
+    @Test
+    fun unboundCardSkipsRecordLoadAndDisablesInstall() = runTest {
+        val recorder = Recorder()
+        val unboundCard = card.copy(installScopes = null, installGroups = null)
+        val store =
+            ThreadInstallAppActionDialogStore(
+                scope = backgroundScope,
+                install = { id, _ -> recorder.installs += id; DataResult.Content(executed) },
+                loadRecord = { _, fresh -> recorder.loadFreshFlags += fresh; DataResult.Content(matchingRecord) },
+            )
+
+        store.dispatch(ThreadInstallAppActionIntent.Open("m-unbound", unboundCard))
+        runCurrent()
+
+        assertTrue(recorder.loadFreshFlags.isEmpty())
         assertEquals(false, store.state.value?.canInstall)
     }
 

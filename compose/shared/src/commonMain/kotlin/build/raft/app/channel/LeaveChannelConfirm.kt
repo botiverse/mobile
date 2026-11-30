@@ -86,7 +86,7 @@ internal fun LeaveChannelConfirmDialog(
 ) {
     val deletes = variant == LeaveChannelConfirmVariant.LastMember
     val title =
-        stringResource(if (deletes) Res.string.channel_settings_leave_delete_title else Res.string.channel_settings_leave)
+        stringResource(if (deletes) Res.string.channel_settings_leave_delete_title else Res.string.channel_settings_leave_title)
     val description =
         when (variant) {
             LeaveChannelConfirmVariant.Public -> stringResource(Res.string.channel_settings_leave_confirm, channelName)

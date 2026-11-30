@@ -4107,7 +4107,7 @@ internal fun RaftComputerDeleteDialog(name: String, agentCount: Int, onConfirm: 
     } else {
         RaftDialog(
             onDismissRequest = onDismiss,
-            title = stringResource(Res.string.settings_computers_delete_title),
+            title = stringResource(Res.string.settings_computers_delete_confirm_title),
             description = stringResource(Res.string.settings_computers_delete_confirm_named, name),
             dismissOnClickOutside = false,
             closeLabel = stringResource(Res.string.common_close),

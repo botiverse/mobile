@@ -10,6 +10,7 @@ import build.raft.app.data.ActionCardSpecCard
 import build.raft.app.data.ActionCardSpecNavigateTarget
 import build.raft.app.data.DataResult
 import build.raft.app.data.ExecuteActionFormBody
+import build.raft.app.data.InstallMarketplaceAppActionCardType
 import build.raft.app.data.RAFT_APP_ACTION_CARD_CAPABILITIES
 import build.raft.app.data.ScreenError
 import build.raft.app.data.SecondFactorStepUpAnswer
@@ -122,6 +123,12 @@ class ThreadActionCardSpecStoreTest {
         for (type in ThreadActionCardTypedOnlyTypes) {
             assertNull(card(type = type, spec = cardJson("go" to execute)).actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES), type)
         }
+        // slock #13189: integration:install_marketplace_app renders from its presentation.card spec.
+        assertTrue(InstallMarketplaceAppActionCardType !in ThreadActionCardTypedOnlyTypes)
+        assertNotNull(
+            card(type = InstallMarketplaceAppActionCardType, spec = cardJson("install" to confirmed))
+                .actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES),
+        )
     }
 
     @Test
@@ -159,6 +166,24 @@ class ThreadActionCardSpecStoreTest {
         assertEquals(ThreadActionCardSpecPress.Typed, threadActionCardSpecPress(feedbackCard, spec("fill" to form), "fill", viewerServerId = "s-1"))
         assertEquals(ThreadActionCardSpecPress.Store, threadActionCardSpecPress(feedbackCard, spec("fill" to form), "fill", viewerServerId = null))
         assertEquals(ThreadActionCardSpecPress.Ignore, threadActionCardSpecPress(card(type = "feedback:submit", state = "executed"), spec("fill" to form), "fill", viewerServerId = "s-1"))
+        // slock #13189: install_marketplace_app execute (with or without spec confirm) and open_form
+        // always route to the native record-based install confirmation (Typed), never Store.
+        val installCard = card(type = InstallMarketplaceAppActionCardType)
+        assertEquals(ThreadActionCardSpecPress.Typed, threadActionCardSpecPress(installCard, spec("go" to execute), "go", viewerServerId = "s-1"))
+        assertEquals(ThreadActionCardSpecPress.Typed, threadActionCardSpecPress(installCard, spec("sure" to confirmed), "sure", viewerServerId = "s-1"))
+        assertEquals(ThreadActionCardSpecPress.Typed, threadActionCardSpecPress(installCard, spec("fill" to form), "fill", viewerServerId = "s-1"))
+        assertEquals(
+            ThreadActionCardSpecPress.Typed,
+            threadActionCardSpecPress(card(type = InstallMarketplaceAppActionCardType, state = "reconfirm_required"), spec("go" to execute), "go", viewerServerId = "s-1"),
+        )
+        assertEquals(
+            ThreadActionCardSpecPress.Ignore,
+            threadActionCardSpecPress(card(type = InstallMarketplaceAppActionCardType, state = "executed"), spec("go" to execute), "go", viewerServerId = "s-1"),
+        )
+        assertEquals(
+            ThreadActionCardSpecPress.OpenUrl("https://example.com/docs"),
+            threadActionCardSpecPress(installCard, spec("site" to url), "site", viewerServerId = "s-1"),
+        )
         // web isOnViewerServer: no viewer server, or a target on another server, opens nothing (its Button is disabled).
         val elsewhere = """{"kind":"navigate","target":{"kind":"agent","id":"7b2e8f3a-0c5d-4e4f-9a3b-2c3d4e5f6071","serverId":"c07d3e8f-5bac-4d9e-8f8a-718293a4b5c6"}}"""
         assertEquals(ThreadActionCardSpecPress.Ignore, threadActionCardSpecPress(card(), spec("nav" to navigate), "nav", viewerServerId = null))

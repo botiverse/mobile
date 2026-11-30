@@ -128,7 +128,7 @@ class MemberRemovalImpactUiTest {
     fun leavingSaysWhichLegacyMachinesGoOfflineAndWhoseAgentsGoToo() = runRobolectricComposeUiTest {
         val leaves = mutableListOf<Unit>()
         showLeave(MemberRemovalImpactState.Ready(MemberRemovalImpact(2, 3, 1, listOf("Alpha", "Beta"))), leaves)
-        onNodeWithText("Leave server").assertIsDisplayed()
+        onNodeWithText("Leave server?").assertIsDisplayed()
         onNodeWithText("You'll lose access to Acme and all of its channels. You can be re-invited later.").assertIsDisplayed()
         onNodeWithText(
             "Leaving takes the 2 Computers you attached offline: Alpha and Beta. 1 agent on them belongs to other people and goes offline too.",

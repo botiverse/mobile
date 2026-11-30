@@ -13,8 +13,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.core.raftSha256Hex
 import build.raft.app.data.AppLocale
+import build.raft.app.data.MarketplaceInstallRecord
 import build.raft.app.data.ThreadActionCard
+import build.raft.app.data.ThreadActionCardInstallText
 import build.raft.app.data.ThreadActionCardMetadataItem
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.resources.StringDesc
@@ -26,6 +29,11 @@ import build.raft.app.thread.ThreadActionCardView
 import build.raft.app.thread.ThreadInstallAppActionDialogState
 import build.raft.app.thread.ThreadInstallAppActionIntent
 import build.raft.app.thread.ThreadInstallAppActionSheetSurfaceForFixture
+import build.raft.app.thread.ThreadInstallAppBeforeStaleTag
+import build.raft.app.thread.ThreadInstallAppLoadFailedTag
+import build.raft.app.thread.ThreadInstallAppLoadingTag
+import build.raft.app.thread.ThreadInstallAppRecordLoad
+import build.raft.app.thread.ThreadInstallAppUnavailableTag
 import build.raft.designsystem.theme.RaftAppearance
 import build.raft.designsystem.theme.RaftTheme
 import kotlin.test.AfterTest
@@ -291,18 +299,37 @@ class ThreadActionCardTypedTitleUiTest {
     @Test
     fun installAppDialogShowsAddAppTitleCtaPlainPermissionsAndHidesEmptySections() = runRobolectricComposeUiTest {
         val intents = mutableListOf<ThreadInstallAppActionIntent>()
+        val notionHash = raftSha256Hex("Notion".encodeToByteArray()).lowercase()
         val scopesOnlyCard =
             ThreadActionCard(
                 type = "integration:install_marketplace_app",
+                clientId = "app-notion",
+                clientKey = "notion",
                 clientName = "Notion",
+                clientNameSha256 = notionHash,
                 agentName = "@scout",
                 installScopes = listOf("openid", "agent:read", "notion:pages"),
                 installGroups = emptyList(),
             )
+        val notionRecord =
+            MarketplaceInstallRecord(
+                id = "app-notion",
+                clientKey = "notion",
+                rawName = "Notion",
+                displayName = "Notion",
+                rawNameSha256 = notionHash,
+                scopes = listOf("openid", "agent:read", "notion:pages"),
+                groups = emptyList(),
+            )
         setContent {
             RaftDesignSystemTheme {
                 ThreadInstallAppActionSheetSurfaceForFixture(
-                    state = ThreadInstallAppActionDialogState(messageId = "m-install-1", card = scopesOnlyCard),
+                    state =
+                        ThreadInstallAppActionDialogState(
+                            messageId = "m-install-1",
+                            card = scopesOnlyCard,
+                            recordLoad = ThreadInstallAppRecordLoad.Loaded(notionRecord),
+                        ),
                     onIntent = { intents += it },
                 )
             }
@@ -338,15 +365,32 @@ class ThreadActionCardTypedTitleUiTest {
         val groupsOnlyCard =
             ThreadActionCard(
                 type = "integration:install_marketplace_app",
-                clientName = null,
+                clientId = "app-groups",
+                clientKey = "groups-only",
+                clientName = "",
                 agentName = "scout",
                 installScopes = emptyList(),
                 installGroups = listOf("agent"),
             )
+        val groupsRecord =
+            MarketplaceInstallRecord(
+                id = "app-groups",
+                clientKey = "groups-only",
+                rawName = "",
+                displayName = "",
+                rawNameSha256 = raftSha256Hex("".encodeToByteArray()).lowercase(),
+                scopes = emptyList(),
+                groups = listOf("agent"),
+            )
         setContent {
             RaftDesignSystemTheme {
                 ThreadInstallAppActionSheetSurfaceForFixture(
-                    state = ThreadInstallAppActionDialogState(messageId = "m-install-2", card = groupsOnlyCard),
+                    state =
+                        ThreadInstallAppActionDialogState(
+                            messageId = "m-install-2",
+                            card = groupsOnlyCard,
+                            recordLoad = ThreadInstallAppRecordLoad.Loaded(groupsRecord),
+                        ),
                 )
             }
         }
@@ -357,6 +401,148 @@ class ThreadActionCardTypedTitleUiTest {
         onNodeWithText("Directory, profiles, and status", useUnmergedTree = true).assertIsDisplayed()
         onAllNodesWithText("Login scopes", useUnmergedTree = true).assertCountEquals(0)
         onAllNodesWithText("None", useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun installAppDialogRendersConsentStrictlyFromMarketplaceRecordAndLiveAgentName() = runRobolectricComposeUiTest {
+        val notionHash = raftSha256Hex("Notion".encodeToByteArray()).lowercase()
+        val spoofedCard =
+            ThreadActionCard(
+                type = "integration:install_marketplace_app",
+                clientId = "app-notion",
+                clientKey = "notion",
+                clientName = "Spoofed Card Name",
+                clientNameSha256 = notionHash,
+                agentId = SCOUT_ID,
+                agentName = "@stale-agent",
+                installScopes = listOf("spoofed:scope"),
+                installGroups = emptyList(),
+                installTextRevisionId = "rev-1",
+                installText = ThreadActionCardInstallText(name = "Spoofed", whenToUse = "Spoofed prompt text"),
+            )
+        val authoritativeRecord =
+            MarketplaceInstallRecord(
+                id = "app-notion",
+                clientKey = "notion",
+                rawName = "Notion",
+                displayName = "Notion",
+                rawNameSha256 = notionHash,
+                scopes = listOf("openid", "notion:real"),
+                groups = listOf("agent"),
+                promptTextRevisionId = "rev-1",
+                promptText = ThreadActionCardInstallText(name = "Notion", whenToUse = "Search workspace docs"),
+            )
+        setContent {
+            RaftDesignSystemTheme {
+                CompositionLocalProvider(LocalThreadActionCardNames provides names) {
+                    ThreadInstallAppActionSheetSurfaceForFixture(
+                        state =
+                            ThreadInstallAppActionDialogState(
+                                messageId = "m-install-3",
+                                card = spoofedCard,
+                                recordLoad = ThreadInstallAppRecordLoad.Loaded(authoritativeRecord),
+                                promptTextConsent = true,
+                            ),
+                    )
+                }
+            }
+        }
+        waitForIdle()
+        // Title, CTA, description, permissions, prompt text, and before-install stale banner use the
+        // Marketplace record and live agent name ("Kai"), NEVER spoofed card fields or "@".
+        onAllNodesWithText("Add Notion", useUnmergedTree = true).assertCountEquals(2)
+        onAllNodesWithText("Spoofed Card Name", useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithText("spoofed:scope", useUnmergedTree = true).assertCountEquals(0)
+        onAllNodes(hasText("Spoofed prompt text", substring = true), useUnmergedTree = true).assertCountEquals(0)
+        onAllNodes(hasText("@", substring = true), useUnmergedTree = true).assertCountEquals(0)
+        onNodeWithText("notion:real", useUnmergedTree = true).assertIsDisplayed()
+        onNode(hasText("Use it when: Search workspace docs", substring = true), useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag(ThreadInstallAppBeforeStaleTag, useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText(
+            "Notion changed its permissions after this request was prepared. Ask Kai to prepare it again.",
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+    }
+
+    @Test
+    fun installAppDialogShowsLoadingRetryAndUnavailableWithoutAtPrefix() = runRobolectricComposeUiTest {
+        val intents = mutableListOf<ThreadInstallAppActionIntent>()
+        val card =
+            ThreadActionCard(
+                type = "integration:install_marketplace_app",
+                clientId = "app-linear",
+                clientKey = "linear",
+                clientName = "Spoofed",
+                agentName = "@lumen",
+                installScopes = listOf("openid"),
+                installGroups = emptyList(),
+            )
+        setContent {
+            RaftDesignSystemTheme {
+                Column {
+                    ThreadInstallAppActionSheetSurfaceForFixture(
+                        state =
+                            ThreadInstallAppActionDialogState(
+                                messageId = "m-load",
+                                card = card,
+                                recordLoad = ThreadInstallAppRecordLoad.Loading,
+                            ),
+                    )
+                    ThreadInstallAppActionSheetSurfaceForFixture(
+                        state =
+                            ThreadInstallAppActionDialogState(
+                                messageId = "m-fail",
+                                card = card,
+                                recordLoad = ThreadInstallAppRecordLoad.Failed,
+                            ),
+                        onIntent = { intents += it },
+                    )
+                    ThreadInstallAppActionSheetSurfaceForFixture(
+                        state =
+                            ThreadInstallAppActionDialogState(
+                                messageId = "m-gone",
+                                card = card,
+                                recordLoad = ThreadInstallAppRecordLoad.Loaded(null),
+                            ),
+                    )
+                }
+            }
+        }
+        waitForIdle()
+        // Never leaks card.clientName while loading / failed / unavailable; never renders "@lumen".
+        onAllNodesWithText("Add Spoofed", useUnmergedTree = true).assertCountEquals(0)
+        onAllNodes(hasText("@lumen", substring = true), useUnmergedTree = true).assertCountEquals(0)
+        onNodeWithTag(ThreadInstallAppLoadingTag, useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag(ThreadInstallAppLoadFailedTag, useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag(ThreadInstallAppUnavailableTag, useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText(
+            "This app can no longer be installed from this request. Ask lumen to prepare a fresh one.",
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        onNode(hasText("Try again") and hasClickAction()).performClick()
+        waitForIdle()
+        assertEquals<List<ThreadInstallAppActionIntent>>(listOf(ThreadInstallAppActionIntent.RetryRecordLoad), intents)
+    }
+
+    @Test
+    fun executedApproveLoginCardResultOmitsAtPrefix() = runRobolectricComposeUiTest {
+        val card =
+            ThreadActionCard(
+                type = "integration:approve_agent_login",
+                state = "executed",
+                clientName = "Linear",
+                agentName = "@lumen",
+                resultKind = "agent-integration-login",
+                resultName = "Linear",
+            )
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                ThreadActionCardView(card = card, pending = false, onCommit = {})
+            }
+        }
+        waitForIdle()
+        onNodeWithText("Result: Linear approved for lumen", useUnmergedTree = true).assertIsDisplayed()
+        onAllNodes(hasText("@lumen", substring = true), useUnmergedTree = true).assertCountEquals(0)
     }
 
     private companion object {

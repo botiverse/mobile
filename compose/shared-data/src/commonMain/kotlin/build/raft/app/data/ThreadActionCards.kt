@@ -93,6 +93,12 @@ private val threadActionCardJson = Json {
     val clientId: String? = null,
     val clientKey: String? = null,
     val clientName: String? = null,
+    /**
+     * `integration:install_marketplace_app`: SHA-256 hex of the raw publisher-controlled app name
+     * at prepare time (wire `action.clientNameSha256`, slock #13217). Compared against the live
+     * Marketplace record's raw name before allowing Install.
+     */
+    val clientNameSha256: String? = null,
     val scopes: List<String> = emptyList(),
     /**
      * `integration:install_marketplace_app`: the app's login scopes and data groups the server
@@ -699,6 +705,12 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     val clientId: String? = null,
     val clientKey: String? = null,
     val clientName: String? = null,
+    /**
+     * `integration:install_marketplace_app`: SHA-256 hex of the raw publisher-controlled app name
+     * at prepare time (wire `action.clientNameSha256`, slock #13217). Compared against the live
+     * Marketplace record's raw name before allowing Install.
+     */
+    val clientNameSha256: String? = null,
     val scopes: List<String> = emptyList(),
     val installScopes: List<String>? = null,
     val installGroups: List<String>? = null,
@@ -784,6 +796,7 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
         clientId = action.clientId?.takeIf { it.isNotBlank() },
         clientKey = action.clientKey?.takeIf { it.isNotBlank() },
         clientName = action.clientName?.takeIf { it.isNotBlank() },
+        clientNameSha256 = action.clientNameSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
         scopes = action.scopes,
         installScopes = action.installScopes,
         installGroups = action.installGroups,
@@ -989,6 +1002,7 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
         putString("clientId", clientId)
         putString("clientKey", clientKey)
         putString("clientName", clientName)
+        putString("clientNameSha256", clientNameSha256)
         putList("scopes", scopes)
         putNullableList("installScopes", installScopes)
         putNullableList("installGroups", installGroups)
@@ -1100,6 +1114,7 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
         clientId = metadata["${ActionCardMetadataPrefix}clientId"]?.takeIf { it.isNotBlank() },
         clientKey = metadata["${ActionCardMetadataPrefix}clientKey"]?.takeIf { it.isNotBlank() },
         clientName = metadata["${ActionCardMetadataPrefix}clientName"]?.takeIf { it.isNotBlank() },
+        clientNameSha256 = metadata["${ActionCardMetadataPrefix}clientNameSha256"]?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
         scopes = metadata.decodeList("scopes"),
         installScopes = metadata.decodeNullableList("installScopes"),
         installGroups = metadata.decodeNullableList("installGroups"),

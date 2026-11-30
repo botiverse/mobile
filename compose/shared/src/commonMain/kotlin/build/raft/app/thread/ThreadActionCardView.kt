@@ -235,11 +235,12 @@ internal fun ThreadActionCardView(
                                 when {
                                     card.isFrozen -> stringResource(Res.string.thread_action_card_frozen)
                                     card.needsReconfirmation -> stringResource(Res.string.thread_action_card_reconfirm)
-                                    pending -> pendingLabel
                                     else -> verb
                                 },
                             onClick = onCommit,
-                            enabled = !pending && !card.isFrozen && blockedReason == null,
+                            enabled = !card.isFrozen && blockedReason == null,
+                            loading = pending,
+                            loadingLabel = pendingLabel,
                         )
                     }
                 }
@@ -776,7 +777,7 @@ private fun ThreadActionCard.actionCardCommittedLabel(): String =
                 val service = resultName?.takeIf { it.isNotBlank() } ?: clientName
                 val agent = agentName?.takeIf { it.isNotBlank() }
                 when {
-                    !service.isNullOrBlank() && !agent.isNullOrBlank() -> "$service approved for @${agent.removePrefix("@")}"
+                    !service.isNullOrBlank() && !agent.isNullOrBlank() -> "$service approved for ${agent.removePrefix("@")}"
                     !service.isNullOrBlank() -> "$service approved"
                     else -> "Login approved"
                 }

@@ -799,6 +799,7 @@ data class RaftHomeShellLabels(
     val selectConversations: String = "Select conversations",
     val renameSection: String = "Edit section",
     val deleteSection: String = "Delete section",
+    val deleteSectionTitle: String = "Delete section?",
     val newSectionTitle: String = "New section",
     val editSectionTitle: String = "Edit section",
     val createSection: String = "Create section",
@@ -858,6 +859,7 @@ data class RaftHomeShellLabels(
             selectConversations = stringResource(Res.string.home_sidebar_selection_select_conversations),
             renameSection = stringResource(Res.string.home_section_rename),
             deleteSection = stringResource(Res.string.home_section_delete),
+            deleteSectionTitle = stringResource(Res.string.home_section_delete_title),
             newSectionTitle = stringResource(Res.string.home_section_new_title),
             editSectionTitle = stringResource(Res.string.home_section_edit_title),
             createSection = stringResource(Res.string.home_section_create),
@@ -4551,7 +4553,7 @@ private fun RaftStructuralHomeShellContent(
                 sectionDeleteConfirmId?.let { id -> customSections.firstOrNull { it.id == id } }
             if (sectionDeleteSection != null) {
                 RaftUnifiedDialog(
-                    title = labels.deleteSection,
+                    title = labels.deleteSectionTitle,
                     onDismiss = { sectionDeleteConfirmId = null },
                     dismissOnOutsideTap = false,
                     maxWidth = 384.dp
