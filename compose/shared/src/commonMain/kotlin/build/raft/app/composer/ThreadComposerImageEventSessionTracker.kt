@@ -108,8 +108,8 @@ internal fun abortThreadComposerImageEventSessions(
     sessionIds: Collection<String>,
     threadKey: String,
     batches: MutableMap<ThreadComposerImageEventBatchKey, ThreadComposerImageEventBatchAccumulator>,
-    registry: RaftFilePreviewEphemeralActionRegistry = raftFilePreviewEphemeralActionRegistry(),
-    cleanupLedger: RaftFilePreviewEphemeralCleanupLedger = raftFilePreviewEphemeralCleanupLedger(),
+    registry: RaftFilePreviewEphemeralActionRegistry? = null,
+    cleanupLedger: RaftFilePreviewEphemeralCleanupLedger? = null,
     retire: (sessionId: String, fileRefs: Set<String>) -> Unit = { id, refs ->
         ThreadComposerTemporaryFileRetirement.retire(id, refs)
     }
@@ -117,6 +117,10 @@ internal fun abortThreadComposerImageEventSessions(
     val normalizedThreadKey = threadKey.trim()
     val normalizedIds = sessionIds.map(String::trim).filter(String::isNotBlank).toSet()
     if (normalizedThreadKey.isBlank() || normalizedIds.isEmpty()) return emptySet()
+    // Resolve process singletons lazily after the empty guard so tearing down a thread with no
+    // active image-edit sessions never initializes the MMKV-backed cleanup ledger.
+    val resolvedRegistry = registry ?: raftFilePreviewEphemeralActionRegistry()
+    val resolvedCleanupLedger = cleanupLedger ?: raftFilePreviewEphemeralCleanupLedger()
     val cleanupRefs = linkedSetOf<String>()
     normalizedIds.forEach { sessionId ->
         batches.keys
@@ -124,8 +128,8 @@ internal fun abortThreadComposerImageEventSessions(
             .forEach { key -> batches.remove(key)?.abort() }
         val refs = raftFilePreviewAbortComposerImageEventSession(
             sessionId = sessionId,
-            registry = registry,
-            cleanupLedger = cleanupLedger
+            registry = resolvedRegistry,
+            cleanupLedger = resolvedCleanupLedger
         )
         if (refs.isNotEmpty()) {
             cleanupRefs += refs

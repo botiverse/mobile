@@ -376,6 +376,8 @@ internal fun ThreadComposerImageEventEffect(
             // step fail its ownership check instead of admitting a new batch during teardown.
             val closeResult = composerImageEventSessionTracker.close()
             consumerJob.cancel()
+            val sessionIds = closeResult.abortSessionIds + closeResult.inFlightSessionIds
+            if (sessionIds.isEmpty()) return@onDispose
             threadSendScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 withContext(NonCancellable) {
                     // The consumer may already be inside the process-owned NonCancellable upload
@@ -389,7 +391,6 @@ internal fun ThreadComposerImageEventEffect(
                     } catch (_: Throwable) {
                         // A failed join must not suppress the final registry/ledger sweep below.
                     }
-                    val sessionIds = closeResult.abortSessionIds + closeResult.inFlightSessionIds
                     try {
                         composerImageEventBatchMutex.withLock {
                             abortThreadComposerImageEventSessions(
