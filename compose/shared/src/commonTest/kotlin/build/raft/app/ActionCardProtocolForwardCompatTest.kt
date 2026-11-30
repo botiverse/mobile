@@ -64,7 +64,7 @@ class ActionCardProtocolForwardCompatTest {
         val extraForm =
             if (includeUnknownFieldForm) {
                 """
-                ,"futureForm":{
+                ,"future_form":{
                   "title":{"key":"actionCard.future.f","text":{"en":"Future form"}},
                   "submitLabel":{"key":"actionCard.future.s","text":{"en":"Save"}},
                   "fields":[
@@ -77,7 +77,7 @@ class ActionCardProtocolForwardCompatTest {
             }
         val extraFormBtn =
             if (includeUnknownFieldForm) {
-                ""","futureFormBtn":{"type":"Button","props":{"label":{"key":"actionCard.future.fbtn","text":{"en":"Pick Dates"}},"emphasis":"secondary","action":{"kind":"open_form","form":"futureForm"}}}"""
+                ""","futureFormBtn":{"type":"Button","props":{"label":{"key":"actionCard.future.fbtn","text":{"en":"Pick Dates"}},"emphasis":"secondary","action":{"kind":"open_form","form":"future_form"}}}"""
             } else {
                 ""
             }
@@ -305,7 +305,7 @@ class ActionCardProtocolForwardCompatTest {
                   "id":"m-unknown-kind",
                   "seq":11,
                   "channelId":"ch-1",
-                  "senderType":"system",
+                  "senderType":"user",
                   "senderId":"system",
                   "senderName":"System",
                   "content":"Future structured notice fallback text",
