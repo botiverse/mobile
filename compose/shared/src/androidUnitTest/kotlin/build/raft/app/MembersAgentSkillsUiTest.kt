@@ -9,12 +9,14 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import build.raft.app.data.AgentDetailSnapshot
+import build.raft.app.data.AgentDetailSummary
 import build.raft.app.data.AgentSkillGroup
 import build.raft.app.data.AgentSkillPathGroup
 import build.raft.app.data.AgentSkillSummary
 import build.raft.app.data.AgentSkillsSnapshot
 import build.raft.app.data.AgentSkillsState
 import build.raft.app.members.MEMBERS_AGENT_SKILLS_ERROR_TAG
+import build.raft.app.members.MEMBERS_AGENT_SKILLS_NO_COMPUTER_TAG
 import build.raft.app.members.MEMBERS_AGENT_SKILLS_RETRY_TAG
 import build.raft.app.members.MEMBERS_AGENT_SKILLS_STALE_TAG
 import build.raft.app.members.MembersAgentSkillsSection
@@ -178,6 +180,77 @@ class MembersAgentSkillsUiTest {
         waitForIdle()
         onNodeWithTag(MEMBERS_AGENT_SKILLS_STALE_TAG).assertIsDisplayed()
         onNodeWithText("CachedSkill").assertIsDisplayed()
+        onNodeWithTag(MEMBERS_AGENT_SKILLS_RETRY_TAG).performClick()
+        assertEquals(1, retryClicks)
+    }
+
+    @Test
+    fun rendersNoComputerNoteForExternalAndUnboundAgentsWithoutRetry() = runRobolectricComposeUiTest {
+        var external by mutableStateOf(true)
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                MembersAgentSkillsSection(
+                    detail =
+                        AgentDetailSnapshot(
+                            agentId = agentId,
+                            summary =
+                                AgentDetailSummary(
+                                    id = agentId.value,
+                                    name = "atlas",
+                                    isExternal = external,
+                                    machineId = null,
+                                ),
+                            directMessages = emptyList(),
+                            reminders = emptyList(),
+                            activity = emptyList(),
+                            skills = AgentSkillsSnapshot(agentId = agentId, state = AgentSkillsState.LoadFailed),
+                        ),
+                    onRetrySkills = {},
+                )
+            }
+        }
+        waitForIdle()
+        onNodeWithTag(MEMBERS_AGENT_SKILLS_NO_COMPUTER_TAG).assertIsDisplayed()
+        onNodeWithText("This agent doesn't run on a Raft Computer, so Raft can't list its skills. They're managed where it runs.").assertIsDisplayed()
+        onNodeWithTag(MEMBERS_AGENT_SKILLS_ERROR_TAG).assertDoesNotExist()
+        onNodeWithTag(MEMBERS_AGENT_SKILLS_RETRY_TAG).assertDoesNotExist()
+
+        external = false
+        waitForIdle()
+        onNodeWithTag(MEMBERS_AGENT_SKILLS_NO_COMPUTER_TAG).assertIsDisplayed()
+        onNodeWithText("No Raft Computer assigned. Move this agent to a Computer to see its skills.").assertIsDisplayed()
+        onNodeWithTag(MEMBERS_AGENT_SKILLS_ERROR_TAG).assertDoesNotExist()
+        onNodeWithTag(MEMBERS_AGENT_SKILLS_RETRY_TAG).assertDoesNotExist()
+    }
+
+    @Test
+    fun rendersComputerOfflineErrorWithRetry() = runRobolectricComposeUiTest {
+        var retryClicks = 0
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                MembersAgentSkillsSection(
+                    detail =
+                        AgentDetailSnapshot(
+                            agentId = agentId,
+                            summary =
+                                AgentDetailSummary(
+                                    id = agentId.value,
+                                    name = "atlas",
+                                    isExternal = false,
+                                    machineId = "machine-1",
+                                ),
+                            directMessages = emptyList(),
+                            reminders = emptyList(),
+                            activity = emptyList(),
+                            skills = AgentSkillsSnapshot(agentId = agentId, state = AgentSkillsState.ComputerOffline),
+                        ),
+                    onRetrySkills = { retryClicks += 1 },
+                )
+            }
+        }
+        waitForIdle()
+        onNodeWithTag(MEMBERS_AGENT_SKILLS_ERROR_TAG).assertIsDisplayed()
+        onNodeWithText("The agent's Computer is offline, so its skills can't be read right now.").assertIsDisplayed()
         onNodeWithTag(MEMBERS_AGENT_SKILLS_RETRY_TAG).performClick()
         assertEquals(1, retryClicks)
     }

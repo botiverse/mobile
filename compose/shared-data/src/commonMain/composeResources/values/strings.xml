@@ -7587,6 +7587,9 @@
     <string name="member_skills_loading">Loading skills…</string>
     <string name="member_skills_load_failed">Failed to load skills</string>
     <string name="member_skills_unavailable">Could not load skills from this Computer in time. Try again later.</string>
+    <string name="member_skills_no_computer">This agent doesn't run on a Raft Computer, so Raft can't list its skills. They're managed where it runs.</string>
+    <string name="member_skills_no_computer_assigned">No Raft Computer assigned. Move this agent to a Computer to see its skills.</string>
+    <string name="member_skills_computer_offline">The agent's Computer is offline, so its skills can't be read right now.</string>
     <string name="member_skills_stale">This Computer did not answer in time, so this skill list may be out of date.</string>
     <string name="member_skills_retry">Retry</string>
     <string name="markdown_mermaid_copied_source">Copied Mermaid source</string>

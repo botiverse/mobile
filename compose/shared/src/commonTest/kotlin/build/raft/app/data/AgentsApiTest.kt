@@ -623,6 +623,34 @@ class AgentsApiTest {
         assertEquals("agent_bootstrap_token_contract_mismatch", assertIs<DataResult.Error>(client.issueBootstrapToken(agentId, "{}")).error.code)
     }
 
+    @Test
+    fun agentSkillsSnapshotPreservesMachineOfflineCodeAndKeepsOtherErrorsGeneric() = runPortableCoroutineTest {
+        val agentId = MemberId("agent-1")
+        val offlineClient =
+            RaftAgentsApiClient(
+                RecordingAgentsApi(
+                    skillsCode = 409,
+                    skillsErrorBody = """{"error":"Computer is offline","code":"machine_offline"}""",
+                )
+            )
+        assertEquals(
+            AGENT_SKILLS_MACHINE_OFFLINE_ERROR_CODE,
+            assertIs<DataResult.Error>(offlineClient.agentSkillsSnapshot(agentId)).error.code,
+        )
+
+        val genericClient =
+            RaftAgentsApiClient(
+                RecordingAgentsApi(
+                    skillsCode = 503,
+                    skillsErrorBody = """{"error":"Replica unreachable","code":"machine_affinity_unavailable"}""",
+                )
+            )
+        assertEquals(
+            "agent_skills_load_failed",
+            assertIs<DataResult.Error>(genericClient.agentSkillsSnapshot(agentId)).error.code,
+        )
+    }
+
     // ── task #517: agent archive section endpoints ──
 
     @Test
@@ -722,6 +750,8 @@ class AgentsApiTest {
         private val externalStatusCode: Int = 200,
         private val externalStatusErrorBody: String? = null,
         private val skillsBody: String = """{"global":[{"name":"openai-docs"}],"workspace":[{"name":"android-regression"}]}""",
+        private val skillsCode: Int = 200,
+        private val skillsErrorBody: String? = null,
         private val scopesBody: String = """{"agentId":"agent-1","granted":["messages:read","messages:send"],"revision":7,"updatedAt":"2026-05-22T00:00:00.000Z"}""",
         private val loginBody: String = """{"credentialId":"credential-1","apiKey":"sk_agent_secret","scopes":["messages:read"],"agentId":"agent-1","agentName":"Noel","serverId":"server-1"}""",
         private val bootstrapBody: String = """{"tokenId":"token-1","bootstrapToken":"sk_agent_secret","tokenPrefix":"sk_agent","ttlExpiresAt":"2026-05-22T01:00:00.000Z","scopes":["messages:read"],"agentId":"agent-1","agentName":"Noel","serverId":"server-1"}""",
@@ -820,7 +850,11 @@ class AgentsApiTest {
 
         override suspend fun agentSkills(agentId: MemberId): HomeNetworkResponse {
             calls += "GET agents/${agentId.value}/skills"
-            return ok(skillsBody)
+            return if (skillsCode in 200..299) {
+                ok(skillsBody)
+            } else {
+                HomeNetworkResponse(code = skillsCode, bodyText = null, errorBodyText = skillsErrorBody)
+            }
         }
 
         override suspend fun agentExternalStatus(agentId: MemberId): HomeNetworkResponse {

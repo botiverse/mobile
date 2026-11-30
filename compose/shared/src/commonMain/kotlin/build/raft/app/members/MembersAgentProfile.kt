@@ -79,6 +79,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import build.raft.app.components.rememberRaftDesignSystemEditor
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.heading
@@ -178,6 +179,7 @@ import build.raft.app.agentSpawnFailureCopy
 import build.raft.app.agentSpawnFailureOffersChangeModel
 import org.jetbrains.compose.resources.StringResource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import build.raft.app.model.isExternalAgentRuntime
@@ -2173,31 +2175,84 @@ private fun MembersAgentSkillsSectionHost(
 ) {
     val skillsRetryScope = rememberCoroutineScope()
     var skillsRetrying by remember(agentId) { mutableStateOf(false) }
-    val onRetrySkills: (() -> Unit)? =
-        if (agentsApiClient != null && sharedAgentDetailStore != null) {
-            {
-                if (!skillsRetrying) {
-                    skillsRetrying = true
-                    skillsRetryScope.launch {
-                        try {
-                            val nextSkills =
-                                when (val result = agentsApiClient.agentSkillsSnapshot(agentId)) {
-                                    is DataResult.Content -> result.data
-                                    else ->
-                                        build.raft.app.data.AgentSkillsSnapshot(
-                                            agentId = agentId,
-                                            state = build.raft.app.data.AgentSkillsState.LoadFailed,
-                                        )
-                                }
-                            sharedAgentDetailStore.dispatch(
-                                build.raft.app.data.SharedAgentDetailIntent.SetAgentSkills(agentId, nextSkills)
-                            )
-                        } finally {
-                            skillsRetrying = false
+    var activeSkillsJob by remember(agentId) { mutableStateOf<Job?>(null) }
+    var skillsLoadGeneration by remember(agentId) { mutableIntStateOf(0) }
+    val summary = detail?.summary
+    val isCanonicalSummary = detail != null && !detail.fromSeed && summary != null
+    val machineId = summary?.machineId?.trim()?.takeIf { it.isNotEmpty() }
+    var hasObservedCanonicalSummary by remember(agentId) { mutableStateOf(isCanonicalSummary) }
+    var lastObservedMachineId by remember(agentId) { mutableStateOf(if (isCanonicalSummary) machineId else null) }
+
+    fun launchSkillsReload(supersedeInFlight: Boolean): Boolean {
+        val api = agentsApiClient ?: return false
+        val store = sharedAgentDetailStore ?: return false
+        if (!supersedeInFlight && activeSkillsJob?.isActive == true) return false
+        val requestGen = ++skillsLoadGeneration
+        activeSkillsJob?.cancel()
+        skillsRetrying = true
+        activeSkillsJob =
+            skillsRetryScope.launch {
+                try {
+                    val nextSkills =
+                        when (val result = api.agentSkillsSnapshot(agentId)) {
+                            is DataResult.Content -> result.data
+                            is DataResult.Error ->
+                                build.raft.app.data.AgentSkillsSnapshot(
+                                    agentId = agentId,
+                                    state =
+                                        if (result.error.code == build.raft.app.data.AGENT_SKILLS_MACHINE_OFFLINE_ERROR_CODE) {
+                                            build.raft.app.data.AgentSkillsState.ComputerOffline
+                                        } else {
+                                            build.raft.app.data.AgentSkillsState.LoadFailed
+                                        },
+                                )
+                            else ->
+                                build.raft.app.data.AgentSkillsSnapshot(
+                                    agentId = agentId,
+                                    state = build.raft.app.data.AgentSkillsState.LoadFailed,
+                                )
                         }
+                    if (skillsLoadGeneration == requestGen) {
+                        store.dispatch(
+                            build.raft.app.data.SharedAgentDetailIntent.SetAgentSkills(agentId, nextSkills)
+                        )
+                    }
+                } finally {
+                    if (skillsLoadGeneration == requestGen) {
+                        skillsRetrying = false
                     }
                 }
             }
+        return true
+    }
+
+    // Web AgentDetailPanel parity (slock #17612): keying on machineId refetches skills afresh
+    // whenever the agent moves to another Computer. Ignore roster seeds (`fromSeed`) and the first
+    // canonical summary load (which already fetched skills in getAgentDetail), and cancel any
+    // in-flight retry for the previous Computer so stale results cannot overwrite the new one.
+    LaunchedEffect(agentId, isCanonicalSummary, machineId, agentsApiClient, sharedAgentDetailStore) {
+        if (!isCanonicalSummary) return@LaunchedEffect
+        if (!hasObservedCanonicalSummary) {
+            hasObservedCanonicalSummary = true
+            lastObservedMachineId = machineId
+            return@LaunchedEffect
+        }
+        if (machineId != lastObservedMachineId) {
+            if (machineId == null) {
+                ++skillsLoadGeneration
+                activeSkillsJob?.cancel()
+                activeSkillsJob = null
+                skillsRetrying = false
+                lastObservedMachineId = null
+            } else if (launchSkillsReload(supersedeInFlight = true)) {
+                lastObservedMachineId = machineId
+            }
+        }
+    }
+
+    val onRetrySkills: (() -> Unit)? =
+        if (agentsApiClient != null && sharedAgentDetailStore != null) {
+            { launchSkillsReload(supersedeInFlight = false) }
         } else {
             null
         }

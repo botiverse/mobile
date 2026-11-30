@@ -457,12 +457,14 @@ private fun MemberProfile.toThreadCandidateAgentDetailSnapshot(): AgentDetailSna
                 name = name,
                 displayName = label,
                 runtime = roleDescription,
+                isExternal = isExternal,
                 avatarUrl = avatarWireValue
             ),
         directMessages = emptyList(),
         reminders = emptyList(),
         activity = emptyList(),
-        skills = AgentSkillsSnapshot(agentId = id)
+        skills = AgentSkillsSnapshot(agentId = id),
+        fromSeed = true,
     )
 }
 

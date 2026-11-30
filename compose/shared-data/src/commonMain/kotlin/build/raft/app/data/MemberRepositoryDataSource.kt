@@ -923,29 +923,36 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
         val channelsRequest = async { getAgentChannels(priority, agentId) }
         val remindersRequest = async { getAgentReminders(priority, agentId) }
         val activityLogRequest = async { getAgentActivityLog(priority, agentId) }
-        val skillsRequest = async { getAgentSkills(priority, agentId) }
         val appLoginsRequest = async {
             getAgentAppLogins(priority, agentId).toAgentDetailAppLogins(agentId)
         }
 
         val summary = summaryRequest.await()
+        val summaryContent = summary.contentOrNull()
         // React AgentDetailPanel parity: external setup/activity status is a
         // separate, per-agent, permission-gated request. Only external agents
         // are asked; 400/403/failure collapse to null (= not provided), never
         // to a "waiting for login" reading.
-        val externalStatus =
-            summary.contentOrNull()
+        val externalStatusRequest =
+            summaryContent
                 ?.takeIf { it.isExternal }
-                ?.let { agentsApiClient.agentExternalStatus(agentId).contentOrNull() }
+                ?.let { async { agentsApiClient.agentExternalStatus(agentId).contentOrNull() } }
+        // Web AgentSkills parity (slock #17612): an agent with no Computer (machineId null)
+        // has no skills Raft can read; skip GET /agents/:id/skills instead of triggering 409 machine_offline.
+        val skillsRequest =
+            summaryContent
+                ?.takeIf { !it.machineId.isNullOrBlank() }
+                ?.let { async { getAgentSkills(priority, agentId) } }
         val directMessages = directMessagesRequest.await()
         val channels = channelsRequest.await()
         val reminders = remindersRequest.await()
         val activity = mergeAgentActivity(
             agentId = agentId,
             logResult = activityLogRequest.await(),
-            summary = summary.contentOrNull()
+            summary = summaryContent
         )
-        val skills = skillsRequest.await()
+        val externalStatus = externalStatusRequest?.await()
+        val skills = skillsRequest?.await()
         val appLogins = appLoginsRequest.await()
         when {
             summary is DataResult.Content ->
@@ -960,7 +967,16 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
                         skills =
                             when (skills) {
                                 is DataResult.Content -> skills.data
-                                is DataResult.Error -> AgentSkillsSnapshot(agentId = agentId, state = AgentSkillsState.LoadFailed)
+                                is DataResult.Error ->
+                                    AgentSkillsSnapshot(
+                                        agentId = agentId,
+                                        state =
+                                            if (skills.error.code == AGENT_SKILLS_MACHINE_OFFLINE_ERROR_CODE) {
+                                                AgentSkillsState.ComputerOffline
+                                            } else {
+                                                AgentSkillsState.LoadFailed
+                                            },
+                                    )
                                 else -> AgentSkillsSnapshot(agentId = agentId)
                             },
                         appLogins = appLogins,
@@ -1213,9 +1229,26 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
     override suspend fun getAgentSkills(priority: DataRequestPriority, agentId: MemberId): DataResult<AgentSkillsSnapshot> {
         currentContext() ?: return authRequired()
         if (agentId.value.isBlank()) return DataResult.Empty(EmptyReason.NoMembers)
+        val response =
+            try {
+                networkClient.agentSkills(priority, agentId)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                return DataResult.Error(ScreenError(code = "network_parse_failed", retryable = true))
+            }
+        if (response.isMachineOfflineError()) {
+            return DataResult.Error(
+                ScreenError(
+                    code = AGENT_SKILLS_MACHINE_OFFLINE_ERROR_CODE,
+                    traceId = response.traceId,
+                    retryable = true,
+                )
+            )
+        }
         return executeMember(
             emptyReason = EmptyReason.NoMembers,
-            block = { networkClient.agentSkills(priority, agentId) },
+            block = { response },
             source = "agent_skills",
             mapper = { bodyText ->
                 parseSharedAgentSkillsSnapshot(bodyText, agentId)

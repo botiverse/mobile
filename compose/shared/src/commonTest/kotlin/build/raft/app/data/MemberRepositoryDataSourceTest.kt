@@ -544,6 +544,102 @@ class MemberRepositoryDataSourceTest {
     }
 
     @Test
+    fun agentDetailSkipsSkillsRequestWhenAgentHasNoComputer() = runBlocking {
+        val externalNetwork =
+            FakeMemberNetworkClient().apply {
+                agentSummaryResponse =
+                    HomeNetworkResponse(
+                        code = 200,
+                        bodyText =
+                            """
+                            {
+                              "id":"agent-1",
+                              "name":"ext-agent",
+                              "displayName":"External Bot",
+                              "status":"active",
+                              "runtime":"external",
+                              "external":true,
+                              "machineId":null
+                            }
+                            """.trimIndent(),
+                    )
+            }
+        val externalDetail =
+            assertIs<DataResult.Content<AgentDetailSnapshot>>(
+                RealMemberRepository(sampleStore(), externalNetwork)
+                    .getAgentDetail(DataRequestPriority.Visible, MemberId("agent-1"))
+            ).data
+
+        assertEquals(null, externalDetail.summary?.machineId)
+        assertEquals(true, externalDetail.summary?.isExternal)
+        assertTrue(externalNetwork.requests.none { it.matches("GET", "agents/agent-1/skills") })
+
+        // Released/unbound Raft agent: top-level machineId is null even if runtimeProfile.current still carries old machineId.
+        val unboundNetwork =
+            FakeMemberNetworkClient().apply {
+                agentSummaryResponse =
+                    HomeNetworkResponse(
+                        code = 200,
+                        bodyText =
+                            """
+                            {
+                              "id":"agent-1",
+                              "name":"unbound-bot",
+                              "displayName":"Unbound Bot",
+                              "status":"active",
+                              "runtime":"codex",
+                              "external":false,
+                              "machineId":null,
+                              "runtimeProfile":{"current":{"machineId":"machine-old","machineName":"Old Mac","runtime":"codex"}}
+                            }
+                            """.trimIndent(),
+                    )
+            }
+        val unboundDetail =
+            assertIs<DataResult.Content<AgentDetailSnapshot>>(
+                RealMemberRepository(sampleStore(), unboundNetwork)
+                    .getAgentDetail(DataRequestPriority.Visible, MemberId("agent-1"))
+            ).data
+
+        assertEquals(null, unboundDetail.summary?.machineId)
+        assertEquals(false, unboundDetail.summary?.isExternal)
+        assertTrue(unboundNetwork.requests.none { it.matches("GET", "agents/agent-1/skills") })
+    }
+
+    @Test
+    fun agentDetailMaps409MachineOfflineSkillsRefusalToComputerOfflineAndKeeps503Generic() = runBlocking {
+        val offlineNetwork =
+            FakeMemberNetworkClient().apply {
+                skillsResponse =
+                    HomeNetworkResponse(
+                        code = 409,
+                        bodyText = """{"error":"Computer is offline","code":"machine_offline"}""",
+                    )
+            }
+        val offlineDetail =
+            assertIs<DataResult.Content<AgentDetailSnapshot>>(
+                RealMemberRepository(sampleStore(), offlineNetwork)
+                    .getAgentDetail(DataRequestPriority.Visible, MemberId("agent-1"))
+            ).data
+        assertEquals(AgentSkillsState.ComputerOffline, offlineDetail.skills.state)
+
+        val unavailableNetwork =
+            FakeMemberNetworkClient().apply {
+                skillsResponse =
+                    HomeNetworkResponse(
+                        code = 503,
+                        bodyText = """{"error":"Replica unavailable","code":"machine_affinity_unavailable"}""",
+                    )
+            }
+        val genericDetail =
+            assertIs<DataResult.Content<AgentDetailSnapshot>>(
+                RealMemberRepository(sampleStore(), unavailableNetwork)
+                    .getAgentDetail(DataRequestPriority.Visible, MemberId("agent-1"))
+            ).data
+        assertEquals(AgentSkillsState.LoadFailed, genericDetail.skills.state)
+    }
+
+    @Test
     fun agentLifecycleDuplicateSubmitIsGuardedInRepository() = runBlocking {
         val network = FakeMemberNetworkClient()
         val repository = RealMemberRepository(sampleStore(), network)
@@ -757,6 +853,7 @@ class MemberRepositoryDataSourceTest {
                             "gravatarHash":"hash-1"
                           },
                           "daemonVersion":"0.57.1",
+                          "machineId":"machine-1",
                           "envVars":{"OPENAI_API_KEY":"configured","ANTHROPIC_API_KEY":"configured"},
                           "createdAgents":[{"id":"agent-child","name":"helper","displayName":"Helper","runtime":"codex","status":"idle"}],
                           "runtimeProfile":{"current":{"machineId":"machine-1","machineName":"Mac Studio","runtime":"codex","model":"gpt-5","reasoningEffort":"medium","executionMode":"local","workspacePathRef":{"label":"Workspace","path":" /Users/noel/agents/noel/ "}}}
