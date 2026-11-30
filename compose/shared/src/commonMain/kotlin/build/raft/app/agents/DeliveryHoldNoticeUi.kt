@@ -65,19 +65,21 @@ internal fun deliveryHoldNoticeLine(
                 notice.agents
                     .map { agent ->
                         val runtimeName = observeAgentRuntimeDisplayName(agent.runtime)
-                        if (agent.model != null) "$runtimeName ${agent.model}" else runtimeName
+                        val agentModel = agent.model
+                        if (agentModel != null) "$runtimeName $agentModel" else runtimeName
                     }
                     .distinct()
             val modelsJoined = deliveryHoldJoinModelsLocalized(distinctModels)
             val modelsLine = stringResource(Res.string.agent_delivery_hold_notice_models, modelsJoined)
+            val untilMs = notice.untilMs
             val next =
                 when {
                     notice.reason == AgentDeliveryHoldReason.CredentialInvalid ->
                         stringResource(Res.string.agent_delivery_hold_notice_sign_in_again)
-                    notice.untilMs != null ->
+                    untilMs != null ->
                         stringResource(
                             Res.string.agent_delivery_hold_notice_resets_around,
-                            raftLocalizedShortDateTime(notice.untilMs, timeContext),
+                            raftLocalizedShortDateTime(untilMs, timeContext),
                         )
                     else ->
                         stringResource(Res.string.agent_delivery_hold_notice_resets_later)
@@ -105,19 +107,22 @@ private fun deliveryHoldNoticeCause(notice: DeliveryHoldNotice.HeldLong): String
             when (notice.providerLimitDetail) {
                 AgentProviderLimitHoldKind.TransientRateLimit ->
                     stringResource(Res.string.agent_delivery_hold_notice_cause_rate_limited)
-                AgentProviderLimitHoldKind.QuotaExhausted ->
+                AgentProviderLimitHoldKind.QuotaExhausted -> {
+                    val model = notice.model
+                    val window = notice.window
                     when {
-                        notice.model != null -> {
-                            val windowLabel = stringResource(deliveryHoldWindowLabelRes(notice.window, ofModel = true))
-                            stringResource(Res.string.agent_delivery_hold_notice_cause_model_limit, notice.model, windowLabel)
+                        model != null -> {
+                            val windowLabel = stringResource(deliveryHoldWindowLabelRes(window, ofModel = true))
+                            stringResource(Res.string.agent_delivery_hold_notice_cause_model_limit, model, windowLabel)
                         }
-                        notice.window != null -> {
-                            val windowLabel = stringResource(deliveryHoldWindowLabelRes(notice.window, ofModel = false))
+                        window != null -> {
+                            val windowLabel = stringResource(deliveryHoldWindowLabelRes(window, ofModel = false))
                             stringResource(Res.string.agent_delivery_hold_notice_cause_window_limit, windowLabel)
                         }
                         else ->
                             stringResource(Res.string.agent_delivery_hold_notice_cause_usage_limit)
                     }
+                }
                 null ->
                     stringResource(Res.string.agent_delivery_hold_notice_cause_provider_limit)
             }
