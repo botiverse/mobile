@@ -745,6 +745,12 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     @Volatile
     private var freshListOwner: Pair<String, String?>? = null
     /**
+     * Hands 46bd7a6b: per `(serverId, filter)` monotonic timestamp ([nowMillis]) of the last fresh
+     * (non-stale) first-window load applied in this session (guarded by [realtimeOwnerLock]).
+     * Absent on cold start (disk cache has unknown age), after [reset], or after a server/account switch.
+     */
+    private val freshFilterReadAtMillis = mutableMapOf<Pair<String, InboxFilter>, Long>()
+    /**
      * `inbox_row_position_v1`: the Activity panel is active (shown), from its mount and its
      * Entered / Left edges ([SharedActivityIntent.SurfaceActive]); null until a panel says. Unlike
      * [activitySurfaceHidden], a load the panel asks for (its mount-time LoadInitial, a lifecycle
@@ -1233,6 +1239,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             scopedMarkReadPredictionSource = null
             lastResetLoadStartedAtMillis = null
             lastRowsReadAtEpochMillis = null
+            freshFilterReadAtMillis.clear()
             readPredictionRevisions = emptyMap()
             readPredictionItemKeys = emptyMap()
             readPredictionHolds = emptyMap()
@@ -1739,6 +1746,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 resetInPlaceReconcileLocked()
                 presentationStore.clear()
                 lastRowsReadAtEpochMillis = null
+                freshFilterReadAtMillis.clear()
                 // Web registerServerReset (slock #11383) starts the new server on its last
                 // Activity filter (All when none); the persist slice hydrates that server's
                 // cached rows for it.
@@ -4764,6 +4772,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 resetRealtimeCatchUpLocked()
                                 resetSelectedReadFollowupsLocked()
                                 presentationStore.clear()
+                                freshFilterReadAtMillis.clear()
                             }
                             val stateForOwner =
                                 if (ownerChanged) {
@@ -4896,6 +4905,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             return@launch
                         }
                         val readySenderProfiles = if (senderProfilesLoad.isCompleted) senderProfilesLoad.await() else null
+                        var keptShownOverStale = false
                         val applied =
                             synchronized(realtimeOwnerLock) {
                                 if (generation != loadGeneration) {
@@ -4906,17 +4916,18 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                     val senderProfiles =
                                         readySenderProfiles
                                             ?: (_state.value.senderProfiles + currentSenderProfiles(serverId))
-                                    applyLoadResult(
-                                        result = result,
-                                        server = server,
-                                        append = !refresh,
-                                        senderProfiles = senderProfiles,
-                                        intent = intent,
-                                        backgroundRefresh = backgroundRefresh,
-                                        // A later page failed: the rows below the fetched ones stay
-                                        // (the list does not shrink), the refresh is not an error.
-                                        keepUnfetchedTail = partialFailureCode != null
-                                    )
+                                    keptShownOverStale =
+                                        applyLoadResult(
+                                            result = result,
+                                            server = server,
+                                            append = !refresh,
+                                            senderProfiles = senderProfiles,
+                                            intent = intent,
+                                            backgroundRefresh = backgroundRefresh,
+                                            // A later page failed: the rows below the fetched ones stay
+                                            // (the list does not shrink), the refresh is not an error.
+                                            keepUnfetchedTail = partialFailureCode != null
+                                        )
                                     if (refresh && result is DataResult.Content && result.data.staleReason == null) {
                                         lastRowsReadAtEpochMillis = nowEpochMillis()
                                     }
@@ -4947,7 +4958,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             backgroundRefresh = backgroundRefresh,
                             durationMs = startedAt.elapsedNow().inWholeMilliseconds,
                             generation = generation,
-                            pullRefresh = pullRefresh
+                            pullRefresh = pullRefresh,
+                            staleReason = (result as? DataResult.Content)?.data?.staleReason,
+                            keptShown = keptShownOverStale,
+                            shownUnread = _state.value.totalUnreadCount
                         )
                     } catch (cancellation: CancellationException) {
                         logActivityLoadAbandoned(
@@ -5186,12 +5200,23 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         backgroundRefresh: Boolean = false,
         durationMs: Long,
         generation: Long,
-        pullRefresh: Boolean
+        pullRefresh: Boolean,
+        staleReason: RaftStaleReason? = null,
+        keptShown: Boolean = false,
+        shownUnread: Int? = null
     ) {
+        val staleSuffix =
+            buildString {
+                staleReason?.let { append(" staleReason=${it.wireValue ?: it.name.lowercase()}") }
+                if (keptShown) append(" keptShown=true")
+                if (staleReason != null || keptShown) {
+                    shownUnread?.let { append(" shownUnread=$it") }
+                }
+            }
         diagnosticsLogger(
             "store_load domain=activity refresh=$refresh background=$backgroundRefresh append=$append filter=${filter.name} " +
                 "result=$result code=${code.orEmpty()} durationMs=$durationMs " +
-                "generation=$generation pullRefresh=$pullRefresh pullRefreshingAfter=${_state.value.pullRefreshing}"
+                "generation=$generation pullRefresh=$pullRefresh pullRefreshingAfter=${_state.value.pullRefreshing}$staleSuffix"
         )
     }
 
@@ -5246,14 +5271,32 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         backgroundRefresh: Boolean = false,
         keepUnfetchedTail: Boolean = false,
         settle: Boolean = true
-    ) {
+    ): Boolean {
         val current = _state.value
-        // Task #164: the server's remembered page (at most 5 minutes old) never replaces rows this
-        // filter already shows; it only fills a list that has nothing yet.
-        val keepShownOverStale =
-            !append && result is DataResult.Content && result.data.staleReason != null && current.snapshot != null
+        val staleReason = (result as? DataResult.Content)?.data?.staleReason
         val projectedContentData =
             (result as? DataResult.Content)?.data?.projectActivityFilter(current.selectedFilter)
+        val currentFreshReadAt = freshFilterReadAtMillis[server.id.value to current.selectedFilter]
+        val freshReadAgeMillis = currentFreshReadAt?.let { nowMillis() - it }
+        val shownFreshWithinStaleWindow =
+            staleReason != null &&
+                freshReadAgeMillis != null &&
+                freshReadAgeMillis in 0L until staleReason.maxServerCacheAgeMillis()
+        // Task #164 + Hands 46bd7a6b: a server-remembered (`X-Raft-Stale`) first page never turns
+        // populated rows into an empty list, and never regresses a filter that already got a fresh
+        // read within that stale header's server cache window (60s for rw_slow, 5m for rw_overloaded).
+        // When the shown rows came from a cold-start disk cache (unknown age) or an older read past
+        // that window, apply the non-empty remembered page so local read/done/realtime overlays
+        // reconcile on top of it instead of pinning Activity to hours-old cached data.
+        val keepShownOverStale =
+            !append &&
+                result is DataResult.Content &&
+                staleReason != null &&
+                current.snapshot != null &&
+                (
+                    (projectedContentData?.items.isNullOrEmpty() && current.items.isNotEmpty()) ||
+                        shownFreshWithinStaleWindow
+                )
         val owner = overlayOwner(current)
         val nextState =
             when {
@@ -5281,7 +5324,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 )
             }
         acceptCanonicalReplyThreadFacts(nextState)
-        val freshAnswer = !keepShownOverStale && (result as? DataResult.Content)?.data?.staleReason == null
+        val freshAnswer = !keepShownOverStale && staleReason == null
+        if (!append && freshAnswer && (result is DataResult.Content || result is DataResult.Empty)) {
+            freshFilterReadAtMillis[server.id.value to current.selectedFilter] = nowMillis()
+        }
         // `inbox_row_position_v1`: a fresh first-window answer of All is what lets the list own the badge.
         if (!append && freshAnswer && current.selectedFilter == InboxFilter.All &&
             (result is DataResult.Content || result is DataResult.Empty)
@@ -5347,6 +5393,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 landingUnread = landingUnread,
             )
         }
+        return keepShownOverStale
     }
 
     private fun raiseRealtimeCatchUpTargetLocked(message: Message) {

@@ -518,8 +518,11 @@ internal class InMemoryPersistStorage : MviPersistStorage {
 }
 
 /** The same inbox body served from the server's remembered copy (slock `routes/rwStaleRead.ts`). */
-internal fun rwStaleInboxResponse(response: HomeNetworkResponse): HomeNetworkResponse =
-    response.copy(responseHeaders = mapOf("X-Raft-Stale" to listOf("rw_overloaded")))
+internal fun rwStaleInboxResponse(
+    response: HomeNetworkResponse,
+    reason: String = "rw_overloaded",
+): HomeNetworkResponse =
+    response.copy(responseHeaders = mapOf("X-Raft-Stale" to listOf(reason)))
 
 /** slock `routes/errorResponse.ts`: `503` + `Retry-After: 2` + code `rw_overloaded`. */
 internal fun rwOverloadedInboxResponse(): HomeNetworkResponse =
@@ -549,6 +552,9 @@ internal class ScriptedInboxNetwork(
         serverIdOverride: ServerId?,
         bodyText: String?
     ): HomeNetworkResponse {
+        if (path == "channels/inbox/done" && method == "POST") {
+            return HomeNetworkResponse(200, """{"ok":true}""")
+        }
         check(path == "channels/inbox" && method == "GET") { "unexpected $method $path" }
         requestTimes += testScope.testScheduler.currentTime
         gate?.await()

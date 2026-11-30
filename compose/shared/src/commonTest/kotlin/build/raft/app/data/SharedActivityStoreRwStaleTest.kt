@@ -104,7 +104,11 @@ class SharedActivityStoreRwStaleTest {
         assertTrue(state.stale)
     }
 
-    /** A normal open shows the cache without the notice; only the server's answer may raise it. */
+    /**
+     * A normal open shows the disk cache without the notice; once a non-empty remembered page
+     * arrives on cold start (disk cache has unknown age), it replaces the disk cache and raises
+     * the stale notice (Hands 46bd7a6b).
+     */
     @Test
     fun coldStartShowsTheCacheWithoutTheNoticeUntilTheServerSaysItIsStale() = runTest {
         val storage = InMemoryPersistStorage()
@@ -122,7 +126,195 @@ class SharedActivityStoreRwStaleTest {
         answer.complete(Unit)
         runCurrent()
         assertTrue(reopened.state.value.stale)
-        assertEquals(3, reopened.state.value.totalUnreadCount, "the cache stays over the remembered page")
+        assertEquals(9, reopened.state.value.totalUnreadCount, "the non-empty remembered page replaces an unknown-age disk cache")
+    }
+
+    /**
+     * Hands 46bd7a6b: cold start hydrates an hours-old disk cache and receives `200 OK` +
+     * `X-Raft-Stale: rw_slow`. The non-empty remembered page (<=60s old) must replace the disk
+     * cache without paging, while preserving local read and done overlays on top of it.
+     */
+    @Test
+    fun coldStartWithCacheAppliesNonEmptyRwSlowAndPreservesLocalReadAndDoneOverlays() = runTest {
+        val storage = InMemoryPersistStorage()
+        val first = store(ScriptedInboxNetwork(this, listOf(fresh("general" to 3, "random" to 2, "old" to 1))), storage)
+        first.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        val answer = CompletableDeferred<Unit>()
+        val logs = mutableListOf<String>()
+        val reopened =
+            store(
+                network =
+                    ScriptedInboxNetwork(
+                        this,
+                        listOf(rwStaleInboxResponse(fresh("general" to 3, "random" to 2, "fresh" to 4), reason = "rw_slow")),
+                        gate = answer,
+                    ),
+                storage = storage,
+                diagnostics = logs,
+            )
+        reopened.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        val cachedGeneral = reopened.state.value.items.first { it.key == "channel:general" }
+        val cachedRandom = reopened.state.value.items.first { it.key == "channel:random" }
+        reopened.dispatch(SharedActivityIntent.MarkRead(cachedGeneral))
+        reopened.dispatch(SharedActivityIntent.MarkDone(cachedRandom))
+        runCurrent()
+
+        answer.complete(Unit)
+        runCurrent()
+
+        val state = reopened.state.value
+        assertEquals(listOf("channel:general", "channel:fresh"), state.items.map(InboxItem::key))
+        assertEquals(0, state.items.first { it.key == "channel:general" }.unreadCount, "local read overlay is preserved")
+        assertEquals(4, state.totalUnreadCount, "locally read and done rows stay subtracted from unread count")
+        assertTrue(state.stale)
+        assertNull(state.errorCode)
+        assertTrue(logs.any { it.contains("staleReason=rw_slow") && !it.contains("keptShown=true") && it.contains("shownUnread=4") })
+    }
+
+    @Test
+    fun coldStartWithCacheKeepsRowsWhenRwSlowReturnsEmptyPage() = runTest {
+        val storage = InMemoryPersistStorage()
+        val first = store(ScriptedInboxNetwork(this, listOf(fresh("general" to 3))), storage)
+        first.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        val logs = mutableListOf<String>()
+        val reopened =
+            store(
+                network = ScriptedInboxNetwork(this, listOf(rwStaleInboxResponse(fresh(), reason = "rw_slow"))),
+                storage = storage,
+                diagnostics = logs,
+            )
+        reopened.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        val state = reopened.state.value
+        assertEquals(listOf("channel:general"), state.items.map(InboxItem::key), "an empty rw_slow page never wipes cached rows")
+        assertEquals(3, state.totalUnreadCount)
+        assertTrue(state.stale)
+        assertTrue(logs.any { it.contains("staleReason=rw_slow") && it.contains("keptShown=true") && it.contains("shownUnread=3") })
+    }
+
+    @Test
+    fun recentFreshReadIsKeptWithinStaleWindowAndReplacedAfterWindowExpires() = runTest {
+        val network =
+            ScriptedInboxNetwork(
+                this,
+                listOf(
+                    fresh("general" to 3),
+                    rwStaleInboxResponse(fresh("general" to 7), reason = "rw_slow"),
+                    rwStaleInboxResponse(fresh("general" to 9), reason = "rw_slow"),
+                    fresh("general" to 2),
+                    rwStaleInboxResponse(fresh("general" to 6), reason = "rw_overloaded"),
+                    rwStaleInboxResponse(fresh("general" to 8), reason = "rw_overloaded"),
+                ),
+            )
+        val store = store(network, recoveryDelayMillis = 600_000L)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        assertEquals(3, store.state.value.totalUnreadCount)
+
+        // Within rw_slow 60s server cache window: keep the fresher in-session read.
+        advanceTimeBy(RaftStaleSoftMaxAgeMillis / 2)
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(3, store.state.value.totalUnreadCount)
+        assertTrue(store.state.value.stale)
+
+        // Past rw_slow 60s window: server's <=60s remembered page is now fresher than our shown copy.
+        advanceTimeBy(RaftStaleSoftMaxAgeMillis)
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(9, store.state.value.totalUnreadCount)
+        assertTrue(store.state.value.stale)
+
+        // Fresh read resets the window for rw_overloaded (5m).
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(2, store.state.value.totalUnreadCount)
+        assertFalse(store.state.value.stale)
+
+        advanceTimeBy(RaftStaleOverloadMaxAgeMillis / 2)
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(2, store.state.value.totalUnreadCount)
+        assertTrue(store.state.value.stale)
+
+        advanceTimeBy(RaftStaleOverloadMaxAgeMillis)
+        store.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(8, store.state.value.totalUnreadCount)
+        assertTrue(store.state.value.stale)
+    }
+
+    @Test
+    fun subsequentRwSlowRefreshesAdvanceShownData() = runTest {
+        val storage = InMemoryPersistStorage()
+        val first = store(ScriptedInboxNetwork(this, listOf(fresh("old" to 1))), storage)
+        first.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        val reopened =
+            store(
+                network =
+                    ScriptedInboxNetwork(
+                        this,
+                        listOf(
+                            rwStaleInboxResponse(fresh("mid" to 2), reason = "rw_slow"),
+                            rwStaleInboxResponse(fresh("newest" to 5), reason = "rw_slow"),
+                        ),
+                    ),
+                storage = storage,
+                recoveryDelayMillis = 600_000L,
+            )
+        reopened.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        assertEquals(listOf("channel:mid"), reopened.state.value.items.map(InboxItem::key))
+        assertEquals(2, reopened.state.value.totalUnreadCount)
+
+        reopened.dispatch(SharedActivityIntent.Refresh)
+        runCurrent()
+        assertEquals(listOf("channel:newest"), reopened.state.value.items.map(InboxItem::key))
+        assertEquals(5, reopened.state.value.totalUnreadCount)
+        assertTrue(reopened.state.value.stale)
+    }
+
+    @Test
+    fun freshReadOnAllDoesNotBlockRwSlowOnAnotherFilter() = runTest {
+        val storage = InMemoryPersistStorage()
+        val seed = store(ScriptedInboxNetwork(this, listOf(fresh("old" to 1), fresh("old-unread" to 1))), storage)
+        seed.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        seed.dispatch(SharedActivityIntent.SetFilter(InboxFilter.Unread))
+        runCurrent()
+        seed.dispatch(SharedActivityIntent.SetFilter(InboxFilter.All))
+        runCurrent()
+
+        val reopened =
+            store(
+                network =
+                    ScriptedInboxNetwork(
+                        this,
+                        listOf(
+                            fresh("all-fresh" to 2),
+                            rwStaleInboxResponse(fresh("unread-fresh" to 4), reason = "rw_slow"),
+                        ),
+                    ),
+                storage = storage,
+                recoveryDelayMillis = 600_000L,
+            )
+        reopened.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        assertEquals(2, reopened.state.value.totalUnreadCount)
+
+        reopened.dispatch(SharedActivityIntent.SetFilter(InboxFilter.Unread))
+        runCurrent()
+        assertEquals(listOf("channel:unread-fresh"), reopened.state.value.items.map(InboxItem::key))
+        assertEquals(4, reopened.state.value.totalUnreadCount)
+        assertTrue(reopened.state.value.stale)
     }
 
     @Test
@@ -149,14 +341,20 @@ class SharedActivityStoreRwStaleTest {
         assertTrue(state.stale)
     }
 
-    private fun TestScope.store(network: ScriptedInboxNetwork, storage: InMemoryPersistStorage? = null): SharedActivityStore {
+    private fun TestScope.store(
+        network: ScriptedInboxNetwork,
+        storage: InMemoryPersistStorage? = null,
+        diagnostics: MutableList<String>? = null,
+        recoveryDelayMillis: Long = RecoveryDelayMillis,
+    ): SharedActivityStore {
         val session = InMemoryRaftAuthSessionStore(sampleSession())
         return activityStore(
             scope = backgroundScope,
             inboxRepository = RealInboxRepository(session, network, parseDispatcher = UnconfinedTestDispatcher(testScheduler)),
             authStore = session,
             persistSlices = listOfNotNull(storage?.let(::createSharedActivityPersistSlice)),
-            staleRecoveryDelayMillis = { _, _ -> RecoveryDelayMillis },
+            staleRecoveryDelayMillis = { _, _ -> recoveryDelayMillis },
+            diagnosticsLogger = { line -> diagnostics?.add(line) },
         )
     }
 

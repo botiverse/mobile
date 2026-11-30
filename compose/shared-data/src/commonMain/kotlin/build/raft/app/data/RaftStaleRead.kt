@@ -38,6 +38,12 @@ import kotlin.random.Random
  */
 @RaftCoreInternalApi const val RaftStaleResponseHeader = "X-Raft-Stale"
 
+/** Max age of a `X-Raft-Stale: rw_slow` remembered page on the server (`rwStaleRead.ts` `SOFT_MAX_AGE_MS`). */
+@RaftCoreInternalApi const val RaftStaleSoftMaxAgeMillis: Long = 60_000L
+
+/** Max age of a `X-Raft-Stale: rw_overloaded` remembered page on the server (`rwStaleRead.ts` `OVERLOAD_MAX_AGE_MS`). */
+@RaftCoreInternalApi const val RaftStaleOverloadMaxAgeMillis: Long = 300_000L
+
 /** `code` of the server's overload body (`errorResponse.ts` `respondToRisingWaveOverload`). */
 @RaftCoreInternalApi const val RwOverloadedErrorCode = "rw_overloaded"
 
@@ -60,6 +66,17 @@ enum class RaftStaleReason(val wireValue: String?) {
             entries.firstOrNull { it.wireValue != null && it.wireValue == value.trim() } ?: Unknown
     }
 }
+
+/**
+ * Upper bound on the age of the server's remembered payload for this `X-Raft-Stale` reason
+ * (`rwStaleRead.ts`: `SOFT_MAX_AGE_MS = 60s` for `rw_slow`, `OVERLOAD_MAX_AGE_MS = 300s` for
+ * `rw_overloaded` / unknown).
+ */
+@RaftCoreInternalApi fun RaftStaleReason.maxServerCacheAgeMillis(): Long =
+    when (this) {
+        RaftStaleReason.RwSlow -> RaftStaleSoftMaxAgeMillis
+        RaftStaleReason.RwOverloaded, RaftStaleReason.Unknown -> RaftStaleOverloadMaxAgeMillis
+    }
 
 /** The stale reason of a successful answer the server served from its remembered body; null when fresh. */
 @RaftCoreInternalApi fun HomeNetworkResponse.raftStaleReason(): RaftStaleReason? {
