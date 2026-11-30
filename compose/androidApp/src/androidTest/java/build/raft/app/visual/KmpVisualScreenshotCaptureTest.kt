@@ -1458,6 +1458,165 @@ class KmpVisualScreenshotCaptureTest {
     }
 
     @Test
+    fun captureActionCardAgentMigrateBatch() {
+        captureActionCardCase("components.action-card.agent-migrate-batch", "agent_migrate_batch")
+    }
+
+    @Test
+    fun captureActionCardAgentMigrateBatchRunning() {
+        captureActionCardCase("components.action-card.agent-migrate-batch-running", "agent_migrate_batch_running")
+    }
+
+    @Test
+    fun captureActionCardAgentMigrateBatchDialog() {
+        captureActionCardDialogCase("components.action-card.agent-migrate-batch-dialog", "agent_migrate_batch", wide = true)
+    }
+
+    @Test
+    fun captureActionCardAgentMigrateBatchDialogRunning() {
+        captureActionCardDialogCase("components.action-card.agent-migrate-batch-dialog-running", "agent_migrate_batch_running", wide = true)
+    }
+
+    @Test
+    fun captureActionCardAgentMigrateBatchDialogPhone() {
+        captureActionCardDialogCase("components.action-card.agent-migrate-batch-dialog-phone", "agent_migrate_batch", wide = false)
+    }
+
+    @Test
+    fun captureActionCardQuestionAnswered() {
+        captureActionCardCase("components.action-card.question-answered", "question_answered")
+    }
+
+    @Test
+    fun captureActionCardQuestionAnsweredZh() {
+        captureActionCardCase("components.action-card.question-answered-zh", "question_answered_zh", locale = AppLocale.SimplifiedChinese)
+    }
+
+    @Test
+    fun captureActionCardQuestionAnsweredMany() {
+        // The web suite opens the folded card (its `button[aria-expanded]`): its chevron here.
+        captureActionCardCase("components.action-card.question-answered-many", "question_answered_many", openFolded = true)
+    }
+
+    @Test
+    fun captureActionCardQuestionAnsweredManyZh() {
+        captureActionCardCase(
+            "components.action-card.question-answered-many-zh",
+            "question_answered_many_zh",
+            locale = AppLocale.SimplifiedChinese,
+            openFolded = true
+        )
+    }
+
+    /**
+     * The web's action-card cases (slock packages/web/visual-testing/ActionCardCases.tsx): Scout's
+     * message with the card in the case's 640dp column (compose_action_card_visual), on a display
+     * widened to it as the share image's is, cropped to the column as React crops the
+     * `data-visual-case` element. [locale]: the case's `?lang` for this capture only;
+     * [openFolded]: tap the card's chevron first, as the web suite clicks its toggle.
+     */
+    private fun captureActionCardCase(
+        caseId: String,
+        fixture: String,
+        locale: AppLocale? = null,
+        openFolded: Boolean = false
+    ) {
+        val instanceId = "visual-action-card-$fixture"
+        val columnWidthDp = 640
+        var baseDisplay: Pair<Int, Int>? = null
+        withActionCardCaptureLocale(locale) {
+            captureKmpComponentCase(
+                caseId = caseId,
+                pageName = "compose_action_card_visual",
+                pageData =
+                    JSONObject()
+                        .put("instanceId", instanceId)
+                        .put("visualFixture", fixture)
+                        .put("columnWidth", columnWidthDp),
+                crop = FULL_VIEWPORT_CROP,
+                beforeScreenshot = {
+                    val base = currentDisplaySizePx().also { baseDisplay = it }
+                    val density = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
+                    resizeDisplayWidth(caseId, (columnWidthDp * density).roundToInt(), base.second)
+                    if (openFolded) {
+                        tapComposeNodeWithText(listOf("Show or hide details", "展开或收起详情"), "$caseId card toggle")
+                        // The card unfolds in 200ms; then its new bottom edge is logged.
+                        Thread.sleep(1_000)
+                        waitForIdleBounded()
+                    }
+                },
+                afterScreenshot = { baseDisplay?.let { restoreDisplaySize(caseId, it) } },
+                cropOverride = { awaitThreadRowContentCrop(caseId, instanceId, widthDp = columnWidthDp) }
+            )
+        }
+    }
+
+    /**
+     * The batch's confirm page open over its card, as the web case opens it with a click
+     * (`viewport-with-portal`): [wide] on a 1280x800dp display (the display resized for the
+     * capture), else the phone's 390x844 viewport with the card in a 390dp column.
+     */
+    private fun captureActionCardDialogCase(caseId: String, fixture: String, wide: Boolean) {
+        var baseDisplay: Pair<Int, Int>? = null
+        captureKmpComponentCase(
+            caseId = caseId,
+            pageName = "compose_action_card_visual",
+            pageData =
+                JSONObject()
+                    .put("instanceId", "visual-action-card-dialog-$fixture")
+                    .put("visualFixture", fixture)
+                    .put("columnWidth", if (wide) 640 else 390)
+                    .put("openBatchDialog", true),
+            crop = if (wide) WIDE_VIEWPORT_CROP else FULL_VIEWPORT_CROP,
+            settleMs = 2_500,
+            beforeScreenshot =
+                if (wide) {
+                    {
+                        val base = currentDisplaySizePx().also { baseDisplay = it }
+                        val density = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
+                        resizeDisplayWidth(caseId, (1280 * density).roundToInt(), (800 * density).roundToInt())
+                        Thread.sleep(1_000)
+                        waitForIdleBounded()
+                    }
+                } else {
+                    null
+                },
+            afterScreenshot = if (wide) ({ baseDisplay?.let { restoreDisplaySize(caseId, it) } }) else null
+        )
+    }
+
+    /** Runs one capture in [locale] (null: the run's own), restoring the process locale after it. */
+    private fun withActionCardCaptureLocale(locale: AppLocale?, capture: () -> Unit) {
+        if (locale == null) {
+            capture()
+            return
+        }
+        val previous = activeCaptureLocale
+        val token = locale.applyVisualCaptureLocale()
+        activeCaptureLocale = locale
+        try {
+            capture()
+        } finally {
+            restoreVisualCaptureLocale(token)
+            activeCaptureLocale = previous
+        }
+    }
+
+    @Test
+    fun captureMembersAgentNowCardHeldRetryNarrow() {
+        // slock AgentNowCardCases.tsx: the profile's Recent activity card of a held agent with
+        // Retry, in the phone-wide `px-5 py-4` section, cropped to that section.
+        val instanceId = "visual-agent-now-card-held-retry"
+        captureKmpComponentCase(
+            caseId = "components.members.agent-now-card.held-retry-narrow",
+            pageName = "compose_agent_now_card_visual",
+            pageData = JSONObject().put("instanceId", instanceId),
+            crop = FULL_VIEWPORT_CROP,
+            cropOverride = { awaitThreadRowContentCrop("components.members.agent-now-card.held-retry-narrow", instanceId, widthDp = 390) }
+        )
+    }
+
+    @Test
     fun captureThreadHeaderStates() {
         captureKmpComponentCase(
             caseId = "components.thread.header.states",
