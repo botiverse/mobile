@@ -494,13 +494,11 @@ Checked with `git diff v0.7.1 v0.8.0` in raft-design:
 
 ## Differences from raft-ui and its docs
 
-- **Activity: no Done check on wide screens.** The web's `InboxRowDone` shows a ghost check on
-  row hover (pointer) and an outlined check at rest on a wide touch screen; on a phone it has none.
-  The app has no row check at any width: Done is the left swipe and the press-and-hold menu item
-  everywhere, tablets and wide windows included (artin, 2026-11-30, #proj-mobile:#481). Web-vs-app
-  comparisons should not report the missing check. This is the inbox pattern of iOS Mail, Gmail
-  and Superhuman on iPad too (no row button at rest; a to-do list such as Reminders is different).
-  Screen readers get Done as a custom accessibility action.
+- **Activity: no hover Done check.** On a touch screen of any width the web and the app match:
+  no Done check at rest, Done is the left swipe and the press-and-hold menu (slock #17587,
+  raft-design #1528). The web still shows a ghost check when a mouse hovers a row; the app has no
+  hover check, also with a pointer on iPad or desktop (artin, #proj-mobile:#481). Screen readers
+  get Done as a custom accessibility action.
 - **Menus: no pinned footer, a 480dp cap.** raft-ui 0.106.0's `DropdownMenuPinnedFooter` (wip) is
   not ported: no menu in the app has an action on the whole list below its items. A
   `RaftDropdownMenu` is also at most 480dp tall (inside the room raft-ui gives it), so a long
