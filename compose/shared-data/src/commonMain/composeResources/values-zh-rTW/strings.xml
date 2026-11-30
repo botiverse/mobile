@@ -1593,6 +1593,8 @@
     <string name="activity_to_answer_ended_closed_by">已由 %1$s 關閉</string>
     <string name="activity_to_answer_ended_closed">已關閉</string>
     <string name="activity_to_answer_ended_other">不再等待</string>
+    <string name="activity_to_answer_menu_open">開啟</string>
+    <string name="activity_to_answer_menu_close_card">關閉卡片</string>
     <string name="activity_to_answer_empty_title">沒有在等你的卡片</string>
     <string name="activity_to_answer_empty_description">智慧體問你問題、請你確認或申請權限時，卡片會出現在這裡；回答後就會離開。</string>
     <string name="activity_filter_pinned">已釘選</string>

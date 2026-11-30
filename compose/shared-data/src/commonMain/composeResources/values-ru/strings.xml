@@ -1593,6 +1593,8 @@
     <string name="activity_to_answer_ended_closed_by">Закрыл(а) %1$s</string>
     <string name="activity_to_answer_ended_closed">Закрыто</string>
     <string name="activity_to_answer_ended_other">Больше не ждёт</string>
+    <string name="activity_to_answer_menu_open">Открыть</string>
+    <string name="activity_to_answer_menu_close_card">Закрыть карточку</string>
     <string name="activity_to_answer_empty_title">Вас ничего не ждёт</string>
     <string name="activity_to_answer_empty_description">Когда агент задаёт вопрос, просит подтверждения или доступа, карточка появляется здесь и исчезает после ответа.</string>
     <string name="activity_filter_pinned">Закреплённые</string>

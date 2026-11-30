@@ -1593,6 +1593,8 @@
     <string name="activity_to_answer_ended_closed_by">%1$s さんが閉じました</string>
     <string name="activity_to_answer_ended_closed">閉じられました</string>
     <string name="activity_to_answer_ended_other">もう待っていません</string>
+    <string name="activity_to_answer_menu_open">開く</string>
+    <string name="activity_to_answer_menu_close_card">カードを閉じる</string>
     <string name="activity_to_answer_empty_title">あなたを待っているカードはありません</string>
     <string name="activity_to_answer_empty_description">エージェントが質問したり、確認やアクセスを求めたりすると、カードがここに表示され、回答すると消えます。</string>
     <string name="activity_filter_pinned">ピン留め</string>
