@@ -23,13 +23,23 @@ import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.InboxFilter
 import build.raft.app.data.RaftListPaneKind
 import build.raft.app.data.ScreenLoadState
+import build.raft.app.data.ServerTaskCounts
+import build.raft.app.data.ServerTaskMineCounts
+import build.raft.app.data.ServerTaskRelation
 import build.raft.app.data.SettingsAppearanceSnapshot
+import build.raft.app.data.TasksLaneState
+import build.raft.app.data.TasksPageQuery
+import build.raft.app.data.TasksPageScope
+import build.raft.app.data.TasksQueryState
 import build.raft.app.data.TasksContent
 import build.raft.app.data.TasksPresentationState
 import build.raft.app.data.TasksUiState
 import build.raft.app.data.TasksViewMode
 import build.raft.app.data.parseSharedServerTasksPayload
 import build.raft.app.data.summaryCounts
+import build.raft.app.data.tasksCountsKey
+import build.raft.app.data.tasksQueryLanes
+import build.raft.app.data.tasksQueryScopeFilters
 import build.raft.app.iconName
 import build.raft.app.members.iconName
 import build.raft.app.model.MemberKind
@@ -37,11 +47,14 @@ import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.settings.SettingsAppearanceContent
 import build.raft.app.settings.SettingsDetailShell
+import build.raft.app.settings.RaftSettingsSearchContext
 import build.raft.app.settings.SettingsNativeDetailPage
+import build.raft.app.settings.SettingsSearchHost
 import build.raft.app.settings.SettingsWideListDetail
 import build.raft.app.settings.appShellSettingsHomePayload
 import build.raft.app.settings.iconName
 import build.raft.app.settings.observe
+import build.raft.app.settings.rememberSettingsSearchState
 import build.raft.app.shell.LocalRaftAppShellTopBar
 import build.raft.app.shell.LocalRaftPaneGridStore
 import build.raft.app.shell.LocalRaftSidePanePage
@@ -53,21 +66,26 @@ import build.raft.app.shell.RaftListPaneWidths
 import build.raft.app.shell.RaftNavigationRailTabBar
 import build.raft.app.shell.RaftPaneGridStore
 import build.raft.app.shell.RaftSidePanePage
+import build.raft.app.thread.ConversationSideCardsState
 import build.raft.app.thread.LocalThreadHeaderMenuEventBus
 import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.ThreadComposerDock
 import build.raft.app.thread.ThreadDateDivider
 import build.raft.app.thread.ThreadHeaderDisplayModel
+import build.raft.app.thread.ThreadHeaderSideCardToggles
+import build.raft.app.thread.ThreadHistoryStatusRow
 import build.raft.app.thread.ThreadMessageCard
 import build.raft.app.thread.ThreadPageHeader
 import build.raft.app.thread.ThreadSplitDetailEdgeInset
 import build.raft.app.thread.threadComposerBottomPadding
+import build.raft.app.thread.threadOlderMessagesStatusSpec
 import build.raft.app.thread.threadTimelineOuterInset
 import build.raft.app.thread.key
 import build.raft.app.thread.raftMessageBodyTextStyle
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
+import kotlin.time.Instant
 
 /**
  * The wide layout's first parity cases (#proj-mobile:#195, headers-and-visual.md): the app shell (top
@@ -276,7 +294,8 @@ private fun WideTaskPage() {
                     onToggleFollow = {},
                 ),
         )
-        WideMessages(Modifier.weight(1f).fillMaxWidth(), wideTaskMessages)
+        // A task's conversation reads as replies (ThreadMessagesList: taskConversationSurface).
+        WideMessages(Modifier.weight(1f).fillMaxWidth(), wideTaskMessages, replies = true)
         WideComposer("Message this task", asTask = false)
     }
 }
@@ -354,7 +373,16 @@ private fun WideChannel(withThread: Boolean) {
                 if (withThread) {
                     // A side pane's page: its head ends in Close and has no Back (as the shell's thread column).
                     CompositionLocalProvider(LocalRaftSidePanePage provides remember { RaftSidePanePage(depth = 1) {} }) {
-                        WideConversation(Modifier.width(400.dp).fillMaxHeight(), "Thread", wideThreadMessages, "Message thread", sourceThreadId = wide.THREAD_CHANNEL_ID)
+                        // The thread's column shares the row with the conversation: its head has Expand
+                        // (ThreadPage `raftPaneGridCellExpand(Thread)`, shown with more than one column in the row).
+                        WideConversation(
+                            Modifier.width(400.dp).fillMaxHeight(),
+                            "Thread",
+                            wideThreadMessages,
+                            "Message thread",
+                            sourceThreadId = wide.THREAD_CHANNEL_ID,
+                            onToggleFocusMode = {},
+                        )
                     }
                 }
             }
@@ -369,6 +397,7 @@ private fun WideConversation(
     messages: List<RaftThreadMessageItem>,
     placeholder: String,
     sourceThreadId: String? = null,
+    onToggleFocusMode: (() -> Unit)? = null,
 ) {
     val thread = sourceThreadId != null
     val payload =
@@ -381,6 +410,8 @@ private fun WideConversation(
                 status = "content",
                 surfaceKind = if (thread) RaftThreadSurfaceKind.ReplyThread else RaftThreadSurfaceKind.Channel,
                 selectedTab = "chat",
+                // As the route builds it (ThreadRoutePayload): a reply thread has no mode tabs.
+                showModeTabs = !thread,
                 showSettingsAction = !thread,
                 showMembersAction = !thread,
                 membersCount = 6,
@@ -399,22 +430,50 @@ private fun WideConversation(
             onOpenSearch = {},
             onShowMembers = {},
             onShowSettings = {},
+            onToggleFocusMode = onToggleFocusMode,
+            focusModeActive = false,
+            // Task v2's Tasks / Files card toggles, as ThreadPageContent passes them where the page has
+            // mode tabs (conversationSideCardsEnabled); Tasks as the channel has tasks (As task), none open.
+            sideCardToggles =
+                if (thread) {
+                    null
+                } else {
+                    ThreadHeaderSideCardToggles(tasksAvailable = true, cards = ConversationSideCardsState(), onToggle = {})
+                },
         )
-        // A short channel stands on its composer, under the date it starts with; a thread starts at the top.
-        WideMessages(Modifier.weight(1f).fillMaxWidth(), messages, dateLabel = "Today".takeUnless { thread })
+        // A short channel stands on its composer, under the date it starts with; a thread starts at the top,
+        // its root as the list's origin row.
+        WideMessages(
+            Modifier.weight(1f).fillMaxWidth(),
+            messages,
+            dateLabel = "Today".takeUnless { thread },
+            replies = thread,
+            originRows = if (thread) 1 else 0,
+        )
         WideComposer(placeholder, asTask = !thread)
     }
 }
 
 @Composable
-private fun WideMessages(modifier: Modifier, messages: List<RaftThreadMessageItem>, dateLabel: String? = null) {
+private fun WideMessages(
+    modifier: Modifier,
+    messages: List<RaftThreadMessageItem>,
+    dateLabel: String? = null,
+    replies: Boolean = false,
+    originRows: Int = 0,
+) {
+    // ThreadMessagesList's history boundary row: the whole history is shown, so it says where the
+    // conversation (or the replies) begins, after the origin row and above the first message.
+    val beginning = threadOlderMessagesStatusSpec(canLoadMoreBefore = false, replyThread = replies)
     Column(
         // The timeline's side inset as ThreadMessagesList's contentPadding sets it.
         modifier.background(RaftColor.Canvas).padding(top = RaftAppSpacing.Sm).padding(horizontal = threadTimelineOuterInset()),
         verticalArrangement = if (dateLabel != null) Arrangement.Bottom else Arrangement.Top,
     ) {
+        if (originRows == 0) beginning?.let { ThreadHistoryStatusRow(it, loadingRevealDelayMs = 0L) }
         dateLabel?.let { ThreadDateDivider(it) }
-        messages.forEach { message ->
+        messages.forEachIndexed { index, message ->
+            if (originRows > 0 && index == originRows) beginning?.let { ThreadHistoryStatusRow(it, loadingRevealDelayMs = 0L) }
             ThreadMessageCard(
                 message = message,
                 messageBodyTextStyle = raftMessageBodyTextStyle("md"),
@@ -464,6 +523,16 @@ private fun WideSettingsAppearance() {
         onBackToDefault = {},
         detailBottomInset = 0.dp,
         bottomContentPadding = 0.dp,
+        // Search settings on top of the list, as SettingsHomePage passes it: an empty field, nothing searched.
+        search =
+            SettingsSearchHost(
+                state = rememberSettingsSearchState(VisualFixtureData.Server.ID),
+                context = RaftSettingsSearchContext(rowKeys = emptyList(), role = "owner"),
+                serverName = VisualFixtureData.HomeChannelList.SERVER_NAME,
+                active = true,
+                onOpen = {},
+                onSearchEverywhere = {},
+            ),
         detailPane = { _, modifier ->
             Box(modifier) {
                 SettingsDetailShell(title = "Appearance", subtitle = "", iconName = RaftLucideIconName.Type, onBack = {}) {
@@ -498,15 +567,70 @@ private fun WideTasksTask() {
         task = { WideTaskPage() },
     ) {
         CompositionLocalProvider(LocalSharedTasksOpenTaskId provides wideOpenTask.id.value) {
+            // As SettingsHomePage's SharedTasksScreen: the server query (Mine / All, search, filters, sort)
+            // and the page's New task.
             SharedTasksPanel(
                 state = TasksUiState(loadState = ScreenLoadState.Content(TasksContent(summaryCounts = wideTasks.summaryCounts(), tasks = wideTasks))),
                 onIntent = {},
                 timeContext = homeVisualFixtureTimeContext,
                 initialPresentationOverride = TasksPresentationState.Default.copy(selectedMode = TasksViewMode.List),
+                query = SharedTasksQueryBinding(wideTasksQueryState) {},
+                onGlobalNewTask = {},
             )
         }
     }
 }
+
+/**
+ * The Tasks page's query as it lands from the web side's stubs (react-provider.spec.ts): Mine, the
+ * default scope, read by the owner; every lane's `GET /tasks/server` answers tasksFixture.json (each
+ * lane keeps the rows that match it, as the store does), and the counts are those
+ * `wideShellTaskCounts` answers, by section for Mine's lanes.
+ */
+private val wideTasksQueryState: TasksQueryState =
+    run {
+        val viewer = VisualFixtureData.Humans.Owner.ID
+        val query = TasksPageQuery(scope = TasksPageScope.Mine)
+        // The store's own bound: a day before the page's clock, to the minute (SharedTasksQueryStore.doneSinceNow).
+        val doneSince = Instant.fromEpochMilliseconds((VisualFixtureData.Locale.NOW_EPOCH_MILLIS - 86_400_000L) / 60_000L * 60_000L).toString()
+        val lanes = tasksQueryLanes(query, doneSince = doneSince)
+        val ids = wideTasks.map { it.id.value }
+        val keys = wideTasks.associate { it.id.value to (it.activityAt ?: it.updatedAtLabel) }
+        // The stub's columns are the rows' raw statuses: its `in_review` is no board column, so the app
+        // (parseSharedServerTaskCounts) reads none for it, as the web does.
+        fun statusCounts(tasks: List<TaskSummary>): Map<TaskStatus, Int> =
+            tasks.filter { it.status != TaskStatus.InReview }.groupingBy { it.status }.eachCount()
+        val assigned = wideTasks.filter { it.assignee?.kind == MemberKind.Human && it.assignee?.id?.value == viewer }
+        val created = wideTasks.filter { it.creator?.kind == MemberKind.Human && it.creator?.id?.value == viewer && it !in assigned }
+        val relations = mapOf(ServerTaskRelation.AssignedToMe to assigned.size, ServerTaskRelation.CreatedByMe to created.size, ServerTaskRelation.FromMyMessage to 0)
+        val laneTasks =
+            mapOf(
+                ServerTaskRelation.AssignedToMe to assigned.filter { it.status != TaskStatus.Done && it.status != TaskStatus.Closed },
+                ServerTaskRelation.CreatedByMe to created.filter { it.status != TaskStatus.Closed },
+                ServerTaskRelation.FromMyMessage to emptyList(),
+            )
+        TasksQueryState(
+            query = query,
+            started = true,
+            viewerId = viewer,
+            doneSince = doneSince,
+            lanes = lanes,
+            laneStates = lanes.associate { it.key to TasksLaneState(ids = ids, keys = keys, loaded = true) },
+            tasks = wideTasks.associateBy { it.id.value },
+            counts =
+                lanes.associate { lane ->
+                    lane.key to ServerTaskCounts(statuses = statusCounts(lane.filters.relation?.let { laneTasks[it] }.orEmpty()), relations = relations)
+                } +
+                    (
+                        tasksCountsKey(tasksQueryScopeFilters(doneSince)) to
+                            ServerTaskCounts(
+                                statuses = statusCounts(wideTasks),
+                                relations = relations,
+                                mine = ServerTaskMineCounts(assigned = laneTasks.getValue(ServerTaskRelation.AssignedToMe).size, created = laneTasks.getValue(ServerTaskRelation.CreatedByMe).size, fromMyMessage = 0),
+                            )
+                    ),
+        )
+    }
 
 /** The More menu's bus: nothing is opened in a still capture. */
 private object WideShellQuietEventBus : build.raft.app.data.RaftEventBus {
