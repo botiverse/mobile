@@ -1,6 +1,7 @@
 package build.raft.app
 
 import build.raft.app.data.InMemoryRaftKeyValueStore
+import build.raft.app.settings.abortSettingsHandsFeedbackImageEditSessions
 import build.raft.app.thread.ThreadComposerImageEventBatchAccumulator
 import build.raft.app.thread.ThreadComposerImageEventBatchItem
 import build.raft.app.thread.ThreadComposerImageEventBatchKey
@@ -126,5 +127,39 @@ class ThreadComposerImageEventSessionTrackerTest {
             )
         )
         assertEquals(listOf("late-session"), aborted)
+    }
+
+    @Test
+    fun emptyOrBlankSessionAbortDoesNotTouchProcessCleanupLedger() {
+        val threadRetired = mutableListOf<String>()
+        assertEquals(
+            emptySet(),
+            abortThreadComposerImageEventSessions(
+                sessionIds = listOf("", "   "),
+                threadKey = "thread-owner-empty",
+                batches = mutableMapOf(),
+                retire = { id, _ -> threadRetired += id }
+            )
+        )
+        assertEquals(
+            emptySet(),
+            abortThreadComposerImageEventSessions(
+                sessionIds = listOf("valid-session"),
+                threadKey = "   ",
+                batches = mutableMapOf(),
+                retire = { id, _ -> threadRetired += id }
+            )
+        )
+        assertTrue(threadRetired.isEmpty())
+
+        val feedbackRetired = mutableListOf<String>()
+        assertEquals(
+            emptySet(),
+            abortSettingsHandsFeedbackImageEditSessions(
+                sessionIds = listOf("", "  "),
+                retire = { id, _ -> feedbackRetired += id }
+            )
+        )
+        assertTrue(feedbackRetired.isEmpty())
     }
 }

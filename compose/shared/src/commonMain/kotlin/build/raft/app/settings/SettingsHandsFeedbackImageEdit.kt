@@ -329,19 +329,24 @@ internal fun settingsHandsFeedbackRejectedAdmissionIsTerminal(
  */
 internal fun abortSettingsHandsFeedbackImageEditSessions(
     sessionIds: Collection<String>,
-    registry: RaftFilePreviewEphemeralActionRegistry = raftFilePreviewEphemeralActionRegistry(),
-    cleanupLedger: RaftFilePreviewEphemeralCleanupLedger = raftFilePreviewEphemeralCleanupLedger(),
+    registry: RaftFilePreviewEphemeralActionRegistry? = null,
+    cleanupLedger: RaftFilePreviewEphemeralCleanupLedger? = null,
     retire: (sessionId: String, fileRefs: Set<String>) -> Unit = { id, refs ->
         ThreadComposerTemporaryFileRetirement.retire(id, refs)
     }
 ): Set<String> {
     val normalizedIds = sessionIds.map(String::trim).filter(String::isNotBlank).toSet()
+    if (normalizedIds.isEmpty()) return emptySet()
+    // Resolve process singletons lazily after the empty guard so tearing down Feedback with no
+    // active image-edit sessions never initializes the MMKV-backed cleanup ledger.
+    val resolvedRegistry = registry ?: raftFilePreviewEphemeralActionRegistry()
+    val resolvedCleanupLedger = cleanupLedger ?: raftFilePreviewEphemeralCleanupLedger()
     val cleanupRefs = linkedSetOf<String>()
     normalizedIds.forEach { sessionId ->
         val refs = raftFilePreviewAbortComposerImageEventSession(
             sessionId = sessionId,
-            registry = registry,
-            cleanupLedger = cleanupLedger
+            registry = resolvedRegistry,
+            cleanupLedger = resolvedCleanupLedger
         )
         if (refs.isNotEmpty()) {
             cleanupRefs += refs
