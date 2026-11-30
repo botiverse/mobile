@@ -137,6 +137,7 @@ private fun WideShellVisualContent() {
 private fun WideShellFrame(selectedTab: String, content: @Composable () -> Unit) {
     val fixture = VisualFixtureData.HomeChannelList
     val servers = listOf(RaftServerSwitcherItem(id = VisualFixtureData.Server.ID, name = fixture.SERVER_NAME, slug = VisualFixtureData.Server.SLUG))
+    val topBar = LocalRaftAppShellTopBar.current
     Column(Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)) {
         RaftAppShellTopBar(
             currentServer = servers.first(),
@@ -147,6 +148,7 @@ private fun WideShellFrame(selectedTab: String, content: @Composable () -> Unit)
             searchLabel = "Search",
             onSearchClick = {},
             windowWidth = 1280.dp,
+            bell = topBar,
         )
         Row(Modifier.weight(1f)) {
             RaftNavigationRailTabBar(

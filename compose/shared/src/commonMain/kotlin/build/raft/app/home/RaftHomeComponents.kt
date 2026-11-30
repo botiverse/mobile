@@ -6770,6 +6770,7 @@ internal fun HomeNotificationBellButton(
         modifier =
             Modifier
                 .size(size)
+                .testTag(HOME_NOTIFICATION_BELL_BUTTON_TAG)
                 // Web NotificationTrigger: "Notification center (N active), security alert".
                 .then(if (securityAlert) Modifier.semantics { contentDescription = securityAlertLabel } else Modifier)
     ) {
@@ -6804,6 +6805,7 @@ internal fun HomeNotificationSecurityMarker(modifier: Modifier = Modifier) {
     }
 }
 
+internal const val HOME_NOTIFICATION_BELL_BUTTON_TAG = "home-notification-bell-button"
 internal const val HOME_NOTIFICATION_SECURITY_MARKER_TAG = "home-notification-security-marker"
 internal const val HOME_NOTIFICATION_UNREAD_DOT_TAG = "home-notification-unread-dot"
 private val HomeNotificationSecurityMarkerOffset = 8.dp

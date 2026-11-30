@@ -1315,17 +1315,6 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
                         markUnreadThreadChannelId?.let { threadChannelId ->
                             { onThreadEvent(MARK_THREAD_UNREAD_ACTION, null, threadChannelId, null) }
                         },
-                    notificationLevelTarget =
-                        threadNotificationLevelTarget(
-                            serverId = forwardServerId?.value,
-                            replyThreadOrTask = timelineSlice.replyThreadSurface || data.taskConversationChrome != null,
-                            threadChannelId =
-                                payload.streamChannelId?.takeIf { it.isNotBlank() }
-                                    ?: panelFollowAction?.threadChannelId,
-                            parentChannelId = payload.parentChannelId,
-                            parentIsDirectMessage = payload.parentChannelKind == "dm",
-                            muted = payload.activityMuted
-                        ),
                     sideCardToggles =
                         if (sideCardsEnabled) {
                             ThreadHeaderSideCardToggles(
