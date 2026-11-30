@@ -77,7 +77,7 @@ class ActionCardStackRoleTest {
             """{"catalog":"action-card.v1","title":{"key":"actionCard.test.title","text":{"en":"Test card"}},"spec":{"root":"root","elements":{""" +
                 """"root":{"type":"Stack","props":{"direction":"row","wrap":false},"children":["state","open"]},""" +
                 """"state":{"type":"Badge","props":{"text":"A long state badge that would otherwise squeeze the Open button"}},""" +
-                """"open":{"type":"Button","props":{"label":{"key":"actionCard.test.open","text":{"en":"Open"}},"action":{"kind":"navigate_url","url":"https://example.com"}}}}}}"""
+                """"open":{"type":"Button","props":{"label":{"key":"actionCard.test.open","text":{"en":"Open"}},"action":{"kind":"navigate","url":"https://example.com"}}}}}}"""
         val read = assertNotNull(parseActionCardSpec(Json.parseToJsonElement(json)), json)
         val stripped = assertNotNull(stripActionCardSpec(read, ACTION_CARD_SPEC_CAPABILITIES))
         assertEquals(RaftCardStackLayout.WrapRow, stripped.layout("root"))

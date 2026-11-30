@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onNodeWithTag
@@ -202,11 +201,11 @@ class CardBadgeAndAllowButtonUiTest {
         val allowButton = onNodeWithTag(RaftMessageCardActingAllowTestTag)
         allowButton
             .assertIsDisplayed()
-            .assertContentDescriptionEquals("Allow $longAppName")
+            .assertTextEquals("Allow $longAppName")
         val mergedNode = allowButton.fetchSemanticsNode()
         assertNull(
-            mergedNode.config.getOrElseNullable(SemanticsProperties.Text) { null },
-            "Merged button semantics should expose only contentDescription (no duplicate Text announcement)",
+            mergedNode.config.getOrElseNullable(SemanticsProperties.ContentDescription) { null },
+            "Merged button semantics should expose a single Text label (no duplicate ContentDescription announcement)",
         )
         val buttonBounds = mergedNode.boundsInRoot
         val prefixBounds = onNodeWithText("Allow ", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
