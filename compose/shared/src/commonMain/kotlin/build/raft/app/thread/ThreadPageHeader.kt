@@ -176,6 +176,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -1935,19 +1936,38 @@ private fun ThreadHeaderNameFirstRow(modifier: Modifier = Modifier, content: @Co
             }
         val placeables = listOf(namePlaceable) + fixed + listOfNotNull(yieldingPlaceable)
         val width = constraints.constrainWidth(placeables.sumOf { it.width } + gap * (placeables.size - 1))
-        val height = constraints.constrainHeight(placeables.maxOf { it.height })
-        val nameY = (height - namePlaceable.height) / 2
         val nameBaseline = namePlaceable[FirstBaseline]
+        // Web slock#17653 (AgentConversationHeading `items-baseline`): the activity words sit on the
+        // name's baseline, not centred on the row (the mono caption rode ~1dp high); the activity's
+        // dot stays centred on its own words (its Row). Icon-only badges have no baseline and stay
+        // centred on the row, as the web's muted bell (`self-center`).
+        val yieldingBaseline = yieldingPlaceable?.get(FirstBaseline) ?: AlignmentLine.Unspecified
+        val onBaseline = nameBaseline != AlignmentLine.Unspecified && yieldingBaseline != AlignmentLine.Unspecified
+        val ascent = if (onBaseline) maxOf(nameBaseline, yieldingBaseline) else 0
+        val baselineGroupHeight =
+            if (onBaseline && yieldingPlaceable != null) {
+                ascent + maxOf(namePlaceable.height - nameBaseline, yieldingPlaceable.height - yieldingBaseline)
+            } else {
+                0
+            }
+        val height = constraints.constrainHeight(maxOf(placeables.maxOf { it.height }, baselineGroupHeight))
+        val groupTop = (height - baselineGroupHeight) / 2
+        fun yOf(placeable: Placeable): Int =
+            when {
+                onBaseline && placeable === namePlaceable -> groupTop + ascent - nameBaseline
+                onBaseline && placeable === yieldingPlaceable -> groupTop + ascent - yieldingBaseline
+                else -> (height - placeable.height) / 2
+            }
         val alignmentLines: Map<AlignmentLine, Int> =
             if (nameBaseline != AlignmentLine.Unspecified) {
-                mapOf(FirstBaseline to nameY + nameBaseline)
+                mapOf(FirstBaseline to yOf(namePlaceable) + nameBaseline)
             } else {
                 emptyMap()
             }
         layout(width, height, alignmentLines = alignmentLines) {
             var x = 0
             placeables.forEach {
-                it.placeRelative(x, (height - it.height) / 2)
+                it.placeRelative(x, yOf(it))
                 x += it.width + gap
             }
         }

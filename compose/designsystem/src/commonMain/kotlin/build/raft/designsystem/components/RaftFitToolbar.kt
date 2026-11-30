@@ -15,6 +15,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -259,6 +261,13 @@ object RaftFitToolbarDefaults {
  * button with its words, its icon alone (its words its name and tooltip) once the filters show
  * their icons or move to the second line. [filtersTestTag] tags the scrolling filter strip.
  * [view] follows the display controls (web Cards / List) and gives way with them.
+ *
+ * While a filter's menu is open the filters hold their order and [filtersEnd] holds whether it
+ * shows (raft-design fit-toolbar.md / select.md, web slock#17594): a pick changes that chip's
+ * own count and look, never where the chips stand, and closing the menu reorders them (the
+ * applied first, as the page orders [filters]) and shows or hides Clear all at once. The toolbar
+ * sees its own menus open; a filter whose picker the page draws ([RaftFitToolbarChoice.onOpen])
+ * is told by [filterMenuOpen].
  */
 @Composable
 fun RaftFitToolbar(
@@ -275,7 +284,16 @@ fun RaftFitToolbar(
     wrap: Boolean = false,
     horizontalPadding: Dp = RaftFitToolbarDefaults.HorizontalPadding,
     filtersTestTag: String? = null,
+    filterMenuOpen: Boolean = false,
 ) {
+    // The filter whose own menu is open (its key), set by its trigger and its menu's close.
+    var openFilterMenu by remember { mutableStateOf<String?>(null) }
+    val filtersHeld = filterMenuOpen || openFilterMenu != null
+    val shownFilters = raftHeldFilterOrder(filters, filtersHeld)
+    val shownFiltersEnd = raftHeldFiltersEnd(filtersEnd, filtersHeld)
+    val filterMenuOpenChange: (String, Boolean) -> Unit = { key, open ->
+        if (open) openFilterMenu = key else if (openFilterMenu == key) openFilterMenu = null
+    }
     val fine = RaftTheme.pointerInput == RaftPointerInput.Fine
     // `control-height-small`: 32 with a finger, the 34 control height on a desktop.
     val controlHeight = RaftTheme.sizes.controlHeightSmall
@@ -345,7 +363,7 @@ fun RaftFitToolbar(
                 minOf(hintWidth + searchChrome, RaftFitToolbarDefaults.SearchMaxLeast.roundToPx())
             }
         val endWidths =
-            filtersEnd?.let { end ->
+            shownFiltersEnd?.let { end ->
                 natural("measure-filters-end") { RaftFitToolbarFiltersEnd(end, false) } to
                     natural("measure-filters-end-icon") { RaftFitToolbarFiltersEnd(end, true) }
             }
@@ -363,12 +381,12 @@ fun RaftFitToolbar(
                 searchButton = if (search == null) 0 else lineHeight,
                 filters =
                     group(
-                        filters.mapIndexed { i, c -> natural("measure-filter-$i") { RaftFitToolbarPicker(c, false, controlHeight) } } +
+                        shownFilters.mapIndexed { i, c -> natural("measure-filter-$i") { RaftFitToolbarPicker(c, false, controlHeight) } } +
                             listOfNotNull(endWidths?.first),
                     ),
                 filterIcons =
                     group(
-                        filters.mapIndexed { i, c -> natural("measure-filter-icon-$i") { RaftFitToolbarPicker(c, true, controlHeight) } } +
+                        shownFilters.mapIndexed { i, c -> natural("measure-filter-icon-$i") { RaftFitToolbarPicker(c, true, controlHeight) } } +
                             listOfNotNull(endWidths?.second),
                     ),
                 display =
@@ -392,7 +410,7 @@ fun RaftFitToolbar(
         val searchOverScope = searchCollapsed && (searchOpen || search?.value?.isNotEmpty() == true)
         if (measuredCollapsed.value != searchCollapsed) measuredCollapsed.value = searchCollapsed
         if (measuredOverScope.value != searchOverScope) measuredOverScope.value = searchOverScope
-        val hasFilters = filters.isNotEmpty() || filtersEnd != null
+        val hasFilters = shownFilters.isNotEmpty() || shownFiltersEnd != null
         val filtersOnFirstLine = hasFilters && !forms.filtersWrapped
 
         // The first line, in order; the filler takes what the others leave.
@@ -431,7 +449,7 @@ fun RaftFitToolbar(
             parts +=
                 RaftFitPart(
                     shown("filters", Constraints(maxWidth = available)) {
-                        RaftFitToolbarFilterRow(filters, filtersEnd, forms.filterIcons, forms.filterIcons, controlHeight, filtersTestTag)
+                        RaftFitToolbarFilterRow(shownFilters, shownFiltersEnd, forms.filterIcons, forms.filterIcons, controlHeight, filtersTestTag, filterMenuOpenChange)
                     },
                 )
         }
@@ -477,7 +495,7 @@ fun RaftFitToolbar(
                     }
                 RaftFitFiller.Filters ->
                     shown("filters", Constraints.fixedWidth(fillerWidth)) {
-                        RaftFitToolbarFilterRow(filters, filtersEnd, forms.filterIcons, forms.filterIcons, controlHeight, filtersTestTag)
+                        RaftFitToolbarFilterRow(shownFilters, shownFiltersEnd, forms.filterIcons, forms.filterIcons, controlHeight, filtersTestTag, filterMenuOpenChange)
                     }
                 RaftFitFiller.Space -> null
             }
@@ -510,7 +528,7 @@ fun RaftFitToolbar(
             if (forms.filtersWrapped) {
                 // Their words back on their own line; the end (Clear all) stays its icon.
                 shown("filters", Constraints(maxWidth = available)) {
-                    RaftFitToolbarFilterRow(filters, filtersEnd, false, true, controlHeight, filtersTestTag)
+                    RaftFitToolbarFilterRow(shownFilters, shownFiltersEnd, false, true, controlHeight, filtersTestTag, filterMenuOpenChange)
                 }
             } else {
                 null
@@ -694,14 +712,24 @@ private fun RaftFitToolbarPicker(
     controlHeight: Dp,
     withPopup: Boolean = false,
     display: Boolean = false,
+    onMenuOpenChange: ((Boolean) -> Unit)? = null,
 ) {
     var open by remember { mutableStateOf(false) }
+    val setOpen: (Boolean) -> Unit = { value ->
+        if (open != value) {
+            open = value
+            onMenuOpenChange?.invoke(value)
+        }
+    }
+    // A filter that goes while its menu is open (the page stops offering it) lets go of the toolbar's hold.
+    val currentOnMenuOpenChange by rememberUpdatedState(onMenuOpenChange)
+    DisposableEffect(Unit) { onDispose { if (open) currentOnMenuOpenChange?.invoke(false) } }
     Box {
         val trigger: @Composable () -> Unit = {
             RaftPickerTriggerButton(
                 // No label: one gap between the icon and the chevron.
                 text = if (iconsOnly) "" else choice.text,
-                onClick = { choice.onOpen?.invoke() ?: run { open = true } },
+                onClick = { choice.onOpen?.invoke() ?: setOpen(true) },
                 modifier =
                     Modifier
                         .heightIn(min = controlHeight)
@@ -714,8 +742,8 @@ private fun RaftFitToolbarPicker(
             )
         }
         if (iconsOnly) RaftTooltip(choice.contentDescription) { trigger() } else trigger()
-        RaftDropdownMenu(expanded = open, onDismissRequest = { open = false }, minWidth = 190.dp, alignEnd = true) {
-            RaftFitToolbarChoiceItems(choice) { open = false }
+        RaftDropdownMenu(expanded = open, onDismissRequest = { setOpen(false) }, minWidth = 190.dp, alignEnd = true) {
+            RaftFitToolbarChoiceItems(choice) { setOpen(false) }
         }
         // The page's picker, anchored to this trigger's box.
         if (withPopup) choice.popup?.invoke()
@@ -755,6 +783,7 @@ private fun RaftFitToolbarFilterRow(
     endIconOnly: Boolean,
     controlHeight: Dp,
     filtersTestTag: String? = null,
+    onMenuOpenChange: (key: String, open: Boolean) -> Unit = { _, _ -> },
 ) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(RaftFitToolbarDefaults.Gap),
@@ -778,7 +807,7 @@ private fun RaftFitToolbarFilterRow(
                 filters.forEach { choice ->
                     key(choice.key) {
                         Box(Modifier.raftScrollIntoViewWhen(choice.applied, reveal)) {
-                            RaftFitToolbarPicker(choice, iconsOnly, controlHeight, withPopup = true)
+                            RaftFitToolbarPicker(choice, iconsOnly, controlHeight, withPopup = true) { open -> onMenuOpenChange(choice.key, open) }
                         }
                     }
                 }
@@ -1006,4 +1035,36 @@ private fun RaftFitToolbarPrimaryButton(primary: RaftFitToolbarPrimary, plus: Bo
             this.menu { open = false }
         }
     }
+}
+
+/** What a composition last committed while not held: [raftHeldFilterOrder] and [raftHeldFiltersEnd] keep it while held. */
+private class RaftFitToolbarHeld<T>(var value: T)
+
+/**
+ * [filters] as the page orders them while not [held]; while held, in the order they stood when the
+ * hold began (a filter that came meanwhile after them, in the page's order). Kept from committed
+ * compositions only ([SideEffect]), so a composition thrown away never moves the held order.
+ */
+@Composable
+internal fun raftHeldFilterOrder(filters: List<RaftFitToolbarChoice>, held: Boolean): List<RaftFitToolbarChoice> {
+    val keys = filters.map { it.key }
+    val kept = remember { RaftFitToolbarHeld(keys) }
+    SideEffect { if (!held) kept.value = keys }
+    if (!held) return filters
+    val rank = kept.value.withIndex().associate { (index, key) -> key to index }
+    return filters.withIndex().sortedBy { (index, choice) -> rank[choice.key] ?: (rank.size + index) }.map { it.value }
+}
+
+/**
+ * [end] while not [held]; while held, shown exactly when it showed as the hold began: still the
+ * page's own action when it still gives one, else the last one it gave (Clear all, emptied by a
+ * pick in the open menu, stays until the menu closes).
+ */
+@Composable
+internal fun raftHeldFiltersEnd(end: RaftFitToolbarAction?, held: Boolean): RaftFitToolbarAction? {
+    val kept = remember { RaftFitToolbarHeld(end) }
+    SideEffect { if (!held) kept.value = end }
+    if (!held) return end
+    val wasShown = kept.value ?: return null
+    return end ?: wasShown
 }

@@ -195,6 +195,8 @@ internal fun SharedTasksQueryToolbar(
             wrap = true,
             horizontalPadding = horizontalPadding,
             filtersTestTag = SharedTasksQueryToolbarTags.Filters,
+            // A picker the page draws is open: the chips and Clear all hold until it closes (web slock#17594).
+            filterMenuOpen = openFilterId != null,
         )
     }
 }
