@@ -45,6 +45,29 @@ FOUNDATION_EXTERN void RaftIosDiagnosticsRecordUnhandledException(
     NSString *reason,
     NSString *stack
 );
+/**
+ * Active `launch-*/raft-diagnostics.jsonl` file path on disk (does not touch the serial
+ * diagnostics owner queue, so tests can verify synchronous durability without draining it).
+ */
+FOUNDATION_EXTERN NSString *RaftIosDiagnosticsActiveLogPath(void);
+/**
+ * Test seam for synchronous critical diagnostics: writes `message` synchronously via the same
+ * owner-queue flush path as `RaftIosDiagnosticsRecordCriticalSynchronously` /
+ * `RaftIosDiagnosticsRecordUnhandledException` with an explicit wait budget in milliseconds
+ * (<= 0 uses the production default of 2000 ms). Returns YES if the record finished writing and
+ * `synchronizeFile` before returning, NO if rejected, write failed, or the wait budget expired.
+ */
+FOUNDATION_EXTERN BOOL RaftIosDiagnosticsRecordCriticalSynchronouslyWithTimeoutForTesting(
+    NSString *tag,
+    NSString *message,
+    int64_t timeoutMillis
+);
+/**
+ * Test seam: dispatches `block` asynchronously onto the serial diagnostics owner queue so tests
+ * can verify re-entrant synchronous writes and bounded timeout behavior when the owner queue is
+ * blocked.
+ */
+FOUNDATION_EXTERN void RaftIosDiagnosticsDispatchOnOwnerQueueForTesting(dispatch_block_t block);
 FOUNDATION_EXTERN void RaftIosInstallHandsReporting(void);
 /// Hands' deferred launch work (pending crash uploads + device ping); called by
 /// RaftIosHandsLaunchUploads only once every signed-in server answered privacy mode off.
