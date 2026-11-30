@@ -117,7 +117,8 @@ internal fun RaftComputersRackToolbar(
     val runtimeApplied = model.filters.runtimes.isNotEmpty()
     val status = raftRackStatusChoice(model, onIntent)
     val runtime = if (model.runtimeOptions.isNotEmpty()) raftRackRuntimeChoice(model, onIntent) else null
-    // Web: the applied filters first, so they are in view before any scrolling.
+    // Web: the applied filters first, so they are in view before any scrolling; while a filter's menu is open
+    // RaftFitToolbar holds their order and Clear all, and changes both once it closes (slock#17594).
     val filters =
         listOfNotNull(status to statusApplied, runtime?.let { it to runtimeApplied })
             .sortedByDescending { (_, applied) -> applied }
