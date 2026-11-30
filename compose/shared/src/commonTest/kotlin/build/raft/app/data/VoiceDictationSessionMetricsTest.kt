@@ -273,6 +273,11 @@ class VoiceDictationSessionMetricsTest {
 
         val accelAttrs = voiceDictationSessionTraceAttrs(fullSummary.copy(streamUrlSource = VoiceStreamUrlSource.Accel))
         assertEquals("accel", accelAttrs["stream_url_source"]?.jsonPrimitive?.content)
+        val hkEdgeAttrs = voiceDictationSessionTraceAttrs(fullSummary.copy(streamUrlSource = VoiceStreamUrlSource.HkEdge))
+        assertEquals("hk_edge", hkEdgeAttrs["stream_url_source"]?.jsonPrimitive?.content)
+        val hkFallbackAttrs =
+            voiceDictationSessionTraceAttrs(fullSummary.copy(streamUrlSource = VoiceStreamUrlSource.HkEdgeFallback))
+        assertEquals("hk_edge_fallback", hkFallbackAttrs["stream_url_source"]?.jsonPrimitive?.content)
         assertFalse("permit_ms" in attrs)
         assertFalse("ws_connect_ms" in attrs)
 

@@ -1827,6 +1827,15 @@ class VoiceDictationV2Test {
             enrichedJson.replace("\"accel\"", "\"direct\"")
         assertEquals(VoiceStreamUrlSource.Direct, assertNotNull(parseVoiceDictationV2Permit(directJson)).streamUrlSource)
 
+        // HK edge & HK edge fallback routes parse cleanly (slock#17549).
+        val hkEdgeJson = enrichedJson.replace("\"accel\"", "\"hk_edge\"")
+        assertEquals(VoiceStreamUrlSource.HkEdge, assertNotNull(parseVoiceDictationV2Permit(hkEdgeJson)).streamUrlSource)
+        val hkFallbackJson = enrichedJson.replace("\"accel\"", "\"hk_edge_fallback\"")
+        assertEquals(
+            VoiceStreamUrlSource.HkEdgeFallback,
+            assertNotNull(parseVoiceDictationV2Permit(hkFallbackJson)).streamUrlSource,
+        )
+
         // Accel route & validated fallbackUrl (slock#17414 / #wg-live:#26); unsafe fallbackUrl fails soft to null.
         val accelJson =
             """

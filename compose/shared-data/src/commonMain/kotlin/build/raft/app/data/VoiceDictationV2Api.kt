@@ -142,7 +142,7 @@ data class VoiceDictationV2Permit(
     val sessionId: String? = null,
     /** Server-generated 32-hex W3C trace ID forwarded via `?tp=` on `/v1/stream` (`slock#17246`). */
     val traceId: String? = null,
-    /** Which stream route the server issued (`direct` or `accel`; `slock#17246`, `slock#17414`, `slock#17491`). */
+    /** Which stream route the server issued (`direct`, `accel`, `hk_edge`, or `hk_edge_fallback`; `slock#17246`, `slock#17414`, `slock#17491`, `slock#17549`). */
     val streamUrlSource: VoiceStreamUrlSource? = null,
     /**
      * Present when [url] is routed via `accel`: baseline (`direct`) WebSocket URL

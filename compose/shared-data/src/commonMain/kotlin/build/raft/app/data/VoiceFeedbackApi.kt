@@ -83,11 +83,13 @@ enum class VoiceFeedbackClientPlatform(val wire: String) {
     Mobile("mobile"),
 }
 
-/** Closed stream route source enum matching `VOICE_STREAM_URL_SOURCES` in `@botiverse/raft-shared` (`slock#17491`). */
+/** Closed stream route source enum matching `VOICE_STREAM_URL_SOURCES` in `@botiverse/raft-shared` (`slock#17491`, `slock#17549`). */
 @RaftCoreInternalApi
 enum class VoiceStreamUrlSource(val wire: String) {
     Direct("direct"),
     Accel("accel"),
+    HkEdge("hk_edge"),
+    HkEdgeFallback("hk_edge_fallback"),
     ;
 
     companion object {
@@ -95,6 +97,8 @@ enum class VoiceStreamUrlSource(val wire: String) {
             when (raw?.trim()) {
                 Direct.wire -> Direct
                 Accel.wire -> Accel
+                HkEdge.wire -> HkEdge
+                HkEdgeFallback.wire -> HkEdgeFallback
                 else -> null
             }
     }
