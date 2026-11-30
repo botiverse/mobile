@@ -90,6 +90,7 @@ class Generator:
         self.suffix: str = config.get("classSuffix", "")
         self.wanted: list[str] = []
         self.operations: list[tuple[str, str, str, list[tuple[str, str]]]] = []
+        self.lenient_objects: set[str] = set()
 
     # ---- allow-list resolution
 
@@ -155,6 +156,17 @@ class Generator:
             for field in fields:
                 if field not in required:
                     fail("config", f"compatOptional {name}.{field} is not a required property (stale entry?)")
+        for name in self.config.get("lenientObjects", []):
+            if name not in self.wanted:
+                fail("config", f"lenientObjects names {name!r}, which is not generated")
+            schema = self.schemas[name]
+            if schema.get("type") != "object" or "enum" in schema:
+                fail("config", f"lenientObjects {name!r} must be an object schema")
+            required = set(schema.get("required", []))
+            compat = set(self.config.get("compatOptional", {}).get(name, {}))
+            if required - compat:
+                fail("config", f"lenientObjects {name!r} has required non-compat fields {sorted(required - compat)}")
+            self.lenient_objects.add(name)
 
     def media_schema(self, holder: dict, where: str) -> str:
         content = holder.get("content")
@@ -290,21 +302,46 @@ class Generator:
         if missing:
             fail(where, f"required names unknown properties {sorted(missing)}")
         compat = self.config.get("compatOptional", {}).get(name, {})
+        lenient = name in self.lenient_objects
+        kotlin = self.class_name(name)
         lines = [
             "/**",
             f" * OpenAPI `{name}`. Required fields are non-null; optional and nullable",
             " * fields default to null, so an answer without them still parses. Unknown",
             " * keys are left to the decoder's `ignoreUnknownKeys`.",
-            " */",
-            "@Serializable",
-            f"data class {self.class_name(name)}(",
         ]
+        if lenient:
+            lines.append(
+                " * Lenient object: non-object payloads decode to defaults, and known fields"
+            )
+            lines.append(
+                " * with mismatched JSON types (e.g. strings/floats/objects for integers)"
+            )
+            lines.append(" * are dropped to null instead of failing the enclosing response.")
+        lines.append(" */")
+        if lenient:
+            lines += [
+                "@OptIn(ExperimentalSerializationApi::class)",
+                "@KeepGeneratedSerializer",
+                f"@Serializable(with = {kotlin}Serializer::class)",
+            ]
+        else:
+            lines.append("@Serializable")
+        lines.append(f"data class {kotlin}(")
+        lenient_field_types: list[tuple[str, str]] = []
         for prop, prop_schema in properties.items():
             prop_where = f"{where}.{prop}"
             if not PROPERTY_NAME.match(prop):
                 fail(prop_where, "property name is not lower camelCase; no @SerialName renames are generated")
             kotlin_name = f"`{prop}`" if prop in KOTLIN_HARD_KEYWORDS else prop
             ref = self.property_type(prop_schema, prop_where)
+            if lenient:
+                if ref.kotlin not in ("Long", "String", "Boolean", "Double"):
+                    fail(
+                        prop_where,
+                        f"lenientObjects only supports scalar fields (Long/String/Boolean/Double), got {ref.kotlin}",
+                    )
+                lenient_field_types.append((prop, ref.kotlin))
             docs = []
             if ref.note:
                 docs.append(ref.note)
@@ -318,6 +355,51 @@ class Generator:
             else:
                 lines.append(f"    val {kotlin_name}: {ref.kotlin},")
         lines.append(")")
+        if lenient:
+            lines += self.render_lenient_object_serializer(kotlin, lenient_field_types)
+        return lines
+
+    def render_lenient_object_serializer(
+        self,
+        kotlin: str,
+        field_types: list[tuple[str, str]],
+    ) -> list[str]:
+        by_type: dict[str, list[str]] = {}
+        for prop, ktype in field_types:
+            by_type.setdefault(ktype, []).append(prop)
+        lines = [
+            "",
+            "@OptIn(ExperimentalSerializationApi::class)",
+            f"object {kotlin}Serializer :",
+            f"    JsonTransformingSerializer<{kotlin}>({kotlin}.generatedSerializer()) {{",
+            "    override fun transformDeserialize(element: JsonElement): JsonElement {",
+            "        val obj = element as? JsonObject ?: return JsonObject(emptyMap())",
+            "        return JsonObject(",
+            "            buildMap {",
+            "                for ((key, value) in obj) {",
+            "                    when (key) {",
+        ]
+        for ktype, check in [
+            ("Long", "value is JsonPrimitive && !value.isString && value.content.toLongOrNull() != null"),
+            ("String", "value is JsonPrimitive && value.isString"),
+            ("Boolean", "value is JsonPrimitive && !value.isString && (value.content == \"true\" || value.content == \"false\")"),
+            ("Double", "value is JsonPrimitive && !value.isString && value.content.toDoubleOrNull()?.isFinite() == true"),
+        ]:
+            props = by_type.get(ktype)
+            if props:
+                keys = ", ".join(json.dumps(p) for p in props)
+                lines.append(f"                        {keys} ->")
+                lines.append(f"                            if ({check}) put(key, value)")
+        lines += [
+            "                        // Leave unknown keys untouched so caller's ignoreUnknownKeys governs them.",
+            "                        else -> put(key, value)",
+            "                    }",
+            "                }",
+            "            },",
+            "        )",
+            "    }",
+            "}",
+        ]
         return lines
 
     def render(self, source_path: str, source_commit: str, config_path: str) -> str:
@@ -358,8 +440,17 @@ class Generator:
                 "kotlinx.serialization.encoding.Decoder",
                 "kotlinx.serialization.encoding.Encoder",
             ]
+        if self.lenient_objects:
+            imports += [
+                "kotlinx.serialization.ExperimentalSerializationApi",
+                "kotlinx.serialization.KeepGeneratedSerializer",
+                "kotlinx.serialization.json.JsonElement",
+                "kotlinx.serialization.json.JsonObject",
+                "kotlinx.serialization.json.JsonPrimitive",
+                "kotlinx.serialization.json.JsonTransformingSerializer",
+            ]
         lines = header + ["", f"package {self.config['package']}", ""]
-        lines += [f"import {name}" for name in sorted(imports)]
+        lines += [f"import {name}" for name in sorted(set(imports))]
         lines += body
         return "\n".join(lines) + "\n"
 
@@ -395,6 +486,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("openapi", nargs="?", help="openapi.json (default: $SLOCK_SOURCE_REPO/" f"{OPENAPI_RELATIVE})")
     parser.add_argument("--config", default=str(DEFAULT_CONFIG), help="allow-list JSON")
     parser.add_argument("--check", action="store_true", help="fail if the committed output is stale")
+    parser.add_argument("--source-path", help="override source path recorded in the generated header")
+    parser.add_argument("--source-commit", help="override source commit SHA recorded in the generated header")
     args = parser.parse_args(argv)
 
     if args.openapi:
@@ -418,6 +511,10 @@ def main(argv: list[str]) -> int:
         return 2
 
     source_path, source_commit = source_info(openapi)
+    if args.source_path:
+        source_path = args.source_path
+    if args.source_commit:
+        source_commit = args.source_commit
     try:
         rendered = Generator(document, config).render(
             source_path, source_commit, config_path.relative_to(REPO_ROOT).as_posix()

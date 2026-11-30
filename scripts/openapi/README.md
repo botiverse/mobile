@@ -20,11 +20,16 @@ python3 scripts/openapi/test_gen_kotlin_dtos.py
 
 ## Allow-list
 
-`readstate.allowlist.json` names what is generated: `operations` (every
+Allow-list JSON files (`readstate.allowlist.json`, `voice_dictation.allowlist.json`) name what is generated: `operations` (every
 per-status response, and a request body if any, plus all schemas they reach
 through `$ref`) and extra `schemas`. `compatOptional` lists fields the contract
 marks required that an older server still in use omits; they become nullable
-with a reason in the KDoc. A stale entry fails the run.
+with a reason in the KDoc. `lenientObjects` lists all-optional scalar policy
+objects (such as `VoiceDictationClientPolicy`) whose generated
+`JsonTransformingSerializer` drops wrong-type field values (for example strings
+or floats for integer ms fields) to `null` and maps non-object values to an
+empty object while leaving unknown keys to the caller's `ignoreUnknownKeys`.
+Stale entries in either option fail the run.
 
 ## Mapping
 

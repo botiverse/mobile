@@ -71,6 +71,42 @@ class NullabilityTest(unittest.TestCase):
         with self.assertRaises(Unsupported):
             render(answer({"req": {"type": "integer"}}, required=["req"]), stale)
 
+    def test_lenient_objects_emit_json_transforming_serializer(self):
+        policy = answer({
+            "connectTimeoutMs": {"type": "integer"},
+            "quotaWarning": {"type": "string"},
+            "enabled": {"type": "boolean"},
+        })
+        config = dict(CONFIG, lenientObjects=["Policy"])
+        out = render(
+            answer({"policy": {"$ref": "#/components/schemas/Policy"}}),
+            config=config,
+            extra_schemas={"Policy": policy},
+        )
+        for line in [
+            "@KeepGeneratedSerializer",
+            "@Serializable(with = PolicyDtoSerializer::class)",
+            "object PolicyDtoSerializer :",
+            "JsonTransformingSerializer<PolicyDto>(PolicyDto.generatedSerializer())",
+            '"connectTimeoutMs" ->',
+            'value.content.toLongOrNull() != null',
+            '"quotaWarning" ->',
+            'value is JsonPrimitive && value.isString',
+            '"enabled" ->',
+            'else -> put(key, value)',
+        ]:
+            self.assertIn(line, out)
+
+    def test_lenient_objects_refuses_required_non_scalar_and_unknown_entries(self):
+        with self.assertRaises(Unsupported):
+            render(answer({"a": {"type": "integer"}}), dict(CONFIG, lenientObjects=["Missing"]))
+        with self.assertRaises(Unsupported):
+            render(answer({"a": {"type": "integer"}}, required=["a"]), dict(CONFIG, lenientObjects=["Answer"]))
+        with self.assertRaises(Unsupported):
+            render(answer({"items": {"type": "array", "items": {"type": "string"}}}), dict(CONFIG, lenientObjects=["Answer"]))
+        with self.assertRaises(Unsupported):
+            render(answer({"k": KIND}), dict(CONFIG, lenientObjects=["Answer"]))
+
 
 class RefusalTest(unittest.TestCase):
     def assert_refused(self, prop_schema, extra_schemas=None):
