@@ -458,7 +458,7 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 // Web `flex flex-wrap items-center gap-2`: the state, the expiry and the checks' time
                 // run on as far as they fit, Refresh (`ms-auto`) at the end of the last line.
@@ -622,7 +622,7 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
                                 if (checked != null && checked.checks.isNotEmpty()) {
                                     Column(
                                         modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
                                     ) {
                                         checked.checks.forEach { check ->
                                             AgentMigrationBatchCheckRow(
