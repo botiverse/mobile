@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -16,6 +15,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.TextLayoutResult
@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -148,6 +149,152 @@ internal fun RaftCardTree(root: String, elements: Map<String, CardElement>, cont
     RaftCardNode(elements, root, depth = 0, inRow = false, context)
 }
 
+internal const val RAFT_CARD_BADGE_TAG = "card-badge"
+
+/** Minimum width a card state badge keeps (`8rem` = `128.dp`) before yielding further to sibling text (slock #17646). */
+internal val RaftCardBadgeMinWidth = 128.dp
+
+/** Shrink priority of one item in a single-line card row ([RaftCardSingleLineRow]). */
+internal enum class RaftCardRowShrinkRole { Fixed, Badge, Text }
+
+/**
+ * Allocates single-line widths across items without premature equal-splitting:
+ * - If every item fits at its natural width, all items keep their natural width.
+ * - Otherwise `Badge` items shrink first down to `min(natural, badgeMinPx)` (`8rem`), then
+ *   `Text` items shrink proportionally, then `Badge` items shrink below `badgeMinPx`, and finally
+ *   `Fixed` items cap only if unavoidable so nothing overflows [maxWidth].
+ */
+internal fun allocateCardSingleLineWidths(
+    naturalWidths: List<Int>,
+    roles: List<RaftCardRowShrinkRole>,
+    maxWidth: Int,
+    gapPx: Int,
+    badgeMinPx: Int,
+): List<Int> {
+    val n = naturalWidths.size
+    if (n == 0) return emptyList()
+    val budget = (maxWidth - gapPx * (n - 1)).coerceAtLeast(0)
+    val widths = IntArray(n) { naturalWidths[it].coerceAtLeast(0) }
+    var overflow = widths.sum() - budget
+    if (overflow <= 0) return widths.toList()
+
+    fun shrinkIndices(indices: List<Int>, floorOf: (Int) -> Int) {
+        if (overflow <= 0 || indices.isEmpty()) return
+        val slack = IntArray(indices.size) { idx ->
+            val i = indices[idx]
+            (widths[i] - floorOf(i)).coerceAtLeast(0)
+        }
+        val totalSlack = slack.sum()
+        if (totalSlack <= 0) return
+        if (totalSlack <= overflow) {
+            for (idx in indices.indices) {
+                widths[indices[idx]] -= slack[idx]
+            }
+            overflow -= totalSlack
+            return
+        }
+        var remaining = overflow
+        for (idx in indices.indices) {
+            val s = slack[idx]
+            if (s <= 0) continue
+            val cut = ((s.toLong() * overflow.toLong()) / totalSlack.toLong()).toInt().coerceIn(0, minOf(s, remaining))
+            widths[indices[idx]] -= cut
+            remaining -= cut
+        }
+        // Distribute integer-rounding remainder across items that still have slack.
+        var cursor = 0
+        while (remaining > 0 && cursor < indices.size) {
+            val i = indices[cursor]
+            if (widths[i] > floorOf(i)) {
+                widths[i] -= 1
+                remaining -= 1
+            }
+            cursor += 1
+        }
+        overflow = remaining
+    }
+
+    val badges = indicesWhere(roles) { it == RaftCardRowShrinkRole.Badge }
+    val texts = indicesWhere(roles) { it == RaftCardRowShrinkRole.Text }
+    val fixed = indicesWhere(roles) { it == RaftCardRowShrinkRole.Fixed }
+
+    shrinkIndices(badges) { i -> minOf(widths[i], badgeMinPx) }
+    shrinkIndices(texts) { 0 }
+    shrinkIndices(badges) { 0 }
+    shrinkIndices(fixed) { 0 }
+    return widths.toList()
+}
+
+private inline fun indicesWhere(
+    roles: List<RaftCardRowShrinkRole>,
+    predicate: (RaftCardRowShrinkRole) -> Boolean,
+): List<Int> = buildList { roles.forEachIndexed { index, role -> if (predicate(role)) add(index) } }
+
+/**
+ * Single-line card row that measures natural intrinsic widths first and shrinks overflowing
+ * badges/texts without equal-split premature truncation or crushing short siblings (slock #17646).
+ */
+@Composable
+internal fun RaftCardSingleLineRow(
+    spacing: Dp,
+    shrinkRoles: List<RaftCardRowShrinkRole>,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Layout(modifier = modifier, content = content) { measurables, constraints ->
+        if (measurables.isEmpty()) {
+            return@Layout layout(constraints.minWidth, constraints.minHeight) {}
+        }
+        val gapPx = spacing.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val placeables =
+            if (!constraints.hasBoundedWidth) {
+                measurables.map { it.measure(loose) }
+            } else {
+                val naturalWidths = measurables.map { it.maxIntrinsicWidth(constraints.maxHeight) }
+                val roles =
+                    List(measurables.size) { index ->
+                        shrinkRoles.getOrElse(index) { RaftCardRowShrinkRole.Text }
+                    }
+                val allocated =
+                    allocateCardSingleLineWidths(
+                        naturalWidths = naturalWidths,
+                        roles = roles,
+                        maxWidth = constraints.maxWidth,
+                        gapPx = gapPx,
+                        badgeMinPx = RaftCardBadgeMinWidth.roundToPx(),
+                    )
+                measurables.mapIndexed { index, measurable ->
+                    measurable.measure(loose.copy(maxWidth = allocated[index].coerceAtLeast(0)))
+                }
+            }
+        val totalWidth =
+            (placeables.sumOf { it.width } + gapPx * (placeables.size - 1))
+                .coerceIn(constraints.minWidth, constraints.maxWidth)
+        val height = (placeables.maxOfOrNull { it.height } ?: 0).coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(totalWidth, height) {
+            var x = 0
+            placeables.forEach { placeable ->
+                placeable.placeRelative(x, (height - placeable.height) / 2)
+                x += placeable.width + gapPx
+            }
+        }
+    }
+}
+
+@Composable
+private fun RaftCardBadge(text: String, modifier: Modifier = Modifier) {
+    // Web CardBadge (slock #17646): one truncating line with the full text in a tooltip so a
+    // long state badge never clips siblings or hides its full wording.
+    RaftTooltip(text = text, modifier = modifier) {
+        RaftBadge(
+            text = text,
+            appearance = RaftBadgeAppearance.Soft,
+            modifier = Modifier.testTag(RAFT_CARD_BADGE_TAG),
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RaftCardNode(
@@ -171,8 +318,10 @@ private fun RaftCardNode(
                 text = node.text,
                 style = typography.callout,
                 color = if (node.tone == RaftAppLinkTextTone.Muted) colors.foregroundMuted else colors.foreground,
+                maxLines = if (inRow) 1 else Int.MAX_VALUE,
+                overflow = TextOverflow.Ellipsis,
             )
-        is RaftAppLinkCardElement.Badge -> RaftBadge(text = node.text, appearance = RaftBadgeAppearance.Soft)
+        is RaftAppLinkCardElement.Badge -> RaftCardBadge(text = node.text)
         // Shared with link card v2, then action-card.v1.
         is CardStack ->
             when (val layout = actionCardStackLayout(node, elements)) {
@@ -187,10 +336,15 @@ private fun RaftCardNode(
                     ) {
                         node.childIds.forEach { RaftCardNode(elements, it, depth + 1, inRow = true, context) }
                     }
-                RaftCardStackLayout.Row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        node.childIds.forEach { RaftCardNode(elements, it, depth + 1, inRow = true, context) }
+                RaftCardStackLayout.Row -> {
+                    val visibleIds = node.childIds.filter { cardRowChildDraws(elements[it], it, context) }
+                    val roles = visibleIds.map { cardRowShrinkRole(elements[it]) }
+                    RaftCardSingleLineRow(spacing = 6.dp, shrinkRoles = roles) {
+                        visibleIds.forEach { childId ->
+                            RaftCardNode(elements, childId, depth + 1, inRow = true, context)
+                        }
                     }
+                }
             }
         is CardRelativeTime ->
             RaftText(
@@ -216,7 +370,7 @@ private fun RaftCardNode(
             )
         }
         is ActionCardSpecDisplayElement.Badge ->
-            RaftBadge(text = actionCardContentText(node.text, context).text, appearance = RaftBadgeAppearance.Soft)
+            RaftCardBadge(text = actionCardContentText(node.text, context).text)
         is ActionCardSpecDisplayElement.EntityRef ->
             RaftCardRichText(
                 text = buildAnnotatedString { appendActionCardEntityRich(node.ref, context) },
@@ -227,11 +381,42 @@ private fun RaftCardNode(
         is ActionCardSpecDisplayElement.Field -> RaftCardFields(listOf(node), context)
         is ActionCardSpecDisplayElement.ScopeList -> RaftCardScopeList(node)
         is ActionCardSpecDisplayElement.Notice -> RaftCardNotice(node, context)
-        is ActionCardSpecButton -> RaftCardButtons(elements, listOf(id), context)
+        // Web ActionCardSpecRenderer (slock #17646): inside a mixed row, render the Button inline
+        // rather than wrapping in full-width RaftMessageActionCardActions, so short badges and
+        // buttons share one line and wrap only when they exceed the card's width.
+        is ActionCardSpecButton ->
+            if (inRow) {
+                if (node.action !is ActionCardSpecAction.Unsupported) {
+                    val state = context.buttonState(id, node)
+                    if (state != RaftCardButtonState.Hidden) {
+                        RaftCardButton(id, node, state, context)
+                    }
+                }
+            } else {
+                RaftCardButtons(elements, listOf(id), context)
+            }
         // A missing id, or an element of a later catalog (the parse layer never lets one through).
         else -> Unit
     }
 }
+
+private fun cardRowChildDraws(node: CardElement?, id: String, context: RaftCardTreeContext): Boolean =
+    when (node) {
+        null -> false
+        is ActionCardSpecButton ->
+            node.action !is ActionCardSpecAction.Unsupported && context.buttonState(id, node) != RaftCardButtonState.Hidden
+        else -> true
+    }
+
+private fun cardRowShrinkRole(node: CardElement?): RaftCardRowShrinkRole =
+    when (node) {
+        is RaftAppLinkCardElement.Badge,
+        is ActionCardSpecDisplayElement.Badge -> RaftCardRowShrinkRole.Badge
+        is RaftAppLinkCardElement.Text,
+        is ActionCardSpecDisplayElement.Text,
+        is ActionCardSpecDisplayElement.EntityRef -> RaftCardRowShrinkRole.Text
+        else -> RaftCardRowShrinkRole.Fixed
+    }
 
 /** How [RaftCardNode] draws a [CardStack] ([actionCardStackLayout]). */
 internal sealed interface RaftCardStackLayout {
@@ -259,6 +444,9 @@ internal sealed interface RaftCardStackLayout {
  */
 internal fun actionCardStackLayout(stack: CardStack, elements: Map<String, CardElement>): RaftCardStackLayout {
     val allButtons = stack.childIds.all { elements[it] is ActionCardSpecButton }
+    // Web ActionCardSpecRenderer (slock #17646): a row holding a Button wraps whatever `wrap` says
+    // so the button stays whole on its own line rather than squeezing a state badge beside it.
+    val holdsButton = stack.childIds.any { elements[it] is ActionCardSpecButton }
     return when {
         stack.role == CardStackRole.Reason -> actionCardReasonTexts(elements, stack.childIds)?.let { RaftCardStackLayout.Reason(it) }
         stack.role == CardStackRole.Actions && allButtons -> RaftCardStackLayout.Actions
@@ -266,7 +454,7 @@ internal fun actionCardStackLayout(stack: CardStack, elements: Map<String, CardE
     } ?: when {
         stack.direction == CardStackDirection.Column -> RaftCardStackLayout.Column
         allButtons -> RaftCardStackLayout.Actions
-        stack.wrap -> RaftCardStackLayout.WrapRow
+        stack.wrap || holdsButton -> RaftCardStackLayout.WrapRow
         else -> RaftCardStackLayout.Row
     }
 }
@@ -495,6 +683,7 @@ private fun RaftCardButton(id: String, button: ActionCardSpecButton, state: Raft
             text = label,
             trailingText = domain,
             onClick = { context.onAction(id) },
+            modifier = Modifier.testTag("action-card-button-$id"),
             variant =
                 when (button.emphasis) {
                     ActionCardSpecEmphasis.Primary -> RaftButtonVariant.Default

@@ -2,10 +2,19 @@ package build.raft.app.thread
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import build.raft.app.RAFT_CARD_BADGE_TAG
+import build.raft.app.RaftCardRowShrinkRole
+import build.raft.app.RaftCardSingleLineRow
 import build.raft.app.data.CardDuration
 import build.raft.app.data.CardElement
 import build.raft.app.data.CardRelativeTime
@@ -24,7 +33,8 @@ import build.raft.designsystem.components.RaftAppLinkCardBadge
 import build.raft.designsystem.components.RaftAppLinkCardBadgeSurface
 import build.raft.designsystem.components.RaftPreviewCardDetail
 import build.raft.designsystem.components.RaftPreviewCardDetailTone
-import build.raft.designsystem.components.RaftPreviewCardMeta
+import build.raft.designsystem.components.RaftTooltip
+import build.raft.designsystem.components.raftPreviewCardDetailSeparators
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 
@@ -64,7 +74,11 @@ private fun RaftAppLinkCardV2Node(card: RaftAppLinkCardV2, id: String, depth: In
                 val segments = remember(card, id) { appLinkCardV2RowSegments(card, node, depth) }
                 if (segments.isEmpty()) return
                 if (segments.size == 1 && segments[0] is AppLinkCardV2RowSegment.Line) {
-                    RaftPreviewCardMeta(details = (segments[0] as AppLinkCardV2RowSegment.Line).parts.map { it.detail() }, wrap = node.wrap, surface = surface)
+                    RaftAppLinkCardV2MetaRow(
+                        details = (segments[0] as AppLinkCardV2RowSegment.Line).parts.map { it.detail() },
+                        wrap = node.wrap,
+                        surface = surface,
+                    )
                     return
                 }
                 // A message card's Markdown, Fields or Divider in a row is a block of its own (RFC 082 §4.8): the
@@ -72,7 +86,12 @@ private fun RaftAppLinkCardV2Node(card: RaftAppLinkCardV2, id: String, depth: In
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     segments.forEach { segment ->
                         when (segment) {
-                            is AppLinkCardV2RowSegment.Line -> RaftPreviewCardMeta(details = segment.parts.map { it.detail() }, wrap = node.wrap, surface = surface)
+                            is AppLinkCardV2RowSegment.Line ->
+                                RaftAppLinkCardV2MetaRow(
+                                    details = segment.parts.map { it.detail() },
+                                    wrap = node.wrap,
+                                    surface = surface,
+                                )
                             is AppLinkCardV2RowSegment.Block -> RaftAppLinkCardV2Node(card, segment.id, depth + 1, surface)
                         }
                     }
@@ -97,7 +116,15 @@ private fun RaftAppLinkCardV2Node(card: RaftAppLinkCardV2, id: String, depth: In
                     },
                 overflow = TextOverflow.Ellipsis,
             )
-        is RaftLinkCardV2Element.Badge -> RaftAppLinkCardBadge(text = node.text, fill = node.color, surface = surface)
+        is RaftLinkCardV2Element.Badge ->
+            RaftTooltip(text = node.text) {
+                RaftAppLinkCardBadge(
+                    text = node.text,
+                    fill = node.color,
+                    surface = surface,
+                    modifier = Modifier.testTag(RAFT_CARD_BADGE_TAG),
+                )
+            }
         is CardRelativeTime ->
             RaftText(
                 text = raftRelativeTimestampLabel(node.at, clampFuture = true),
@@ -112,6 +139,97 @@ private fun RaftAppLinkCardV2Node(card: RaftAppLinkCardV2, id: String, depth: In
         is RaftMessageCardElement.Divider -> RaftSeparator()
         // Buttons are drawn by the card's actions row, not here; a missing id draws nothing.
         else -> Unit
+    }
+}
+
+/**
+ * Details row for App link cards v2 and card messages (matches `RaftPreviewCardMeta` spacing/colors,
+ * plus `slock #17646` `CardBadge` parity: badges carry a full-text tooltip and shrink badge-first
+ * inside non-wrapping single-line rows so trailing metadata stays visible).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RaftAppLinkCardV2MetaRow(
+    details: List<RaftPreviewCardDetail>,
+    wrap: Boolean,
+    surface: RaftAppLinkCardBadgeSurface,
+) {
+    if (details.isEmpty()) return
+    val separators = raftPreviewCardDetailSeparators(details)
+    val colors = RaftTheme.colors
+    val typography = RaftTheme.typography
+    @Composable
+    fun DetailText(text: String, tone: RaftPreviewCardDetailTone, oneLine: Boolean) {
+        RaftText(
+            text = text,
+            style = typography.callout,
+            color =
+                when (tone) {
+                    RaftPreviewCardDetailTone.Default -> colors.foreground
+                    RaftPreviewCardDetailTone.Muted -> colors.foregroundMuted
+                    RaftPreviewCardDetailTone.Warning -> colors.warningStrong
+                },
+            maxLines = if (oneLine) 1 else Int.MAX_VALUE,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    if (wrap) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            details.forEachIndexed { index, detail ->
+                if (separators[index]) DetailText("·", RaftPreviewCardDetailTone.Muted, oneLine = true)
+                when (detail) {
+                    is RaftPreviewCardDetail.State ->
+                        RaftTooltip(text = detail.text) {
+                            RaftAppLinkCardBadge(
+                                text = detail.text,
+                                fill = detail.fill,
+                                surface = surface,
+                                modifier = Modifier.testTag(RAFT_CARD_BADGE_TAG),
+                            )
+                        }
+                    is RaftPreviewCardDetail.Text -> DetailText(detail.text, detail.tone, oneLine = false)
+                }
+            }
+        }
+    } else {
+        val roles =
+            buildList {
+                details.forEachIndexed { index, detail ->
+                    if (separators[index]) add(RaftCardRowShrinkRole.Fixed)
+                    add(
+                        when (detail) {
+                            is RaftPreviewCardDetail.State -> RaftCardRowShrinkRole.Badge
+                            is RaftPreviewCardDetail.Text -> RaftCardRowShrinkRole.Text
+                        },
+                    )
+                }
+            }
+        RaftCardSingleLineRow(
+            spacing = 8.dp,
+            shrinkRoles = roles,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            details.forEachIndexed { index, detail ->
+                if (separators[index]) DetailText("·", RaftPreviewCardDetailTone.Muted, oneLine = true)
+                when (detail) {
+                    is RaftPreviewCardDetail.State ->
+                        RaftTooltip(text = detail.text) {
+                            RaftAppLinkCardBadge(
+                                text = detail.text,
+                                fill = detail.fill,
+                                surface = surface,
+                                modifier = Modifier.testTag(RAFT_CARD_BADGE_TAG),
+                            )
+                        }
+                    is RaftPreviewCardDetail.Text -> DetailText(detail.text, detail.tone, oneLine = true)
+                }
+            }
+        }
     }
 }
 

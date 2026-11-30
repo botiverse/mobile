@@ -1,11 +1,14 @@
 package build.raft.app.thread
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import build.raft.app.RaftNameTruncatingOutlineButton
 import build.raft.app.data.RaftLinkCardOperationHints
 import build.raft.app.data.SharedAppLinkPreviewStore
 import build.raft.designsystem.components.RaftButtonSize
@@ -273,6 +276,7 @@ internal fun RaftMessageCardActingButton(
 }
 
 /** "Waiting for {name}", or that the viewer turned the App off and how to change it, with Allow {App}. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun RaftMessageCardActingNoteView(note: RaftMessageCardActingNote, allowing: Boolean, onAllow: ((RaftMessageCardApp) -> Unit)?) {
     val style = RaftTheme.typography.footnote
@@ -291,7 +295,13 @@ internal fun RaftMessageCardActingNoteView(note: RaftMessageCardActingNote, allo
                 color = color,
             )
         is RaftMessageCardActingNote.Declined ->
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Web MessageCardActingButtons (slock #17646): 8dp gap with an outline Allow {App}
+            // button whose App name truncates first while the surrounding words stay intact.
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
                 RaftText(
                     text = stringResource(Res.string.message_card_declined, note.app.name),
                     modifier = Modifier.testTag(RaftMessageCardActingNoteTestTag),
@@ -299,12 +309,14 @@ internal fun RaftMessageCardActingNoteView(note: RaftMessageCardActingNote, allo
                     color = color,
                 )
                 if (onAllow != null) {
-                    RaftButton(
-                        text = stringResource(Res.string.message_card_allow_app, note.app.name),
+                    RaftNameTruncatingOutlineButton(
+                        templateRes = Res.string.message_card_allow_app,
+                        name = note.app.name,
                         onClick = { onAllow(note.app) },
-                        variant = RaftButtonVariant.Ghost,
+                        modifier = Modifier.testTag(RaftMessageCardActingAllowTestTag),
                         loading = allowing,
                         loadingLabel = stringResource(Res.string.message_card_consent_allowing),
+                        nameTestTag = RaftMessageCardActingAllowNameTestTag,
                     )
                 }
             }
@@ -530,3 +542,5 @@ internal fun ThreadMessageCardActingConfirmation(press: ThreadAppLinkCardPress) 
 
 internal const val RaftMessageCardActingButtonTestTagPrefix = "thread_message_card_acting_"
 internal const val RaftMessageCardActingNoteTestTag = "thread_message_card_acting_note"
+internal const val RaftMessageCardActingAllowTestTag = "message-card-action-allow"
+internal const val RaftMessageCardActingAllowNameTestTag = "message-card-action-allow-name"
