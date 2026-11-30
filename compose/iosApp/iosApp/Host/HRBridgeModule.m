@@ -336,7 +336,7 @@ static NSDictionary *RaftIosOpenSourceLicensesResult(void) {
              @"https://github.com/livekit/webrtc-xcframework/blob/main/LICENSE", @"https://github.com/livekit/webrtc-xcframework"),
         item(@"MMKV", @"MMKV / MMKVCore", @"2.4.3", @"BSD 3-Clause License",
              @"https://github.com/Tencent/MMKV/blob/master/LICENSE.TXT", @"https://github.com/Tencent/MMKV"),
-        item(@"MobileVLCKit", @"MobileVLCKit (VLCKit and libVLC, video playback)", @"3.7.5",
+        item(@"MobileVLCKit", @"MobileVLCKit (VLCKit and libVLC, video playback)", @"3.7.5-raft.1",
              @"GNU Lesser General Public License v2.1 or later (LGPL-2.1-or-later)",
              @"https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html", @"https://code.videolan.org/videolan/VLCKit"),
         item(@"SDWebImage", @"SDWebImage", @"5.21.7", @"MIT License",

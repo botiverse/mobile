@@ -64,7 +64,7 @@ published package metadata (Maven POM `<licenses>`, npm registry `license`, Coco
 | LiveKitWebRTC (transitive dynamic XCFramework from livekit/webrtc-xcframework, via LiveKitClient) | 150.7871.08 | BSD-3-Clause |
 | LiveKitFFI (transitive XCFramework from livekit/livekit-ffi-xcframework, via LiveKitClient) | 0.13.4 | Apache-2.0 |
 | MMKV / MMKVCore | 2.4.3 | BSD-3-Clause |
-| MobileVLCKit (VLCKit + libVLC; in-app playback of WebM / MKV / MPEG-TS/PS / FLV; prebuilt dynamic framework from download.videolan.org, sha256 pinned by the trunk spec) | 3.7.5 | **LGPL-2.1-or-later** (VLCKit `COPYING.txt`; libVLC and its bundled codec/demux libraries under LGPL-2.1-or-later or compatible permissive licenses) — https://code.videolan.org/videolan/VLCKit |
+| MobileVLCKit (VLCKit + libVLC; in-app playback of WebM / MKV / MPEG-TS/PS / FLV; size-trimmed dynamic framework rebuilt from upstream VLCKit 3.7.5 / libvlc 3.0.x via `third_party/mobilevlckit-3.7.5`, sha256 pinned in `compose/iosApp/MobileVLCKit.podspec`) | 3.7.5-raft.1 | **LGPL-2.1-or-later** (VLCKit `COPYING.txt`; libVLC and its bundled codec/demux libraries under LGPL-2.1-or-later or compatible permissive licenses) — https://code.videolan.org/videolan/VLCKit |
 | SDWebImage | 5.21.7 | MIT |
 | SDWebImageSVGCoder | 1.8.0 | MIT |
 
@@ -88,10 +88,12 @@ Details: `compose/androidApp/FONTS-PROVENANCE.md`.
 | Lucide (lucide.dev) | SVG path data of 8 icons drawn by `RaftGlyph` (chevron-right, info, triangle-alert, octagon-alert, circle-check, at-sign, plus, copy) | ISC |
 
 ## Copyleft check
-One LGPL component: MobileVLCKit (VLCKit + libVLC, LGPL-2.1-or-later), iOS only. It is linked unmodified as a
-separate dynamic framework (`MobileVLCKit.framework` in the app bundle), so it can be replaced by a
-compatible build; its source is published by VideoLAN at https://code.videolan.org/videolan/VLCKit
-(tag 3.7.5) and the notice is shown in the app. No GPL / AGPL / MPL component found in any ecosystem.
+One LGPL component: MobileVLCKit (VLCKit + libVLC, LGPL-2.1-or-later), iOS only. It is linked as a
+separate dynamic framework (`MobileVLCKit.framework` in the app bundle, built with trimmed codec/module
+selection via `third_party/mobilevlckit-3.7.5/patch_vlckit.py`), so it can be replaced by a compatible
+build; upstream source is published by VideoLAN at https://code.videolan.org/videolan/VLCKit
+(tag 3.7.5), the build recipe and patch live in `third_party/mobilevlckit-3.7.5/`, and the notice is
+shown in the app. No GPL / AGPL / MPL component found in any ecosystem.
 EPL-1.0 (junit) is test-only. The only non-OSI terms are the KuiklyUI license (permissive + no-hot-update clause) and Google's Android SDK license (binary dependency).
 
 ## Scope
