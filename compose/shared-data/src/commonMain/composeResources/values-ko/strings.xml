@@ -4846,9 +4846,6 @@
     <string name="agent_migration_target_sort_caption">추천: 남은 사용량이 있는 컴퓨터 먼저, 그다음 Agent 적은 순.</string>
     <string name="agent_migration_target_runtime_heading">다음 런타임이 설치된 컴퓨터만</string>
     <string name="agent_migration_target_runtime_label">런타임: %1$s</string>
-    <string name="agent_migration_target_runtime_all">전체</string>
-    <string name="agent_migration_target_runtime_count_one">%1$d개</string>
-    <string name="agent_migration_target_runtime_count_other">%1$d개</string>
     <string name="agent_migration_target_runtime_agent_uses">%1$s 사용 중</string>
     <string name="agent_migration_target_runtime_keep_one">최소 1개는 선택하세요</string>
     <string name="agent_migration_target_runtime_show_all">모두 표시</string>

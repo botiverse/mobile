@@ -264,10 +264,11 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                         description = it.description,
                         runtimes = it.runtimes,
                         ownerName =
-                            it.owner?.displayName?.takeIf(String::isNotBlank)
-                                ?: it.owner?.name?.takeIf(String::isNotBlank)
-                                ?: it.creator?.displayName?.takeIf(String::isNotBlank)
-                                ?: it.creator?.name?.takeIf(String::isNotBlank),
+                            it.ownerUserId?.takeIf(String::isNotBlank)?.let { _ ->
+                                it.owner?.displayName?.takeIf(String::isNotBlank)
+                                    ?: it.owner?.name?.takeIf(String::isNotBlank)
+                            },
+                        isPublic = it.ownerUserId.isNullOrBlank(),
                         readiness = it.readiness,
                         runtimeDetectionPending = it.runtimeDetection?.status == SettingsComputerRuntimeDetectionStatus.Pending,
                         offlineObservedAtMs = slice.offlineObservedAtMs[it.id],

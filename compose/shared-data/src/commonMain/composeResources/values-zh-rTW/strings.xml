@@ -4846,9 +4846,6 @@
     <string name="agent_migration_target_sort_caption">推薦：有額度的在前，再看 Agent 少的。</string>
     <string name="agent_migration_target_runtime_heading">只顯示裝了</string>
     <string name="agent_migration_target_runtime_label">執行環境：%1$s</string>
-    <string name="agent_migration_target_runtime_all">全部</string>
-    <string name="agent_migration_target_runtime_count_one">%1$d 個</string>
-    <string name="agent_migration_target_runtime_count_other">%1$d 個</string>
     <string name="agent_migration_target_runtime_agent_uses">%1$s 在用</string>
     <string name="agent_migration_target_runtime_keep_one">至少選一個</string>
     <string name="agent_migration_target_runtime_show_all">顯示全部</string>

@@ -4846,9 +4846,6 @@
     <string name="agent_migration_target_sort_caption">Recomendado: primero con uso disponible, luego menos agentes.</string>
     <string name="agent_migration_target_runtime_heading">Solo computadoras con</string>
     <string name="agent_migration_target_runtime_label">Entorno de ejecución: %1$s</string>
-    <string name="agent_migration_target_runtime_all">Todos</string>
-    <string name="agent_migration_target_runtime_count_one">%1$d entorno</string>
-    <string name="agent_migration_target_runtime_count_other">%1$d entornos</string>
     <string name="agent_migration_target_runtime_agent_uses">%1$s usa</string>
     <string name="agent_migration_target_runtime_keep_one">Mantén al menos uno</string>
     <string name="agent_migration_target_runtime_show_all">Mostrar todo</string>

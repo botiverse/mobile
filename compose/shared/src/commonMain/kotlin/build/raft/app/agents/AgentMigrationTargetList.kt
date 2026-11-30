@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -408,6 +409,7 @@ internal data class AgentMigrationTargetOption(
 /** Computed grouped target list, usage loads, and default-selection facts for the Move dialog. */
 internal data class AgentMigrationTargetPickerModel(
     val runtimeChoices: List<AgentMigrationRuntimeChoice>,
+    val chosenRuntimes: List<String>,
     val shownComputers: List<AgentMigrationComputer>,
     val hiddenByRuntime: Int,
     val quota: RuntimeQuotaLoads,
@@ -452,12 +454,28 @@ internal fun rememberAgentMigrationTargetPickerModel(
     val quotaLines = rememberRuntimeQuotaLineParts(quota)
     val infoCopy = rememberAgentMigrationTargetInfoCopy()
     val reasonCopy = rememberAgentMigrationTargetReasonCopy()
+    val publicOwnerLabel = stringResource(Res.string.settings_computers_owner_public)
     val runtimeName = agentRuntime?.takeIf { it.isNotBlank() }?.let { observeRuntimeCatalogDisplayName(it) }.orEmpty()
+    val agentRuntimeKey = agentRuntime?.trim()?.takeIf { it.isNotEmpty() }?.let(::agentMigrationRuntimeFilterKey)
 
     val runtimeChoices = remember(agentRuntime, targets) { agentMigrationTargetRuntimeChoices(agentRuntime, targets) }
+    val chosenRuntimes =
+        remember(runtimeFilter, runtimeChoices) {
+            val offered = runtimeChoices.mapTo(HashSet()) { it.runtime }
+            runtimeFilter.map(::agentMigrationRuntimeFilterKey).distinct().filter { it in offered }
+        }
+    val chosenRuntimeIds =
+        remember(runtimeChoices, chosenRuntimes) {
+            agentMigrationRuntimeFilterIds(runtimeChoices, chosenRuntimes)
+        }
+    val prunedToEmpty = runtimeFilter.isNotEmpty() && chosenRuntimes.isEmpty()
     val shownComputers =
-        remember(targets, runtimeFilter) {
-            targets.filter { agentMigrationTargetHasRuntime(it.runtimes, runtimeFilter) }
+        remember(targets, chosenRuntimeIds, prunedToEmpty) {
+            if (prunedToEmpty) {
+                emptyList()
+            } else {
+                targets.filter { agentMigrationTargetHasRuntime(it.runtimes, chosenRuntimeIds) }
+            }
         }
     val hiddenByRuntime = (targets.size - shownComputers.size).coerceAtLeast(0)
 
@@ -515,7 +533,12 @@ internal fun rememberAgentMigrationTargetPickerModel(
                         copy = reasonCopy,
                     )
                 }
-            val owner = if (computer.mine) null else computer.ownerName?.trim()?.takeIf { it.isNotEmpty() }
+            val owner =
+                when {
+                    computer.isPublic -> publicOwnerLabel
+                    computer.mine -> null
+                    else -> computer.ownerName?.trim()?.takeIf { it.isNotEmpty() }
+                }
             val runtimeMarks =
                 computer.runtimes.map { runtimeId ->
                     AgentMigrationTargetRuntimeMarkState(
@@ -559,7 +582,9 @@ internal fun rememberAgentMigrationTargetPickerModel(
         }
 
     val cloudIncluded =
-        hostedOption != null && (agentRuntime.isNullOrBlank() || runtimeFilter.isEmpty() || agentRuntime in runtimeFilter)
+        hostedOption != null &&
+            !prunedToEmpty &&
+            (agentRuntimeKey == null || chosenRuntimes.isEmpty() || agentRuntimeKey in chosenRuntimes)
 
     val orderedOptions =
         AgentMigrationTargetGroup.entries.flatMap { group ->
@@ -600,6 +625,7 @@ internal fun rememberAgentMigrationTargetPickerModel(
 
     return AgentMigrationTargetPickerModel(
         runtimeChoices = runtimeChoices,
+        chosenRuntimes = chosenRuntimes,
         shownComputers = shownComputers,
         hiddenByRuntime = hiddenByRuntime,
         quota = quota,
@@ -632,7 +658,7 @@ internal fun AgentMigrationTargetList(
     eligibility: Map<String, AgentMigrationTargetEligibility>? = null,
     sort: AgentMigrationTargetSort = AgentMigrationTargetSort.Default,
     onSortChange: (AgentMigrationTargetSort) -> Unit = {},
-    runtimeFilter: List<String> = listOfNotNull(agentRuntime?.takeIf { it.isNotBlank() }),
+    runtimeFilter: List<String> = listOfNotNull(agentRuntime?.trim()?.takeIf { it.isNotBlank() }?.let(::agentMigrationRuntimeFilterKey)),
     runtimesAreDefault: Boolean = true,
     onToggleRuntime: (String) -> Unit = {},
     onResetRuntimes: () -> Unit = {},
@@ -664,7 +690,7 @@ internal fun AgentMigrationTargetList(
         sort = sort,
         onSortChange = onSortChange,
         runtimeChoices = picker.runtimeChoices,
-        chosenRuntimes = runtimeFilter,
+        chosenRuntimes = picker.chosenRuntimes,
         agentRuntime = agentRuntime,
         agentName = agentName,
         runtimesAreDefault = runtimesAreDefault,
@@ -748,55 +774,63 @@ private fun AgentMigrationGroupedTargetList(
     val emptyLabel = stringResource(Res.string.agent_migration_detail_no_other_attached_computer)
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // Toolbar at every count: search + icon-only sort + icon-only runtime filter (+ clear).
-        Row(
+        // Toolbar at every count (slock #17656): search keeps at least 128dp (8rem) on one row;
+        // when the sort + filter controls would squeeze it below that, the controls wrap onto line 2.
+        AgentMigrationTargetToolbarLayout(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RaftTextField(
-                value = query,
-                onValueChange = { next ->
-                    query = next
-                    pinned = selected
-                },
-                modifier = Modifier.weight(1f),
-                placeholder = searchPlaceholder,
-                enabled = enabled && options.isNotEmpty(),
-                leading = { RaftGlyphIcon(RaftGlyph.Search, size = 16.dp) },
-                trailingAction =
-                    if (query.isNotEmpty()) {
-                        {
-                            RaftTextFieldClearAction(
-                                onClear = {
-                                    query = ""
-                                    pinned = selected
-                                },
-                                label = clearSearchLabel,
-                                enabled = enabled,
-                            )
-                        }
-                    } else {
-                        null
+            search = {
+                RaftTextField(
+                    value = query,
+                    onValueChange = { next ->
+                        query = next
+                        pinned = selected
                     },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            )
-            AgentMigrationTargetSortMenu(
-                sort = sort,
-                onSelect = onSortChange,
-                enabled = enabled && hasTargets,
-            )
-            AgentMigrationTargetRuntimeFilter(
-                choices = runtimeChoices,
-                chosen = chosenRuntimes,
-                agentRuntime = agentRuntime,
-                agentName = agentName,
-                isDefault = runtimesAreDefault,
-                enabled = enabled && hasTargets,
-                onToggle = onToggleRuntime,
-                onReset = onResetRuntimes,
-            )
-        }
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = searchPlaceholder,
+                    enabled = enabled && options.isNotEmpty(),
+                    leading = { RaftGlyphIcon(RaftGlyph.Search, size = 16.dp) },
+                    trailingAction =
+                        if (query.isNotEmpty()) {
+                            {
+                                RaftTextFieldClearAction(
+                                    onClear = {
+                                        query = ""
+                                        pinned = selected
+                                    },
+                                    label = clearSearchLabel,
+                                    enabled = enabled,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                )
+            },
+            controls = {
+                Row(
+                    modifier = Modifier.testTag(AgentMigrationTargetTestTags.ControlsRow),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AgentMigrationTargetSortMenu(
+                        sort = sort,
+                        onSelect = onSortChange,
+                        enabled = enabled && hasTargets,
+                    )
+                    AgentMigrationTargetRuntimeFilter(
+                        choices = runtimeChoices,
+                        chosen = chosenRuntimes,
+                        agentRuntime = agentRuntime,
+                        agentName = agentName,
+                        isDefault = runtimesAreDefault,
+                        enabled = enabled && hasTargets,
+                        onToggle = onToggleRuntime,
+                        onReset = onResetRuntimes,
+                    )
+                }
+            },
+        )
         if (sort == AgentMigrationTargetSort.Recommended) {
             RaftText(
                 text = stringResource(Res.string.agent_migration_target_sort_caption),
@@ -908,6 +942,67 @@ private fun AgentMigrationGroupedTargetList(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Minimum width the Move dialog search box keeps (`8rem` = `128.dp`, web `TargetComputerList`,
+ * slock #17656) before the sort/runtime controls wrap onto a second line underneath it.
+ */
+private val AgentMigrationSearchMinInlineWidth = 128.dp
+
+@Composable
+private fun AgentMigrationTargetToolbarLayout(
+    search: @Composable () -> Unit,
+    controls: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Layout(
+        modifier = modifier,
+        content = {
+            search()
+            controls()
+        },
+    ) { measurables, constraints ->
+        val gapPx = 8.dp.roundToPx()
+        val minSearchPx = AgentMigrationSearchMinInlineWidth.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val controlsPlaceable = measurables[1].measure(loose)
+        val availableForSearch =
+            if (constraints.hasBoundedWidth) {
+                constraints.maxWidth - controlsPlaceable.width - gapPx
+            } else {
+                Int.MAX_VALUE
+            }
+        val singleRow = !constraints.hasBoundedWidth || availableForSearch >= minSearchPx
+        if (singleRow) {
+            val searchConstraints =
+                if (constraints.hasBoundedWidth) {
+                    loose.copy(minWidth = availableForSearch, maxWidth = availableForSearch)
+                } else {
+                    loose
+                }
+            val searchPlaceable = measurables[0].measure(searchConstraints)
+            val width =
+                if (constraints.hasBoundedWidth) {
+                    constraints.maxWidth
+                } else {
+                    searchPlaceable.width + gapPx + controlsPlaceable.width
+                }
+            val height = maxOf(searchPlaceable.height, controlsPlaceable.height)
+            layout(width, height) {
+                searchPlaceable.placeRelative(0, (height - searchPlaceable.height) / 2)
+                controlsPlaceable.placeRelative(searchPlaceable.width + gapPx, (height - controlsPlaceable.height) / 2)
+            }
+        } else {
+            val searchPlaceable =
+                measurables[0].measure(loose.copy(minWidth = constraints.maxWidth, maxWidth = constraints.maxWidth))
+            val height = searchPlaceable.height + gapPx + controlsPlaceable.height
+            layout(constraints.maxWidth, height) {
+                searchPlaceable.placeRelative(0, 0)
+                controlsPlaceable.placeRelative(0, searchPlaceable.height + gapPx)
             }
         }
     }

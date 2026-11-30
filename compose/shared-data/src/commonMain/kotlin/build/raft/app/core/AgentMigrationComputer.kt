@@ -29,8 +29,10 @@ data class AgentMigrationComputer(
     val description: String? = null,
     /** Reported runtimes on this Computer (`ComputerSummary.runtimes`, slock #17635). */
     val runtimes: List<String> = emptyList(),
-    /** Display name (else handle) of the Computer's owner, else creator — shown muted beside others' computers. */
+    /** Display name (else handle) of the Computer's owner (never creator) — shown muted beside others' computers. */
     val ownerName: String? = null,
+    /** True when this Computer has no owner (`ownerUserId == null`), showing "Public (no owner)" (slock #17656). */
+    val isPublic: Boolean = false,
     /** Desktop "This device" pin/badge support (always false when not correlated to this device). */
     val isThisDevice: Boolean = false,
     /** Server `readiness` projection (`ComputerSummary.readiness`) for struck-through runtime marks. */

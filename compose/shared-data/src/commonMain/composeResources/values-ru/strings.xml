@@ -4846,9 +4846,6 @@
     <string name="agent_migration_target_sort_caption">Рекомендуемые: сначала с доступным лимитом, затем с меньшим числом агентов.</string>
     <string name="agent_migration_target_runtime_heading">Только компьютеры с</string>
     <string name="agent_migration_target_runtime_label">Среда выполнения: %1$s</string>
-    <string name="agent_migration_target_runtime_all">Все</string>
-    <string name="agent_migration_target_runtime_count_one">%1$d среда</string>
-    <string name="agent_migration_target_runtime_count_other">%1$d сред</string>
     <string name="agent_migration_target_runtime_agent_uses">Использует %1$s</string>
     <string name="agent_migration_target_runtime_keep_one">Выберите хотя бы одну</string>
     <string name="agent_migration_target_runtime_show_all">Показать все</string>

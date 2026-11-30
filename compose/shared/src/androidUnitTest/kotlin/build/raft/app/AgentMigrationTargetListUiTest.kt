@@ -1,21 +1,28 @@
 package build.raft.app
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
 import build.raft.app.data.AgentMigrationDataSource
 import build.raft.app.data.AgentMigrationIntent
 import build.raft.app.data.AgentMigrationStartResult
@@ -51,6 +58,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -369,5 +377,98 @@ class AgentMigrationTargetListUiTest {
             // 404 fallback dims Codex Mini in its own group saying Claude Code isn't installed.
             onNodeWithText("Codex Mini").assertExists()
             onNodeWithTag(AgentMigrationTargetTestTags.reason("m-codex"), useUnmergedTree = true).assertTextContains("Claude", substring = true)
+        }
+
+    @Test
+    fun piDeduplicationPublicOwnerChipCapAndWrappingToolbarMatchSlock17656() =
+        runRobolectricComposeUiTest {
+            val targets =
+                listOf(
+                    AgentMigrationComputer(id = "m-pi", name = "My Public Pi", isComputer = true, online = true, mine = true, isPublic = true, runtimes = listOf("pi")),
+                    AgentMigrationComputer(id = "m-both", name = "Other Public Both", isComputer = true, online = true, mine = false, isPublic = true, ownerName = null, runtimes = listOf("pi", "pi-sdk")),
+                    AgentMigrationComputer(id = "m-sdk", name = "SDK Box", isComputer = true, online = true, mine = false, ownerName = "Tao", runtimes = listOf("pi-sdk")),
+                    AgentMigrationComputer(id = "m-multi", name = "Multi Box", isComputer = true, online = true, mine = false, ownerName = "Lin", runtimes = listOf("claude", "codex", "gemini", "opencode", "cursor")),
+                )
+
+            setContent {
+                MigrationFixtureHost {
+                    var selected by remember { mutableStateOf<String?>("m-pi") }
+                    var chosen by remember { mutableStateOf(listOf("pi")) }
+                    Box(Modifier.width(240.dp)) {
+                        AgentMigrationTargetList(
+                            targets = targets,
+                            hostedOption = "Cloud",
+                            selected = selected,
+                            enabled = true,
+                            agentRuntime = "pi-sdk",
+                            agentName = "Atlas",
+                            usage = null,
+                            onSelect = { selected = it },
+                            runtimeFilter = chosen,
+                            runtimesAreDefault = chosen == listOf("pi"),
+                            onToggleRuntime = { rt ->
+                                chosen =
+                                    if (rt in chosen) {
+                                        if (chosen.size > 1) chosen - rt else chosen
+                                    } else {
+                                        chosen + rt
+                                    }
+                            },
+                            onResetRuntimes = { chosen = listOf("pi") },
+                            onShowAllRuntimes = { chosen = listOf("pi", "claude", "codex", "gemini", "opencode", "cursor") },
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+
+            // Public computers show "Public (no owner)" in either Your computers or Other people's computers.
+            onNodeWithTag(AgentMigrationTargetTestTags.owner("m-pi"), useUnmergedTree = true).assertTextEquals("Public (no owner)")
+            onNodeWithTag(AgentMigrationTargetTestTags.owner("m-both"), useUnmergedTree = true).assertTextEquals("Public (no owner)")
+            onNodeWithTag(AgentMigrationTargetTestTags.owner("m-sdk"), useUnmergedTree = true).assertTextEquals("Tao")
+            // Cloud stays listed because pi-sdk maps to chosen "pi".
+            onNodeWithText("Cloud").assertExists()
+
+            // Open runtime menu: only one "Pi" entry (count 3, marked "Atlas uses"), no separate "pi-sdk" row.
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("pi")).assertExists().assertTextContains("Atlas uses", substring = true)
+            onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeOption("pi-sdk")).assertCountEquals(0)
+
+            // Select 5 more runtimes -> 6 total: chip caps at 2 marks + "+4" and accessible name lists every runtime.
+            for (rt in listOf("claude", "codex", "gemini", "opencode", "cursor")) {
+                onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption(rt)).performClick()
+                waitForIdle()
+            }
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
+            waitForIdle()
+
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeMore, useUnmergedTree = true)
+                .assertIsDisplayed()
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton)
+                .assertContentDescriptionEquals("Runtime: Pi, Cursor, Claude Code, Codex CLI, Gemini CLI, and OpenCode")
+
+            // Narrow 240dp width with 2-mark "+4" chip + clear button wraps controls below search.
+            val searchBounds = onNodeWithText("Search computers", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            val controlsBounds = onNodeWithTag(AgentMigrationTargetTestTags.ControlsRow).fetchSemanticsNode().boundsInRoot
+            assertTrue(
+                controlsBounds.top >= searchBounds.bottom,
+                "Narrow toolbar should wrap controls ($controlsBounds) below search ($searchBounds)",
+            )
+
+            // Untick down to 2 runtimes (Pi + Cursor): "+N" badge disappears and accessible name updates cleanly.
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
+            waitForIdle()
+            for (rt in listOf("claude", "codex", "gemini", "opencode")) {
+                onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption(rt)).performClick()
+                waitForIdle()
+            }
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
+            waitForIdle()
+
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeMore, useUnmergedTree = true)
+                .assertDoesNotExist()
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton)
+                .assertContentDescriptionEquals("Runtime: Pi and Cursor")
         }
 }
