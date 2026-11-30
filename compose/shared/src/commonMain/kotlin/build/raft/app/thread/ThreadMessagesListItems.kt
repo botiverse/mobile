@@ -957,7 +957,7 @@ internal fun LazyListScope.threadMessageItems(
     (if (reverseLayout) threadListSegments.asReversed() else threadListSegments).forEach { segment -> segment() }
 }
 
-private const val ThreadNewerMessagesListItemKey = "thread-page:newer-messages"
-private const val ThreadReplyEmptyListItemKey = "thread-page:reply-empty"
-private const val ThreadReplyLoadingListItemKey = "thread-page:reply-loading"
+internal const val ThreadNewerMessagesListItemKey = "thread-page:newer-messages"
+internal const val ThreadReplyEmptyListItemKey = "thread-page:reply-empty"
+internal const val ThreadReplyLoadingListItemKey = "thread-page:reply-loading"
 private val ThreadShareCaptureBottomScrollPaddingHeight = 1200.dp

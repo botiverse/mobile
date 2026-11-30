@@ -92,6 +92,28 @@ internal object ThreadOpenShiftCause {
     const val Unknown = "unknown"
 }
 
+/**
+ * Bounded low-cardinality kind of the row with the largest height delta (`max_row_delta_dp`)
+ * during a `mobile.thread_open.shift` frame (`#proj-mobile:c4c0c505`).
+ *
+ * Omitted when `rows_resized == 0`; falls back to [Unknown] whenever `rows_resized > 0` and
+ * the row key cannot be resolved, so an absent `row_kind` strictly means `rows_resized == 0`.
+ * Precedence for multi-content message rows (most likely to arrive late and expand height):
+ * `artifact_card > action_card > message_card > media > file > quote_reply > system > text`.
+ */
+internal object ThreadOpenShiftRowKind {
+    const val ArtifactCard = "artifact_card"
+    const val ActionCard = "action_card"
+    const val MessageCard = "message_card"
+    const val Media = "media"
+    const val File = "file"
+    const val QuoteReply = "quote_reply"
+    const val System = "system"
+    const val Text = "text"
+    const val Chrome = "chrome"
+    const val Unknown = "unknown"
+}
+
 internal enum class ThreadOpenMilestone(val wire: String) {
     TransitionEnd("transition_end"),
     FirstFrame("first_frame"),
@@ -122,6 +144,9 @@ internal interface ThreadOpenFrameRows {
     fun offset(index: Int): Int
 
     fun size(index: Int): Int
+
+    /** Bounded [ThreadOpenShiftRowKind] for [key]; called only on shift frames with `rows_resized > 0`. */
+    fun rowKind(key: Any): String = ThreadOpenShiftRowKind.Unknown
 }
 
 /** Everything else a frame reads; one instance per recorder, refilled every frame. */
@@ -248,6 +273,7 @@ internal class ThreadOpenTraceSession(
     private val shiftPhase = arrayOfNulls<String>(ThreadOpenMaxShiftRecords)
     private val shiftRowsResized = IntArray(ThreadOpenMaxShiftRecords)
     private val shiftMaxRowDelta = FloatArray(ThreadOpenMaxShiftRecords)
+    private val shiftRowKind = arrayOfNulls<String>(ThreadOpenMaxShiftRecords)
     private val shiftPaddingDelta = FloatArray(ThreadOpenMaxShiftRecords)
     private val shiftViewportDelta = FloatArray(ThreadOpenMaxShiftRecords)
     private val shiftCause = arrayOfNulls<String>(ThreadOpenMaxShiftRecords)
@@ -344,6 +370,7 @@ internal class ThreadOpenTraceSession(
             var common = false
             var rowsResized = 0
             var maxRowDeltaPx = 0
+            var maxRowKey: Any? = null
             for (i in 0 until count) {
                 val p = indexOfPrevious(curKeys[i])
                 if (p < 0) continue
@@ -353,7 +380,10 @@ internal class ThreadOpenTraceSession(
                 val sizeDelta = abs(curSizes[i] - prevSizes[p])
                 if (sizeDelta > 0) {
                     rowsResized += 1
-                    if (sizeDelta > maxRowDeltaPx) maxRowDeltaPx = sizeDelta
+                    if (sizeDelta > maxRowDeltaPx) {
+                        maxRowDeltaPx = sizeDelta
+                        maxRowKey = curKeys[i]
+                    }
                 }
             }
             val replaced = !common
@@ -376,11 +406,18 @@ internal class ThreadOpenTraceSession(
                     }
                 val paddingDeltaDp = if (prevPadding >= 0 && padding != prevPadding) (padding - prevPadding) / density else 0f
                 val viewportDeltaDp = if (prevHeight >= 0 && height != prevHeight) (height - prevHeight) / density else 0f
+                val rowKind =
+                    if (rowsResized > 0) {
+                        maxRowKey?.let(rows::rowKind) ?: ThreadOpenShiftRowKind.Unknown
+                    } else {
+                        null
+                    }
                 recordShift(
                     t = t,
                     movedDp = movedDp,
                     rowsResized = rowsResized,
                     maxRowDeltaDp = maxRowDeltaPx / density,
+                    rowKind = rowKind,
                     paddingDeltaDp = paddingDeltaDp,
                     viewportDeltaDp = viewportDeltaDp,
                     viewportHeight = height,
@@ -423,6 +460,7 @@ internal class ThreadOpenTraceSession(
         movedDp: Float,
         rowsResized: Int,
         maxRowDeltaDp: Float,
+        rowKind: String?,
         paddingDeltaDp: Float,
         viewportDeltaDp: Float,
         viewportHeight: Int,
@@ -440,7 +478,14 @@ internal class ThreadOpenTraceSession(
             if (slot < ThreadOpenMaxShiftRecords) {
                 shiftDelta[slot] += movedDp
                 shiftRowsResized[slot] += rowsResized
-                if (maxRowDeltaDp > shiftMaxRowDelta[slot]) shiftMaxRowDelta[slot] = maxRowDeltaDp
+                if (maxRowDeltaDp > shiftMaxRowDelta[slot]) {
+                    shiftMaxRowDelta[slot] = maxRowDeltaDp
+                    if (rowsResized > 0) {
+                        shiftRowKind[slot] = rowKind ?: ThreadOpenShiftRowKind.Unknown
+                    }
+                } else if (shiftRowKind[slot] == null && rowsResized > 0) {
+                    shiftRowKind[slot] = rowKind ?: ThreadOpenShiftRowKind.Unknown
+                }
                 shiftPaddingDelta[slot] += paddingDeltaDp
                 shiftViewportDelta[slot] += viewportDeltaDp
                 if (shiftDelta[slot] > shiftMaxDp) shiftMaxDp = shiftDelta[slot]
@@ -460,6 +505,7 @@ internal class ThreadOpenTraceSession(
         shiftPhase[slot] = phase
         shiftRowsResized[slot] = rowsResized
         shiftMaxRowDelta[slot] = maxRowDeltaDp
+        shiftRowKind[slot] = if (rowsResized > 0) (rowKind ?: ThreadOpenShiftRowKind.Unknown) else null
         shiftPaddingDelta[slot] = paddingDeltaDp
         shiftViewportDelta[slot] = viewportDeltaDp
         shiftCause[slot] = cause
@@ -484,6 +530,8 @@ internal class ThreadOpenTraceSession(
     fun shiftPhaseAt(index: Int): String? = shiftPhase[index]
 
     fun shiftAttemptAt(index: Int): Int = shiftAttempt[index]
+
+    fun shiftRowKindAt(index: Int): String? = shiftRowKind.getOrNull(index)?.takeIf { index < recordedShifts }
 
     fun shiftPaddingDeltaDpAt(index: Int): Float = shiftPaddingDelta[index]
 
@@ -531,6 +579,9 @@ internal class ThreadOpenTraceSession(
             if (shiftAttempt[index] > 0) put("owner_attempt", shiftAttempt[index])
             put("rows_resized", shiftRowsResized[index])
             put("max_row_delta_dp", shiftMaxRowDelta[index].oneDecimal())
+            if (shiftRowsResized[index] > 0) {
+                put("row_kind", shiftRowKind[index] ?: ThreadOpenShiftRowKind.Unknown)
+            }
             if (shiftPaddingDelta[index] != 0f) put("padding_delta_dp", shiftPaddingDelta[index].oneDecimal())
             if (shiftViewportDelta[index] != 0f) put("viewport_delta_dp", shiftViewportDelta[index].oneDecimal())
         }

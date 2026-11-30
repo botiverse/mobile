@@ -1,13 +1,28 @@
 package build.raft.app
 
 import androidx.compose.foundation.lazy.LazyListState
+import build.raft.app.model.ResolvedInlineQuote
+import build.raft.app.thread.RaftThreadAttachmentItem
+import build.raft.app.thread.RaftThreadMessageItem
+import build.raft.app.thread.ThreadBottomScrollPaddingListItemKey
 import build.raft.app.thread.ThreadListViewport
+import build.raft.app.thread.ThreadNewerMessagesListItemKey
+import build.raft.app.thread.ThreadOlderMessagesListItemKey
 import build.raft.app.thread.ThreadOpenEnd
 import build.raft.app.thread.ThreadOpenFrameInputs
 import build.raft.app.thread.ThreadOpenFrameRows
+import build.raft.app.thread.ThreadOpenShiftCause
+import build.raft.app.thread.ThreadOpenShiftRowKind
 import build.raft.app.thread.ThreadOpenTraceSession
+import build.raft.app.thread.ThreadOriginListItemKey
+import build.raft.app.thread.ThreadReplyEmptyListItemKey
+import build.raft.app.thread.ThreadReplyLoadingListItemKey
+import build.raft.app.thread.ThreadTimelineSlice
 import build.raft.app.thread.ThreadViewportOwnerTag
+import build.raft.app.thread.classifyThreadOpenShiftMessageRowKind
 import build.raft.app.thread.key
+import build.raft.app.thread.messageListItemKey
+import build.raft.app.thread.threadOpenShiftRowKindForKey
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
@@ -15,6 +30,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ThreadOpenTraceTest {
@@ -26,6 +42,7 @@ class ThreadOpenTraceTest {
         override var viewportWidth: Int = 400,
         override var viewportHeight: Int = 800,
         override var contentPadding: Int = 0,
+        private val kinds: Map<Any, String> = emptyMap(),
     ) : ThreadOpenFrameRows {
         override val count: Int
             get() = rows.size
@@ -35,6 +52,8 @@ class ThreadOpenTraceTest {
         override fun offset(index: Int): Int = rows[index].offset
 
         override fun size(index: Int): Int = rows[index].size
+
+        override fun rowKind(key: Any): String = kinds[key] ?: ThreadOpenShiftRowKind.Unknown
     }
 
     @Test
@@ -153,15 +172,309 @@ class ThreadOpenTraceTest {
         assertEquals(2, firstAttrs["owner_attempt"])
         assertEquals(-40.0, firstAttrs["padding_delta_dp"])
         assertEquals(-20.0, firstAttrs["viewport_delta_dp"])
+        assertEquals(ThreadOpenShiftRowKind.Unknown, firstAttrs["row_kind"])
 
         val (_, events) = session.traceRecords()
         assertEquals(-40.0, events[0].attrs["padding_delta_dp"]?.jsonPrimitive?.double)
         assertEquals(-20.0, events[0].attrs["viewport_delta_dp"]?.jsonPrimitive?.double)
         assertEquals(2, events[0].attrs["owner_attempt"]?.jsonPrimitive?.int)
+        assertEquals(ThreadOpenShiftRowKind.Unknown, events[0].attrs["row_kind"]?.jsonPrimitive?.content)
 
         val secondAttrs = session.shiftAttrs(1)
         assertFalse("padding_delta_dp" in secondAttrs)
         assertFalse("viewport_delta_dp" in secondAttrs)
+        assertFalse("row_kind" in secondAttrs)
+        assertNull(session.shiftRowKindAt(1))
+    }
+
+    @Test
+    fun shiftEventsRecordLargestResizedRowKindAndPreserveLargestAcrossMergedFrames() {
+        var now = 0L
+        val session =
+            ThreadOpenTraceSession(
+                surfaceKind = "channel",
+                openKind = "latest",
+                sampleRate = 1.0,
+                recordCondition = "trace_sample",
+                viewKey = "view-row-kind",
+                nowMs = { now },
+                nowEpochMs = { 1_794_391_200_000L + now },
+                random = Random(7),
+            )
+        val inputs =
+            ThreadOpenFrameInputs().apply {
+                density = 2f
+                status = "content"
+                messageRows = 3
+                positioned = true
+            }
+        val kinds =
+            mapOf<Any, String>(
+                "m-text" to ThreadOpenShiftRowKind.Text,
+                "m-artifact" to ThreadOpenShiftRowKind.ArtifactCard,
+                "m-media" to ThreadOpenShiftRowKind.Media,
+            )
+
+        // Baseline frame.
+        session.onFrame(
+            FakeFrameRows(
+                rows =
+                    listOf(
+                        FakeRow("m-text", offset = 0, size = 100),
+                        FakeRow("m-artifact", offset = 100, size = 100),
+                        FakeRow("m-media", offset = 200, size = 100),
+                    ),
+                kinds = kinds,
+            ),
+            inputs,
+        )
+
+        // Shift 1, frame 1: text grows +20px (10dp), media grows +40px (20dp) -> media wins.
+        now = 16L
+        session.onFrame(
+            FakeFrameRows(
+                rows =
+                    listOf(
+                        FakeRow("m-text", offset = 0, size = 120),
+                        FakeRow("m-artifact", offset = 120, size = 100),
+                        FakeRow("m-media", offset = 220, size = 140),
+                    ),
+                kinds = kinds,
+            ),
+            inputs,
+        )
+
+        // Shift 1, consecutive merged frame (same cause content_mutation:row_height):
+        // artifact grows +120px (60dp) -> artifact_card overtakes media as max_row_delta_dp owner.
+        now = 32L
+        session.onFrame(
+            FakeFrameRows(
+                rows =
+                    listOf(
+                        FakeRow("m-text", offset = 0, size = 120),
+                        FakeRow("m-artifact", offset = 120, size = 220),
+                        FakeRow("m-media", offset = 340, size = 140),
+                    ),
+                kinds = kinds,
+            ),
+            inputs,
+        )
+
+        // Shift 1, third merged frame with smaller text growth (+10px = 5dp): artifact_card stays winner.
+        now = 48L
+        session.onFrame(
+            FakeFrameRows(
+                rows =
+                    listOf(
+                        FakeRow("m-text", offset = 0, size = 130),
+                        FakeRow("m-artifact", offset = 130, size = 220),
+                        FakeRow("m-media", offset = 350, size = 140),
+                    ),
+                kinds = kinds,
+            ),
+            inputs,
+        )
+
+        // Quiet frame breaks merge.
+        now = 64L
+        session.onFrame(
+            FakeFrameRows(
+                rows =
+                    listOf(
+                        FakeRow("m-text", offset = 0, size = 130),
+                        FakeRow("m-artifact", offset = 130, size = 220),
+                        FakeRow("m-media", offset = 350, size = 140),
+                    ),
+                kinds = kinds,
+            ),
+            inputs,
+        )
+
+        // Shift 2: pure scroll without row resize -> rows_resized == 0 -> row_kind omitted.
+        now = 80L
+        inputs.ownerScrollCount = 1
+        inputs.ownerTag = ThreadViewportOwnerTag.FollowLatest
+        session.onFrame(
+            FakeFrameRows(
+                rows =
+                    listOf(
+                        FakeRow("m-text", offset = -60, size = 130),
+                        FakeRow("m-artifact", offset = 70, size = 220),
+                        FakeRow("m-media", offset = 290, size = 140),
+                    ),
+                kinds = kinds,
+            ),
+            inputs,
+        )
+        session.finish(ThreadOpenEnd.Left, t = 96L)
+
+        assertEquals(2, session.recordedShifts)
+        assertEquals(ThreadOpenShiftCause.ContentRowHeight, session.shiftCauseAt(0))
+        assertEquals(ThreadOpenShiftRowKind.ArtifactCard, session.shiftRowKindAt(0))
+        val mergedAttrs = session.shiftAttrs(0)
+        assertEquals(4, mergedAttrs["rows_resized"])
+        assertEquals(60.0, mergedAttrs["max_row_delta_dp"])
+        assertEquals(ThreadOpenShiftRowKind.ArtifactCard, mergedAttrs["row_kind"])
+
+        val shiftLines = session.diagnosticsLines(uploaded = true).filter { it.startsWith("open_trace_shift ") }
+        assertEquals(2, shiftLines.size)
+        assertTrue("row_kind=artifact_card" in shiftLines[0], shiftLines[0])
+        assertFalse("row_kind=" in shiftLines[1], shiftLines[1])
+
+        val (_, events) = session.traceRecords()
+        assertEquals(ThreadOpenShiftRowKind.ArtifactCard, events[0].attrs["row_kind"]?.jsonPrimitive?.content)
+        assertFalse("row_kind" in events[1].attrs)
+        assertNull(session.shiftRowKindAt(1))
+    }
+
+    @Test
+    fun rowKindClassifierFollowsLateExpansionPrecedenceAndResolvesTimelineKeys() {
+        val appHosts = listOf("app.raft.build")
+        val artifactUrl = "https://app.raft.build/artifacts/pt_11111111-1111-4111-8111-111111111111"
+        val actionCardMeta = mapOf("actionCard.kind" to "action-card", "actionCard.type" to "channel:create")
+        val messageCardMeta = mapOf("messageCard.revision" to "2")
+        val imageAttachment = RaftThreadAttachmentItem(id = "att-img", name = "photo.png", mimeType = "image/png")
+        val pdfAttachment = RaftThreadAttachmentItem(id = "att-pdf", name = "spec.pdf", mimeType = "application/pdf")
+        val quoteMap = mapOf("0" to ResolvedInlineQuote(messageId = "q-1", shortId = "12345678", authorName = "Ada"))
+
+        fun msg(
+            id: String,
+            body: String = "hello",
+            metadata: Map<String, String> = emptyMap(),
+            attachments: List<RaftThreadAttachmentItem> = emptyList(),
+            resolvedQuotes: Map<String, ResolvedInlineQuote>? = null,
+            messageType: String = "Chat",
+            randomId: String? = null,
+        ) = RaftThreadMessageItem(
+            id = id,
+            authorId = "u-1",
+            authorName = "Ada",
+            body = body,
+            metadata = metadata,
+            attachments = attachments,
+            resolvedQuotes = resolvedQuotes,
+            messageType = messageType,
+            randomId = randomId,
+        )
+
+        // Precedence: artifact_card > action_card > message_card > media > file > quote_reply > system > text.
+        val artifactOverAll =
+            msg(
+                id = "m-artifact",
+                body = "Check $artifactUrl and https://example.com/card",
+                metadata = actionCardMeta + messageCardMeta,
+                attachments = listOf(imageAttachment, pdfAttachment),
+                resolvedQuotes = quoteMap,
+            )
+        val actionOverCard =
+            msg(
+                id = "m-action",
+                body = "Action https://example.com/card",
+                metadata = actionCardMeta + messageCardMeta,
+                attachments = listOf(imageAttachment),
+                resolvedQuotes = quoteMap,
+            )
+        val cardOverMedia =
+            msg(
+                id = "m-card",
+                body = "Card body",
+                metadata = messageCardMeta,
+                attachments = listOf(imageAttachment),
+                resolvedQuotes = quoteMap,
+            )
+        val appLinkCardOverMedia =
+            msg(
+                id = "m-applink",
+                body = "https://github.com/botiverse/mobile/pull/1",
+                attachments = listOf(imageAttachment),
+            )
+        val mediaOverFile =
+            msg(
+                id = "m-media",
+                attachments = listOf(pdfAttachment, imageAttachment),
+                resolvedQuotes = quoteMap,
+                randomId = "rnd-media",
+            )
+        val fileOverQuote =
+            msg(
+                id = "m-file",
+                attachments = listOf(pdfAttachment),
+                resolvedQuotes = quoteMap,
+            )
+        val quoteOverText =
+            msg(
+                id = "m-quote",
+                body = "> quoted text\n> msg=12345678\n\nreply",
+            )
+        val systemMsg =
+            msg(
+                id = "m-system",
+                body = "Channel created",
+                messageType = "System",
+            )
+        val plainText = msg(id = "m-text", body = "Just plain prose")
+
+        assertEquals(ThreadOpenShiftRowKind.ArtifactCard, classifyThreadOpenShiftMessageRowKind(artifactOverAll, appHosts))
+        assertEquals(ThreadOpenShiftRowKind.ActionCard, classifyThreadOpenShiftMessageRowKind(actionOverCard, appHosts))
+        assertEquals(ThreadOpenShiftRowKind.MessageCard, classifyThreadOpenShiftMessageRowKind(cardOverMedia, appHosts))
+        assertEquals(ThreadOpenShiftRowKind.MessageCard, classifyThreadOpenShiftMessageRowKind(appLinkCardOverMedia, appHosts))
+        assertEquals(ThreadOpenShiftRowKind.Media, classifyThreadOpenShiftMessageRowKind(mediaOverFile, appHosts))
+        assertEquals(ThreadOpenShiftRowKind.File, classifyThreadOpenShiftMessageRowKind(fileOverQuote, appHosts))
+        assertEquals(ThreadOpenShiftRowKind.QuoteReply, classifyThreadOpenShiftMessageRowKind(quoteOverText, appHosts))
+        assertEquals(ThreadOpenShiftRowKind.System, classifyThreadOpenShiftMessageRowKind(systemMsg, appHosts))
+        assertEquals(ThreadOpenShiftRowKind.Text, classifyThreadOpenShiftMessageRowKind(plainText, appHosts))
+
+        fun slice(origin: RaftThreadMessageItem?, messages: List<RaftThreadMessageItem>) =
+            ThreadTimelineSlice(
+                status = "content",
+                originStatus = "content",
+                messages = messages,
+                originMessage = origin,
+                focusedMessageId = null,
+                focusedMessageRequestNonce = 0,
+                canLoadMoreBefore = false,
+                canLoadMoreAfter = false,
+                olderMessagesStatus = "idle",
+                newerMessagesStatus = "idle",
+                emptyTitle = "",
+                emptyDetail = null,
+                sourceThreadId = null,
+                alignOwnMessagesRight = false,
+                compactConsecutiveMessages = false,
+                surfaceKind = "channel",
+                showMessageSaveAction = true,
+                showReactionActions = true,
+                showTaskOpenActions = true,
+                showTaskStatusActions = true,
+                canConvertMessagesToTasks = true,
+                beginningReplyCountLabel = null,
+            )
+
+        val populated = slice(origin = artifactOverAll, messages = listOf(mediaOverFile, plainText))
+        assertEquals(ThreadOpenShiftRowKind.ArtifactCard, threadOpenShiftRowKindForKey(ThreadOriginListItemKey, populated, appHosts))
+        assertEquals(
+            ThreadOpenShiftRowKind.Media,
+            threadOpenShiftRowKindForKey(mediaOverFile.messageListItemKey(), populated, appHosts),
+        )
+        assertEquals(
+            ThreadOpenShiftRowKind.Text,
+            threadOpenShiftRowKindForKey(plainText.messageListItemKey(), populated, appHosts),
+        )
+        for (chromeKey in listOf(
+            ThreadOlderMessagesListItemKey,
+            ThreadReplyEmptyListItemKey,
+            ThreadReplyLoadingListItemKey,
+            ThreadNewerMessagesListItemKey,
+            ThreadBottomScrollPaddingListItemKey,
+        )) {
+            assertEquals(ThreadOpenShiftRowKind.Chrome, threadOpenShiftRowKindForKey(chromeKey, populated, appHosts))
+        }
+        assertEquals(ThreadOpenShiftRowKind.Unknown, threadOpenShiftRowKindForKey("thread-page:missing-id", populated, appHosts))
+        assertEquals(ThreadOpenShiftRowKind.Unknown, threadOpenShiftRowKindForKey("other-key", populated, appHosts))
+
+        // Null origin message falls back to chrome (loading/error origin placeholder row).
+        val noOrigin = slice(origin = null, messages = emptyList())
+        assertEquals(ThreadOpenShiftRowKind.Chrome, threadOpenShiftRowKindForKey(ThreadOriginListItemKey, noOrigin, appHosts))
     }
 
     @Test
