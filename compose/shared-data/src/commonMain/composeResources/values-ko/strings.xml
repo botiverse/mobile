@@ -3536,7 +3536,7 @@
     <string name="settings_computers_label_runtimes">감지된 런타임</string>
     <string name="settings_computers_runtime_suffix_update_computer">&#160;(업데이트 필요)</string>
     <string name="settings_computers_runtime_usage_title">%1$s 사용량</string>
-    <string name="settings_computers_runtime_usage_private">서버 관리자와 이 컴퓨터를 연결한 사람에게만 표시돼요</string>
+    <string name="settings_computers_runtime_usage_private">서버 소유자와 관리자, 이 컴퓨터를 연결한 사람에게만 표시돼요</string>
     <string name="settings_computers_runtime_usage_health_rate_limited">모두 사용</string>
     <string name="settings_computers_runtime_usage_health_reauth_required">다시 로그인 필요</string>
     <string name="settings_computers_runtime_usage_health_unsupported">지원 안 됨</string>

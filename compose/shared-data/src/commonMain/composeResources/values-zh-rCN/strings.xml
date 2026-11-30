@@ -3539,7 +3539,7 @@
     <string name="settings_computers_label_runtimes">检测到的运行时</string>
     <string name="settings_computers_runtime_suffix_update_computer">（需要更新）</string>
     <string name="settings_computers_runtime_usage_title">%1$s 用量</string>
-    <string name="settings_computers_runtime_usage_private">仅服务器管理员和这台 Computer 的授权人可见</string>
+    <string name="settings_computers_runtime_usage_private">仅服务器所有者、管理员和这台 Computer 的授权人可见</string>
     <string name="settings_computers_runtime_usage_health_rate_limited">已用完</string>
     <string name="settings_computers_runtime_usage_health_reauth_required">需重新登录</string>
     <string name="settings_computers_runtime_usage_health_unsupported">不支持</string>

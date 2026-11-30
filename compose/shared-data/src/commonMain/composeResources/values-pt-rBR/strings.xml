@@ -3536,7 +3536,7 @@
     <string name="settings_computers_label_runtimes">Runtimes detectados</string>
     <string name="settings_computers_runtime_suffix_update_computer">&#160;(atualização necessária)</string>
     <string name="settings_computers_runtime_usage_title">Uso de %1$s</string>
-    <string name="settings_computers_runtime_usage_private">Visível para administradores do servidor e para quem vinculou este computador</string>
+    <string name="settings_computers_runtime_usage_private">Visível para proprietários e administradores do servidor e para quem vinculou este computador</string>
     <string name="settings_computers_runtime_usage_health_rate_limited">esgotado</string>
     <string name="settings_computers_runtime_usage_health_reauth_required">entre novamente</string>
     <string name="settings_computers_runtime_usage_health_unsupported">sem suporte</string>
