@@ -14,6 +14,7 @@ internal class ThreadImeFrameRecompositionProbe {
     val pageContentRecompositions: MutableMap<String, Int> = linkedMapOf()
     val messagesListRecompositions: MutableMap<String, Int> = linkedMapOf()
     val messageCardRecompositions: MutableMap<String, Int> = linkedMapOf()
+    val composerInsetEffectRecompositions: MutableMap<String, Int> = linkedMapOf()
 
     fun onAppShellSurfaceComposition() {
         appShellSurfaceRecompositions += 1
@@ -34,11 +35,17 @@ internal class ThreadImeFrameRecompositionProbe {
             (messageCardRecompositions[messageId] ?: 0) + 1
     }
 
+    fun onComposerInsetEffectComposition(threadInstanceKey: String) {
+        composerInsetEffectRecompositions[threadInstanceKey] =
+            (composerInsetEffectRecompositions[threadInstanceKey] ?: 0) + 1
+    }
+
     fun reset() {
         appShellSurfaceRecompositions = 0
         pageContentRecompositions.clear()
         messagesListRecompositions.clear()
         messageCardRecompositions.clear()
+        composerInsetEffectRecompositions.clear()
     }
 }
 

@@ -4,13 +4,16 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.thread.RaftThreadComposerPlacement
 import build.raft.app.thread.ThreadTailLayoutAnchor
 import build.raft.app.thread.ThreadTailLayoutAnchorState
+import build.raft.app.thread.raftThreadComposerCanReuseMeasureConstraints
 import build.raft.app.thread.raftThreadComposerKeptConstraints
 import build.raft.app.thread.raftThreadComposerKeptPlacement
 import build.raft.app.thread.raftThreadKeyboardInsetPx
 import build.raft.app.thread.resolveThreadTailLayoutAnchor
 import build.raft.app.thread.threadComposerBottomPadding
+import build.raft.app.thread.threadContentFitsViewport
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class RaftThreadImeLayoutTest {
@@ -163,5 +166,114 @@ class RaftThreadImeLayoutTest {
         val kept = raftThreadComposerKeptConstraints(tight, bottomPx = 250, keptPx = 160)
         assertEquals(41, kept.minHeight)
         assertEquals(160, kept.maxHeight)
+    }
+
+    @Test
+    fun composerStableMeasureConstraintsReuseAvoidsRemeasureWhileFitting() {
+        val fullSlot = androidx.compose.ui.unit.Constraints(minWidth = 393, maxWidth = 393, minHeight = 0, maxHeight = 2100)
+        val imeOpen = androidx.compose.ui.unit.Constraints(minWidth = 393, maxWidth = 393, minHeight = 0, maxHeight = 1300)
+        val landscapeTight = androidx.compose.ui.unit.Constraints(minWidth = 393, maxWidth = 393, minHeight = 0, maxHeight = 160)
+        val widerSlot = androidx.compose.ui.unit.Constraints(minWidth = 600, maxWidth = 600, minHeight = 0, maxHeight = 1300)
+
+        assertFalse(
+            raftThreadComposerCanReuseMeasureConstraints(
+                stable = null,
+                wanted = imeOpen,
+                lastMeasuredHeightPx = 150,
+                wasCapped = false,
+            )
+        )
+        assertTrue(
+            raftThreadComposerCanReuseMeasureConstraints(
+                stable = fullSlot,
+                wanted = imeOpen,
+                lastMeasuredHeightPx = 150,
+                wasCapped = false,
+            ),
+            "Composer fitting well under wanted.maxHeight reuses cached constraints across IME frames",
+        )
+        assertFalse(
+            raftThreadComposerCanReuseMeasureConstraints(
+                stable = fullSlot,
+                wanted = imeOpen,
+                lastMeasuredHeightPx = 150,
+                wasCapped = true,
+            ),
+            "A previously capped composer must re-measure with fresh constraints",
+        )
+        assertFalse(
+            raftThreadComposerCanReuseMeasureConstraints(
+                stable = fullSlot,
+                wanted = landscapeTight,
+                lastMeasuredHeightPx = 180,
+                wasCapped = false,
+            ),
+            "Composer taller than wanted.maxHeight must clamp to wanted constraints",
+        )
+        assertFalse(
+            raftThreadComposerCanReuseMeasureConstraints(
+                stable = fullSlot,
+                wanted = widerSlot,
+                lastMeasuredHeightPx = 150,
+                wasCapped = false,
+            ),
+            "Width changes must always re-measure the composer",
+        )
+        val unbounded = androidx.compose.ui.unit.Constraints(minWidth = 393, maxWidth = 393)
+        assertFalse(
+            raftThreadComposerCanReuseMeasureConstraints(
+                stable = fullSlot,
+                wanted = unbounded,
+                lastMeasuredHeightPx = 150,
+                wasCapped = false,
+            )
+        )
+        assertTrue(
+            raftThreadComposerCanReuseMeasureConstraints(
+                stable = unbounded,
+                wanted = unbounded,
+                lastMeasuredHeightPx = 150,
+                wasCapped = false,
+            )
+        )
+    }
+
+    @Test
+    fun forwardListSkipsTailPinWhenAllContentStillFitsInNextViewport() {
+        assertTrue(
+            threadContentFitsViewport(
+                viewportStartOffsetPx = -20,
+                afterContentPaddingPx = 16,
+                tailOffsetPx = 240,
+                tailSizePx = 60,
+                nextViewportPx = 400,
+            )
+        )
+        assertFalse(
+            threadContentFitsViewport(
+                viewportStartOffsetPx = -20,
+                afterContentPaddingPx = 16,
+                tailOffsetPx = 240,
+                tailSizePx = 60,
+                nextViewportPx = 335,
+            )
+        )
+        val shrink = parked.copy(nextViewportPx = 900)
+        assertEquals(
+            ThreadTailLayoutAnchor.None,
+            resolveThreadTailLayoutAnchor(shrink.copy(previousContentFitsNextViewport = true)),
+            "Viewport shrink that still fits all rows skips redundant requestScrollToItem",
+        )
+        assertEquals(
+            ThreadTailLayoutAnchor.PinTail,
+            resolveThreadTailLayoutAnchor(
+                parked.copy(
+                    nextItemCount = 11,
+                    nextLastMessageId = "m9",
+                    previousContentFitsNextViewport = true,
+                )
+            ),
+            "A new tail append still pins even when previous content fit inside the viewport",
+        )
     }
 }

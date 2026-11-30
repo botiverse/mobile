@@ -318,6 +318,16 @@ class ThreadImeFrameRecompositionTest {
                 probe.messagesListRecompositions[ReplyInstanceKey] ?: 0,
                 "Active reply ThreadMessagesListContent must not recompose across 54 IME frames",
             )
+            assertEquals(
+                0,
+                probe.composerInsetEffectRecompositions[ParentInstanceKey] ?: 0,
+                "Covered parent ThreadComposerInsetBottomAnchorEffect must not recompose across 54 IME frames",
+            )
+            assertEquals(
+                0,
+                probe.composerInsetEffectRecompositions[ReplyInstanceKey] ?: 0,
+                "Active reply ThreadComposerInsetBottomAnchorEffect must not recompose across 54 IME frames",
+            )
             val coveredParentCards = probe.messageCardRecompositions.filterKeys { it.startsWith("parent-") }
             assertEquals(
                 0,

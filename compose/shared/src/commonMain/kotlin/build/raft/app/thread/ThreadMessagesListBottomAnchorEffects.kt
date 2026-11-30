@@ -14,6 +14,7 @@ import build.raft.app.compat.json.JSONObject
 import build.raft.app.messages
 import build.raft.app.optString
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -355,8 +356,7 @@ private fun ThreadComposerInsetBottomAnchorEffect(
     focusedAnchorState: ThreadFocusedAnchorState,
 ) {
     if (!routeActive) return
-    val composerKeyboardInsetDp by liveComposerKeyboardInsetDpState
-    val measuredThreadViewportHeightDp by measuredThreadViewportHeightDpState
+    LocalThreadImeFrameRecompositionProbe.current?.onComposerInsetEffectComposition(threadInstanceKey)
     var allowBottomAutoAnchor by allowBottomAutoAnchorState
     val initialBottomAnchorReady by initialBottomAnchorReadyState
     val viewportControllerState by viewportControllerMutableState
@@ -373,26 +373,30 @@ private fun ThreadComposerInsetBottomAnchorEffect(
     val scrollInterruptedFocusedMessageAnchorIdentity by focusedAnchorState::scrollInterruptedFocusedMessageAnchorIdentity
     val focusedAnchorSessionIdentity by focusedAnchorState::focusedAnchorSessionIdentity
     val focusedAnchorStartUserScrollGeneration by focusedAnchorState::focusedAnchorStartUserScrollGeneration
+    // Observe measuredThreadViewportHeightDpState inside snapshotFlow (never in composition) so
+    // per-frame IME viewport shrinks do not recompose this scope or churn LaunchedEffect (#proj-mobile:#486).
     LaunchedEffect(
         threadInstanceKey,
         pendingComposerLayoutBottomAnchor,
-        measuredThreadViewportHeightDp,
         pendingFocusedMessageAnchorIdentityState.value,
         latestMessageLayoutKey,
         userScrollGeneration.value
     ) {
         if (!pendingComposerLayoutBottomAnchor) return@LaunchedEffect
-        val measuredViewportHeightPx =
-            with(threadDensity) { measuredThreadViewportHeightDp.dp.roundToPx() }
         // Observe Lazy layout only while a mixed epoch is pending. Ordinary
         // scroll/remeasure must not invalidate Thread composition or perturb
         // the target dispose/reinsert/draw chain that this probe measures.
         snapshotFlow {
-            listState.layoutInfo.viewportStartOffset to
+            val measuredViewportHeightPx =
+                with(threadDensity) { measuredThreadViewportHeightDpState.value.dp.roundToPx() }
+            Triple(
+                measuredViewportHeightPx,
+                listState.layoutInfo.viewportStartOffset,
                 listState.layoutInfo.viewportEndOffset
+            )
         }
             .distinctUntilChanged()
-            .first { (layoutStartPx, layoutEndPx) ->
+            .first { (measuredViewportHeightPx, layoutStartPx, layoutEndPx) ->
                 shouldAdvanceThreadComposerViewportRetry(
                     pendingLayoutChange = pendingComposerLayoutBottomAnchor,
                     measuredViewportHeightPx = measuredViewportHeightPx,
@@ -406,8 +410,6 @@ private fun ThreadComposerInsetBottomAnchorEffect(
     }
     LaunchedEffect(
         threadInstanceKey,
-        composerKeyboardInsetDp,
-        measuredThreadViewportHeightDp,
         composerLayoutViewportRetryGeneration,
         initialBottomAnchorReady,
         latestItemIndex,
@@ -423,13 +425,18 @@ private fun ThreadComposerInsetBottomAnchorEffect(
         bottomAnchorFocusedYieldElapsedMs,
         newerPageCycleActive
     ) {
+        snapshotFlow {
+            liveComposerKeyboardInsetDpState.value to measuredThreadViewportHeightDpState.value
+        }
+            .distinctUntilChanged()
+            .collectLatest { (composerKeyboardInsetDp, measuredThreadViewportHeightDp) ->
         if (newerPageCycleActive) {
             lastComposerKeyboardInsetDp = composerKeyboardInsetDp
             lastThreadViewportHeightDp = measuredThreadViewportHeightDp
             pendingComposerLayoutBottomAnchor = false
             pendingKeyboardBottomAnchor = false
             allowBottomAutoAnchor = false
-            return@LaunchedEffect
+            return@collectLatest
         }
         // task #990 kill-switch: on stop-loss platforms, the moment the
         // keyboard starts to rise an in-flight programmatic anchor is cancelled
@@ -501,7 +508,7 @@ private fun ThreadComposerInsetBottomAnchorEffect(
             lastThreadViewportHeightDp = measuredThreadViewportHeightDp
             if (pendingComposerLayoutBottomAnchor) pendingComposerLayoutBottomAnchor = false
             if (pendingKeyboardBottomAnchor) pendingKeyboardBottomAnchor = false
-            return@LaunchedEffect
+            return@collectLatest
         }
         val focusedAnchorOwnsViewport =
             focusedMessageAnchorOwnsViewport(
@@ -736,7 +743,7 @@ private fun ThreadComposerInsetBottomAnchorEffect(
             if (pendingKeyboardBottomAnchor) {
                 pendingKeyboardBottomAnchor = false
             }
-            return@LaunchedEffect
+            return@collectLatest
         }
         pendingKeyboardBottomAnchor = true
         viewportLayoutGeneration += 1L
@@ -791,7 +798,7 @@ private fun ThreadComposerInsetBottomAnchorEffect(
                     }
                 }
             )
-            return@LaunchedEffect
+            return@collectLatest
         }
         val pixelProbeSnapshot = imeTailDrawProbe.snapshot()
         val pixelProbeGeneration = pixelProbeSnapshot.generation
@@ -919,6 +926,7 @@ private fun ThreadComposerInsetBottomAnchorEffect(
                 )
             }
         )
+            }
     }
 }
 
