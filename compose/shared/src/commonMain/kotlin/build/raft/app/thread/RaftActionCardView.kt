@@ -103,8 +103,9 @@ internal data class RaftActionCardFrameState(
     val outcomeLine: String? = null,
     val blockedReason: String? = null,
     /**
-     * Addressed to someone else (web `waitingOnName`, botiverse/slock #17527): header shows
-     * neutral "Waiting on {name}", card stays open with collapse toggle, buttons disabled/stripped.
+     * Addressed to someone else (web `waitingOnName`, botiverse/slock #17527): the header shows
+     * the neutral "Waiting" and the card's last row "Waiting on {name}" where the buttons were
+     * (design B, #proj-raft-ui:#337); the card stays open with a collapse toggle, buttons disabled/stripped.
      */
     val waitingOnName: String? = null,
     val readOnly: Boolean = false,
@@ -286,7 +287,7 @@ internal fun RaftActionCardView(
                     state.status == RaftActionCardStatus.Ended -> stringResource(Res.string.thread_action_card_view_only)
                     state.status == RaftActionCardStatus.Frozen -> stringResource(Res.string.thread_action_card_frozen)
                     state.status == RaftActionCardStatus.ReconfirmRequired -> stringResource(Res.string.thread_action_card_status_reconfirm)
-                    waitingOnName != null -> stringResource(Res.string.thread_action_card_status_waiting_on, waitingOnName)
+                    waitingOnName != null -> stringResource(Res.string.thread_action_card_status_waiting)
                     viewOnly && (slim == null || state.blockedReason != null) -> stringResource(Res.string.thread_action_card_view_only)
                     else -> null
                 }
@@ -374,6 +375,8 @@ internal fun RaftActionCardView(
             onExpandedChange = if (statusText != null) ({ expanded = it }) else null,
             toggleLabel = stringResource(Res.string.thread_action_card_toggle_details),
             headerTrailing = headerTrailing,
+            // Design B (#proj-raft-ui:#337): the header says "Waiting"; whom, in full, where the buttons were.
+            waitingOn = waitingOnName?.let { stringResource(Res.string.thread_action_card_status_waiting_on, it) },
         ) {
             slim?.reason?.let { reason -> QuestionCardReason(reason = reason, context = context) }
             // Done or ended (web ActionCardSpecCard `withResultRows`): the result's rows join the body's

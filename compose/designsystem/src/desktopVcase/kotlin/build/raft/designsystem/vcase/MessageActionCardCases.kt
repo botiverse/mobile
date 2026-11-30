@@ -64,6 +64,60 @@ fun MessageActionCardStates() {
     }
 }
 
+/**
+ * A card waiting on someone else, as another reader sees it (design B, #proj-raft-ui:#337), in a
+ * 390dp phone column: the header's status is the short "Waiting", so a long title keeps its width;
+ * "Waiting on {name}" is the last row, where the buttons would be, with a long name whole.
+ */
+@VCase("ds.message-action-card.waiting-on")
+@Composable
+fun MessageActionCardWaitingOn() {
+    Column(Modifier.width(390.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Caption("Short title and name")
+        WaitingCard("Use Martin's Notion account", "Martin")
+        Caption("Long title, long name")
+        WaitingCard(
+            "qa52-c wants to use WA member's Notion account for the quarterly integration review",
+            "Maximilian Alexander Hohenzollern-Wittelsbach",
+        )
+        Caption("Folded: the header's word alone")
+        RaftMessageActionCard(
+            title = "qa52-c wants to use WA member's Notion account for the quarterly integration review",
+            icon = { RaftGlyphIcon(RaftGlyph.Lock, size = RaftMessageActionCardDefaults.HeaderGlyphSize) },
+            status = "Waiting",
+            expanded = false,
+            onExpandedChange = {},
+            toggleLabel = "Show or hide details",
+            waitingOn = "Waiting on Maximilian Alexander Hohenzollern-Wittelsbach",
+        ) {
+            WaitingProperties()
+        }
+    }
+}
+
+@Composable
+private fun WaitingCard(title: String, name: String) {
+    RaftMessageActionCard(
+        title = title,
+        icon = { RaftGlyphIcon(RaftGlyph.Lock, size = RaftMessageActionCardDefaults.HeaderGlyphSize) },
+        status = "Waiting",
+        expanded = true,
+        onExpandedChange = {},
+        toggleLabel = "Show or hide details",
+        waitingOn = "Waiting on $name",
+    ) {
+        WaitingProperties()
+    }
+}
+
+@Composable
+private fun WaitingProperties() {
+    RaftMessageActionCardProperties {
+        RaftMessageActionCardProperty("App", "Notion")
+        RaftMessageActionCardProperty("Account", "WA member's Notion")
+    }
+}
+
 /** raft-ui `MessageActionCardHeaderMeta`: a slim card's time on a line of its own under the title (web TaskHandoffCard). */
 @VCase("ds.message-action-card.header-meta")
 @Composable

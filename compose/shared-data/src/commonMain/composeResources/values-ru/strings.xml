@@ -1178,6 +1178,7 @@
     <string name="thread_action_card_status_withdrawn">Отозван</string>
     <string name="thread_action_card_status_closed">Закрыт</string>
     <string name="thread_action_card_status_declined">Отклонён</string>
+    <string name="thread_action_card_status_waiting">Ожидание</string>
     <string name="thread_action_card_status_waiting_on">Ожидается: %1$s</string>
     <string name="thread_action_card_expired_line">Срок истёк %1$s. Попросите агента отправить новый запрос.</string>
     <string name="thread_action_card_expired_line_own">Срок истёк %1$s. Отправьте новый запрос.</string>

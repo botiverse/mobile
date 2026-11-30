@@ -189,7 +189,7 @@ internal fun ThreadActionCardView(
                     card.isUnknownState -> stringResource(Res.string.thread_action_card_view_only)
                     card.isFrozen -> stringResource(Res.string.thread_action_card_frozen)
                     card.needsReconfirmation -> stringResource(Res.string.thread_action_card_status_reconfirm)
-                    waitingOnName != null -> stringResource(Res.string.thread_action_card_status_waiting_on, waitingOnName)
+                    waitingOnName != null -> stringResource(Res.string.thread_action_card_status_waiting)
                     viewOnly -> stringResource(Res.string.thread_action_card_view_only)
                     else -> null
                 },
@@ -204,6 +204,8 @@ internal fun ThreadActionCardView(
             onExpandedChange =
                 if (effectiveDone || ended || card.isFrozen || card.needsReconfirmation || waitingOnName != null || viewOnly) ({ expanded = it }) else null,
             toggleLabel = stringResource(Res.string.thread_action_card_toggle_details),
+            // Design B (#proj-raft-ui:#337): the header says "Waiting"; whom, in full, where the buttons were.
+            waitingOn = waitingOnName?.let { stringResource(Res.string.thread_action_card_status_waiting_on, it) },
         ) {
             card.actionCardNotice()?.let { notice -> RaftMessageActionCardNotice(notice) }
             if (properties.isNotEmpty()) {

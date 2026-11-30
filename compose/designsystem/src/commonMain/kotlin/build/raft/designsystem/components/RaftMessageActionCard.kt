@@ -129,6 +129,12 @@ enum class RaftMessageActionCardStatusTone(internal val color: Color) {
  * A slim card (a question card, design 2026-11) passes [showIcon] false: no icon tile, the title
  * starts at the edge. A blank [title] draws no title line (the [description] leads). [statusColor]
  * inks the status word in a theme colour (a question's green "Answered"); null keeps it muted.
+ *
+ * A card waiting on someone else (design B, #proj-raft-ui:#337): its status is the short word
+ * ("Waiting"), so the title keeps the header's width, and [waitingOn] ("Waiting on Ada") is the
+ * content's last row, where the reader's buttons would be ([RaftMessageActionCardWaitingOn]):
+ * the whole name, wrapping, never cut. The person asked sees the buttons instead and no
+ * [waitingOn]. Folded, the header's word says it.
  */
 @Composable
 fun RaftMessageActionCard(
@@ -144,6 +150,7 @@ fun RaftMessageActionCard(
     showIcon: Boolean = true,
     statusColor: Color? = null,
     headerTrailing: (@Composable () -> Unit)? = null,
+    waitingOn: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = RaftTheme.colors
@@ -178,8 +185,10 @@ fun RaftMessageActionCard(
             Column(
                 Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                content = content,
-            )
+            ) {
+                content()
+                if (waitingOn != null) RaftMessageActionCardWaitingOn(waitingOn)
+            }
         }
     }
 }
@@ -222,6 +231,8 @@ private fun RaftMessageActionCardHeader(
                 }
             }
         }
+        // Web `min-w-0 flex-1`: the title takes what the status and toggle leave; the status is
+        // `ml-auto shrink-0` (measured first, one line), so a status must stay a short word.
         Column(Modifier.weight(1f).padding(top = ((line - lineHeightOf(titleStyle)) / 2).coerceAtLeast(0.dp))) {
             if (title.isNotBlank()) RaftText(title, Modifier.semantics { heading() }, style = titleStyle, color = colors.foreground)
             if (description != null) {
@@ -621,6 +632,26 @@ fun RaftMessageActionCardScope(
             RaftText(description, style = RaftTheme.typography.footnote, color = colors.foregroundMuted)
         }
     }
+}
+
+/**
+ * The row a card waiting on someone else ends with, where the reader's buttons would be
+ * (design B, #proj-raft-ui:#337): "Waiting on AppFather" in `text-footnote` `foreground-muted`,
+ * the whole name, wrapping onto more lines rather than cutting it. [RaftMessageActionCard]
+ * draws it from its `waitingOn`.
+ */
+@Composable
+fun RaftMessageActionCardWaitingOn(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    // `pt-1` as MessageActionCardActions: the row sits where the buttons would.
+    RaftText(
+        text,
+        modifier.fillMaxWidth().padding(top = 4.dp),
+        style = RaftTheme.typography.footnote,
+        color = RaftTheme.colors.foregroundMuted,
+    )
 }
 
 /**

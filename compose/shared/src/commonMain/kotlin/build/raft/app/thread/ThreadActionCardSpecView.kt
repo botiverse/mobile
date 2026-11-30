@@ -394,7 +394,8 @@ internal fun ThreadActionCardSpecView(
             else -> null
         }
     // Web `waitingOnName` (botiverse/slock #17527): addressed to someone else (when no higher-priority
-    // block applies). Shown as neutral "Waiting on {name}" in the header while keeping the card open.
+    // block applies). The header says the neutral "Waiting", the card's last row "Waiting on {name}"
+    // (design B, #proj-raft-ui:#337), and the card stays open.
     val waitingOnName =
         when {
             effectiveDone || effectiveCard.hasEnded -> null

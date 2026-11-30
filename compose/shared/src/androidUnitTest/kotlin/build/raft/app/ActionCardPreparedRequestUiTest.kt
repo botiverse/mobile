@@ -213,7 +213,9 @@ class ActionCardPreparedRequestUiTest {
                     }
                 }
             }
-            // Header names Ada Lovelace neutrally, card stays open by default, no duplicate subtitle, Decide stripped (#17527).
+            // "Waiting" in the header, "Waiting on Ada Lovelace" where Decide was (design B, #proj-raft-ui:#337);
+            // the card stays open by default, no duplicate subtitle, Decide stripped (#17527).
+            onNodeWithText("Waiting", useUnmergedTree = true).assertExists()
             onNodeWithText("Waiting on Ada Lovelace", useUnmergedTree = true).assertExists()
             onAllNodesWithText("View only", useUnmergedTree = true).assertCountEquals(0)
             onAllNodesWithText("Waiting for Ada Lovelace to confirm.", useUnmergedTree = true).assertCountEquals(0)
