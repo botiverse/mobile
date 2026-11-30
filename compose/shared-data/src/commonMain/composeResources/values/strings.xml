@@ -1594,6 +1594,8 @@
     <string name="activity_to_answer_ended_closed_by">Closed by %1$s</string>
     <string name="activity_to_answer_ended_closed">Closed</string>
     <string name="activity_to_answer_ended_other">No longer waiting</string>
+    <string name="activity_to_answer_menu_open">Open</string>
+    <string name="activity_to_answer_menu_close_card">Close card</string>
     <string name="activity_to_answer_empty_title">No cards are waiting on you</string>
     <string name="activity_to_answer_empty_description">When an agent asks you something, needs your OK or requests access, the card shows here, and leaves once it is answered.</string>
     <string name="activity_filter_pinned">Pinned</string>

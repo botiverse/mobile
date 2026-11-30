@@ -1593,6 +1593,8 @@
     <string name="activity_to_answer_ended_closed_by">Cerrada por %1$s</string>
     <string name="activity_to_answer_ended_closed">Cerrada</string>
     <string name="activity_to_answer_ended_other">Ya no espera</string>
+    <string name="activity_to_answer_menu_open">Abrir</string>
+    <string name="activity_to_answer_menu_close_card">Cerrar tarjeta</string>
     <string name="activity_to_answer_empty_title">Nada te espera</string>
     <string name="activity_to_answer_empty_description">Cuando un agente te pregunta algo, necesita tu visto bueno o pide acceso, la tarjeta aparece aquí y se va en cuanto se responde.</string>
     <string name="activity_filter_pinned">Fijadas</string>

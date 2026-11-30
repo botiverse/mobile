@@ -1,7 +1,11 @@
 package build.raft.app.data
 
 import build.raft.app.ConversationOpenResolution
+import build.raft.app.TO_ANSWER_MENU_ACTION_CLOSE_CARD
+import build.raft.app.TO_ANSWER_MENU_ACTION_COPY_LINK
+import build.raft.app.TO_ANSWER_MENU_ACTION_OPEN
 import build.raft.app.ToAnswerPluralCategory
+import build.raft.app.canCloseToAnswerItem
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MessageId
@@ -10,7 +14,9 @@ import build.raft.app.model.ToAnswerChangeKind
 import build.raft.app.model.ToAnswerChanged
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.toAnswerDaysLeft
+import build.raft.app.toAnswerMessagePermalink
 import build.raft.app.toAnswerPluralCategory
+import build.raft.app.toAnswerRowMenuActionIds
 import build.raft.app.toHomeMessageOpenRequest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -539,5 +545,135 @@ class ToAnswerStoreTest {
         assertEquals(ConversationKind.Task, taskReq.conversationIdentity.kind)
         assertEquals(ChannelId("task-conv-1"), taskReq.conversationIdentity.channelId)
         assertEquals("m-task", taskReq.anchorMessageId)
+    }
+
+    @Test
+    fun endRowMarksLocallyClosedDropsCountAndRemovesAfterLinger() = runTest {
+        val api = FakeToAnswerApi()
+        api.enqueue(ToAnswerListResponse(items = listOf(item("m1"), item("m2")), count = 2))
+        val store =
+            SharedToAnswerStore(
+                api = api,
+                scope = this,
+                nowEpochMillis = { baseNowMs + testScheduler.currentTime },
+            )
+
+        store.loadNow("srv-1")
+        store.endRow("m1", ToAnswerEnded(state = "closed"))
+        assertEquals(mapOf("m1" to ToAnswerEnded(state = "closed")), store.state.value.ended)
+        assertEquals(1, store.state.value.count)
+        assertEquals(2, store.state.value.items.size, "row lingers so it fades out cleanly")
+
+        // A later realtime event for the same row is ignored (whichever arrived first wins).
+        store.onToAnswerChanged(
+            "srv-1",
+            ToAnswerChanged(ServerId("srv-1"), MessageId("m1"), ToAnswerChangeKind.Ended, state = "closed", byName = "Ada"),
+        )
+        assertEquals(1, store.state.value.count)
+
+        advanceTimeBy(TO_ANSWER_ENDED_LINGER_MS)
+        runCurrent()
+        assertEquals(listOf("m2"), store.state.value.items.map { it.messageId })
+        assertTrue(store.state.value.ended.isEmpty())
+    }
+
+    @Test
+    fun toAnswerRowMenuEligibilityAndPermalinksMatchWebContract() {
+        val question = item("11111111-1111-4111-8111-111111111111", kind = ToAnswerCardKind.Question)
+        val confirm = item("22222222-2222-4222-8222-222222222222", kind = ToAnswerCardKind.Confirm)
+        val request = item("33333333-3333-4333-8333-333333333333", kind = ToAnswerCardKind.Request)
+
+        assertTrue(canCloseToAnswerItem(question))
+        assertTrue(canCloseToAnswerItem(confirm))
+        assertFalse(canCloseToAnswerItem(request))
+
+        assertEquals(
+            listOf(TO_ANSWER_MENU_ACTION_OPEN, TO_ANSWER_MENU_ACTION_COPY_LINK, TO_ANSWER_MENU_ACTION_CLOSE_CARD),
+            toAnswerRowMenuActionIds(question, ended = null, closeWaiting = false, closing = false, hasCopyLink = true, hasCloseCard = true),
+        )
+        assertEquals(
+            listOf(TO_ANSWER_MENU_ACTION_OPEN, TO_ANSWER_MENU_ACTION_COPY_LINK),
+            toAnswerRowMenuActionIds(request, ended = null, closeWaiting = false, closing = false, hasCopyLink = true, hasCloseCard = true),
+        )
+        // Already ended, waiting for Undo, or closing hides Close card.
+        assertEquals(
+            listOf(TO_ANSWER_MENU_ACTION_OPEN, TO_ANSWER_MENU_ACTION_COPY_LINK),
+            toAnswerRowMenuActionIds(question, ended = ToAnswerEnded("closed"), closeWaiting = false, closing = false, hasCopyLink = true, hasCloseCard = true),
+        )
+        assertEquals(
+            listOf(TO_ANSWER_MENU_ACTION_OPEN, TO_ANSWER_MENU_ACTION_COPY_LINK),
+            toAnswerRowMenuActionIds(question, ended = null, closeWaiting = true, closing = false, hasCopyLink = true, hasCloseCard = true),
+        )
+        assertEquals(
+            listOf(TO_ANSWER_MENU_ACTION_OPEN, TO_ANSWER_MENU_ACTION_COPY_LINK),
+            toAnswerRowMenuActionIds(question, ended = null, closeWaiting = false, closing = true, hasCopyLink = true, hasCloseCard = true),
+        )
+
+        val chanId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val dmId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val threadId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val parentMsgId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        val taskConvId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+
+        val chanItem =
+            question.copy(conversation = ToAnswerConversation(id = chanId, type = "channel", name = "proj-mobile"))
+        assertEquals(
+            "https://app.raft.build/s/acme/channel/$chanId?msg=${question.messageId}",
+            toAnswerMessagePermalink("acme", chanItem, "https://app.raft.build"),
+        )
+
+        val dmItem =
+            question.copy(conversation = ToAnswerConversation(id = dmId, type = "dm", name = "ava"))
+        assertEquals(
+            "https://app.raft.build/s/acme/dm/$dmId?msg=${question.messageId}",
+            toAnswerMessagePermalink("acme", dmItem, "https://app.raft.build"),
+        )
+
+        val threadInChannel =
+            question.copy(
+                conversation =
+                    ToAnswerConversation(
+                        id = threadId,
+                        type = "thread",
+                        name = "thread-1",
+                        parent = ToAnswerConversationParent(id = chanId, type = "channel", name = "wg"),
+                        parentMessageId = parentMsgId,
+                    ),
+            )
+        assertEquals(
+            "https://app.raft.build/s/acme/channel/$chanId?msg=${question.messageId}&thread=$chanId%3A$parentMsgId",
+            toAnswerMessagePermalink("acme", threadInChannel, "https://app.raft.build"),
+        )
+
+        val threadInDm =
+            question.copy(
+                conversation =
+                    ToAnswerConversation(
+                        id = threadId,
+                        type = "thread",
+                        name = "thread-2",
+                        parent = ToAnswerConversationParent(id = dmId, type = "dm", name = "ava"),
+                        parentMessageId = parentMsgId,
+                    ),
+            )
+        assertEquals(
+            "https://app.raft.build/s/acme/dm/$dmId?msg=${question.messageId}&thread=$dmId%3A$parentMsgId",
+            toAnswerMessagePermalink("acme", threadInDm, "https://app.raft.build"),
+        )
+
+        val taskItem =
+            question.copy(
+                conversation =
+                    ToAnswerConversation(
+                        id = taskConvId,
+                        type = "task",
+                        name = "task-1",
+                        parent = ToAnswerConversationParent(id = chanId, type = "channel", name = "triage"),
+                    ),
+            )
+        assertEquals(
+            "https://app.raft.build/s/acme/channel/$taskConvId?msg=${question.messageId}",
+            toAnswerMessagePermalink("acme", taskItem, "https://app.raft.build"),
+        )
     }
 }

@@ -15,6 +15,7 @@ import build.raft.app.shell.RaftAppShellScope
 import build.raft.app.shell.rememberRaftAppShellScope
 import build.raft.app.shell.rememberRaftWebPageOpener
 import build.raft.app.thread.SharedThreadDataSource
+import build.raft.app.thread.currentServerSlug
 import build.raft.app.thread.dispatch
 import build.raft.app.thread.formatTimestampLabel
 import build.raft.app.thread.icon
@@ -43,7 +44,12 @@ import build.raft.app.data.ActivityUpdateTrackingState
 import build.raft.app.data.InboxFilter
 import build.raft.app.data.InboxItem
 import build.raft.app.data.RaftReadToggleNotice
+import build.raft.app.data.ActionCardCloseOutcome
+import build.raft.app.data.DataResult
+import build.raft.app.data.RaftIntegrationsActionsPushApiClient
+import build.raft.app.data.RaftIntegrationsActionsPushNetworkApi
 import build.raft.app.data.SharedToAnswerState
+import build.raft.app.data.ToAnswerEnded
 import build.raft.app.data.ToAnswerItem
 import build.raft.app.data.ToAnswerStatus
 import build.raft.app.data.shownActivityFilterChoice
@@ -205,6 +211,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import build.raft.app.data.RaftAgentLounges
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.runningFold
@@ -757,6 +764,62 @@ internal fun SharedHomeActivityScreen(
             }
         }
     }
+    val toAnswerActionsApi =
+        remember(networkClient) {
+            RaftIntegrationsActionsPushApiClient(RaftIntegrationsActionsPushNetworkApi(networkClient))
+        }
+    val closingToAnswerIdsFlow = remember(activitySummaryServerId) { MutableStateFlow<Set<String>>(emptySet()) }
+    val closingToAnswerIds by closingToAnswerIdsFlow.collectAsState()
+    val copyLinkCopiedMessage = stringResource(Res.string.artifacts_menu_link_copied)
+    val copyLinkFailedMessage = stringResource(Res.string.thread_error_copy_link)
+    val closeCardFailedMessage = stringResource(Res.string.thread_action_card_execute_failed)
+    val copyToAnswerLink: (ToAnswerItem) -> Unit = { item ->
+        val slug =
+            state.snapshot?.server?.slug?.takeIf { it.isNotBlank() }
+                ?: authStore.readSession()?.currentServerSlug()
+        val webBaseUrl = sharedStores.apiEnvironmentStore.current().webUrl
+        val permalink = toAnswerMessagePermalink(slug, item, webBaseUrl)
+        if (permalink != null) {
+            bridge.copyToPasteboard(permalink)
+            bridge.toast(copyLinkCopiedMessage)
+        } else {
+            bridge.toast(copyLinkFailedMessage)
+        }
+    }
+    val closeToAnswerCard: (ToAnswerItem) -> Unit = { item ->
+        val messageId = item.messageId
+        if (messageId !in sharedStores.toAnswerStore.state.value.ended && messageId !in closingToAnswerIdsFlow.value) {
+            closingToAnswerIdsFlow.update { it + messageId }
+            sharedStores.threadSendScope.launch {
+                try {
+                    when (val result = toAnswerActionsApi.closeQuestionActionCard(MessageId(messageId))) {
+                        is DataResult.Content ->
+                            when (val outcome = result.data) {
+                                is ActionCardCloseOutcome.Closed ->
+                                    sharedStores.toAnswerStore.endRow(messageId, ToAnswerEnded(state = "closed"))
+                                is ActionCardCloseOutcome.AlreadyExecuted ->
+                                    sharedStores.toAnswerStore.endRow(
+                                        messageId,
+                                        ToAnswerEnded(state = "executed", byName = outcome.card?.executedByUserName),
+                                    )
+                            }
+                        is DataResult.NoPermission ->
+                            bridge.toast(result.blocker.serverMessage?.takeIf { it.isNotBlank() } ?: closeCardFailedMessage)
+                        is DataResult.Error ->
+                            bridge.toast(result.error.serverMessage?.takeIf { it.isNotBlank() } ?: closeCardFailedMessage)
+                        is DataResult.Empty ->
+                            bridge.toast(closeCardFailedMessage)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    bridge.toast(closeCardFailedMessage)
+                } finally {
+                    closingToAnswerIdsFlow.update { it - messageId }
+                }
+            }
+        }
+    }
     val toAnswerUiState =
         if (toAnswerEnabled) {
             val serverId = activitySummaryServerId.value
@@ -767,6 +830,7 @@ internal fun SharedHomeActivityScreen(
                 selected = showingToAnswer,
                 state = serverToAnswerState,
                 pullRefreshing = toAnswerPullRefreshing,
+                closingMessageIds = closingToAnswerIds,
                 onSelect = {
                     if (activityStore.state.value.selectedFilter != InboxFilter.All) {
                         activityStore.dispatch(SharedActivityIntent.SetFilter(InboxFilter.All))
@@ -795,6 +859,8 @@ internal fun SharedHomeActivityScreen(
                     }
                 },
                 onOpenItem = openToAnswerItem,
+                onCopyLink = copyToAnswerLink,
+                onCloseCard = closeToAnswerCard,
             )
         } else {
             ActivityToAnswerUiState.Disabled
@@ -1422,6 +1488,9 @@ private fun SharedActivityPanelContent(
                     onRetry = toAnswerUiState.onRetry,
                     onPullRefresh = toAnswerUiState.onPullRefresh,
                     modifier = Modifier.fillMaxSize(),
+                    onCopyLink = toAnswerUiState.onCopyLink,
+                    onCloseCard = toAnswerUiState.onCloseCard,
+                    closingMessageIds = toAnswerUiState.closingMessageIds,
                 )
             } else {
                 key(state.selectedFilter) {

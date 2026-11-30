@@ -355,6 +355,18 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
         lingerJobs.clear()
     }
 
+    /**
+     * Ends a row this person closed themselves (from its row menu, botiverse/slock #17668), as a
+     * `to-answer:changed` event would: says how, fades, then leaves. Whichever arrives first
+     * (this or the realtime event) wins.
+     */
+    fun endRow(messageId: String, how: ToAnswerEnded) {
+        val cleanId = messageId.trim().takeIf { it.isNotEmpty() } ?: return
+        synchronized(lock) {
+            endRowLocked(cleanId, how)
+        }
+    }
+
     /** Marks [messageId] ended, drops live count at once, and removes the row after [TO_ANSWER_ENDED_LINGER_MS]. */
     private fun endRowLocked(messageId: String, how: ToAnswerEnded) {
         val current = _state.value

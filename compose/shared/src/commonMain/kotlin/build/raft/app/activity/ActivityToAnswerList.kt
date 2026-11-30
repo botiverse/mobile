@@ -5,6 +5,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,10 +30,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,14 +47,31 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import build.raft.app.components.RaftPullToRefreshBox
+import build.raft.app.data.RaftActivityAction
+import build.raft.app.data.RaftActivityActionSurface
+import build.raft.app.data.RaftProductEvents
 import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.SharedToAnswerState
 import build.raft.app.data.ToAnswerAddressee
@@ -66,6 +89,9 @@ import build.raft.app.model.MillisPerDay
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.resources.*
+import build.raft.app.thread.QUESTION_SUBMIT_UNDO_MS
+import build.raft.app.thread.RaftMessageLink
+import build.raft.app.thread.buildRaftMessageLink
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftBadgeVariant
@@ -80,15 +106,21 @@ import build.raft.designsystem.components.RaftEmptyState
 import build.raft.designsystem.components.RaftEmptyStateDefaults
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftInboxItemLeading
-import build.raft.designsystem.components.raftClickable
+import build.raft.designsystem.components.raftPointerHover
 import build.raft.designsystem.components.raftPointerHoverPosition
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
+import build.raft.designsystem.components.raftStateOverlay
+import build.raft.designsystem.components.rememberRaftStateOverlay
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
 import kotlin.time.Clock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /*
  * Activity's "To answer" list (botiverse/slock #17252 / #17261, #triage:#654 phase 2 placement A,
@@ -101,6 +133,12 @@ internal val ActivityToAnswerFilterIcon: RaftLucideIconName = RaftLucideIconName
 
 private val ToAnswerLeadingAvatar: Dp = 35.dp
 
+internal const val TO_ANSWER_MENU_ACTION_OPEN = "open"
+internal const val TO_ANSWER_MENU_ACTION_COPY_LINK = "copy-link"
+internal const val TO_ANSWER_MENU_ACTION_CLOSE_CARD = "close-card"
+internal const val TO_ANSWER_CLOSING_ROW_TAG = "to-answer-closing"
+internal const val TO_ANSWER_CLOSING_UNDO_TAG = "to-answer-closing-undo"
+
 /** UI wiring passed into [SharedActivityPanelContent] for Activity's "To answer" filter choice. */
 @Immutable
 internal data class ActivityToAnswerUiState(
@@ -108,16 +146,174 @@ internal data class ActivityToAnswerUiState(
     val selected: Boolean = false,
     val state: SharedToAnswerState = SharedToAnswerState(),
     val pullRefreshing: Boolean = false,
+    val closingMessageIds: Set<String> = emptySet(),
     val onSelect: () -> Unit = {},
     val onRetry: () -> Unit = {},
     val onPullRefresh: () -> Unit = {},
     val onOpenItem: (ToAnswerItem) -> Unit = {},
+    val onCopyLink: ((ToAnswerItem) -> Unit)? = null,
+    val onCloseCard: ((ToAnswerItem) -> Unit)? = null,
 ) {
     val showing: Boolean get() = enabled && selected
     val count: Int get() = if (enabled) state.count else 0
 
     companion object {
         val Disabled = ActivityToAnswerUiState()
+    }
+}
+
+/**
+ * Whether the viewer may close the card from its "To answer" row menu (web `canCloseToAnswerItem`,
+ * botiverse/slock #17668): every listed card is open and answerable by the reader, and only
+ * `question:ask` cards (`Question` and `Confirm`) support answerer close — never `Request` cards.
+ * The server checks permission again on `POST /api/actions/:messageId/close`.
+ */
+internal fun canCloseToAnswerItem(item: ToAnswerItem): Boolean =
+    item.kind == ToAnswerCardKind.Question || item.kind == ToAnswerCardKind.Confirm
+
+/**
+ * Builds the card's message permalink, matching web `toAnswerMessageLink` (botiverse/slock #17668)
+ * and a message's Copy link: a thread reply links to its parent channel/DM with the thread open,
+ * and a channel, DM, or task conversation links directly to that conversation at `messageId`.
+ */
+internal fun toAnswerMessagePermalink(
+    serverSlug: String?,
+    item: ToAnswerItem,
+    webBaseUrl: String? = null,
+): String? {
+    val cleanSlug = serverSlug?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val conv = item.conversation
+    val parent = conv.parent
+    val parentMessageId = conv.parentMessageId?.trim()?.takeIf { it.isNotEmpty() }
+    val link =
+        if (conv.type.equals("thread", ignoreCase = true) && parent != null && parentMessageId != null) {
+            RaftMessageLink(
+                serverSlug = cleanSlug,
+                routeKind = if (parent.type.equals("dm", ignoreCase = true)) ConversationKind.DirectMessage else ConversationKind.Channel,
+                channelId = parent.id,
+                messageId = item.messageId,
+                threadParentMessageId = parentMessageId,
+            )
+        } else {
+            RaftMessageLink(
+                serverSlug = cleanSlug,
+                routeKind = if (conv.type.equals("dm", ignoreCase = true)) ConversationKind.DirectMessage else ConversationKind.Channel,
+                channelId = conv.id,
+                messageId = item.messageId,
+            )
+        }
+    return buildRaftMessageLink(link, webUrl = webBaseUrl)
+}
+
+/** Ordered action ids offered by a "To answer" row's long-press / right-click menu (`slock#17668`). */
+internal fun toAnswerRowMenuActionIds(
+    item: ToAnswerItem,
+    ended: ToAnswerEnded?,
+    closeWaiting: Boolean,
+    closing: Boolean,
+    hasCopyLink: Boolean,
+    hasCloseCard: Boolean,
+): List<String> =
+    buildList {
+        add(TO_ANSWER_MENU_ACTION_OPEN)
+        if (hasCopyLink) add(TO_ANSWER_MENU_ACTION_COPY_LINK)
+        if (hasCloseCard && canCloseToAnswerItem(item) && ended == null && !closeWaiting && !closing) {
+            add(TO_ANSWER_MENU_ACTION_CLOSE_CARD)
+        }
+    }
+
+internal fun toAnswerRowMenuItems(
+    actionIds: List<String>,
+    labelForAction: (String) -> String,
+): List<RaftBaseMenuItem> =
+    actionIds.map { actionId ->
+        RaftBaseMenuItem(
+            id = actionId,
+            label = labelForAction(actionId),
+            icon =
+                when (actionId) {
+                    TO_ANSWER_MENU_ACTION_OPEN -> RaftLucideIconName.MessageSquare
+                    TO_ANSWER_MENU_ACTION_COPY_LINK -> RaftLucideIconName.Link
+                    TO_ANSWER_MENU_ACTION_CLOSE_CARD -> RaftLucideIconName.X
+                    else -> null
+                },
+            dividerBefore = actionId == TO_ANSWER_MENU_ACTION_CLOSE_CARD,
+        )
+    }
+
+@Composable
+private fun toAnswerRowActionLabel(actionId: String): String =
+    when (actionId) {
+        TO_ANSWER_MENU_ACTION_OPEN -> stringResource(Res.string.activity_to_answer_menu_open)
+        TO_ANSWER_MENU_ACTION_COPY_LINK -> stringResource(Res.string.thread_action_copy_link)
+        TO_ANSWER_MENU_ACTION_CLOSE_CARD -> stringResource(Res.string.activity_to_answer_menu_close_card)
+        else -> ""
+    }
+
+/**
+ * Holds pending Undo waits for "Close card" actions started from "To answer" row menus
+ * (web `useToAnswerRowClose`, botiverse/slock #17668): waits [delayMillis] (`QUESTION_SUBMIT_UNDO_MS`)
+ * before invoking [onCommit], cancels cleanly on Undo or remote end, and flushes immediately on
+ * lifecycle stop or list disposal.
+ */
+private class ToAnswerPendingCloseController(
+    private val scope: CoroutineScope,
+    private val isEnded: (String) -> Boolean,
+    private val onCommit: (ToAnswerItem) -> Unit,
+    private val delayMillis: Long = QUESTION_SUBMIT_UNDO_MS,
+) {
+    private val pending = mutableMapOf<String, Pair<ToAnswerItem, Job>>()
+    var waitingIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    fun start(item: ToAnswerItem) {
+        val id = item.messageId
+        if (id in pending || isEnded(id)) return
+        val job =
+            scope.launch {
+                delay(delayMillis)
+                commit(id)
+            }
+        pending[id] = item to job
+        waitingIds = pending.keys.toSet()
+    }
+
+    fun undo(messageId: String) {
+        val entry = pending.remove(messageId) ?: return
+        entry.second.cancel()
+        waitingIds = pending.keys.toSet()
+    }
+
+    fun cancelEnded(endedIds: Set<String>) {
+        if (pending.isEmpty()) return
+        var changed = false
+        for (id in endedIds) {
+            val entry = pending.remove(id) ?: continue
+            entry.second.cancel()
+            changed = true
+        }
+        if (changed) waitingIds = pending.keys.toSet()
+    }
+
+    fun flushAll() {
+        if (pending.isEmpty()) return
+        val entries = pending.entries.toList()
+        pending.clear()
+        waitingIds = emptySet()
+        for ((id, pair) in entries) {
+            pair.second.cancel()
+            if (!isEnded(id)) {
+                onCommit(pair.first)
+            }
+        }
+    }
+
+    private fun commit(messageId: String) {
+        val entry = pending.remove(messageId) ?: return
+        waitingIds = pending.keys.toSet()
+        if (!isEnded(messageId)) {
+            onCommit(entry.first)
+        }
     }
 }
 
@@ -315,9 +511,62 @@ internal fun ActivityToAnswerList(
     onRetry: () -> Unit,
     onPullRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    onCopyLink: ((ToAnswerItem) -> Unit)? = null,
+    onCloseCard: ((ToAnswerItem) -> Unit)? = null,
+    closingMessageIds: Set<String> = emptySet(),
 ) {
     val layout = activityRowLayout
     val edge = activityColumnMargin(RaftTheme.scale, RaftTheme.pointerInput)
+    val undoScope = rememberCoroutineScope()
+    val latestEnded by rememberUpdatedState(state.ended)
+    val latestOnOpenItem by rememberUpdatedState(onOpenItem)
+    val latestOnCopyLink by rememberUpdatedState(onCopyLink)
+    val latestOnCloseCard by rememberUpdatedState(onCloseCard)
+    val closeController =
+        remember(state.serverId) {
+            ToAnswerPendingCloseController(
+                scope = undoScope,
+                isEnded = { id -> id in latestEnded },
+                onCommit = { item -> latestOnCloseCard?.invoke(item) },
+            )
+        }
+    LaunchedEffect(state.ended) {
+        closeController.cancelEnded(state.ended.keys)
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(closeController, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) closeController.flushAll() }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            closeController.flushAll()
+        }
+    }
+    var activeMenuMessageId by remember(state.serverId) { mutableStateOf<String?>(null) }
+    var menuAnchor by remember(state.serverId) { mutableStateOf<RaftPopoverAnchor?>(null) }
+    val activeMenuItem = activeMenuMessageId?.let { id -> state.items.firstOrNull { it.messageId == id } }
+    LaunchedEffect(activeMenuMessageId, activeMenuItem) {
+        if (activeMenuMessageId != null && activeMenuItem == null) {
+            activeMenuMessageId = null
+            menuAnchor = null
+        }
+    }
+    fun runRowAction(item: ToAnswerItem, actionId: String) {
+        when (actionId) {
+            TO_ANSWER_MENU_ACTION_OPEN -> latestOnOpenItem(item)
+            TO_ANSWER_MENU_ACTION_COPY_LINK -> latestOnCopyLink?.invoke(item)
+            TO_ANSWER_MENU_ACTION_CLOSE_CARD -> {
+                if (latestOnCloseCard != null && canCloseToAnswerItem(item) && item.messageId !in latestEnded) {
+                    closeController.start(item)
+                }
+            }
+        }
+    }
+    fun openRowMenu(item: ToAnswerItem, anchor: RaftPopoverAnchor) {
+        RaftProductEvents.activityActionSelected(RaftActivityAction.OpenMenu, RaftActivityActionSurface.RowMenu)
+        activeMenuMessageId = item.messageId
+        menuAnchor = anchor
+    }
     val initialLoading = state.items.isEmpty() && (state.status == ToAnswerStatus.Loading || state.status == ToAnswerStatus.Idle)
     if (initialLoading) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -389,47 +638,96 @@ internal fun ActivityToAnswerList(
     }
     val displayLocale = rememberActionCardDisplayLocale()
     val listBackground = RaftColor.SurfaceWhite
-    RaftPullToRefreshBox(
-        isRefreshing = pullRefreshing,
-        onRefresh = onPullRefresh,
-        modifier = modifier.fillMaxSize(),
-        enabled = !initialLoading,
-    ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().testTag("to-answer-list"),
-            contentPadding = PaddingValues(top = layout.listTop, bottom = bottomContentPadding),
-            verticalArrangement = Arrangement.spacedBy(layout.rowGap),
+    val waitingCloseIds = closeController.waitingIds
+    Box(modifier = modifier.fillMaxSize()) {
+        RaftPullToRefreshBox(
+            isRefreshing = pullRefreshing,
+            onRefresh = onPullRefresh,
+            modifier = Modifier.fillMaxSize(),
+            enabled = !initialLoading,
         ) {
-            dayGroups.forEachIndexed { groupIndex, group ->
-                val label = group.label
-                if (label != null) {
-                    stickyHeader(key = "to_answer_${group.key}", contentType = "to_answer_day_heading") {
-                        ActivityDayHeading(
-                            label = label,
-                            first = groupIndex == 0,
-                            background = listBackground,
-                            modifier = Modifier.testTag("inbox-day-heading"),
-                            horizontalPadding = layout.contentEdge,
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().testTag("to-answer-list"),
+                contentPadding = PaddingValues(top = layout.listTop, bottom = bottomContentPadding),
+                verticalArrangement = Arrangement.spacedBy(layout.rowGap),
+            ) {
+                dayGroups.forEachIndexed { groupIndex, group ->
+                    val label = group.label
+                    if (label != null) {
+                        stickyHeader(key = "to_answer_${group.key}", contentType = "to_answer_day_heading") {
+                            ActivityDayHeading(
+                                label = label,
+                                first = groupIndex == 0,
+                                background = listBackground,
+                                modifier = Modifier.testTag("inbox-day-heading"),
+                                horizontalPadding = layout.contentEdge,
+                            )
+                        }
+                    }
+                    items(
+                        items = group.rows,
+                        key = { row -> "to_answer:${row.messageId}" },
+                        contentType = { "to_answer_row" },
+                    ) { item ->
+                        val rowEnded = state.ended[item.messageId]
+                        val rowCloseWaiting = item.messageId in waitingCloseIds
+                        val rowClosing = item.messageId in closingMessageIds
+                        val rowActionIds =
+                            toAnswerRowMenuActionIds(
+                                item = item,
+                                ended = rowEnded,
+                                closeWaiting = rowCloseWaiting,
+                                closing = rowClosing,
+                                hasCopyLink = onCopyLink != null,
+                                hasCloseCard = onCloseCard != null,
+                            )
+                        ActivityToAnswerRow(
+                            item = item,
+                            ended = rowEnded,
+                            timeContext = timeContext,
+                            nowEpochMillis = nowEpochMillis,
+                            displayLocale = displayLocale,
+                            layout = layout,
+                            onOpen = onOpenItem,
+                            menuOpen = activeMenuMessageId == item.messageId,
+                            captureMenuAnchor = !listState.isScrollInProgress,
+                            closeWaiting = rowCloseWaiting,
+                            accessibilityActionIds = rowActionIds,
+                            onOpenMenu = { anchor -> openRowMenu(item, anchor) },
+                            onAccessibilityAction = { actionId -> runRowAction(item, actionId) },
+                            onUndoClose = { closeController.undo(item.messageId) },
                         )
                     }
                 }
-                items(
-                    items = group.rows,
-                    key = { row -> "to_answer:${row.messageId}" },
-                    contentType = { "to_answer_row" },
-                ) { item ->
-                    ActivityToAnswerRow(
-                        item = item,
-                        ended = state.ended[item.messageId],
-                        timeContext = timeContext,
-                        nowEpochMillis = nowEpochMillis,
-                        displayLocale = displayLocale,
-                        layout = layout,
-                        onOpen = onOpenItem,
-                    )
-                }
             }
+        }
+        activeMenuItem?.let { item ->
+            val resolvedAnchor = menuAnchor ?: return@let
+            val actionIds =
+                toAnswerRowMenuActionIds(
+                    item = item,
+                    ended = state.ended[item.messageId],
+                    closeWaiting = item.messageId in waitingCloseIds,
+                    closing = item.messageId in closingMessageIds,
+                    hasCopyLink = onCopyLink != null,
+                    hasCloseCard = onCloseCard != null,
+                )
+            val labels = actionIds.associateWith { actionId -> toAnswerRowActionLabel(actionId) }
+            RaftBaseMenuOverlay(
+                anchor = resolvedAnchor,
+                items = toAnswerRowMenuItems(actionIds) { actionId -> labels.getValue(actionId) },
+                selectedId = "",
+                onDismiss = {
+                    activeMenuMessageId = null
+                    menuAnchor = null
+                },
+                onSelect = { actionId ->
+                    activeMenuMessageId = null
+                    menuAnchor = null
+                    runRowAction(item, actionId)
+                },
+            )
         }
     }
 }
@@ -445,6 +743,13 @@ internal fun ActivityToAnswerRow(
     layout: ActivityRowLayout = activityRowLayout,
     onOpen: (ToAnswerItem) -> Unit,
     modifier: Modifier = Modifier,
+    menuOpen: Boolean = false,
+    captureMenuAnchor: Boolean = true,
+    closeWaiting: Boolean = false,
+    accessibilityActionIds: List<String> = emptyList(),
+    onOpenMenu: ((RaftPopoverAnchor) -> Unit)? = null,
+    onAccessibilityAction: ((String) -> Unit)? = null,
+    onUndoClose: (() -> Unit)? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -453,7 +758,26 @@ internal fun ActivityToAnswerRow(
         animationSpec = tween(durationMillis = 700),
         label = "to_answer_row_alpha",
     )
+    var pressed by remember(item.messageId) { mutableStateOf(false) }
+    val hoverSource = remember { MutableInteractionSource() }
+    val hover = rememberRaftStateOverlay(hoverSource, RaftHoverTier.Cell, selected = menuOpen || pressed)
     var pointerHovering by remember(item.messageId) { mutableStateOf(false) }
+    val secondaryAnchor = remember(item.messageId) { RaftLiveRootAnchorRef(identity = "to-answer-secondary:${item.messageId}") }
+    val latestOnOpen by rememberUpdatedState(onOpen)
+    val latestOnOpenMenu by rememberUpdatedState(onOpenMenu)
+    val latestOnAccessibilityAction by rememberUpdatedState(onAccessibilityAction)
+    val openLabel = stringResource(Res.string.activity_to_answer_menu_open)
+    val accessibilityActions =
+        if (onAccessibilityAction != null) {
+            accessibilityActionIds.map { actionId ->
+                CustomAccessibilityAction(toAnswerRowActionLabel(actionId)) {
+                    latestOnAccessibilityAction?.invoke(actionId)
+                    true
+                }
+            }
+        } else {
+            emptyList()
+        }
     val requesterName = item.requester?.name?.takeIf { it.isNotBlank() } ?: stringResource(Res.string.activity_to_answer_requester_gone)
     val whereText = toAnswerWhereLabel(item.conversation)
     val kindLabel = item.kind.localizedLabel()
@@ -513,14 +837,57 @@ internal fun ActivityToAnswerRow(
                 .alpha(rowAlpha)
                 .raftSafeAreaHorizontalPadding()
                 .padding(horizontal = layout.shapeInset)
+                .then(
+                    when {
+                        menuOpen -> Modifier.background(colors.fillSubtle, layout.shape)
+                        pressed -> Modifier.background(colors.fillMedium, layout.shape)
+                        else -> Modifier
+                    }
+                )
+                .raftStateOverlay(hover, layout.shape)
+                .raftPointerHover(hoverSource)
                 .raftPointerHoverPosition { position -> pointerHovering = position != null }
-                .raftClickable(
-                    onClick = { onOpen(item) },
-                    shape = layout.shape,
-                    tier = RaftHoverTier.Cell,
+                .then(
+                    if (captureMenuAnchor && onOpenMenu != null) {
+                        Modifier.raftCaptureLiveRootAnchor(secondaryAnchor)
+                    } else {
+                        Modifier
+                    }
+                )
+                .pointerInput(item.messageId, onOpenMenu != null) {
+                    if (onOpenMenu == null) return@pointerInput
+                    awaitEachGesture {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val press = event.changes.firstOrNull() ?: return@awaitEachGesture
+                        if (!event.buttons.isSecondaryPressed || !event.changes.all { it.changedToDownIgnoreConsumed() }) {
+                            return@awaitEachGesture
+                        }
+                        event.changes.forEach { it.consume() }
+                        secondaryAnchor.resolve(RaftPopoverLocalPoint.Exact(press.position))?.let { anchor ->
+                            latestOnOpenMenu?.invoke(anchor)
+                        }
+                        while (true) {
+                            val next = awaitPointerEvent(PointerEventPass.Initial)
+                            next.changes.forEach { it.consume() }
+                            if (next.changes.none { it.pressed }) break
+                        }
+                    }
+                }
+                .activityRowGestures(
+                    gestureKey = "to-answer:${item.messageId}",
+                    captureMenuAnchor = captureMenuAnchor && onOpenMenu != null,
+                    onClick = { latestOnOpen(item) },
+                    onOpenMenu = { anchor -> latestOnOpenMenu?.invoke(anchor) },
+                    onPressedChange = { pressed = it },
                 )
                 .semantics(mergeDescendants = true) {
+                    role = Role.Button
                     contentDescription = accessibleName
+                    onClick(label = openLabel) {
+                        latestOnOpen(item)
+                        true
+                    }
+                    if (accessibilityActions.isNotEmpty()) customActions = accessibilityActions
                 }
                 .testTag("to-answer-row"),
     ) {
@@ -681,6 +1048,28 @@ internal fun ActivityToAnswerRow(
                                 maxLines = 1,
                             )
                         }
+                    }
+                }
+                if (closeWaiting && ended == null) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .padding(top = 4.dp)
+                                .testTag(TO_ANSWER_CLOSING_ROW_TAG)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RaftText(
+                            text = stringResource(Res.string.thread_action_card_status_closed),
+                            style = typography.callout,
+                            color = colors.foregroundMuted,
+                        )
+                        AgentStatusRowActionButton(
+                            text = stringResource(Res.string.action_card_question_undo),
+                            onClick = { onUndoClose?.invoke() },
+                            modifier = Modifier.testTag(TO_ANSWER_CLOSING_UNDO_TAG),
+                        )
                     }
                 }
             }

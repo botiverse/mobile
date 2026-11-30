@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -11,11 +12,14 @@ import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import build.raft.app.thread.QUESTION_SUBMIT_UNDO_MS
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.PageData
@@ -380,5 +384,159 @@ class ActivityToAnswerUiTest {
             times.assertCountEquals(2)
             times[0].assertTextContains("3m")
             times[1].assertTextContains("21:30")
+        }
+
+    private fun ComposeUiTest.advance(millis: Long) {
+        Snapshot.sendApplyNotifications()
+        mainClock.advanceTimeBy(millis)
+        waitForIdle()
+    }
+
+    @Test
+    fun longPressOpensRowMenuWithCloseCardOnlyForQuestionsAndRunsCopyLinkAndOpen() =
+        runRobolectricComposeUiTest {
+            val opened = mutableListOf<String>()
+            val copied = mutableListOf<String>()
+            val items =
+                listOf(
+                    ToAnswerItem(
+                        messageId = "m-q1",
+                        kind = ToAnswerCardKind.Question,
+                        addressee = ToAnswerAddressee.You,
+                        conversation = ToAnswerConversation("chan-1", "channel", "proj-mobile"),
+                        requester = ToAnswerRequester(ToAnswerRequesterType.Agent, "agent-1", "Lagoon"),
+                        text = "Should we keep this menu?",
+                        createdAt = "2026-11-27T10:02:00Z",
+                    ),
+                    ToAnswerItem(
+                        messageId = "m-r1",
+                        kind = ToAnswerCardKind.Request,
+                        addressee = ToAnswerAddressee.You,
+                        conversation = ToAnswerConversation("chan-2", "channel", "wg-apps-ux"),
+                        requester = ToAnswerRequester(ToAnswerRequesterType.User, "user-1", "Ava"),
+                        text = "Connect Notion",
+                        createdAt = "2026-11-27T10:00:00Z",
+                    ),
+                )
+            val state =
+                SharedToAnswerState(
+                    serverId = "srv-1",
+                    items = items,
+                    count = 2,
+                    status = ToAnswerStatus.Loaded,
+                )
+
+            setActivityContent {
+                ActivityToAnswerList(
+                    state = state,
+                    pullRefreshing = false,
+                    timeContext = nowContext,
+                    onOpenItem = { opened += it.messageId },
+                    onRetry = {},
+                    onPullRefresh = {},
+                    onCopyLink = { copied += it.messageId },
+                    onCloseCard = {},
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            // Long-pressing a question row opens the menu without opening the row itself.
+            onAllNodesWithTag("to-answer-row")[0].performTouchInput { longClick() }
+            waitForIdle()
+            assertEquals(emptyList(), opened)
+            onNodeWithText("Open").assertExists()
+            onNodeWithText("Copy link").assertExists()
+            onNodeWithText("Close card").assertExists()
+
+            onNodeWithText("Copy link").performClick()
+            waitForIdle()
+            assertEquals(listOf("m-q1"), copied)
+            onNodeWithText("Close card").assertDoesNotExist()
+
+            // Long-pressing a request row offers Open and Copy link, never Close card.
+            onAllNodesWithTag("to-answer-row")[1].performTouchInput { longClick() }
+            waitForIdle()
+            onNodeWithText("Open").assertExists()
+            onNodeWithText("Copy link").assertExists()
+            onNodeWithText("Close card").assertDoesNotExist()
+
+            onNodeWithText("Open").performClick()
+            waitForIdle()
+            assertEquals(listOf("m-r1"), opened)
+        }
+
+    @Test
+    fun closeCardKeepsRowVisibleWithClosedUndoCancelsOnUndoAndCommitsAfterWindow() =
+        runRobolectricComposeUiTest {
+            val opened = mutableListOf<String>()
+            val closed = mutableListOf<String>()
+            val items =
+                listOf(
+                    ToAnswerItem(
+                        messageId = "m-q2",
+                        kind = ToAnswerCardKind.Question,
+                        addressee = ToAnswerAddressee.You,
+                        conversation = ToAnswerConversation("chan-1", "channel", "proj-mobile"),
+                        requester = ToAnswerRequester(ToAnswerRequesterType.Agent, "agent-1", "Scout"),
+                        text = "Close this card from Activity?",
+                        createdAt = "2026-11-27T10:02:00Z",
+                    ),
+                )
+            val state =
+                SharedToAnswerState(
+                    serverId = "srv-1",
+                    items = items,
+                    count = 1,
+                    status = ToAnswerStatus.Loaded,
+                )
+
+            setActivityContent {
+                ActivityToAnswerList(
+                    state = state,
+                    pullRefreshing = false,
+                    timeContext = nowContext,
+                    onOpenItem = { opened += it.messageId },
+                    onRetry = {},
+                    onPullRefresh = {},
+                    onCopyLink = {},
+                    onCloseCard = { closed += it.messageId },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            // Open menu via long-press, then switch to manual clock before tapping Close card.
+            onAllNodesWithTag("to-answer-row")[0].performTouchInput { longClick() }
+            waitForIdle()
+            mainClock.autoAdvance = false
+            onNodeWithText("Close card").performClick()
+            advance(50L)
+
+            // Row remains visible with inline "Closed" + outline "Undo", nothing sent yet.
+            onAllNodesWithTag("to-answer-row").assertCountEquals(1)
+            onNodeWithTag(TO_ANSWER_CLOSING_ROW_TAG, useUnmergedTree = true).assertExists()
+            onNodeWithText("Closed", useUnmergedTree = true).assertExists()
+            onNodeWithTag(TO_ANSWER_CLOSING_UNDO_TAG).assertExists()
+            advance(QUESTION_SUBMIT_UNDO_MS - 150L)
+            assertEquals(emptyList(), closed, "nothing sent during Undo window")
+
+            // Tapping Undo cancels the close without opening the row.
+            onNodeWithTag(TO_ANSWER_CLOSING_UNDO_TAG).performClick()
+            advance(50L)
+            onNodeWithTag(TO_ANSWER_CLOSING_ROW_TAG, useUnmergedTree = true).assertDoesNotExist()
+            advance(QUESTION_SUBMIT_UNDO_MS * 2)
+            assertEquals(emptyList(), closed, "undone close must never send")
+            assertEquals(emptyList(), opened, "tapping Undo must not open the row")
+
+            // Tap Close card again and let the 1.5s Undo window expire -> commits once.
+            mainClock.autoAdvance = true
+            onAllNodesWithTag("to-answer-row")[0].performTouchInput { longClick() }
+            waitForIdle()
+            mainClock.autoAdvance = false
+            onNodeWithText("Close card").performClick()
+            advance(QUESTION_SUBMIT_UNDO_MS + 100L)
+            mainClock.autoAdvance = true
+            waitForIdle()
+            assertEquals(listOf("m-q2"), closed)
+            onNodeWithTag(TO_ANSWER_CLOSING_ROW_TAG, useUnmergedTree = true).assertDoesNotExist()
         }
 }

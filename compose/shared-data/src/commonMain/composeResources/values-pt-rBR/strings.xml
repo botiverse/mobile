@@ -1593,6 +1593,8 @@
     <string name="activity_to_answer_ended_closed_by">Fechado por %1$s</string>
     <string name="activity_to_answer_ended_closed">Fechado</string>
     <string name="activity_to_answer_ended_other">Não espera mais</string>
+    <string name="activity_to_answer_menu_open">Abrir</string>
+    <string name="activity_to_answer_menu_close_card">Fechar cartão</string>
     <string name="activity_to_answer_empty_title">Nada esperando por você</string>
     <string name="activity_to_answer_empty_description">Quando um agente pergunta algo, precisa do seu ok ou pede acesso, o cartão aparece aqui e sai assim que é respondido.</string>
     <string name="activity_filter_pinned">Fixadas</string>

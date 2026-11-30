@@ -1593,6 +1593,8 @@
     <string name="activity_to_answer_ended_closed_by">%1$s 님이 닫았어요</string>
     <string name="activity_to_answer_ended_closed">닫힘</string>
     <string name="activity_to_answer_ended_other">더 이상 기다리지 않아요</string>
+    <string name="activity_to_answer_menu_open">열기</string>
+    <string name="activity_to_answer_menu_close_card">카드 닫기</string>
     <string name="activity_to_answer_empty_title">기다리는 카드가 없어요</string>
     <string name="activity_to_answer_empty_description">에이전트가 질문하거나 확인 또는 접근 권한을 요청하면 카드가 여기에 표시되고, 답변하면 사라져요.</string>
     <string name="activity_filter_pinned">고정됨</string>
