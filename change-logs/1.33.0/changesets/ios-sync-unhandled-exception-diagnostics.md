@@ -2,6 +2,7 @@
 type: fixed
 area: diagnostics
 platforms: [ios]
+pull_request: 6238
 rollout: full
 ---
 
