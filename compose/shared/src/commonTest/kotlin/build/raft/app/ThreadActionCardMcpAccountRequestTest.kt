@@ -49,6 +49,10 @@ import kotlinx.serialization.json.jsonPrimitive
  * account-request card parity with `botiverse/slock#17647` / `#17657`).
  */
 class ThreadActionCardMcpAccountRequestTest {
+    private val scoutAgentId = "00000000-0000-4000-8000-000000000001"
+    private val avaUserId = "00000000-0000-4000-8000-000000000002"
+    private val wendyUserId = "00000000-0000-4000-8000-000000000003"
+
     private fun accountRequestSpecJson(
         includeAskedOf: Boolean = true,
         includeLegacyNotice: Boolean = false,
@@ -60,7 +64,7 @@ class ThreadActionCardMcpAccountRequestTest {
         }.joinToString(",")
         val askedOfElement =
             if (includeAskedOf) {
-                ""","askedOf":{"type":"Text","props":{"tone":"muted","text":{"key":"actionCard.mcpAccountRequest.askedOf","text":{"en":"Asked of {person}"},"params":{"person":{"kind":"user","id":"user-ava","fallback":"Ava"}}}}}"""
+                ""","askedOf":{"type":"Text","props":{"tone":"muted","text":{"key":"actionCard.mcpAccountRequest.askedOf","text":{"en":"Asked of {person}"},"params":{"person":{"kind":"user","id":"$avaUserId","fallback":"Ava"}}}}}"""
             } else {
                 ""
             }
@@ -72,9 +76,9 @@ class ThreadActionCardMcpAccountRequestTest {
             }
         val titleParams =
             if (includeAppParam) {
-                """{"agent":{"kind":"agent","id":"ag-scout","fallback":"Scout"},"app":"Notion"}"""
+                """{"agent":{"kind":"agent","id":"$scoutAgentId","fallback":"Scout"},"app":"Notion"}"""
             } else {
-                """{"agent":{"kind":"agent","id":"ag-scout","fallback":"Scout"}}"""
+                """{"agent":{"kind":"agent","id":"$scoutAgentId","fallback":"Scout"}}"""
             }
         return """
             {"catalog":"action-card.v1","icon":"plug",
@@ -97,9 +101,9 @@ class ThreadActionCardMcpAccountRequestTest {
               "action": {
                 "type": "integration:connect_mcp",
                 "mcpServerId": "app-notion",
-                "agentId": "ag-scout",
+                "agentId": "$scoutAgentId",
                 "reason": "login_required",
-                "addressee": { "kind": "user", "userId": "user-ava" },
+                "addressee": { "kind": "user", "userId": "$avaUserId" },
                 "expiresAt": "2026-12-01T10:00:00.000Z"
               },
               "presentation": {
@@ -110,15 +114,15 @@ class ThreadActionCardMcpAccountRequestTest {
         val wire = Json { ignoreUnknownKeys = true }.decodeFromString(WireActionCardMetadata.serializer(), raw)
         val card = assertNotNull(wire.toThreadActionCard())
         assertTrue(card.isMcpAccountRequestAction)
-        assertTrue(card.mcpAccountRequestAsksViewer("USER-AVA"))
-        assertFalse(card.mcpAccountRequestAsksViewer("user-wendy"))
+        assertTrue(card.mcpAccountRequestAsksViewer(avaUserId.uppercase()))
+        assertFalse(card.mcpAccountRequestAsksViewer(wendyUserId))
         // 24h action.expiresAt takes precedence over 30-day envelope meta.expiresAt.
         assertEquals("2026-12-01T10:00:00.000Z", card.expiresAt)
 
         // Round-trips cleanly through projected message metadata.
         val restored = assertNotNull(actionCardFromMessageMetadata(card.toMessageMetadata()))
         assertTrue(restored.isMcpAccountRequestAction)
-        assertEquals("user-ava", restored.questionAddresseeUserId)
+        assertEquals(avaUserId, restored.questionAddresseeUserId)
         assertEquals("2026-12-01T10:00:00.000Z", restored.expiresAt)
 
         // Past the 24h action deadline (before 30-day envelope), expiredAsOf marks it expired.
@@ -135,8 +139,8 @@ class ThreadActionCardMcpAccountRequestTest {
                 type = ConnectMcpActionCardType,
                 state = "prepared",
                 mcpServerId = "app-notion",
-                agentId = "ag-scout",
-                questionAddresseeUserId = "user-ava",
+                agentId = scoutAgentId,
+                questionAddresseeUserId = avaUserId,
                 presentationCardJson = accountRequestSpecJson(includeAskedOf = true, includeLegacyNotice = true),
             )
         // Renders spec even when mcpConnectNative is false (no client flag gate).
@@ -166,14 +170,14 @@ class ThreadActionCardMcpAccountRequestTest {
                 state = "prepared",
                 sourceServerId = "srv-1",
                 mcpServerId = "app-notion",
-                agentId = "ag-scout",
-                questionAddresseeUserId = "user-ava",
+                agentId = scoutAgentId,
+                questionAddresseeUserId = avaUserId,
             )
         val addresseeBlocked =
             evaluateThreadActionCardAccess(
                 card = card,
                 viewerServerId = "srv-1",
-                viewerUserId = "user-ava",
+                viewerUserId = avaUserId,
                 viewerServerRole = "member",
                 carrierArchived = false,
                 carrierJoined = true,
@@ -192,7 +196,7 @@ class ThreadActionCardMcpAccountRequestTest {
             evaluateThreadActionCardAccess(
                 card = card,
                 viewerServerId = "srv-1",
-                viewerUserId = "user-wendy",
+                viewerUserId = wendyUserId,
                 viewerServerRole = "member",
                 carrierArchived = false,
                 carrierJoined = true,

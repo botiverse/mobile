@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import build.raft.app.AgentStatusRowActionButton
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.ActionCardSpecCard
@@ -412,10 +413,10 @@ internal fun rememberMcpAccountRequestCardState(
                 val who = card.executedByUserName?.takeIf { it.isNotBlank() }
                 if (who != null) {
                     val answeredBy = stringResource(Res.string.activity_to_answer_ended_answered_by, who)
-                    val line = executedTimeLabel?.takeIf { it.isNotBlank() }?.let { "$answeredBy · $it" } ?: answeredBy
+                    val committedBy = ActionCardCommittedByLine(answeredBy, who, executedTimeLabel?.takeIf { it.isNotBlank() })
                     RaftActionCardDescriptionOverride.Custom {
                         // Never draw a green check: the channel does not know whether the addressee granted or skipped.
-                        RaftMessageActionCardHeaderDescription(line, check = false)
+                        RaftMessageActionCardHeaderDescription(committedBy.annotated(), check = false)
                     }
                 } else {
                     RaftActionCardDescriptionOverride.None
@@ -774,18 +775,16 @@ private fun McpAccountRequestActions(
             if (notNowUndoable.waiting) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     RaftText(
-                        text = stringResource(Res.string.thread_action_card_mcp_account_request_skipped_short) + " ·",
+                        text = stringResource(Res.string.thread_action_card_mcp_account_request_skipped_short),
                         style = RaftTheme.typography.callout,
                         color = RaftTheme.colors.foregroundMuted,
                     )
-                    RaftButton(
+                    AgentStatusRowActionButton(
                         text = stringResource(Res.string.action_card_question_undo),
                         onClick = { notNowUndoable.undo() },
-                        variant = RaftButtonVariant.Ghost,
-                        size = RaftButtonSize.Md,
                         modifier = Modifier.testTag(ThreadActionCardMcpAccountRequestUndoTag),
                     )
                 }

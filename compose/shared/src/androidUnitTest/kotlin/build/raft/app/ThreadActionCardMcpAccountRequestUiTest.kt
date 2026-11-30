@@ -2,6 +2,7 @@ package build.raft.app
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsEnabled
@@ -102,12 +103,22 @@ class ThreadActionCardMcpAccountRequestUiTest {
     private val futureDeadline = "2026-11-30T10:40:00.000Z"
     private val pastDeadline = "2026-11-28T10:40:00.000Z"
 
+    private val scoutAgentId = "00000000-0000-4000-8000-000000000001"
+    private val avaUserId = "00000000-0000-4000-8000-000000000002"
+    private val wendyUserId = "00000000-0000-4000-8000-000000000003"
+
+    private fun ComposeUiTest.advance(millis: Long) {
+        Snapshot.sendApplyNotifications()
+        mainClock.advanceTimeBy(millis)
+        waitForIdle()
+    }
+
     private val names =
         ThreadActionCardNameLookup { kind, id ->
             when {
-                kind == ThreadActionCardEntityKind.Agent && id == "ag-scout" -> "Scout"
-                kind == ThreadActionCardEntityKind.Human && id == "u-ava" -> "Ava"
-                kind == ThreadActionCardEntityKind.Human && id == "u-wendy" -> "Wendy"
+                kind == ThreadActionCardEntityKind.Agent && id == scoutAgentId -> "Scout"
+                kind == ThreadActionCardEntityKind.Human && id == avaUserId -> "Ava"
+                kind == ThreadActionCardEntityKind.Human && id == wendyUserId -> "Wendy"
                 else -> null
             }
         }
@@ -115,15 +126,15 @@ class ThreadActionCardMcpAccountRequestUiTest {
     private val otherSubject =
         McpAccountRequestSubject(
             app = McpAccountRequestAppRef(id = "app-notion", name = "Notion"),
-            agent = McpAccountRequestAgentRef(id = "ag-scout", name = "Scout"),
+            agent = McpAccountRequestAgentRef(id = scoutAgentId, name = "Scout"),
             agentIsYours = false,
-            agentOwner = McpAccountRequestAgentOwner(userId = "u-wendy", displayName = "Wendy"),
+            agentOwner = McpAccountRequestAgentOwner(userId = wendyUserId, displayName = "Wendy"),
         )
 
     private val ownSubject =
         otherSubject.copy(
             agentIsYours = true,
-            agentOwner = McpAccountRequestAgentOwner(userId = "u-ava", displayName = "Ava"),
+            agentOwner = McpAccountRequestAgentOwner(userId = avaUserId, displayName = "Ava"),
         )
 
     private val avaPersonal = McpAccountRequestAccount(connectionId = "conn-1", name = "Notion", label = "ava@acme.com")
@@ -132,10 +143,10 @@ class ThreadActionCardMcpAccountRequestUiTest {
     private fun accountRequestSpecJson(): String =
         """
         {"catalog":"action-card.v1","icon":"plug",
-         "title":{"key":"actionCard.mcpAccountRequest.title","text":{"en":"{agent} wants to use your {app} account"},"params":{"agent":{"kind":"agent","id":"ag-scout","fallback":"Scout"},"app":"Notion"}},
+         "title":{"key":"actionCard.mcpAccountRequest.title","text":{"en":"{agent} wants to use your {app} account"},"params":{"agent":{"kind":"agent","id":"$scoutAgentId","fallback":"Scout"},"app":"Notion"}},
          "spec":{"root":"root","elements":{
            "root":{"type":"Stack","props":{"direction":"column","wrap":false},"children":["askedOf"]},
-           "askedOf":{"type":"Text","props":{"tone":"muted","text":{"key":"actionCard.mcpAccountRequest.askedOf","text":{"en":"Asked of {person}"},"params":{"person":{"kind":"user","id":"u-ava","fallback":"Ava"}}}}}
+           "askedOf":{"type":"Text","props":{"tone":"muted","text":{"key":"actionCard.mcpAccountRequest.askedOf","text":{"en":"Asked of {person}"},"params":{"person":{"kind":"user","id":"$avaUserId","fallback":"Ava"}}}}}
          }}}
         """.trimIndent()
 
@@ -147,10 +158,10 @@ class ThreadActionCardMcpAccountRequestUiTest {
         type = ConnectMcpActionCardType,
         state = state,
         mcpServerId = "app-notion",
-        agentId = "ag-scout",
+        agentId = scoutAgentId,
         agentName = "Scout",
         sourceServerId = "srv-1",
-        questionAddresseeUserId = "u-ava",
+        questionAddresseeUserId = avaUserId,
         questionAddresseeHandle = "ava",
         expiresAt = expiresAt,
         executedByUserName = executedByUserName,
@@ -164,9 +175,9 @@ class ThreadActionCardMcpAccountRequestUiTest {
                     subject =
                         McpAccountRequestSubject(
                             app = McpAccountRequestAppRef("app-notion", "Notion"),
-                            agent = McpAccountRequestAgentRef("ag-scout", "Scout"),
+                            agent = McpAccountRequestAgentRef("00000000-0000-4000-8000-000000000001", "Scout"),
                             agentIsYours = true,
-                            agentOwner = McpAccountRequestAgentOwner("u-ava", "Ava"),
+                            agentOwner = McpAccountRequestAgentOwner("00000000-0000-4000-8000-000000000002", "Ava"),
                         ),
                     myAnswer = null,
                     account = null,
@@ -314,7 +325,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
                     McpAccountRequestCallResult.Success(McpAccountRequestUseOutcome.Granted(ownSubject, avaPersonal))
                 },
             )
-        renderAccountRequestCard(accountRequestCard(), viewerUserId = "u-ava", host = host)
+        renderAccountRequestCard(accountRequestCard(), viewerUserId = avaUserId, host = host)
 
         onNodeWithText("Scout wants to use your Notion account").assertExists()
         onNodeWithText("Asked of Ava", substring = true).assertDoesNotExist()
@@ -337,7 +348,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
         val host = FakeAccountRequestHost()
         renderAccountRequestCard(
             card = accountRequestCard(),
-            viewerUserId = "u-wendy",
+            viewerUserId = wendyUserId,
             host = host,
             blockedReason = ThreadActionCardBlockedReason.McpAccountRequestWaiting("Ava"),
         )
@@ -371,7 +382,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
                     }
                 },
             )
-        renderAccountRequestCard(accountRequestCard(), viewerUserId = "u-ava", host = host)
+        renderAccountRequestCard(accountRequestCard(), viewerUserId = avaUserId, host = host)
 
         onNodeWithTag(ThreadActionCardMcpAccountRequestUseTag).performClick()
         waitForIdle()
@@ -417,7 +428,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
                     }
                 },
             )
-        renderAccountRequestCard(accountRequestCard(), viewerUserId = "u-ava", host = host)
+        renderAccountRequestCard(accountRequestCard(), viewerUserId = avaUserId, host = host)
 
         onNodeWithTag(ThreadActionCardMcpAccountRequestUseTag).performClick()
         waitForIdle()
@@ -457,7 +468,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
             )
         renderAccountRequestCard(
             card = accountRequestCard(),
-            viewerUserId = "u-ava",
+            viewerUserId = avaUserId,
             host = host,
             onOpenInWeb = { openedInWeb++ },
         )
@@ -490,22 +501,22 @@ class ThreadActionCardMcpAccountRequestUiTest {
                     McpAccountRequestCallResult.Success(Unit)
                 },
             )
-        renderAccountRequestCard(accountRequestCard(), viewerUserId = "u-ava", host = host)
+        renderAccountRequestCard(accountRequestCard(), viewerUserId = avaUserId, host = host)
 
         mainClock.autoAdvance = false
-        // Tap Not now -> Undo cancels before sending.
+        // Tap Not now -> "Skipped" + outline Undo; Undo cancels before sending.
         onNodeWithTag(ThreadActionCardMcpAccountRequestNotNowTag).performClick()
-        repeat(2) { mainClock.advanceTimeByFrame() }
+        advance(50L)
+        onNodeWithText("Skipped").assertExists()
         onNodeWithTag(ThreadActionCardMcpAccountRequestUndoTag).assertExists().performClick()
-        repeat(2) { mainClock.advanceTimeByFrame() }
-        mainClock.advanceTimeBy(QUESTION_SUBMIT_UNDO_MS + 100L)
-        repeat(2) { mainClock.advanceTimeByFrame() }
+        advance(50L)
+        advance(QUESTION_SUBMIT_UNDO_MS + 100L)
         assertTrue(host.declineCalls.isEmpty())
 
         // Tap Not now again and let the 1.5s undo timer elapse.
         onNodeWithTag(ThreadActionCardMcpAccountRequestNotNowTag).performClick()
-        repeat(2) { mainClock.advanceTimeByFrame() }
-        mainClock.advanceTimeBy(QUESTION_SUBMIT_UNDO_MS + 100L)
+        advance(50L)
+        advance(QUESTION_SUBMIT_UNDO_MS + 100L)
         mainClock.autoAdvance = true
         waitForIdle()
 
@@ -526,7 +537,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
         val host = FakeAccountRequestHost()
         renderAccountRequestCard(
             card = accountRequestCard(state = "executed", executedByUserName = "Ava"),
-            viewerUserId = "u-wendy",
+            viewerUserId = wendyUserId,
             host = host,
         )
 
@@ -542,7 +553,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
             FakeAccountRequestHost(
                 onUse = { _, _, _ -> McpAccountRequestCallResult.Expired },
             )
-        renderAccountRequestCard(accountRequestCard(), viewerUserId = "u-ava", host = host)
+        renderAccountRequestCard(accountRequestCard(), viewerUserId = avaUserId, host = host)
 
         onNodeWithTag(ThreadActionCardMcpAccountRequestUseTag).performClick()
         waitForIdle()
@@ -564,7 +575,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
             )
         renderAccountRequestCard(
             card = accountRequestCard(state = "executed", expiresAt = pastDeadline, executedByUserName = "Ava"),
-            viewerUserId = "u-ava",
+            viewerUserId = avaUserId,
             host = host,
         )
 
@@ -585,7 +596,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
                 onGet = { McpAccountRequestCallResult.Success(McpAccountRequestView(ownSubject, null, null, stopAsking = false)) },
                 onUse = { _, _, _ -> nextUse },
             )
-        renderAccountRequestCard(accountRequestCard(), viewerUserId = "u-ava", host = host)
+        renderAccountRequestCard(accountRequestCard(), viewerUserId = avaUserId, host = host)
 
         onNodeWithTag(ThreadActionCardMcpAccountRequestUseTag).performClick()
         waitForIdle()

@@ -447,7 +447,7 @@ internal data class ActionCardCommittedByLine(val text: String, val name: String
  * the rest keeps the line's `foreground-muted`.
  */
 @Composable
-private fun ActionCardCommittedByLine.annotated(): AnnotatedString {
+internal fun ActionCardCommittedByLine.annotated(): AnnotatedString {
     val colors = RaftTheme.colors
     val timeStyle = RaftTheme.typography.monoMeta
     return buildAnnotatedString {
