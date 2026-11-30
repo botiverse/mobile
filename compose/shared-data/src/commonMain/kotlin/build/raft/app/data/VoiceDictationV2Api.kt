@@ -1,6 +1,13 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.data.generated.VoiceDictationDisabledErrorDto
+import build.raft.app.data.generated.VoiceDictationInvalidRequestErrorDto
+import build.raft.app.data.generated.VoiceDictationPermitRequestDto
+import build.raft.app.data.generated.VoiceDictationQuotaExceededV2ErrorDto
+import build.raft.app.data.generated.VoiceDictationRateLimitedErrorDto
+import build.raft.app.data.generated.VoiceDictationUnavailableErrorDto
+import build.raft.app.data.generated.VoiceDictationV2PermitIssuedDto
 import build.raft.app.model.ServerId
 import build.raft.app.network.raftValidTraceIdOrNull
 import kotlin.time.Clock
@@ -8,15 +15,13 @@ import kotlin.time.Instant
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.put
 
 // Composer streaming voice dictation — thin-client protocol v2 HTTP permit API (`#wg-mobile-sync:#334`).
 // Authoritative contract: `botiverse/slock/docs/contracts/voice-dictation-v2.md` (#17146 + #17149),
@@ -44,7 +49,12 @@ val VOICE_DICTATION_SUPPORTED_LANGUAGES: Set<String> =
 private val VOICE_DICTATION_UUID_REGEX =
     Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
-private val voiceDictationJson = Json { ignoreUnknownKeys = true }
+@OptIn(ExperimentalSerializationApi::class)
+private val voiceDictationJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = false
+    explicitNulls = false
+}
 
 /**
  * Normalizes a BCP-47 or ISO-639-1 tag (e.g. `"zh-Hans-CN"`, `"en_US"`, `"JA"`) to the server's
@@ -117,6 +127,14 @@ fun isValidVoiceDictationStreamUrl(raw: String?): Boolean {
     return true
 }
 
+/**
+ * Validates that [raw] is a strict `wss://` WebSocket URL (rejecting `ws://`, `http://`, `https://`),
+ * used for server-provided `fallbackUrl` matching web `voiceDictationDirectPermit.ts` / `voiceDictationDirectTransport.ts`.
+ */
+@RaftCoreInternalApi
+fun isValidVoiceDictationWssUrl(raw: String?): Boolean =
+    raw != null && raw.startsWith("wss://", ignoreCase = true) && isValidVoiceDictationStreamUrl(raw)
+
 /** Daily dictation quota snapshot returned by `POST /api/voice/dictation/permits` (`v: 2`). */
 @RaftCoreInternalApi
 data class VoiceDictationV2Quota(
@@ -145,11 +163,14 @@ data class VoiceDictationV2Permit(
     /** Server-issued stream route label validated against `^[a-z0-9_]{1,32}$` (`#raft-feature-flag:#33`); null when omitted or malformed. */
     val streamUrlSource: String? = null,
     /**
-     * Present when [url] is routed via `accel`: baseline (`direct`) WebSocket URL
-     * reserved for connect/TLS-timeout fallback (`slock#17414`, `#wg-live:#26`). Validated at the
-     * trust boundary; invalid or non-WebSocket values fail soft to `null`.
+     * Present when [url] is routed via `accel`: baseline (`direct`) `wss://` WebSocket URL
+     * reserved for pre-ready switchover (`slock#17414`, `slock#17593`). Validated at the
+     * trust boundary; invalid or non-`wss://` values fail soft to `null`.
      */
     val fallbackUrl: String? = null,
+    /** Normalized, clamped session timing and quota-warning policy (`slock#17593` / `#17604`). */
+    val clientPolicy: ResolvedVoiceDictationClientPolicy =
+        resolveVoiceDictationClientPolicy(dto = null, hasFallbackUrl = isValidVoiceDictationWssUrl(fallbackUrl)),
 )
 
 /** Typed refusals and transport/contract failures for `POST /api/voice/dictation/permits` (`v: 2`). */
@@ -248,56 +269,69 @@ fun buildVoiceDictationV2PermitRequestBody(
     draftAfter: String? = null,
     contactHints: List<String>? = null,
 ): String =
-    buildJsonObject {
-        put("v", VOICE_DICTATION_PROTOCOL_VERSION)
-        normalizeVoiceDictationLanguage(language)?.let { put("language", it) }
-        normalizeVoiceDictationChannelId(channelId)?.let { put("channelId", it) }
-        normalizeVoiceDictationDraftBefore(draftBefore)?.let { put("draftBefore", it) }
-        normalizeVoiceDictationDraftAfter(draftAfter)?.let { put("draftAfter", it) }
-        normalizeVoiceDictationContactHints(contactHints)?.let { hints ->
-            put(
-                "contactHints",
-                buildJsonArray {
-                    hints.forEach { hint -> add(JsonPrimitive(hint)) }
-                },
-            )
-        }
-    }.toString()
+    voiceDictationJson.encodeToString(
+        VoiceDictationPermitRequestDto.serializer(),
+        VoiceDictationPermitRequestDto(
+            channelId = normalizeVoiceDictationChannelId(channelId),
+            contactHints = normalizeVoiceDictationContactHints(contactHints),
+            draftAfter = normalizeVoiceDictationDraftAfter(draftAfter),
+            draftBefore = normalizeVoiceDictationDraftBefore(draftBefore),
+            language = normalizeVoiceDictationLanguage(language),
+            v = VOICE_DICTATION_PROTOCOL_VERSION.toLong(),
+        ),
+    )
 
 /**
- * Strictly parses a v2 permit response (`201` / `200`), failing closed (`null`) if `permit` is
- * blank or contains whitespace, `url` is not a valid `wss://` or `ws://` URL, `expiresAt` is not
- * valid ISO-8601, `maxDurationSeconds <= 0`, or `quota` is missing/invalid.
+ * Strictly parses a v2 permit response (`201` / `200`) via OpenAPI-generated [VoiceDictationV2PermitIssuedDto],
+ * failing closed (`null`) if `permit` is blank or contains whitespace, `url` is not a valid `wss://` or `ws://`
+ * URL, `expiresAt` is not valid ISO-8601, `maxDurationSeconds <= 0`, or `quota` is missing/invalid.
+ * Unknown top-level, `quota`, and `clientPolicy` keys are ignored under `ignoreUnknownKeys = true`.
  */
 @RaftCoreInternalApi
 fun parseVoiceDictationV2Permit(bodyText: String): VoiceDictationV2Permit? {
     val root = runCatching { voiceDictationJson.parseToJsonElement(bodyText) }.getOrNull() as? JsonObject ?: return null
-    val permit = root.strictString("permit")?.takeIf { it.isNotBlank() && it.none(Char::isWhitespace) } ?: return null
-    val url = root.strictString("url")?.takeIf(::isValidVoiceDictationStreamUrl) ?: return null
-    val expiresAtIso = root.strictString("expiresAt")?.takeIf { it.isNotBlank() } ?: return null
-    val expiresAtEpochMs = runCatching { Instant.parse(expiresAtIso).toEpochMilliseconds() }.getOrNull() ?: return null
-    val maxDurationSeconds = root.strictInt("maxDurationSeconds")?.takeIf { it > 0 } ?: return null
+    // Fail-soft on optional tracking/policy metadata with wrong JSON types (e.g. non-string `fallbackUrl`
+    // or `streamUrlSource`) while keeping strict DTO validation on all required permit/quota fields.
+    val sanitizedRoot =
+        JsonObject(
+            root.filterNot { (key, value) ->
+                when (key) {
+                    "sessionId", "traceId", "streamUrlSource", "fallbackUrl" ->
+                        !(value is JsonPrimitive && value.isString)
+                    else -> false
+                }
+            },
+        )
+    val dto =
+        runCatching { voiceDictationJson.decodeFromJsonElement(VoiceDictationV2PermitIssuedDto.serializer(), sanitizedRoot) }
+            .getOrNull() ?: return null
 
-    val quotaObj = root["quota"] as? JsonObject ?: return null
-    val usedSeconds = quotaObj.strictInt("usedSeconds")?.takeIf { it >= 0 } ?: return null
-    val limitSeconds = quotaObj.strictInt("limitSeconds")?.takeIf { it > 0 } ?: return null
-    val remainingSeconds = quotaObj.strictInt("remainingSeconds")?.takeIf { it >= 0 } ?: return null
-    val resetsAtIso = quotaObj.strictString("resetsAt")?.takeIf { it.isNotBlank() } ?: return null
+    val permit = dto.permit.takeIf { it.isNotBlank() && it.none(Char::isWhitespace) } ?: return null
+    val url = dto.url.takeIf(::isValidVoiceDictationStreamUrl) ?: return null
+    val expiresAtIso = dto.expiresAt.takeIf { it.isNotBlank() } ?: return null
+    val expiresAtEpochMs = runCatching { Instant.parse(expiresAtIso).toEpochMilliseconds() }.getOrNull() ?: return null
+    val maxDurationSeconds = dto.maxDurationSeconds.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt() ?: return null
+
+    val usedSeconds = dto.quota.usedSeconds.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt() ?: return null
+    val limitSeconds = dto.quota.limitSeconds.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt() ?: return null
+    val remainingSeconds = dto.quota.remainingSeconds.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt() ?: return null
+    val resetsAtIso = dto.quota.resetsAt.takeIf { it.isNotBlank() } ?: return null
     val resetsAtEpochMs = runCatching { Instant.parse(resetsAtIso).toEpochMilliseconds() }.getOrNull()
 
-    // Prioritize snake_case `quota_degraded` per #17149, while tolerating camelCase `quotaDegraded`.
+    // Legacy fail-open flag (`quota_degraded`, #17149) omitted from OpenAPI v2 schema; still read for older servers.
     val quotaDegraded =
         root.strictBoolean("quota_degraded")
             ?: root.strictBoolean("quotaDegraded")
             ?: false
 
-    // Optional feedback, trace-stitching, and accel fallback metadata (slock#17246, slock#17414; absent on older servers).
+    // Optional feedback, trace-stitching, accel fallback, and clientPolicy metadata.
     val sessionId =
-        root.strictString("sessionId")
+        dto.sessionId
             ?.takeIf { it.isNotBlank() && it.length <= VOICE_FEEDBACK_SESSION_ID_MAX_CHARS }
-    val traceId = raftValidTraceIdOrNull(root.strictString("traceId"))
-    val streamUrlSource = sanitizeVoiceStreamUrlSource(root.strictString("streamUrlSource"))
-    val fallbackUrl = root.strictString("fallbackUrl")?.takeIf(::isValidVoiceDictationStreamUrl)
+    val traceId = raftValidTraceIdOrNull(dto.traceId)
+    val streamUrlSource = sanitizeVoiceStreamUrlSource(dto.streamUrlSource)
+    val fallbackUrl = dto.fallbackUrl?.takeIf(::isValidVoiceDictationWssUrl)
+    val clientPolicy = resolveVoiceDictationClientPolicy(dto = dto.clientPolicy, hasFallbackUrl = fallbackUrl != null)
 
     return VoiceDictationV2Permit(
         permit = permit,
@@ -318,6 +352,7 @@ fun parseVoiceDictationV2Permit(bodyText: String): VoiceDictationV2Permit? {
         traceId = traceId,
         streamUrlSource = streamUrlSource,
         fallbackUrl = fallbackUrl,
+        clientPolicy = clientPolicy,
     )
 }
 
@@ -337,7 +372,7 @@ fun parseVoiceDictationV2PermitRefusal(response: HomeNetworkResponse): VoiceDict
             errorCode = root?.strictString("errorCode"),
             error = root?.strictString("error"),
         )?.lowercase()
-    val serverMessage = usableServerRefusalMessage(root?.strictString("error"))
+    val rawServerMessage = usableServerRefusalMessage(root?.strictString("error"))
 
     val bodyRetryAfter = root?.strictInt("retryAfterSeconds")?.takeIf { it > 0 }
     val headerRetryAfter =
@@ -345,60 +380,90 @@ fun parseVoiceDictationV2PermitRefusal(response: HomeNetworkResponse): VoiceDict
             ?.takeIf { it > 0L }
             ?.coerceAtMost(Int.MAX_VALUE.toLong())
             ?.toInt()
-    val retryAfterSeconds = bodyRetryAfter ?: headerRetryAfter
+    val fallbackRetryAfterSeconds = bodyRetryAfter ?: headerRetryAfter
 
     val details = root?.get("details") as? JsonObject
 
     return when {
         code == "voice_dictation_disabled" ||
-            (response.code == 404 && (code == null || code == "unsupported_capability")) ->
+            (response.code == 404 && (code == null || code == "unsupported_capability")) -> {
+            val dto =
+                root?.let {
+                    runCatching { voiceDictationJson.decodeFromJsonElement(VoiceDictationDisabledErrorDto.serializer(), it) }.getOrNull()
+                }
             VoiceDictationV2PermitFailure.Disabled(
                 traceId = traceId,
-                serverMessage = serverMessage,
+                serverMessage = usableServerRefusalMessage(dto?.error) ?: rawServerMessage,
             )
+        }
 
-        code == "dictation_quota_exceeded" ->
+        code == "dictation_quota_exceeded" -> {
+            val dto =
+                root?.let {
+                    runCatching { voiceDictationJson.decodeFromJsonElement(VoiceDictationQuotaExceededV2ErrorDto.serializer(), it) }.getOrNull()
+                }
             VoiceDictationV2PermitFailure.QuotaExceeded(
                 usedSeconds =
-                    (details?.strictInt("usedSeconds") ?: details?.strictInt("used_seconds"))
-                        ?.takeIf { it >= 0 },
+                    dto?.details?.usedSeconds?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt()
+                        ?: (details?.strictInt("usedSeconds") ?: details?.strictInt("used_seconds"))?.takeIf { it >= 0 },
                 limitSeconds =
-                    (details?.strictInt("limitSeconds") ?: details?.strictInt("limit_seconds"))
-                        ?.takeIf { it > 0 },
+                    dto?.details?.limitSeconds?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
+                        ?: (details?.strictInt("limitSeconds") ?: details?.strictInt("limit_seconds"))?.takeIf { it > 0 },
                 resetsAtIso =
-                    (details?.strictString("resetsAt") ?: details?.strictString("resets_at"))
-                        ?.trim()
-                        ?.takeIf { it.isNotEmpty() },
-                retryAfterSeconds = retryAfterSeconds,
+                    dto?.details?.resetsAt?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: (details?.strictString("resetsAt") ?: details?.strictString("resets_at"))
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() },
+                retryAfterSeconds =
+                    dto?.retryAfterSeconds?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
+                        ?: fallbackRetryAfterSeconds,
                 traceId = traceId,
-                serverMessage = serverMessage,
+                serverMessage = usableServerRefusalMessage(dto?.error) ?: rawServerMessage,
             )
+        }
 
-        code == "dictation_rate_limited" || response.code == 429 ->
+        code == "dictation_rate_limited" || response.code == 429 -> {
+            val dto =
+                root?.let {
+                    runCatching { voiceDictationJson.decodeFromJsonElement(VoiceDictationRateLimitedErrorDto.serializer(), it) }.getOrNull()
+                }
             VoiceDictationV2PermitFailure.RateLimited(
-                retryAfterSeconds = retryAfterSeconds,
+                retryAfterSeconds =
+                    dto?.retryAfterSeconds?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt()
+                        ?: fallbackRetryAfterSeconds,
                 traceId = traceId,
-                serverMessage = serverMessage,
+                serverMessage = usableServerRefusalMessage(dto?.error) ?: rawServerMessage,
             )
+        }
 
-        code == "voice_dictation_unavailable" || response.code == 503 ->
+        code == "voice_dictation_unavailable" || response.code == 503 -> {
+            val dto =
+                root?.let {
+                    runCatching { voiceDictationJson.decodeFromJsonElement(VoiceDictationUnavailableErrorDto.serializer(), it) }.getOrNull()
+                }
             VoiceDictationV2PermitFailure.Unavailable(
                 traceId = traceId,
-                serverMessage = serverMessage,
+                serverMessage = usableServerRefusalMessage(dto?.error) ?: rawServerMessage,
             )
+        }
 
-        code == "invalid_request" || response.code == 400 ->
+        code == "invalid_request" || response.code == 400 -> {
+            val dto =
+                root?.let {
+                    runCatching { voiceDictationJson.decodeFromJsonElement(VoiceDictationInvalidRequestErrorDto.serializer(), it) }.getOrNull()
+                }
             VoiceDictationV2PermitFailure.InvalidRequest(
                 traceId = traceId,
-                serverMessage = serverMessage,
+                serverMessage = usableServerRefusalMessage(dto?.error) ?: rawServerMessage,
             )
+        }
 
         else ->
             VoiceDictationV2PermitFailure.Failed(
                 statusCode = response.code,
                 code = code,
                 traceId = traceId,
-                serverMessage = serverMessage,
+                serverMessage = rawServerMessage,
             )
     }
 }

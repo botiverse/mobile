@@ -15,8 +15,12 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,6 +72,12 @@ const val VOICE_DICTATION_CLOSE_REASON_SUPERSEDED: String = "superseded"
 
 @RaftCoreInternalApi
 const val VOICE_DICTATION_CLOSE_REASON_ERROR: String = "error"
+
+@RaftCoreInternalApi
+const val VOICE_DICTATION_CLOSE_REASON_FALLBACK: String = "fallback"
+
+@RaftCoreInternalApi
+const val VOICE_DICTATION_CLOSE_REASON_CONNECT_TIMEOUT: String = "connect_timeout"
 
 /** Outcome of starting native microphone PCM16 capture. */
 @RaftCoreInternalApi
@@ -438,6 +448,8 @@ data class VoiceDictationV2State(
     val quota: VoiceDictationV2Quota? = null,
     /** True when `holt-live` failed open under the 180 s cap (`quota_degraded: true`). */
     val quotaDegraded: Boolean = false,
+    /** Server-computed daily quota warning level (`none` | `low` | `critical`, `slock#17593`). */
+    val quotaWarning: VoiceDictationQuotaWarningLevel = VoiceDictationQuotaWarningLevel.None,
     /** Maximum duration in seconds granted for the active/last session. */
     val maxDurationSeconds: Int? = null,
     /** Active failure (cleared on the next [VoiceDictationV2Controller.start] or [VoiceDictationV2Controller.clearError]). */
@@ -505,9 +517,9 @@ class VoiceDictationV2Controller(
     private val scope: CoroutineScope,
     private val audioRecorderProvider: () -> RaftVoiceDictationAudioRecorder? =
         RaftVoiceDictationAudioRecorderRegistry::currentOrNull,
-    private val stopDrainTimeoutMs: Long = VOICE_DICTATION_DEFAULT_STOP_DRAIN_TIMEOUT_MS,
+    private val stopDrainTimeoutMs: Long? = null,
     private val submitFinalWaitMs: Long = VOICE_DICTATION_DEFAULT_SUBMIT_FINAL_WAIT_MS,
-    private val stopPostRollMs: Long = VOICE_DICTATION_DEFAULT_STOP_POST_ROLL_MS,
+    private val stopPostRollMs: Long? = null,
     private val nowMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val onOutcomeReport: ((VoiceDictationOutcomeReport) -> Unit)? = null,
     private val privacyModeProvider: () -> RaftPrivacyMode = { RaftTelemetryPrivacy.state.value },
@@ -521,7 +533,18 @@ class VoiceDictationV2Controller(
     private val onDiagnosticLog: (tag: String, message: String) -> Unit = { tag, message ->
         raftLogInfo(tag, message)
     },
+    private val connectTimeoutMsOverride: Long? = null,
+    private val fallbackAfterMsOverride: Long? = null,
 ) {
+    private sealed interface DialAttemptOutcome {
+        data object Completed : DialAttemptOutcome
+
+        data class TransportFailure(val error: VoiceDictationV2Error) : DialAttemptOutcome
+
+        data class TerminalError(val error: VoiceDictationV2Error) : DialAttemptOutcome
+    }
+
+    private class AttemptSettledCancellation(val outcome: DialAttemptOutcome) : CancellationException("attempt_settled")
     private class QueuedAudioChunk(
         val bytes: ByteArray,
         val preReady: Boolean,
@@ -566,7 +589,6 @@ class VoiceDictationV2Controller(
         var aborted: Boolean = false
         var stopping: Boolean = false
         var transportReady: Boolean = false
-        var startFrameSent: Boolean = false
         var stopDispatchStarted: Boolean = false
         var stopFrameSent: Boolean = false
         var recorderNeedsStop: Boolean = false
@@ -576,6 +598,13 @@ class VoiceDictationV2Controller(
         var sessionId: String? = null
         var traceId: String? = null
         var streamUrlSource: String? = null
+        var resolvedPolicy: ResolvedVoiceDictationClientPolicy =
+            resolveVoiceDictationClientPolicy(dto = null, hasFallbackUrl = false)
+        var preReadyMaxChunks: Int = VOICE_DICTATION_MAX_PRE_READY_CHUNKS
+        var usedFallback: Boolean = false
+        var activeAttemptId: Int = 0
+        var timedOutAttemptId: Int = 0
+        var drainTimeoutRescheduled: Boolean = false
         var connectedAtMs: Long? = null
         var firstPartialAtMs: Long? = null
         var permitStartedAtMs: Long? = null
@@ -591,6 +620,7 @@ class VoiceDictationV2Controller(
         var connectionClosed: Boolean = false
         var runJob: Job? = null
         var senderJob: Job? = null
+        var handshakeTimeoutJob: Job? = null
         var stopJob: Job? = null
         var drainTimeoutJob: Job? = null
 
@@ -634,6 +664,13 @@ class VoiceDictationV2Controller(
                     true
                 }
             }
+
+        fun detachConnectionLocked(expected: VoiceDictationV2StreamConnection): Boolean {
+            if (connection !== expected) return false
+            connection = null
+            connectionClosed = false
+            return true
+        }
 
         suspend fun stopRecorderOnce() {
             val target =
@@ -1002,21 +1039,40 @@ class VoiceDictationV2Controller(
                             }
                         }
 
+                    var rescheduleDrainTimeoutMs: Long? = null
+                    var oldDrainTimeoutJob: Job? = null
                     val updatedPermitState =
                         synchronized(stateLock) {
                             if (session.aborted || !isLiveLocked(session)) {
                                 false
                             } else {
+                                val policy = permit.clientPolicy
                                 session.sessionId = permit.sessionId
                                 session.traceId = permit.traceId
                                 session.streamUrlSource = permit.streamUrlSource
                                 session.metrics.streamUrlSource = permit.streamUrlSource
+                                session.resolvedPolicy = policy
+                                session.preReadyMaxChunks = voiceDictationPreReadyMaxChunks(policy.preReadyBufferMs)
+                                if (session.stopping && stopDrainTimeoutMs == null) {
+                                    val stopAt = session.metrics.stopRequestedAtMs ?: nowMillis()
+                                    val elapsed = (nowMillis() - stopAt).coerceAtLeast(0L)
+                                    oldDrainTimeoutJob = session.drainTimeoutJob
+                                    session.drainTimeoutRescheduled = true
+                                    rescheduleDrainTimeoutMs = (policy.stopDrainTimeoutMs - elapsed).coerceAtLeast(0L)
+                                }
                                 if (activeSession === session || (activeSession == null && backgroundSession === session)) {
                                     val quotaAvailable = permit.quota.remainingSeconds > 0
+                                    val effectiveQuotaWarning =
+                                        if (permit.quotaDegraded || !quotaAvailable) {
+                                            VoiceDictationQuotaWarningLevel.None
+                                        } else {
+                                            policy.quotaWarning
+                                        }
                                     stateFlow.value =
                                         stateFlow.value.copy(
                                             quota = permit.quota,
                                             quotaDegraded = permit.quotaDegraded,
+                                            quotaWarning = effectiveQuotaWarning,
                                             maxDurationSeconds = permit.maxDurationSeconds,
                                             quotaExhausted = if (quotaAvailable) false else stateFlow.value.quotaExhausted,
                                             quotaExhaustedResetsAtIso =
@@ -1030,109 +1086,110 @@ class VoiceDictationV2Controller(
                         }
                     if (!updatedPermitState) return@launch
 
-                    // Step 3: Connect WebSocket with `Authorization: Bearer <permit>` (and optional `?tp=`) and send `start`.
-                    val wsConnectStartedAt = nowMillis()
-                    synchronized(stateLock) {
-                        if (session.wsConnectStartedAtMs == null) {
-                            session.wsConnectStartedAtMs = wsConnectStartedAt
-                        }
-                    }
-                    val connection =
-                        try {
-                            streamConnector.connect(
-                                url = permit.url,
-                                permit = permit.permit,
-                                traceId = permit.traceId,
-                            )
-                        } catch (cancellation: CancellationException) {
-                            throw cancellation
-                        } catch (error: Throwable) {
-                            failSession(session, error = VoiceDictationV2Error.ConnectionLost(error.message))
+                    rescheduleDrainTimeoutMs?.let { remainingMs ->
+                        oldDrainTimeoutJob?.cancel()
+                        if (remainingMs <= 0L) {
+                            completeSession(session, closeReason = VOICE_DICTATION_CLOSE_REASON_DRAIN_TIMEOUT)
                             return@launch
                         }
-                    val wsConnectedAt = nowMillis()
-                    synchronized(stateLock) {
-                        if (session.wsConnectedAtMs == null) {
-                            session.wsConnectedAtMs = wsConnectedAt
-                        }
-                    }
-
-                    if (!session.attachConnection(connection)) {
-                        withContext(NonCancellable) {
-                            runCatching {
-                                connection.close(
-                                    code = RaftWebSocketSession.NORMAL_CLOSURE,
-                                    reason = session.resolvedCloseReason(),
-                                )
+                        val updatedTimeoutJob =
+                            scope.launch {
+                                delay(remainingMs)
+                                completeSession(session, closeReason = VOICE_DICTATION_CLOSE_REASON_DRAIN_TIMEOUT)
                             }
-                        }
-                        return@launch
-                    }
-
-                    // Option A gesture-settled startup: mic capture (PCM buffered in preReadyQueue),
-                    // permit fetch, and WS connect run immediately in parallel; only the v2 `start`
-                    // frame waits until press-vs-hold settles (<= 350 ms; 0 ms when already settled).
-                    val resolvedMode = session.startModeDeferred.await()
-                    if (!isLive(session)) return@launch
-
-                    val startSent =
-                        try {
-                            connection.sendStart(sampleRateHz = sampleRateHz, mode = resolvedMode)
-                        } catch (cancellation: CancellationException) {
-                            throw cancellation
-                        } catch (error: Throwable) {
-                            failSession(session, error = VoiceDictationV2Error.ConnectionLost(error.message))
-                            return@launch
-                        }
-                    if (!startSent) {
-                        failSession(session, error = VoiceDictationV2Error.ConnectionLost("Failed to send start frame"))
-                        return@launch
-                    }
-
-                    val markedStartSent =
+                        var staleTimeoutToCancel: Job? = null
                         synchronized(stateLock) {
-                            if (session.aborted || !isLiveLocked(session)) {
-                                false
+                            if (session.aborted || backgroundSession !== session) {
+                                updatedTimeoutJob.cancel()
                             } else {
-                                session.startFrameSent = true
-                                true
+                                staleTimeoutToCancel = session.drainTimeoutJob
+                                session.drainTimeoutJob = updatedTimeoutJob
                             }
                         }
-                    if (!markedStartSent) return@launch
+                        staleTimeoutToCancel?.cancel()
+                    }
 
-                    // Step 4: Drain FIFO pre-ready buffer and live PCM16 frames strictly after `ready`.
-                    val sender =
-                        scope.launch {
-                            session.readyReceived.await()
-                            for (chunk in session.liveAudioChannel) {
-                                if (!isLive(session)) break
-                                val ok = connection.sendAudio(chunk.bytes)
-                                if (!ok) break
-                                if (chunk.preReady) {
-                                    synchronized(stateLock) {
-                                        session.metrics.preReadyChunksSent += 1
+                    // Step 3-5: Connect WebSocket with pre-ready single fallback switchover (`slock#17593` / `#17604`).
+                    val policy = permit.clientPolicy
+                    val validFallbackUrl = permit.fallbackUrl?.takeIf(::isValidVoiceDictationWssUrl)
+                    val hasFallbackUrl = validFallbackUrl != null
+                    val connectTimeoutMs = (connectTimeoutMsOverride ?: policy.connectTimeoutMs).coerceAtLeast(1L)
+                    val fallbackAfterMs =
+                        (fallbackAfterMsOverride ?: policy.fallbackAfterMs)
+                            .coerceAtMost(connectTimeoutMs)
+                            .coerceAtLeast(1L)
+
+                    var attemptUrl = permit.url
+                    var isFallbackAttempt = false
+                    while (true) {
+                        val attemptId =
+                            synchronized(stateLock) {
+                                if (session.aborted || !isLiveLocked(session)) {
+                                    -1
+                                } else {
+                                    session.activeAttemptId += 1
+                                    if (isFallbackAttempt) {
+                                        session.usedFallback = true
+                                        session.metrics.usedFallback = true
                                     }
+                                    session.activeAttemptId
                                 }
                             }
-                        }
-                    val continueAfterSenderAttach =
-                        synchronized(stateLock) {
-                            if (session.aborted || !isLiveLocked(session)) {
-                                sender.cancel()
-                                false
-                            } else {
-                                session.senderJob = sender
-                                true
-                            }
-                        }
-                    if (!continueAfterSenderAttach) return@launch
+                        if (attemptId < 0) return@launch
 
-                    // Step 5: Collect closed-set v2 server frames until `done`, `error`, or close.
-                    connection.events.collect { event ->
-                        if (!isLive(session)) return@collect
-                        when (event) {
-                            is VoiceDictationV2StreamEvent.Frame -> handleServerFrame(session, event.frame)
-                            is VoiceDictationV2StreamEvent.Closed -> handleStreamClosed(session, event)
+                        val dialTimeoutMs =
+                            if (!isFallbackAttempt && hasFallbackUrl) {
+                                fallbackAfterMs
+                            } else {
+                                connectTimeoutMs
+                            }
+                        val outcome =
+                            runDialAndCollectAttempt(
+                                session = session,
+                                attemptId = attemptId,
+                                attemptUrl = attemptUrl,
+                                permit = permit,
+                                sampleRateHz = sampleRateHz,
+                                dialTimeoutMs = dialTimeoutMs,
+                                canSwitchOnPreReadyFailure = hasFallbackUrl && !isFallbackAttempt,
+                            )
+                        when (outcome) {
+                            DialAttemptOutcome.Completed -> return@launch
+                            is DialAttemptOutcome.TerminalError -> {
+                                failSession(
+                                    session,
+                                    error = outcome.error,
+                                    closeReason = VOICE_DICTATION_CLOSE_REASON_ERROR,
+                                )
+                                return@launch
+                            }
+                            is DialAttemptOutcome.TransportFailure -> {
+                                val (reachedReady, alreadySwitched) =
+                                    synchronized(stateLock) {
+                                        if (session.aborted || !isLiveLocked(session)) return@launch
+                                        session.transportReady to session.usedFallback
+                                    }
+                                val decision =
+                                    decideVoiceDictationFallbackSwitch(
+                                        hasFallbackUrl = hasFallbackUrl,
+                                        reachedReady = reachedReady,
+                                        alreadySwitched = alreadySwitched,
+                                    )
+                                if (
+                                    decision.action == VoiceDictationFallbackSwitchAction.SwitchToFallback &&
+                                    validFallbackUrl != null
+                                ) {
+                                    attemptUrl = validFallbackUrl
+                                    isFallbackAttempt = true
+                                    continue
+                                }
+                                failSession(
+                                    session,
+                                    error = outcome.error,
+                                    closeReason = VOICE_DICTATION_CLOSE_REASON_ERROR,
+                                )
+                                return@launch
+                            }
                         }
                     }
                 } finally {
@@ -1162,17 +1219,16 @@ class VoiceDictationV2Controller(
      * If stopped before microphone acquisition even resolved, aborts cleanly with no background work.
      */
     fun stop(stoppedBy: VoiceDictationStopReason = VoiceDictationStopReason.Button) {
-        val effectivePostRollMs =
-            if (stoppedBy == VoiceDictationStopReason.Button) stopPostRollMs else 0L
-        stopInternal(stoppedBy = stoppedBy, postRollMs = effectivePostRollMs)
+        stopInternal(stoppedBy = stoppedBy)
     }
 
     private fun stopInternal(
         stoppedBy: VoiceDictationStopReason,
-        postRollMs: Long,
     ) {
         var sessionToDrain: Session? = null
         var abortImmediately = false
+        var effectivePostRollMs = 0L
+        var effectiveDrainTimeoutMs = VOICE_DICTATION_DEFAULT_STOP_DRAIN_TIMEOUT_MS
         var modeToSettle: Pair<CompletableDeferred<VoiceDictationSessionMode>, VoiceDictationSessionMode>? = null
         var previousBg: Session? = null
         var previousBgSummary: VoiceDictationSessionSummary? = null
@@ -1208,6 +1264,15 @@ class VoiceDictationV2Controller(
                     previousBgHasConnection = existingBg.connection != null
                     previousBgHelperJobs = collectHelperJobsLocked(existingBg)
                 }
+
+                effectivePostRollMs =
+                    if (stoppedBy == VoiceDictationStopReason.Button) {
+                        (stopPostRollMs ?: session.resolvedPolicy.stopPostRollMs).coerceAtLeast(0L)
+                    } else {
+                        0L
+                    }
+                effectiveDrainTimeoutMs =
+                    (stopDrainTimeoutMs ?: session.resolvedPolicy.stopDrainTimeoutMs).coerceAtLeast(0L)
 
                 session.stopping = true
                 session.metrics.freezeStop(stoppedBy = stoppedBy, stopAtMs = stopAt)
@@ -1254,12 +1319,12 @@ class VoiceDictationV2Controller(
 
         val timeoutJob =
             scope.launch {
-                delay(stopDrainTimeoutMs.coerceAtLeast(0L))
+                delay(effectiveDrainTimeoutMs)
                 completeSession(session, closeReason = VOICE_DICTATION_CLOSE_REASON_DRAIN_TIMEOUT)
             }
         val stopJob =
             scope.launch {
-                val postRoll = postRollMs.coerceAtLeast(0L)
+                val postRoll = effectivePostRollMs
                 if (postRoll > 0L) {
                     delay(postRoll)
                 }
@@ -1294,7 +1359,11 @@ class VoiceDictationV2Controller(
                 timeoutJob.cancel()
                 stopJob.cancel()
             } else {
-                session.drainTimeoutJob = timeoutJob
+                if (session.drainTimeoutRescheduled) {
+                    timeoutJob.cancel()
+                } else {
+                    session.drainTimeoutJob = timeoutJob
+                }
                 session.stopJob = stopJob
             }
         }
@@ -1516,6 +1585,7 @@ class VoiceDictationV2Controller(
                             current.lastUpdate != null ||
                             current.provisionalRange != null ||
                             current.quota != null ||
+                            current.quotaWarning != VoiceDictationQuotaWarningLevel.None ||
                             current.quotaExhausted ||
                             current.quotaExhaustedResetsAtIso != null ||
                             current.recentFeedbackTarget != null
@@ -1574,7 +1644,7 @@ class VoiceDictationV2Controller(
             if (session.aborted || session.micFlushed || !isLiveLocked(session)) return
             if (session.transportReady) {
                 session.liveAudioChannel.trySend(QueuedAudioChunk(copy, preReady = false))
-            } else if (session.preReadyQueue.size >= VOICE_DICTATION_MAX_PRE_READY_CHUNKS) {
+            } else if (session.preReadyQueue.size >= session.preReadyMaxChunks) {
                 overflow = true
             } else {
                 session.preReadyQueue.addLast(copy)
@@ -1582,22 +1652,340 @@ class VoiceDictationV2Controller(
             }
         }
         if (overflow) {
-            // Never drop opening words silently when server `ready` takes > 10 s: fail closed.
+            // Never drop opening words silently when server `ready` exceeds the pre-ready buffer: fail closed.
+            val bufferLimitMs = synchronized(stateLock) { session.resolvedPolicy.preReadyBufferMs }
             failSession(
                 session,
-                error = VoiceDictationV2Error.ConnectionLost("Pre-ready audio buffer exceeded 10 s limit"),
+                error = VoiceDictationV2Error.ConnectionLost("Pre-ready audio buffer exceeded $bufferLimitMs ms limit"),
                 closeReason = VOICE_DICTATION_CLOSE_REASON_PRE_READY_OVERFLOW,
             )
         }
     }
 
-    private fun handleServerFrame(session: Session, frame: VoiceDictationV2ServerFrame) {
+    private suspend fun runDialAndCollectAttempt(
+        session: Session,
+        attemptId: Int,
+        attemptUrl: String,
+        permit: VoiceDictationV2Permit,
+        sampleRateHz: Int,
+        dialTimeoutMs: Long,
+        canSwitchOnPreReadyFailure: Boolean,
+    ): DialAttemptOutcome =
+        coroutineScope {
+            var timedOut = false
+            var attemptOutcome: DialAttemptOutcome? = null
+            var attemptConnection: VoiceDictationV2StreamConnection? = null
+            var attemptSenderJob: Job? = null
+            var dialTimerJob: Job? = null
+
+            val attemptJob =
+                launch {
+                    fun settle(outcome: DialAttemptOutcome): Nothing {
+                        val cause = AttemptSettledCancellation(outcome)
+                        attemptOutcome = outcome
+                        coroutineContext.cancel(cause)
+                        throw cause
+                    }
+
+                    try {
+                        val wsConnectStartedAt = nowMillis()
+                        synchronized(stateLock) {
+                            session.wsConnectStartedAtMs = wsConnectStartedAt
+                            session.wsConnectedAtMs = null
+                        }
+                        val connection =
+                            try {
+                                streamConnector.connect(
+                                    url = attemptUrl,
+                                    permit = permit.permit,
+                                    traceId = permit.traceId,
+                                )
+                            } catch (cancellation: CancellationException) {
+                                currentCoroutineContext().ensureActive()
+                                settle(
+                                    DialAttemptOutcome.TransportFailure(
+                                        VoiceDictationV2Error.ConnectionLost(cancellation.message),
+                                    ),
+                                )
+                            } catch (error: Throwable) {
+                                settle(
+                                    DialAttemptOutcome.TransportFailure(VoiceDictationV2Error.ConnectionLost(error.message)),
+                                )
+                            }
+                        val wsConnectedAt = nowMillis()
+                        synchronized(stateLock) {
+                            session.wsConnectedAtMs = wsConnectedAt
+                        }
+
+                        attemptConnection = connection
+                        if (!session.attachConnection(connection)) {
+                            withContext(NonCancellable) {
+                                runCatching {
+                                    connection.close(
+                                        code = RaftWebSocketSession.NORMAL_CLOSURE,
+                                        reason = session.resolvedCloseReason(),
+                                    )
+                                }
+                            }
+                            attemptConnection = null
+                            settle(DialAttemptOutcome.Completed)
+                        }
+
+                        // Option A gesture-settled startup: mic capture (PCM buffered in preReadyQueue),
+                        // permit fetch, and WS connect run immediately in parallel; only the v2 `start`
+                        // frame waits until press-vs-hold settles (<= 350 ms; 0 ms when already settled).
+                        val resolvedMode = session.startModeDeferred.await()
+                        if (!isLiveAttempt(session, attemptId)) {
+                            settle(DialAttemptOutcome.Completed)
+                        }
+
+                        val startSent =
+                            try {
+                                connection.sendStart(sampleRateHz = sampleRateHz, mode = resolvedMode)
+                            } catch (cancellation: CancellationException) {
+                                currentCoroutineContext().ensureActive()
+                                settle(
+                                    DialAttemptOutcome.TransportFailure(
+                                        VoiceDictationV2Error.ConnectionLost(cancellation.message),
+                                    ),
+                                )
+                            } catch (error: Throwable) {
+                                settle(
+                                    DialAttemptOutcome.TransportFailure(VoiceDictationV2Error.ConnectionLost(error.message)),
+                                )
+                            }
+                        if (!startSent) {
+                            settle(
+                                DialAttemptOutcome.TransportFailure(VoiceDictationV2Error.ConnectionLost("Failed to send start frame")),
+                            )
+                        }
+
+                        if (!isLiveAttempt(session, attemptId)) {
+                            settle(DialAttemptOutcome.Completed)
+                        }
+
+                        // Step 4: Drain FIFO pre-ready buffer and live PCM16 frames strictly after `ready`.
+                        val sender =
+                            scope.launch {
+                                session.readyReceived.await()
+                                for (chunk in session.liveAudioChannel) {
+                                    if (!isLiveAttempt(session, attemptId)) break
+                                    val ok = connection.sendAudio(chunk.bytes)
+                                    if (!ok) break
+                                    if (chunk.preReady) {
+                                        synchronized(stateLock) {
+                                            session.metrics.preReadyChunksSent += 1
+                                        }
+                                    }
+                                }
+                            }
+                        val continueAfterSenderAttach =
+                            synchronized(stateLock) {
+                                if (session.aborted || !isLiveLocked(session) || session.activeAttemptId != attemptId) {
+                                    sender.cancel()
+                                    false
+                                } else {
+                                    session.senderJob = sender
+                                    true
+                                }
+                            }
+                        if (!continueAfterSenderAttach) {
+                            settle(DialAttemptOutcome.Completed)
+                        }
+                        attemptSenderJob = sender
+
+                        // Step 5: Collect closed-set v2 server frames until `done`, `error`, or close.
+                        connection.events.collect { event ->
+                            if (!isLiveAttempt(session, attemptId)) {
+                                settle(DialAttemptOutcome.Completed)
+                            }
+                            when (event) {
+                                is VoiceDictationV2StreamEvent.Frame -> {
+                                    val frame = event.frame
+                                    when (frame) {
+                                        VoiceDictationV2ServerFrame.Ready -> {
+                                            val readyAccepted = handleServerFrame(session, frame, attemptId = attemptId)
+                                            if (readyAccepted) {
+                                                val timerToCancel =
+                                                    synchronized(stateLock) {
+                                                        val current = session.handshakeTimeoutJob
+                                                        if (current === dialTimerJob) {
+                                                            session.handshakeTimeoutJob = null
+                                                        }
+                                                        current
+                                                    }
+                                                timerToCancel?.cancel()
+                                            } else if (synchronized(stateLock) { session.timedOutAttemptId == attemptId }) {
+                                                settle(
+                                                    DialAttemptOutcome.TransportFailure(
+                                                        VoiceDictationV2Error.ConnectionLost(
+                                                            "Timed out waiting for voice dictation ready",
+                                                        ),
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                        is VoiceDictationV2ServerFrame.Text -> handleServerFrame(session, frame, attemptId = attemptId)
+                                        VoiceDictationV2ServerFrame.Done -> {
+                                            completeSession(session, closeReason = VOICE_DICTATION_CLOSE_REASON_DONE)
+                                            settle(DialAttemptOutcome.Completed)
+                                        }
+                                        is VoiceDictationV2ServerFrame.Error -> {
+                                            val wasReady = synchronized(stateLock) { session.transportReady }
+                                            val err = VoiceDictationV2Error.StreamError(code = frame.code, message = frame.message)
+                                            if (!wasReady && frame.code == VoiceDictationV2ErrorCode.Unavailable) {
+                                                settle(DialAttemptOutcome.TransportFailure(err))
+                                            }
+                                            settle(DialAttemptOutcome.TerminalError(err))
+                                        }
+                                    }
+                                }
+                                is VoiceDictationV2StreamEvent.Closed -> {
+                                    val shouldFail =
+                                        synchronized(stateLock) {
+                                            if (session.aborted || !isLiveLocked(session) || session.activeAttemptId != attemptId) {
+                                                return@collect
+                                            }
+                                            when {
+                                                activeSession === session -> event.unexpected
+                                                backgroundSession === session -> event.unexpected && !session.transportReady
+                                                else -> false
+                                            }
+                                        }
+                                    if (shouldFail) {
+                                        settle(
+                                            DialAttemptOutcome.TransportFailure(
+                                                VoiceDictationV2Error.ConnectionLost(event.causeMessage),
+                                            ),
+                                        )
+                                    }
+                                    completeSession(session, closeReason = VOICE_DICTATION_CLOSE_REASON_DONE)
+                                    settle(DialAttemptOutcome.Completed)
+                                }
+                            }
+                        }
+                    } catch (settled: AttemptSettledCancellation) {
+                        attemptOutcome = settled.outcome
+                    }
+                }
+
+            val timerJob =
+                launch {
+                    delay(dialTimeoutMs)
+                    val shouldTimeout =
+                        synchronized(stateLock) {
+                            if (
+                                !session.aborted &&
+                                isLiveLocked(session) &&
+                                !session.transportReady &&
+                                session.activeAttemptId == attemptId
+                            ) {
+                                session.timedOutAttemptId = attemptId
+                                timedOut = true
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                    if (shouldTimeout) {
+                        attemptJob.cancel(CancellationException("voice_dictation_dial_timeout"))
+                    }
+                }
+            dialTimerJob = timerJob
+            synchronized(stateLock) {
+                if (session.aborted || !isLiveLocked(session) || session.transportReady || session.activeAttemptId != attemptId) {
+                    timerJob.cancel()
+                } else {
+                    session.handshakeTimeoutJob = timerJob
+                }
+            }
+
+            try {
+                attemptJob.join()
+            } finally {
+                timerJob.cancel()
+                synchronized(stateLock) {
+                    if (session.handshakeTimeoutJob === timerJob) {
+                        session.handshakeTimeoutJob = null
+                    }
+                }
+            }
+
+            val didTimeOut = synchronized(stateLock) { timedOut }
+            val stillLiveAttempt = isLiveAttempt(session, attemptId)
+            val resolvedOutcome =
+                attemptOutcome
+                    ?: when {
+                        didTimeOut ->
+                            DialAttemptOutcome.TransportFailure(
+                                VoiceDictationV2Error.ConnectionLost("Timed out waiting for voice dictation ready"),
+                            )
+                        stillLiveAttempt ->
+                            DialAttemptOutcome.TransportFailure(
+                                VoiceDictationV2Error.ConnectionLost("Voice dictation stream ended unexpectedly"),
+                            )
+                        else -> DialAttemptOutcome.Completed
+                    }
+
+            if (resolvedOutcome !is DialAttemptOutcome.Completed) {
+                attemptSenderJob?.let { sender ->
+                    sender.cancel()
+                    synchronized(stateLock) {
+                        if (session.senderJob === sender) {
+                            session.senderJob = null
+                        }
+                    }
+                }
+                val conn = attemptConnection
+                val reachedReady = synchronized(stateLock) { session.transportReady }
+                if (conn != null && !reachedReady && resolvedOutcome is DialAttemptOutcome.TransportFailure) {
+                    val detached = synchronized(stateLock) { session.detachConnectionLocked(conn) }
+                    if (detached) {
+                        val silentReason =
+                            when {
+                                canSwitchOnPreReadyFailure -> VOICE_DICTATION_CLOSE_REASON_FALLBACK
+                                didTimeOut -> VOICE_DICTATION_CLOSE_REASON_CONNECT_TIMEOUT
+                                else -> VOICE_DICTATION_CLOSE_REASON_ERROR
+                            }
+                        withContext(NonCancellable) {
+                            runCatching {
+                                conn.close(
+                                    code = RaftWebSocketSession.NORMAL_CLOSURE,
+                                    reason = silentReason,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            resolvedOutcome
+        }
+
+    private fun isLiveAttempt(session: Session, attemptId: Int): Boolean =
+        synchronized(stateLock) {
+            !session.aborted && isLiveLocked(session) && session.activeAttemptId == attemptId
+        }
+
+    private fun handleServerFrame(
+        session: Session,
+        frame: VoiceDictationV2ServerFrame,
+        attemptId: Int = session.activeAttemptId,
+    ): Boolean {
         when (frame) {
             VoiceDictationV2ServerFrame.Ready -> {
                 var triggerStopSend = false
                 val readyAt = nowMillis()
                 synchronized(stateLock) {
-                    if (session.aborted || !isLiveLocked(session) || session.transportReady) return
+                    if (
+                        session.aborted ||
+                        !isLiveLocked(session) ||
+                        session.transportReady ||
+                        session.activeAttemptId != attemptId ||
+                        session.timedOutAttemptId == attemptId
+                    ) {
+                        return false
+                    }
                     session.transportReady = true
                     if (session.connectedAtMs == null) {
                         session.connectedAtMs = readyAt
@@ -1632,13 +2020,14 @@ class VoiceDictationV2Controller(
                         }
                     }
                 }
+                return true
             }
 
             is VoiceDictationV2ServerFrame.Text -> {
                 val textAt = nowMillis()
                 val update =
                     synchronized(stateLock) {
-                        if (session.aborted || !isLiveLocked(session)) {
+                        if (session.aborted || !isLiveLocked(session) || session.activeAttemptId != attemptId) {
                             null
                         } else {
                             if (frame.text.isNotBlank() && session.firstPartialAtMs == null) {
@@ -1675,10 +2064,12 @@ class VoiceDictationV2Controller(
                 if (update != null) {
                     session.onComposerUpdate(update)
                 }
+                return update != null
             }
 
             VoiceDictationV2ServerFrame.Done -> {
                 completeSession(session, closeReason = VOICE_DICTATION_CLOSE_REASON_DONE)
+                return true
             }
 
             is VoiceDictationV2ServerFrame.Error -> {
@@ -1687,28 +2078,8 @@ class VoiceDictationV2Controller(
                     error = VoiceDictationV2Error.StreamError(code = frame.code, message = frame.message),
                     closeReason = VOICE_DICTATION_CLOSE_REASON_ERROR,
                 )
+                return true
             }
-        }
-    }
-
-    private fun handleStreamClosed(session: Session, closed: VoiceDictationV2StreamEvent.Closed) {
-        val shouldFail =
-            synchronized(stateLock) {
-                if (session.aborted || !isLiveLocked(session)) return
-                when {
-                    activeSession === session -> closed.unexpected
-                    backgroundSession === session -> closed.unexpected && !session.transportReady
-                    else -> false
-                }
-            }
-        if (shouldFail) {
-            failSession(
-                session,
-                error = VoiceDictationV2Error.ConnectionLost(closed.causeMessage),
-                closeReason = VOICE_DICTATION_CLOSE_REASON_ERROR,
-            )
-        } else {
-            completeSession(session, closeReason = VOICE_DICTATION_CLOSE_REASON_DONE)
         }
     }
 
@@ -1924,6 +2295,7 @@ class VoiceDictationV2Controller(
                     connectedAtMs = session.connectedAtMs,
                     firstPartialAtMs = session.firstPartialAtMs,
                     sentBeforeRefineDone = sentBeforeRefineDone,
+                    usedFallback = session.usedFallback,
                 )
             }
         return outcomeTracker.capture(input)
@@ -1963,6 +2335,7 @@ class VoiceDictationV2Controller(
 
         return base.copy(
             quota = nextQuota,
+            quotaWarning = if (isQuotaExceeded) VoiceDictationQuotaWarningLevel.None else base.quotaWarning,
             error = if (surfaceErrorBanner) error else base.error,
             quotaExhausted = if (isQuotaExceeded) true else base.quotaExhausted,
             quotaExhaustedResetsAtIso = if (isQuotaExceeded) quotaExceededResetsAtIso else base.quotaExhaustedResetsAtIso,
@@ -2201,6 +2574,7 @@ class VoiceDictationV2Controller(
             append(" preReadyQueued=").append(summary.preReadyChunksQueued.coerceAtLeast(0))
             append(" preReadySent=").append(summary.preReadyChunksSent.coerceAtLeast(0))
             append(" streamSource=").append(sanitizeVoiceStreamUrlSource(summary.streamUrlSource) ?: VOICE_STREAM_URL_SOURCE_UNKNOWN)
+            append(" usedFallback=").append(summary.usedFallback)
             append(" errorCode=").append(summary.errorCode?.wire ?: "none")
         }
 
@@ -2213,6 +2587,7 @@ class VoiceDictationV2Controller(
             session.drainTimeoutJob,
             session.stopJob,
             session.senderJob,
+            session.handshakeTimeoutJob,
         )
 
     private fun scheduleCleanup(

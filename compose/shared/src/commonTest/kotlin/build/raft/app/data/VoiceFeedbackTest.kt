@@ -928,6 +928,76 @@ class VoiceFeedbackTest {
         assertTrue(throttleChannelB.shouldShowForOutcome(editRatio = 0.0, abandoned = false, reRecorded = false))
     }
 
+    @Test
+    fun clientMetricsSerializesUsedFallbackAndOutcomeTrackerPropagatesItOnSubmitAndAbandon() {
+        val withTrue =
+            assertNotNull(
+                buildVoiceDictationFeedbackRequestBody(
+                    VoiceDictationFeedbackRequest(
+                        sessionId = "jti_fb_1",
+                        clientMetrics = VoiceDictationClientMetrics(sentAsIs = true, usedFallback = true),
+                    ),
+                ),
+            )
+        assertTrue(withTrue.contains(""""usedFallback":true"""), "expected usedFallback=true in $withTrue")
+
+        val withFalse =
+            assertNotNull(
+                buildVoiceDictationFeedbackRequestBody(
+                    VoiceDictationFeedbackRequest(
+                        sessionId = "jti_fb_2",
+                        clientMetrics = VoiceDictationClientMetrics(sentAsIs = true, usedFallback = false),
+                    ),
+                ),
+            )
+        assertTrue(withFalse.contains(""""usedFallback":false"""), "expected usedFallback=false in $withFalse")
+
+        val withNull =
+            assertNotNull(
+                buildVoiceDictationFeedbackRequestBody(
+                    VoiceDictationFeedbackRequest(
+                        sessionId = "jti_fb_3",
+                        clientMetrics = VoiceDictationClientMetrics(sentAsIs = true, usedFallback = null),
+                    ),
+                ),
+            )
+        assertFalse(withNull.contains("usedFallback"), "expected null usedFallback omitted from $withNull")
+
+        val reports = mutableListOf<VoiceDictationOutcomeReport>()
+        val tracker =
+            VoiceDictationOutcomeTracker(
+                nowMillis = { 10_000L },
+                clientPlatformProvider = { VoiceFeedbackClientPlatform.Mobile },
+                privacyModeProvider = { RaftPrivacyMode.Off },
+                onOutcomeReport = { reports += it },
+            )
+        tracker.capture(
+            VoiceDictationOutcomeCaptureInput(
+                serverId = "srv-1",
+                sessionId = "jti_sub",
+                composerText = "hello",
+                transcript = DictationTranscriptCapture(v2LastRawText = "hello"),
+                startedAtMs = 9_000L,
+                usedFallback = true,
+            ),
+        )
+        tracker.reportSubmitted("hello")
+        assertEquals(true, reports.last().clientMetrics.usedFallback)
+
+        tracker.capture(
+            VoiceDictationOutcomeCaptureInput(
+                serverId = "srv-1",
+                sessionId = "jti_ab",
+                composerText = "discard me",
+                transcript = DictationTranscriptCapture(v2LastRawText = "discard me"),
+                startedAtMs = 9_500L,
+                usedFallback = true,
+            ),
+        )
+        tracker.flushAbandoned(reRecorded = true)
+        assertEquals(true, reports.last().clientMetrics.usedFallback)
+    }
+
     private class FakeFeedbackNetworkClient : RaftNetworkClient {
         var requestCount: Int = 0
         var lastPriority: DataRequestPriority? = null

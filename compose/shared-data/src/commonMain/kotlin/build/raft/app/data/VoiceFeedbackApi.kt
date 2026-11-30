@@ -136,6 +136,7 @@ data class VoiceDictationClientMetrics(
     val clientConnectMs: Int? = null,
     val clientFirstPartialMs: Int? = null,
     val clientPlatform: VoiceFeedbackClientPlatform? = null,
+    val usedFallback: Boolean? = null,
 )
 
 /**
@@ -275,6 +276,7 @@ fun buildVoiceDictationFeedbackRequestBody(request: VoiceDictationFeedbackReques
                         put("clientFirstPartialMs", it.coerceIn(0, VOICE_FEEDBACK_MAX_CLIENT_LATENCY_MS))
                     }
                     metrics.clientPlatform?.let { put("clientPlatform", it.wire) }
+                    metrics.usedFallback?.let { put("usedFallback", it) }
                 },
             )
         }

@@ -322,24 +322,31 @@ private class RaftVoiceDictationV2StreamConnection(
     override val events: Flow<VoiceDictationV2StreamEvent> =
         flow {
             var closeCause: Throwable? = null
-            try {
-                for (rawFrame in session.incoming) {
-                    when (rawFrame) {
-                        is RaftWebSocketFrame.Text -> {
-                            val parsed = parseVoiceDictationV2ServerFrame(rawFrame.text) ?: continue
-                            if (parsed is VoiceDictationV2ServerFrame.Done || parsed is VoiceDictationV2ServerFrame.Error) {
-                                synchronized(flagLock) { sawTerminalFrame = true }
-                            }
-                            emit(VoiceDictationV2StreamEvent.Frame(parsed))
-                        }
-                        is RaftWebSocketFrame.Binary -> Unit
+            val iterator = session.incoming.iterator()
+            while (true) {
+                val hasNext =
+                    try {
+                        iterator.hasNext()
+                    } catch (cancellation: CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        closeCause = cancellation
+                        false
+                    } catch (error: Throwable) {
+                        closeCause = error
+                        false
                     }
+                if (!hasNext) break
+                val rawFrame = iterator.next()
+                when (rawFrame) {
+                    is RaftWebSocketFrame.Text -> {
+                        val parsed = parseVoiceDictationV2ServerFrame(rawFrame.text) ?: continue
+                        if (parsed is VoiceDictationV2ServerFrame.Done || parsed is VoiceDictationV2ServerFrame.Error) {
+                            synchronized(flagLock) { sawTerminalFrame = true }
+                        }
+                        emit(VoiceDictationV2StreamEvent.Frame(parsed))
+                    }
+                    is RaftWebSocketFrame.Binary -> Unit
                 }
-            } catch (cancellation: CancellationException) {
-                currentCoroutineContext().ensureActive()
-                closeCause = cancellation
-            } catch (error: Throwable) {
-                closeCause = error
             }
             val expected = synchronized(flagLock) { localClosed || sawTerminalFrame }
             emit(

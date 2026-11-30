@@ -21,11 +21,14 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -62,16 +65,16 @@ class VoiceDictationV2Test {
 
     @Test
     fun permitRequestBodyEncodesV2NormalizesLanguageAndOmitsUnsupportedFields() {
-        assertEquals("""{"v":2}""", buildVoiceDictationV2PermitRequestBody())
-        assertEquals(
+        assertJsonEquals("""{"v":2}""", buildVoiceDictationV2PermitRequestBody())
+        assertJsonEquals(
             """{"v":2,"language":"zh","channelId":"$validChannelUuid"}""",
             buildVoiceDictationV2PermitRequestBody(language = "zh-Hans-CN", channelId = "  $validChannelUuid  "),
         )
-        assertEquals(
+        assertJsonEquals(
             """{"v":2,"language":"en"}""",
             buildVoiceDictationV2PermitRequestBody(language = "EN_us", channelId = "not-a-uuid"),
         )
-        assertEquals(
+        assertJsonEquals(
             """{"v":2}""",
             buildVoiceDictationV2PermitRequestBody(language = "it-IT", channelId = "   "),
         )
@@ -110,7 +113,7 @@ class VoiceDictationV2Test {
                 draftAfter = "   \r\n\t\u200B  ",
                 contactHints = listOf("", "   ", "x".repeat(65)),
             )
-        assertEquals("""{"v":2,"language":"en"}""", omittedEmptyJson)
+        assertJsonEquals("""{"v":2,"language":"en"}""", omittedEmptyJson)
         assertFalse(hasVoiceDictationPermitCallerContext(draftBefore = "   ", draftAfter = " \n\t ", contactHints = emptyList()))
         assertTrue(hasVoiceDictationPermitCallerContext(draftBefore = "Hi"))
         assertTrue(hasVoiceDictationPermitCallerContext(draftAfter = "\nNext"))
@@ -149,7 +152,7 @@ class VoiceDictationV2Test {
         assertEquals("Prior draft", firstObj["draftBefore"]?.jsonPrimitive?.content)
         assertEquals("\nRemaining line", firstObj["draftAfter"]?.jsonPrimitive?.content)
         assertEquals("""["Tenny"]""", firstObj["contactHints"]?.toString())
-        assertEquals(
+        assertJsonEquals(
             """{"v":2,"language":"zh","channelId":"$validChannelUuid"}""",
             client.sentBodies[1],
         )
@@ -183,7 +186,7 @@ class VoiceDictationV2Test {
         val afterOnlyFirstObj = Json.parseToJsonElement(assertNotNull(draftAfterOnlyClient.sentBodies[0])).jsonObject
         assertEquals(setOf("v", "language", "channelId", "draftAfter"), afterOnlyFirstObj.keys)
         assertEquals(" suffix only", afterOnlyFirstObj["draftAfter"]?.jsonPrimitive?.content)
-        assertEquals(
+        assertJsonEquals(
             """{"v":2,"language":"zh","channelId":"$validChannelUuid"}""",
             draftAfterOnlyClient.sentBodies[1],
         )
@@ -459,7 +462,7 @@ class VoiceDictationV2Test {
         assertEquals("voice/dictation/permits", client.lastPath)
         assertEquals("POST", client.lastMethod)
         assertEquals(ServerId("srv-1"), client.lastServerIdOverride)
-        assertEquals("""{"v":2,"language":"zh","channelId":"$validChannelUuid"}""", client.lastBodyText)
+        assertJsonEquals("""{"v":2,"language":"zh","channelId":"$validChannelUuid"}""", client.lastBodyText)
 
         client.nextResponse = HomeNetworkResponse(code = 200, bodyText = validPermitJson)
         assertIs<VoiceDictationV2PermitOutcome.Issued>(api.requestPermit(serverId = "srv-1"))
@@ -3590,7 +3593,7 @@ class VoiceDictationV2Test {
         val cachedIssued = assertIs<VoiceDictationV2PermitOutcome.Issued>(cachedOutcome)
         assertTrue(cachedIssued.usedCallerContextFallback)
         assertEquals(1, prodClient2.sentBodies.size, "cached fallback must skip the wasted 400 RTT")
-        assertEquals("""{"v":2,"language":"zh","channelId":"$validChannelUuid"}""", prodClient2.sentBodies.single())
+        assertJsonEquals("""{"v":2,"language":"zh","channelId":"$validChannelUuid"}""", prodClient2.sentBodies.single())
 
         // 3. Different serverId on same env AND same serverId on staging env are NOT affected by prod/srv-prod cache.
         val otherServerClient = FakeDictationNetworkClient(apiBaseUrl = "https://api.raft.build/api/")
@@ -3940,6 +3943,7 @@ class VoiceDictationV2Test {
                 " preReadyQueued=2" +
                 " preReadySent=2" +
                 " streamSource=accel" +
+                " usedFallback=false" +
                 " errorCode=none",
             line,
         )
@@ -3971,20 +3975,608 @@ class VoiceDictationV2Test {
     }
 
     // -------------------------------------------------------------------------
+    // 10. Pre-ready single fallback switchover & server-driven clientPolicy
+    //     (botiverse/slock#17593 / #17604)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun preReadyFallbackAfterMsTimeoutSwitchesOncePreservesLargeBufferAndIgnoresStalePrimary() = runTest {
+        val primaryUrl = "wss://edge.holt.botiverse.build/v1/stream"
+        val fallbackUrl = "wss://direct.holt.botiverse.build/v1/stream"
+        val primaryWs = FakeDictationWebSocketSession()
+        val fallbackWs = FakeDictationWebSocketSession()
+        val dialedUrls = mutableListOf<String>()
+        val recorder = FakeDictationAudioRecorder()
+        val summaries = mutableListOf<VoiceDictationSessionSummary>()
+        val diagLogs = mutableListOf<Pair<String, String>>()
+        val outcomeReports = mutableListOf<VoiceDictationOutcomeReport>()
+        val policy =
+            ResolvedVoiceDictationClientPolicy(
+                connectTimeoutMs = 4_000L,
+                fallbackAfterMs = 1_000L,
+                stopDrainTimeoutMs = 10_500L,
+                stopPostRollMs = 0L,
+                preReadyBufferMs = 15_000L,
+                quotaWarning = VoiceDictationQuotaWarningLevel.None,
+            )
+        val permitOutcome =
+            defaultPermitOutcome(
+                url = primaryUrl,
+                fallbackUrl = fallbackUrl,
+                clientPolicy = policy,
+                sessionId = "sess-fb-1",
+                streamUrlSource = "hk_edge",
+            )
+        val controller =
+            VoiceDictationV2Controller(
+                permitApi = FakeDictationPermitApi(permitOutcome),
+                streamConnector =
+                    VoiceDictationV2StreamClient { url, _ ->
+                        dialedUrls += url
+                        when (dialedUrls.size) {
+                            1 -> primaryWs
+                            2 -> fallbackWs
+                            else -> error("unexpected dial attempt ${dialedUrls.size}")
+                        }
+                    },
+                scope = backgroundScope,
+                audioRecorderProvider = { recorder },
+                privacyModeProvider = { RaftPrivacyMode.Off },
+                onOutcomeReport = { outcomeReports += it },
+                onSessionTelemetry = { _, summary -> summaries += summary },
+                onDiagnosticLog = { tag, line -> diagLogs += tag to line },
+            )
+
+        var latestText = ""
+        controller.start(
+            serverId = "srv-1",
+            channelId = validChannelUuid,
+            onComposerUpdate = { latestText = it.composerText },
+        )
+        runCurrent()
+
+        assertEquals(listOf(primaryUrl), dialedUrls)
+        assertEquals(1, primaryWs.sentText.size)
+
+        // Buffer 145 chunks (> legacy 100-chunk cap, <= dynamic 150-chunk cap for preReadyBufferMs=15_000).
+        repeat(145) { idx ->
+            recorder.emitChunk(byteArrayOf((idx + 1).toByte(), 0x55))
+        }
+
+        // Primary does not send `ready` within `fallbackAfterMs` (1_000 ms) -> silent switch to fallbackUrl.
+        advanceTimeBy(1_000L)
+        runCurrent()
+
+        assertEquals(listOf(primaryUrl, fallbackUrl), dialedUrls)
+        assertEquals(1, primaryWs.closeCalls)
+        assertEquals(VOICE_DICTATION_CLOSE_REASON_FALLBACK, primaryWs.lastCloseReason)
+        assertEquals(1, fallbackWs.sentText.size)
+        assertEquals(VoiceDictationV2Phase.Listening, controller.state.value.phase)
+        assertNull(controller.state.value.error)
+
+        // Late / stale frames or close on the superseded primary socket must be ignored completely.
+        primaryWs.pushText("""{"deck":"text","text":"STALE_PRIMARY","stable_len":13}""")
+        primaryWs.pushText("""{"deck":"error","code":"invalid_permit"}""")
+        primaryWs.closeFromServer()
+        runCurrent()
+        assertEquals("", latestText)
+        assertNull(controller.state.value.error)
+
+        // Fallback reaches `ready` -> drains all 145 buffered pre-ready chunks in exact order.
+        fallbackWs.pushText("""{"deck":"ready"}""")
+        runCurrent()
+        assertEquals(145, fallbackWs.sentBinary.size)
+        assertEquals(1.toByte(), fallbackWs.sentBinary.first()[0])
+        assertEquals(145.toByte(), fallbackWs.sentBinary.last()[0])
+
+        fallbackWs.pushText("""{"deck":"text","text":"recovered via fallback","stable_len":22}""")
+        runCurrent()
+        assertEquals("recovered via fallback", latestText)
+
+        controller.stop(VoiceDictationStopReason.Button)
+        runCurrent()
+        fallbackWs.pushText("""{"deck":"done"}""")
+        runCurrent()
+
+        assertEquals(1, summaries.size)
+        val summary = summaries.single()
+        assertTrue(summary.usedFallback)
+        assertEquals(145, summary.preReadyChunksQueued)
+        assertEquals(145, summary.preReadyChunksSent)
+        val attrs = voiceDictationSessionTraceAttrs(summary)
+        assertEquals(true, attrs["used_fallback"]?.jsonPrimitive?.boolean)
+        assertTrue(diagLogs.single().second.contains(" usedFallback=true "))
+
+        controller.reportComposerSubmitted(sentText = "recovered via fallback")
+        assertEquals(1, outcomeReports.size)
+        assertEquals(true, outcomeReports.single().clientMetrics.usedFallback)
+    }
+
+    @Test
+    fun preReadyTransportFailuresSwitchToFallbackWhileNonTransportErrorsFailImmediately() = runTest {
+        val primaryUrl = "wss://edge.holt.botiverse.build/v1/stream"
+        val fallbackUrl = "wss://direct.holt.botiverse.build/v1/stream"
+        val policy =
+            ResolvedVoiceDictationClientPolicy(
+                connectTimeoutMs = 4_000L,
+                fallbackAfterMs = 2_000L,
+                stopPostRollMs = 0L,
+            )
+
+        // (a) Primary connect throws -> switches immediately to fallbackUrl.
+        run {
+            val fallbackWs = FakeDictationWebSocketSession()
+            val dialed = mutableListOf<String>()
+            val summaries = mutableListOf<VoiceDictationSessionSummary>()
+            val controller =
+                VoiceDictationV2Controller(
+                    permitApi = FakeDictationPermitApi(defaultPermitOutcome(url = primaryUrl, fallbackUrl = fallbackUrl, clientPolicy = policy)),
+                    streamConnector =
+                        VoiceDictationV2StreamClient { url, _ ->
+                            dialed += url
+                            if (dialed.size == 1) throw RuntimeException("tls handshake failed")
+                            fallbackWs
+                        },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeDictationAudioRecorder() },
+                    onSessionTelemetry = { _, s -> summaries += s },
+                )
+            controller.start(serverId = "srv-1", onComposerUpdate = {})
+            runCurrent()
+            assertEquals(listOf(primaryUrl, fallbackUrl), dialed)
+            fallbackWs.pushText("""{"deck":"ready"}""")
+            fallbackWs.pushText("""{"deck":"done"}""")
+            runCurrent()
+            assertTrue(summaries.single().usedFallback)
+        }
+
+        // (b) Primary closes unexpectedly before `ready` -> switches immediately to fallbackUrl.
+        run {
+            val primaryWs = FakeDictationWebSocketSession()
+            val fallbackWs = FakeDictationWebSocketSession()
+            val dialed = mutableListOf<String>()
+            val summaries = mutableListOf<VoiceDictationSessionSummary>()
+            val controller =
+                VoiceDictationV2Controller(
+                    permitApi = FakeDictationPermitApi(defaultPermitOutcome(url = primaryUrl, fallbackUrl = fallbackUrl, clientPolicy = policy)),
+                    streamConnector =
+                        VoiceDictationV2StreamClient { url, _ ->
+                            dialed += url
+                            if (dialed.size == 1) primaryWs else fallbackWs
+                        },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeDictationAudioRecorder() },
+                    onSessionTelemetry = { _, s -> summaries += s },
+                )
+            controller.start(serverId = "srv-1", onComposerUpdate = {})
+            runCurrent()
+            primaryWs.closeFromServer()
+            runCurrent()
+            assertEquals(listOf(primaryUrl, fallbackUrl), dialed)
+            fallbackWs.pushText("""{"deck":"ready"}""")
+            fallbackWs.pushText("""{"deck":"done"}""")
+            runCurrent()
+            assertTrue(summaries.single().usedFallback)
+        }
+
+        // (c) Primary `sendStart` returns false -> switches immediately to fallbackUrl.
+        run {
+            val fallbackWs = FakeDictationWebSocketSession()
+            val dialed = mutableListOf<String>()
+            val summaries = mutableListOf<VoiceDictationSessionSummary>()
+            var primaryClosedReason: String? = null
+            val failingStartConnection =
+                object : VoiceDictationV2StreamConnection {
+                    override val events: Flow<VoiceDictationV2StreamEvent> = emptyFlow()
+
+                    override suspend fun sendStart(sampleRateHz: Int, mode: VoiceDictationSessionMode): Boolean = false
+
+                    override suspend fun sendAudio(pcm16LeMonoBytes: ByteArray): Boolean = false
+
+                    override suspend fun sendStop(): Boolean = false
+
+                    override suspend fun close(code: Int, reason: String) {
+                        primaryClosedReason = reason
+                    }
+                }
+            val fallbackClient = VoiceDictationV2StreamClient { _, _ -> fallbackWs }
+            val controller =
+                VoiceDictationV2Controller(
+                    permitApi = FakeDictationPermitApi(defaultPermitOutcome(url = primaryUrl, fallbackUrl = fallbackUrl, clientPolicy = policy)),
+                    streamConnector =
+                        object : VoiceDictationV2StreamConnector {
+                            override suspend fun connect(url: String, permit: String): VoiceDictationV2StreamConnection =
+                                connect(url, permit, traceId = null)
+
+                            override suspend fun connect(
+                                url: String,
+                                permit: String,
+                                traceId: String?,
+                            ): VoiceDictationV2StreamConnection {
+                                dialed += url
+                                return if (dialed.size == 1) {
+                                    failingStartConnection
+                                } else {
+                                    fallbackClient.connect(url, permit, traceId)
+                                }
+                            }
+                        },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeDictationAudioRecorder() },
+                    onSessionTelemetry = { _, s -> summaries += s },
+                )
+            controller.start(serverId = "srv-1", onComposerUpdate = {})
+            runCurrent()
+            assertEquals(listOf(primaryUrl, fallbackUrl), dialed)
+            assertEquals(VOICE_DICTATION_CLOSE_REASON_FALLBACK, primaryClosedReason)
+            fallbackWs.pushText("""{"deck":"ready"}""")
+            fallbackWs.pushText("""{"deck":"done"}""")
+            runCurrent()
+            assertTrue(summaries.single().usedFallback)
+        }
+
+        // (d) Pre-ready `unavailable` server error switches to fallbackUrl.
+        run {
+            val primaryWs = FakeDictationWebSocketSession()
+            val fallbackWs = FakeDictationWebSocketSession()
+            val dialed = mutableListOf<String>()
+            val summaries = mutableListOf<VoiceDictationSessionSummary>()
+            val controller =
+                VoiceDictationV2Controller(
+                    permitApi = FakeDictationPermitApi(defaultPermitOutcome(url = primaryUrl, fallbackUrl = fallbackUrl, clientPolicy = policy)),
+                    streamConnector =
+                        VoiceDictationV2StreamClient { url, _ ->
+                            dialed += url
+                            if (dialed.size == 1) primaryWs else fallbackWs
+                        },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeDictationAudioRecorder() },
+                    onSessionTelemetry = { _, s -> summaries += s },
+                )
+            controller.start(serverId = "srv-1", onComposerUpdate = {})
+            runCurrent()
+            primaryWs.pushText("""{"deck":"error","code":"unavailable"}""")
+            runCurrent()
+            assertEquals(listOf(primaryUrl, fallbackUrl), dialed)
+            fallbackWs.pushText("""{"deck":"ready"}""")
+            fallbackWs.pushText("""{"deck":"done"}""")
+            runCurrent()
+            assertTrue(summaries.single().usedFallback)
+        }
+
+        // (e) Non-transport pre-ready errors MUST fail immediately without switching to fallbackUrl.
+        for (code in listOf("invalid_permit", "quota_exceeded", "busy", "session_limit_reached")) {
+            val primaryWs = FakeDictationWebSocketSession()
+            val dialed = mutableListOf<String>()
+            val summaries = mutableListOf<VoiceDictationSessionSummary>()
+            val controller =
+                VoiceDictationV2Controller(
+                    permitApi = FakeDictationPermitApi(defaultPermitOutcome(url = primaryUrl, fallbackUrl = fallbackUrl, clientPolicy = policy)),
+                    streamConnector =
+                        VoiceDictationV2StreamClient { url, _ ->
+                            dialed += url
+                            primaryWs
+                        },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeDictationAudioRecorder() },
+                    onSessionTelemetry = { _, s -> summaries += s },
+                )
+            controller.start(serverId = "srv-1", onComposerUpdate = {})
+            runCurrent()
+            primaryWs.pushText("""{"deck":"error","code":"$code"}""")
+            runCurrent()
+            assertEquals(listOf(primaryUrl), dialed, "error code=$code must never trigger fallback")
+            assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
+            assertFalse(summaries.single().usedFallback, "error code=$code must keep usedFallback=false")
+        }
+    }
+
+    @Test
+    fun fallbackFailureAndTimeoutNeverLoop() = runTest {
+        val primaryUrl = "wss://edge.holt.botiverse.build/v1/stream"
+        val fallbackUrl = "wss://direct.holt.botiverse.build/v1/stream"
+        val policy =
+            ResolvedVoiceDictationClientPolicy(
+                connectTimeoutMs = 4_000L,
+                fallbackAfterMs = 1_000L,
+            )
+
+        // (a) Both primary and fallback throw -> exactly 2 dials, terminal ConnectionLost, usedFallback=true.
+        run {
+            val dialed = mutableListOf<String>()
+            val summaries = mutableListOf<VoiceDictationSessionSummary>()
+            val controller =
+                VoiceDictationV2Controller(
+                    permitApi = FakeDictationPermitApi(defaultPermitOutcome(url = primaryUrl, fallbackUrl = fallbackUrl, clientPolicy = policy)),
+                    streamConnector =
+                        VoiceDictationV2StreamClient { url, _ ->
+                            dialed += url
+                            throw RuntimeException("dial failed on $url")
+                        },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeDictationAudioRecorder() },
+                    onSessionTelemetry = { _, s -> summaries += s },
+                )
+            controller.start(serverId = "srv-1", onComposerUpdate = {})
+            runCurrent()
+            assertEquals(listOf(primaryUrl, fallbackUrl), dialed)
+            assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
+            assertIs<VoiceDictationV2Error.ConnectionLost>(controller.state.value.error)
+            assertTrue(summaries.single().usedFallback)
+        }
+
+        // (b) Primary times out at fallbackAfterMs -> fallback times out at connectTimeoutMs -> no loop.
+        run {
+            val primaryWs = FakeDictationWebSocketSession()
+            val fallbackWs = FakeDictationWebSocketSession()
+            val dialed = mutableListOf<String>()
+            val summaries = mutableListOf<VoiceDictationSessionSummary>()
+            val controller =
+                VoiceDictationV2Controller(
+                    permitApi = FakeDictationPermitApi(defaultPermitOutcome(url = primaryUrl, fallbackUrl = fallbackUrl, clientPolicy = policy)),
+                    streamConnector =
+                        VoiceDictationV2StreamClient { url, _ ->
+                            dialed += url
+                            if (dialed.size == 1) primaryWs else fallbackWs
+                        },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeDictationAudioRecorder() },
+                    onSessionTelemetry = { _, s -> summaries += s },
+                )
+            controller.start(serverId = "srv-1", onComposerUpdate = {})
+            runCurrent()
+            advanceTimeBy(1_000L)
+            runCurrent()
+            assertEquals(listOf(primaryUrl, fallbackUrl), dialed)
+            assertEquals(VOICE_DICTATION_CLOSE_REASON_FALLBACK, primaryWs.lastCloseReason)
+
+            // Still waiting at 3_999 ms on fallback.
+            advanceTimeBy(3_999L)
+            runCurrent()
+            assertEquals(VoiceDictationV2Phase.Listening, controller.state.value.phase)
+
+            // At 4_000 ms fallback times out cleanly without dialing a 3rd time.
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(listOf(primaryUrl, fallbackUrl), dialed)
+            assertEquals(VOICE_DICTATION_CLOSE_REASON_CONNECT_TIMEOUT, fallbackWs.lastCloseReason)
+            assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
+            assertIs<VoiceDictationV2Error.ConnectionLost>(controller.state.value.error)
+            assertTrue(summaries.single().usedFallback)
+        }
+    }
+
+    @Test
+    fun disconnectAfterReadyNeverSwitchesToFallback() = runTest {
+        val primaryUrl = "wss://edge.holt.botiverse.build/v1/stream"
+        val fallbackUrl = "wss://direct.holt.botiverse.build/v1/stream"
+        val primaryWs = FakeDictationWebSocketSession()
+        val dialed = mutableListOf<String>()
+        val summaries = mutableListOf<VoiceDictationSessionSummary>()
+        val controller =
+            VoiceDictationV2Controller(
+                permitApi =
+                    FakeDictationPermitApi(
+                        defaultPermitOutcome(
+                            url = primaryUrl,
+                            fallbackUrl = fallbackUrl,
+                            clientPolicy = ResolvedVoiceDictationClientPolicy(connectTimeoutMs = 4_000L, fallbackAfterMs = 1_000L),
+                        ),
+                    ),
+                streamConnector =
+                    VoiceDictationV2StreamClient { url, _ ->
+                        dialed += url
+                        primaryWs
+                    },
+                scope = backgroundScope,
+                audioRecorderProvider = { FakeDictationAudioRecorder() },
+                onSessionTelemetry = { _, s -> summaries += s },
+            )
+
+        controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        primaryWs.pushText("""{"deck":"ready"}""")
+        runCurrent()
+
+        // Unexpected disconnect AFTER ready must NOT switch to fallbackUrl.
+        primaryWs.closeFromServer()
+        runCurrent()
+
+        assertEquals(listOf(primaryUrl), dialed)
+        assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
+        assertIs<VoiceDictationV2Error.ConnectionLost>(controller.state.value.error)
+        assertFalse(summaries.single().usedFallback)
+    }
+
+    @Test
+    fun backgroundStopBeforeReadyWithSlowPrimarySwitchesToFallbackDrainsLargeBufferAndRefines() = runTest {
+        val primaryUrl = "wss://edge.holt.botiverse.build/v1/stream"
+        val fallbackUrl = "wss://direct.holt.botiverse.build/v1/stream"
+        val primaryWs = FakeDictationWebSocketSession()
+        val fallbackWs = FakeDictationWebSocketSession()
+        val dialed = mutableListOf<String>()
+        val recorder = FakeDictationAudioRecorder()
+        val summaries = mutableListOf<VoiceDictationSessionSummary>()
+        val policy =
+            ResolvedVoiceDictationClientPolicy(
+                connectTimeoutMs = 4_000L,
+                fallbackAfterMs = 1_000L,
+                stopDrainTimeoutMs = 10_500L,
+                stopPostRollMs = 0L,
+                preReadyBufferMs = 15_000L,
+            )
+        val controller =
+            VoiceDictationV2Controller(
+                permitApi = FakeDictationPermitApi(defaultPermitOutcome(url = primaryUrl, fallbackUrl = fallbackUrl, clientPolicy = policy)),
+                streamConnector =
+                    VoiceDictationV2StreamClient { url, _ ->
+                        dialed += url
+                        if (dialed.size == 1) primaryWs else fallbackWs
+                    },
+                scope = backgroundScope,
+                audioRecorderProvider = { recorder },
+                onSessionTelemetry = { _, s -> summaries += s },
+            )
+
+        var latestText = ""
+        controller.start(serverId = "srv-1", onComposerUpdate = { latestText = it.composerText })
+        runCurrent()
+
+        repeat(120) { idx ->
+            recorder.emitChunk(byteArrayOf((idx + 1).toByte(), 0x22))
+        }
+
+        // User stops BEFORE primary ever sends `ready`.
+        controller.stop(VoiceDictationStopReason.Button)
+        runCurrent()
+        assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
+        assertTrue(controller.state.value.hasBackgroundDrain)
+        assertEquals(1, recorder.stopCalls)
+
+        // Primary times out at `fallbackAfterMs` during background drain -> switches to fallbackUrl.
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals(listOf(primaryUrl, fallbackUrl), dialed)
+
+        fallbackWs.pushText("""{"deck":"ready"}""")
+        runCurrent()
+        assertEquals(120, fallbackWs.sentBinary.size)
+        assertTrue(fallbackWs.sentText.any { it.contains(""""deck":"stop"""") })
+
+        fallbackWs.pushText("""{"deck":"text","text":"refined after switch","stable_len":20}""")
+        fallbackWs.pushText("""{"deck":"done"}""")
+        runCurrent()
+
+        assertEquals("refined after switch", latestText)
+        assertFalse(controller.state.value.hasBackgroundDrain)
+        assertTrue(summaries.single().usedFallback)
+    }
+
+    @Test
+    fun serverClientPolicyControlsStopPostRollDrainTimeoutAndQuotaWarningLifecycle() = runTest {
+        // (a) Server stopPostRollMs = 600 delays mic stop until 600 ms when controller override is null.
+        run {
+            val ws = FakeDictationWebSocketSession()
+            val recorder = FakeDictationAudioRecorder()
+            val controller =
+                VoiceDictationV2Controller(
+                    permitApi =
+                        FakeDictationPermitApi(
+                            defaultPermitOutcome(
+                                clientPolicy =
+                                    ResolvedVoiceDictationClientPolicy(
+                                        stopPostRollMs = 600L,
+                                        stopDrainTimeoutMs = 5_000L,
+                                        quotaWarning = VoiceDictationQuotaWarningLevel.Low,
+                                    ),
+                            ),
+                        ),
+                    streamConnector = VoiceDictationV2StreamClient { _, _ -> ws },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { recorder },
+                )
+            controller.start(serverId = "srv-1", onComposerUpdate = {})
+            runCurrent()
+            ws.pushText("""{"deck":"ready"}""")
+            runCurrent()
+            assertEquals(VoiceDictationQuotaWarningLevel.Low, controller.state.value.quotaWarning)
+
+            controller.stop(VoiceDictationStopReason.Button)
+            runCurrent()
+            advanceTimeBy(599L)
+            runCurrent()
+            assertEquals(0, recorder.stopCalls, "recorder must remain live during server 600ms post-roll")
+            advanceTimeBy(1L)
+            runCurrent()
+            assertEquals(1, recorder.stopCalls, "recorder must stop at 600ms server post-roll")
+
+            // Drain timeout driven by server stopDrainTimeoutMs = 5_000 (not hardcoded 10_500).
+            advanceTimeBy(4_399L)
+            runCurrent()
+            assertTrue(controller.state.value.hasBackgroundDrain)
+            advanceTimeBy(1L)
+            runCurrent()
+            assertFalse(controller.state.value.hasBackgroundDrain)
+            assertEquals(VOICE_DICTATION_CLOSE_REASON_DRAIN_TIMEOUT, ws.lastCloseReason)
+
+            // Owner change clears quotaWarning back to None.
+            controller.onOwnerChanged(serverId = "srv-2")
+            assertEquals(VoiceDictationQuotaWarningLevel.None, controller.state.value.quotaWarning)
+        }
+
+        // (b) quotaDegraded = true suppresses quotaWarning; quota_exceeded clears quotaWarning.
+        run {
+            val ws = FakeDictationWebSocketSession()
+            val degradedController =
+                VoiceDictationV2Controller(
+                    permitApi =
+                        FakeDictationPermitApi(
+                            defaultPermitOutcome(
+                                quotaDegraded = true,
+                                clientPolicy = ResolvedVoiceDictationClientPolicy(quotaWarning = VoiceDictationQuotaWarningLevel.Critical),
+                            ),
+                        ),
+                    streamConnector = VoiceDictationV2StreamClient { _, _ -> ws },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeDictationAudioRecorder() },
+                )
+            degradedController.start(serverId = "srv-1", onComposerUpdate = {})
+            runCurrent()
+            assertEquals(VoiceDictationQuotaWarningLevel.None, degradedController.state.value.quotaWarning)
+            degradedController.cancel()
+            runCurrent()
+
+            val ws2 = FakeDictationWebSocketSession()
+            val exceededController =
+                VoiceDictationV2Controller(
+                    permitApi =
+                        FakeDictationPermitApi(
+                            defaultPermitOutcome(
+                                clientPolicy = ResolvedVoiceDictationClientPolicy(quotaWarning = VoiceDictationQuotaWarningLevel.Critical),
+                            ),
+                        ),
+                    streamConnector = VoiceDictationV2StreamClient { _, _ -> ws2 },
+                    scope = backgroundScope,
+                    audioRecorderProvider = { FakeDictationAudioRecorder() },
+                )
+            exceededController.start(serverId = "srv-1", onComposerUpdate = {})
+            runCurrent()
+            assertEquals(VoiceDictationQuotaWarningLevel.Critical, exceededController.state.value.quotaWarning)
+            ws2.pushText("""{"deck":"ready"}""")
+            ws2.pushText("""{"deck":"error","code":"quota_exceeded"}""")
+            runCurrent()
+            assertEquals(VoiceDictationQuotaWarningLevel.None, exceededController.state.value.quotaWarning)
+            assertTrue(exceededController.state.value.quotaExhausted)
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Test helpers
     // -------------------------------------------------------------------------
+
+    private fun assertJsonEquals(expected: String, actual: String?) {
+        assertEquals(
+            Json.parseToJsonElement(expected),
+            Json.parseToJsonElement(assertNotNull(actual, "expected JSON body but was null")),
+        )
+    }
 
     private fun defaultPermitOutcome(
         quotaDegraded: Boolean = false,
         sessionId: String? = null,
         traceId: String? = null,
         streamUrlSource: String? = null,
+        url: String = "wss://live.holt.botiverse.build/v1/stream",
+        fallbackUrl: String? = null,
+        clientPolicy: ResolvedVoiceDictationClientPolicy =
+            resolveVoiceDictationClientPolicy(dto = null, hasFallbackUrl = fallbackUrl != null),
     ): VoiceDictationV2PermitOutcome =
         VoiceDictationV2PermitOutcome.Issued(
             permit =
                 VoiceDictationV2Permit(
                     permit = "hv2.k1.payload.sig",
-                    url = "wss://live.holt.botiverse.build/v1/stream",
+                    url = url,
+                    fallbackUrl = fallbackUrl,
                     expiresAtIso = "2026-11-26T20:01:00.000Z",
                     expiresAtEpochMs = 1_795_723_260_000L,
                     maxDurationSeconds = 600,
@@ -4000,6 +4592,7 @@ class VoiceDictationV2Test {
                     sessionId = sessionId,
                     traceId = traceId,
                     streamUrlSource = streamUrlSource,
+                    clientPolicy = clientPolicy,
                 ),
         )
 
