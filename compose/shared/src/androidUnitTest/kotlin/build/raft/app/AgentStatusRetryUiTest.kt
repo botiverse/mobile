@@ -9,7 +9,12 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -23,6 +28,9 @@ import build.raft.app.data.RaftProGateDecision
 import build.raft.app.data.SharedServerMemberStatus
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.members.MembersAgentProfileHeader
+import build.raft.app.model.AgentReadiness
+import build.raft.app.model.AgentReadinessFact
+import build.raft.app.model.AgentReadinessResource
 import build.raft.app.model.AgentStatus
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
@@ -105,15 +113,19 @@ class AgentStatusRetryUiTest {
     }
 
     @Test
-    fun whileTheRestartRunsItSaysSoAndIsDisabled() =
+    fun whileTheRestartRunsItShowsSpinnerAndIsDisabled() =
         runRobolectricComposeUiTest {
-            showHero(status(AgentStatus.Error), onRetry = {}, retryInProgress = true)
-            onNodeWithText("Restarting…").assertExists()
+            var retries = 0
+            showHero(status(AgentStatus.Error), onRetry = { retries += 1 }, retryInProgress = true)
+            onNodeWithContentDescription("Restarting…", useUnmergedTree = true).assertExists()
             onNodeWithTag(AgentStatusRetryTestTags.Retry).assertIsNotEnabled()
+            onNodeWithTag(AgentStatusRetryTestTags.Retry).performClick()
+            waitForIdle()
+            assertEquals(0, retries, "tapping Retry while restarting must not trigger a second restart")
         }
 
     @Test
-    fun longStatusChipWrapsRetryWholeToNextLineOnNarrowWidth() =
+    fun longStatusChipShrinksOnSameLineAsRetryOnNarrowWidth() =
         runRobolectricComposeUiTest {
             val state =
                 SharedServerMemberStatus(
@@ -146,16 +158,71 @@ class AgentStatusRetryUiTest {
                 }
             }
             waitForIdle()
+            onNode(
+                hasAnyAncestor(hasTestTag(AgentStatusRetryTestTags.Row)) and hasTestTag(AgentStatusRetryTestTags.Retry),
+                useUnmergedTree = true,
+            ).assertExists()
             val chipBounds = onNodeWithTag(AgentReadinessTestTags.ProfileChip).getUnclippedBoundsInRoot()
             val retryBounds = onNodeWithTag(AgentStatusRetryTestTags.Retry).getUnclippedBoundsInRoot()
             assertTrue(
-                retryBounds.top >= chipBounds.bottom,
-                "Expected Retry ($retryBounds) to wrap below long status chip ($chipBounds) on narrow width",
+                retryBounds.top < chipBounds.bottom && chipBounds.top < retryBounds.bottom,
+                "Expected Retry ($retryBounds) to stay on the same line as shrinking chip ($chipBounds) on narrow width",
+            )
+            assertTrue(
+                retryBounds.left >= chipBounds.right,
+                "Expected Retry ($retryBounds) to sit after the status chip ($chipBounds)",
             )
             assertTrue(
                 retryBounds.right <= 190.dp,
                 "Expected Retry ($retryBounds) to stay whole within container width 190.dp",
             )
+        }
+
+    @Test
+    fun readinessVerificationRequiredKeepsRetryInStatusRowAndMovesLinkToDetailSentence() =
+        runRobolectricComposeUiTest {
+            val readiness =
+                AgentReadiness(
+                    state = "blocked",
+                    primary =
+                        AgentReadinessFact(
+                            resource = AgentReadinessResource(kind = "login", key = "shared:claude"),
+                            code = "verification_required",
+                            behaviour = "blocked",
+                            since = 1_000L,
+                        ),
+                    scope = "computer",
+                    actor = "computer_owner",
+                )
+            val state =
+                SharedServerMemberStatus(
+                    status = AgentStatus.Error,
+                    presence = AgentStatus.Error.presence,
+                    runtime = "claude",
+                    external = false,
+                    readiness = readiness,
+                ).toRaftAgentStatusIndicatorState()
+            showHero(
+                state = state,
+                summary = AgentDetailSummary(id = "agent-1", name = "ruby", runtime = "claude"),
+                member = agent.copy(agentReadiness = readiness),
+                onRetry = {},
+                retryInProgress = false,
+            )
+            onNode(
+                hasAnyAncestor(hasTestTag(AgentStatusRetryTestTags.Row)) and hasTestTag(AgentStatusRetryTestTags.Retry),
+                useUnmergedTree = true,
+            ).assertExists()
+            onAllNodes(
+                hasAnyAncestor(hasTestTag(AgentStatusRetryTestTags.Row)) and hasText("Open the Anthropic verification portal", substring = true),
+                useUnmergedTree = true,
+            ).assertCountEquals(0)
+            onNode(
+                hasAnyAncestor(hasTestTag(AgentReadinessTestTags.ProfileDetail)) and
+                    hasText("Open the Anthropic verification portal") and
+                    hasClickAction(),
+                useUnmergedTree = true,
+            ).assertExists()
         }
 
     @Test

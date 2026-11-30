@@ -33,6 +33,7 @@ import build.raft.app.members.MembersAgentProfileHeader
 import build.raft.app.model.AgentReadiness
 import build.raft.app.model.AgentReadinessFact
 import build.raft.app.model.AgentReadinessResource
+import build.raft.app.model.AgentSpawnFailure
 import build.raft.app.model.AgentStatus
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
@@ -256,7 +257,7 @@ class AgentAttentionReadinessUiTest {
         }
 
     @Test
-    fun profileStoredModelUnsupportedShowsShortTitleSentenceChangeModelAndRetryBeforeActivityLoads() =
+    fun profileStoredModelUnsupportedShowsChangeModelInStatusRowAndHidesRetryBeforeActivityLoads() =
         runRobolectricComposeUiTest {
             val state =
                 SharedServerMemberStatus(
@@ -294,8 +295,64 @@ class AgentAttentionReadinessUiTest {
             ).assertExists()
             onNodeWithTag(AgentSpawnFailureStatusTestTags.Text, useUnmergedTree = true)
                 .assertTextContains("gemini-4-neon", substring = true)
-            onNodeWithTag(AgentSpawnFailureStatusTestTags.ChangeModel).assertIsDisplayed()
-            onNodeWithTag(AgentStatusRetryTestTags.Retry).assertIsDisplayed()
+            onNode(
+                hasAnyAncestor(hasTestTag(AgentStatusRetryTestTags.Row)) and hasTestTag(AgentSpawnFailureStatusTestTags.ChangeModel),
+                useUnmergedTree = true,
+            ).assertIsDisplayed()
+            onAllNodesWithTag(AgentStatusRetryTestTags.Retry, useUnmergedTree = true).assertCountEquals(0)
+        }
+
+    @Test
+    fun profileRuntimeSpawnFailedShowsRetryInStatusRowAndNoChangeModel() =
+        runRobolectricComposeUiTest {
+            val failure =
+                AgentSpawnFailure(
+                    reason = "runtime_spawn_failed",
+                    model = "gemini-4-neon",
+                    autoRestartPaused = true,
+                )
+            val state =
+                SharedServerMemberStatus(
+                    status = AgentStatus.Offline,
+                    presence = Presence.Offline,
+                    detailKind = "runtime_unavailable",
+                    runtime = "antigravity",
+                    model = "gemini-4-neon",
+                    external = false,
+                ).toRaftAgentStatusIndicatorState()
+
+            setContent {
+                RaftDesignSystemTheme {
+                    Column(Modifier.fillMaxSize()) {
+                        MembersAgentProfileHeader(
+                            member = agentMember(),
+                            summary =
+                                AgentDetailSummary(
+                                    id = "agent-muse",
+                                    name = "muse",
+                                    displayName = "Muse",
+                                    runtime = "antigravity",
+                                    model = "gemini-4-neon",
+                                    activityDetailKind = "runtime_unavailable",
+                                ),
+                            canEdit = true,
+                            agentStatusObservedState = state,
+                            agentStatusIndicatorState = state,
+                            onChangeAvatar = {},
+                            showActivityDetail = true,
+                            spawnFailure = AgentStatusSpawnFailure(failure, "start failed"),
+                            onChangeModel = {},
+                            onRetry = {},
+                        )
+                    }
+                }
+            }
+
+            onNode(
+                hasAnyAncestor(hasTestTag(AgentStatusRetryTestTags.Row)) and hasTestTag(AgentStatusRetryTestTags.Retry),
+                useUnmergedTree = true,
+            ).assertIsDisplayed()
+            onAllNodesWithTag(AgentSpawnFailureStatusTestTags.ChangeModel, useUnmergedTree = true).assertCountEquals(0)
         }
 
     @Test

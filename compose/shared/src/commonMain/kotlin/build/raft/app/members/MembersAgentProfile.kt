@@ -69,8 +69,6 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.RaftTimeContext
 import build.raft.designsystem.components.RaftField
-import build.raft.designsystem.components.RaftTextLink
-import build.raft.designsystem.components.RaftTextLinkVariant
 import build.raft.designsystem.components.RaftTextarea
 import build.raft.designsystem.components.RaftTextField
 import androidx.compose.runtime.Composable
@@ -143,7 +141,6 @@ import build.raft.app.AgentBlockedStatusNotice
 import build.raft.app.AgentReadinessAdvisoryNotice
 import build.raft.app.AgentReadinessStatusNotice
 import build.raft.app.AgentReadinessTestTags
-import build.raft.app.AgentReadinessVerificationLink
 import build.raft.app.AgentRuntimeRetiredNotice
 import build.raft.app.AgentRuntimeSignInAction
 import build.raft.app.AgentRuntimeSignInTestTags
@@ -151,6 +148,8 @@ import build.raft.app.AgentSpawnFailureStatusNotice
 import build.raft.app.AgentSpawnFailureStatusTestTags
 import build.raft.app.AgentStartFailureDetailNotice
 import build.raft.app.AgentStatusRetryLink
+import build.raft.app.AgentStatusRetryTestTags
+import build.raft.app.AgentStatusRowActionButton
 import build.raft.app.AgentStatusSpawnFailure
 import build.raft.app.AgentToolStuckNotice
 import build.raft.app.EmptyRaftAgentStatusResolver
@@ -176,6 +175,7 @@ import build.raft.app.SharedCreateAgentRuntimeModelCatalog
 import build.raft.app.agentCredentialInvalidText
 import build.raft.app.agentNeedsManualRestart
 import build.raft.app.agentSpawnFailureCopy
+import build.raft.app.agentSpawnFailureOffersChangeModel
 import org.jetbrains.compose.resources.StringResource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -662,7 +662,6 @@ internal fun MembersAgentProfileHeader(
  * above it.
  */
 @Composable
-@OptIn(ExperimentalLayoutApi::class)
 internal fun MembersAgentProfileStatus(
     member: MemberProfile,
     summary: AgentDetailSummary?,
@@ -705,11 +704,19 @@ internal fun MembersAgentProfileStatus(
     if (readinessCopy != null) {
         val openUrl = LocalMembersRuntimeAccountUsageAccess.current?.auth?.openUrl
         val uriHandler = LocalUriHandler.current
-        FlowRow(
-            modifier = Modifier.padding(top = itemTop),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
+        val showReadinessChangeModel = showActivityDetail && readinessCopy.offersChangeModel && onChangeModel != null
+        val showReadinessRetry = !showReadinessChangeModel && readinessCopy.offersRetry && onRetry != null
+        // Web AgentStatusBadge (botiverse/slock #17546): one line with chip and at most one
+        // chip-height outline action 8dp after it; the verification portal link sits at the end
+        // of the detail sentence below so it never crowds Retry off a phone-wide card.
+        Row(
+            modifier =
+                Modifier
+                    .padding(top = itemTop)
+                    .fillMaxWidth()
+                    .testTag(AgentStatusRetryTestTags.Row),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             RaftBadge(
                 text = readinessCopy.title,
@@ -717,33 +724,32 @@ internal fun MembersAgentProfileStatus(
                 variant = readinessCopy.light.badgeVariant(),
                 modifier =
                     Modifier
+                        .weight(1f, fill = false)
                         .testTag(AgentReadinessTestTags.ProfileChip)
                         .semantics { contentDescription = readinessCopy.fullDetail },
                 icon = { RaftStatusIndicator(color = readinessCopy.light.dotColor()) },
             )
-            val portalUrl = readinessCopy.verificationPortalUrl
-            if (showActivityDetail && portalUrl != null) {
-                AgentReadinessVerificationLink(
-                    onOpenUrl = {
-                        if (openUrl != null) openUrl(portalUrl) else runCatching { uriHandler.openUri(portalUrl) }
-                    },
-                )
-            }
-            if (showActivityDetail && readinessCopy.offersChangeModel && onChangeModel != null) {
-                RaftTextLink(
+            if (showReadinessChangeModel && onChangeModel != null) {
+                AgentStatusRowActionButton(
                     text = stringResource(Res.string.agent_status_change_model),
                     onClick = onChangeModel,
-                    variant = RaftTextLinkVariant.Strong,
-                    style = RaftTheme.typography.footnote,
                     modifier = Modifier.testTag(AgentSpawnFailureStatusTestTags.ChangeModel),
                 )
-            }
-            if (readinessCopy.offersRetry && onRetry != null) {
+            } else if (showReadinessRetry && onRetry != null) {
                 AgentStatusRetryLink(inProgress = retryInProgress, onRetry = onRetry)
             }
         }
+        val portalUrl = readinessCopy.verificationPortalUrl
         AgentReadinessStatusNotice(
             text = readinessCopy.fullDetail,
+            onOpenVerificationPortal =
+                if (showActivityDetail && portalUrl != null) {
+                    {
+                        if (openUrl != null) openUrl(portalUrl) else runCatching { uriHandler.openUri(portalUrl) }
+                    }
+                } else {
+                    null
+                },
             modifier = Modifier.padding(top = itemTop),
         )
         return
@@ -841,8 +847,19 @@ internal fun MembersAgentProfileStatus(
                 blocked == null &&
                 agentSpawnFailureCopy(it.spawnFailure, it.daemonDetail, nowMs = Long.MIN_VALUE) != null
         }
+    // Web AgentStatusBadge (botiverse/slock #17546): the status row holds one action, the one most
+    // likely to get the agent working again. Change model wins for model_unsupported /
+    // session_needs_reset even where Retry is allowed; Retry handles every other manual restart.
+    val showChangeModel =
+        showActivityDetail &&
+            !appBot &&
+            runtimeRetired == null &&
+            blocked == null &&
+            onChangeModel != null &&
+            agentSpawnFailureOffersChangeModel(effectiveSpawnFailure?.spawnFailure)
     val showRetry =
-        onRetry != null &&
+        !showChangeModel &&
+            onRetry != null &&
             !appBot &&
             agentNeedsManualRestart(
                 status = effectiveIndicator?.status,
@@ -997,55 +1014,42 @@ internal fun MembersAgentProfileStatus(
     // Nothing known about its presence (e.g. a joint channel's agent of another server
     // whose profile read failed): no chip, never an empty "—" one.
     if (!appBot && statusLabel != MembersUnknownAgentStatusLabel) {
-        if (openComputer != null) {
-            // The step is on the Computer: the chip itself opens it (web #14585
-            // AgentStatusBadge `agent-status-computer-too-old`); when the viewer can sign in from
-            // here (slock #15282), offer the quiet Sign in action beside it.
-            val chipModifier =
+        val chipModifier =
+            if (openComputer != null) {
+                // The step is on the Computer: the chip itself opens it (web #14585
+                // AgentStatusBadge `agent-status-computer-too-old`).
                 chipDetailSemantics.raftClickable(
                     onClick = openComputer,
                     onClickLabel = stringResource(Res.string.agent_status_open_computer),
-                    shape = RoundedCornerShape(RaftAppRadius.Control)
+                    shape = RoundedCornerShape(RaftAppRadius.Control),
                 )
-            if (runtimeSignIn?.offered == true) {
-                // Web `flex min-w-0 flex-wrap items-center gap-1.5` (botiverse/slock #17500):
-                // wrap the quiet action whole to the next line when the status chip is long.
-                FlowRow(
-                    modifier = Modifier.padding(top = itemTop),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
-                    statusChip(chipModifier)
-                    AgentRuntimeSignInAction(signIn = runtimeSignIn, testTag = AgentRuntimeSignInTestTags.ProfileAction)
-                }
             } else {
-                statusChip(Modifier.padding(top = itemTop).then(chipModifier))
+                chipDetailSemantics
             }
-        } else if (runtimeSignIn?.offered == true) {
-            FlowRow(
-                modifier = Modifier.padding(top = itemTop),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                statusChip(chipDetailSemantics)
+        // Web `flex min-w-0 items-center gap-2` (botiverse/slock #17546): chip and its single
+        // action stay on one line, 8dp apart; when both don't fit, the chip shrinks and ends in
+        // an ellipsis while the action stays whole.
+        Row(
+            modifier =
+                Modifier
+                    .padding(top = itemTop)
+                    .fillMaxWidth()
+                    .testTag(AgentStatusRetryTestTags.Row),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            statusChip(Modifier.weight(1f, fill = false).then(chipModifier))
+            if (runtimeSignIn?.offered == true) {
                 AgentRuntimeSignInAction(signIn = runtimeSignIn, testTag = AgentRuntimeSignInTestTags.ProfileAction)
-            }
-        } else if (showRetry && onRetry != null) {
-            // Web `flex min-w-0 flex-wrap items-center gap-1.5` (botiverse/slock #17500):
-            // wrap Retry whole to the next line when the status chip is long.
-            FlowRow(
-                modifier = Modifier.padding(top = itemTop),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
-            ) {
-                statusChip(chipDetailSemantics)
+            } else if (showChangeModel && onChangeModel != null) {
+                AgentStatusRowActionButton(
+                    text = stringResource(Res.string.agent_status_change_model),
+                    onClick = onChangeModel,
+                    modifier = Modifier.testTag(AgentSpawnFailureStatusTestTags.ChangeModel),
+                )
+            } else if (showRetry && onRetry != null) {
                 AgentStatusRetryLink(inProgress = retryInProgress, onRetry = onRetry)
             }
-        } else {
-            statusChip(Modifier.padding(top = itemTop).then(chipDetailSemantics))
         }
     }
     if (runtimeRetired != null && showActivityDetail) {
@@ -1066,13 +1070,12 @@ internal fun MembersAgentProfileStatus(
             )
         }
     }
-    // Web #10446, #17133: failed-start sentence (or Change model action) and stuck-tool notice sit
-    // on their own lines under the status chip so the chip never truncates them.
+    // Web #10446, #17133, #17546: failed-start sentence and stuck-tool notice sit on their own
+    // lines under the status chip so the chip never truncates them.
     if (spawnFailureStatus != null) {
         AgentSpawnFailureStatusNotice(
             status = spawnFailureStatus,
             timeContext = timeContext,
-            onChangeModel = onChangeModel,
             modifier = Modifier.padding(top = itemTop)
         )
     } else if (showActivityDetail && startFailureAttention != null && startFailureAttention.detail.isNotBlank()) {
