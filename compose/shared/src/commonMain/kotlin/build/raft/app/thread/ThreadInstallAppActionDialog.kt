@@ -2,28 +2,41 @@ package build.raft.app.thread
 
 import build.raft.app.resources.*
 import build.raft.app.settings.matches
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.AppPrivacyGroupLineKind
+import build.raft.app.data.AppPrivacyLine
+import build.raft.app.data.AppPrivacyScopeLineKind
 import build.raft.app.data.DataResult
+import build.raft.app.data.MarketplaceAppAgentAccessMode
 import build.raft.app.data.MarketplaceInstallRecord
 import build.raft.app.data.SecondFactorStepUpCoordinator
 import build.raft.app.data.SecondFactorStepUpOutcome
 import build.raft.app.data.ScreenError
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.ThreadActionCardInstallText
+import build.raft.app.data.appPrivacyReadsLines
+import build.raft.app.data.appPrivacySeesLines
 import build.raft.app.data.installSetBound
 import build.raft.app.data.isInstallMarketplaceAppAction
 import build.raft.app.fill
@@ -36,10 +49,10 @@ import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftCodeBlock
-import build.raft.designsystem.components.RaftDescriptionList
-import build.raft.designsystem.components.RaftDescriptionListDirection
 import build.raft.designsystem.components.RaftDialogSheet
 import build.raft.designsystem.components.RaftDialogSheetSurface
+import build.raft.designsystem.components.RaftGlyph
+import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.text.RaftText
@@ -429,6 +442,10 @@ internal const val ThreadInstallAppLoadingTag = "install_app_card_loading"
 internal const val ThreadInstallAppLoadFailedTag = "install_app_card_load_failed"
 internal const val ThreadInstallAppUnavailableTag = "install_app_card_unavailable"
 internal const val ThreadInstallAppBeforeStaleTag = "install_app_card_stale"
+internal const val ThreadInstallAppAddApprovesTag = "install_app_card_approves"
+internal const val ThreadInstallAppAfterAddTag = "install_app_card_after_add"
+internal const val ThreadInstallAppUsageTag = "install_app_card_usage"
+internal const val ThreadInstallAppBotTag = "install_app_card_bot"
 
 /** The confirmation as a raft-ui phone sheet (web `NarrowDialogContent narrow="sheet"`). */
 @Composable
@@ -556,7 +573,34 @@ private fun ColumnScope.ThreadInstallAppActionDialogBody(
                 )
             }
             else -> {
-                ThreadAppPermissionSetList(scopes = record.scopes, groups = record.groups)
+                // The record's set, matching web `AppAddApproves` (slock #17268): "What it can see in Raft".
+                ThreadAppAddApprovesSection(scopes = record.scopes, groups = record.groups)
+                // Who can use it once added, and its bot: what executing the card does, read-only (the record's, not the card's).
+                Column(
+                    modifier = Modifier.fillMaxWidth().testTag(ThreadInstallAppAfterAddTag),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    RaftText(
+                        text =
+                            if (record.agentAccess == MarketplaceAppAgentAccessMode.Selected) {
+                                stringResource(Res.string.apps_add_dialog_card_usage_selected)
+                            } else {
+                                stringResource(Res.string.apps_add_dialog_card_usage_all, client)
+                            },
+                        style = RaftTheme.typography.footnote,
+                        color = RaftTheme.colors.foregroundMuted,
+                        modifier = Modifier.testTag(ThreadInstallAppUsageTag),
+                    )
+                    val botHandle = record.botHandle?.takeIf { it.isNotBlank() }
+                    if (botHandle != null) {
+                        RaftText(
+                            text = stringResource(Res.string.apps_add_dialog_card_bot_later, botHandle),
+                            style = RaftTheme.typography.footnote,
+                            color = RaftTheme.colors.foregroundMuted,
+                            modifier = Modifier.testTag(ThreadInstallAppBotTag),
+                        )
+                    }
+                }
                 if (state.promptTextConsent) {
                     record.promptText?.let { text -> ThreadAppPromptTextSection(text, service = record.clientKey) }
                 }
@@ -696,81 +740,136 @@ private fun String.codePointList(): List<String> {
     return out
 }
 
-internal const val ThreadAppPermissionSetListTag = "thread_app_permission_set_list"
-
 /**
- * The login scopes and data groups an install records (App detail v6; web `AppPermissionSetList`),
- * as a DescriptionList. Empty sections are omitted rather than rendering "None" placeholders.
- * Known login scopes render as plain-language descriptions without raw scope tokens; unknown
- * scopes and data groups keep their raw name plus Raft's "no description" copy so nothing granted
- * is ever dropped.
+ * What adding a Raft App approves (web `AppAddApproves` + `AppAccessLines`, slock #17268): under
+ * "What it can see in Raft", one ✓ line per known login scope (and raw name for unknown ones),
+ * Messages and Files marked – "Can't see" (executing an install card never enables a bot), and
+ * when data groups are non-empty, "Without anyone signing in, it can also read:" with one ✓ line
+ * per group.
  */
 @Composable
-internal fun ThreadAppPermissionSetList(scopes: List<String>, groups: List<String>, modifier: Modifier = Modifier) {
-    val scopeRows =
-        scopes.map { it.trim() }.filter { it.isNotEmpty() }.distinct().map { scope ->
-            val knownDescription = knownAppPermissionScopeDescriptionOrNull(scope)
-            if (knownDescription != null) {
-                ThreadAppPermissionRow(name = null, mono = false, description = knownDescription)
-            } else {
-                ThreadAppPermissionRow(
-                    name = scope,
-                    mono = true,
-                    description = stringResource(Res.string.thread_action_card_permission_set_unrecognized_scope),
-                )
-            }
-        }
-    val groupRows =
-        groups.map { it.trim() }.filter { it.isNotEmpty() }.distinct().map { group ->
-            val label = localizedAppPermissionGroupLabel(group)
-            ThreadAppPermissionRow(
-                name = label ?: group,
-                mono = label == null,
-                description = localizedAppPermissionGroupSummary(group),
-            )
-        }
-    if (scopeRows.isEmpty() && groupRows.isEmpty()) return
-    RaftDescriptionList(
-        modifier = modifier.fillMaxWidth().testTag(ThreadAppPermissionSetListTag),
-        direction = RaftDescriptionListDirection.Horizontal,
-    ) {
-        if (scopeRows.isNotEmpty()) {
-            Item(stringResource(Res.string.thread_action_card_permission_set_login_scopes)) {
-                ThreadAppPermissionRows(scopeRows)
-            }
-        }
-        if (groupRows.isNotEmpty()) {
-            Item(stringResource(Res.string.thread_action_card_permission_set_data_access)) {
-                ThreadAppPermissionRows(groupRows)
-            }
-        }
-    }
-}
-
-private data class ThreadAppPermissionRow(val name: String?, val mono: Boolean, val description: String)
-
-@Composable
-private fun ThreadAppPermissionRows(rows: List<ThreadAppPermissionRow>) {
+internal fun ThreadAppAddApprovesSection(
+    scopes: List<String>,
+    groups: List<String>,
+    modifier: Modifier = Modifier,
+) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        rows.forEach { row ->
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                val heading = row.name
-                if (heading != null) {
-                    RaftText(
-                        heading,
-                        style = if (row.mono) typography.monoMeta else typography.callout.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.foreground,
-                    )
-                    RaftText(row.description, style = typography.footnote, color = colors.foregroundMuted)
-                } else {
-                    RaftText(row.description, style = typography.footnote, color = colors.foreground)
+    val sees = appPrivacySeesLines(scopes)
+    val reads = appPrivacyReadsLines(groups)
+    val cannotSee = stringResource(Res.string.apps_detail_privacy_cannot_see)
+    Column(
+        modifier = modifier.fillMaxWidth().testTag(ThreadInstallAppAddApprovesTag),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        RaftText(
+            text = stringResource(Res.string.apps_detail_privacy_sees_title),
+            style = typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.foreground,
+        )
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            sees.forEach { line ->
+                ThreadAppPrivacyLineRow(yes = true, label = localizedAppPrivacyLine(line))
+            }
+            ThreadAppPrivacyLineRow(
+                yes = false,
+                label = stringResource(Res.string.apps_detail_privacy_messages),
+                note = cannotSee,
+            )
+            ThreadAppPrivacyLineRow(
+                yes = false,
+                label = stringResource(Res.string.apps_detail_privacy_files),
+                note = cannotSee,
+            )
+        }
+        if (reads.isNotEmpty()) {
+            RaftText(
+                text = stringResource(Res.string.apps_detail_privacy_reads_title),
+                style = typography.footnote,
+                color = colors.foregroundMuted,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                reads.forEach { line ->
+                    ThreadAppPrivacyLineRow(yes = true, label = localizedAppPrivacyLine(line))
                 }
             }
         }
     }
 }
+
+@Composable
+private fun ThreadAppPrivacyLineRow(
+    yes: Boolean,
+    label: String,
+    note: String? = null,
+) {
+    val colors = RaftTheme.colors
+    val typography = RaftTheme.typography
+    val firstLineHeight = with(LocalDensity.current) { typography.callout.lineHeight.toDp() }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier.height(firstLineHeight),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier =
+                    Modifier
+                        .size(18.dp)
+                        .background(if (yes) colors.successSoft else colors.fillMuted, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                RaftGlyphIcon(
+                    glyph = if (yes) RaftGlyph.Check else RaftGlyph.Minus,
+                    size = 11.dp,
+                    color = if (yes) colors.successStrong else colors.foreground,
+                    strokeWidth = 3f,
+                )
+            }
+        }
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            RaftText(text = label, style = typography.callout, color = colors.foreground)
+            if (note != null) {
+                RaftText(text = note, style = typography.footnote, color = colors.foregroundMuted)
+            }
+        }
+    }
+}
+
+@Composable
+private fun localizedAppPrivacyLine(line: AppPrivacyLine): String =
+    when (line) {
+        is AppPrivacyLine.KnownScope ->
+            when (line.kind) {
+                AppPrivacyScopeLineKind.Profile -> stringResource(Res.string.apps_detail_privacy_scope_profile)
+                AppPrivacyScopeLineKind.Identity -> stringResource(Res.string.apps_detail_privacy_scope_identity)
+                AppPrivacyScopeLineKind.Email -> stringResource(Res.string.apps_detail_privacy_scope_email)
+                AppPrivacyScopeLineKind.AgentRead -> stringResource(Res.string.apps_detail_privacy_scope_agent_read)
+                AppPrivacyScopeLineKind.AgentComputerRead -> stringResource(Res.string.apps_detail_privacy_scope_agent_computer_read)
+                AppPrivacyScopeLineKind.AppRead -> stringResource(Res.string.apps_detail_privacy_scope_app_read)
+                AppPrivacyScopeLineKind.AgentMessaging -> stringResource(Res.string.apps_detail_privacy_scope_agent_messaging)
+                AppPrivacyScopeLineKind.AgentActionRequest -> stringResource(Res.string.apps_detail_privacy_scope_agent_action_request)
+                AppPrivacyScopeLineKind.AgentVoice -> stringResource(Res.string.apps_detail_privacy_scope_agent_voice)
+            }
+        is AppPrivacyLine.KnownGroup ->
+            when (line.kind) {
+                AppPrivacyGroupLineKind.Server -> stringResource(Res.string.apps_detail_privacy_group_server)
+                AppPrivacyGroupLineKind.Agent -> stringResource(Res.string.apps_detail_privacy_group_agent)
+                AppPrivacyGroupLineKind.Channel -> stringResource(Res.string.apps_detail_privacy_group_channel)
+                AppPrivacyGroupLineKind.Computer -> stringResource(Res.string.apps_detail_privacy_group_computer)
+                AppPrivacyGroupLineKind.AgentReminderWrite -> stringResource(Res.string.apps_detail_privacy_group_agent_reminder_write)
+            }
+        is AppPrivacyLine.Unknown -> stringResource(Res.string.apps_detail_privacy_other, line.rawName)
+    }
 
 private val AgentInboundOAuthScopes: Set<String> = setOf("agent:event:write", "agent:notification:write")
 
@@ -797,36 +896,4 @@ internal fun knownAppPermissionScopeDescriptionOrNull(scope: String): String? =
         "agent:action_request:write" -> stringResource(Res.string.thread_action_card_scope_agent_action_request_write)
         "agent:voice" -> stringResource(Res.string.in_app_browser_scope_agent_voice)
         else -> null
-    }
-
-/** web `OAUTH_SCOPE_PRESENTATION` copy, then the reserved scope, then "no description". */
-@Composable
-internal fun localizedAppPermissionScopeDescription(scope: String): String =
-    knownAppPermissionScopeDescriptionOrNull(scope)
-        ?: stringResource(Res.string.thread_action_card_permission_set_unrecognized_scope)
-
-/** web `permissionGroupLabel`: "<resource> · read", except the reminder-write group. Null when unknown. */
-@Composable
-private fun localizedAppPermissionGroupLabel(group: String): String? {
-    val resource =
-        when (group) {
-            "server" -> stringResource(Res.string.thread_action_card_group_server)
-            "agent" -> stringResource(Res.string.thread_action_card_group_agent)
-            "channel" -> stringResource(Res.string.thread_action_card_group_channel)
-            "computer" -> stringResource(Res.string.thread_action_card_group_computer)
-            "agent_reminder_write" -> return stringResource(Res.string.thread_action_card_group_agent_reminder_write)
-            else -> return null
-        }
-    return stringResource(Res.string.thread_action_card_group_read, resource)
-}
-
-@Composable
-private fun localizedAppPermissionGroupSummary(group: String): String =
-    when (group) {
-        "server" -> stringResource(Res.string.thread_action_card_group_server_summary)
-        "agent" -> stringResource(Res.string.thread_action_card_group_agent_summary)
-        "channel" -> stringResource(Res.string.thread_action_card_group_channel_summary)
-        "computer" -> stringResource(Res.string.thread_action_card_group_computer_summary)
-        "agent_reminder_write" -> stringResource(Res.string.thread_action_card_group_agent_reminder_write_summary)
-        else -> stringResource(Res.string.thread_action_card_permission_set_unrecognized_group)
     }

@@ -33,7 +33,9 @@ class MarketplaceInstallRecordApiTest {
                 "whenToUse": "Filing issues",
                 "allowedScopes": ["openid", "agent:read"],
                 "appNotificationGroups": ["agent"],
-                "promptTextRevisionId": "rev-7"
+                "promptTextRevisionId": "rev-7",
+                "agentAccessDefault": "selected",
+                "bot": { "handle": "@linear-bot" }
               },
               {
                 "id": "app-defaults",
@@ -75,6 +77,8 @@ class MarketplaceInstallRecordApiTest {
             linear.promptText,
         )
         assertTrue(linear.installable)
+        assertEquals(MarketplaceAppAgentAccessMode.Selected, linear.agentAccess)
+        assertEquals("linear-bot", linear.botHandle)
 
         val defaults = parsed[1]
         assertEquals(RAFT_OAUTH_DEFAULT_ALLOWED_SCOPES, defaults.scopes)
@@ -82,6 +86,8 @@ class MarketplaceInstallRecordApiTest {
         assertNull(defaults.promptTextRevisionId)
         assertNull(defaults.promptText)
         assertTrue(defaults.installable)
+        assertEquals(MarketplaceAppAgentAccessMode.All, defaults.agentAccess)
+        assertNull(defaults.botHandle)
 
         val local = parsed[2]
         assertFalse(local.installable)
@@ -188,5 +194,43 @@ class MarketplaceInstallRecordApiTest {
         assertFalse(store.isAppPromptTextConsentEnabled(serverId))
         store.prefetch(serverId)
         assertTrue(store.isAppPromptTextConsentEnabled(serverId))
+    }
+
+    @Test
+    fun appPrivacyLinesOrderDeduplicateOmitOpenIdAndPreserveUnknowns() {
+        val sees =
+            appPrivacySeesLines(
+                listOf(
+                    "custom:beta",
+                    "agent:notification:write",
+                    "openid",
+                    "identity",
+                    "agent:event:write",
+                    "profile",
+                    "custom:alpha",
+                    "profile",
+                )
+            )
+        assertEquals(
+            listOf(
+                AppPrivacyLine.KnownScope("scope:profile", AppPrivacyScopeLineKind.Profile),
+                AppPrivacyLine.KnownScope("scope:identity", AppPrivacyScopeLineKind.Identity),
+                AppPrivacyLine.KnownScope("scope:agent:event:write", AppPrivacyScopeLineKind.AgentMessaging),
+                AppPrivacyLine.Unknown("scope:custom:beta", "custom:beta"),
+                AppPrivacyLine.Unknown("scope:custom:alpha", "custom:alpha"),
+            ),
+            sees,
+        )
+
+        val reads = appPrivacyReadsLines(listOf("custom_group", "computer", "server", "agent_reminder_write", "server"))
+        assertEquals(
+            listOf(
+                AppPrivacyLine.KnownGroup("group:server", AppPrivacyGroupLineKind.Server),
+                AppPrivacyLine.KnownGroup("group:computer", AppPrivacyGroupLineKind.Computer),
+                AppPrivacyLine.KnownGroup("group:agent_reminder_write", AppPrivacyGroupLineKind.AgentReminderWrite),
+                AppPrivacyLine.Unknown("group:custom_group", "custom_group"),
+            ),
+            reads,
+        )
     }
 }

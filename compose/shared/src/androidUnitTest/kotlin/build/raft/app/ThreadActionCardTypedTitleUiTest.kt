@@ -7,13 +7,14 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AppLocale
+import build.raft.app.data.MarketplaceAppAgentAccessMode
 import build.raft.app.data.MarketplaceInstallRecord
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.ThreadActionCardInstallText
@@ -28,11 +29,14 @@ import build.raft.app.thread.ThreadActionCardView
 import build.raft.app.thread.ThreadInstallAppActionDialogState
 import build.raft.app.thread.ThreadInstallAppActionIntent
 import build.raft.app.thread.ThreadInstallAppActionSheetSurfaceForFixture
+import build.raft.app.thread.ThreadInstallAppAddApprovesTag
 import build.raft.app.thread.ThreadInstallAppBeforeStaleTag
+import build.raft.app.thread.ThreadInstallAppBotTag
 import build.raft.app.thread.ThreadInstallAppLoadFailedTag
 import build.raft.app.thread.ThreadInstallAppLoadingTag
 import build.raft.app.thread.ThreadInstallAppRecordLoad
 import build.raft.app.thread.ThreadInstallAppUnavailableTag
+import build.raft.app.thread.ThreadInstallAppUsageTag
 import build.raft.designsystem.theme.RaftAppearance
 import build.raft.designsystem.theme.RaftTheme
 import kotlin.test.AfterTest
@@ -307,7 +311,7 @@ class ThreadActionCardTypedTitleUiTest {
                 clientName = "Notion",
                 clientNameSha256 = notionHash,
                 agentName = "@scout",
-                installScopes = listOf("openid", "agent:read", "notion:pages"),
+                installScopes = listOf("openid", "profile", "agent:read", "agent:event:write", "agent:notification:write", "notion:pages"),
                 installGroups = emptyList(),
             )
         val notionRecord =
@@ -317,8 +321,10 @@ class ThreadActionCardTypedTitleUiTest {
                 rawName = "Notion",
                 displayName = "Notion",
                 rawNameSha256 = notionHash,
-                scopes = listOf("openid", "agent:read", "notion:pages"),
+                scopes = listOf("openid", "profile", "agent:read", "agent:event:write", "agent:notification:write", "notion:pages"),
                 groups = emptyList(),
+                agentAccess = MarketplaceAppAgentAccessMode.All,
+                botHandle = "notion-bot",
             )
         setContent {
             RaftDesignSystemTheme {
@@ -339,28 +345,35 @@ class ThreadActionCardTypedTitleUiTest {
         onAllNodesWithText("Install app", useUnmergedTree = true).assertCountEquals(0)
         onAllNodesWithText("Install", useUnmergedTree = true).assertCountEquals(0)
         onNodeWithText(
-            "scout asked to sign in to Notion, which isn't added to this Server yet. Adding it approves all of the following for this Server.",
+            "scout asked to sign in to Notion, which isn’t added to this Server yet. Adding it approves what’s listed here, as it was when the request was prepared.",
             useUnmergedTree = true,
         ).assertIsDisplayed()
-        // Non-empty Login scopes shows plain descriptions; empty Data access is omitted without "None".
-        onAllNodesWithText("Login scopes", useUnmergedTree = true).onFirst().assertIsDisplayed()
-        onAllNodesWithText("Data access", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("None", useUnmergedTree = true).assertCountEquals(0)
+        // v6 "What it can see in Raft" checklist: plain lines, openid omitted, messaging deduped,
+        // Messages/Files marked Can't see, unknown scopes kept, empty reads section omitted.
+        onNodeWithTag(ThreadInstallAppAddApprovesTag, useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("What it can see in Raft", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Your name and avatar", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Agents’ names and avatars (not their conversations)", useUnmergedTree = true).assertIsDisplayed()
+        onAllNodesWithText("Send messages to the agent you authorize", useUnmergedTree = true).assertCountEquals(1)
+        onNodeWithText("Another permission: notion:pages", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Messages", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Files", useUnmergedTree = true).assertIsDisplayed()
+        onAllNodesWithText("Can’t see", useUnmergedTree = true).assertCountEquals(2)
+        onAllNodesWithText("Without anyone signing in, it can also read:", useUnmergedTree = true).assertCountEquals(0)
         onAllNodesWithText("openid", useUnmergedTree = true).assertCountEquals(0)
         onAllNodesWithText("agent:read", useUnmergedTree = true).assertCountEquals(0)
-        onNodeWithText(
-            "Signs you in with Raft and issues a stable identity token. Authentication only.",
-            useUnmergedTree = true,
-        ).assertIsDisplayed()
-        onNodeWithText("notion:pages", useUnmergedTree = true).assertIsDisplayed()
-        onNodeWithText("Raft has no description for this scope.", useUnmergedTree = true).assertIsDisplayed()
+        // Read-only "Who can use it" and optional bot note sourced from the Marketplace record.
+        onNodeWithTag(ThreadInstallAppUsageTag, useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Who can use it: All agents (Notion suggests this)", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag(ThreadInstallAppBotTag, useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("@notion-bot: decide in its details after you add it", useUnmergedTree = true).assertIsDisplayed()
         onNode(hasText("Add Notion") and hasClickAction()).performClick()
         waitForIdle()
         assertEquals<List<ThreadInstallAppActionIntent>>(listOf(ThreadInstallAppActionIntent.Confirm), intents)
     }
 
     @Test
-    fun installAppDialogFallsBackToAddAppAndOmitsEmptyLoginScopes() = runRobolectricComposeUiTest {
+    fun installAppDialogFallsBackToAddAppShowsSelectedAccessAndDataReadsAndHidesBotWhenAbsent() = runRobolectricComposeUiTest {
         val groupsOnlyCard =
             ThreadActionCard(
                 type = "integration:install_marketplace_app",
@@ -380,6 +393,8 @@ class ThreadActionCardTypedTitleUiTest {
                 rawNameSha256 = raftSha256Hex("".encodeToByteArray()).lowercase(),
                 scopes = emptyList(),
                 groups = listOf("agent"),
+                agentAccess = MarketplaceAppAgentAccessMode.Selected,
+                botHandle = null,
             )
         setContent {
             RaftDesignSystemTheme {
@@ -395,10 +410,11 @@ class ThreadActionCardTypedTitleUiTest {
         }
         waitForIdle()
         onAllNodesWithText("Add app", useUnmergedTree = true).assertCountEquals(2)
-        onAllNodesWithText("Data access", useUnmergedTree = true).onFirst().assertIsDisplayed()
-        onNodeWithText("Agent · read", useUnmergedTree = true).assertIsDisplayed()
-        onNodeWithText("Directory, profiles, and status", useUnmergedTree = true).assertIsDisplayed()
-        onAllNodesWithText("Login scopes", useUnmergedTree = true).assertCountEquals(0)
+        onNodeWithText("What it can see in Raft", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Without anyone signing in, it can also read:", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("The agent list", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Who can use it: Selected agents (none at first)", useUnmergedTree = true).assertIsDisplayed()
+        onAllNodesWithTag(ThreadInstallAppBotTag, useUnmergedTree = true).assertCountEquals(0)
         onAllNodesWithText("None", useUnmergedTree = true).assertCountEquals(0)
     }
 
@@ -454,7 +470,7 @@ class ThreadActionCardTypedTitleUiTest {
         onAllNodesWithText("spoofed:scope", useUnmergedTree = true).assertCountEquals(0)
         onAllNodes(hasText("Spoofed prompt text", substring = true), useUnmergedTree = true).assertCountEquals(0)
         onAllNodes(hasText("@", substring = true), useUnmergedTree = true).assertCountEquals(0)
-        onNodeWithText("notion:real", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Another permission: notion:real", useUnmergedTree = true).assertIsDisplayed()
         onNode(hasText("Use it when: Search workspace docs", substring = true), useUnmergedTree = true).assertIsDisplayed()
         onNodeWithTag(ThreadInstallAppBeforeStaleTag, useUnmergedTree = true).assertIsDisplayed()
         onNodeWithText(
