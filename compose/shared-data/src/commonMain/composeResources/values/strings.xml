@@ -7772,4 +7772,14 @@
     <string name="agent_migration_batch_withdrawing">Withdrawing…</string>
     <string name="agent_migration_batch_confirm_one">Confirm %1$d move</string>
     <string name="agent_migration_batch_confirm_other">Confirm %1$d moves</string>
+    <string name="member_app_grant_access">Grant access</string>
+    <string name="member_app_grant_title">Grant an app access</string>
+    <string name="member_app_grant_description">Let an app act for this agent.</string>
+    <string name="member_app_grant_scopes">Access to grant</string>
+    <string name="member_app_grant_confirm">Grant access</string>
+    <string name="member_app_grant_failed">Failed to grant access</string>
+    <string name="member_app_load_grantable_failed">Failed to load apps</string>
+    <string name="member_app_no_grantable_apps">No apps on this server yet</string>
+    <string name="member_app_mcp_grant_connection">Connection</string>
+    <string name="member_app_mcp_grant_no_connection">No connection is signed in yet. The Agent can be granted now and will ask for sign-in in its conversation the first time it uses this App.</string>
 </resources>
