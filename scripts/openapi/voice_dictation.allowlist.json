@@ -1,0 +1,20 @@
+{
+  "package": "build.raft.app.data.generated",
+  "output": "compose/shared-data/src/commonMain/kotlin/build/raft/app/data/generated/VoiceDictationDtos.kt",
+  "classSuffix": "Dto",
+  "schemas": [
+    "VoiceDictationPermitRequest",
+    "VoiceDictationV2PermitIssued",
+    "VoiceDictationV2Quota",
+    "VoiceDictationClientPolicy",
+    "VoiceDictationInvalidRequestError",
+    "VoiceDictationDisabledError",
+    "VoiceDictationRateLimitedError",
+    "VoiceDictationQuotaExceededV2Error",
+    "VoiceDictationQuotaExceededDetailsV2",
+    "VoiceDictationUnavailableError"
+  ],
+  "lenientObjects": [
+    "VoiceDictationClientPolicy"
+  ]
+}

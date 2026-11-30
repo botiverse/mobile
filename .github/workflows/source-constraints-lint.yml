@@ -58,6 +58,7 @@ on:
       - "compose/iosApp/**/*.swift"
       - "compose/shared/objc-entry-points.txt"
       - "scripts/ios/objc_entry_points.py"
+      - "scripts/openapi/**"
       - ".github/workflows/source-constraints-lint.yml"
   push:
     branches:
@@ -131,3 +132,7 @@ jobs:
       # at the end of an iOS compile.
       - name: iOS Objective-C entry points are current
         run: python3 scripts/ios/objc_entry_points.py --check
+
+      # OpenAPI -> Kotlin DTO generator self-test (#raft-feature-flag:#37).
+      - name: Self-test OpenAPI Kotlin DTO generator
+        run: python3 scripts/openapi/test_gen_kotlin_dtos.py
