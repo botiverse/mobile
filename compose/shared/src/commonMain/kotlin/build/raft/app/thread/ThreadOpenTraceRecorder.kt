@@ -1,3 +1,5 @@
+@file:OptIn(RaftCoreInternalApi::class)
+
 package build.raft.app.thread
 
 import androidx.compose.foundation.interaction.DragInteraction
@@ -10,12 +12,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalDensity
+import build.raft.app.RaftCoreInternalApi
 import build.raft.app.shell.LocalRaftAppShellTopBar
 import build.raft.app.data.MOBILE_THREAD_OPEN_TRACE_NAME
+import build.raft.app.data.MessageQuoteSegment
 import build.raft.app.data.ProcessRaftDatetimeFoundationOwner
+import build.raft.app.data.RaftClientConfigAppHosts
 import build.raft.app.data.RaftClientTraceEvents
 import build.raft.app.data.ServerFeatureFlagSnapshot
 import build.raft.app.data.SharedServerFeatureFlags
+import build.raft.app.data.messageCardRevisionOf
+import build.raft.app.data.parseMessageQuoteSegments
+import build.raft.app.links.planRaftMessageLinks
 import build.raft.app.model.ServerId
 import build.raft.app.data.defaultTraceSampleRate
 import build.raft.app.data.resolveTraceSampleRate
@@ -124,10 +132,20 @@ internal fun ThreadMessagesListOpenTrace(
             layoutMode = layoutMode,
         ) ?: return
     val fontScale = LocalDensity.current.fontScale
+    val currentSlice = rememberUpdatedState(slice)
+    val artifactLinkHost = LocalThreadAppLinkPreviewHost.current?.artifacts
+    val resolveRowKind =
+        remember(artifactLinkHost) {
+            { key: Any ->
+                val appHosts = artifactLinkHost?.appHosts?.value?.takeIf { it.isNotEmpty() } ?: RaftClientConfigAppHosts.current
+                threadOpenShiftRowKindForKey(key, currentSlice.value, appHosts)
+            }
+        }
     ThreadOpenShiftRecorderEffect(
         session = session,
         listState = listState,
         typeScaleKey = (fontScale * 100f).toInt() * 31 + messageBodyFontSize,
+        rowKindForKey = resolveRowKind,
     ) { inputs ->
         inputs.positioned = positioned()
         inputs.status = slice.status
@@ -136,6 +154,76 @@ internal fun ThreadMessagesListOpenTrace(
         inputs.backgroundRefreshing = backgroundRefreshing
         inputs.mainLoadFailed = slice.mainLoadFailed
     }
+}
+
+private const val ThreadMessageListKeyPrefix = "thread-page:"
+private const val ThreadMessageRandomKeyPrefix = "random:"
+
+/**
+ * Classifies a resized message list item key against the current [slice] into a bounded
+ * [ThreadOpenShiftRowKind] value. Invoked only on shift frames where `rows_resized > 0`.
+ */
+internal fun threadOpenShiftRowKindForKey(
+    key: Any,
+    slice: ThreadTimelineSlice,
+    appHosts: Collection<String> = RaftClientConfigAppHosts.current,
+): String {
+    if (key == ThreadOriginListItemKey) {
+        return slice.originMessage?.let { classifyThreadOpenShiftMessageRowKind(it, appHosts) }
+            ?: ThreadOpenShiftRowKind.Chrome
+    }
+    if (
+        key == ThreadOlderMessagesListItemKey ||
+            key == ThreadReplyEmptyListItemKey ||
+            key == ThreadReplyLoadingListItemKey ||
+            key == ThreadNewerMessagesListItemKey ||
+            key == ThreadBottomScrollPaddingListItemKey
+    ) {
+        return ThreadOpenShiftRowKind.Chrome
+    }
+    val keyString = key as? String ?: return ThreadOpenShiftRowKind.Unknown
+    if (!keyString.startsWith(ThreadMessageListKeyPrefix)) return ThreadOpenShiftRowKind.Unknown
+    val suffix = keyString.removePrefix(ThreadMessageListKeyPrefix)
+    val message =
+        if (suffix.startsWith(ThreadMessageRandomKeyPrefix)) {
+            val randomId = suffix.removePrefix(ThreadMessageRandomKeyPrefix)
+            slice.messages.lastOrNull { it.randomId?.trim() == randomId }
+                ?: slice.messages.lastOrNull { it.id == suffix }
+        } else {
+            slice.messages.lastOrNull { it.id == suffix }
+        }
+    return message?.let { classifyThreadOpenShiftMessageRowKind(it, appHosts) } ?: ThreadOpenShiftRowKind.Unknown
+}
+
+/**
+ * Classifies one message row using late-expansion precedence so a mixed message (e.g. prose +
+ * Artifact link or image) records the content type most likely to arrive late and grow height:
+ * `artifact_card > action_card > message_card > media > file > quote_reply > system > text`.
+ */
+internal fun classifyThreadOpenShiftMessageRowKind(
+    message: RaftThreadMessageItem,
+    appHosts: Collection<String> = RaftClientConfigAppHosts.current,
+): String {
+    val linkPlan = planRaftMessageLinks(message.body, appHosts)
+    if (linkPlan.objectCards.isNotEmpty()) return ThreadOpenShiftRowKind.ArtifactCard
+    if (message.threadActionCard() != null) return ThreadOpenShiftRowKind.ActionCard
+    if (messageCardRevisionOf(message.metadata) != null || linkPlan.appLinks.isNotEmpty()) {
+        return ThreadOpenShiftRowKind.MessageCard
+    }
+    if (message.attachments.any { it.isImageAttachment() || it.isPreviewableVideoAttachment() }) {
+        return ThreadOpenShiftRowKind.Media
+    }
+    if (message.attachments.isNotEmpty()) return ThreadOpenShiftRowKind.File
+    if (
+        !message.resolvedQuotes.isNullOrEmpty() ||
+            message.forwardBundle != null ||
+            message.commentRef != null ||
+            (message.body.contains("msg=") && parseMessageQuoteSegments(message.body).any { it is MessageQuoteSegment.QuoteBlock })
+    ) {
+        return ThreadOpenShiftRowKind.QuoteReply
+    }
+    if (message.isSystemMessage()) return ThreadOpenShiftRowKind.System
+    return ThreadOpenShiftRowKind.Text
 }
 
 /** Log lines (every build) and the upload (privacy mode permitting, in the sender). Once per session. */
@@ -153,6 +241,7 @@ internal fun reportThreadOpenTrace(session: ThreadOpenTraceSession, serverId: St
 /** [ThreadOpenFrameRows] over the raw list layout of this frame, read in place. */
 private class LazyListFrameRows : ThreadOpenFrameRows {
     var info: LazyListLayoutInfo? = null
+    var resolveRowKind: ((Any) -> String)? = null
 
     // Non-null reads only: a nullable value class (IntSize?) would box every frame.
     override val count: Int
@@ -180,6 +269,8 @@ private class LazyListFrameRows : ThreadOpenFrameRows {
     override fun offset(index: Int): Int = info!!.visibleItemsInfo[index].offset
 
     override fun size(index: Int): Int = info!!.visibleItemsInfo[index].size
+
+    override fun rowKind(key: Any): String = resolveRowKind?.invoke(key) ?: ThreadOpenShiftRowKind.Unknown
 }
 
 /**
@@ -194,6 +285,7 @@ internal fun ThreadOpenShiftRecorderEffect(
     session: ThreadOpenTraceSession?,
     listState: ThreadListViewport,
     typeScaleKey: Int,
+    rowKindForKey: ((Any) -> String)? = null,
     fill: (ThreadOpenFrameInputs) -> Unit,
 ) {
     if (session == null || session.ended) return
@@ -201,6 +293,7 @@ internal fun ThreadOpenShiftRecorderEffect(
     val inMotion = rememberUpdatedState(LocalRaftStackPageInMotion.current)
     val leaving = rememberUpdatedState(LocalRaftStackPageLeaving.current)
     val currentTypeScale = rememberUpdatedState(typeScaleKey)
+    val currentRowKindForKey = rememberUpdatedState(rowKindForKey)
     val currentFill = rememberUpdatedState(fill)
     LaunchedEffect(session, listState) {
         val raw: LazyListState = listState.raw
@@ -213,6 +306,7 @@ internal fun ThreadOpenShiftRecorderEffect(
             while (!session.ended) {
                 withFrameNanos { }
                 rows.info = raw.layoutInfo
+                rows.resolveRowKind = currentRowKindForKey.value
                 inputs.density = density
                 inputs.userTouching = touched || listState.userNavigationCount != startUserNavigationCount
                 inputs.pageInMotion = inMotion.value
@@ -226,6 +320,7 @@ internal fun ThreadOpenShiftRecorderEffect(
             }
         } finally {
             rows.info = null
+            rows.resolveRowKind = null
             drags.cancel()
         }
         session.reporter?.invoke(session)
