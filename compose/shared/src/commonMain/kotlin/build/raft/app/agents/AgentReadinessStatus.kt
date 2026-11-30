@@ -49,6 +49,8 @@ internal object AgentReadinessTestTags {
     const val DmHeaderStatus = "agent_dm_status_readiness"
     const val MemberRowStatus = "member_row_readiness"
     const val SidebarShort = "sidebar_agent_readiness"
+    const val ProfilePreviewComputerOfflineLink = "mention-card-computer-offline"
+    const val ProfilePreviewComputerTooOldLink = "mention-card-computer-too-old"
 }
 
 /**

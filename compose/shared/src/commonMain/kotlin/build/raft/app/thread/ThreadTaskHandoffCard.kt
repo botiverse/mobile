@@ -259,11 +259,12 @@ internal fun ThreadTaskHandoffRow(
     val memberPreviewCardSource = LocalRaftMemberPreviewCardSource.current
     val actorPreviewCard: (@Composable ColumnScope.(RaftPreviewCardState) -> Unit)? =
         if (memberPreviewCardSource != null && actorProfileIdentity != null && !shareCaptureActive) {
-            { _ ->
+            { previewState ->
                 RaftMemberPreviewCardContent(
                     source = memberPreviewCardSource,
                     identity = actorProfileIdentity,
                     fallbackHandle = notice.actor.name,
+                    onDismiss = previewState::dismiss,
                 )
             }
         } else {

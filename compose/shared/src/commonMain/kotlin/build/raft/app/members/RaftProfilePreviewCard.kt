@@ -14,15 +14,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import build.raft.app.AgentReadinessTestTags
 import build.raft.app.RaftAgentStatusIndicatorState
 import build.raft.app.RaftAgentStatusResolver
 import build.raft.app.RaftAppAvatarSticker
 import build.raft.app.RaftColor
+import build.raft.app.data.AgentBlockedState
 import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.memberOrigin
 import build.raft.app.model.MemberKind
@@ -53,6 +56,8 @@ import build.raft.designsystem.components.RaftPreviewCardTitle
 import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.RaftStatusDot
 import build.raft.designsystem.components.RaftStatusSize
+import build.raft.designsystem.components.RaftTextLink
+import build.raft.designsystem.components.RaftTextLinkVariant
 import build.raft.designsystem.components.RaftTooltip
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -281,7 +286,10 @@ internal fun rememberRaftProfilePreviewCardModel(
  * ```
  */
 @Composable
-internal fun RaftProfilePreviewCardContent(model: RaftProfilePreviewCardModel) {
+internal fun RaftProfilePreviewCardContent(
+    model: RaftProfilePreviewCardModel,
+    onOpenComputer: ((String) -> Unit)? = null,
+) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     // Member labels (web #14535 ExternalOriginRibbon): someone from another server, a band across
@@ -328,25 +336,68 @@ internal fun RaftProfilePreviewCardContent(model: RaftProfilePreviewCardModel) {
                     readinessCopy?.fullDetail
                         ?: attentionParts?.fullText
                         ?: deliveryHold?.text
+                val openComputerMachineId =
+                    status.machineId?.trim()?.takeIf {
+                        it.isNotEmpty() &&
+                            !model.external &&
+                            !status.external &&
+                            onOpenComputer != null &&
+                            (readinessCopy?.code == "computer_offline" ||
+                                readinessCopy?.code == "computer_too_old" ||
+                                (readinessCopy == null &&
+                                    attentionParts == null &&
+                                    deliveryHold == null &&
+                                    status.blocked == AgentBlockedState.ComputerUpdateRequired))
+                    }
                 RaftStatusDot(Modifier.padding(start = 6.dp), size = RaftStatusSize.Sm, color = dotColor)
-                RaftText(
-                    text = visibleText,
-                    modifier =
-                        Modifier
-                            .padding(start = 6.dp)
-                            .weight(1f, fill = false)
-                            .then(
-                                if (detailSemantics != null) {
-                                    Modifier.semantics { contentDescription = detailSemantics }
-                                } else {
-                                    Modifier
-                                }
-                            ),
-                    style = typography.callout,
-                    color = colors.foregroundHint,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (openComputerMachineId != null && onOpenComputer != null) {
+                    // Web ProfilePreviewCardContent + AgentComputerOfflineStatusLink (slock #17649):
+                    // strong link beside grey status words so it reads as pressable and opens the Computer.
+                    val linkTag =
+                        if (readinessCopy?.code == "computer_offline") {
+                            AgentReadinessTestTags.ProfilePreviewComputerOfflineLink
+                        } else {
+                            AgentReadinessTestTags.ProfilePreviewComputerTooOldLink
+                        }
+                    RaftTextLink(
+                        text = visibleText,
+                        onClick = { onOpenComputer(openComputerMachineId) },
+                        variant = RaftTextLinkVariant.Strong,
+                        style = typography.callout,
+                        maxLines = 1,
+                        modifier =
+                            Modifier
+                                .padding(start = 6.dp)
+                                .weight(1f, fill = false)
+                                .testTag(linkTag)
+                                .then(
+                                    if (detailSemantics != null) {
+                                        Modifier.semantics { contentDescription = detailSemantics }
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                    )
+                } else {
+                    RaftText(
+                        text = visibleText,
+                        modifier =
+                            Modifier
+                                .padding(start = 6.dp)
+                                .weight(1f, fill = false)
+                                .then(
+                                    if (detailSemantics != null) {
+                                        Modifier.semantics { contentDescription = detailSemantics }
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                        style = typography.callout,
+                        color = colors.foregroundHint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         model.handle?.let { handle ->

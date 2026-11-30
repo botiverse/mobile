@@ -119,13 +119,14 @@ class RaftComputerReadinessModelTest {
                 ),
             )
         val single = raftComputersAttentionSummary(singleFleet, now)
-        val headline = assertIs<RaftComputersAttentionHeadline.SingleItem>(single?.headline)
-        assertEquals("oak-linux", headline.machineId)
-        assertEquals(verifyItem, headline.item)
+        val headline = assertIs<RaftComputersAttentionHeadline.Items>(single?.headline)
+        assertEquals(1, headline.items.size)
+        assertEquals("oak-linux", headline.items[0].machineId)
+        assertEquals(verifyItem, headline.items[0].item)
         assertEquals(4, single?.waitingAgents)
         assertEquals(RaftRackReset(RaftRelativeTimeUnit.Hour, 3), single?.waitingReset)
 
-        // Single computer with 2 items collapses to count headline ("1 computer needs attention").
+        // Single computer with 2 items lists both items (up to 3 total items -> one line each).
         val twoItems =
             listOf(
                 computer(
@@ -133,20 +134,40 @@ class RaftComputerReadinessModelTest {
                     attention = ComputerReadinessAttention(count = 2, items = listOf(verifyItem, memberItem), waitingAgents = 0),
                 ),
             )
-        assertEquals(
-            RaftComputersAttentionHeadline.MultipleComputers(1),
-            raftComputersAttentionSummary(twoItems, now)?.headline,
-        )
+        val twoItemHeadline = assertIs<RaftComputersAttentionHeadline.Items>(raftComputersAttentionSummary(twoItems, now)?.headline)
+        assertEquals(listOf(verifyItem, memberItem), twoItemHeadline.items.map { it.item })
 
-        // Two computers flagged -> count headline ("2 computers need attention").
-        val twoComputers =
+        // Three items across three computers stay as three item lines (boundary = 3).
+        val threeComputers =
             listOf(
-                computer("a", attention = ComputerReadinessAttention(count = 1, items = listOf(memberItem))),
-                computer("b", attention = ComputerReadinessAttention(count = 1, items = listOf(guestItem))),
+                computer("a", attention = ComputerReadinessAttention(count = 1, items = listOf(verifyItem))),
+                computer("b", attention = ComputerReadinessAttention(count = 1, items = listOf(memberItem))),
+                computer("c", attention = ComputerReadinessAttention(count = 1, items = listOf(guestItem))),
+            )
+        val threeHeadline = assertIs<RaftComputersAttentionHeadline.Items>(raftComputersAttentionSummary(threeComputers, now)?.headline)
+        assertEquals(listOf("a", "b", "c"), threeHeadline.items.map { it.machineId })
+
+        // Four items collapse to the single overflow count line ("4 computers need attention").
+        val fourComputers =
+            listOf(
+                computer("a", attention = ComputerReadinessAttention(count = 1, items = listOf(verifyItem))),
+                computer("b", attention = ComputerReadinessAttention(count = 1, items = listOf(memberItem))),
+                computer("c", attention = ComputerReadinessAttention(count = 1, items = listOf(guestItem))),
+                computer("d", attention = ComputerReadinessAttention(count = 1, items = listOf(verifyItem))),
             )
         assertEquals(
-            RaftComputersAttentionHeadline.MultipleComputers(2),
-            raftComputersAttentionSummary(twoComputers, now)?.headline,
+            RaftComputersAttentionHeadline.MultipleComputers(4),
+            raftComputersAttentionSummary(fourComputers, now)?.headline,
+        )
+
+        // Flagged computer with count > 0 and empty items falls back to count headline.
+        val emptyItemsFlagged =
+            listOf(
+                computer("a", attention = ComputerReadinessAttention(count = 1, items = emptyList())),
+            )
+        assertEquals(
+            RaftComputersAttentionHeadline.MultipleComputers(1),
+            raftComputersAttentionSummary(emptyItemsFlagged, now)?.headline,
         )
 
         // Waiting agents only (nothing actionable) keeps headline null and reports wait line.
