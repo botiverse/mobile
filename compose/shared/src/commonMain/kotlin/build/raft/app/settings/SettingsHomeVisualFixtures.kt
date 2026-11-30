@@ -1,5 +1,20 @@
 package build.raft.app.settings
 
+import build.raft.app.CreateExternalChannelDataSource
+import build.raft.app.CreateExternalChannelStore
+import build.raft.app.externalChannelCreateAccess
+import build.raft.app.data.CreateChannelRequest
+import build.raft.app.data.CreateChannelResult
+import build.raft.app.data.DataResult
+import build.raft.app.data.ExternalInviteAnswer
+import build.raft.app.data.ExternalInvitePreview
+import build.raft.app.data.HomeChannelRow
+import build.raft.app.data.InviteConnectableServer
+import build.raft.app.data.SendExternalInvitesResult
+import build.raft.app.data.ServerConnectOutcome
+import build.raft.app.model.ChannelId
+import build.raft.app.model.ThreadId
+import androidx.compose.runtime.rememberCoroutineScope
 import build.raft.app.resources.*
 import build.raft.app.settings.iconName
 import build.raft.app.textFieldValueAtEnd
@@ -1001,8 +1016,50 @@ private val homeCreateChannelVisualMembers = listOf(
         )
 )
 
+private object HomeCreateChannelVisualExternalDataSource : CreateExternalChannelDataSource {
+    override suspend fun freeLimitReached(): Boolean = false
+
+    override suspend fun ownServers(): List<InviteConnectableServer> = emptyList()
+
+    override suspend fun previewForNewChannel(emails: List<String>): DataResult<ExternalInviteAnswer<ExternalInvitePreview>> =
+        DataResult.Content(ExternalInviteAnswer.Ok(ExternalInvitePreview()))
+
+    override suspend fun create(request: CreateChannelRequest): DataResult<CreateChannelResult> =
+        DataResult.Content(
+            CreateChannelResult(
+                HomeChannelRow(
+                    threadId = ThreadId("visual-external-channel"),
+                    channelId = ChannelId("visual-external-channel"),
+                    name = request.name,
+                )
+            )
+        )
+
+    override suspend fun send(
+        channelId: ChannelId,
+        emails: List<String>,
+        connectMemberEmails: List<String>,
+    ): DataResult<ExternalInviteAnswer<SendExternalInvitesResult>> =
+        DataResult.Content(ExternalInviteAnswer.Ok(SendExternalInvitesResult()))
+
+    override suspend fun connect(
+        channelId: ChannelId,
+        serverIds: List<String>,
+    ): DataResult<ExternalInviteAnswer<List<ServerConnectOutcome>>> =
+        DataResult.Content(ExternalInviteAnswer.Ok(emptyList()))
+}
+
 @Composable
-internal fun HomeCreateChannelDialogVisualContent() {
+internal fun HomeCreateChannelDialogVisualContent(
+    viewerRole: String = "owner",
+    serverName: String = "Visual Server",
+) {
+    val scope = rememberCoroutineScope()
+    val externalAccess = externalChannelCreateAccess(viewerRole)
+    val externalStore =
+        remember(externalAccess, scope) {
+            if (externalAccess) CreateExternalChannelStore(scope, HomeCreateChannelVisualExternalDataSource) else null
+        }
     Box(
         modifier =
             Modifier
@@ -1022,6 +1079,8 @@ internal fun HomeCreateChannelDialogVisualContent() {
                 homeCreateChannelVisualMembers[2].memberPickerKey
             ),
             fixtureStatusFallbackEnabled = true,
+            externalStore = externalStore,
+            serverName = serverName,
             onDismiss = {},
             onSubmit = { _, _, _, _, _ -> }
         )

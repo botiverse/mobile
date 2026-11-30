@@ -643,7 +643,12 @@ internal class ComposeHomeActivityConversationListUnpinnedVisualPage : BasePager
 internal class ComposeHomeCreateChannelDialogVisualPage : BasePager() {
     override fun willInit() {
         super.willInit()
-        setContent { HomeCreateChannelDialogVisualContent() }
+        setContent {
+            HomeCreateChannelDialogVisualContent(
+                viewerRole = VisualFixtureData.Humans.Owner.ROLE,
+                serverName = VisualFixtureData.Server.NAME,
+            )
+        }
     }
 }
 
