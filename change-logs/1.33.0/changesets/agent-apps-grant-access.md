@@ -2,6 +2,7 @@
 type: added
 area: members
 platforms: [android, ios, desktop]
+pull_request: 6213
 rollout: full
 ---
 
