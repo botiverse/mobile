@@ -1634,7 +1634,8 @@ private fun MembersAgentProfileFieldsSection(
             ) {
                 MembersEditableSectionTitleRow(
                     title = stringResource(Res.string.member_section_description),
-                    showEdit = canEdit && !editingRole,
+                    showEdit = canEdit && !editingRole && member.managedByAppInstallId.isNullOrBlank(),
+                    editContentDescription = stringResource(Res.string.member_action_edit_description),
                     onEditClick = {
                         roleEditorAuthority = agentProfileEditAuthority
                         if (storeBackedProfileEdit) {
@@ -2549,7 +2550,8 @@ private fun MembersEditableSectionTitleRow(
     title: String,
     showEdit: Boolean,
     onEditClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    editContentDescription: String? = null
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -2558,7 +2560,7 @@ private fun MembersEditableSectionTitleRow(
     ) {
         MembersDetailSectionTitle(title)
         if (showEdit) {
-            MembersProfilePencilButton(onClick = onEditClick)
+            MembersProfilePencilButton(onClick = onEditClick, contentDescription = editContentDescription)
         }
         Spacer(Modifier.weight(1f))
     }
