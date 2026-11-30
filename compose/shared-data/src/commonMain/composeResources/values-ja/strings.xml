@@ -3699,6 +3699,7 @@
     <string name="settings_computers_runtime_auth_starting">%1$s でログインを開始しています…</string>
     <string name="settings_computers_runtime_auth_auth_url_hint">ログインページを開き、そこで %1$s へのログインを完了してください。</string>
     <string name="settings_computers_runtime_auth_open_page">ログインページを開く</string>
+    <string name="settings_computers_runtime_auth_copy_link">ログインリンクをコピー</string>
     <string name="settings_computers_runtime_auth_device_code_hint">このページを開いて、下のコードを入力してください：</string>
     <string name="settings_computers_runtime_auth_copy_code">コードをコピー</string>
     <string name="settings_computers_runtime_auth_device_code_expiry_one">コードは %1$d 分後に無効になります。</string>

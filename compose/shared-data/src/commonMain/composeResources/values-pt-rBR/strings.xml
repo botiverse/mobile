@@ -6540,6 +6540,7 @@
     <string name="settings_computers_runtime_auth_starting">Iniciando o login em %1$s…</string>
     <string name="settings_computers_runtime_auth_auth_url_hint">Abra a página de login e entre no %1$s por lá.</string>
     <string name="settings_computers_runtime_auth_open_page">Abrir página de login</string>
+    <string name="settings_computers_runtime_auth_copy_link">Copiar link de login</string>
     <string name="settings_computers_runtime_auth_device_code_hint">Abra esta página e insira o código abaixo:</string>
     <string name="settings_computers_runtime_auth_copy_code">Copiar código</string>
     <string name="settings_computers_runtime_auth_device_code_expiry_one">O código expira em %1$d minuto.</string>

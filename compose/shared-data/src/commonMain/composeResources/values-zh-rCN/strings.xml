@@ -3699,6 +3699,7 @@
     <string name="settings_computers_runtime_auth_starting">正在 %1$s 上开始登录…</string>
     <string name="settings_computers_runtime_auth_auth_url_hint">打开登录页面，在那里完成 %1$s 的登录。</string>
     <string name="settings_computers_runtime_auth_open_page">打开登录页面</string>
+    <string name="settings_computers_runtime_auth_copy_link">复制登录地址</string>
     <string name="settings_computers_runtime_auth_device_code_hint">打开这个页面，输入下面的代码：</string>
     <string name="settings_computers_runtime_auth_copy_code">复制代码</string>
     <string name="settings_computers_runtime_auth_device_code_expiry_one">代码 %1$d 分钟后失效。</string>
