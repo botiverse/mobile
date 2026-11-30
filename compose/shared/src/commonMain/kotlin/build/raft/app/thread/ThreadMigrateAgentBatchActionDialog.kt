@@ -1,7 +1,6 @@
 package build.raft.app.thread
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -28,6 +27,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.raft.app.AgentStatusRowActionButton
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.currentRaftDateTimeContext
@@ -460,8 +460,8 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
                         .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                // Web `flex flex-wrap items-center gap-2`: the state, the expiry and the checks' time
-                // run on as far as they fit, Refresh (`ms-auto`) at the end of the last line.
+                // Web `flex flex-wrap items-center gap-2` (slock #17654): state, expiry, checks' time,
+                // and chip-height outline Refresh sit inline on the same status row.
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -490,20 +490,14 @@ internal fun ThreadMigrateAgentBatchActionDialogContent(
                             color = colors.foregroundMuted,
                         )
                     }
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                        RaftButton(
-                            text =
-                                stringResource(
-                                    if (loading) Res.string.common_refreshing else Res.string.agent_migration_batch_refresh,
-                                ),
-                            onClick = ::onRefresh,
-                            variant = RaftButtonVariant.Ghost,
-                            size = RaftButtonSize.Md,
-                            enabled = busy == null && !loading,
-                            loading = loading,
-                            modifier = Modifier.testTag("agent-migration-batch-refresh"),
-                        )
-                    }
+                    AgentStatusRowActionButton(
+                        text = stringResource(Res.string.agent_migration_batch_refresh),
+                        onClick = ::onRefresh,
+                        enabled = busy == null,
+                        loading = loading,
+                        loadingLabel = stringResource(Res.string.common_refreshing),
+                        modifier = Modifier.testTag("agent-migration-batch-refresh"),
+                    )
                 }
 
                 if (pending) {

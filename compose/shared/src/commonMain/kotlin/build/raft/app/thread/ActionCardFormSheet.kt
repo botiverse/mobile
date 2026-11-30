@@ -48,6 +48,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.raft.app.AgentStatusRowActionButton
 import build.raft.app.EmptyRaftAgentStatusResolver
 import build.raft.app.KmmResourceLocaleRuntime
 import build.raft.app.RaftAgentStatusResolver
@@ -462,7 +463,7 @@ internal fun RaftActionCardFormSheet(
     }
 }
 
-/** "Submitted · Undo" inline row shared by the centred footer's start slot and the phone sheet's bottom bar (web `QuestionSubmittedUndo`). */
+/** "Submitted" + outline "Undo" inline row shared by the centred footer's start slot and the phone sheet's bottom bar (web `QuestionSubmittedUndo`, slock #17654). */
 @Composable
 private fun ActionCardQuestionSubmittedUndoContent(
     onUndo: () -> Unit,
@@ -474,22 +475,21 @@ private fun ActionCardQuestionSubmittedUndoContent(
                 .testTag(ACTION_CARD_FORM_UNDO_ROW_TAG)
                 .semantics { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         RaftText(
-            stringResource(Res.string.action_card_question_submitted) + " ·",
+            stringResource(Res.string.action_card_question_submitted),
             style = RaftTheme.typography.callout,
             color = RaftTheme.colors.foregroundMuted,
         )
-        RaftButton(
+        AgentStatusRowActionButton(
             text = stringResource(Res.string.action_card_question_undo),
             onClick = onUndo,
-            variant = RaftButtonVariant.Ghost,
         )
     }
 }
 
-/** "Submitted · Undo" bar at the bottom of a phone `question:ask` modal sheet while its 1.5 s Undo wait runs. */
+/** "Submitted" + outline "Undo" bar at the bottom of a phone `question:ask` modal sheet while its 1.5 s Undo wait runs. */
 @Composable
 private fun ActionCardQuestionSubmittedUndoBar(
     onUndo: () -> Unit,

@@ -322,6 +322,7 @@ class ThreadMigrateAgentBatchUiTest {
         onNodeWithText("Alpha").assertExists()
         onNodeWithText("Birch → Alder").assertExists()
         onNodeWithText("Ready to move").assertExists()
+        onNodeWithTag("agent-migration-batch-refresh").assertExists().assertIsEnabled()
         onNodeWithTag("agent-migration-batch-withdraw").assertExists()
         onNodeWithText("Confirm 1 move").assertIsEnabled().performClick()
         waitForIdle()
