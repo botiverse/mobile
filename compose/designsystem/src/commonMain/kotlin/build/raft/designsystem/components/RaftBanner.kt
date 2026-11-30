@@ -340,8 +340,8 @@ private val RaftBannerInlineActionMinWidth = 452.dp
  * it and a `line-seam` below. The [status]'s icon (16dp, in `foreground`; none for
  * `Default`) leads the one message, centred on its first line (raft-ui 0.22, #709: a notice
  * never leads with a status light). The message is semibold `text-callout`, at most
- * [maxLines] lines, 16dp from the sides on a phone; [actions] sit on the right, vertically
- * centred in the strip.
+ * [maxLines] lines, 16dp from the sides on a phone; [actions] sit on the right, centred on
+ * the first line.
  * With [stackActions] the actions move to their own row under the message (aligned with the
  * text), so a long message such as a runtime error keeps the full width.
  * [status] is [RaftBannerStatus.Warning] for something to fix, `Destructive` only for
@@ -449,9 +449,8 @@ fun RaftPanelNotice(
         }
         messageText(Modifier.weight(1f))
         if (actions != null) {
-            // `-my-1.5`: a 32dp button doesn't make a one-line strip taller, and stays vertically
-            // centred in the strip when the message wraps across multiple lines.
-            Box(Modifier.align(Alignment.CenterVertically).height(20.dp), contentAlignment = Alignment.Center) {
+            // `-my-1.5`: a 32dp button doesn't make the strip taller; it centres on the first line.
+            Box(Modifier.height(20.dp), contentAlignment = Alignment.Center) {
                 CompositionLocalProvider(LocalRaftSurfaceColor provides raftBannerFill(status, colors).compositeOver(RaftTheme.surfaceColor)) {
                     Row(
                         Modifier.wrapContentHeight(unbounded = true),
