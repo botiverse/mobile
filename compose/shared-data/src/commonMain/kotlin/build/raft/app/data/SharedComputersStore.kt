@@ -246,7 +246,8 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
         state
             .map { state ->
                 val userId = state.owner?.accountId
-                state.selectComputerServerSlice(serverId).machines.map {
+                val slice = state.selectComputerServerSlice(serverId)
+                slice.machines.map {
                     build.raft.app.AgentMigrationComputer(
                         id = it.id,
                         name = it.name,
@@ -260,7 +261,16 @@ class SharedComputersStore @RaftCoreInternalApi constructor(
                         attachedByCurrentUser = it.attachedByCurrentUser,
                         creatorUserId = it.creatorUserId,
                         mine = it.isMyComputer(userId),
-                        description = it.description
+                        description = it.description,
+                        runtimes = it.runtimes,
+                        ownerName =
+                            it.owner?.displayName?.takeIf(String::isNotBlank)
+                                ?: it.owner?.name?.takeIf(String::isNotBlank)
+                                ?: it.creator?.displayName?.takeIf(String::isNotBlank)
+                                ?: it.creator?.name?.takeIf(String::isNotBlank),
+                        readiness = it.readiness,
+                        runtimeDetectionPending = it.runtimeDetection?.status == SettingsComputerRuntimeDetectionStatus.Pending,
+                        offlineObservedAtMs = slice.offlineObservedAtMs[it.id],
                     )
                 }
             }

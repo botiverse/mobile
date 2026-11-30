@@ -80,9 +80,9 @@ class AgentMigrationPreflightUiTest {
 
     private val computers =
         listOf(
-            AgentMigrationComputer(id = sourceId, name = "Source", isComputer = true, online = true),
-            AgentMigrationComputer(id = targetId, name = "Target", isComputer = true, online = true),
-            AgentMigrationComputer(id = otherId, name = "Other", isComputer = true, online = true),
+            AgentMigrationComputer(id = sourceId, name = "Source", isComputer = true, online = true, runtimes = listOf("claude")),
+            AgentMigrationComputer(id = targetId, name = "Target", isComputer = true, online = true, runtimes = listOf("claude")),
+            AgentMigrationComputer(id = otherId, name = "Workstation", isComputer = true, online = true, runtimes = listOf("claude")),
         )
 
     private class FakeMigrationDataSource(
@@ -175,8 +175,8 @@ class AgentMigrationPreflightUiTest {
             onNodeWithText("Move anyway").assertExists()
             assertEquals(listOf<Pair<AgentMigrationTarget, Boolean>>(AgentMigrationTarget.Computer(targetId) to false), dataSource.startCalls)
 
-            // Switching to Other resets "Move anyway" back to "Move" and sends without override.
-            onNodeWithText("Other").performClick()
+            // Switching to Workstation resets "Move anyway" back to "Move" and sends without override.
+            onNodeWithText("Workstation").performClick()
             waitForIdle()
             onNodeWithText("Move anyway").assertDoesNotExist()
             onNodeWithText("Move").performClick()

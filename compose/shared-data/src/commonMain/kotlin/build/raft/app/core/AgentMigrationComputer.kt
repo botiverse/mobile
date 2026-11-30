@@ -1,12 +1,13 @@
 package build.raft.app
 
+import build.raft.app.data.ComputerReadinessSnapshot
 import build.raft.app.data.ComputerSizeStatus
 
 /**
  * A computer the migration can name or target (from the server's machine list), with what the
  * target list says about it (web AgentMigrationDialog `TargetComputerList`): its free memory and
- * disk (reported only while online), how many agents it has, and the facts deciding whether the
- * viewer may read its runtime usage.
+ * disk (reported only while online), how many agents it has, its runtimes, owner name, readiness,
+ * and the facts deciding whether the viewer may read its runtime usage.
  */
 @RaftCoreInternalApi
 data class AgentMigrationComputer(
@@ -25,5 +26,17 @@ data class AgentMigrationComputer(
     /** The viewer's own Computer (attached or owned, [build.raft.app.data.raftIsMyComputer]): listed first. */
     val mine: Boolean = false,
     /** The note the Computer's owner wrote about it (botiverse/slock #16578). */
-    val description: String? = null
+    val description: String? = null,
+    /** Reported runtimes on this Computer (`ComputerSummary.runtimes`, slock #17635). */
+    val runtimes: List<String> = emptyList(),
+    /** Display name (else handle) of the Computer's owner, else creator — shown muted beside others' computers. */
+    val ownerName: String? = null,
+    /** Desktop "This device" pin/badge support (always false when not correlated to this device). */
+    val isThisDevice: Boolean = false,
+    /** Server `readiness` projection (`ComputerSummary.readiness`) for struck-through runtime marks. */
+    val readiness: ComputerReadinessSnapshot? = null,
+    /** True when `runtimeDetection.status == Pending` (used by 404 local fallback reason). */
+    val runtimeDetectionPending: Boolean = false,
+    /** Session-observed offline timestamp ms (`SharedComputersServerSlice.offlineObservedAtMs[id]`). */
+    val offlineObservedAtMs: Long? = null,
 )

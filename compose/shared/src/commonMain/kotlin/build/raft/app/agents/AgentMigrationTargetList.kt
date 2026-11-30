@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -43,10 +45,16 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import build.raft.app.data.AgentMigrationTargetEligibility
+import build.raft.app.data.AgentMigrationTargetSort
 import build.raft.app.data.ComputerSizeStatus
 import build.raft.app.data.RuntimeAccountUsageLoad
 import build.raft.app.data.RuntimeAccountUsageRead
 import build.raft.app.data.RuntimeQuotaLinePart
+import build.raft.app.data.agentMigrationTargetRuntimeSignedOut
+import build.raft.app.data.agentMigrationTargetVerdict
+import build.raft.app.data.defaultNowMillis
+import build.raft.app.data.observeRuntimeCatalogDisplayName
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.RaftTimeContext
@@ -54,10 +62,11 @@ import build.raft.app.model.avatarWireValueForAvatarSlot
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.designsystem.components.RaftAvatarGroupCount
 import build.raft.designsystem.components.RaftAvatarSize
+import build.raft.designsystem.components.RaftBadge
+import build.raft.designsystem.components.RaftBadgeAppearance
+import build.raft.designsystem.components.RaftBadgeVariant
 import build.raft.designsystem.components.RaftButtonVariant
-import build.raft.designsystem.components.RaftChoiceList
 import build.raft.designsystem.components.RaftChoiceListDefaults
-import build.raft.designsystem.components.RaftChoiceListItem
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftIconButton
@@ -67,6 +76,7 @@ import build.raft.designsystem.components.RaftPreviewCard
 import build.raft.designsystem.components.RaftRadio
 import build.raft.designsystem.components.RaftTextField
 import build.raft.designsystem.components.RaftTextFieldClearAction
+import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.rememberRaftPreviewCardState
 import build.raft.designsystem.components.RaftSeparator
@@ -77,6 +87,7 @@ import build.raft.designsystem.theme.LocalRaftSurfaceColor
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
+import kotlin.math.floor
 
 /*
  * The Move dialog's target list (web TargetComputerList / targetComputerInfo /
@@ -183,19 +194,24 @@ internal fun agentMigrationTargetDiskLowWarning(
 internal enum class AgentMigrationDurationUnit { Minutes, Hours, Days }
 
 /**
- * Web `offlineDuration`: how long a computer has been offline, from its last heartbeat,
- * minutes under an hour (at least 1), hours under a day, then days. Null with no heartbeat.
+ * Web `offlineDuration`: how long a computer has been offline, from [offlineObservedAtMs] or its
+ * [lastHeartbeat], minutes under an hour (at least 1), hours under a day, then days, using JS
+ * rounding (`floor(x + 0.5)`). Null when neither timestamp is known.
  */
-internal fun agentMigrationOfflineDuration(lastHeartbeat: String?, nowMillis: Long): Pair<AgentMigrationDurationUnit, Int>? {
-    val since = lastHeartbeat?.let { parseRaftTimestampEpochMillisOrNull(it) } ?: return null
+internal fun agentMigrationOfflineDuration(
+    lastHeartbeat: String?,
+    nowMillis: Long,
+    offlineObservedAtMs: Long? = null,
+): Pair<AgentMigrationDurationUnit, Int>? {
+    val since = offlineObservedAtMs ?: lastHeartbeat?.let { parseRaftTimestampEpochMillisOrNull(it) } ?: return null
     val elapsed = (nowMillis - since).coerceAtLeast(0L)
     val minute = 60_000L
     val hour = 60 * minute
     val day = 24 * hour
     return when {
-        elapsed < hour -> AgentMigrationDurationUnit.Minutes to maxOf(1, kotlin.math.round(elapsed.toDouble() / minute).toInt())
-        elapsed < day -> AgentMigrationDurationUnit.Hours to kotlin.math.round(elapsed.toDouble() / hour).toInt()
-        else -> AgentMigrationDurationUnit.Days to kotlin.math.round(elapsed.toDouble() / day).toInt()
+        elapsed < hour -> AgentMigrationDurationUnit.Minutes to maxOf(1, floor(elapsed.toDouble() / minute + 0.5).toInt())
+        elapsed < day -> AgentMigrationDurationUnit.Hours to floor(elapsed.toDouble() / hour + 0.5).toInt()
+        else -> AgentMigrationDurationUnit.Days to floor(elapsed.toDouble() / day + 0.5).toInt()
     }
 }
 
@@ -276,20 +292,330 @@ internal fun agentMigrationCombinedUsageAndInfoLine(
         else -> null
     }
 
-private data class AgentMigrationWrappingTargetRow(
-    val id: String,
+@Composable
+internal fun rememberAgentMigrationTargetReasonCopy(): AgentMigrationTargetReasonCopy {
+    val offline = stringResource(Res.string.agent_migration_target_offline)
+    val offlineSince = stringResource(Res.string.agent_migration_target_reason_offline_since, "\u0001")
+    val withActor = stringResource(Res.string.agent_migration_target_reason_with_actor, "\u0001", "\u0002")
+    val computerTooOld = stringResource(Res.string.agent_status_computer_update_required)
+    val runtimeMissing = stringResource(Res.string.agent_migration_target_reason_runtime_missing, "\u0001")
+    val runtimeDetecting = stringResource(Res.string.agent_migration_target_reason_runtime_detecting, "\u0001")
+    val diskFull = stringResource(Res.string.agent_migration_target_reason_disk_full)
+    val signedOut = stringResource(Res.string.agent_migration_target_reason_signed_out, "\u0001")
+    val rejected = stringResource(Res.string.agent_migration_target_reason_rejected, "\u0001")
+    val usageLimit = stringResource(Res.string.agent_migration_target_reason_usage_limit, "\u0001")
+    val backIn = stringResource(Res.string.agent_migration_target_reason_back_in, "\u0001")
+    val needsAction = stringResource(Res.string.agent_migration_target_reason_needs_action)
+    val canUpdateSelf = stringResource(Res.string.agent_migration_target_reason_can_update_self)
+    val canUpdateOther = stringResource(Res.string.agent_migration_target_reason_can_update_other, "\u0001")
+    val canInstallSelf = stringResource(Res.string.agent_migration_target_reason_can_install_self)
+    val canInstallOther = stringResource(Res.string.agent_migration_target_reason_can_install_other, "\u0001")
+    val canSignInSelf = stringResource(Res.string.agent_migration_target_reason_can_sign_in_self)
+    val canSignInOther = stringResource(Res.string.agent_migration_target_reason_can_sign_in_other, "\u0001")
+    val canSignInAgainSelf = stringResource(Res.string.agent_migration_target_reason_can_sign_in_again_self)
+    val canSignInAgainOther = stringResource(Res.string.agent_migration_target_reason_can_sign_in_again_other, "\u0001")
+    val canFixSelf = stringResource(Res.string.agent_migration_target_reason_can_fix_self)
+    val canFixOther = stringResource(Res.string.agent_migration_target_reason_can_fix_other, "\u0001")
+    val minOne = stringResource(Res.string.agent_migration_target_duration_minutes_one, 1)
+    val minOther = stringResource(Res.string.agent_migration_target_duration_minutes_other, 999)
+    val hourOne = stringResource(Res.string.agent_migration_target_duration_hours_one, 1)
+    val hourOther = stringResource(Res.string.agent_migration_target_duration_hours_other, 999)
+    val dayOne = stringResource(Res.string.agent_migration_target_duration_days_one, 1)
+    val dayOther = stringResource(Res.string.agent_migration_target_duration_days_other, 999)
+    return remember(
+        offline,
+        offlineSince,
+        withActor,
+        computerTooOld,
+        runtimeMissing,
+        runtimeDetecting,
+        diskFull,
+        signedOut,
+        rejected,
+        usageLimit,
+        backIn,
+        needsAction,
+        canUpdateSelf,
+        canUpdateOther,
+        canInstallSelf,
+        canInstallOther,
+        canSignInSelf,
+        canSignInOther,
+        canSignInAgainSelf,
+        canSignInAgainOther,
+        canFixSelf,
+        canFixOther,
+        minOne,
+        minOther,
+        hourOne,
+        hourOther,
+        dayOne,
+        dayOther,
+    ) {
+        AgentMigrationTargetReasonCopy(
+            offline = offline,
+            offlineSince = { offlineSince.replace("\u0001", it) },
+            withActor = { r, a -> withActor.replace("\u0001", r).replace("\u0002", a) },
+            computerTooOld = computerTooOld,
+            runtimeMissing = { runtimeMissing.replace("\u0001", it) },
+            runtimeDetecting = { runtimeDetecting.replace("\u0001", it) },
+            diskFull = diskFull,
+            signedOut = { signedOut.replace("\u0001", it) },
+            rejected = { rejected.replace("\u0001", it) },
+            usageLimit = { usageLimit.replace("\u0001", it) },
+            backIn = { backIn.replace("\u0001", it) },
+            needsAction = needsAction,
+            canUpdateSelf = canUpdateSelf,
+            canUpdateOther = { canUpdateOther.replace("\u0001", it) },
+            canInstallSelf = canInstallSelf,
+            canInstallOther = { canInstallOther.replace("\u0001", it) },
+            canSignInSelf = canSignInSelf,
+            canSignInOther = { canSignInOther.replace("\u0001", it) },
+            canSignInAgainSelf = canSignInAgainSelf,
+            canSignInAgainOther = { canSignInAgainOther.replace("\u0001", it) },
+            canFixSelf = canFixSelf,
+            canFixOther = { canFixOther.replace("\u0001", it) },
+            formatDuration = { unit, count ->
+                val one = count == 1
+                when (unit) {
+                    AgentMigrationDurationUnit.Minutes -> if (one) minOne else minOther.replace("999", count.toString())
+                    AgentMigrationDurationUnit.Hours -> if (one) hourOne else hourOther.replace("999", count.toString())
+                    AgentMigrationDurationUnit.Days -> if (one) dayOne else dayOther.replace("999", count.toString())
+                }
+            },
+        )
+    }
+}
+
+/** One option in the grouped Move Agent target picker (web `TargetOption`, slock #17635). */
+internal data class AgentMigrationTargetOption(
+    val value: String,
     val label: String,
+    val group: AgentMigrationTargetGroup,
+    val readiness: AgentMigrationTargetReadiness,
     val enabled: Boolean,
-    val description: String?,
-    val usageLine: AnnotatedString?,
-    val infoLine: AnnotatedString?,
+    val warned: Boolean = false,
+    val thisDevice: Boolean = false,
+    val owner: String? = null,
+    val description: String? = null,
+    val reason: String? = null,
+    val warning: String? = null,
+    val usageLine: AnnotatedString? = null,
+    val infoLine: AnnotatedString? = null,
+    val runtimes: List<AgentMigrationTargetRuntimeMarkState> = emptyList(),
+)
+
+/** Computed grouped target list, usage loads, and default-selection facts for the Move dialog. */
+internal data class AgentMigrationTargetPickerModel(
+    val runtimeChoices: List<AgentMigrationRuntimeChoice>,
+    val shownComputers: List<AgentMigrationComputer>,
+    val hiddenByRuntime: Int,
+    val quota: RuntimeQuotaLoads,
+    val options: List<AgentMigrationTargetOption>,
+    val selectableTargetComputers: List<String>,
+    val defaultTargetComputer: String?,
+    val cloudListed: Boolean,
+    val usageSettled: Boolean,
 )
 
 /**
- * The target list: the [targets] (and the cloud when [hostedOption] is given), each computer with
- * its owner description (when set, shown whole and wrapping, botiverse/slock #16578), its quota
- * line for [agentRuntime] (where [usage] lets the viewer read it) and its own info line, and an
- * info button opening its details in a sheet.
+ * Web `AgentMigrationDialog` target option assembly (botiverse/slock #17635):
+ * groups computers into `Mine`, `Others`, `Cloud`, and `CantMove`, applies server eligibility
+ * (with local 404 fallback), orders each group by [sort] (`CantMove` always by `Name`), and
+ * reports whether all usage reads have settled so the default choice can lock in.
+ */
+@Composable
+internal fun rememberAgentMigrationTargetPickerModel(
+    targets: List<AgentMigrationComputer>,
+    hostedOption: String?,
+    agentRuntime: String?,
+    usage: MembersRuntimeAccountUsageAccess?,
+    eligibility: Map<String, AgentMigrationTargetEligibility>?,
+    sort: AgentMigrationTargetSort,
+    runtimeFilter: List<String>,
+    nowMillis: Long,
+): AgentMigrationTargetPickerModel {
+    val requests =
+        remember(targets, agentRuntime) {
+            targets.map { computer ->
+                RuntimeQuotaRequest(
+                    optionId = computer.id,
+                    machineId = computer.id,
+                    runtimeId = agentRuntime,
+                    machineFactsKnown = true,
+                    attachedByCurrentUser = computer.attachedByCurrentUser,
+                    creatorId = computer.creatorUserId,
+                )
+            }
+        }
+    val quota = rememberRuntimeQuotaLoads(usage, requests)
+    val quotaLines = rememberRuntimeQuotaLineParts(quota)
+    val infoCopy = rememberAgentMigrationTargetInfoCopy()
+    val reasonCopy = rememberAgentMigrationTargetReasonCopy()
+    val runtimeName = agentRuntime?.takeIf { it.isNotBlank() }?.let { observeRuntimeCatalogDisplayName(it) }.orEmpty()
+
+    val runtimeChoices = remember(agentRuntime, targets) { agentMigrationTargetRuntimeChoices(agentRuntime, targets) }
+    val shownComputers =
+        remember(targets, runtimeFilter) {
+            targets.filter { agentMigrationTargetHasRuntime(it.runtimes, runtimeFilter) }
+        }
+    val hiddenByRuntime = (targets.size - shownComputers.size).coerceAtLeast(0)
+
+    data class PendingOption(
+        val option: AgentMigrationTargetOption,
+        val orderFields: AgentMigrationTargetOrderFields,
+    )
+
+    val pending =
+        shownComputers.map { computer ->
+            val entry = eligibility?.get(computer.id)
+            val verdict = entry?.let { agentMigrationTargetVerdict(it, computer.online) }
+            val localReason =
+                if (verdict != null || !computer.online || agentRuntime.isNullOrBlank() || agentMigrationTargetRunsRuntime(computer.runtimes, agentRuntime)) {
+                    null
+                } else {
+                    agentMigrationLocalRuntimeReasonText(computer.runtimeDetectionPending, runtimeName, reasonCopy)
+                }
+            val group =
+                when {
+                    verdict?.blocked == true -> AgentMigrationTargetGroup.CantMove
+                    computer.mine -> AgentMigrationTargetGroup.Mine
+                    else -> AgentMigrationTargetGroup.Others
+                }
+            val readiness =
+                when {
+                    verdict != null ->
+                        when {
+                            verdict.blocked -> AgentMigrationTargetReadiness.Unavailable
+                            verdict.warning != null -> AgentMigrationTargetReadiness.Warning
+                            else -> AgentMigrationTargetReadiness.Ready
+                        }
+                    computer.online && localReason == null -> AgentMigrationTargetReadiness.Ready
+                    else -> AgentMigrationTargetReadiness.Unavailable
+                }
+            val reason =
+                verdict?.reason?.let { r ->
+                    agentMigrationTargetReasonText(
+                        reason = r,
+                        runtimeName = runtimeName,
+                        lastHeartbeat = computer.lastHeartbeat,
+                        offlineObservedAtMs = computer.offlineObservedAtMs,
+                        nowMillis = nowMillis,
+                        copy = reasonCopy,
+                    )
+                } ?: localReason
+            val warning =
+                verdict?.warning?.let { w ->
+                    agentMigrationTargetReasonText(
+                        reason = w,
+                        runtimeName = runtimeName,
+                        lastHeartbeat = computer.lastHeartbeat,
+                        offlineObservedAtMs = computer.offlineObservedAtMs,
+                        nowMillis = nowMillis,
+                        copy = reasonCopy,
+                    )
+                }
+            val owner = if (computer.mine) null else computer.ownerName?.trim()?.takeIf { it.isNotEmpty() }
+            val runtimeMarks =
+                computer.runtimes.map { runtimeId ->
+                    AgentMigrationTargetRuntimeMarkState(
+                        runtime = runtimeId,
+                        signedOut = agentMigrationTargetRuntimeSignedOut(computer.readiness, runtimeId),
+                    )
+                }
+            val disabled = verdict?.blocked == true || readiness == AgentMigrationTargetReadiness.Unavailable
+            val option =
+                AgentMigrationTargetOption(
+                    value = computer.id,
+                    label = computer.name,
+                    group = group,
+                    readiness = readiness,
+                    enabled = !disabled,
+                    warned = readiness == AgentMigrationTargetReadiness.Warning,
+                    thisDevice = computer.isThisDevice,
+                    owner = owner,
+                    description = computer.description?.trim()?.takeIf { it.isNotEmpty() },
+                    reason = reason,
+                    warning = warning,
+                    usageLine = quotaLines[computer.id]?.let { agentMigrationQuotaLine(it) },
+                    infoLine =
+                        agentMigrationTargetInfoAnnotatedLine(
+                            info = agentMigrationTargetInfoLine(computer, infoCopy),
+                            diskLow = agentMigrationTargetDiskLowWarning(computer, infoCopy),
+                        ),
+                    runtimes = runtimeMarks,
+                )
+            PendingOption(
+                option = option,
+                orderFields =
+                    AgentMigrationTargetOrderFields(
+                        name = computer.name,
+                        readiness = readiness,
+                        usageLeft = raftRackRemaining(quota.loads[computer.id]),
+                        agentCount = computer.agentCount,
+                        thisDevice = computer.isThisDevice,
+                    ),
+            )
+        }
+
+    val cloudIncluded =
+        hostedOption != null && (agentRuntime.isNullOrBlank() || runtimeFilter.isEmpty() || agentRuntime in runtimeFilter)
+
+    val orderedOptions =
+        AgentMigrationTargetGroup.entries.flatMap { group ->
+            if (group == AgentMigrationTargetGroup.Cloud) {
+                if (cloudIncluded) {
+                    listOf(
+                        AgentMigrationTargetOption(
+                            value = HOSTED_TARGET_CHOICE,
+                            label = hostedOption,
+                            group = AgentMigrationTargetGroup.Cloud,
+                            readiness = AgentMigrationTargetReadiness.Ready,
+                            enabled = true,
+                        )
+                    )
+                } else {
+                    emptyList()
+                }
+            } else {
+                val groupSort = if (group == AgentMigrationTargetGroup.CantMove) AgentMigrationTargetSort.Name else sort
+                orderAgentMigrationTargets(
+                    targets = pending.filter { it.option.group == group },
+                    sort = groupSort,
+                    fieldsOf = { it.orderFields },
+                ).map { it.option }
+            }
+        }
+
+    val selectableTargetComputers =
+        orderedOptions
+            .filter { it.group != AgentMigrationTargetGroup.Cloud && it.enabled }
+            .map { it.value }
+    val defaultTargetComputer =
+        orderedOptions
+            .firstOrNull { it.group != AgentMigrationTargetGroup.Cloud && it.enabled && !it.warned }
+            ?.value
+            ?: selectableTargetComputers.firstOrNull()
+    val usageSettled = quota.keys.keys.all { it in quota.loads }
+
+    return AgentMigrationTargetPickerModel(
+        runtimeChoices = runtimeChoices,
+        shownComputers = shownComputers,
+        hiddenByRuntime = hiddenByRuntime,
+        quota = quota,
+        options = orderedOptions,
+        selectableTargetComputers = selectableTargetComputers,
+        defaultTargetComputer = defaultTargetComputer,
+        cloudListed = cloudIncluded,
+        usageSettled = usageSettled,
+    )
+}
+
+/**
+ * The grouped Move Agent target list (web `TargetComputerList`, botiverse/slock #17635):
+ * always-present toolbar (search, icon-only sort, icon-only runtime filter + clear),
+ * Recommended caption, framed grouped radio list (`Your computers`, `Other people's computers`,
+ * cloud, `Can't move here`), and per-computer details sheet.
  */
 @Composable
 internal fun AgentMigrationTargetList(
@@ -301,175 +627,142 @@ internal fun AgentMigrationTargetList(
     usage: MembersRuntimeAccountUsageAccess?,
     onSelect: (String) -> Unit,
     initialQuery: String = "",
-    computerAgents: AgentMigrationComputerAgents? = null
+    computerAgents: AgentMigrationComputerAgents? = null,
+    agentName: String = "",
+    eligibility: Map<String, AgentMigrationTargetEligibility>? = null,
+    sort: AgentMigrationTargetSort = AgentMigrationTargetSort.Default,
+    onSortChange: (AgentMigrationTargetSort) -> Unit = {},
+    runtimeFilter: List<String> = listOfNotNull(agentRuntime?.takeIf { it.isNotBlank() }),
+    runtimesAreDefault: Boolean = true,
+    onToggleRuntime: (String) -> Unit = {},
+    onResetRuntimes: () -> Unit = {},
+    onShowAllRuntimes: () -> Unit = {},
+    pickerModelOverride: AgentMigrationTargetPickerModel? = null,
 ) {
-    val requests =
-        remember(targets, agentRuntime) {
-            targets.map { computer ->
-                RuntimeQuotaRequest(
-                    optionId = computer.id,
-                    machineId = computer.id,
-                    runtimeId = agentRuntime,
-                    machineFactsKnown = true,
-                    attachedByCurrentUser = computer.attachedByCurrentUser,
-                    creatorId = computer.creatorUserId
-                )
-            }
-        }
-    val quota = rememberRuntimeQuotaLoads(usage, requests)
-    val quotaLines = rememberRuntimeQuotaLineParts(quota)
-    val infoCopy = rememberAgentMigrationTargetInfoCopy()
-    val anyDescription = targets.any { !it.description.isNullOrBlank() }
-    var details by remember { mutableStateOf<String?>(null) }
-    val searchPlaceholder = stringResource(Res.string.agent_migration_target_search)
-    val clearSearchLabel = stringResource(Res.string.agent_migration_target_clear_search)
-    val noMatchLabel = stringResource(Res.string.agent_migration_target_no_matches)
-    val emptyLabel = stringResource(Res.string.agent_migration_detail_no_other_attached_computer)
-
-    if (!anyDescription) {
-        val items =
-            targets.map { computer ->
-                RaftChoiceListItem(
-                    value = computer.id,
-                    label = computer.name,
-                    // Web: an offline computer can't receive the agent, so it shows but can't be chosen.
-                    enabled = computer.online,
-                    descriptions =
-                        listOfNotNull(
-                            quotaLines[computer.id]?.let { agentMigrationQuotaLine(it) },
-                            agentMigrationTargetInfoAnnotatedLine(
-                                info = agentMigrationTargetInfoLine(computer, infoCopy),
-                                diskLow = agentMigrationTargetDiskLowWarning(computer, infoCopy),
-                            ),
-                        )
-                )
-            } + listOfNotNull(hostedOption?.let { RaftChoiceListItem(value = HOSTED_TARGET_CHOICE, label = it) })
-        RaftChoiceList(
-            items = items,
-            value = selected,
-            onValueChange = onSelect,
-            searchPlaceholder = searchPlaceholder,
-            clearSearchLabel = clearSearchLabel,
-            noMatchLabel = noMatchLabel,
-            emptyLabel = emptyLabel,
-            enabled = enabled,
-            initialQuery = initialQuery,
-            action = { item ->
-                // The cloud has no details.
-                if (item.value != HOSTED_TARGET_CHOICE) {
-                    RaftIconButton(
-                        onClick = { details = item.value },
-                        tooltip = stringResource(Res.string.agent_migration_target_details, item.label),
-                        variant = RaftButtonVariant.Ghost
-                    ) {
-                        RaftGlyphIcon(RaftGlyph.Info, size = 18.dp)
-                    }
-                }
-            }
-        )
-    } else {
-        val rows =
-            targets.map { computer ->
-                AgentMigrationWrappingTargetRow(
-                    id = computer.id,
-                    label = computer.name,
-                    enabled = computer.online,
-                    description = computer.description?.trim()?.takeIf { it.isNotEmpty() },
-                    usageLine = quotaLines[computer.id]?.let { agentMigrationQuotaLine(it) },
-                    infoLine =
-                        agentMigrationTargetInfoAnnotatedLine(
-                            info = agentMigrationTargetInfoLine(computer, infoCopy),
-                            diskLow = agentMigrationTargetDiskLowWarning(computer, infoCopy),
-                        ),
-                )
-            } +
-                listOfNotNull(
-                    hostedOption?.let {
-                        AgentMigrationWrappingTargetRow(
-                            id = HOSTED_TARGET_CHOICE,
-                            label = it,
-                            enabled = true,
-                            description = null,
-                            usageLine = null,
-                            infoLine = null,
-                        )
-                    }
-                )
-        AgentMigrationWrappingTargetChoiceList(
-            rows = rows,
-            selected = selected,
-            enabled = enabled,
-            searchPlaceholder = searchPlaceholder,
-            clearSearchLabel = clearSearchLabel,
-            noMatchLabel = noMatchLabel,
-            emptyLabel = emptyLabel,
-            initialQuery = initialQuery,
-            onSelect = onSelect,
-            onOpenDetails = { details = it },
-        )
-    }
     val timeContext = currentRaftTimeContextProvider?.current
+    val nowMillis = timeContext?.nowEpochMillis ?: defaultNowMillis()
+    val picker =
+        pickerModelOverride
+            ?: rememberAgentMigrationTargetPickerModel(
+                targets = targets,
+                hostedOption = hostedOption,
+                agentRuntime = agentRuntime,
+                usage = usage,
+                eligibility = eligibility,
+                sort = sort,
+                runtimeFilter = runtimeFilter,
+                nowMillis = nowMillis,
+            )
+    var details by remember { mutableStateOf<String?>(null) }
+
+    AgentMigrationGroupedTargetList(
+        options = picker.options,
+        hasTargets = targets.isNotEmpty() || hostedOption != null,
+        hiddenByRuntime = picker.hiddenByRuntime,
+        selected = selected,
+        enabled = enabled,
+        sort = sort,
+        onSortChange = onSortChange,
+        runtimeChoices = picker.runtimeChoices,
+        chosenRuntimes = runtimeFilter,
+        agentRuntime = agentRuntime,
+        agentName = agentName,
+        runtimesAreDefault = runtimesAreDefault,
+        onToggleRuntime = onToggleRuntime,
+        onResetRuntimes = onResetRuntimes,
+        onShowAllRuntimes = onShowAllRuntimes,
+        initialQuery = initialQuery,
+        onSelect = onSelect,
+        onOpenDetails = { details = it },
+    )
+
     targets.firstOrNull { it.id == details }?.let { computer ->
-        val state = agentMigrationTargetUsageState(computer.id, quota)
+        val state = agentMigrationTargetUsageState(computer.id, picker.quota)
         RaftSheet(
             onDismissRequest = { details = null },
             title = computer.name,
-            content = { AgentMigrationTargetDetailsContent(computer, agentRuntime, state, timeContext, computerAgents) }
+            content = { AgentMigrationTargetDetailsContent(computer, agentRuntime, state, timeContext, computerAgents) },
         )
     }
 }
 
-/**
- * Local radio choice list matching [RaftChoiceList] layout while rendering each computer's owner
- * description whole and wrapping without truncation (botiverse/slock #16578, #triage:#620).
- */
 @Composable
-private fun AgentMigrationWrappingTargetChoiceList(
-    rows: List<AgentMigrationWrappingTargetRow>,
+private fun agentMigrationTargetGroupHeading(group: AgentMigrationTargetGroup): String? =
+    when (group) {
+        AgentMigrationTargetGroup.Mine -> stringResource(Res.string.agent_migration_target_group_mine)
+        AgentMigrationTargetGroup.Others -> stringResource(Res.string.agent_migration_target_group_others)
+        AgentMigrationTargetGroup.Cloud -> null
+        AgentMigrationTargetGroup.CantMove -> stringResource(Res.string.agent_migration_target_group_cant_move)
+    }
+
+private fun AgentMigrationTargetOption.matchesSearch(needle: String): Boolean =
+    label.lowercase().contains(needle) ||
+        owner?.lowercase()?.contains(needle) == true ||
+        description?.lowercase()?.contains(needle) == true
+
+/**
+ * Grouped radio target picker matching Web `TargetComputerList.tsx` (slock #17635):
+ * toolbar at every count, Recommended caption, framed scrollable list with `Mine` / `Others` /
+ * `Cloud` / `CantMove` sections, owner names, runtime marks (struck-through when signed out),
+ * wrapping descriptions/reasons/warnings, and inline filter empty recovery links.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AgentMigrationGroupedTargetList(
+    options: List<AgentMigrationTargetOption>,
+    hasTargets: Boolean,
+    hiddenByRuntime: Int,
     selected: String?,
     enabled: Boolean,
-    searchPlaceholder: String,
-    clearSearchLabel: String,
-    noMatchLabel: String,
-    emptyLabel: String,
+    sort: AgentMigrationTargetSort,
+    onSortChange: (AgentMigrationTargetSort) -> Unit,
+    runtimeChoices: List<AgentMigrationRuntimeChoice>,
+    chosenRuntimes: List<String>,
+    agentRuntime: String?,
+    agentName: String,
+    runtimesAreDefault: Boolean,
+    onToggleRuntime: (String) -> Unit,
+    onResetRuntimes: () -> Unit,
+    onShowAllRuntimes: () -> Unit,
     initialQuery: String,
     onSelect: (String) -> Unit,
     onOpenDetails: (String) -> Unit,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    val searchable = rows.size > RaftChoiceListDefaults.SearchAbove
     var query by remember { mutableStateOf(initialQuery) }
     var pinned by remember { mutableStateOf(selected) }
-    LaunchedEffect(searchable) {
-        if (!searchable && query.isNotEmpty()) {
-            query = ""
-            pinned = selected
-        }
-    }
-    val needle = if (searchable) query.trim().lowercase() else ""
+    val needle = query.trim().lowercase()
     val visible =
         if (needle.isEmpty()) {
-            rows
+            options
         } else {
-            val chosen = rows.firstOrNull { it.id == pinned }
-            val matches = rows.filter { it.id != pinned && it.label.lowercase().contains(needle) }
-            listOfNotNull(chosen) + matches
+            options.filter { it.value == pinned || it.matchesSearch(needle) }
         }
-    val noMatches = needle.isNotEmpty() && visible.none { it.label.lowercase().contains(needle) }
+    val noMatches = needle.isNotEmpty() && visible.none { it.matchesSearch(needle) }
     val frameShape = RoundedCornerShape(RaftRadius.Container)
 
+    val searchPlaceholder = stringResource(Res.string.agent_migration_target_search)
+    val clearSearchLabel = stringResource(Res.string.agent_migration_target_clear_search)
+    val noMatchLabel = stringResource(Res.string.agent_migration_target_no_matches)
+    val emptyLabel = stringResource(Res.string.agent_migration_detail_no_other_attached_computer)
+
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (searchable) {
+        // Toolbar at every count: search + icon-only sort + icon-only runtime filter (+ clear).
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             RaftTextField(
                 value = query,
                 onValueChange = { next ->
                     query = next
                     pinned = selected
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.weight(1f),
                 placeholder = searchPlaceholder,
-                enabled = enabled,
+                enabled = enabled && options.isNotEmpty(),
                 leading = { RaftGlyphIcon(RaftGlyph.Search, size = 16.dp) },
                 trailingAction =
                     if (query.isNotEmpty()) {
@@ -488,6 +781,29 @@ private fun AgentMigrationWrappingTargetChoiceList(
                     },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             )
+            AgentMigrationTargetSortMenu(
+                sort = sort,
+                onSelect = onSortChange,
+                enabled = enabled && hasTargets,
+            )
+            AgentMigrationTargetRuntimeFilter(
+                choices = runtimeChoices,
+                chosen = chosenRuntimes,
+                agentRuntime = agentRuntime,
+                agentName = agentName,
+                isDefault = runtimesAreDefault,
+                enabled = enabled && hasTargets,
+                onToggle = onToggleRuntime,
+                onReset = onResetRuntimes,
+            )
+        }
+        if (sort == AgentMigrationTargetSort.Recommended) {
+            RaftText(
+                text = stringResource(Res.string.agent_migration_target_sort_caption),
+                style = typography.footnote,
+                color = colors.foregroundMuted,
+                modifier = Modifier.testTag(AgentMigrationTargetTestTags.OrderCaption),
+            )
         }
         Column(
             modifier =
@@ -496,122 +812,93 @@ private fun AgentMigrationWrappingTargetChoiceList(
                     .background(colors.layerCard, frameShape)
                     .border(RaftStroke.Hairline, colors.lineHairline, frameShape)
                     .padding(4.dp)
-                    .then(
-                        if (searchable) {
-                            Modifier
-                                .heightIn(max = RaftChoiceListDefaults.ScrollMaxHeight)
-                                .verticalScroll(rememberScrollState())
-                        } else {
-                            Modifier
-                        }
-                    )
+                    .heightIn(max = RaftChoiceListDefaults.ScrollMaxHeight)
+                    .verticalScroll(rememberScrollState())
                     .selectableGroup(),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             when {
-                rows.isEmpty() ->
-                    Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
+                !hasTargets ->
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag(AgentMigrationTargetTestTags.Empty),
+                    ) {
                         RaftText(emptyLabel, style = typography.callout, color = colors.foregroundHint)
                     }
+                options.isEmpty() -> {
+                    val offerShowAll = runtimesAreDefault && hiddenByRuntime > 0
+                    FlowRow(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag(AgentMigrationTargetTestTags.FilterEmpty),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RaftText(
+                            text = stringResource(Res.string.agent_migration_target_runtime_empty),
+                            style = typography.callout,
+                            color = colors.foregroundHint,
+                        )
+                        if (offerShowAll) {
+                            RaftTextLink(
+                                text = stringResource(Res.string.agent_migration_target_runtime_show_all),
+                                onClick = onShowAllRuntimes,
+                                enabled = enabled,
+                                style = typography.callout,
+                                modifier = Modifier.testTag(AgentMigrationTargetTestTags.RuntimeShowAll),
+                            )
+                        } else if (!runtimesAreDefault) {
+                            RaftTextLink(
+                                text = stringResource(Res.string.agent_migration_target_runtime_clear),
+                                onClick = onResetRuntimes,
+                                enabled = enabled,
+                                style = typography.callout,
+                                modifier = Modifier.testTag(AgentMigrationTargetTestTags.RuntimeReset),
+                            )
+                        }
+                    }
+                }
                 else -> {
-                    visible.forEach { row ->
-                        key(row.id) {
-                            val rowEnabled = enabled && row.enabled
-                            val isSelected = row.id == selected
-                            val hasAction = row.id != HOSTED_TARGET_CHOICE
-                            val metaColor = if (rowEnabled) colors.foregroundMuted else colors.foregroundDisabled
-                            val source = remember { MutableInteractionSource() }
-                            Box(Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier =
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .selectable(
-                                                selected = isSelected,
-                                                interactionSource = source,
-                                                indication = null,
-                                                enabled = rowEnabled,
-                                                role = Role.RadioButton,
-                                                onClick = { onSelect(row.id) },
-                                            )
-                                            .heightIn(min = RaftChoiceListDefaults.RowMinHeight)
-                                            .padding(
-                                                start = 10.dp,
-                                                end = if (hasAction) RaftChoiceListDefaults.ActionInset else 10.dp,
-                                                top = 10.dp,
-                                                bottom = 10.dp,
-                                            ),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.Top,
-                                ) {
-                                    RaftRadio(selected = isSelected, onClick = null, enabled = rowEnabled)
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        RaftText(
-                                            text = row.label,
-                                            style = typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                                            color = if (rowEnabled) colors.foreground else colors.foregroundDisabled,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                    var renderedGroups = 0
+                    AgentMigrationTargetGroup.entries.forEach { group ->
+                        val groupRows = visible.filter { it.group == group }
+                        if (groupRows.isEmpty()) return@forEach
+                        val heading = agentMigrationTargetGroupHeading(group)
+                        if (renderedGroups > 0 && heading == null) {
+                            RaftSeparator(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                        }
+                        if (heading != null) {
+                            RaftText(
+                                text = heading,
+                                style = typography.caption.copy(fontWeight = FontWeight.Bold),
+                                color = colors.foregroundHint,
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            start = 10.dp,
+                                            end = 10.dp,
+                                            top = if (renderedGroups == 0) 6.dp else 10.dp,
+                                            bottom = 2.dp,
                                         )
-                                        if (row.description != null) {
-                                            // Full plain-text description wraps without ellipsis (#triage:#620).
-                                            RaftText(
-                                                text = row.description,
-                                                style = typography.footnote,
-                                                color = metaColor,
-                                                modifier = Modifier.testTag("agent-migration-target-description-${row.id}"),
-                                            )
-                                            agentMigrationCombinedUsageAndInfoLine(row.usageLine, row.infoLine)?.let { secondLine ->
-                                                RaftText(
-                                                    text = secondLine,
-                                                    style = typography.footnote,
-                                                    color = metaColor,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.testTag("agent-migration-target-info-${row.id}"),
-                                                )
-                                            }
-                                        } else {
-                                            row.usageLine?.let { usageText ->
-                                                RaftText(
-                                                    text = usageText,
-                                                    style = typography.footnote,
-                                                    color = metaColor,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                            row.infoLine?.let { infoText ->
-                                                RaftText(
-                                                    text = infoText,
-                                                    style = typography.footnote,
-                                                    color = metaColor,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.testTag("agent-migration-target-info-${row.id}"),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                if (hasAction) {
-                                    Box(
-                                        Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(top = 6.dp, end = 4.dp),
-                                    ) {
-                                        RaftIconButton(
-                                            onClick = { onOpenDetails(row.id) },
-                                            tooltip = stringResource(Res.string.agent_migration_target_details, row.label),
-                                            variant = RaftButtonVariant.Ghost,
-                                        ) {
-                                            RaftGlyphIcon(RaftGlyph.Info, size = 18.dp)
-                                        }
-                                    }
-                                }
+                                        .testTag(AgentMigrationTargetTestTags.groupHeading(group)),
+                            )
+                        }
+                        renderedGroups += 1
+                        groupRows.forEach { row ->
+                            key(row.value) {
+                                AgentMigrationGroupedTargetRow(
+                                    row = row,
+                                    selected = row.value == selected,
+                                    enabled = enabled,
+                                    onSelect = { onSelect(row.value) },
+                                    onOpenDetails = { onOpenDetails(row.value) },
+                                )
                             }
                         }
                     }
@@ -620,6 +907,171 @@ private fun AgentMigrationWrappingTargetChoiceList(
                             RaftText(noMatchLabel, style = typography.callout, color = colors.foregroundHint)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentMigrationGroupedTargetRow(
+    row: AgentMigrationTargetOption,
+    selected: Boolean,
+    enabled: Boolean,
+    onSelect: () -> Unit,
+    onOpenDetails: () -> Unit,
+) {
+    val colors = RaftTheme.colors
+    val typography = RaftTheme.typography
+    val rowEnabled = enabled && row.enabled
+    val hasAction = row.value != HOSTED_TARGET_CHOICE
+    val metaColor = if (rowEnabled) colors.foregroundMuted else colors.foregroundDisabled
+    val source = remember { MutableInteractionSource() }
+
+    Box(Modifier.fillMaxWidth()) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .selectable(
+                        selected = selected,
+                        interactionSource = source,
+                        indication = null,
+                        enabled = rowEnabled,
+                        role = Role.RadioButton,
+                        onClick = onSelect,
+                    )
+                    .heightIn(min = RaftChoiceListDefaults.RowMinHeight)
+                    .padding(
+                        start = 10.dp,
+                        end = if (hasAction) RaftChoiceListDefaults.ActionInset else 10.dp,
+                        top = 10.dp,
+                        bottom = 10.dp,
+                    ),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            RaftRadio(selected = selected, onClick = null, enabled = rowEnabled)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RaftText(
+                        text = row.label,
+                        style = typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (rowEnabled) colors.foreground else colors.foregroundDisabled,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (row.thisDevice) {
+                        RaftBadge(
+                            text = stringResource(Res.string.settings_signed_in_devices_this_device),
+                            appearance = RaftBadgeAppearance.Soft,
+                            variant = RaftBadgeVariant.Muted,
+                            modifier = Modifier.testTag(AgentMigrationTargetTestTags.ThisDeviceBadge),
+                        )
+                    }
+                    row.owner?.let { ownerName ->
+                        RaftText(
+                            text = ownerName,
+                            style = typography.subhead,
+                            color = metaColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag(AgentMigrationTargetTestTags.owner(row.value)),
+                        )
+                    }
+                }
+                if (row.reason != null) {
+                    RaftText(
+                        text = keepReasonPhrasesWhole(row.reason),
+                        style = typography.footnote,
+                        color = metaColor,
+                        modifier = Modifier.testTag(AgentMigrationTargetTestTags.reason(row.value)),
+                    )
+                } else {
+                    row.description?.let { desc ->
+                        RaftText(
+                            text = desc,
+                            style = typography.footnote,
+                            color = metaColor,
+                            modifier = Modifier.testTag(AgentMigrationTargetTestTags.description(row.value)),
+                        )
+                    }
+                    row.warning?.let { warn ->
+                        RaftText(
+                            text = keepReasonPhrasesWhole(warn),
+                            style = typography.footnote,
+                            color = colors.warningStrong,
+                            modifier = Modifier.testTag(AgentMigrationTargetTestTags.warning(row.value)),
+                        )
+                    }
+                    row.usageLine?.let { usageText ->
+                        RaftText(
+                            text = usageText,
+                            style = typography.footnote,
+                            color = metaColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (row.runtimes.isNotEmpty() || row.infoLine != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (row.runtimes.isNotEmpty()) {
+                                AgentMigrationTargetRuntimeMarks(
+                                    runtimes = row.runtimes,
+                                    color = metaColor,
+                                    testTag = AgentMigrationTargetTestTags.runtimeMarks(row.value),
+                                )
+                            }
+                            if (row.runtimes.isNotEmpty() && row.infoLine != null) {
+                                RaftText(
+                                    text = "·",
+                                    style = typography.footnote,
+                                    color = metaColor,
+                                    maxLines = 1,
+                                )
+                            }
+                            row.infoLine?.let { infoText ->
+                                RaftText(
+                                    text = infoText,
+                                    style = typography.footnote,
+                                    color = metaColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier =
+                                        Modifier
+                                            .weight(1f, fill = false)
+                                            .testTag(AgentMigrationTargetTestTags.info(row.value)),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (hasAction) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 4.dp),
+            ) {
+                RaftIconButton(
+                    onClick = onOpenDetails,
+                    tooltip = stringResource(Res.string.agent_migration_target_details, row.label),
+                    variant = RaftButtonVariant.Ghost,
+                ) {
+                    RaftGlyphIcon(RaftGlyph.Info, size = 18.dp)
                 }
             }
         }
@@ -693,8 +1145,8 @@ private fun AgentMigrationTargetDetailsContent(
         }
         val offlineFor =
             if (computer.offline) {
-                val now = timeContext?.nowEpochMillis ?: build.raft.app.data.defaultNowMillis()
-                agentMigrationOfflineDuration(computer.lastHeartbeat, now)?.let { (unit, count) -> agentMigrationDurationText(unit, count) }
+                val now = timeContext?.nowEpochMillis ?: defaultNowMillis()
+                agentMigrationOfflineDuration(computer.lastHeartbeat, now, computer.offlineObservedAtMs)?.let { (unit, count) -> agentMigrationDurationText(unit, count) }
             } else {
                 null
             }

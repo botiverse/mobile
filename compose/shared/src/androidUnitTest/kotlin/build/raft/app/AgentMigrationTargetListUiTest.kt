@@ -1,0 +1,373 @@
+package build.raft.app
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import build.raft.app.data.AgentMigrationDataSource
+import build.raft.app.data.AgentMigrationIntent
+import build.raft.app.data.AgentMigrationStartResult
+import build.raft.app.data.AgentMigrationStatusSnapshot
+import build.raft.app.data.AgentMigrationStore
+import build.raft.app.data.AgentMigrationTarget
+import build.raft.app.data.AgentMigrationTargetCapabilityDetail
+import build.raft.app.data.AgentMigrationTargetEligibility
+import build.raft.app.data.AgentMigrationTargetNotReadyDetail
+import build.raft.app.data.AgentMigrationTargetReason
+import build.raft.app.data.AgentMigrationTargetReasonOwner
+import build.raft.app.data.AgentMigrationTargetSort
+import build.raft.app.data.AppLocale
+import build.raft.app.data.ComputerReadinessAction
+import build.raft.app.data.ComputerReadinessBehaviour
+import build.raft.app.data.ComputerReadinessEntry
+import build.raft.app.data.ComputerReadinessFact
+import build.raft.app.data.ComputerReadinessResource
+import build.raft.app.data.ComputerReadinessSnapshot
+import build.raft.app.data.ComputerReadinessState
+import build.raft.app.data.DataRequestPriority
+import build.raft.app.data.DataResult
+import build.raft.app.data.KeyValueAgentMigrationTargetPreferenceRepository
+import build.raft.app.data.RaftBillingPlanSnapshot
+import build.raft.app.data.RaftProGateDecision
+import build.raft.app.data.SharedPreferenceStore
+import build.raft.app.data.stringDescLocaleType
+import build.raft.app.model.MemberId
+import build.raft.app.model.RaftTimeContext
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
+import build.raft.app.resources.StringDesc
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import org.junit.Rule
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * Robolectric Compose UI tests matching `botiverse/slock`
+ * `packages/web/tests/migrationTargetList.behavior.test.tsx` (#17635):
+ * grouped sections (`Your computers`, `Other people's computers`, cloud, `Can't move here`),
+ * persisted sort menu & Recommended caption, runtime filter checklist & empty recovery,
+ * owner names, signed-out runtime marks, server eligibility vs 404 local fallback, and
+ * selection holding across sort/filter changes.
+ */
+@OptIn(ExperimentalTestApi::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w390dp-h1500dp")
+class AgentMigrationTargetListUiTest {
+    @get:Rule
+    val activities = RobolectricComposeActivityRule()
+
+    private var previousLocale = StringDesc.localeType
+
+    @BeforeTest
+    fun english() {
+        previousLocale = StringDesc.localeType
+        StringDesc.localeType = AppLocale.English.stringDescLocaleType
+    }
+
+    @AfterTest
+    fun restore() {
+        StringDesc.localeType = previousLocale
+    }
+
+    private class MapPreferenceStore : SharedPreferenceStore {
+        private val values = mutableMapOf<String, String>()
+        override fun getString(key: String): String? = values[key]
+        override fun putString(key: String, value: String?) {
+            if (value == null) values.remove(key) else values[key] = value
+        }
+    }
+
+    private class FakeDataSource(
+        private val eligibility: Map<String, AgentMigrationTargetEligibility>? = null,
+    ) : AgentMigrationDataSource {
+        val starts = mutableListOf<AgentMigrationTarget>()
+        override suspend fun migrationStatus(agentId: MemberId, priority: DataRequestPriority) =
+            DataResult.Content(AgentMigrationStatusSnapshot(null))
+        override suspend fun startMigration(
+            agentId: MemberId,
+            target: AgentMigrationTarget,
+            preflightOverride: Boolean,
+            leaveOut: List<String>,
+        ): DataResult<AgentMigrationStartResult> {
+            starts += target
+            return DataResult.Content(
+                AgentMigrationStartResult(
+                    migrationRef = "mig_1",
+                    targetMachineId = (target as? AgentMigrationTarget.Computer)?.machineId,
+                )
+            )
+        }
+        override suspend fun cancelMigration(agentId: MemberId, migrationRef: String, expectedRevision: Int) = DataResult.Content(Unit)
+        override suspend fun confirmHostedMigration(agentId: MemberId, migrationRef: String, expectedRevision: Int) = DataResult.Content(Unit)
+        override suspend fun dismissMigration(agentId: MemberId, migrationRef: String, expectedRevision: Int) = DataResult.Content(Unit)
+        override suspend fun billingPlan() = DataResult.Content(RaftBillingPlanSnapshot("pro"))
+        override suspend fun migrationTargets(agentId: MemberId) = DataResult.Content(eligibility)
+    }
+
+    private val agentId = MemberId("9f1c3b0e-1a2b-4c3d-8e9f-0a1b2c3d4e5f")
+    private val sourceId = "m-source"
+    private val now = requireNotNull(parseRaftTimestampEpochMillisOrNull("2026-10-23T12:00:00.000Z"))
+
+    private fun signedOutClaudeReadiness(): ComputerReadinessSnapshot =
+        ComputerReadinessSnapshot(
+            own = ComputerReadinessEntry(state = ComputerReadinessState.Ready),
+            runtimes =
+                mapOf(
+                    "claude" to
+                        ComputerReadinessEntry(
+                            state = ComputerReadinessState.Blocked,
+                            action = ComputerReadinessAction.SignIn,
+                            primary =
+                                ComputerReadinessFact(
+                                    resource = ComputerReadinessResource.Login("shared:claude"),
+                                    code = "signed_out",
+                                    behaviour = ComputerReadinessBehaviour.Blocked,
+                                    sinceMs = 1L,
+                                ),
+                        ),
+                ),
+        )
+
+    @Test
+    fun groupsEligibilityOwnerMarksSortPersistenceAndRuntimeFilterWorkEndToEnd() =
+        runRobolectricComposeUiTest {
+            val prefsStore = MapPreferenceStore()
+            val prefs = KeyValueAgentMigrationTargetPreferenceRepository(prefsStore)
+            val computers =
+                listOf(
+                    AgentMigrationComputer(id = sourceId, name = "Source", isComputer = true, online = true, mine = true, runtimes = listOf("claude")),
+                    AgentMigrationComputer(
+                        id = "m-mine",
+                        name = "Studio Mac",
+                        isComputer = true,
+                        online = true,
+                        mine = true,
+                        isThisDevice = true,
+                        agentCount = 2,
+                        runtimes = listOf("claude", "codex"),
+                        readiness = signedOutClaudeReadiness(),
+                    ),
+                    AgentMigrationComputer(
+                        id = "m-other",
+                        name = "Lab Box",
+                        isComputer = true,
+                        online = true,
+                        mine = false,
+                        ownerName = "Tao",
+                        agentCount = 1,
+                        runtimes = listOf("claude"),
+                    ),
+                    AgentMigrationComputer(
+                        id = "m-blocked",
+                        name = "Old Box",
+                        isComputer = true,
+                        online = true,
+                        mine = false,
+                        ownerName = "Jin",
+                        agentCount = 0,
+                        runtimes = listOf("claude"),
+                    ),
+                    AgentMigrationComputer(
+                        id = "m-codex-only",
+                        name = "Codex Box",
+                        isComputer = true,
+                        online = true,
+                        mine = true,
+                        agentCount = 0,
+                        runtimes = listOf("codex"),
+                    ),
+                )
+            val eligibility =
+                mapOf(
+                    "m-mine" to AgentMigrationTargetEligibility(ok = true, reasons = emptyList()),
+                    "m-other" to
+                        AgentMigrationTargetEligibility(
+                            ok = true,
+                            reasons =
+                                listOf(
+                                    AgentMigrationTargetReason.TargetRuntimeNotReady(
+                                        detail = AgentMigrationTargetNotReadyDetail.SignedOut,
+                                        owner = AgentMigrationTargetReasonOwner.MachineOwner("u-tao", "Tao"),
+                                    )
+                                ),
+                        ),
+                    "m-blocked" to
+                        AgentMigrationTargetEligibility(
+                            ok = false,
+                            reasons =
+                                listOf(
+                                    AgentMigrationTargetReason.ComputerCapabilityInsufficient(
+                                        detail = AgentMigrationTargetCapabilityDetail.ComputerTooOld,
+                                        owner = AgentMigrationTargetReasonOwner.MachineOwner("u-jin", "Jin"),
+                                    )
+                                ),
+                        ),
+                    "m-codex-only" to AgentMigrationTargetEligibility(ok = true, reasons = emptyList()),
+                )
+            val dataSource = FakeDataSource(eligibility)
+
+            setContent {
+                MigrationFixtureHost {
+                    CompositionLocalProvider(LocalRaftTimeContextProvider provides RaftTimeContextProvider(RaftTimeContext(0, now))) {
+                        val scope = rememberCoroutineScope()
+                        val store =
+                            remember {
+                                AgentMigrationStore(dataSource, scope).also {
+                                    it.dispatch(AgentMigrationIntent.PrepareStart(agentId, checkPlan = false))
+                                }
+                            }
+                        val state by store.state.collectAsState()
+                        val inputs =
+                            AgentMigrationSectionInputs(
+                                sourceMachineId = sourceId,
+                                computers = computers,
+                                hostedAvailable = true,
+                                proGate = RaftProGateDecision.Allowed,
+                                proGateChecking = false,
+                                onIntent = store::dispatch,
+                                onOpenBilling = {},
+                                onCopy = {},
+                                formatTimestamp = { it },
+                                onAgentPlacementChanged = {},
+                                agentRuntime = "claude",
+                                agentName = "Atlas",
+                                nowMillis = { now },
+                            )
+                        AgentMigrationStartDialog(
+                            state = state,
+                            inputs = inputs,
+                            initialTarget = null,
+                            onStart = { target, override, leaveOut ->
+                                store.dispatch(AgentMigrationIntent.Start(target, preflightOverride = override, leaveOut = leaveOut))
+                            },
+                            onDismiss = {},
+                            sortPreferences = prefs,
+                        )
+                    }
+                }
+            }
+
+            waitForIdle()
+
+            // Groups rendered in order + Recommended caption + This device badge + owner name.
+            onNodeWithTag(AgentMigrationTargetTestTags.OrderCaption).assertIsDisplayed()
+            onNodeWithTag(AgentMigrationTargetTestTags.groupHeading(AgentMigrationTargetGroup.Mine)).assertExists()
+            onNodeWithTag(AgentMigrationTargetTestTags.groupHeading(AgentMigrationTargetGroup.Others)).assertExists()
+            onNodeWithTag(AgentMigrationTargetTestTags.groupHeading(AgentMigrationTargetGroup.CantMove)).assertExists()
+            onNodeWithTag(AgentMigrationTargetTestTags.ThisDeviceBadge, useUnmergedTree = true).assertExists()
+            onNodeWithTag(AgentMigrationTargetTestTags.owner("m-other"), useUnmergedTree = true).assertTextContains("Tao")
+            onNodeWithTag(AgentMigrationTargetTestTags.warning("m-other"), useUnmergedTree = true).assertTextContains("Claude", substring = true)
+            onNodeWithTag(AgentMigrationTargetTestTags.reason("m-blocked"), useUnmergedTree = true).assertTextContains("Jin", substring = true)
+
+            // Signed-out runtime mark exposes "(signed out)" in spoken description.
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeMarks("m-mine"), useUnmergedTree = true)
+                .assertContentDescriptionEquals("Claude Code (signed out), Codex CLI")
+
+            // Codex-only computer is filtered out by default (Claude filter active).
+            onNodeWithText("Codex Box").assertDoesNotExist()
+            onAllNodesWithTag(AgentMigrationTargetTestTags.RuntimeClearButton).assertCountEquals(0)
+
+            // Open runtime filter: Claude row is locked as last checked; enabling Codex reveals Codex Box & clear button.
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("claude")).assertIsNotEnabled()
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("codex")).performClick()
+            waitForIdle()
+            // Close the multi-select dropdown popup before clicking sibling toolbar controls.
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
+            waitForIdle()
+            onNodeWithText("Codex Box").assertExists()
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeClearButton).assertExists().performClick()
+            waitForIdle()
+            onNodeWithText("Codex Box").assertDoesNotExist()
+
+            // Open sort menu, switch to Name: persists choice and hides Recommended caption.
+            onNodeWithTag(AgentMigrationTargetTestTags.SortButton).performClick()
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.sortOption(AgentMigrationTargetSort.Name)).performClick()
+            waitForIdle()
+            assertEquals(AgentMigrationTargetSort.Name, prefs.readSort())
+            onAllNodesWithTag(AgentMigrationTargetTestTags.OrderCaption).assertCountEquals(0)
+
+            // Warned target (m-other) remains selectable and submits cleanly.
+            onNodeWithText("Lab Box").performScrollTo().performClick()
+            waitForIdle()
+            onNodeWithText("Move to another computer").performClick()
+            waitForIdle()
+            assertEquals(listOf<AgentMigrationTarget>(AgentMigrationTarget.Computer("m-other")), dataSource.starts)
+        }
+
+    @Test
+    fun runtimeFilterEmptyOffersShowAllAndRevealsOtherRuntimeTargets() =
+        runRobolectricComposeUiTest {
+            val prefs = KeyValueAgentMigrationTargetPreferenceRepository(MapPreferenceStore())
+            val computers =
+                listOf(
+                    AgentMigrationComputer(id = sourceId, name = "Source", isComputer = true, online = true, mine = true, runtimes = listOf("claude")),
+                    AgentMigrationComputer(id = "m-codex", name = "Codex Mini", isComputer = true, online = true, mine = true, runtimes = listOf("codex")),
+                )
+            val dataSource = FakeDataSource(eligibility = null)
+
+            setContent {
+                MigrationFixtureHost {
+                    val scope = rememberCoroutineScope()
+                    val store =
+                        remember {
+                            AgentMigrationStore(dataSource, scope).also {
+                                it.dispatch(AgentMigrationIntent.PrepareStart(agentId, checkPlan = false))
+                            }
+                        }
+                    val state by store.state.collectAsState()
+                    val inputs =
+                        AgentMigrationSectionInputs(
+                            sourceMachineId = sourceId,
+                            computers = computers,
+                            hostedAvailable = false,
+                            proGate = RaftProGateDecision.Allowed,
+                            proGateChecking = false,
+                            onIntent = store::dispatch,
+                            onOpenBilling = {},
+                            onCopy = {},
+                            formatTimestamp = { it },
+                            onAgentPlacementChanged = {},
+                            agentRuntime = "claude",
+                            agentName = "Atlas",
+                            nowMillis = { now },
+                        )
+                    AgentMigrationStartDialog(
+                        state = state,
+                        inputs = inputs,
+                        initialTarget = null,
+                        onStart = { _, _, _ -> },
+                        onDismiss = {},
+                        sortPreferences = prefs,
+                    )
+                }
+            }
+
+            waitForIdle()
+            onNodeWithTag(AgentMigrationTargetTestTags.FilterEmpty).assertExists()
+            onNodeWithTag(AgentMigrationTargetTestTags.RuntimeShowAll).assertExists().performClick()
+            waitForIdle()
+            // 404 fallback dims Codex Mini in its own group saying Claude Code isn't installed.
+            onNodeWithText("Codex Mini").assertExists()
+            onNodeWithTag(AgentMigrationTargetTestTags.reason("m-codex"), useUnmergedTree = true).assertTextContains("Claude", substring = true)
+        }
+}

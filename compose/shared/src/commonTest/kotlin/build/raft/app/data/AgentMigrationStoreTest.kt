@@ -506,4 +506,57 @@ class AgentMigrationStoreTest {
         assertEquals("provisioning", store.state.value.notice?.state)
         assertEquals("MIGRATION_STATUS_FAILED", store.state.value.statusError?.code)
     }
+
+    @Test
+    fun loadTargetEligibilityParses200ClearsOn404AndPreservesPriorOn500() = runTest {
+        val network = ScriptedAgentControlsNetworkClient()
+        val targetsPath = "agents/${agentId.value}/migration-targets"
+        network.respond("GET", statusPath, 200, """{"migration":null}""")
+        network.respond(
+            "GET",
+            targetsPath,
+            200,
+            """{"targets":[""" +
+                """{"machineId":"m-ok","eligibility":{"ok":true,"reasons":[]}},""" +
+                """{"machineId":"m-warn","eligibility":{"ok":true,"reasons":[{"code":"TARGET_RUNTIME_NOT_READY","detail":"signed_out","blocking":false,"owner":{"kind":"self"}}]}},""" +
+                """{"machineId":"m-block","eligibility":{"ok":false,"reasons":[{"code":"COMPUTER_CAPABILITY_INSUFFICIENT","detail":"runtime_missing","blocking":true,"owner":{"kind":"machineOwner","userId":"u-1","name":"Tao"}}]}}""" +
+                """]}""",
+        )
+        network.respond("GET", targetsPath, 500, """{"error":"temporary"}""")
+        network.respond("GET", targetsPath, 404, """{"error":"Not found","code":"NOT_FOUND"}""")
+        network.respond("GET", targetsPath, 200, """{"targets":[{"machineId":"m-ok","eligibility":{"ok":true,"reasons":[]}}]}""")
+        network.respond("GET", targetsPath, 200, """{}""")
+
+        val store = AgentMigrationStore(RaftAgentControlsApi(network), backgroundScope)
+        store.dispatch(AgentMigrationIntent.PrepareStart(agentId, checkPlan = false))
+        assertFalse(store.state.value.targetEligibilityLoaded)
+
+        store.dispatch(AgentMigrationIntent.LoadTargetEligibility)
+        runCurrent()
+        assertTrue(store.state.value.targetEligibilityLoaded)
+        val parsed = store.state.value.targetEligibility
+        assertEquals(3, parsed?.size)
+        assertEquals(true, parsed?.get("m-ok")?.ok)
+        assertEquals(false, parsed?.get("m-block")?.ok)
+        assertTrue(parsed?.get("m-warn")?.reasons?.single() is AgentMigrationTargetReason.TargetRuntimeNotReady)
+
+        // 500 keeps prior answer for the same agent.
+        store.dispatch(AgentMigrationIntent.LoadTargetEligibility)
+        runCurrent()
+        assertEquals(3, store.state.value.targetEligibility?.size)
+
+        // 404 clears prior answer (older server fallback).
+        store.dispatch(AgentMigrationIntent.LoadTargetEligibility)
+        runCurrent()
+        assertNull(store.state.value.targetEligibility)
+
+        // Re-populate, then verify unreadable 200 body ({}) clears a non-null answer back to null.
+        store.dispatch(AgentMigrationIntent.LoadTargetEligibility)
+        runCurrent()
+        assertEquals(1, store.state.value.targetEligibility?.size)
+
+        store.dispatch(AgentMigrationIntent.LoadTargetEligibility)
+        runCurrent()
+        assertNull(store.state.value.targetEligibility)
+    }
 }

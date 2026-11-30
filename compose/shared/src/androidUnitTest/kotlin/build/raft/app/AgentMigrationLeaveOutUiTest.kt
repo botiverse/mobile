@@ -78,8 +78,8 @@ class AgentMigrationLeaveOutUiTest {
 
     private val computers =
         listOf(
-            AgentMigrationComputer(id = sourceId, name = "Studio Mac", isComputer = true, online = true),
-            AgentMigrationComputer(id = targetId, name = "Office Mini", isComputer = true, online = true),
+            AgentMigrationComputer(id = sourceId, name = "Studio Mac", isComputer = true, online = true, runtimes = listOf("claude")),
+            AgentMigrationComputer(id = targetId, name = "Office Mini", isComputer = true, online = true, runtimes = listOf("claude")),
         )
 
     private data class RecordedStart(

@@ -95,6 +95,17 @@ internal object RaftLucideIconPaths {
                         RaftLucidePathSpec("M12 12v9"),
                     ),
                 )
+            RaftLucideIconName.ArrowDownAZ ->
+                RaftLucideIconSpec(
+                    "arrow-down-a-z",
+                    listOf(
+                        RaftLucidePathSpec("m3 16 4 4 4-4"),
+                        RaftLucidePathSpec("M7 20V4"),
+                        RaftLucidePathSpec("M20 8h-5"),
+                        RaftLucidePathSpec("M15 10V6.5a2.5 2.5 0 0 1 5 0V10"),
+                        RaftLucidePathSpec("M15 14h5l-5 6h5"),
+                    ),
+                )
             RaftLucideIconName.ArrowDownRight ->
                 RaftLucideIconSpec(
                     "arrow-down-right",
@@ -1484,6 +1495,14 @@ internal object RaftLucideIconPaths {
                     "funnel",
                     listOf(
                         RaftLucidePathSpec("M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z"),
+                    ),
+                )
+            RaftLucideIconName.Gauge ->
+                RaftLucideIconSpec(
+                    "gauge",
+                    listOf(
+                        RaftLucidePathSpec("m12 14 4-4"),
+                        RaftLucidePathSpec("M3.34 19a10 10 0 1 1 17.32 0"),
                     ),
                 )
             RaftLucideIconName.GitBranch ->
