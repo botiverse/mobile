@@ -6114,17 +6114,21 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 ?.let { owner -> doneOverlay.remember(owner, item, localDoneMeta = localDoneMeta) }
                 ?.let { generation -> mapOf(item.key to generation) }
                 .orEmpty()
-        if (overlayOwner != null && doneGenerations.isEmpty() && rowKind != null) {
+        val unheldDone = overlayOwner != null && doneGenerations.isEmpty() && localDoneMeta != null
+        if (unheldDone) {
             activityDoneTraceSink(
                 overlayOwner.serverId,
                 ActivityDoneTraceEvent.ItemReappeared(
                     cause = ActivityReappearCause.MarkerNull,
-                    rowKind = rowKind,
+                    rowKind = localDoneMeta.rowKind,
                     wasUnreadAtClick = wasUnreadAtClick,
                     msSinceClick = nowMillis() - clickedAtMillis,
                     seqChanged = ActivitySeqChange.None,
                 ),
             )
+            doneReappearTrace.noteUnheld(item.key, item, localDoneMeta)
+        } else {
+            doneReappearTrace.forgetUnheld(item.key)
         }
         if (heldItem != null) removeItemOptimistically(heldItem)
         scope.launch {
@@ -6137,7 +6141,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     }
                 when {
                     result is DataResult.Content || result is DataResult.Empty -> {
-                        doneReappearTrace.forget(item.key)
+                        doneReappearTrace.forgetCommitted(item.key)
                         val generation = doneGenerations[item.key]
                         val confirmed =
                             overlayOwner != null &&
@@ -6145,6 +6149,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 doneOverlay.confirm(overlayOwner, item.key, generation)
                         if (confirmed && localDoneMeta != null) {
                             doneReappearTrace.noteCommitted(item.key, item, localDoneMeta)
+                        } else if (unheldDone) {
+                            doneReappearTrace.commitUnheld(item.key, item)
                         }
                         recordVersionedBadgeLocalLowering(
                             serverId = traceServerId,
