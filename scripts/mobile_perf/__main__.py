@@ -90,6 +90,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_and.add_argument("--package", default=ANDROID_PACKAGE)
     p_and.add_argument("--config-duration-ms", type=int, default=10000)
+    p_and.add_argument(
+        "--include-perf",
+        action="store_true",
+        help="Include optional linux.perf (traced_perf) CPU callstack sampling data source in the emitted Perfetto config",
+    )
+    p_and.add_argument(
+        "--perf-frequency-hz",
+        type=int,
+        default=100,
+        help="Sampling frequency in Hz for linux.perf when --include-perf is set (default: 100)",
+    )
+    p_and.add_argument(
+        "--perf-ring-buffer-pages",
+        type=int,
+        default=128,
+        help="Power-of-two ring buffer pages for linux.perf when --include-perf is set (default: 128)",
+    )
+    p_and.add_argument(
+        "--perf-buffer-kb",
+        type=int,
+        default=32768,
+        help="Dedicated Perfetto ring buffer size in KB for linux.perf when --include-perf is set (default: 32768)",
+    )
     # Metadata arguments (optional when --emit-perfetto-config is used; checked in handler).
     p_and.add_argument("--run-id")
     p_and.add_argument("--diagnose-run-id")
@@ -274,7 +297,19 @@ def _emit_capture_rows(
 
 def _cmd_parse_android(args: argparse.Namespace) -> int:
     if args.emit_perfetto_config:
-        print(build_perfetto_config(package=args.package, duration_ms=args.config_duration_ms), end="")
+        try:
+            cfg = build_perfetto_config(
+                package=args.package,
+                duration_ms=args.config_duration_ms,
+                include_perf=args.include_perf,
+                perf_frequency_hz=args.perf_frequency_hz,
+                perf_ring_buffer_pages=args.perf_ring_buffer_pages,
+                perf_buffer_kb=args.perf_buffer_kb,
+            )
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        print(cfg, end="")
         return 0
 
     required = (

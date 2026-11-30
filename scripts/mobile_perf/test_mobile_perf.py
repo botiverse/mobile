@@ -520,6 +520,42 @@ class TestAndroidPerfettoAndFallback(unittest.TestCase):
             'name: "android.log"',
         ):
             self.assertIn(needle, cfg)
+        self.assertNotIn('name: "linux.perf"', cfg)
+
+    def test_build_perfetto_config_with_optional_linux_perf(self) -> None:
+        cfg = android_perfetto.build_perfetto_config(
+            "build.raft.app",
+            15000,
+            include_perf=True,
+            perf_frequency_hz=120,
+            perf_ring_buffer_pages=256,
+            perf_buffer_kb=16384,
+        )
+        for needle in (
+            "duration_ms: 15000",
+            "size_kb: 16384",
+            'name: "linux.perf"',
+            "target_buffer: 2",
+            "perf_event_config {",
+            "frequency: 120",
+            "timestamp_clock: PERF_CLOCK_BOOTTIME",
+            'target_cmdline: "build.raft.app"',
+            "ring_buffer_pages: 256",
+        ):
+            self.assertIn(needle, cfg)
+
+        with self.assertRaises(ValueError):
+            android_perfetto.build_perfetto_config("build.raft.app", 10000, include_perf=True, perf_frequency_hz=0)
+        with self.assertRaises(ValueError):
+            android_perfetto.build_perfetto_config("build.raft.app", 10000, include_perf=True, perf_ring_buffer_pages=100)
+        with self.assertRaises(ValueError):
+            android_perfetto.build_perfetto_config("build.raft.app", 10000, include_perf=True, perf_buffer_kb=0)
+
+        sql = android_perfetto.render_perfetto_sql(
+            android_perfetto.PERFETTO_PERF_CALLSTACK_HOTSPOTS_SQL, "build.raft.app"
+        )
+        self.assertIn("FROM perf_sample ps", sql)
+        self.assertIn("WHERE p.name = 'build.raft.app'", sql)
 
     def test_perfetto_sql_templates_use_slices_self_dur_and_sched_slice(self) -> None:
         for sql in (
