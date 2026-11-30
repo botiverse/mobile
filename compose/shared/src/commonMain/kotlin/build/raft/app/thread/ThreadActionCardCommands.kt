@@ -36,6 +36,7 @@ import build.raft.app.data.buildMarkMcpConnectionActionExecutedBody
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.installSetBound
 import build.raft.app.data.isAgentMigrateAction
+import build.raft.app.data.isAgentMigrateBatchAction
 import build.raft.app.data.isConnectMcpAction
 import build.raft.app.data.isFeedbackSubmitAction
 import build.raft.app.data.isGenericInlineCommitAction

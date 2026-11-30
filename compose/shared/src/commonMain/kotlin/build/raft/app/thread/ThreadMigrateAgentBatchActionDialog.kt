@@ -44,9 +44,11 @@ import build.raft.app.data.SharedServerMembersEntry
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.serverRoleCanMigrateAgents
+import build.raft.app.get
 import build.raft.app.model.MemberKind
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.resources.*
+import org.jetbrains.compose.resources.StringResource
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftBadgeVariant
@@ -647,9 +649,10 @@ private fun AgentMigrationBatchCheckRow(
                 style = typography.callout,
                 color = textColor,
             )
-            if (check.status != "pass" && !check.message.isNullOrBlank()) {
+            val checkMessage = check.message
+            if (check.status != "pass" && !checkMessage.isNullOrBlank()) {
                 RaftText(
-                    text = check.message,
+                    text = checkMessage,
                     style = typography.callout,
                     color = textColor,
                 )
@@ -703,8 +706,8 @@ internal fun ThreadMigrateAgentBatchActionDialogHost(
 
     val members = serverMembersEntry?.members.orEmpty()
     val revision =
-        remember(liveCard?.state, liveCard?.resultBatchState, liveCard?.executedAt, liveCard?.specJson) {
-            listOf(liveCard?.state, liveCard?.resultBatchState, liveCard?.executedAt, liveCard?.specJson)
+        remember(liveCard?.state, liveCard?.resultBatchState, liveCard?.executedAt, liveCard?.presentationCardJson) {
+            listOf(liveCard?.state, liveCard?.resultBatchState, liveCard?.executedAt, liveCard?.presentationCardJson)
         }
 
     ThreadMigrateAgentBatchActionDialogContent(
