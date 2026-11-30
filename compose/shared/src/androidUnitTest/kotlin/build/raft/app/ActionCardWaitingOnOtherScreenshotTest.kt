@@ -31,7 +31,9 @@ import org.robolectric.annotation.GraphicsMode
  * name, then the staging case (#proj-raft-ui:7bc161cb, qa52-c's Notion request) with a long title
  * and a long name. Design B (artin, 2026-11-30, #proj-raft-ui:#337): the header's status is the
  * short "Waiting", so the title keeps its width; "Waiting on {name} to answer" (the name bold) is the card's last row,
- * where the buttons would be, with the whole name. CJK goldens are recorded by CI
+ * where the buttons would be, with the whole name. The words around the name wrap whole (web
+ * `keep-all`, slock #17680, #proj-raft-ui:#339): "回答" moves to the next line together, and a name
+ * with no spaces at all still wraps inside the card. CJK goldens are recorded by CI
  * ([RaftRobolectricScreenshot]).
  */
 @RunWith(RobolectricTestRunner::class)
@@ -60,6 +62,7 @@ class ActionCardWaitingOnOtherScreenshotTest {
                         WaitingCard(SHORT_CARD, "Martin", locale)
                         WaitingCard(LONG_CARD, "AppFather card test", locale)
                         WaitingCard(LONG_CARD, "Maximilian Alexander Hohenzollern-Wittelsbach", locale)
+                        WaitingCard(LONG_CARD, "Maximilian_Alexander_Hohenzollern_Wittelsbach_von_Bayern", locale)
                     }
                 }
             }

@@ -357,7 +357,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
         onNodeWithText("Scout wants to use Ava’s Notion account").assertExists()
         // Design B (#proj-raft-ui:#337): "Waiting" in the header, "Waiting on Ava to answer" where the buttons were.
         onNodeWithText("Waiting").assertExists()
-        onNodeWithText("Waiting on Ava to answer").assertExists()
+        onNodeWithText("Waiting\u00A0on Ava to\u00A0answer").assertExists()
         onNodeWithText("Asked of Ava", substring = true).assertDoesNotExist()
         onNodeWithTag(ThreadActionCardMcpAccountRequestUseTag).assertDoesNotExist()
         onNodeWithTag(ThreadActionCardMcpAccountRequestNotNowTag).assertDoesNotExist()

@@ -39,6 +39,7 @@ import build.raft.app.data.ActionCardSpecDisplayElement
 import build.raft.app.data.ActionCardSpecTree
 import build.raft.app.data.CardStack
 import build.raft.app.data.CardStackRole
+import build.raft.app.format.raftKeepTogether
 import build.raft.app.get
 import build.raft.app.raftArgbHex
 import build.raft.app.rememberActionCardDisplayLocale
@@ -450,7 +451,9 @@ internal fun actionCardFoldedResult(result: ActionCardSpecTree, title: String, c
 /**
  * The waiting row's words (web `ActionCardWaitingOnRow`, raft-design #1542): "Waiting on **{name}**
  * to answer", one sentence for every card kind; the name bold in `foreground` (MessageReferenceText
- * `secondary`) and, with [onOpen], a link that opens the person as a card's names do.
+ * `secondary`) and, with [onOpen], a link that opens the person as a card's names do. The words
+ * before and after the name each wrap whole ([waitingOnWords], web's `keep-all`, slock #17680): a long
+ * name never leaves "回" on one line and "答" on the next; the name itself still wraps.
  */
 @Composable
 internal fun actionCardWaitingOnLine(name: String, onOpen: (() -> Unit)?): AnnotatedString {
@@ -462,14 +465,26 @@ internal fun actionCardWaitingOnLine(name: String, onOpen: (() -> Unit)?): Annot
             append(text)
             return@buildAnnotatedString
         }
-        append(text.substring(0, at))
+        append(waitingOnWords(text.substring(0, at)))
         if (onOpen != null) {
             withLink(LinkAnnotation.Clickable("waiting-on", TextLinkStyles(nameStyle)) { onOpen() }) { append(name) }
         } else {
             withStyle(nameStyle) { append(name) }
         }
-        append(text.substring(at + name.length))
+        append(waitingOnWords(text.substring(at + name.length)))
     }
+}
+
+/**
+ * The waiting row's fixed words as one piece ([raftKeepTogether]): "回答" and "to answer" move to the
+ * next line together. The spaces at their ends, beside the name, stay breakable, so the line still
+ * breaks between the words and the name.
+ */
+internal fun waitingOnWords(words: String): String {
+    val core = words.trim()
+    if (core.isEmpty()) return words
+    val start = words.indexOf(core)
+    return words.substring(0, start) + raftKeepTogether(core) + words.substring(start + core.length)
 }
 
 /** A done card's "Committed by {name} · {time}": [text] is the localized sentence with [name] in it. */
