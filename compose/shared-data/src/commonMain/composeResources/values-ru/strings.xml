@@ -7770,4 +7770,14 @@
     <string name="agent_migration_batch_withdrawing">Отзыв…</string>
     <string name="agent_migration_batch_confirm_one">Подтвердить %1$d перенос</string>
     <string name="agent_migration_batch_confirm_other">Подтвердить %1$d переносов</string>
+    <string name="member_app_grant_access">Предоставить доступ</string>
+    <string name="member_app_grant_title">Предоставить доступ приложению</string>
+    <string name="member_app_grant_description">Разрешите приложению действовать от имени этого агента.</string>
+    <string name="member_app_grant_scopes">Предоставляемый доступ</string>
+    <string name="member_app_grant_confirm">Предоставить доступ</string>
+    <string name="member_app_grant_failed">Не удалось предоставить доступ</string>
+    <string name="member_app_load_grantable_failed">Не удалось загрузить приложения</string>
+    <string name="member_app_no_grantable_apps">На этом сервере пока нет приложений</string>
+    <string name="member_app_mcp_grant_connection">Подключение</string>
+    <string name="member_app_mcp_grant_no_connection">Пока ни в одном подключении не выполнен вход. Доступ агенту можно предоставить уже сейчас — при первом использовании приложения агент попросит выполнить вход в своём чате.</string>
 </resources>

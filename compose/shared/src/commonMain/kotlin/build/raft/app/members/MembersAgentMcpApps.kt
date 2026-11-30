@@ -447,7 +447,7 @@ private data class McpDrawerWaitingSession(
     val kind: McpAccountKind,
 )
 
-private sealed interface McpDrawerActionError {
+internal sealed interface McpDrawerActionError {
     data object SignInFailed : McpDrawerActionError
     data object SignInExpired : McpDrawerActionError
     data class FromPermission(val serverMessage: String?, val traceId: String?) : McpDrawerActionError
@@ -1281,7 +1281,7 @@ private fun mcpAgentBlockText(
     }
 
 @Composable
-private fun mcpDrawerConnectionStatusLabel(status: McpConnectionStatus): String =
+internal fun mcpDrawerConnectionStatusLabel(status: McpConnectionStatus): String =
     when (status) {
         McpConnectionStatus.Ready -> stringResource(Res.string.thread_action_card_mcp_status_ready)
         McpConnectionStatus.Pending -> stringResource(Res.string.thread_action_card_mcp_status_pending)
@@ -1291,7 +1291,7 @@ private fun mcpDrawerConnectionStatusLabel(status: McpConnectionStatus): String 
     }
 
 @Composable
-private fun mcpDrawerErrorText(error: McpDrawerActionError): String =
+internal fun mcpDrawerErrorText(error: McpDrawerActionError): String =
     when (error) {
         McpDrawerActionError.SignInFailed -> stringResource(Res.string.thread_action_card_mcp_oauth_sign_in_failed)
         McpDrawerActionError.SignInExpired -> stringResource(Res.string.thread_action_card_mcp_oauth_sign_in_expired)

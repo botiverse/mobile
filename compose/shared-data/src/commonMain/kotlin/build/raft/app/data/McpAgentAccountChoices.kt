@@ -312,3 +312,48 @@ private fun initialAgentAccountChoice(
     }
     return DataResult.Content(Unit)
 }
+
+/**
+ * Mirrors Web `McpConnectionCandidates.tsx` `initialMcpGrantCandidate`:
+ * prefers a `Ready` server-default candidate, otherwise the first `Ready` candidate, else `null`.
+ */
+@RaftCoreInternalApi fun initialMcpGrantCandidate(
+    candidates: List<McpConnectionCandidate>,
+): String? =
+    candidates.firstOrNull { it.isServerDefault && it.status == McpConnectionStatus.Ready }?.connectionId
+        ?: candidates.firstOrNull { it.status == McpConnectionStatus.Ready }?.connectionId
+
+/**
+ * Mirrors Web `McpConnectionCandidates.tsx` `mcpGrantConnectionId`:
+ * picking the server default omits pinning (`null` -> follow server default);
+ * picking any non-default candidate pins that `connectionId`.
+ */
+@RaftCoreInternalApi fun mcpGrantConnectionId(
+    candidates: List<McpConnectionCandidate>,
+    connectionId: String,
+): String? =
+    if (candidates.any { it.connectionId == connectionId && it.isServerDefault }) null else connectionId
+
+/**
+ * Mirrors Web `useMcpGrantChoice.body()` (`AgentAppAccessTab.tsx`):
+ * - `authKind == None`: `{ "enabled": true }` (`includeConnectionId = false`)
+ * - Otherwise: `{ "enabled": true, "connectionId": selectedIdOrNull }` (`includeConnectionId = true`).
+ */
+@RaftCoreInternalApi fun buildMcpGrantAssignmentStep(
+    authKind: McpConnectionAuthKind?,
+    candidates: List<McpConnectionCandidate>,
+    selectedConnectionId: String?,
+): McpAgentAccountStep.Assignment =
+    if (authKind == McpConnectionAuthKind.None) {
+        McpAgentAccountStep.Assignment(
+            includeConnectionId = false,
+            connectionId = null,
+            enabled = true,
+        )
+    } else {
+        McpAgentAccountStep.Assignment(
+            includeConnectionId = true,
+            connectionId = selectedConnectionId?.let { mcpGrantConnectionId(candidates, it) },
+            enabled = true,
+        )
+    }

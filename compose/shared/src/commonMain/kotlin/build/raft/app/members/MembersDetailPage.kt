@@ -1478,6 +1478,35 @@ internal fun MemberDetailPageContent(
                                         }
                                         result
                                     },
+                                    onLoadGrantableApps = { targetAgentId ->
+                                        provider.memberRepository.getAgentGrantableApps(DataRequestPriority.Visible, targetAgentId)
+                                    },
+                                    onGrantAppAccess = { targetAgentId, clientId, scopes ->
+                                        val result =
+                                            provider.memberRepository.grantAgentAppAccess(
+                                                priority = DataRequestPriority.Foreground,
+                                                agentId = targetAgentId,
+                                                clientId = clientId,
+                                                scopes = scopes,
+                                            )
+                                        if (result is build.raft.app.data.DataResult.Content) {
+                                            when (val fresh = provider.memberRepository.getAgentAppLogins(DataRequestPriority.Visible, targetAgentId)) {
+                                                is build.raft.app.data.DataResult.Content ->
+                                                    provider.updateAgentAppLogins(build.raft.app.data.SharedAgentDetailIntent.SetAgentAppLogins(targetAgentId, fresh.data))
+                                                is build.raft.app.data.DataResult.Error ->
+                                                    provider.updateAgentAppLogins(build.raft.app.data.SharedAgentDetailIntent.SetAgentAppLoginsRefreshFailed(targetAgentId, fresh.error))
+                                                else -> Unit
+                                            }
+                                            build.raft.app.data.DataResult.Content(Unit)
+                                        } else {
+                                            when (result) {
+                                                is build.raft.app.data.DataResult.Error -> result
+                                                is build.raft.app.data.DataResult.NoPermission -> result
+                                                is build.raft.app.data.DataResult.Empty -> result
+                                                is build.raft.app.data.DataResult.Content -> build.raft.app.data.DataResult.Content(Unit)
+                                            }
+                                        }
+                                    },
                                     mcpApps =
                                         remember(
                                             provider.managedMcpConnectApiClient,

@@ -7771,4 +7771,14 @@
     <string name="agent_migration_batch_withdrawing">正在撤回…</string>
     <string name="agent_migration_batch_confirm_one">确认 %1$d 项迁移</string>
     <string name="agent_migration_batch_confirm_other">确认 %1$d 项迁移</string>
+    <string name="member_app_grant_access">授予访问权限</string>
+    <string name="member_app_grant_title">授权应用访问</string>
+    <string name="member_app_grant_description">允许某个应用代表这个 Agent 行动。</string>
+    <string name="member_app_grant_scopes">授予的权限</string>
+    <string name="member_app_grant_confirm">授予访问权限</string>
+    <string name="member_app_grant_failed">授权失败</string>
+    <string name="member_app_load_grantable_failed">加载应用失败</string>
+    <string name="member_app_no_grantable_apps">此服务器还没有可用的应用</string>
+    <string name="member_app_mcp_grant_connection">连接</string>
+    <string name="member_app_mcp_grant_no_connection">还没有已登录的连接。现在即可授权，Agent 第一次使用这个应用时会在对话里请求登录。</string>
 </resources>

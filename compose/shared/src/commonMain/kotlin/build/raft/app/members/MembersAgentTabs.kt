@@ -1097,9 +1097,9 @@ internal fun MembersAgentAppsTab(
     appAccess: MembersAgentAppAccessBinding? = null,
     appEventsState: MembersAgentAppEventsState = remember(agentId) { MembersAgentAppEventsState() },
 ) {
-    // Web AgentAppAccessTab (`stack-y-6`): pending requests (when any), the Apps section (MCP Apps
-    // + ordinary App grants), then App events (hidden until at least one event exists or loading
-    // fails, botiverse/slock#17263). Not in the app yet: Grant Access form.
+    // Web AgentAppAccessTab (`stack-y-6`): pending requests (when any), the Apps section (Grant
+    // Access form, MCP Apps + ordinary App grants), then App events (hidden until at least one
+    // event exists or loading fails, botiverse/slock#17263).
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         MembersAgentAppsSection(
             agentId = agentId,
@@ -1172,6 +1172,13 @@ private fun MembersAgentAppsSection(
     }
 
     val activeMcpApps = remember(mcpApps) { mcpApps.filter { it.isGrantedToAgent() } }
+    val grantableMcpApps = remember(mcpApps) { mcpApps.filter { !it.isGrantedToAgent() } }
+    var granting by remember(agentId) { mutableStateOf(false) }
+    val canOfferGrant =
+        canManage &&
+            appLogins?.loadState != AgentAppLoginLoadState.NoPermission &&
+            appLogins?.loadState != AgentAppLoginLoadState.Error &&
+            (appAccess?.onLoadGrantableApps != null || mcpHost != null)
     val agentDisplayName =
         detail?.summary?.displayName?.trim()?.takeIf { it.isNotEmpty() }
             ?: detail?.summary?.name?.trim()?.takeIf { it.isNotEmpty() }
@@ -1214,11 +1221,27 @@ private fun MembersAgentAppsSection(
             }
         }
         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            RaftText(
-                text = stringResource(Res.string.member_section_connected_apps),
-                style = RaftTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                color = RaftTheme.colors.foreground
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                RaftText(
+                    text = stringResource(Res.string.member_section_connected_apps),
+                    style = RaftTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                    color = RaftTheme.colors.foreground,
+                    modifier = Modifier.weight(1f),
+                )
+                if (canOfferGrant && !granting) {
+                    RaftButton(
+                        text = stringResource(Res.string.member_app_grant_access),
+                        onClick = { granting = true },
+                        modifier = Modifier.testTag(MembersAgentGrantAccessButtonTag),
+                        variant = RaftButtonVariant.Default,
+                        size = RaftButtonSize.Md,
+                    )
+                }
+            }
             when (appLogins?.loadState) {
                 AgentAppLoginLoadState.NoPermission ->
                     MembersDetailField(
@@ -1237,6 +1260,20 @@ private fun MembersAgentAppsSection(
                         )
                     )
                 else -> {
+                    if (granting && canOfferGrant) {
+                        MembersAgentGrantAccessForm(
+                            agentId = agentId,
+                            grantableMcpApps = grantableMcpApps,
+                            onLoadGrantableApps = appAccess?.onLoadGrantableApps,
+                            onGrantAppAccess = appAccess?.onGrantAppAccess,
+                            mcpHost = mcpHost,
+                            onCancel = { granting = false },
+                            onDone = {
+                                granting = false
+                                mcpReloadNonce += 1
+                            },
+                        )
+                    }
                     // The re-read after a revoke failed: the list stays as it is, and says so (web: the
                     // tab's warning banner with the server's reason), with the request's trace ID.
                     appLogins?.refreshError?.let { error ->

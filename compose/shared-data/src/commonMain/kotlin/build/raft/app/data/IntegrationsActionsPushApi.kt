@@ -71,6 +71,14 @@ private val integrationsActionsPushJson = Json {
     suspend fun revokeIntegrationGrant(grantId: String): HomeNetworkResponse
     suspend fun agentIntegrations(agentId: MemberId): HomeNetworkResponse
 
+    /** `GET /api/integrations/agents/:agentId/grantable-apps` (web AgentAppAccessTab GrantAccessForm). */
+    suspend fun agentGrantableApps(agentId: MemberId): HomeNetworkResponse =
+        HomeNetworkResponse(code = 501, bodyText = null)
+
+    /** `POST /api/integrations/agents/:agentId/grants` (web AgentAppAccessTab GrantAccessForm). */
+    suspend fun grantAgentAppAccess(agentId: MemberId, body: String): HomeNetworkResponse =
+        HomeNetworkResponse(code = 501, bodyText = null)
+
     /** `GET /api/integrations/agents/:agentId/events` (`clientId`, `before` optional). */
     suspend fun agentAppEvents(agentId: MemberId, clientId: String?, before: String?): HomeNetworkResponse =
         HomeNetworkResponse(code = 501, bodyText = null)
@@ -130,6 +138,17 @@ private val integrationsActionsPushJson = Json {
 
     override suspend fun agentIntegrations(agentId: MemberId): HomeNetworkResponse =
         networkClient.request(DataRequestPriority.Visible, "integrations/agents/${agentId.value}")
+
+    override suspend fun agentGrantableApps(agentId: MemberId): HomeNetworkResponse =
+        networkClient.request(DataRequestPriority.Visible, "integrations/agents/${agentId.value}/grantable-apps")
+
+    override suspend fun grantAgentAppAccess(agentId: MemberId, body: String): HomeNetworkResponse =
+        networkClient.request(
+            DataRequestPriority.Foreground,
+            "integrations/agents/${agentId.value}/grants",
+            method = "POST",
+            bodyText = body,
+        )
 
     override suspend fun agentAppEvents(agentId: MemberId, clientId: String?, before: String?): HomeNetworkResponse =
         networkClient.request(
@@ -247,6 +266,44 @@ private val integrationsActionsPushJson = Json {
 
     suspend fun agentIntegrations(agentId: MemberId): DataResult<AgentIntegrationsPage> =
         transport.agentIntegrations(agentId).mapAgentIntegrations(agentId)
+
+    /** Apps on this server that a manager can grant to an agent (`GET /api/integrations/agents/:agentId/grantable-apps`). */
+    suspend fun agentGrantableApps(agentId: MemberId): DataResult<List<AgentGrantableApp>> {
+        val response = transport.agentGrantableApps(agentId)
+        if (!response.isSuccessful) return response.agentIntegrationsFailure()
+        return response.mapApiBody("agent_grantable_apps_contract_mismatch", AgentGrantableAppsResponseDto.serializer()) { wire ->
+            wire.apps.mapNotNull { dto ->
+                val clientId = dto.clientId.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                val name = dto.name.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                AgentGrantableApp(
+                    clientId = clientId,
+                    clientKey = dto.clientKey.trim(),
+                    name = name,
+                    description = dto.description?.trim()?.takeIf { it.isNotEmpty() },
+                    logoUrl = dto.logoUrl?.trim()?.takeIf { it.isNotEmpty() },
+                    scopes = dto.scopes.map { it.trim() }.filter { it.isNotEmpty() },
+                )
+            }
+        }
+    }
+
+    /** Grants an ordinary Raft/OAuth app access to act for an agent (`POST /api/integrations/agents/:agentId/grants`). */
+    suspend fun grantAgentAppAccess(
+        agentId: MemberId,
+        clientId: String,
+        scopes: List<String>,
+    ): DataResult<AgentGrantAppResult> {
+        val response = transport.grantAgentAppAccess(agentId, buildGrantAgentAppBody(clientId = clientId, scopes = scopes))
+        if (!response.isSuccessful) return response.agentIntegrationsFailure()
+        return response.mapApiBody("agent_grant_app_contract_mismatch", GrantAgentAppResponseDto.serializer()) { wire ->
+            val grantId = wire.grantId.trim().takeIf { it.isNotEmpty() } ?: return@mapApiBody null
+            AgentGrantAppResult(
+                grantId = grantId,
+                created = wire.created,
+                scopes = wire.scopes.map { it.trim() }.filter { it.isNotEmpty() },
+            )
+        }
+    }
 
     /** The events apps sent to an agent, newest first ([AgentAppEventPage.nextCursor]: older ones). */
     suspend fun agentAppEvents(agentId: MemberId, clientId: String?, before: String?): DataResult<AgentAppEventPage> {
@@ -705,13 +762,15 @@ private fun HomeNetworkResponse.mapAgentIntegrations(agentId: MemberId): DataRes
 /** A non-2xx answer from an `/api/integrations/agents/:agentId…` read: 401 / 403 / the rest. */
 private fun HomeNetworkResponse.agentIntegrationsFailure(): DataResult<Nothing> {
     val serverMessage = agentIntegrationsServerErrorTextOrNull()
+    val resolvedTraceId = traceId
     return when (code) {
         401 ->
             DataResult.NoPermission(
                 PermissionBlocker(
                     code = "auth_required",
                     requiredCapability = "auth_session",
-                    serverMessage = serverMessage
+                    serverMessage = serverMessage,
+                    traceId = resolvedTraceId,
                 )
             )
         403 ->
@@ -719,7 +778,8 @@ private fun HomeNetworkResponse.agentIntegrationsFailure(): DataResult<Nothing> 
                 PermissionBlocker(
                     code = "server_admin_required",
                     requiredCapability = "manage_integrations",
-                    serverMessage = serverMessage
+                    serverMessage = serverMessage,
+                    traceId = resolvedTraceId,
                 )
             )
         else ->
@@ -727,7 +787,8 @@ private fun HomeNetworkResponse.agentIntegrationsFailure(): DataResult<Nothing> 
                 ScreenError(
                     code = if (code >= 500) "server_unavailable" else "http_$code",
                     retryable = code >= 500,
-                    serverMessage = serverMessage
+                    serverMessage = serverMessage,
+                    traceId = resolvedTraceId,
                 )
             )
     }
@@ -1216,3 +1277,57 @@ private data class PushTestResponseDto(
     return normalized == MCP_CONNECTION_NOT_AUTHORIZED_ERROR_CODE ||
         normalized == MCP_CONNECTION_RESULT_MISMATCH_ERROR_CODE
 }
+
+/** An ordinary Raft/OAuth app that a manager can grant to an agent (`GET /api/integrations/agents/:agentId/grantable-apps`). */
+@RaftCoreInternalApi data class AgentGrantableApp(
+    val clientId: String,
+    val clientKey: String,
+    val name: String,
+    val description: String? = null,
+    val logoUrl: String? = null,
+    val scopes: List<String> = emptyList(),
+)
+
+/** Response of `POST /api/integrations/agents/:agentId/grants`. */
+@RaftCoreInternalApi data class AgentGrantAppResult(
+    val grantId: String,
+    val created: Boolean,
+    val scopes: List<String>,
+)
+
+@Serializable
+private data class AgentGrantableAppsResponseDto(
+    val apps: List<AgentGrantableAppDto> = emptyList(),
+)
+
+@Serializable
+private data class AgentGrantableAppDto(
+    val clientId: String = "",
+    val clientKey: String = "",
+    val name: String = "",
+    val description: String? = null,
+    val logoUrl: String? = null,
+    val scopes: List<String> = emptyList(),
+)
+
+@Serializable
+private data class GrantAgentAppRequestDto(
+    val clientId: String,
+    val scopes: List<String>,
+)
+
+@Serializable
+private data class GrantAgentAppResponseDto(
+    val grantId: String = "",
+    val created: Boolean = true,
+    val scopes: List<String> = emptyList(),
+)
+
+@RaftCoreInternalApi fun buildGrantAgentAppBody(
+    clientId: String,
+    scopes: List<String>,
+): String =
+    integrationsActionsPushJson.encodeToString(
+        GrantAgentAppRequestDto.serializer(),
+        GrantAgentAppRequestDto(clientId = clientId, scopes = scopes),
+    )

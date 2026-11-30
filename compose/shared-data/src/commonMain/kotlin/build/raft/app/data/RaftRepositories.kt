@@ -566,6 +566,20 @@ interface MemberRepository {
         requestId: String
     ): DataResult<Unit> =
         DataResult.Error(ScreenError(code = "agent_app_request_unsupported"))
+    /** Web AgentAppAccessTab › Grant access: list grantable apps for an agent (`GET /api/integrations/agents/:agentId/grantable-apps`). */
+    suspend fun getAgentGrantableApps(
+        priority: DataRequestPriority,
+        agentId: MemberId
+    ): DataResult<List<AgentGrantableApp>> =
+        DataResult.Error(ScreenError(code = "agent_app_grant_unsupported"))
+    /** Web AgentAppAccessTab › Grant access: grant an app access for an agent (`POST /api/integrations/agents/:agentId/grants`). */
+    suspend fun grantAgentAppAccess(
+        priority: DataRequestPriority,
+        agentId: MemberId,
+        clientId: String,
+        scopes: List<String>
+    ): DataResult<AgentGrantAppResult> =
+        DataResult.Error(ScreenError(code = "agent_app_grant_unsupported"))
     /** Web AgentAppAccessTab › App events: a page of the events apps sent to the agent. */
     suspend fun getAgentAppEvents(
         priority: DataRequestPriority,

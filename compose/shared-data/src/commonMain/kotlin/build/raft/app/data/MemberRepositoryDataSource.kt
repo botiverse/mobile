@@ -1246,6 +1246,25 @@ class RealMemberRepository @RaftCoreInternalApi constructor(
         return integrationsApiClient.denyIntegrationRequest(requestId).map { Unit }
     }
 
+    override suspend fun getAgentGrantableApps(
+        priority: DataRequestPriority,
+        agentId: MemberId
+    ): DataResult<List<AgentGrantableApp>> {
+        currentContext() ?: return authRequired()
+        if (agentId.value.isBlank()) return DataResult.Content(emptyList())
+        return integrationsApiClient.agentGrantableApps(agentId)
+    }
+
+    override suspend fun grantAgentAppAccess(
+        priority: DataRequestPriority,
+        agentId: MemberId,
+        clientId: String,
+        scopes: List<String>
+    ): DataResult<AgentGrantAppResult> {
+        currentContext() ?: return authRequired()
+        return integrationsApiClient.grantAgentAppAccess(agentId = agentId, clientId = clientId, scopes = scopes)
+    }
+
     override suspend fun getAgentAppEvents(
         priority: DataRequestPriority,
         agentId: MemberId,

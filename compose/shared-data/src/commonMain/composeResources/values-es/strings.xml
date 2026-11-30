@@ -7770,4 +7770,14 @@
     <string name="agent_migration_batch_withdrawing">Retirando…</string>
     <string name="agent_migration_batch_confirm_one">Confirmar %1$d migración</string>
     <string name="agent_migration_batch_confirm_other">Confirmar %1$d migraciones</string>
+    <string name="member_app_grant_access">Conceder acceso</string>
+    <string name="member_app_grant_title">Conceder acceso a una aplicación</string>
+    <string name="member_app_grant_description">Permite que una aplicación actúe en nombre de este agente.</string>
+    <string name="member_app_grant_scopes">Permisos que se concederán</string>
+    <string name="member_app_grant_confirm">Conceder acceso</string>
+    <string name="member_app_grant_failed">No se pudo conceder el acceso</string>
+    <string name="member_app_load_grantable_failed">No se pudieron cargar las aplicaciones</string>
+    <string name="member_app_no_grantable_apps">Aún no hay aplicaciones en este servidor</string>
+    <string name="member_app_mcp_grant_connection">Conexión</string>
+    <string name="member_app_mcp_grant_no_connection">Todavía no hay ninguna conexión con la sesión iniciada. Puedes conceder el acceso al agente ahora; la primera vez que use esta app, pedirá iniciar sesión en su conversación.</string>
 </resources>
