@@ -3539,7 +3539,7 @@
     <string name="settings_computers_label_runtimes">Detected runtimes</string>
     <string name="settings_computers_runtime_suffix_update_computer">&#160;(update required)</string>
     <string name="settings_computers_runtime_usage_title">%1$s usage</string>
-    <string name="settings_computers_runtime_usage_private">Visible to server admins and the person who attached this Computer</string>
+    <string name="settings_computers_runtime_usage_private">Visible to server owners, admins, and the person who attached this Computer</string>
     <string name="settings_computers_runtime_usage_health_rate_limited">used up</string>
     <string name="settings_computers_runtime_usage_health_reauth_required">sign in again</string>
     <string name="settings_computers_runtime_usage_health_unsupported">unsupported</string>

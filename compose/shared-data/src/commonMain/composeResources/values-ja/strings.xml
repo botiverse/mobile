@@ -3538,7 +3538,7 @@
     <string name="settings_computers_label_runtimes">検出されたランタイム</string>
     <string name="settings_computers_runtime_suffix_update_computer">（アップデートが必要）</string>
     <string name="settings_computers_runtime_usage_title">%1$s の使用量</string>
-    <string name="settings_computers_runtime_usage_private">サーバー管理者と、このコンピューターの接続者にのみ表示されます</string>
+    <string name="settings_computers_runtime_usage_private">サーバーのオーナーと管理者、このコンピューターの接続者にのみ表示されます</string>
     <string name="settings_computers_runtime_usage_health_rate_limited">上限到達</string>
     <string name="settings_computers_runtime_usage_health_reauth_required">再ログインが必要</string>
     <string name="settings_computers_runtime_usage_health_unsupported">非対応</string>

@@ -3535,7 +3535,7 @@
     <string name="settings_computers_label_runtimes">Обнаруженные среды выполнения</string>
     <string name="settings_computers_runtime_suffix_update_computer">&#160;(требуется обновление)</string>
     <string name="settings_computers_runtime_usage_title">%1$s: использование</string>
-    <string name="settings_computers_runtime_usage_private">Видно администраторам сервера и тому, кто подключил этот компьютер</string>
+    <string name="settings_computers_runtime_usage_private">Видно владельцам и администраторам сервера и тому, кто подключил этот компьютер</string>
     <string name="settings_computers_runtime_usage_health_rate_limited">исчерпано</string>
     <string name="settings_computers_runtime_usage_health_reauth_required">войдите снова</string>
     <string name="settings_computers_runtime_usage_health_unsupported">не поддерживается</string>
