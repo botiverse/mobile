@@ -330,7 +330,7 @@ class ThreadOpenTraceTest {
     @Test
     fun rowKindClassifierFollowsLateExpansionPrecedenceAndResolvesTimelineKeys() {
         val appHosts = listOf("app.raft.build")
-        val artifactUrl = "https://app.raft.build/a/11111111-1111-4111-8111-111111111111"
+        val artifactUrl = "https://app.raft.build/artifacts/pt_11111111-1111-4111-8111-111111111111"
         val actionCardMeta = mapOf("actionCard.kind" to "action-card", "actionCard.type" to "channel:create")
         val messageCardMeta = mapOf("messageCard.revision" to "2")
         val imageAttachment = RaftThreadAttachmentItem(id = "att-img", name = "photo.png", mimeType = "image/png")
@@ -404,7 +404,7 @@ class ThreadOpenTraceTest {
         val quoteOverText =
             msg(
                 id = "m-quote",
-                body = "> msg=12345678\n> quoted text\n\nreply",
+                body = "> quoted text\n> msg=12345678\n\nreply",
             )
         val systemMsg =
             msg(
