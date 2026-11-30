@@ -73,7 +73,10 @@ fun MessageActionCardStates() {
  * A card waiting on someone else, as another reader sees it (design B, #proj-raft-ui:#337), in a
  * 390dp phone column: the header's status is the short "Waiting", so a long title keeps its width;
  * "Waiting on {name} to answer" is the last row, where the buttons would be, from the content's
- * start edge, the name bold and whole (raft-design #1542).
+ * start edge, the name bold and whole (raft-design #1542). The words around the name wrap whole,
+ * as web's `keep-all` (slock #17680, #proj-raft-ui:#339), while a name with no spaces at all still
+ * wraps inside the card. The Chinese row ("回答" moving to the next line together) is the app's
+ * `thread.action-card.waiting-on-other.zh` golden: desktop CI draws no CJK font.
  */
 @VCase("ds.message-action-card.waiting-on")
 @Composable
@@ -85,6 +88,11 @@ fun MessageActionCardWaitingOn() {
         WaitingCard(
             "qa52-c wants to use WA member's Notion account for the integration review",
             "Maximilian Alexander Hohenzollern-Wittelsbach",
+        )
+        Caption("Long name with no spaces: it wraps inside the card")
+        WaitingCard(
+            "qa52-c wants to use WA member's Notion account for the integration review",
+            "Maximilian_Alexander_Hohenzollern_Wittelsbach_von_Bayern_und_Pfalz",
         )
         Caption("Folded: the header's word alone")
         RaftMessageActionCard(
@@ -116,13 +124,16 @@ private fun WaitingCard(title: String, name: String) {
     }
 }
 
-/** "Waiting on **{name}** to answer", the name as web's `MessageReferenceText variant="secondary"`. */
+/**
+ * "Waiting on **{name}** to answer", the name as web's `MessageReferenceText variant="secondary"`;
+ * the words around it as the app's `waitingOnWords` hands them over, no-break spaces inside.
+ */
 @Composable
 private fun waitingOn(name: String): AnnotatedString =
     buildAnnotatedString {
-        append("Waiting on ")
+        append("Waiting\u00A0on ")
         withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = RaftTheme.colors.foreground)) { append(name) }
-        append(" to answer")
+        append(" to\u00A0answer")
     }
 
 @Composable
