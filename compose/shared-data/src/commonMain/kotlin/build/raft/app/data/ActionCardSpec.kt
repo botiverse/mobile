@@ -79,16 +79,17 @@ val ACTION_CARD_SPEC_CAPABILITIES: List<String> =
 // and otherwise opens the add-seats sheet counted under the server's pricing. #proj-mobile:#356:
 // intent.migrate_agent (schemaVersion 9, an agent:migrate card's Move agent) opens the native
 // AgentMigrationStartDialog preselected to suggestedComputer and marks the card executed once the
-// move starts. Not intent.upgrade_dialog or intent.migrate_agent_batch (schemaVersion 10, an
-// agent:migrate_batch card's Check and confirm): the App has no native upgrade-card dialog or
-// batch-migration confirm page, so those buttons strip to "Open in web".
+// move starts. intent.migrate_agent_batch (schemaVersion 10, slock #17520, #wg-mobile-sync:#398)
+// opens the native ThreadMigrateAgentBatchActionDialog (Check and confirm / View progress); the
+// server marks the card executed on confirm. Not intent.upgrade_dialog: the App has no native
+// upgrade-card dialog, so that button strips to "Open in web".
 val RAFT_APP_ACTION_CARD_CAPABILITIES: List<String> =
     listOf(
         "card.v1", "confirm.v1", "form.v1",
         "field.text_input", "field.text_area", "field.select", "field.toggle", "field.member_picker", "field.channel_picker",
         "field.agent_picker", "field.choice",
         "intent.create_channel", "intent.add_members", "intent.create_agent", "intent.feedback_form",
-        "intent.feedback_ticket", "intent.add_seats", "intent.migrate_agent",
+        "intent.feedback_ticket", "intent.add_seats", "intent.migrate_agent", "intent.migrate_agent_batch",
     )
 
 /**

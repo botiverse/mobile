@@ -10,14 +10,14 @@ import build.raft.app.RaftCoreInternalApi
 @RaftCoreInternalApi val MOBILE_API_ROUTE_WORDS: Set<String> = setOf(
     "accept", "accept-as-guest", "accept-invite", "access", "account", "account-agents", "account-deletion", "accounts", "ack",
     "actions", "active", "activity-log", "activity-summaries", "actors", "agent", "agent-access", "agent-dms",
-    "agent-migrations", "agent-runtime-providers", "agent-usage", "agents", "agreement", "all", "announcement",
+    "agent-migration-batches", "agent-migrations", "agent-runtime-providers", "agent-usage", "agents", "agreement", "all", "announcement",
     "announcements", "appearance-settings", "app-link-previews", "app-login", "app-logins",
     "app-notifications", "app-origins", "approve", "apps", "appsumo", "archive", "archived", "artifacts", "assertion",
     "assignee", "assignment", "assignments", "assistant", "attachment-preview", "attachments",
     "attempts", "auth", "authors", "authorize", "avatar", "avatar-recipe", "batch", "billing", "bind", "binding",
     "bootstrap-tokens", "bot", "calls", "cancel", "cancel-request", "changes", "channel", "channels", "check", "checkout",
     "claim", "client-config", "client-metadata", "clients", "close", "code", "comments", "complete", "complete-profile",
-    "computer", "computer-pairings", "confirm-hosted", "connect", "connection", "connection-authorization", "connections",
+    "computer", "computer-pairings", "confirm", "confirm-hosted", "connect", "connection", "connection-authorization", "connections",
     "connect-my-servers", "connect-new-server", "connect-servers", "context", "context-view",
     "context-views", "conversation", "conversation-read-all", "conversations", "conversion-jobs",
     "convert-to-joint", "counts", "credentials", "dashboard", "data-export-settings", "default", "delegated", "deny",
@@ -52,7 +52,7 @@ import build.raft.app.RaftCoreInternalApi
     "transcript", "translation-settings", "unarchive", "unclaim", "undone", "unfollow", "unfollowed", "unread", "upgrade",
     "upgrade-requests", "upload", "upload-capabilities", "upload-sessions", "url", "urls", "usage", "user",
     "username-available", "v2", "vapid-key", "verify", "verify-email", "voice", "voice-questions", "voice-settings",
-    "web-traces", "webhook", "wechat", "withdraw-publish", "workers", "workspace", "workspace-files", "workspaces",
+    "web-traces", "webhook", "wechat", "withdraw", "withdraw-publish", "workers", "workspace", "workspace-files", "workspaces",
 )
 
 private val AbsoluteUrlSchemePattern = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")

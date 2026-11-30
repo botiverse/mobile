@@ -36,6 +36,7 @@ import build.raft.app.data.buildMarkMcpConnectionActionExecutedBody
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.installSetBound
 import build.raft.app.data.isAgentMigrateAction
+import build.raft.app.data.isAgentMigrateBatchAction
 import build.raft.app.data.isConnectMcpAction
 import build.raft.app.data.isFeedbackSubmitAction
 import build.raft.app.data.isGenericInlineCommitAction
@@ -149,6 +150,8 @@ internal class ThreadActionCardCommands(
                 DataResult.Error(ScreenError(code = "action_card_agent_create_dialog_required", retryable = false))
             card.isAgentMigrateAction() ->
                 DataResult.Error(ScreenError(code = "action_card_agent_migrate_dialog_required", retryable = false))
+            card.isAgentMigrateBatchAction() ->
+                DataResult.Error(ScreenError(code = "action_card_agent_migrate_batch_dialog_required", retryable = false))
             card.type.equals("channel:create", ignoreCase = true) ->
                 DataResult.Error(ScreenError(code = "action_card_channel_create_dialog_required", retryable = false))
             card.type.equals("channel:add_member", ignoreCase = true) ->

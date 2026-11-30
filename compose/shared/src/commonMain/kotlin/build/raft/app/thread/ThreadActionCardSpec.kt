@@ -10,6 +10,7 @@ import build.raft.app.traceId
 import org.jetbrains.compose.resources.StringResource
 import build.raft.app.data.ActionCardCloseOutcome
 import build.raft.app.data.AgentMigrateActionCardType
+import build.raft.app.data.AgentMigrateBatchActionCardType
 import build.raft.app.data.ExternalInviteAddressesOutcome
 import build.raft.app.data.PlanTrialActionCardType
 import build.raft.app.data.ProPricing
@@ -203,7 +204,7 @@ internal fun ActionCardSpecIntent.typedActionType(): String? =
         ActionCardSpecIntent.FeedbackTicket -> FeedbackSubmitActionCardType
         ActionCardSpecIntent.AddSeats -> SeatsAddActionCardType
         ActionCardSpecIntent.MigrateAgent -> AgentMigrateActionCardType
-        ActionCardSpecIntent.MigrateAgentBatch -> null
+        ActionCardSpecIntent.MigrateAgentBatch -> AgentMigrateBatchActionCardType
         ActionCardSpecIntent.UpgradeDialog -> null
     }
 

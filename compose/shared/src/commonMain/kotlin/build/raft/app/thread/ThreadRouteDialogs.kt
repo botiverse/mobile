@@ -545,6 +545,19 @@ internal fun ThreadRouteDialogs(
             },
         )
     }
+    val migrateAgentBatchDialogState by states.channelActionDialogStates.migrateAgentBatch.collectAsState()
+    migrateAgentBatchDialogState?.let { dialogState ->
+        val liveBatchCard =
+            renderedTimelineSlice.threadActionMessage(dialogState.messageId, linkedTasksProjection)?.threadActionCard()
+        ThreadMigrateAgentBatchActionDialogHost(
+            dialogState = dialogState,
+            liveCard = liveBatchCard,
+            data = data,
+            serverId = currentServerId,
+            serverMembersEntry = threadServerMembersEntry,
+            onDismiss = { states.channelActionDialogStates.migrateAgentBatch.value = null },
+        )
+    }
     ThreadChannelActionDialogsHost(
         dialogStates = states.channelActionDialogStates,
         data = data,

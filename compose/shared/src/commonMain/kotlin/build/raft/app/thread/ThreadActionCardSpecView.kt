@@ -70,6 +70,7 @@ import build.raft.app.data.expiredAsOf
 import build.raft.app.data.expiresAtEpochMillis
 import build.raft.app.data.installedAppSetupUrl
 import build.raft.app.data.isAgentMigrateAction
+import build.raft.app.data.isAgentMigrateBatchAction
 import build.raft.app.data.isConnectMcpAction
 import build.raft.app.data.isPreparedRequestAction
 import build.raft.app.data.isInviteExternalAction
@@ -85,6 +86,7 @@ import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftDialogSheet
 import build.raft.designsystem.components.RaftMessageActionCardActions
+import build.raft.designsystem.components.RaftMessageActionCardStatusTone
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 
@@ -126,6 +128,8 @@ internal data class ThreadActionCardSpecHost(
     val mcpPersonalAccountsEnabled: Boolean = false,
     /** Collaborator driving `integration:connect_mcp` native account choice when [mcpPersonalAccountsEnabled] is true. */
     val mcpConnectCardHost: ThreadMcpConnectCardHost? = null,
+    /** Opens the native confirm / live-progress dialog for a running `agent:migrate_batch` card (`#wg-mobile-sync:#398`). */
+    val onOpenMigrateAgentBatch: (messageId: String, card: ThreadActionCard) -> Unit = { _, _ -> },
     /**
      * Resolves the click action for a withdrawn question card's `handledBy` link (slock #17265):
      * opens the handling message in the card's own thread (`handledBy.inCardThread == true`) or in
@@ -548,6 +552,32 @@ internal fun ThreadActionCardSpecView(
         )
         return
     }
+    val isBatchExecuted = effectiveCard.isAgentMigrateBatchAction() && effectiveCard.isExecuted
+    val batchRunning = isBatchExecuted && effectiveCard.resultBatchState == "running"
+    val batchBlockedReason = if (batchRunning) host.evaluateCardAccess(effectiveCard) else null
+    val canOpenRunningBatch =
+        batchRunning &&
+            commitEnabled &&
+            batchBlockedReason == null &&
+            !(effectiveCard.sourceServerId != null && viewerServerId != null && effectiveCard.sourceServerId != viewerServerId)
+    val batchStatusLabel =
+        when {
+            batchRunning -> stringResource(Res.string.agent_migration_batch_status_running)
+            isBatchExecuted && effectiveCard.resultBatchState == "stopped_on_failure" ->
+                stringResource(Res.string.agent_migration_batch_state_stopped_on_failure)
+            isBatchExecuted && effectiveCard.resultBatchState == "cancelled" ->
+                stringResource(Res.string.agent_migration_batch_state_cancelled)
+            else -> null
+        }
+    val batchStatusTone =
+        when {
+            batchRunning -> RaftMessageActionCardStatusTone.Information
+            isBatchExecuted && effectiveCard.resultBatchState == "stopped_on_failure" ->
+                RaftMessageActionCardStatusTone.Warning
+            isBatchExecuted && effectiveCard.resultBatchState == "cancelled" ->
+                RaftMessageActionCardStatusTone.Neutral
+            else -> null
+        }
     val frame =
         RaftActionCardFrameState(
             status = if (pastFree != null) RaftActionCardStatus.Executed else effectiveCard.actionCardSpecStatus(),
@@ -562,6 +592,9 @@ internal fun ThreadActionCardSpecView(
             error = error.takeUnless { effectiveDone },
             errorTraceId = slice.error.traceIdOrNull().takeUnless { effectiveDone },
             endedLine = endedLine,
+            statusLabelOverride = batchStatusLabel,
+            statusToneOverride = batchStatusTone,
+            keepUnfolded = batchRunning,
         )
     RaftActionCardView(
         card = shown,
@@ -571,7 +604,7 @@ internal fun ThreadActionCardSpecView(
         modifier = modifier,
         sourceServerId = effectiveCard.sourceServerId,
         displayLocale = displayLocale,
-        initiallyExpanded = if (continueSetupUrl != null) true else null,
+        initiallyExpanded = if (continueSetupUrl != null || batchRunning) true else null,
         linkNavigable = { button -> button.actionCardSpecLinkNavigable(effectiveCard.sourceServerId, viewerServerId) },
         fitLabels = inline != null,
         slim =
@@ -634,9 +667,36 @@ internal fun ThreadActionCardSpecView(
                         ThreadActionCardContinueSetup(onClick = { host.openExternalUrl(continueSetupUrl) })
                     }
                 }
+                canOpenRunningBatch -> {
+                    {
+                        ThreadActionCardViewProgressButton(
+                            onClick = { host.onOpenMigrateAgentBatch(messageId, currentCard) },
+                        )
+                    }
+                }
                 else -> null
             },
     )
+}
+
+/**
+ * Live progress button rendered on a running `agent:migrate_batch` card (`#wg-mobile-sync:#398`,
+ * web `useAgentMigrationBatchCard` `View progress`).
+ */
+@Composable
+internal fun ThreadActionCardViewProgressButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    RaftMessageActionCardActions(modifier = modifier) {
+        RaftButton(
+            text = stringResource(Res.string.agent_migration_batch_view_progress),
+            onClick = onClick,
+            variant = RaftButtonVariant.Default,
+            size = RaftButtonSize.Md,
+            modifier = Modifier.testTag("action-card-view-progress"),
+        )
+    }
 }
 
 /**
