@@ -1,7 +1,9 @@
 package build.raft.app
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -13,17 +15,31 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import build.raft.app.compat.json.JSONObject
+import build.raft.app.compat.pager.LocalActivity
+import build.raft.app.compat.pager.PageData
+import build.raft.app.compat.pager.Pager
+import build.raft.app.compat.pager.RaftPageActivity
+import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AccountDescriptionUpdateResult
+import build.raft.app.data.AppLocale
 import build.raft.app.data.DataResult
 import build.raft.app.data.DescriptionLinkWarning
 import build.raft.app.data.DescriptionLinkWarningCode
 import build.raft.app.data.PROFILE_DESCRIPTION_MAX_LENGTH
+import build.raft.app.data.stringDescLocaleType
+import build.raft.app.members.MemberDetailVisualSeedContent
 import build.raft.app.members.MembersHumanDescriptionCancelButtonTag
 import build.raft.app.members.MembersHumanDescriptionEditButtonTag
 import build.raft.app.members.MembersHumanDescriptionInputTag
 import build.raft.app.members.MembersHumanDescriptionSaveButtonTag
 import build.raft.app.members.MembersHumanDetailSections
 import build.raft.app.members.RaftDescriptionLinkWarningsTag
+import build.raft.app.members.RaftMemberDetailPayload
+import build.raft.app.members.toMemberDetailVisualSeedOrNull
+import build.raft.app.resources.StringDesc
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
@@ -53,6 +69,19 @@ import org.robolectric.annotation.Config
 class MembersHumanDescriptionUiTest {
     @get:Rule
     val activities = RobolectricComposeActivityRule()
+
+    private var previousLocale = StringDesc.localeType
+
+    @BeforeTest
+    fun setUpLocale() {
+        previousLocale = StringDesc.localeType
+        StringDesc.localeType = AppLocale.English.stringDescLocaleType
+    }
+
+    @AfterTest
+    fun restoreLocale() {
+        StringDesc.localeType = previousLocale
+    }
 
     private fun sampleHuman(
         id: String = "user-1",
@@ -215,5 +244,42 @@ class MembersHumanDescriptionUiTest {
         }
         waitForIdle()
         onNodeWithTag(MembersHumanDescriptionEditButtonTag).assertDoesNotExist()
+    }
+
+    @Test
+    fun visualFixtureHumanProfileShowsAndSavesDescriptionEditPencil() = runRobolectricComposeUiTest {
+        val payload =
+            RaftMemberDetailPayload(
+                instanceId = "visual-members-human-profile",
+                identity = MemberDetailIdentity(memberId = MemberId("visual-user"), kind = MemberKind.Human)
+            )
+        val seed = requireNotNull(payload.toMemberDetailVisualSeedOrNull())
+        setContent {
+            val pager =
+                remember {
+                    object : Pager() {}.apply {
+                        pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) })
+                    }
+                }
+            CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                RaftDesignSystemTheme {
+                    MemberDetailVisualSeedContent(
+                        payload = payload,
+                        seed = seed,
+                        pageVisibleTick = 0
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        onNodeWithTag(MembersHumanDescriptionEditButtonTag).assertIsDisplayed().performClick()
+        waitForIdle()
+        onNodeWithTag(MembersHumanDescriptionInputTag).performTextReplacement("Updated visual bio")
+        onNodeWithTag(MembersHumanDescriptionSaveButtonTag).assertIsEnabled().performClick()
+        waitForIdle()
+
+        onNodeWithText("Updated visual bio").assertIsDisplayed()
+        onNodeWithTag(MembersHumanDescriptionEditButtonTag).assertIsDisplayed()
     }
 }

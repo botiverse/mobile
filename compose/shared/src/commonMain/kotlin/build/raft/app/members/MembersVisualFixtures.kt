@@ -1,6 +1,7 @@
 package build.raft.app.members
 
 import androidx.compose.runtime.setValue
+import build.raft.app.data.AccountDescriptionUpdateResult
 import build.raft.app.data.AgentMigrationDataSource
 import build.raft.app.data.AgentMigrationStatusSnapshot
 import build.raft.app.data.AgentMigrationStartResult
@@ -793,7 +794,12 @@ internal fun MemberDetailVisualSeedContent(
         humanRole = MembersHumanRoleInputs(
             humanActorRole = "owner",
             humanOwnerCount = 2,
-            onUpdateHumanRole = { _, _ -> DataResult.Content(SettingsServerActionResult(success = true)) }
+            onUpdateHumanRole = { _, _ -> DataResult.Content(SettingsServerActionResult(success = true)) },
+            // Web `screens.members.human.profile` views the signed-in active owner (`visual-user`),
+            // who has the inline Description edit pencil (`HumanDetailPanel`).
+            onUpdateHumanDescription = { description ->
+                DataResult.Content(AccountDescriptionUpdateResult(description = description))
+            }
         ),
         agentCallbacks = MembersAgentDetailCallbacks(
             onUpdateAgentProfile = { DataResult.Content(seed.member) },
