@@ -139,6 +139,7 @@ class AgentMigrationBatchApiTest {
     fun wireActionCardRoundTripsBatchIdAndResultBatchState() {
         val wire =
             WireActionCardMetadata(
+                kind = "action-card",
                 state = "executed",
                 action =
                     JsonObject(
@@ -166,6 +167,7 @@ class AgentMigrationBatchApiTest {
         // Result state from non-batch kinds must not bleed into resultBatchState.
         val nonBatch =
             WireActionCardMetadata(
+                kind = "action-card",
                 state = "executed",
                 action = JsonObject(mapOf("type" to JsonPrimitive("channel:create"))),
                 result = WireActionCardResult(kind = "channel", state = "running"),
