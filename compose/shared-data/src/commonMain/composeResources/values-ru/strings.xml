@@ -6517,6 +6517,7 @@
     <string name="settings_computers_runtime_auth_starting">Запуск входа (%1$s)…</string>
     <string name="settings_computers_runtime_auth_auth_url_hint">Откройте страницу входа и завершите вход в %1$s.</string>
     <string name="settings_computers_runtime_auth_open_page">Открыть страницу входа</string>
+    <string name="settings_computers_runtime_auth_copy_link">Копировать ссылку для входа</string>
     <string name="settings_computers_runtime_auth_device_code_hint">Откройте эту страницу и введите код ниже:</string>
     <string name="settings_computers_runtime_auth_copy_code">Копировать код</string>
     <string name="settings_computers_runtime_auth_device_code_expiry_one">Код действует ещё %1$d мин.</string>

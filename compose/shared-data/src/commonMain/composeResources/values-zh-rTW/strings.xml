@@ -6517,6 +6517,7 @@
     <string name="settings_computers_runtime_auth_starting">正在 %1$s 上開始登入…</string>
     <string name="settings_computers_runtime_auth_auth_url_hint">開啟登入頁面，並在該頁面完成 %1$s 的登入。</string>
     <string name="settings_computers_runtime_auth_open_page">開啟登入頁面</string>
+    <string name="settings_computers_runtime_auth_copy_link">複製登入網址</string>
     <string name="settings_computers_runtime_auth_device_code_hint">開啟此頁面，並輸入下方的驗證碼：</string>
     <string name="settings_computers_runtime_auth_copy_code">複製驗證碼</string>
     <string name="settings_computers_runtime_auth_device_code_expiry_one">驗證碼將在 %1$d 分鐘後失效。</string>

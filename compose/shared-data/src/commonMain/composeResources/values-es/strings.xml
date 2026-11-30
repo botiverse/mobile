@@ -6517,6 +6517,7 @@
     <string name="settings_computers_runtime_auth_starting">Preparando el inicio de sesión en %1$s…</string>
     <string name="settings_computers_runtime_auth_auth_url_hint">Abre la página de inicio de sesión y, desde allí, termina de iniciar sesión en %1$s.</string>
     <string name="settings_computers_runtime_auth_open_page">Abrir página de inicio de sesión</string>
+    <string name="settings_computers_runtime_auth_copy_link">Copiar enlace de inicio de sesión</string>
     <string name="settings_computers_runtime_auth_device_code_hint">Abre esta página e ingresa el código de abajo:</string>
     <string name="settings_computers_runtime_auth_copy_code">Copiar código</string>
     <string name="settings_computers_runtime_auth_device_code_expiry_one">El código vence en %1$d minuto.</string>

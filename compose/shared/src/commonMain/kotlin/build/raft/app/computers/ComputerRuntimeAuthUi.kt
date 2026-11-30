@@ -3,6 +3,7 @@ package build.raft.app
 import build.raft.app.resources.*
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -772,15 +773,25 @@ internal fun ComputerRuntimeSignInBody(
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         // Our words for the prompt's kind, never the runtime's own English line.
                         RaftText(stringResource(Res.string.settings_computers_runtime_auth_auth_url_hint, runtimeName), style = typography.subhead, color = colors.foreground)
-                        RaftButton(
-                            text = stringResource(Res.string.settings_computers_runtime_auth_open_page),
-                            onClick = { openUrl(url) },
-                            modifier = Modifier.testTag(COMPUTER_RUNTIME_SIGN_IN_OPEN_PAGE_TAG),
-                            variant = if (state.codeEntered) RaftButtonVariant.Default else RaftButtonVariant.Primary,
-                            size = RaftButtonSize.Lg,
-                            // raft-design "Links that leave Raft": one mark, ArrowUpRight (web LeavingRaftMark).
-                            trailingIcon = { RaftComputersIcon(RaftLucideIconName.ArrowUpRight) },
-                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            RaftButton(
+                                text = stringResource(Res.string.settings_computers_runtime_auth_open_page),
+                                onClick = { openUrl(url) },
+                                modifier = Modifier.testTag(COMPUTER_RUNTIME_SIGN_IN_OPEN_PAGE_TAG),
+                                variant = if (state.codeEntered) RaftButtonVariant.Default else RaftButtonVariant.Primary,
+                                size = RaftButtonSize.Lg,
+                                // raft-design "Links that leave Raft": one mark, ArrowUpRight (web LeavingRaftMark).
+                                trailingIcon = { RaftComputersIcon(RaftLucideIconName.ArrowUpRight) },
+                            )
+                            ComputerRuntimeSignInCopyLinkButton(
+                                url = url,
+                                size = RaftButtonSize.Lg,
+                                modifier = Modifier.testTag(COMPUTER_RUNTIME_SIGN_IN_COPY_LINK_TAG),
+                            )
+                        }
                     }
                 }
                 state.deviceCode?.let { device ->
@@ -792,6 +803,11 @@ internal fun ComputerRuntimeSignInBody(
                             variant = RaftTextLinkVariant.Strong,
                             style = typography.subhead,
                             leavesRaft = true,
+                        )
+                        ComputerRuntimeSignInCopyLinkButton(
+                            url = device.verificationUri,
+                            size = RaftButtonSize.Md,
+                            modifier = Modifier.testTag(COMPUTER_RUNTIME_SIGN_IN_DEVICE_COPY_LINK_TAG),
                         )
                         ComputerRuntimeAuthCopyableCode(
                             device.userCode,
@@ -816,6 +832,28 @@ internal fun ComputerRuntimeSignInBody(
             }
         }
     }
+}
+
+/** Copies a harness sign-in URL so people can finish OAuth or device-code sign-in on another device. */
+@Composable
+private fun ComputerRuntimeSignInCopyLinkButton(
+    url: String,
+    size: RaftButtonSize,
+    modifier: Modifier = Modifier,
+) {
+    val copy = rememberRaftCopyAction()
+    var copied by remember(url) { mutableStateOf(false) }
+    RaftButton(
+        text = stringResource(if (copied) Res.string.common_copied else Res.string.settings_computers_runtime_auth_copy_link),
+        onClick = {
+            copy(url)
+            copied = true
+        },
+        modifier = modifier,
+        variant = RaftButtonVariant.Default,
+        size = size,
+        leadingIcon = { RaftComputersIcon(if (copied) RaftLucideIconName.Check else RaftLucideIconName.Copy) },
+    )
 }
 
 /** The pasted code (Claude, Antigravity; a Pi provider's code or landing address). Never logged. */
@@ -1543,6 +1581,8 @@ internal const val COMPUTER_RUNTIME_AUTH_PROVIDERS_TAG = "runtime-auth-providers
 internal const val COMPUTER_RUNTIME_AUTH_FAILURE_TAG = "runtime-auth-failure"
 internal const val COMPUTER_RUNTIME_SIGN_IN_DIALOG_TAG = "runtime-sign-in-dialog"
 internal const val COMPUTER_RUNTIME_SIGN_IN_OPEN_PAGE_TAG = "runtime-sign-in-open-page"
+internal const val COMPUTER_RUNTIME_SIGN_IN_COPY_LINK_TAG = "runtime-sign-in-copy-link"
+internal const val COMPUTER_RUNTIME_SIGN_IN_DEVICE_COPY_LINK_TAG = "runtime-sign-in-device-copy-link"
 internal const val COMPUTER_RUNTIME_SIGN_IN_DEVICE_CODE_TAG = "runtime-sign-in-device-code"
 internal const val COMPUTER_RUNTIME_SIGN_IN_CODE_TAG = "runtime-sign-in-code"
 internal const val COMPUTER_RUNTIME_SIGN_IN_ACCOUNT_TAG = "runtime-sign-in-account"
