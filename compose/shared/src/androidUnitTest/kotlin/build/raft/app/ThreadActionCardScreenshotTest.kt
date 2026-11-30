@@ -302,7 +302,7 @@ private fun ThreadQuestionCardsVisualContent(answered: Boolean, ended: Boolean =
             Show(card(ActionCardSpecFixtures.questionCardJson(), 3), viewer = "u-maya")
             Show(card(ActionCardSpecFixtures.questionCardJson(), 3), viewer = "u-ada")
             Show(card(ActionCardSpecFixtures.questionCardJson(options = fiveOptions), 5), viewer = "u-maya")
-            // The same B for someone who isn't asked: the same card, its options disabled, no fold.
+            // The same B for someone who isn't asked: Waiting on Maya in header, stays open, options disabled (#17527).
             if (!answered) Show(card(ActionCardSpecFixtures.questionCardJson(options = fiveOptions), 5), viewer = "u-ada")
             Show(card(ActionCardSpecFixtures.questionCardJson(inline = false), 3).copy(questions = listOf(ThreadActionCardQuestion("single", 6))), viewer = "u-ada")
             // Several questions (the vector's sheet card): "Fixer has 3 questions".

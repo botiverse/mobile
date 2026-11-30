@@ -10,6 +10,7 @@ import androidx.compose.ui.test.performClick
 import build.raft.app.data.AppLocale
 import build.raft.app.data.RAFT_APP_ACTION_CARD_CAPABILITIES
 import build.raft.app.data.ThreadActionCard
+import build.raft.app.data.ThreadActionCardBlockedReason
 import build.raft.app.data.WireActionCardMetadata
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.data.toThreadActionCard
@@ -70,9 +71,10 @@ class ActionCardPreparedRequestUiTest {
     private fun preparedRequestCard(
         state: String = "prepared",
         addresseeUserId: String = deciderId,
-        addresseeHandle: String = "ada_handle",
+        addresseeHandle: String? = "ada_handle",
         withDeclinedResult: Boolean = false,
     ): ThreadActionCard {
+        val handleField = addresseeHandle?.let { """, "handle": "$it"""" }.orEmpty()
         val resultBlock =
             if (withDeclinedResult) {
                 """
@@ -100,7 +102,7 @@ class ActionCardPreparedRequestUiTest {
               "sourceServerId": "srv-1",
               "action": {
                 "type": "request:prepare",
-                "addressee": { "kind": "user", "userId": "$addresseeUserId", "handle": "$addresseeHandle" }
+                "addressee": { "kind": "user", "userId": "$addresseeUserId"$handleField }
               },
               "presentation": {
                 "card": {
@@ -183,11 +185,12 @@ class ActionCardPreparedRequestUiTest {
             onNodeWithText("Start agent", useUnmergedTree = true).assertExists().performClick()
             assertEquals("decide", tappedElement)
             onAllNodesWithText("Open in web", useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithText("Waiting on Ada Lovelace", useUnmergedTree = true).assertCountEquals(0)
             onAllNodesWithText("Waiting for Ada Lovelace to confirm.", useUnmergedTree = true).assertCountEquals(0)
         }
 
     @Test
-    fun otherViewerSeesWaitingForNamedPersonAndNoActionButtonEvenWhenExpanded() =
+    fun otherViewerSeesWaitingOnNamedPersonStaysOpenAndStripsActionButton() =
         runRobolectricComposeUiTest {
             val card = preparedRequestCard()
             val spec = assertNotNull(card.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
@@ -210,10 +213,16 @@ class ActionCardPreparedRequestUiTest {
                     }
                 }
             }
-            onNodeWithText("Waiting for Ada Lovelace to confirm.", useUnmergedTree = true).assertExists()
-            onNodeWithText("View only", useUnmergedTree = true).assertExists()
+            // Header names Ada Lovelace neutrally, card stays open by default, no duplicate subtitle, Decide stripped (#17527).
+            onNodeWithText("Waiting on Ada Lovelace", useUnmergedTree = true).assertExists()
+            onAllNodesWithText("View only", useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithText("Waiting for Ada Lovelace to confirm.", useUnmergedTree = true).assertCountEquals(0)
+            onNodeWithText("@builder", useUnmergedTree = true).assertExists()
             onAllNodesWithText("Start agent", useUnmergedTree = true).assertCountEquals(0)
-            // Expand the folded view-only card: details appear, Decide button remains stripped.
+            // Collapse toggle collapses and re-expands the waiting card.
+            onNodeWithContentDescription("Show or hide details", useUnmergedTree = true).performClick()
+            waitForIdle()
+            onAllNodesWithText("@builder", useUnmergedTree = true).assertCountEquals(0)
             onNodeWithContentDescription("Show or hide details", useUnmergedTree = true).performClick()
             waitForIdle()
             onNodeWithText("@builder", useUnmergedTree = true).assertExists()
@@ -244,7 +253,72 @@ class ActionCardPreparedRequestUiTest {
                     }
                 }
             }
-            onNodeWithText("Waiting for carol to confirm.", useUnmergedTree = true).assertExists()
+            onNodeWithText("Waiting on carol", useUnmergedTree = true).assertExists()
+            onAllNodesWithText("Waiting for carol to confirm.", useUnmergedTree = true).assertCountEquals(0)
+            onNodeWithText("@builder", useUnmergedTree = true).assertExists()
+            onAllNodesWithText("Start agent", useUnmergedTree = true).assertCountEquals(0)
+        }
+
+    @Test
+    fun otherViewerFallsBackToSomeoneWhenAddresseeUnknown() =
+        runRobolectricComposeUiTest {
+            val card = preparedRequestCard(addresseeUserId = "99999999-2222-4333-8444-555555555555", addresseeHandle = null)
+            val spec = assertNotNull(card.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
+            setContent {
+                RaftTheme(appearance = RaftAppearance.Light) {
+                    CompositionLocalProvider(
+                        LocalThreadViewerServerId provides "srv-1",
+                        LocalThreadActionCardNames provides ThreadActionCardNameLookup.None,
+                        LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = otherViewerId),
+                    ) {
+                        ThreadActionCardSpecView(
+                            messageId = "msg-3b",
+                            card = card,
+                            spec = spec,
+                            commitEnabled = true,
+                            typedPending = false,
+                            executedTimeLabel = null,
+                            onAction = {},
+                        )
+                    }
+                }
+            }
+            onNodeWithText("Waiting on Someone", useUnmergedTree = true).assertExists()
+            onNodeWithText("@builder", useUnmergedTree = true).assertExists()
+            onAllNodesWithText("Start agent", useUnmergedTree = true).assertCountEquals(0)
+        }
+
+    @Test
+    fun otherViewerBlockedByHigherPriorityReasonFoldsAsViewOnly() =
+        runRobolectricComposeUiTest {
+            val card = preparedRequestCard()
+            val spec = assertNotNull(card.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
+            setContent {
+                RaftTheme(appearance = RaftAppearance.Light) {
+                    CompositionLocalProvider(
+                        LocalThreadViewerServerId provides "srv-1",
+                        LocalThreadActionCardNames provides names,
+                        LocalThreadActionCardSpecHost provides
+                            ThreadActionCardSpecHost(
+                                viewerUserId = otherViewerId,
+                                evaluateCardAccess = { ThreadActionCardBlockedReason.NotMember("general") },
+                            ),
+                    ) {
+                        ThreadActionCardSpecView(
+                            messageId = "msg-3c",
+                            card = card,
+                            spec = spec,
+                            commitEnabled = true,
+                            typedPending = false,
+                            executedTimeLabel = null,
+                            onAction = {},
+                        )
+                    }
+                }
+            }
+            onNodeWithText("View only", useUnmergedTree = true).assertExists()
+            onAllNodesWithText("Waiting on Ada Lovelace", useUnmergedTree = true).assertCountEquals(0)
+            onAllNodesWithText("@builder", useUnmergedTree = true).assertCountEquals(0)
             onAllNodesWithText("Start agent", useUnmergedTree = true).assertCountEquals(0)
         }
 

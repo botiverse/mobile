@@ -6,7 +6,10 @@ import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.components.RaftButton
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.map
+import build.raft.app.data.QuestionAskActionCardType
 import build.raft.app.data.ThreadActionCard
+import build.raft.app.data.ThreadActionCardBlockedReason
+import build.raft.app.data.isPreparedRequestAction
 import build.raft.app.data.AGENT_CREATE_NAME_CONFUSABLE
 import build.raft.app.data.AGENT_CREATE_NAME_TAKEN
 import build.raft.app.data.runsInApp
@@ -117,19 +120,35 @@ internal fun ThreadActionCardView(
         requesterUserId != null &&
             specHost.viewerUserId != null &&
             requesterUserId.trim().equals(specHost.viewerUserId.trim(), ignoreCase = true)
+    val crossServer = card.sourceServerId != null && viewerServerId != null && card.sourceServerId != viewerServerId
+    val addressedToOther =
+        (card.isPreparedRequestAction && !card.preparedRequestAddressedToViewer(specHost.viewerUserId)) ||
+            (card.type.equals(QuestionAskActionCardType, ignoreCase = true) && !card.questionAsksViewer(specHost.viewerUserId))
+    val waitingOnName =
+        when {
+            effectiveDone || ended -> null
+            hostBlockedReason is ThreadActionCardBlockedReason.PreparedRequestWaiting ->
+                hostBlockedReason.addresseeName?.takeIf { it.isNotBlank() } ?: card.localizedAddresseeName()
+            hostBlockedReason is ThreadActionCardBlockedReason.QuestionWaiting ->
+                hostBlockedReason.addresseeName?.takeIf { it.isNotBlank() } ?: card.localizedAddresseeName()
+            hostBlockedReason != null || crossServer -> null
+            addressedToOther -> card.localizedAddresseeName()
+            else -> null
+        }
     val blockedReason =
         when {
             effectiveDone || ended -> null
+            waitingOnName != null -> null
             hostBlockedReason != null -> hostBlockedReason.localizedActionCardBlockedReason(card)
-            card.sourceServerId != null && viewerServerId != null && card.sourceServerId != viewerServerId ->
+            crossServer ->
                 card.targetServerName?.let { stringResource(Res.string.thread_action_card_blocked_target_server, it) }
                     ?: stringResource(Res.string.thread_action_card_blocked_source_workspace)
             isOwnRequest -> stringResource(Res.string.thread_action_card_blocked_own_request)
             else -> null
         }
-    val viewOnly = !effectiveDone && !ended && (!commitEnabled || blockedReason != null)
-    // Web: a done card, an ended one, and a view-only one that says why, fold by default; a frozen or
-    // reconfirm card stays open (it waits on the reader). A done install card with a safe setup URL
+    val viewOnly = !effectiveDone && !ended && waitingOnName == null && (!commitEnabled || blockedReason != null)
+    // Web: a done card, an ended one, and a view-only one that says why, fold by default; a frozen,
+    // reconfirm, or Waiting on {name} card stays open. A done install card with a safe setup URL
     // stays unfolded so "Continue setup" is immediately visible without expanding.
     val foldsByDefault =
         (effectiveDone && continueSetupUrl == null) ||
@@ -153,7 +172,7 @@ internal fun ThreadActionCardView(
             description =
                 doneLine?.let { line -> { RaftMessageActionCardHeaderDescription(line, check = true) } }
                     ?: endedLine?.takeIf { ended }?.let { line -> { RaftMessageActionCardHeaderDescription(line) } }
-                    ?: blockedReason?.takeIf { foldsByDefault }?.let { reason -> { RaftMessageActionCardHeaderDescription(reason) } },
+                    ?: blockedReason?.takeIf { waitingOnName == null && foldsByDefault }?.let { reason -> { RaftMessageActionCardHeaderDescription(reason) } },
             status =
                 when {
                     effectiveDone -> stringResource(Res.string.common_done)
@@ -164,6 +183,7 @@ internal fun ThreadActionCardView(
                     card.isUnknownState -> stringResource(Res.string.thread_action_card_view_only)
                     card.isFrozen -> stringResource(Res.string.thread_action_card_frozen)
                     card.needsReconfirmation -> stringResource(Res.string.thread_action_card_status_reconfirm)
+                    waitingOnName != null -> stringResource(Res.string.thread_action_card_status_waiting_on, waitingOnName)
                     viewOnly -> stringResource(Res.string.thread_action_card_view_only)
                     else -> null
                 },
@@ -176,7 +196,7 @@ internal fun ThreadActionCardView(
                 },
             expanded = expanded,
             onExpandedChange =
-                if (effectiveDone || ended || card.isFrozen || card.needsReconfirmation || viewOnly) ({ expanded = it }) else null,
+                if (effectiveDone || ended || card.isFrozen || card.needsReconfirmation || waitingOnName != null || viewOnly) ({ expanded = it }) else null,
             toggleLabel = stringResource(Res.string.thread_action_card_toggle_details),
         ) {
             card.actionCardNotice()?.let { notice -> RaftMessageActionCardNotice(notice) }
@@ -218,8 +238,8 @@ internal fun ThreadActionCardView(
                 ThreadActionCardContinueSetup(onClick = { onOpenExternalUrl(continueSetupUrl) })
             }
             // Web shows the button disabled beside the reason; with no reason to give (the
-            // thread is read-only here) the card shows no button.
-            if (!effectiveDone && !ended && commitEnabled) {
+            // thread is read-only here) or while waiting on someone else, the card shows no button.
+            if (!effectiveDone && !ended && commitEnabled && waitingOnName == null) {
                 // A card this app can't run opens on the web instead of showing a dead button.
                 val opensOnWeb = !card.isFrozen && blockedReason == null && !card.runsInApp(feedbackEntryEnabled)
                 RaftMessageActionCardActions(note = blockedReason?.takeUnless { foldsByDefault }) {

@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -196,6 +197,65 @@ class ThreadActionCardQuestionFrameUiTest {
         onNodeWithTag(ACTION_CARD_QUESTION_REASON_TAG).assertTextContains("Before I schedule it.")
         onNodeWithText("For").assertDoesNotExist()
         onNodeWithText("Reason").assertDoesNotExist()
+    }
+
+    @Test
+    fun waitingSlimCardForSomeoneElseShowsWaitingOnHeaderStaysOpenAndShowsOnlyTimeLeft() = runRobolectricComposeUiTest {
+        val card =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "prepared",
+                presentationCardJson = waitingSlimWithReasonJson(),
+                expiresAt = expiresAt,
+                questionAddresseeUserId = meiId,
+                questionAddresseeHandle = "mei",
+                questions = listOf(ThreadActionCardQuestion("multiple", 2)),
+            )
+        renderQuestionCard(card, viewerId = adaId, executedTimeLabel = null)
+
+        // Header shows neutral "Waiting on Mei Lin" and drops redundant "Waiting for Mei Lin" under title (#17527).
+        onNodeWithText("Waiting on Mei Lin").assertExists()
+        onAllNodesWithText("View only").assertCountEquals(0)
+        onNodeWithText("7 days left").assertExists()
+        onAllNodesWithText("Waiting for Mei Lin", substring = true).assertCountEquals(0)
+        // Stays open by default with disabled options and no action button.
+        onNodeWithTag(ACTION_CARD_QUESTION_REASON_TAG).assertTextContains("Before I schedule it.")
+        onNodeWithText("Tue 10:00").assertExists().assertIsNotEnabled()
+        onAllNodesWithText("Answer Question").assertCountEquals(0)
+        // Collapse toggle collapses and re-expands the open waiting card.
+        onNodeWithContentDescription("Show or hide details").performClick()
+        waitForIdle()
+        onNodeWithTag(ACTION_CARD_QUESTION_REASON_TAG).assertDoesNotExist()
+        onNodeWithContentDescription("Show or hide details").performClick()
+        waitForIdle()
+        onNodeWithTag(ACTION_CARD_QUESTION_REASON_TAG).assertTextContains("Before I schedule it.")
+    }
+
+    @Test
+    fun waitingSlimCardBlockedByNotMemberFoldsAsViewOnly() = runRobolectricComposeUiTest {
+        val card =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "prepared",
+                presentationCardJson = waitingSlimWithReasonJson(),
+                expiresAt = expiresAt,
+                questionAddresseeUserId = meiId,
+                questionAddresseeHandle = "mei",
+                questions = listOf(ThreadActionCardQuestion("multiple", 2)),
+            )
+        renderQuestionCard(
+            card,
+            viewerId = adaId,
+            executedTimeLabel = null,
+            blockedReason = ThreadActionCardBlockedReason.NotMember("general"),
+        )
+
+        onNodeWithText("View only").assertExists()
+        onAllNodesWithText("Waiting on Mei Lin").assertCountEquals(0)
+        onNodeWithTag(ACTION_CARD_QUESTION_REASON_TAG).assertDoesNotExist()
+        onNodeWithContentDescription("Show or hide details").performClick()
+        waitForIdle()
+        onNodeWithTag(ACTION_CARD_QUESTION_REASON_TAG).assertTextContains("Before I schedule it.")
     }
 
     @Test
