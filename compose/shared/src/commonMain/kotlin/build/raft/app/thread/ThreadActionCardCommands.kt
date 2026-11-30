@@ -585,6 +585,34 @@ internal class ThreadActionCardCommands(
         }
     }
 
+    suspend fun markChannelCreateActionCardExecuted(
+        messageId: String,
+        card: ThreadActionCard,
+        channel: HomeChannelRow,
+        fallbackName: String = card.name,
+    ): DataResult<ThreadActionCard> {
+        if (!card.type.equals("channel:create", ignoreCase = true)) {
+            return DataResult.Error(ScreenError(code = "action_card_unsupported", retryable = false))
+        }
+        val actionsApi =
+            actionCardsApiClient
+                ?: return DataResult.Error(ScreenError(code = "action_card_actions_api_missing", retryable = false))
+        val createdChannelId = channel.channelId.value.takeIf { it.isNotBlank() } ?: channel.threadId.value
+        val createdChannelName = channel.name.takeIf { it.isNotBlank() } ?: fallbackName.trim()
+        val executedCard = card.withExecutedChannel(id = createdChannelId, name = createdChannelName)
+        return markThreadActionCardExecuted(
+            actionsApi = actionsApi,
+            messageId = messageId,
+            body =
+                buildMarkChannelActionExecutedBody(
+                    channelId = createdChannelId,
+                    channelName = createdChannelName,
+                    expectedConfirmationVersion = card.confirmationVersion,
+                ),
+            executedCard = executedCard,
+        ).also(::noteActionCardApproved)
+    }
+
     suspend fun commitChannelCreateActionCardFromDialog(
         messageId: String,
         card: ThreadActionCard,
@@ -605,49 +633,38 @@ internal class ThreadActionCardCommands(
         val repository =
             channelRepository
                 ?: return DataResult.Error(ScreenError(code = "action_card_channel_repository_missing", retryable = false))
-        val actionsApi =
-            actionCardsApiClient
-                ?: return DataResult.Error(ScreenError(code = "action_card_actions_api_missing", retryable = false))
-        val result =
-            when (
-                val created =
-                    repository.createChannel(
-                        CreateChannelRequest(
-                            name = channelName,
-                            description = description?.trim()?.takeIf { it.isNotBlank() },
-                            visibility = visibility.trim().takeIf { it.isNotBlank() } ?: "public",
-                            agentMemberIds = agentMemberIds.cleanActionCardIds(),
-                            userMemberIds = userMemberIds.cleanActionCardIds(),
-                            actionCardMessageId = messageId,
-                            actionCardConfirmationVersion = card.confirmationVersion,
-                        )
+        if (actionCardsApiClient == null) {
+            return DataResult.Error(ScreenError(code = "action_card_actions_api_missing", retryable = false))
+        }
+        return when (
+            val created =
+                repository.createChannel(
+                    CreateChannelRequest(
+                        name = channelName,
+                        description = description?.trim()?.takeIf { it.isNotBlank() },
+                        visibility = visibility.trim().takeIf { it.isNotBlank() } ?: "public",
+                        agentMemberIds = agentMemberIds.cleanActionCardIds(),
+                        userMemberIds = userMemberIds.cleanActionCardIds(),
+                        actionCardMessageId = messageId,
+                        actionCardConfirmationVersion = card.confirmationVersion,
                     )
-            ) {
-                is DataResult.Content -> {
-                    val channel = created.data.channel
-                    onChannelCreated(channel)
-                    val createdChannelId = channel.channelId?.value ?: channel.threadId.value
-                    val createdChannelName = channel.name.takeIf { it.isNotBlank() } ?: channelName
-                    val executedCard = card.withExecutedChannel(id = createdChannelId, name = createdChannelName)
-                    markThreadActionCardExecuted(
-                        actionsApi = actionsApi,
-                        messageId = messageId,
-                        body =
-                            buildMarkChannelActionExecutedBody(
-                                channelId = createdChannelId,
-                                channelName = createdChannelName,
-                                expectedConfirmationVersion = card.confirmationVersion
-                            ),
-                        executedCard = executedCard
-                    )
-                }
-                is DataResult.Empty ->
-                    DataResult.Error(ScreenError(code = "channel_create_empty", retryable = true))
-                is DataResult.Error -> created
-                is DataResult.NoPermission -> created
+                )
+        ) {
+            is DataResult.Content -> {
+                val channel = created.data.channel
+                onChannelCreated(channel)
+                markChannelCreateActionCardExecuted(
+                    messageId = messageId,
+                    card = card,
+                    channel = channel,
+                    fallbackName = channelName,
+                )
             }
-        noteActionCardApproved(result)
-        return result
+            is DataResult.Empty ->
+                DataResult.Error(ScreenError(code = "channel_create_empty", retryable = true))
+            is DataResult.Error -> created
+            is DataResult.NoPermission -> created
+        }
     }
 
     suspend fun commitChannelAddMembersActionCardFromDialog(
