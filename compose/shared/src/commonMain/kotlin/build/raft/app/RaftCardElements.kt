@@ -21,7 +21,9 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import build.raft.app.markdown.RAFT_RICHTEXT_INLINE_CHIP_FONT_SIZE_EM
 import build.raft.app.markdown.RaftRichTextChromeKind
 import build.raft.app.markdown.raftInlineDecorations
@@ -916,6 +918,7 @@ internal fun RaftCardRichText(
     }
     val inlineContent = remember(text) { raftInlineGapInlineContent(text.raftMarkdownInlineContentIds()) }
     val readable = remember(text) { text.raftTextWithoutInlineGaps() }
+    val lineStyle = style.withRaftCardChipLineHeight(chips = decorations.boxes.isNotEmpty(), bodyLineHeight = RaftTheme.typography.body.lineHeight)
     var layout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
     RaftText(
         text = text,
@@ -923,7 +926,7 @@ internal fun RaftCardRichText(
             modifier
                 .semantics { this.text = AnnotatedString(readable) }
                 .raftInlineDecorations(decorations) { layout },
-        style = style,
+        style = lineStyle,
         color = color,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
@@ -931,6 +934,23 @@ internal fun RaftCardRichText(
         onTextLayout = { layout = it },
     )
 }
+
+/**
+ * A line holding a reference chip is as tall as the chip: raft-ui's inline chip is `inline-flex`
+ * with the body line less 2px as its line height (lib/inline-chip.ts), on the baseline, so in a
+ * card's `text-callout` line (14/20 on a phone, under a 16/24 body) the 22px chip makes the line
+ * 22. Here the chip is painted behind the text and never grows its line, so text with a chip takes
+ * the taller line height. Only where the chip is taller than the line (not on a desktop's 14/22
+ * callout, whose chip is 20); a chip text that wraps grows its other lines too (the web's stay).
+ */
+internal fun TextStyle.withRaftCardChipLineHeight(chips: Boolean, bodyLineHeight: TextUnit): TextStyle {
+    if (!chips || !lineHeight.isSp || !bodyLineHeight.isSp) return this
+    val chipLine = bodyLineHeight.value - RaftCardChipLineInsetSp
+    return if (chipLine > lineHeight.value) copy(lineHeight = chipLine.sp) else this
+}
+
+// raft-ui inline chip: `leading-[calc(var(--text-body--line-height)-2px)]`.
+private const val RaftCardChipLineInsetSp = 2f
 
 /** The header icon the frame paints (web `SPEC_ICONS`); none draws the default (zap). */
 internal fun actionCardIconName(icon: ActionCardSpecIcon?): RaftLucideIconName? =
