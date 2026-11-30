@@ -121,9 +121,20 @@ internal data class RaftActionCardFrameState(
     val statusLabelOverride: String? = null,
     /** Overrides the header status tone alongside [statusLabelOverride]. */
     val statusToneOverride: RaftMessageActionCardStatusTone? = null,
+    /** Overrides the header title (e.g. non-addressee title on an MCP account-request card). */
+    val titleOverride: String? = null,
+    /** Suppresses the folded `→ result` arrow suffix when the card's status already says Answered. */
+    val hideFoldedResult: Boolean = false,
     /** Keeps an executed card unfolded by default (e.g. a running `agent:migrate_batch` card). */
     val keepUnfolded: Boolean = false,
 )
+
+/** Overrides the header description slot of [RaftActionCardView] (`None` hides it completely). */
+internal sealed interface RaftActionCardDescriptionOverride {
+    data object None : RaftActionCardDescriptionOverride
+
+    data class Custom(val content: @Composable () -> Unit) : RaftActionCardDescriptionOverride
+}
 
 /**
  * A question card's slim frame (B, raft-design `questions.md` Shape B + `cards-in-messages.md`,
@@ -226,6 +237,8 @@ internal fun RaftActionCardView(
     slim: RaftActionCardSlim? = null,
     /** Trailing control at the end of the header: a question card's answerer close `×` / "Closed · Undo". */
     headerTrailing: (@Composable () -> Unit)? = null,
+    /** Overrides the header description line (`None` clears it; null uses the default frame line). */
+    descriptionOverride: RaftActionCardDescriptionOverride? = null,
 ) {
     val executed = state.status == RaftActionCardStatus.Executed
     val ended = state.status.ended
@@ -253,9 +266,9 @@ internal fun RaftActionCardView(
     val context = context(inSpecOfExecutedCard = executed)
     val cardTitle = actionCardMsgPlainMentions(card.title, context)
     val slimDescription = slim?.description?.takeIf { !executed && !ended && it.isNotBlank() }
-    val title = slim?.title?.takeIf { it.isNotBlank() } ?: cardTitle
+    val title = state.titleOverride?.takeIf { it.isNotBlank() } ?: slim?.title?.takeIf { it.isNotBlank() } ?: cardTitle
     val foldedResult =
-        if ((executed || ended) && slim == null) card.result?.let { result -> actionCardFoldedResult(result, cardTitle, context) } else null
+        if ((executed || ended) && slim == null && !state.hideFoldedResult) card.result?.let { result -> actionCardFoldedResult(result, cardTitle, context) } else null
     RaftDesignSystemTheme {
         val iconColor = raftArgbHex(RaftTheme.colors.foregroundMuted)
         val statusText =
@@ -287,6 +300,8 @@ internal fun RaftActionCardView(
                 },
             description =
                 when {
+                    descriptionOverride is RaftActionCardDescriptionOverride.None -> null
+                    descriptionOverride is RaftActionCardDescriptionOverride.Custom -> descriptionOverride.content
                     questionRecord != null ->
                         if (expanded) {
                             slim?.executedTimeLabel?.takeIf { it.isNotBlank() }?.let { time ->

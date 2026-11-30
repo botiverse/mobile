@@ -319,6 +319,7 @@ internal fun rememberThreadRouteActionCards(
             evaluateCardAccess,
             mcpPersonalAccountsEnabled,
             mcpConnectCardHost,
+            coroutineScope,
             channelActionDialogStates,
             bridge,
         ) {
@@ -352,6 +353,8 @@ internal fun rememberThreadRouteActionCards(
                 evaluateCardAccess = evaluateCardAccess,
                 mcpPersonalAccountsEnabled = mcpPersonalAccountsEnabled,
                 mcpConnectCardHost = mcpConnectCardHost,
+                coroutineScope = coroutineScope,
+                onShowToast = { message -> bridge.toast(message) },
                 onOpenMigrateAgentBatch = { messageId, card ->
                     channelActionDialogStates.migrateAgentBatch.value =
                         ThreadMigrateAgentBatchActionDialogState(

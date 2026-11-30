@@ -908,6 +908,8 @@ private fun sanitizeWireActionCardPresentation(obj: JsonObject): JsonObject =
     // keys with different JSON shapes (e.g. `channel: { id, name }`, `agents: [{ id }]`) never
     // collapses a valid `action-card.v1` card down to plain-text fallback.
     val type = actionObject.actionCardStringOrNull("type") ?: return null
+    val addressee = actionObject.questionAddressee()
+    val isMcpAccountRequest = type.equals(ConnectMcpActionCardType, ignoreCase = true) && addressee.first != null
     return ThreadActionCard(
         type = type,
         state = meta.state.ifBlank { "prepared" },
@@ -972,13 +974,20 @@ private fun sanitizeWireActionCardPresentation(obj: JsonObject): JsonObject =
         confirmationVersion = meta.confirmationVersion,
         presentationCardJson = meta.presentation?.card?.takeIf { parseActionCardSpec(it) != null }?.toString(),
         // Top level beside `state`; else the action's own deadline (a question card from an older
-        // server, a card stored expired that keeps it there: web useExpiredCardLine).
-        expiresAt = meta.expiresAt?.takeIf { it.isNotBlank() } ?: actionObject.actionCardStringOrNull("expiresAt"),
+        // server, a card stored expired that keeps it there: web useExpiredCardLine). An addressed
+        // MCP account-request card keeps its 24h deadline in `action.expiresAt` even when the
+        // envelope carries a 30-day deadline or after execution (controls the 24h stop-asking window).
+        expiresAt =
+            if (isMcpAccountRequest) {
+                actionObject.actionCardStringOrNull("expiresAt") ?: meta.expiresAt?.takeIf { it.isNotBlank() }
+            } else {
+                meta.expiresAt?.takeIf { it.isNotBlank() } ?: actionObject.actionCardStringOrNull("expiresAt")
+            },
         requesterUserId = meta.requesterUserId?.takeIf { it.isNotBlank() },
         requesterAgentId = meta.requesterAgentId?.takeIf { it.isNotBlank() },
-        questionAddresseeUserId = actionObject.questionAddressee().first,
-        questionAddresseeHandle = actionObject.questionAddressee().second,
-        questionAsksAnyone = actionObject.questionAddressee().third,
+        questionAddresseeUserId = addressee.first,
+        questionAddresseeHandle = addressee.second,
+        questionAsksAnyone = addressee.third,
         questions = actionObject.questionShapes(),
         questionHasPages = actionObject["pages"].let { it != null && it !is JsonNull },
         questionExpiresInMinutes = (actionObject["expiresInMinutes"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull()?.toInt()?.takeIf { it > 0 },
@@ -1508,6 +1517,21 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
 @RaftCoreInternalApi const val ConnectMcpActionCardType = "integration:connect_mcp"
 
 @RaftCoreInternalApi fun ThreadActionCard.isConnectMcpAction(): Boolean = type.equals(ConnectMcpActionCardType, ignoreCase = true)
+
+/**
+ * Addressed `integration:connect_mcp` card asking one specific member for their own personal
+ * account (`action.addressee: { kind: "user", userId }`, `slock#17647` / `#17657`, `#wg-apps-ux:#46`).
+ */
+@RaftCoreInternalApi val ThreadActionCard.isMcpAccountRequestAction: Boolean
+    get() = isConnectMcpAction() && !questionAddresseeUserId.isNullOrBlank()
+
+/** Whether [this] addressed MCP account-request card asks [viewerUserId] specifically. */
+@RaftCoreInternalApi fun ThreadActionCard.mcpAccountRequestAsksViewer(viewerUserId: String?): Boolean {
+    if (!isMcpAccountRequestAction) return false
+    val addressee = questionAddresseeUserId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val viewer = viewerUserId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    return addressee.equals(viewer, ignoreCase = true)
+}
 
 /**
  * `integration:install_marketplace_app` (web `InstallAppCardDialog`, audit V-85): installing
