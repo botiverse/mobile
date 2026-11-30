@@ -1,6 +1,5 @@
 package build.raft.app
 
-import build.raft.app.core.raftSha256Hex
 import build.raft.app.data.DataResult
 import build.raft.app.data.MarketplaceInstallRecord
 import build.raft.app.data.ScreenError

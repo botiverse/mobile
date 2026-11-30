@@ -1,7 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
-import build.raft.app.core.raftSha256Hex
+import build.raft.app.raftSha256Hex
 import build.raft.app.model.ServerId
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized

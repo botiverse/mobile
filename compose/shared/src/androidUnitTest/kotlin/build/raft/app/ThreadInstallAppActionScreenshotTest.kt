@@ -20,7 +20,6 @@ import build.raft.app.compat.pager.PageData
 import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
-import build.raft.app.core.raftSha256Hex
 import build.raft.app.data.MarketplaceInstallRecord
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.thread.LocalThreadActionCardNames

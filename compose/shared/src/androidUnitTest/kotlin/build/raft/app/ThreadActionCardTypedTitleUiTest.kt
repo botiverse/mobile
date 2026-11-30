@@ -13,7 +13,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import build.raft.app.components.RaftDesignSystemTheme
-import build.raft.app.core.raftSha256Hex
 import build.raft.app.data.AppLocale
 import build.raft.app.data.MarketplaceInstallRecord
 import build.raft.app.data.ThreadActionCard
