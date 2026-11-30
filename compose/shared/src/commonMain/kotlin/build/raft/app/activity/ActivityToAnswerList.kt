@@ -382,9 +382,10 @@ internal fun ActivityToAnswerList(
         }
         return
     }
-    val dayGroups = remember(state.items, timeContext) { groupItemsByActivityDay(state.items, timeContext) { it.createdAt } }
-    val nowEpochMillis = remember(timeContext?.nowEpochMillis, state.items) {
-        timeContext?.nowEpochMillis ?: Clock.System.now().toEpochMilliseconds()
+    val dayTimeContext = currentRaftDateTimeContext(timeContext)
+    val dayGroups = remember(state.items, dayTimeContext) { groupItemsByActivityDay(state.items, dayTimeContext) { it.createdAt } }
+    val nowEpochMillis = remember(timeContext?.nowEpochMillis, dayTimeContext?.nowEpochMillis, state.items) {
+        timeContext?.nowEpochMillis ?: dayTimeContext?.nowEpochMillis ?: Clock.System.now().toEpochMilliseconds()
     }
     val displayLocale = rememberActionCardDisplayLocale()
     val listBackground = RaftColor.SurfaceWhite
@@ -490,7 +491,8 @@ internal fun ActivityToAnswerRow(
         } else {
             item.text.orEmpty()
         }
-    val rowTime = remember(item.createdAt, timeContext) { activityRowTime(item.createdAt, timeContext) }
+    val liveTimeContext = currentRaftTimeContext(timeContext)
+    val rowTime = remember(item.createdAt, liveTimeContext) { activityRowTime(item.createdAt, liveTimeContext) }
     val timeWords = rowTime?.words()
     val accessibleName =
         listOfNotNull(
@@ -582,13 +584,29 @@ internal fun ActivityToAnswerRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (rowTime != null && rowTime.shown(RaftTheme.pointerInput, pointerHovering = pointerHovering)) {
+                    if (rowTime != null) {
+                        if (rowTime.shown(RaftTheme.pointerInput, pointerHovering = pointerHovering)) {
+                            Spacer(Modifier.width(8.dp))
+                            RaftText(
+                                text = rowTime.shownLabel(),
+                                modifier = Modifier.testTag("to-answer-time"),
+                                style = typography.monoMeta.copy(fontFeatureSettings = "tnum"),
+                                color = colors.foregroundHint,
+                                maxLines = 1,
+                            )
+                        }
+                    } else if (item.createdAt.isNotBlank()) {
                         Spacer(Modifier.width(8.dp))
-                        RaftText(
-                            text = rowTime.shownLabel(),
-                            style = typography.caption,
+                        RaftRelativeTimestampText(
+                            value = item.createdAt,
+                            timeContext = liveTimeContext ?: timeContext,
+                            style = typography.monoMeta.copy(fontFeatureSettings = "tnum"),
                             color = colors.foregroundHint,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            clampFuture = true,
+                            toggleEnabled = false,
+                            modifier = Modifier.testTag("to-answer-time"),
                         )
                     }
                 }
