@@ -255,7 +255,7 @@ class ActionCardPreparedRequestUiTest {
                     }
                 }
             }
-            onNodeWithText("Waiting on carol", useUnmergedTree = true).assertExists()
+            onNodeWithText("Waiting on carol to answer", useUnmergedTree = true).assertExists()
             onAllNodesWithText("Waiting for carol to confirm.", useUnmergedTree = true).assertCountEquals(0)
             onNodeWithText("@builder", useUnmergedTree = true).assertExists()
             onAllNodesWithText("Start agent", useUnmergedTree = true).assertCountEquals(0)
