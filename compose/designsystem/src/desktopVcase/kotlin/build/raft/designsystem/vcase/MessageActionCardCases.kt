@@ -74,9 +74,9 @@ fun MessageActionCardStates() {
  * 390dp phone column: the header's status is the short "Waiting", so a long title keeps its width;
  * "Waiting on {name} to answer" is the last row, where the buttons would be, from the content's
  * start edge, the name bold and whole (raft-design #1542). The words around the name wrap whole,
- * as web's `keep-all` (slock #17680, #proj-raft-ui:#339): in Chinese at the phone's 358dp card a
- * long name pushes "回答" to the next line together, never "回" | "答"; a name with no spaces at
- * all still wraps inside the card.
+ * as web's `keep-all` (slock #17680, #proj-raft-ui:#339), while a name with no spaces at all still
+ * wraps inside the card. The Chinese row ("回答" moving to the next line together) is the app's
+ * `thread.action-card.waiting-on-other.zh` golden: desktop CI draws no CJK font.
  */
 @VCase("ds.message-action-card.waiting-on")
 @Composable
@@ -94,12 +94,6 @@ fun MessageActionCardWaitingOn() {
             "qa52-c wants to use WA member's Notion account for the integration review",
             "Maximilian_Alexander_Hohenzollern_Wittelsbach_von_Bayern_und_Pfalz",
         )
-        Caption("Chinese at the phone's 358dp card: 回答 moves to the next line whole")
-        Column(Modifier.width(358.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            WaitingCard("qa52-c 想用 WA member 的 Notion 账号做季度集成评审", "Maximilian Alexander Hohenzollern-Wittelsbach", Chinese)
-            WaitingCard("qa52-c 想用 WA member 的 Notion 账号做季度集成评审", "Maximilian_Alexander_Hohenzollern_Wittelsbach_von_Bayern", Chinese)
-            WaitingCard("qa52-c 想用 WA member 的 Notion 账号做季度集成评审", "马克西米利安亚历山大霍亨索伦维特尔斯巴赫冯巴伐利亚和普法尔茨选帝侯家族第三十七代继承人", Chinese)
-        }
         Caption("Folded: the header's word alone")
         RaftMessageActionCard(
             title = "qa52-c wants to use WA member's Notion account for the integration review",
@@ -116,38 +110,30 @@ fun MessageActionCardWaitingOn() {
 }
 
 @Composable
-private fun WaitingCard(title: String, name: String, words: WaitingWords = English) {
+private fun WaitingCard(title: String, name: String) {
     RaftMessageActionCard(
         title = title,
         icon = { RaftGlyphIcon(RaftGlyph.Lock, size = RaftMessageActionCardDefaults.HeaderGlyphSize) },
-        status = words.status,
+        status = "Waiting",
         expanded = true,
         onExpandedChange = {},
         toggleLabel = "Show or hide details",
-        waitingOn = waitingOn(name, words),
+        waitingOn = waitingOn(name),
     ) {
         WaitingProperties()
     }
 }
 
 /**
- * The app's words around the name (`action_card_question_waiting_for_answer`), as the app's
- * `waitingOnWords` hands them over: no-break spaces inside, a word joiner (U+2060) between CJK
- * letters, the spaces beside the name breakable.
+ * "Waiting on **{name}** to answer", the name as web's `MessageReferenceText variant="secondary"`;
+ * the words around it as the app's `waitingOnWords` hands them over, no-break spaces inside.
  */
-private class WaitingWords(val status: String, val before: String, val after: String)
-
-private val English = WaitingWords("Waiting", "Waiting\u00A0on ", " to\u00A0answer")
-
-private val Chinese = WaitingWords("等待中", "等 ", " 回\u2060答")
-
-/** "Waiting on **{name}** to answer", the name as web's `MessageReferenceText variant="secondary"`. */
 @Composable
-private fun waitingOn(name: String, words: WaitingWords = English): AnnotatedString =
+private fun waitingOn(name: String): AnnotatedString =
     buildAnnotatedString {
-        append(words.before)
+        append("Waiting\u00A0on ")
         withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = RaftTheme.colors.foreground)) { append(name) }
-        append(words.after)
+        append(" to\u00A0answer")
     }
 
 @Composable
