@@ -495,11 +495,11 @@ class MembersAgentGrantAccessUiTest {
         onNodeWithTag(MembersAgentGrantAccessConfirmTag).performScrollTo().assertIsEnabled().performClick()
         waitForIdle()
 
-        assertEquals(
+        assertEquals<List<Pair<String, List<McpAgentAccountStep>>>>(
             listOf(
-                "mcp-oauth" to listOf(McpAgentAccountStep.Assignment(includeConnectionId = true, connectionId = "c-pin", enabled = true)),
-                "mcp-noconn" to listOf(McpAgentAccountStep.Assignment(includeConnectionId = true, connectionId = null, enabled = true)),
-                "mcp-open" to listOf(McpAgentAccountStep.Assignment(includeConnectionId = false, connectionId = null, enabled = true)),
+                "mcp-oauth" to listOf<McpAgentAccountStep>(McpAgentAccountStep.Assignment(includeConnectionId = true, connectionId = "c-pin", enabled = true)),
+                "mcp-noconn" to listOf<McpAgentAccountStep>(McpAgentAccountStep.Assignment(includeConnectionId = true, connectionId = null, enabled = true)),
+                "mcp-open" to listOf<McpAgentAccountStep>(McpAgentAccountStep.Assignment(includeConnectionId = false, connectionId = null, enabled = true)),
             ),
             mcpHost.stepCalls,
         )
