@@ -378,6 +378,8 @@ internal fun StandaloneSettingsWebViewSpec.withSettingsSearchAnchor(anchor: Sett
 internal data class StandaloneSettingsWebViewSpec(
     val surface: SettingsWebViewSurface,
     val headerFollowsDocumentTitle: Boolean = false,
+    val resolveDocumentTitle: (String) -> SettingsWebViewDocumentTitleResolution =
+        ::defaultSettingsWebViewDocumentTitleResolver,
     /**
      * When false, the native host admits only the original document URL (same
      * scheme/host/port/path/query); in-page history remains available.
@@ -432,6 +434,7 @@ internal fun StandaloneSettingsWebViewPage(
         title = title,
         iconName = iconName,
         headerFollowsDocumentTitle = spec.headerFollowsDocumentTitle,
+        resolveDocumentTitle = spec.resolveDocumentTitle,
         webViewController = controller,
         trailingContent = trailingContent,
         nativeActions = nativeActions,
@@ -459,6 +462,8 @@ internal fun SettingsWebViewPageScaffold(
     title: String,
     iconName: RaftLucideIconName,
     headerFollowsDocumentTitle: Boolean = false,
+    resolveDocumentTitle: (String) -> SettingsWebViewDocumentTitleResolution =
+        ::defaultSettingsWebViewDocumentTitleResolver,
     webViewController: RaftWebViewController = rememberRaftWebViewController(),
     trailingContent: (@Composable BoxScope.() -> Unit)? = null,
     nativeActions: List<RaftNativeNavBarAction> = emptyList(),
@@ -544,6 +549,7 @@ internal fun SettingsWebViewPageScaffold(
                                 owner = update.owner,
                                 candidate = nextState.title,
                                 navigationIsLoading = nextState.isLoading,
+                                resolveTitle = resolveDocumentTitle,
                             )
                     }
                 }
@@ -551,6 +557,27 @@ internal fun SettingsWebViewPageScaffold(
                 SettingsWebViewLoadingPlaceholder()
             }
         }
+    }
+}
+
+/** How a Settings WebView maps an observed `document.title` onto the native top bar. */
+internal sealed interface SettingsWebViewDocumentTitleResolution {
+    /** Commit [title] as the native top bar title. */
+    data class Accept(val title: String) : SettingsWebViewDocumentTitleResolution
+
+    /** Clear any committed document title so the native top bar returns to its localized fallback. */
+    data object ResetToFallback : SettingsWebViewDocumentTitleResolution
+
+    /** Ignore transient or unusable titles (blank strings, raw URLs before `<title>` parses). */
+    data object Ignore : SettingsWebViewDocumentTitleResolution
+}
+
+internal fun defaultSettingsWebViewDocumentTitleResolver(candidate: String): SettingsWebViewDocumentTitleResolution {
+    val normalized = candidate.trim()
+    return if (normalized.isEmpty()) {
+        SettingsWebViewDocumentTitleResolution.Ignore
+    } else {
+        SettingsWebViewDocumentTitleResolution.Accept(normalized)
     }
 }
 
@@ -562,24 +589,42 @@ internal fun SettingsWebViewPageScaffold(
 internal data class SettingsWebViewHeaderTitleState(
     val documentTitle: String? = null,
     val pendingTitle: String? = null,
+    val pendingResetToFallback: Boolean = false,
     val activeOwner: Long? = null,
 ) {
     fun accept(
         candidate: String,
         navigationIsLoading: Boolean = false,
         owner: Long = 0L,
+        resolveTitle: (String) -> SettingsWebViewDocumentTitleResolution =
+            ::defaultSettingsWebViewDocumentTitleResolver,
     ): SettingsWebViewHeaderTitleState {
         val ownedState =
-            if (activeOwner == owner) this else copy(pendingTitle = null, activeOwner = owner)
-        val normalized = candidate.trim().takeIf { it.isNotEmpty() }
+            if (activeOwner == owner) this else copy(pendingTitle = null, pendingResetToFallback = false, activeOwner = owner)
+        val resolved = resolveTitle(candidate)
         if (navigationIsLoading) {
-            return normalized?.let { ownedState.copy(pendingTitle = it) } ?: ownedState
+            return when (resolved) {
+                is SettingsWebViewDocumentTitleResolution.Accept ->
+                    ownedState.copy(pendingTitle = resolved.title, pendingResetToFallback = false)
+                SettingsWebViewDocumentTitleResolution.ResetToFallback ->
+                    ownedState.copy(pendingTitle = null, pendingResetToFallback = true)
+                SettingsWebViewDocumentTitleResolution.Ignore -> ownedState
+            }
         }
-        val committedTitle = normalized ?: ownedState.pendingTitle
-        return ownedState.copy(
-            documentTitle = committedTitle ?: ownedState.documentTitle,
-            pendingTitle = null,
-        )
+        return when (resolved) {
+            is SettingsWebViewDocumentTitleResolution.Accept ->
+                ownedState.copy(documentTitle = resolved.title, pendingTitle = null, pendingResetToFallback = false)
+            SettingsWebViewDocumentTitleResolution.ResetToFallback ->
+                ownedState.copy(documentTitle = null, pendingTitle = null, pendingResetToFallback = false)
+            SettingsWebViewDocumentTitleResolution.Ignore ->
+                when {
+                    ownedState.pendingTitle != null ->
+                        ownedState.copy(documentTitle = ownedState.pendingTitle, pendingTitle = null, pendingResetToFallback = false)
+                    ownedState.pendingResetToFallback ->
+                        ownedState.copy(documentTitle = null, pendingTitle = null, pendingResetToFallback = false)
+                    else -> ownedState
+                }
+        }
     }
 
     fun displayTitle(fallbackTitle: String): String =
