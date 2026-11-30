@@ -5,10 +5,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -268,6 +271,7 @@ class MembersAgentMcpAppsUiTest {
                 ),
             )
 
+        val store = revokeStore()
         setContent {
             RaftTheme(appearance = RaftAppearance.Light) {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
@@ -278,7 +282,7 @@ class MembersAgentMcpAppsUiTest {
                         onOpenUrl = { openedUrls += it },
                         appEventsLoader = null,
                         appEventLoader = null,
-                        appAccess = MembersAgentAppAccessBinding(store = revokeStore(), canManage = { true }, mcpApps = host),
+                        appAccess = MembersAgentAppAccessBinding(store = store, canManage = { true }, mcpApps = host),
                     )
                 }
             }
@@ -316,7 +320,10 @@ class MembersAgentMcpAppsUiTest {
 
         // Explicit account=null + expired: "No account it can use" + "Sign-in expired" attention badge.
         onNodeWithTag(membersAgentAppAccountTag("mcp-expired")).performScrollTo().assertTextContains("No account it can use")
-        onNodeWithTag(membersAgentAppAttentionTag("mcp-expired")).performScrollTo().assertTextContains("Sign-in expired")
+        onNodeWithTag(membersAgentAppAttentionTag("mcp-expired"))
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assert(hasAnyDescendant(hasText("Sign-in expired")))
 
         // Legacy server (account absent): legacy default line, no caption line, no badge.
         onNodeWithTag(membersAgentAppAccountTag("mcp-legacy")).performScrollTo().assertTextContains("Uses the server default · Team Jira")
@@ -426,7 +433,9 @@ class MembersAgentMcpAppsUiTest {
         onNodeWithTag(MembersAgentMcpRevokeConfirmTag).performClick()
         waitForIdle()
         assertEquals(1, host.enabledCalls.size)
-        onNodeWithTag(MembersAgentMcpRevokeErrorTag).assertTextContains("The server is busy.")
+        onNodeWithTag(MembersAgentMcpRevokeErrorTag)
+            .assertIsDisplayed()
+            .assert(hasAnyDescendant(hasText("The server is busy.", substring = true)))
         onNodeWithText("Revoke Notion from Penny?").assertIsDisplayed()
 
         // Retry succeeds -> dismisses dialog, removes row, never shows Undo toast.
