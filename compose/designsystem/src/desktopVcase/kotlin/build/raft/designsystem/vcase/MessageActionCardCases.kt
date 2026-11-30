@@ -77,12 +77,12 @@ fun MessageActionCardWaitingOn() {
         WaitingCard("Use Martin's Notion account", "Martin")
         Caption("Long title, long name")
         WaitingCard(
-            "qa52-c wants to use WA member's Notion account for the quarterly integration review",
+            "qa52-c wants to use WA member's Notion account for the integration review",
             "Maximilian Alexander Hohenzollern-Wittelsbach",
         )
         Caption("Folded: the header's word alone")
         RaftMessageActionCard(
-            title = "qa52-c wants to use WA member's Notion account for the quarterly integration review",
+            title = "qa52-c wants to use WA member's Notion account for the integration review",
             icon = { RaftGlyphIcon(RaftGlyph.Lock, size = RaftMessageActionCardDefaults.HeaderGlyphSize) },
             status = "Waiting",
             expanded = false,

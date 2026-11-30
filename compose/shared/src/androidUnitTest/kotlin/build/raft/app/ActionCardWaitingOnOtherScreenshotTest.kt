@@ -93,7 +93,7 @@ private val SHORT_CARD = waitingCardJson("Use Martin's Notion account", "使用 
 
 private val LONG_CARD =
     waitingCardJson(
-        "qa52-c wants to use WA member's Notion account for the quarterly integration review",
+        "qa52-c wants to use WA member's Notion account for the integration review",
         "qa52-c 想用 WA member 的 Notion 账号做季度集成评审",
         "WA member's Notion",
     )
