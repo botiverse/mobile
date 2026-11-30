@@ -41,6 +41,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import build.raft.app.ACTION_CARD_QUESTION_ANSWER_LINE_KEYS
+import build.raft.app.AgentStatusRowActionButton
 import build.raft.app.RAFT_LINK_SLOT
 import build.raft.app.RaftCardTree
 import build.raft.app.RaftCardTreeContext
@@ -204,17 +205,16 @@ internal fun ActionCardQuestionCloseControl(
         Row(
             modifier = modifier.testTag(ACTION_CARD_QUESTION_CLOSE_UNDO_ROW_TAG).semantics { liveRegion = LiveRegionMode.Polite },
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             RaftText(
-                stringResource(Res.string.thread_action_card_status_closed) + " ·",
+                stringResource(Res.string.thread_action_card_status_closed),
                 style = RaftTheme.typography.callout,
                 color = RaftTheme.colors.foregroundMuted,
             )
-            RaftButton(
+            AgentStatusRowActionButton(
                 text = stringResource(Res.string.action_card_question_undo),
                 onClick = onUndo,
-                variant = RaftButtonVariant.Ghost,
             )
         }
     } else {
@@ -894,9 +894,9 @@ private fun QuestionButtons(
             )
     }
     if (waiting && canSubmit) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            RaftText(stringResource(Res.string.action_card_question_submitted) + " ·", style = RaftTheme.typography.callout, color = RaftTheme.colors.foregroundMuted)
-            RaftButton(text = stringResource(Res.string.action_card_question_undo), onClick = { undoable.undo() }, variant = RaftButtonVariant.Ghost)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RaftText(stringResource(Res.string.action_card_question_submitted), style = RaftTheme.typography.callout, color = RaftTheme.colors.foregroundMuted)
+            AgentStatusRowActionButton(text = stringResource(Res.string.action_card_question_undo), onClick = { undoable.undo() })
         }
     } else if (hint != null) {
         QuestionHint(hint)

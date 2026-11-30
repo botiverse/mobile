@@ -155,42 +155,47 @@ internal fun AgentStatusRowActionButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     loading: Boolean = false,
     loadingLabel: String = "",
 ) {
     val colors = RaftTheme.colors
     val shape = RoundedCornerShape(RaftRadius.Chip)
     val interactionSource = remember { MutableInteractionSource() }
+    val interactive = enabled && !loading
+    val visualEnabled = enabled || loading
+    val borderColor = if (visualEnabled) colors.lineStrong else colors.lineHairline
+    val inkColor = if (visualEnabled) colors.foreground else colors.foregroundDisabled
     Box(
         modifier =
             modifier
                 .height(22.dp)
                 .background(colors.layerCard, shape)
-                .semantics { if (loading) disabled() }
+                .semantics { if (!interactive) disabled() }
                 .raftTouchTarget(
-                    enabled = !loading,
+                    enabled = interactive,
                     interactionSource = interactionSource,
                     onClick = onClick,
                     minSize = RaftTouchTargetSize,
                 )
                 .raftClickable(
                     onClick = onClick,
-                    enabled = !loading,
+                    enabled = interactive,
                     role = Role.Button,
                     shape = shape,
                     tier = RaftHoverTier.Medium,
                     surface = RaftPressSurface.Paper,
                     interactionSource = interactionSource,
                 )
-                .border(RaftStroke.Control, colors.lineStrong, shape)
+                .border(RaftStroke.Control, borderColor, shape)
                 .padding(horizontal = 8.dp + RaftStroke.Control),
         contentAlignment = Alignment.Center,
     ) {
-        CompositionLocalProvider(LocalRaftContentColor provides colors.foreground) {
+        CompositionLocalProvider(LocalRaftContentColor provides inkColor) {
             RaftText(
                 text = text,
                 style = RaftTheme.typography.caption.copy(fontWeight = FontWeight.Bold),
-                color = colors.foreground,
+                color = inkColor,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,

@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import build.raft.app.AgentStatusRowActionButton
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.data.ActionCardFormIssue
 import build.raft.app.data.ActionCardFormValue
@@ -434,16 +435,15 @@ internal fun ActionCardQuestionInlineForm(
         }
         when {
             showSubmit && waiting && canSubmit ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     RaftText(
-                        stringResource(Res.string.action_card_question_submitted) + " ·",
+                        stringResource(Res.string.action_card_question_submitted),
                         style = RaftTheme.typography.callout,
                         color = RaftTheme.colors.foregroundMuted,
                     )
-                    RaftButton(
+                    AgentStatusRowActionButton(
                         text = stringResource(Res.string.action_card_question_undo),
                         onClick = { undoable.undo() },
-                        variant = RaftButtonVariant.Ghost,
                     )
                 }
             showSubmit && !waiting && !loneConfirm && (!tapSubmits || submitting) ->

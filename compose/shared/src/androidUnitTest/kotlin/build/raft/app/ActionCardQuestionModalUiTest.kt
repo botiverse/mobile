@@ -167,7 +167,7 @@ class ActionCardQuestionModalUiTest {
         onNodeWithText("Ship it").performClick()
         advance(QUESTION_CHOICE_PICK_HIGHLIGHT_MS + 50)
         onNodeWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertExists()
-        onNodeWithText("Submitted ·").assertExists()
+        onNodeWithText("Submitted").assertExists()
         onNodeWithText("Undo").assertExists()
         assertEquals(emptyList(), submitted, "nothing sent while Undo wait runs")
 

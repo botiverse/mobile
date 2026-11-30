@@ -172,7 +172,7 @@ class ActionCardQuestionModalCenteredUiTest {
         advance(QUESTION_CHOICE_PICK_HIGHLIGHT_MS + 50)
 
         onAllNodesWithTag(ACTION_CARD_FORM_UNDO_ROW_TAG).assertCountEquals(1)
-        onNodeWithText("Submitted ·").assertExists()
+        onNodeWithText("Submitted").assertExists()
         onNodeWithText("Undo").assertExists()
         onNodeWithText("Back").assertDoesNotExist()
         onNodeWithText("Cancel").assertDoesNotExist()
