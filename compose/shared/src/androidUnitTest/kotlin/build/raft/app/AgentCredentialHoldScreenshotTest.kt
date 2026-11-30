@@ -37,9 +37,10 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * JVM screenshot of the agent profile hero for an agent held for an unusable sign-in (web
- * AgentStatusBadge, botiverse/slock #13276, #17500): the error light with "Sign-in needed for
- * Codex CLI" instead of Online, and the quiet Retry wrapping whole onto the next line when the
- * chip is long. Light and dark; verify / record as [RaftRobolectricScreenshot].
+ * AgentStatusBadge, botiverse/slock #13276, #17546): the error light with "Sign-in needed for
+ * Codex CLI" instead of Online, and Retry as a chip-height outline button right after the chip
+ * on the same line (the chip shrinks and ellipsizes when narrow). Light and dark; verify / record
+ * as [RaftRobolectricScreenshot].
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)

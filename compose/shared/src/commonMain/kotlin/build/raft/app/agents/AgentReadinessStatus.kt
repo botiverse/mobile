@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import build.raft.app.badgeVariant
 import build.raft.app.data.AgentBlockedState
@@ -36,6 +37,7 @@ import build.raft.app.thread.badgeVariant
 import build.raft.designsystem.components.RaftBadgeVariant
 import build.raft.designsystem.components.RaftTextLink
 import build.raft.designsystem.components.RaftTextLinkVariant
+import build.raft.designsystem.components.appendRaftTextLink
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import org.jetbrains.compose.resources.StringResource
@@ -43,7 +45,6 @@ import org.jetbrains.compose.resources.StringResource
 internal object AgentReadinessTestTags {
     const val ProfileChip = "agent-status-chip"
     const val ProfileDetail = "agent-readiness-detail"
-    const val ProfileLink = "agent-readiness-link"
     const val ProfileAdvisory = "agent-readiness-advisory"
     const val DmHeaderStatus = "agent_dm_status_readiness"
     const val MemberRowStatus = "member_row_readiness"
@@ -452,23 +453,9 @@ internal fun rememberAgentReadinessDisplayCopy(
 }
 
 @Composable
-internal fun AgentReadinessVerificationLink(
-    onOpenUrl: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    RaftTextLink(
-        text = stringResource(Res.string.agent_readiness_verification_required_link),
-        onClick = onOpenUrl,
-        variant = RaftTextLinkVariant.Strong,
-        style = RaftTheme.typography.footnote,
-        leavesRaft = true,
-        modifier = modifier.testTag(AgentReadinessTestTags.ProfileLink),
-    )
-}
-
-@Composable
 internal fun AgentReadinessStatusNotice(
     text: String,
+    onOpenVerificationPortal: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -476,16 +463,40 @@ internal fun AgentReadinessStatusNotice(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        RaftText(
-            text = text,
-            style = RaftTheme.typography.footnote,
-            color = RaftTheme.colors.foregroundMuted,
-            modifier =
-                Modifier
-                    .weight(1f, fill = false)
-                    .testTag(AgentReadinessTestTags.ProfileDetail)
-                    .semantics { contentDescription = text },
-        )
+        if (onOpenVerificationPortal != null) {
+            val linkText = stringResource(Res.string.agent_readiness_verification_required_link)
+            val annotated =
+                buildAnnotatedString {
+                    append(text)
+                    append(" ")
+                    appendRaftTextLink(
+                        text = linkText,
+                        onClick = onOpenVerificationPortal,
+                        variant = RaftTextLinkVariant.Strong,
+                        leavesRaft = true,
+                    )
+                }
+            RaftText(
+                text = annotated,
+                style = RaftTheme.typography.footnote,
+                color = RaftTheme.colors.foregroundMuted,
+                modifier =
+                    Modifier
+                        .weight(1f, fill = false)
+                        .testTag(AgentReadinessTestTags.ProfileDetail),
+            )
+        } else {
+            RaftText(
+                text = text,
+                style = RaftTheme.typography.footnote,
+                color = RaftTheme.colors.foregroundMuted,
+                modifier =
+                    Modifier
+                        .weight(1f, fill = false)
+                        .testTag(AgentReadinessTestTags.ProfileDetail)
+                        .semantics { contentDescription = text },
+            )
+        }
     }
 }
 

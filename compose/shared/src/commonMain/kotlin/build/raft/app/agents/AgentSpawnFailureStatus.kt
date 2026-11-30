@@ -25,8 +25,6 @@ import build.raft.app.model.AgentStatus
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.resources.*
 import build.raft.designsystem.text.RaftText
-import build.raft.designsystem.components.RaftTextLink
-import build.raft.designsystem.components.RaftTextLinkVariant
 import build.raft.designsystem.theme.RaftTheme
 
 /**
@@ -166,16 +164,15 @@ internal fun agentSpawnFailureNextChangeInMs(retryAtMs: Long?, nowMs: Long, loca
 private const val MillisPerDayForRetry = 86_400_000L
 
 /**
- * The profile's start-failure lines under the status chip (web AgentStatusBadge's chip text and
- * its Change model link): the whole copy, so the chip never cuts it, and Change model for whoever
- * may change the agent's model ([onChangeModel] null otherwise) when another model is a way out.
+ * The profile's start-failure line under the status chip (web AgentStatusBadge's spawn-failure
+ * detail; botiverse/slock #17546 moved Change model up into the status row as a chip-height
+ * outline button): the whole copy sits on its own lines so the chip never cuts it.
  * [timeContext] gives the offset and the 12h/24h choice; now comes from the live clock.
  */
 @Composable
 internal fun AgentSpawnFailureStatusNotice(
     status: AgentStatusSpawnFailure,
     timeContext: RaftTimeContext?,
-    onChangeModel: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val live = currentRaftTimeContextProvider?.current
@@ -214,14 +211,5 @@ internal fun AgentSpawnFailureStatusNotice(
                 .testTag(AgentSpawnFailureStatusTestTags.Text)
                 .semantics { contentDescription = text },
         )
-        if (onChangeModel != null && agentSpawnFailureOffersChangeModel(status.spawnFailure)) {
-            RaftTextLink(
-                text = stringResource(Res.string.agent_status_change_model),
-                onClick = onChangeModel,
-                variant = RaftTextLinkVariant.Strong,
-                style = typography.footnote,
-                modifier = Modifier.testTag(AgentSpawnFailureStatusTestTags.ChangeModel),
-            )
-        }
     }
 }
