@@ -30,6 +30,7 @@ import build.raft.app.data.markedExpired
 import build.raft.app.data.PermissionBlocker
 import build.raft.app.data.isSupportedCommitAction
 import build.raft.app.data.isAgentMigrateAction
+import build.raft.app.data.isAgentMigrateBatchAction
 import build.raft.app.data.isFeedbackSubmitAction
 import build.raft.app.data.isInstallMarketplaceAppAction
 import build.raft.app.model.ConversationKind
@@ -138,6 +139,14 @@ internal fun ThreadRouteEventHandler.handleCommitActionCard(itemId: String): Uni
                     if (actionCard.isAgentMigrateAction()) {
                         migrateAgentDialogState =
                             ThreadMigrateAgentActionDialogState(
+                                messageId = itemId,
+                                card = actionCard,
+                            )
+                        return@ThreadPageContent
+                    }
+                    if (actionCard.isAgentMigrateBatchAction()) {
+                        channelActionDialogStates.migrateAgentBatch.value =
+                            ThreadMigrateAgentBatchActionDialogState(
                                 messageId = itemId,
                                 card = actionCard,
                             )

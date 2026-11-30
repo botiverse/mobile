@@ -203,7 +203,7 @@ internal fun ActionCardSpecIntent.typedActionType(): String? =
         ActionCardSpecIntent.FeedbackTicket -> FeedbackSubmitActionCardType
         ActionCardSpecIntent.AddSeats -> SeatsAddActionCardType
         ActionCardSpecIntent.MigrateAgent -> AgentMigrateActionCardType
-        ActionCardSpecIntent.MigrateAgentBatch -> null
+        ActionCardSpecIntent.MigrateAgentBatch -> AgentMigrateBatchActionCardType
         ActionCardSpecIntent.UpgradeDialog -> null
     }
 

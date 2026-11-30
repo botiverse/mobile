@@ -78,6 +78,10 @@ private val threadActionCardJson = Json {
     val resultId: String? = null,
     /** `agent-migration` result: the target computer id the agent started moving to. */
     val resultTargetMachineId: String? = null,
+    /** `agent:migrate_batch` (`slock #17520`): batch id (`action.batchId` or `result.batchId`). */
+    val batchId: String? = null,
+    /** `agent-migration-batch` result state (`running`, `completed`, `stopped_on_failure`, `cancelled`). */
+    val resultBatchState: String? = null,
     /** `product-feedback` result (S0.3): the Hands ticket id, and the Hands app it was filed into (wire `source`). */
     val resultTicketId: String? = null,
     val resultSource: String? = null,
@@ -698,6 +702,7 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     val initialAgents: List<String> = emptyList(),
     val draftHint: String? = null,
     val requestId: String? = null,
+    val batchId: String? = null,
     val agentId: String? = null,
     val agentName: String? = null,
     /** `integration:connect_mcp`: the MCP App id (`action.mcpServerId` or `result.mcpServerId`). */
@@ -744,6 +749,9 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     val addresses: Int? = null,
     /** `marketplace-app-installation`: optional post-install setup URL shown as "Continue setup". */
     val setupUrl: String? = null,
+    /** `agent-migration-batch`: batch id and state (`running`, `completed`, `stopped_on_failure`, `cancelled`). */
+    val batchId: String? = null,
+    val state: String? = null,
 )
 
 @RaftCoreInternalApi fun WireActionCardMetadata?.toThreadActionCard(): ThreadActionCard? {
@@ -785,6 +793,10 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
         resultSource = meta.result?.source?.takeIf { it.isNotBlank() },
         resultId = firstNonBlank(meta.result?.id, meta.result?.channelId, meta.result?.clientId, meta.result?.ownerAgentId, meta.result?.agentId),
         resultTargetMachineId = meta.result?.targetMachineId?.takeIf { it.isNotBlank() },
+        batchId = firstNonBlank(action.batchId, actionObject.actionCardStringOrNull("batchId"), meta.result?.batchId),
+        resultBatchState =
+            meta.result?.state
+                ?.takeIf { meta.result.kind == "agent-migration-batch" && it.isNotBlank() },
         resultName = firstNonBlank(meta.result?.name, meta.result?.clientName, meta.result?.ownerAgentName),
         resultChannelName = meta.result?.channelName?.takeIf { it.isNotBlank() },
         resultAddedHumanIds = meta.result?.addedHumanIds.orEmpty(),
@@ -991,6 +1003,8 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
         putString("resultSource", resultSource)
         putString("resultId", resultId)
         putString("resultTargetMachineId", resultTargetMachineId)
+        putString("batchId", batchId)
+        putString("resultBatchState", resultBatchState)
         putString("resultName", resultName)
         putString("resultChannelName", resultChannelName)
         putList("resultAddedHumanIds", resultAddedHumanIds)
@@ -1103,6 +1117,8 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
         resultSource = metadata["${ActionCardMetadataPrefix}resultSource"]?.takeIf { it.isNotBlank() },
         resultId = metadata["${ActionCardMetadataPrefix}resultId"]?.takeIf { it.isNotBlank() },
         resultTargetMachineId = metadata["${ActionCardMetadataPrefix}resultTargetMachineId"]?.takeIf { it.isNotBlank() },
+        batchId = metadata["${ActionCardMetadataPrefix}batchId"]?.takeIf { it.isNotBlank() },
+        resultBatchState = metadata["${ActionCardMetadataPrefix}resultBatchState"]?.takeIf { it.isNotBlank() },
         resultName = metadata["${ActionCardMetadataPrefix}resultName"]?.takeIf { it.isNotBlank() },
         resultChannelName = metadata["${ActionCardMetadataPrefix}resultChannelName"]?.takeIf { it.isNotBlank() },
         resultAddedHumanIds = metadata.decodeList("resultAddedHumanIds"),
@@ -1269,8 +1285,9 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
     type.equals(AgentMigrateActionCardType, ignoreCase = true)
 
 /**
- * `agent:migrate_batch`: confirmed on its web confirm page (schemaVersion 10, slock #17520), never
- * by a generic inline execute or client mark-executed. The App keeps its button as "Open in web".
+ * `agent:migrate_batch`: confirmed in the native batch migration dialog (`schemaVersion 10`,
+ * `slock #17520`, `#wg-mobile-sync:#398`), never by a generic inline execute or client
+ * `mark-executed` (the server marks the card executed on `POST /agent-migration-batches/:id/confirm`).
  */
 @RaftCoreInternalApi const val AgentMigrateBatchActionCardType = "agent:migrate_batch"
 
@@ -1290,6 +1307,7 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
 @RaftCoreInternalApi fun ThreadActionCard.isSupportedCommitAction(): Boolean =
     type.equals("agent:create", ignoreCase = true) ||
         isAgentMigrateAction() ||
+        isAgentMigrateBatchAction() ||
         type.equals("channel:create", ignoreCase = true) ||
         type.equals("channel:add_member", ignoreCase = true) ||
         type.equals("integration:approve_agent_login", ignoreCase = true) ||

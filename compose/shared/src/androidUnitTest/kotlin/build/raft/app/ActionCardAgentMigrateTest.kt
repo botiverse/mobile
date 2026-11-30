@@ -1,13 +1,11 @@
 package build.raft.app
 
-import build.raft.app.data.ACTION_CARD_OPEN_IN_WEB_LABEL
 import build.raft.app.data.ACTION_CARD_SPEC_CAPABILITIES
 import build.raft.app.data.ACTION_CARD_TYPES_WITHOUT_AUTHORITY
 import build.raft.app.data.ActionCardSpecAction
 import build.raft.app.data.ActionCardSpecButton
 import build.raft.app.data.ActionCardSpecContent
 import build.raft.app.data.ActionCardSpecDisplayElement
-import build.raft.app.data.ActionCardSpecEmphasis
 import build.raft.app.data.ActionCardSpecEntityKind
 import build.raft.app.data.ActionCardSpecFieldValue
 import build.raft.app.data.ActionCardSpecIntent
@@ -28,7 +26,6 @@ import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -96,27 +93,29 @@ class ActionCardAgentMigrateTest {
     }
 
     @Test
-    fun migrateAgentBatchReadsAsIntentAndStripsToOpenInWeb() {
+    fun migrateAgentBatchReadsAsIntentAndRoutesToTypedDialog() {
         val read = parseActionCardSpec(ActionCardSpecFixtures.rawCard("open_migrate_agent_batch"))!!
         val confirm = read.spec.elements.getValue("confirm") as ActionCardSpecButton
         assertEquals(ActionCardSpecAction.Open(ActionCardSpecIntent.MigrateAgentBatch), confirm.action)
         assertTrue(ActionCardSpecIntent.MigrateAgentBatch.capability in ACTION_CARD_SPEC_CAPABILITIES)
-        assertFalse(ActionCardSpecIntent.MigrateAgentBatch.capability in RAFT_APP_ACTION_CARD_CAPABILITIES)
-        assertNull(ActionCardSpecIntent.MigrateAgentBatch.typedActionType())
+        assertTrue(ActionCardSpecIntent.MigrateAgentBatch.capability in RAFT_APP_ACTION_CARD_CAPABILITIES)
+        assertEquals(AgentMigrateBatchActionCardType, ActionCardSpecIntent.MigrateAgentBatch.typedActionType())
 
         val forApp = stripActionCardSpec(read, RAFT_APP_ACTION_CARD_CAPABILITIES)!!
-        val strippedConfirm = forApp.spec.elements.getValue("confirm") as ActionCardSpecButton
-        assertEquals(ActionCardSpecAction.OpenInWeb, strippedConfirm.action)
-        assertEquals(ACTION_CARD_OPEN_IN_WEB_LABEL, strippedConfirm.label)
-        assertEquals(ActionCardSpecEmphasis.Primary, strippedConfirm.emphasis)
+        assertEquals(read.spec.elements, forApp.spec.elements)
 
-        val batchCard = ThreadActionCard(type = AgentMigrateBatchActionCardType, genericApprovalAllowed = true)
+        val batchCard = ThreadActionCard(type = AgentMigrateBatchActionCardType, batchId = "batch-1", genericApprovalAllowed = true)
         assertEquals(
-            ThreadActionCardSpecPress.OpenInWeb,
+            ThreadActionCardSpecPress.Typed,
             threadActionCardSpecPress(batchCard, forApp, "confirm"),
         )
+        val wrongTypeCard = ThreadActionCard(type = "agent:create")
+        assertEquals(
+            ThreadActionCardSpecPress.OpenInWeb,
+            threadActionCardSpecPress(wrongTypeCard, forApp, "confirm"),
+        )
         assertFalse(batchCard.isGenericInlineCommitAction())
-        assertFalse(batchCard.isSupportedCommitAction())
+        assertTrue(batchCard.isSupportedCommitAction())
         assertFalse(AgentMigrateBatchActionCardType in ACTION_CARD_TYPES_WITHOUT_AUTHORITY)
     }
 }

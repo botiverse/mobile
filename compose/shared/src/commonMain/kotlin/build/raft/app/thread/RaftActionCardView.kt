@@ -108,6 +108,12 @@ internal data class RaftActionCardFrameState(
      * someone else): every Button that changes the card is disabled, nothing folds or says "View only".
      */
     val controlsDisabled: Boolean = false,
+    /** Overrides the header status label (e.g. `agent:migrate_batch` Running / Stopped on failure / Cancelled). */
+    val statusLabelOverride: String? = null,
+    /** Overrides the header status tone alongside [statusLabelOverride]. */
+    val statusToneOverride: RaftMessageActionCardStatusTone? = null,
+    /** Keeps an executed card unfolded by default (e.g. a running `agent:migrate_batch` card). */
+    val keepUnfolded: Boolean = false,
 )
 
 /**
@@ -221,9 +227,10 @@ internal fun RaftActionCardView(
     // else (slock #17527) stay open; other blocked prepared cards fold as View only.
     val questionRecord = if (slim != null && executed) card.result?.questionRecordLine() else null
     val foldsByDefault =
-        questionRecord != null ||
-            (slim == null && (executed || ended)) ||
-            (state.blockedReason != null && waitingOnName == null && state.status == RaftActionCardStatus.Prepared)
+        !state.keepUnfolded &&
+            (questionRecord != null ||
+                (slim == null && (executed || ended)) ||
+                (state.blockedReason != null && waitingOnName == null && state.status == RaftActionCardStatus.Prepared))
     var expanded by remember(foldsByDefault, initiallyExpanded) { mutableStateOf(initiallyExpanded ?: !foldsByDefault) }
     fun context(inSpecOfExecutedCard: Boolean) =
         RaftCardTreeContext(
@@ -243,22 +250,23 @@ internal fun RaftActionCardView(
     RaftDesignSystemTheme {
         val iconColor = raftArgbHex(RaftTheme.colors.foregroundMuted)
         val statusText =
-            when {
-                // Answered question cards with server summary fold with Done; legacy / ended slim cards use statusLine instead.
-                questionRecord != null -> stringResource(Res.string.common_done)
-                slim != null && (executed || ended) -> null
-                executed -> stringResource(Res.string.common_done)
-                state.status == RaftActionCardStatus.Closed -> stringResource(Res.string.thread_action_card_status_closed)
-                state.status == RaftActionCardStatus.Expired -> stringResource(Res.string.thread_action_card_status_expired)
-                state.status == RaftActionCardStatus.Handled -> stringResource(Res.string.action_card_question_status_handled)
-                state.status == RaftActionCardStatus.Withdrawn -> stringResource(Res.string.thread_action_card_status_withdrawn)
-                state.status == RaftActionCardStatus.Ended -> stringResource(Res.string.thread_action_card_view_only)
-                state.status == RaftActionCardStatus.Frozen -> stringResource(Res.string.thread_action_card_frozen)
-                state.status == RaftActionCardStatus.ReconfirmRequired -> stringResource(Res.string.thread_action_card_status_reconfirm)
-                waitingOnName != null -> stringResource(Res.string.thread_action_card_status_waiting_on, waitingOnName)
-                viewOnly && (slim == null || state.blockedReason != null) -> stringResource(Res.string.thread_action_card_view_only)
-                else -> null
-            }
+            state.statusLabelOverride
+                ?: when {
+                    // Answered question cards with server summary fold with Done; legacy / ended slim cards use statusLine instead.
+                    questionRecord != null -> stringResource(Res.string.common_done)
+                    slim != null && (executed || ended) -> null
+                    executed -> stringResource(Res.string.common_done)
+                    state.status == RaftActionCardStatus.Closed -> stringResource(Res.string.thread_action_card_status_closed)
+                    state.status == RaftActionCardStatus.Expired -> stringResource(Res.string.thread_action_card_status_expired)
+                    state.status == RaftActionCardStatus.Handled -> stringResource(Res.string.action_card_question_status_handled)
+                    state.status == RaftActionCardStatus.Withdrawn -> stringResource(Res.string.thread_action_card_status_withdrawn)
+                    state.status == RaftActionCardStatus.Ended -> stringResource(Res.string.thread_action_card_view_only)
+                    state.status == RaftActionCardStatus.Frozen -> stringResource(Res.string.thread_action_card_frozen)
+                    state.status == RaftActionCardStatus.ReconfirmRequired -> stringResource(Res.string.thread_action_card_status_reconfirm)
+                    waitingOnName != null -> stringResource(Res.string.thread_action_card_status_waiting_on, waitingOnName)
+                    viewOnly && (slim == null || state.blockedReason != null) -> stringResource(Res.string.thread_action_card_view_only)
+                    else -> null
+                }
         RaftMessageActionCard(
             title = title,
             modifier = modifier,
@@ -328,11 +336,12 @@ internal fun RaftActionCardView(
                 },
             status = statusText,
             statusTone =
-                when {
-                    executed -> RaftMessageActionCardStatusTone.Success
-                    state.status == RaftActionCardStatus.ReconfirmRequired -> RaftMessageActionCardStatusTone.Accent
-                    else -> RaftMessageActionCardStatusTone.Neutral
-                },
+                state.statusToneOverride
+                    ?: when {
+                        executed -> RaftMessageActionCardStatusTone.Success
+                        state.status == RaftActionCardStatus.ReconfirmRequired -> RaftMessageActionCardStatusTone.Accent
+                        else -> RaftMessageActionCardStatusTone.Neutral
+                    },
             expanded = expanded,
             onExpandedChange = if (statusText != null) ({ expanded = it }) else null,
             toggleLabel = stringResource(Res.string.thread_action_card_toggle_details),

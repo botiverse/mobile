@@ -319,6 +319,7 @@ internal fun rememberThreadRouteActionCards(
             evaluateCardAccess,
             mcpPersonalAccountsEnabled,
             mcpConnectCardHost,
+            channelActionDialogStates,
             bridge,
         ) {
             ThreadActionCardSpecHost(
@@ -351,6 +352,13 @@ internal fun rememberThreadRouteActionCards(
                 evaluateCardAccess = evaluateCardAccess,
                 mcpPersonalAccountsEnabled = mcpPersonalAccountsEnabled,
                 mcpConnectCardHost = mcpConnectCardHost,
+                onOpenMigrateAgentBatch = { messageId, card ->
+                    channelActionDialogStates.migrateAgentBatch.value =
+                        ThreadMigrateAgentBatchActionDialogState(
+                            messageId = messageId,
+                            card = card,
+                        )
+                },
                 resolveHandledByOpen = { cardMessageId, handledBy ->
                     val thread = latestActionCardThread
                     val knownThreadChannelId =
