@@ -316,4 +316,69 @@ class ActivityToAnswerUiTest {
             onNodeWithText("Retry").performClick()
             assertTrue(retried)
         }
+
+    @Test
+    fun toAnswerListShowsRowTimesWhenCallerPassesDateOnlyOrNullTimeContext() =
+        runRobolectricComposeUiTest {
+            val todayEpochDay = requireNotNull(nowContext.activityTodayEpochDay())
+            val dateOnlyContext =
+                RaftTimeContext(
+                    localOffsetMinutes = 0,
+                    todayEpochDay = todayEpochDay,
+                    nowEpochMillis = null,
+                    timeFormat = RaftTimeFormat24Hour,
+                )
+            val items =
+                listOf(
+                    ToAnswerItem(
+                        messageId = "m-today",
+                        kind = ToAnswerCardKind.Question,
+                        addressee = ToAnswerAddressee.You,
+                        conversation = ToAnswerConversation("chan-1", "channel", "proj-mobile"),
+                        requester = ToAnswerRequester(ToAnswerRequesterType.Agent, "agent-1", "Tenny"),
+                        text = "Allow running ALTER SECRET on staging?",
+                        createdAt = "2026-11-27T10:02:00Z",
+                    ),
+                    ToAnswerItem(
+                        messageId = "m-yesterday",
+                        kind = ToAnswerCardKind.Question,
+                        addressee = ToAnswerAddressee.You,
+                        conversation = ToAnswerConversation("chan-2", "channel", "monitoring-stamp-alerts"),
+                        requester = ToAnswerRequester(ToAnswerRequesterType.Agent, "agent-2", "BoBo"),
+                        text = "Accept joint channel audience?",
+                        createdAt = "2026-11-26T21:30:00Z",
+                    ),
+                )
+            val state =
+                SharedToAnswerState(
+                    serverId = "srv-1",
+                    items = items,
+                    count = 2,
+                    status = ToAnswerStatus.Loaded,
+                )
+
+            // Production SharedActivityPanel passes a date-only (nowEpochMillis == null) or null
+            // timeContext and provides the live clock through LocalRaftTimeContextProvider.
+            setActivityContent {
+                CompositionLocalProvider(LocalRaftTimeContextProvider provides RaftTimeContextProvider(nowContext)) {
+                    ActivityToAnswerList(
+                        state = state,
+                        pullRefreshing = false,
+                        timeContext = dateOnlyContext,
+                        onOpenItem = {},
+                        onRetry = {},
+                        onPullRefresh = {},
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
+            onAllNodesWithTag("to-answer-row").assertCountEquals(2)
+            onNodeWithText("Today", useUnmergedTree = true).assertExists()
+            onNodeWithText("Yesterday", useUnmergedTree = true).assertExists()
+            val times = onAllNodesWithTag("to-answer-time", useUnmergedTree = true)
+            times.assertCountEquals(2)
+            times[0].assertTextContains("3m")
+            times[1].assertTextContains("21:30")
+        }
 }
