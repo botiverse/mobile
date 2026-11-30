@@ -43,11 +43,11 @@ class ActionCardWaitingOnOtherScreenshotTest {
     val activities = RobolectricComposeActivityRule()
 
     @Test
-    @Config(sdk = [34], qualifiers = "w390dp-h900dp-xxhdpi")
+    @Config(sdk = [34], qualifiers = "w390dp-h1100dp-xxhdpi")
     fun waitingOnOtherEnglish() = capture("thread.action-card.waiting-on-other", locale = "en")
 
     @Test
-    @Config(sdk = [34], qualifiers = "zh-rCN-w390dp-h900dp-xxhdpi")
+    @Config(sdk = [34], qualifiers = "zh-rCN-w390dp-h1100dp-xxhdpi")
     fun waitingOnOtherChinese() = capture("thread.action-card.waiting-on-other.zh", locale = "zh-cn")
 
     private fun capture(name: String, locale: String) {
