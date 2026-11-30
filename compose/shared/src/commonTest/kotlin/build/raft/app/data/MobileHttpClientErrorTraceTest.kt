@@ -5,6 +5,9 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.model.raftEpochMillisUtcIso
 import build.raft.app.network.HEADER_SERVER_ID
+import build.raft.app.network.RAFT_OS_SLEEP_DETECTION_MIN_MS
+import build.raft.app.network.RaftDeviceMonotonicClockSnapshot
+import build.raft.app.network.RaftProcessVisibilitySnapshot
 import build.raft.app.network.raftIsTelemetrySelfApiRoute
 import build.raft.app.network.raftMobileApiRouteTemplate
 import kotlin.test.Test
@@ -468,5 +471,150 @@ class MobileHttpClientErrorTraceTest {
         assertEquals("5xx", serverSpan.str("status_bucket"))
         assertEquals(false, serverSpan.attrs.getValue("reused_connection").jsonPrimitive.boolean)
         assertEquals(420L, serverSpan.attrs.getValue("ttfb_ms").jsonPrimitive.long)
+    }
+
+    @Test
+    fun recordsLifecycleAndOsSleepAttributesAndSeparatesThrottleBuckets() {
+        val emitted = mutableListOf<RaftWebSpanRecord>()
+        val recorder =
+            MobileHttpClientErrorTraceRecorder(
+                nowEpochMs = { baseEpochMs },
+                nowMonotonicMs = { 10_000L },
+                resolveServerId = { "srv-1" },
+                resolveSampleRate = { 1.0 },
+                newSpanIds = { fallbackTraceId to spanId },
+                emitSpan = { _, span -> emitted += span },
+            )
+
+        // 1. Suspended in-flight request that times out on resume (fg -> bg -> fg + 3,760 s OS sleep).
+        val suspendedResume =
+            MobileHttpRequestLifecycleContext.fromSnapshots(
+                startVisibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 1L, backgroundEntryCount = 0L),
+                endVisibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 3L, backgroundEntryCount = 1L),
+                startDeviceClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 10_000L, boottimeMs = 50_000L),
+                endDeviceClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 12_000L, boottimeMs = 3_812_000L),
+            )
+        assertTrue(suspendedResume.backgroundedDuringRequest)
+        assertEquals(3_760_000L, suspendedResume.osSleepMs)
+        assertTrue(suspendedResume.isBackgroundOrSuspended)
+
+        assertTrue(
+            recorder.recordFailure(
+                method = "GET",
+                url = "https://api.raft.build/api/sync/changes?since=c1.1.1",
+                requestHeaders = mapOf(HEADER_SERVER_ID to "srv-1"),
+                sentTraceId = sentTraceId,
+                statusCode = 0,
+                errorBodyText = "network_timeout: Request timeout has expired",
+                transportDiagnostics = "engine=ktor_okhttp status=none kind=TIMEOUT detail=timeout",
+                durationMs = 3_770_000L,
+                redactSensitive = false,
+                lifecycleContext = suspendedResume,
+            ),
+        )
+
+        // 2. Active foreground timeout on the same route within the 60 s window must NOT be
+        // suppressed by the suspended/background timeout bucket, and sub-threshold sleep skew
+        // (< 1,000 ms) must omit os_sleep_ms.
+        val activeForeground =
+            MobileHttpRequestLifecycleContext.fromSnapshots(
+                startVisibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 3L, backgroundEntryCount = 1L),
+                endVisibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 3L, backgroundEntryCount = 1L),
+                startDeviceClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 20_000L, boottimeMs = 3_820_000L),
+                endDeviceClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 25_000L, boottimeMs = 3_825_250L),
+            )
+        assertFalse(activeForeground.backgroundedDuringRequest)
+        assertNull(activeForeground.osSleepMs)
+        assertFalse(activeForeground.isBackgroundOrSuspended)
+
+        assertTrue(
+            recorder.recordFailure(
+                method = "GET",
+                url = "https://api.raft.build/api/sync/changes?since=c1.1.1",
+                requestHeaders = mapOf(HEADER_SERVER_ID to "srv-1"),
+                sentTraceId = sentTraceId,
+                statusCode = 0,
+                errorBodyText = "network_timeout: Request timeout has expired",
+                transportDiagnostics = "engine=ktor_okhttp status=none kind=TIMEOUT detail=timeout",
+                durationMs = 5_000L,
+                redactSensitive = false,
+                lifecycleContext = activeForeground,
+            ),
+        )
+
+        // 3. Unknown visibility + reversed clock delta safely emits "unknown" and omits os_sleep_ms.
+        val unknownReversedClock =
+            MobileHttpRequestLifecycleContext.fromSnapshots(
+                startVisibility = RaftProcessVisibilitySnapshot(processForeground = null, generation = 1L, backgroundEntryCount = 0L),
+                endVisibility = RaftProcessVisibilitySnapshot(processForeground = null, generation = 1L, backgroundEntryCount = 0L),
+                startDeviceClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 5_000L, boottimeMs = 10_000L),
+                endDeviceClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 4_000L, boottimeMs = 12_000L),
+            )
+        assertEquals(MobileHttpAppState.Unknown, unknownReversedClock.appStateAtStart)
+        assertEquals(MobileHttpAppState.Unknown, unknownReversedClock.appStateAtEnd)
+        assertFalse(unknownReversedClock.backgroundedDuringRequest)
+        assertNull(unknownReversedClock.osSleepMs)
+
+        // 4. OS sleep detected even without visibility callback lands in the bg throttle bucket:
+        // throttled against Case 1 on `/api/sync/changes`, and emits independently on a fresh route
+        // without suppressing a subsequent active foreground timeout on that route.
+        val sleepOnly =
+            MobileHttpRequestLifecycleContext.fromSnapshots(
+                startVisibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 3L, backgroundEntryCount = 1L),
+                endVisibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 3L, backgroundEntryCount = 1L),
+                startDeviceClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 1_000L, boottimeMs = 1_000L),
+                endDeviceClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 1_100L, boottimeMs = 1_100L + RAFT_OS_SLEEP_DETECTION_MIN_MS),
+            )
+        assertFalse(sleepOnly.backgroundedDuringRequest)
+        assertEquals(RAFT_OS_SLEEP_DETECTION_MIN_MS, sleepOnly.osSleepMs)
+        assertTrue(sleepOnly.isBackgroundOrSuspended)
+        assertFalse(
+            recorder.recordFailure(
+                method = "GET",
+                url = "https://api.raft.build/api/sync/changes?since=c1.1.1",
+                requestHeaders = mapOf(HEADER_SERVER_ID to "srv-1"),
+                sentTraceId = sentTraceId,
+                statusCode = 0,
+                errorBodyText = "network_timeout: Request timeout has expired",
+                transportDiagnostics = "engine=ktor_okhttp status=none kind=TIMEOUT detail=timeout",
+                durationMs = 2_000L,
+                redactSensitive = false,
+                lifecycleContext = sleepOnly,
+            ),
+        )
+        assertTrue(
+            recorder.recordFailure(
+                method = "GET",
+                url = "https://api.raft.build/api/agents",
+                requestHeaders = mapOf(HEADER_SERVER_ID to "srv-1"),
+                sentTraceId = sentTraceId,
+                statusCode = 0,
+                errorBodyText = "network_timeout: Request timeout has expired",
+                transportDiagnostics = "engine=ktor_okhttp status=none kind=TIMEOUT detail=timeout",
+                durationMs = 2_000L,
+                redactSensitive = false,
+                lifecycleContext = sleepOnly,
+            ),
+        )
+
+        assertEquals(3, emitted.size)
+        val suspendedSpan = emitted[0]
+        assertEquals("foreground", suspendedSpan.str("app_state_at_start"))
+        assertEquals("foreground", suspendedSpan.str("app_state_at_end"))
+        assertEquals(true, suspendedSpan.attrs.getValue("backgrounded_during_request").jsonPrimitive.boolean)
+        assertEquals(3_760_000L, suspendedSpan.attrs.getValue("os_sleep_ms").jsonPrimitive.long)
+
+        val activeSpan = emitted[1]
+        assertEquals("foreground", activeSpan.str("app_state_at_start"))
+        assertEquals("foreground", activeSpan.str("app_state_at_end"))
+        assertEquals(false, activeSpan.attrs.getValue("backgrounded_during_request").jsonPrimitive.boolean)
+        assertNull(activeSpan.attrs["os_sleep_ms"])
+        assertEquals(0, activeSpan.attrs.getValue("suppressed_count").jsonPrimitive.int)
+
+        val sleepOnlySpan = emitted[2]
+        assertEquals("foreground", sleepOnlySpan.str("app_state_at_start"))
+        assertEquals("foreground", sleepOnlySpan.str("app_state_at_end"))
+        assertEquals(false, sleepOnlySpan.attrs.getValue("backgrounded_during_request").jsonPrimitive.boolean)
+        assertEquals(RAFT_OS_SLEEP_DETECTION_MIN_MS, sleepOnlySpan.attrs.getValue("os_sleep_ms").jsonPrimitive.long)
     }
 }

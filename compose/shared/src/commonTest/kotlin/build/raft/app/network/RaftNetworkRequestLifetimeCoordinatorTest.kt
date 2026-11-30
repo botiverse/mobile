@@ -198,4 +198,51 @@ class RaftNetworkRequestLifetimeCoordinatorTest {
             collector.cancel()
         }
     }
+
+    @Test
+    fun visibilitySnapshotTracksBackgroundEntryCountAcrossTransitions() {
+        val coordinator = RaftNetworkRequestLifetimeCoordinator(nowMillis = { 1_000L })
+
+        val initial = coordinator.visibilitySnapshot()
+        assertEquals(null, initial.processForeground)
+        assertEquals(1L, initial.generation)
+        assertEquals(0L, initial.backgroundEntryCount)
+
+        // First foreground report establishes state without incrementing backgroundEntryCount.
+        coordinator.onProcessVisibilityChanged(foreground = true)
+        val firstFg = coordinator.visibilitySnapshot()
+        assertEquals(true, firstFg.processForeground)
+        assertEquals(1L, firstFg.generation)
+        assertEquals(0L, firstFg.backgroundEntryCount)
+
+        // Duplicate foreground is a no-op.
+        coordinator.onProcessVisibilityChanged(foreground = true)
+        assertEquals(firstFg, coordinator.visibilitySnapshot())
+
+        // Foreground -> background increments generation and backgroundEntryCount.
+        coordinator.onProcessVisibilityChanged(foreground = false)
+        val firstBg = coordinator.visibilitySnapshot()
+        assertEquals(false, firstBg.processForeground)
+        assertEquals(2L, firstBg.generation)
+        assertEquals(1L, firstBg.backgroundEntryCount)
+
+        // Duplicate background is a no-op.
+        coordinator.onProcessVisibilityChanged(foreground = false)
+        assertEquals(firstBg, coordinator.visibilitySnapshot())
+
+        // Background -> foreground advances generation while preserving backgroundEntryCount.
+        coordinator.onProcessVisibilityChanged(foreground = true)
+        val resumedFg = coordinator.visibilitySnapshot()
+        assertEquals(true, resumedFg.processForeground)
+        assertEquals(3L, resumedFg.generation)
+        assertEquals(1L, resumedFg.backgroundEntryCount)
+
+        // First report directly as background also increments backgroundEntryCount.
+        val coldBgCoordinator = RaftNetworkRequestLifetimeCoordinator(nowMillis = { 1_000L })
+        coldBgCoordinator.onProcessVisibilityChanged(foreground = false)
+        val coldBg = coldBgCoordinator.visibilitySnapshot()
+        assertEquals(false, coldBg.processForeground)
+        assertEquals(1L, coldBg.generation)
+        assertEquals(1L, coldBg.backgroundEntryCount)
+    }
 }

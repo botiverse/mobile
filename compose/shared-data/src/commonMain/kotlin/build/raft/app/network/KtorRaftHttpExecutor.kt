@@ -3,6 +3,7 @@ package build.raft.app.network
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.data.MobileHttpClientErrorTrace
+import build.raft.app.data.MobileHttpRequestLifecycleContext
 import build.raft.app.data.raftRedactSensitivePath
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpRequestTimeoutException
@@ -65,7 +66,10 @@ import kotlin.time.TimeSource
         transportDiagnostics: String?,
         durationMs: Long,
         redactSensitive: Boolean,
+        lifecycleContext: MobileHttpRequestLifecycleContext?,
     ) -> Unit = MobileHttpClientErrorTrace::recordFailure,
+    /** Paired uptime/boottime clock snapshot for OS-suspend detection (`#proj-mobile:#269`). */
+    private val deviceClockSnapshot: () -> RaftDeviceMonotonicClockSnapshot? = ::raftDeviceMonotonicClockSnapshotOrNull,
 ) : RaftHttpExecutor {
 
     override suspend fun execute(
@@ -321,6 +325,15 @@ import kotlin.time.TimeSource
         // phantom timeout span before the HTTP engine ever begins.
         currentCoroutineContext().ensureActive()
         val startedAt = TimeSource.Monotonic.markNow()
+        val startVisibility = requestLifetimeCoordinator.visibilitySnapshot()
+        val startDeviceClock = deviceClockSnapshot()
+        fun captureLifecycleContext(): MobileHttpRequestLifecycleContext =
+            MobileHttpRequestLifecycleContext.fromSnapshots(
+                startVisibility = startVisibility,
+                endVisibility = requestLifetimeCoordinator.visibilitySnapshot(),
+                startDeviceClock = startDeviceClock,
+                endDeviceClock = deviceClockSnapshot(),
+            )
         val clientRequestId = spec.headers.entries
             .firstOrNull { it.key.equals(KTOR_REQUEST_ID_HEADER, ignoreCase = true) }
             ?.value
@@ -355,7 +368,9 @@ import kotlin.time.TimeSource
                 }
             val durationMs = startedAt.elapsedNow().inWholeMilliseconds
             failedTraceIds.recordResponse(response.code, response.responseHeaders)
-            if (response.code == 0 || response.code >= 400) {
+            val lifecycleContext =
+                if (response.code == 0 || response.code >= 400) captureLifecycleContext() else null
+            if (lifecycleContext != null) {
                 recordHttpFailureTrace(
                     spec.method,
                     spec.url,
@@ -366,6 +381,7 @@ import kotlin.time.TimeSource
                     response.transportDiagnostics,
                     durationMs,
                     spec.redactSensitive,
+                    lifecycleContext,
                 )
             }
             warningLogger(
@@ -375,7 +391,8 @@ import kotlin.time.TimeSource
                     "code=${response.code} clientRequestId=$clientRequestId " +
                     "traceId=${response.responseHeaders.raftResponseTraceIdOrNull() ?: "none"} " +
                     "durationMs=$durationMs " +
-                    (response.transportDiagnostics ?: "engine=$engineLabel status=none kind=none rawCode=none detail=none")
+                    (response.transportDiagnostics ?: "engine=$engineLabel status=none kind=none rawCode=none detail=none") +
+                    (lifecycleContext?.let { " ${it.toDiagnosticLogFields()}" }.orEmpty())
             )
             response
         } catch (cancellation: CancellationException) {
@@ -384,6 +401,7 @@ import kotlin.time.TimeSource
                 // Caller-side coroutine timeout (`withTimeout`/`withTimeoutOrNull`): emit
                 // `mobile.http.client` (`error_code=timeout`) with transport facts so timed-out
                 // requests are never invisible in observability (#proj-mobile:#269).
+                val lifecycleContext = captureLifecycleContext()
                 val facts = transportFacts(clientRequestId)
                 val diagnostics =
                     "engine=$engineLabel status=none kind=TIMEOUT rawCode=CANCELED detail=caller_timeout" +
@@ -398,10 +416,12 @@ import kotlin.time.TimeSource
                     diagnostics,
                     durationMs,
                     spec.redactSensitive,
+                    lifecycleContext,
                 )
                 warningLogger(
                     "${spec.logPrefix}_finish $common responseBytes=0 errorBytes=0 code=0 " +
-                        "clientRequestId=$clientRequestId durationMs=$durationMs $diagnostics"
+                        "clientRequestId=$clientRequestId durationMs=$durationMs $diagnostics " +
+                        lifecycleContext.toDiagnosticLogFields()
                 )
             } else {
                 // The caller went away (screen closed, gap catch-up abandoned, scope cancelled). Log a
@@ -415,10 +435,11 @@ import kotlin.time.TimeSource
             throw cancellation
         } catch (error: Exception) {
             val durationMs = startedAt.elapsedNow().inWholeMilliseconds
+            val lifecycleContext = captureLifecycleContext()
             val failureSummary = error.safeDiagnosticsSummary()
             warningLogger(
                 "${spec.logPrefix}_failed $common clientRequestId=$clientRequestId " +
-                    "durationMs=$durationMs $failureSummary"
+                    "durationMs=$durationMs $failureSummary ${lifecycleContext.toDiagnosticLogFields()}"
             )
             val errorBody =
                 if (spec.redactSensitive) "attachment_presigned_upload_transport_failed"
@@ -433,6 +454,7 @@ import kotlin.time.TimeSource
                 failureSummary,
                 durationMs,
                 spec.redactSensitive,
+                lifecycleContext,
             )
             RaftHttpExecutorResponse(
                 code = 0,
@@ -1005,3 +1027,11 @@ private suspend fun (suspend (ByteArray) -> Unit).writeChunked(bytes: ByteArray)
  * iOS: the body writer (NSURLSession streams the body itself).
  */
 @RaftCoreInternalApi expect fun platformRaftUploadProgressTracker(): RaftUploadProgressTracker
+
+private fun MobileHttpRequestLifecycleContext.toDiagnosticLogFields(): String =
+    buildString {
+        append("appStateStart=").append(appStateAtStart.wireValue)
+        append(" appStateEnd=").append(appStateAtEnd.wireValue)
+        append(" bgDuringReq=").append(backgroundedDuringRequest)
+        osSleepMs?.let { append(" osSleepMs=").append(it) }
+    }
