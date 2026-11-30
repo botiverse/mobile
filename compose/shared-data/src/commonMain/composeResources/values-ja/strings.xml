@@ -5052,9 +5052,6 @@
     <string name="agent_migration_target_sort_caption">おすすめ：残量があるコンピューターを先に、次に Agent が少ない順。</string>
     <string name="agent_migration_target_runtime_heading">次のランタイムがあるコンピューターのみ</string>
     <string name="agent_migration_target_runtime_label">ランタイム：%1$s</string>
-    <string name="agent_migration_target_runtime_all">すべて</string>
-    <string name="agent_migration_target_runtime_count_one">%1$d 件</string>
-    <string name="agent_migration_target_runtime_count_other">%1$d 件</string>
     <string name="agent_migration_target_runtime_agent_uses">%1$s が使用中</string>
     <string name="agent_migration_target_runtime_keep_one">少なくとも 1 つ選択してください</string>
     <string name="agent_migration_target_runtime_show_all">すべて表示</string>

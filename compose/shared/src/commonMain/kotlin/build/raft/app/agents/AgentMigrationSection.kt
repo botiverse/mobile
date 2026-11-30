@@ -1150,10 +1150,9 @@ internal fun AgentMigrationStartDialog(
     var sort by remember(resolvedPrefs) { mutableStateOf(resolvedPrefs?.readSort() ?: AgentMigrationTargetSort.Default) }
     val defaultRuntimeFilter =
         remember(inputs.agentRuntime) {
-            listOfNotNull(inputs.agentRuntime?.trim()?.takeIf { it.isNotEmpty() })
+            listOfNotNull(inputs.agentRuntime?.trim()?.takeIf { it.isNotEmpty() }?.let(::agentMigrationRuntimeFilterKey))
         }
     var runtimeFilter by remember(defaultRuntimeFilter) { mutableStateOf(defaultRuntimeFilter) }
-    val runtimesAreDefault = runtimeFilter == defaultRuntimeFilter
 
     // Read here: the sheet's content is hosted outside the page, where the local does not reach.
     val usage = LocalMembersRuntimeAccountUsageAccess.current
@@ -1171,6 +1170,8 @@ internal fun AgentMigrationStartDialog(
             runtimeFilter = runtimeFilter,
             nowMillis = nowMillis,
         )
+    val chosenRuntimes = picker.chosenRuntimes
+    val runtimesAreDefault = chosenRuntimes == defaultRuntimeFilter
 
     var targetComputer by remember(initialTarget) { mutableStateOf(initialTarget) }
     var leaveOut by remember(leaveOutCandidates) { mutableStateOf<List<String>>(emptyList()) }
@@ -1245,16 +1246,17 @@ internal fun AgentMigrationStartDialog(
                 sort = next
                 resolvedPrefs?.writeSort(next)
             },
-            runtimeFilter = runtimeFilter,
+            runtimeFilter = chosenRuntimes,
             runtimesAreDefault = runtimesAreDefault,
             onToggleRuntime = { runtime ->
                 keepChoice()
-                runtimeFilter =
-                    if (runtime in runtimeFilter) {
-                        if (runtimeFilter.size > 1) runtimeFilter - runtime else runtimeFilter
+                val nextSet =
+                    if (runtime in chosenRuntimes) {
+                        if (chosenRuntimes.size > 1) chosenRuntimes - runtime else chosenRuntimes
                     } else {
-                        runtimeFilter + runtime
-                    }
+                        chosenRuntimes + runtime
+                    }.toSet()
+                runtimeFilter = picker.runtimeChoices.map { it.runtime }.filter { it in nextSet }
             },
             onResetRuntimes = {
                 keepChoice()
@@ -1314,7 +1316,7 @@ internal fun ColumnScope.AgentMigrationStartForm(
     onTypedLeaveOutChange: ((List<String>) -> Unit)? = null,
     sort: AgentMigrationTargetSort = AgentMigrationTargetSort.Default,
     onSortChange: (AgentMigrationTargetSort) -> Unit = {},
-    runtimeFilter: List<String> = listOfNotNull(inputs.agentRuntime?.trim()?.takeIf { it.isNotEmpty() }),
+    runtimeFilter: List<String> = listOfNotNull(inputs.agentRuntime?.trim()?.takeIf { it.isNotEmpty() }?.let(::agentMigrationRuntimeFilterKey)),
     runtimesAreDefault: Boolean = true,
     onToggleRuntime: (String) -> Unit = {},
     onResetRuntimes: () -> Unit = {},

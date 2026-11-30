@@ -5052,9 +5052,6 @@
     <string name="agent_migration_target_sort_caption">推荐：有额度的在前，再看 Agent 少的。</string>
     <string name="agent_migration_target_runtime_heading">只显示装了</string>
     <string name="agent_migration_target_runtime_label">运行时：%1$s</string>
-    <string name="agent_migration_target_runtime_all">全部</string>
-    <string name="agent_migration_target_runtime_count_one">%1$d 个</string>
-    <string name="agent_migration_target_runtime_count_other">%1$d 个</string>
     <string name="agent_migration_target_runtime_agent_uses">%1$s 在用</string>
     <string name="agent_migration_target_runtime_keep_one">至少选一个</string>
     <string name="agent_migration_target_runtime_show_all">显示全部</string>

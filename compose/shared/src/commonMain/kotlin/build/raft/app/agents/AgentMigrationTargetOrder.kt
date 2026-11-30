@@ -5,6 +5,8 @@ import build.raft.app.data.AgentMigrationTargetNotReadyDetail
 import build.raft.app.data.AgentMigrationTargetReason
 import build.raft.app.data.AgentMigrationTargetReasonOwner
 import build.raft.app.data.AgentMigrationTargetSort
+import build.raft.app.model.RUNTIMES
+import build.raft.app.model.getRuntimeDisplayName
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import kotlin.math.floor
 
@@ -120,46 +122,78 @@ internal fun agentMigrationTargetHasRuntime(runtimes: List<String>, chosen: List
     return runtimes.isEmpty() || chosen.any { agentMigrationTargetRunsRuntime(runtimes, it) }
 }
 
+/**
+ * Web `runtimeFilterKey` (`targetOrder.ts`, slock #17656): collapses runtime IDs that share a
+ * display name (`pi` and `pi-sdk` both read "Pi") onto the first catalog ID with that name, so the
+ * runtime filter menu shows one "Pi" choice rather than two identical entries.
+ */
+internal fun agentMigrationRuntimeFilterKey(runtime: String): String {
+    val trimmed = runtime.trim()
+    if (trimmed.isEmpty()) return trimmed
+    val name = getRuntimeDisplayName(trimmed)
+    return RUNTIMES.firstOrNull { it.displayName == name }?.id ?: trimmed
+}
+
 /** One entry in the Move dialog's runtime filter menu. */
 internal data class AgentMigrationRuntimeChoice(
     val runtime: String,
+    /** All raw runtime IDs represented by this filter choice (e.g. `["pi", "pi-sdk"]` for `"pi"`). */
+    val runtimes: List<String>,
     val count: Int,
 )
 
+/** Expands chosen filter keys into every raw runtime ID they represent (web `runtimeFilterIds`, slock #17656). */
+internal fun agentMigrationRuntimeFilterIds(
+    choices: List<AgentMigrationRuntimeChoice>,
+    chosen: List<String>,
+): List<String> {
+    if (chosen.isEmpty()) return emptyList()
+    val chosenSet = chosen.toSet()
+    return choices.filter { it.runtime in chosenSet }.flatMap { it.runtimes }
+}
+
 /**
- * Web `targetRuntimeChoices` (`targetOrder.ts`, slock #17635): the agent's runtime leads at index 0
- * (even if 0 computers currently report it), followed by all other runtimes reported on [computers],
- * ordered by count descending then name.
+ * Web `targetRuntimeChoices` (`targetOrder.ts`, slock #17635, #17656): groups runtime IDs by
+ * [agentMigrationRuntimeFilterKey] (one "Pi" for `pi` + `pi-sdk`, counting each Computer at most
+ * once), puts the agent's runtime choice first, and sorts the rest by count descending then key.
  */
 internal fun agentMigrationTargetRuntimeChoices(
     agentRuntime: String?,
     computers: List<AgentMigrationComputer>,
 ): List<AgentMigrationRuntimeChoice> {
-    val lead = agentRuntime?.trim()?.takeIf { it.isNotEmpty() }
-    val seen = LinkedHashSet<String>()
-    if (lead != null) seen += lead
+    val leadRaw = agentRuntime?.trim()?.takeIf { it.isNotEmpty() }
+    val leadKey = leadRaw?.let(::agentMigrationRuntimeFilterKey)
+    val grouped = LinkedHashMap<String, MutableSet<String>>()
+    if (leadRaw != null && leadKey != null) {
+        grouped.getOrPut(leadKey) { LinkedHashSet() } += leadRaw
+    }
     computers.forEach { computer ->
         computer.runtimes.forEach { runtime ->
             val trimmed = runtime.trim()
-            if (trimmed.isNotEmpty()) seen += trimmed
+            if (trimmed.isNotEmpty()) {
+                val key = agentMigrationRuntimeFilterKey(trimmed)
+                grouped.getOrPut(key) { LinkedHashSet() } += trimmed
+            }
         }
     }
     val all =
-        seen.map { runtime ->
+        grouped.entries.map { (key, ids) ->
+            val sortedIds = ids.sorted()
             AgentMigrationRuntimeChoice(
-                runtime = runtime,
-                count = computers.count { agentMigrationTargetRunsRuntime(it.runtimes, runtime) },
+                runtime = key,
+                runtimes = sortedIds,
+                count = computers.count { computer -> sortedIds.any { id -> agentMigrationTargetRunsRuntime(computer.runtimes, id) } },
             )
         }
-    if (lead == null) {
+    if (leadKey == null) {
         return all.sortedWith(
             compareByDescending<AgentMigrationRuntimeChoice> { it.count }
                 .thenComparator { a, b -> raftRackCompareText(a.runtime, b.runtime) },
         )
     }
-    val head = all.first { it.runtime == lead }
+    val head = all.first { it.runtime == leadKey }
     val rest =
-        all.filter { it.runtime != lead }.sortedWith(
+        all.filter { it.runtime != leadKey }.sortedWith(
             compareByDescending<AgentMigrationRuntimeChoice> { it.count }
                 .thenComparator { a, b -> raftRackCompareText(a.runtime, b.runtime) },
         )

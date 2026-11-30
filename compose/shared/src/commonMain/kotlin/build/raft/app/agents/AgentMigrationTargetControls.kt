@@ -27,17 +27,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.AgentMigrationTargetSort
 import build.raft.app.data.observeRuntimeCatalogDisplayName
+import build.raft.app.members.memberRemovalImpactJoinLocalized
 import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftBadge
 import build.raft.designsystem.components.RaftBadgeAppearance
@@ -68,6 +72,8 @@ internal object AgentMigrationTargetTestTags {
     const val SortButton = "agent-migration-target-sort"
     const val RuntimeFilterButton = "agent-migration-target-runtime-filter"
     const val RuntimeClearButton = "agent-migration-target-runtime-clear"
+    const val RuntimeMore = "agent-migration-target-runtime-more"
+    const val ControlsRow = "agent-migration-target-controls"
     const val OrderCaption = "agent-migration-target-order-caption"
     const val Empty = "agent-migration-target-empty"
     const val FilterEmpty = "agent-migration-target-filter-empty"
@@ -236,6 +242,9 @@ internal fun AgentMigrationTargetSortMenu(
  * a multi-select checklist with per-runtime counts and `{agent} uses` badge (last checked runtime
  * cannot be unchecked), and renders a ghost × button beside it while non-default.
  */
+/** Maximum runtime marks shown inside the filter trigger before collapsing the rest into `"+N"` (slock #17656). */
+private const val MAX_FILTER_MARKS = 2
+
 @Composable
 internal fun AgentMigrationTargetRuntimeFilter(
     choices: List<AgentMigrationRuntimeChoice>,
@@ -259,18 +268,14 @@ internal fun AgentMigrationTargetRuntimeFilter(
             val chosenSet = chosen.toSet()
             choices.filter { it.runtime in chosenSet }.map { it.runtime }
         }
-    val oneSelected = activeMarks.size <= 1
-    val summary =
-        when {
-            activeMarks.size == choices.size && choices.size > 1 ->
-                stringResource(Res.string.agent_migration_target_runtime_all)
-            activeMarks.size == 1 ->
-                observeRuntimeCatalogDisplayName(activeMarks.first())
-            activeMarks.isEmpty() ->
-                stringResource(Res.string.agent_migration_target_runtime_all)
-            else ->
-                stringResource(Res.string.agent_migration_target_runtime_count_other, activeMarks.size)
-        }
+    val marksToDraw = activeMarks.ifEmpty { listOfNotNull(choices.firstOrNull()?.runtime) }
+    val visibleMarks = marksToDraw.take(MAX_FILTER_MARKS)
+    val moreCount = (marksToDraw.size - visibleMarks.size).coerceAtLeast(0)
+    val oneSelected = marksToDraw.size <= 1
+    // Web TargetRuntimeFilter (slock #17656): accessible name always lists every chosen runtime
+    // ("Runtime: Claude Code, Codex CLI, and Gemini CLI") instead of "All" or "N runtimes".
+    val chosenNames = marksToDraw.map { observeRuntimeCatalogDisplayName(it) }
+    val summary = memberRemovalImpactJoinLocalized(chosenNames)
     val accessibleLabel = stringResource(Res.string.agent_migration_target_runtime_label, summary)
     val shape = RoundedCornerShape(RaftTheme.controls.controlRadius)
     val applied = !isDefault
@@ -284,7 +289,7 @@ internal fun AgentMigrationTargetRuntimeFilter(
 
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box {
@@ -316,10 +321,21 @@ internal fun AgentMigrationTargetRuntimeFilter(
                 horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val marksToDraw = activeMarks.ifEmpty { listOfNotNull(choices.firstOrNull()?.runtime) }
                 val markSize = if (marksToDraw.size == 1) 20.dp else 16.dp
-                marksToDraw.forEach { runtimeId ->
+                visibleMarks.forEach { runtimeId ->
                     RaftRuntimeMark(runtimeId = runtimeId, color = ink, size = markSize)
+                }
+                if (moreCount > 0) {
+                    RaftText(
+                        text = "+$moreCount",
+                        style = typography.footnote.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                        color = ink,
+                        maxLines = 1,
+                        modifier =
+                            Modifier.clearAndSetSemantics {
+                                testTag = AgentMigrationTargetTestTags.RuntimeMore
+                            },
+                    )
                 }
             }
             RaftDropdownMenu(
@@ -331,6 +347,7 @@ internal fun AgentMigrationTargetRuntimeFilter(
                 RaftMenuLabel(text = stringResource(Res.string.agent_migration_target_runtime_heading))
                 val keepOneDesc = stringResource(Res.string.agent_migration_target_runtime_keep_one)
                 val agentLabel = agentName.trim()
+                val agentRuntimeTrimmed = agentRuntime?.trim()?.takeIf { it.isNotEmpty() }
                 choices.forEach { choice ->
                     val checked = choice.runtime in chosen
                     val isLast = checked && chosen.size <= 1
@@ -377,7 +394,7 @@ internal fun AgentMigrationTargetRuntimeFilter(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
-                            if (choice.runtime == agentRuntime && agentLabel.isNotEmpty()) {
+                            if (agentRuntimeTrimmed != null && agentRuntimeTrimmed in choice.runtimes && agentLabel.isNotEmpty()) {
                                 RaftBadge(
                                     text = stringResource(Res.string.agent_migration_target_runtime_agent_uses, agentLabel),
                                     appearance = RaftBadgeAppearance.Soft,

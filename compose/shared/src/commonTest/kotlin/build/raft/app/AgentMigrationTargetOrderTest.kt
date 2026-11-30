@@ -122,6 +122,32 @@ class AgentMigrationTargetOrderTest {
             )
         val choices = agentMigrationTargetRuntimeChoices("claude", computers)
         assertEquals(listOf("claude" to 1, "codex" to 3, "gemini" to 1), choices.map { it.runtime to it.count })
+        assertEquals(listOf(listOf("claude"), listOf("codex"), listOf("gemini")), choices.map { it.runtimes })
+    }
+
+    @Test
+    fun piAndPiSdkCollapseToOnePiRuntimeFilterChoiceCountedOncePerComputer() {
+        assertEquals("pi", agentMigrationRuntimeFilterKey("pi"))
+        assertEquals("pi", agentMigrationRuntimeFilterKey("pi-sdk"))
+        assertEquals("builtin", agentMigrationRuntimeFilterKey("builtin"))
+        assertEquals("custom-rt", agentMigrationRuntimeFilterKey("custom-rt"))
+
+        val computers =
+            listOf(
+                AgentMigrationComputer("m-pi", "Pi Box", isComputer = true, online = true, runtimes = listOf("pi")),
+                AgentMigrationComputer("m-both", "Both Box", isComputer = true, online = true, runtimes = listOf("pi", "pi-sdk")),
+                AgentMigrationComputer("m-sdk", "SDK Box", isComputer = true, online = true, runtimes = listOf("pi-sdk")),
+                AgentMigrationComputer("m-claude", "Claude Box", isComputer = true, online = true, runtimes = listOf("claude")),
+            )
+        val choices = agentMigrationTargetRuntimeChoices("pi-sdk", computers)
+        assertEquals(
+            listOf(
+                AgentMigrationRuntimeChoice("pi", listOf("pi", "pi-sdk"), 3),
+                AgentMigrationRuntimeChoice("claude", listOf("claude"), 1),
+            ),
+            choices,
+        )
+        assertEquals(listOf("pi", "pi-sdk"), agentMigrationRuntimeFilterIds(choices, listOf("pi")))
     }
 
     @Test

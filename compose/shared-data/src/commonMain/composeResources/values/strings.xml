@@ -5053,9 +5053,6 @@
     <string name="agent_migration_target_sort_caption">Recommended: usage left first, then fewest agents.</string>
     <string name="agent_migration_target_runtime_heading">Only computers with</string>
     <string name="agent_migration_target_runtime_label">Runtime: %1$s</string>
-    <string name="agent_migration_target_runtime_all">All</string>
-    <string name="agent_migration_target_runtime_count_one">%1$d runtime</string>
-    <string name="agent_migration_target_runtime_count_other">%1$d runtimes</string>
     <string name="agent_migration_target_runtime_agent_uses">%1$s uses</string>
     <string name="agent_migration_target_runtime_keep_one">Keep at least one</string>
     <string name="agent_migration_target_runtime_show_all">Show all</string>
