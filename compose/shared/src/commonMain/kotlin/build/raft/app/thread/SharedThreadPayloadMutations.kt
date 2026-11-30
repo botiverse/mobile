@@ -714,6 +714,12 @@ internal fun RaftThreadMessageItem.mergeRealtimeUpdate(
         // A realtime update with a body carries the full text: a cut Activity seed is no longer cut.
         activityPreviewTruncated = activityPreviewTruncated && update.body.isBlank(),
         activityPreviewLoadFailed = activityPreviewLoadFailed && update.body.isBlank(),
+        activityPreviewSeed =
+            activityPreviewSeed &&
+                update.body.isBlank() &&
+                update.metadata.isEmpty() &&
+                update.forwardBundle == null &&
+                update.attachments.isEmpty(),
         threadChannelId = update.threadChannelId ?: threadChannelId,
         replyCount = maxOf(replyCount, update.replyCount),
         unreadReplyCount = maxOf(unreadReplyCount, update.unreadReplyCount),

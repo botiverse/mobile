@@ -1175,6 +1175,7 @@
     <string name="thread_action_card_status_expired">Expirado</string>
     <string name="thread_action_card_status_withdrawn">Retirada</string>
     <string name="thread_action_card_status_closed">Fechada</string>
+    <string name="thread_action_card_status_declined">Recusada</string>
     <string name="thread_action_card_status_waiting_on">Aguardando %1$s</string>
     <string name="thread_action_card_expired_line">Expirou em %1$s. Peça ao agente para enviar uma nova solicitação.</string>
     <string name="thread_action_card_expired_line_own">Expirou em %1$s. Envie uma nova solicitação.</string>

@@ -78,6 +78,8 @@ private val threadActionCardJson = Json {
      */
     val executedByUserId: String? = null,
     val resultKind: String? = null,
+    /** `prepared-request` result (`outcome: "declined"` / `"approved"`, slock `isDeclinedActionCard`). */
+    val resultOutcome: String? = null,
     val resultId: String? = null,
     /** `agent-migration` result: the target computer id the agent started moving to. */
     val resultTargetMachineId: String? = null,
@@ -264,24 +266,37 @@ private val threadActionCardJson = Json {
         get() = state.equals("reconfirm_required", ignoreCase = true)
 
     /**
+     * Wire `declined`, or wire `expired` with a `prepared-request` `declined` result (shared
+     * `isDeclinedActionCard`, RFC 085 §4.4): a person declined the card without running it.
+     * Recognized generically by state/result so future declinable card types need no client whitelist.
+     */
+    val isDeclined: Boolean
+        get() =
+            state.equals("declined", ignoreCase = true) ||
+                (state.equals("expired", ignoreCase = true) &&
+                    resultKind.equals("prepared-request", ignoreCase = true) &&
+                    resultOutcome.equals("declined", ignoreCase = true))
+
+    /**
      * Wire `closed`, or wire `expired` with [closedBy] (shared `isClosedActionCard`, slock #16473,
-     * #16530): a person who could act on this `question:ask` or `channel:invite_external` card
-     * closed or declined it without running it.
+     * #16530): a person who could act on the card closed or declined it without running it.
+     * Recognized generically by state/[closedBy] so future closeable card types need no client whitelist.
      */
     val isClosed: Boolean
         get() =
-            (type.equals(QuestionAskActionCardType, ignoreCase = true) || isInviteExternalAction()) &&
-                (state.equals("closed", ignoreCase = true) || (state.equals("expired", ignoreCase = true) && closedBy != null))
+            state.equals("closed", ignoreCase = true) ||
+                (state.equals("expired", ignoreCase = true) && closedBy != null)
 
     /** Wire `expired`: past its deadline without running (a 30-day card, a question, a seat request). */
     val isExpired: Boolean
-        get() = state.equals("expired", ignoreCase = true) && !isClosed
+        get() = state.equals("expired", ignoreCase = true) && !isClosed && !isDeclined
 
-    /** Wire `withdrawn`, a state question and prepared-request cards reach (`raft action withdraw`): its agent took it back. */
+    /**
+     * Wire `withdrawn` (`raft action withdraw`): its agent took it back. Recognized generically by
+     * state so future withdrawable card types need no client whitelist.
+     */
     val isWithdrawn: Boolean
-        get() =
-            state.equals("withdrawn", ignoreCase = true) &&
-                (type.equals(QuestionAskActionCardType, ignoreCase = true) || isPreparedRequestAction)
+        get() = state.equals("withdrawn", ignoreCase = true)
 
     /**
      * Wire `withdrawn` with [handledBy] (slock #17265): a `question:ask` card its agent withdrew
@@ -292,11 +307,11 @@ private val threadActionCardJson = Json {
 
     /** Any wire state this build does not know: treated as ended and view-only (never open/Prepared). */
     val isUnknownState: Boolean
-        get() = !isPrepared && !isExecuted && !isFrozen && !needsReconfirmation && !isExpired && !isWithdrawn && !isClosed
+        get() = !isPrepared && !isExecuted && !isFrozen && !needsReconfirmation && !isExpired && !isWithdrawn && !isClosed && !isDeclined
 
-    /** Ended without running ([isExpired], [isWithdrawn], [isClosed], or [isUnknownState]): folded, no button changes it any more. */
+    /** Ended without running ([isExpired], [isWithdrawn], [isClosed], [isDeclined], or [isUnknownState]): folded, no button changes it any more. */
     val hasEnded: Boolean
-        get() = isExpired || isWithdrawn || isClosed || isUnknownState
+        get() = isExpired || isWithdrawn || isClosed || isDeclined || isUnknownState
 }
 
 /** Who closed a `question:ask` card without answering (wire `closedBy`, slock #16473). */
@@ -710,29 +725,38 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
 @RaftCoreInternalApi object WireActionCardMetadataSerializer :
     JsonTransformingSerializer<WireActionCardMetadata>(WireActionCardMetadata.generatedSerializer()) {
     override fun transformDeserialize(element: JsonElement): JsonElement {
-        if (element !is JsonObject) return element
-        val updated = LinkedHashMap<String, JsonElement>(element.size + 1)
-        updated.putAll(element)
-        updated["previousAssigneePresent"] = JsonPrimitive("previousAssignee" in element)
-        val kindValue = (element["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-        if (kindValue == DELIVERY_HOLD_NOTICE_KIND && "version" in element) {
-            val rawVersion = element["version"] as? JsonPrimitive
-            val intVersion =
-                if (rawVersion != null && !rawVersion.isString) {
-                    rawVersion.longOrNull?.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt()
-                        ?: rawVersion.doubleOrNull?.takeIf { it.isFinite() && it == DELIVERY_HOLD_NOTICE_VERSION.toDouble() }?.toInt()
-                } else {
-                    null
+        if (element !is JsonObject) return JsonObject(emptyMap())
+        val sanitized =
+            buildMap<String, JsonElement> {
+                for ((key, value) in element) {
+                    when (key) {
+                        "kind", "sourceServerId", "targetServerName", "executedAt", "executedByUserName",
+                        "executedByUserId", "updatedAt", "expiresAt", "requesterUserId", "requesterAgentId", "closedAt",
+                        -> if (value is JsonPrimitive && value.isString) put(key, value)
+                        "state" -> if (value is JsonPrimitive && value.isString) put(key, value)
+                        "version", "confirmationVersion", "revision" -> value.wireSafeIntOrNull()?.let { put(key, JsonPrimitive(it)) }
+                        "action" -> if (value is JsonObject) put(key, value)
+                        "forwardedItems" ->
+                            if (value is JsonArray &&
+                                runCatching {
+                                    threadActionCardJson.decodeFromJsonElement(ListSerializer(WireForwardedBundleItem.serializer()), value)
+                                }.isSuccess
+                            ) {
+                                put(key, value)
+                            }
+                        "result" -> (value as? JsonObject)?.let { put(key, sanitizeWireActionCardResult(it)) }
+                        "presentation" -> (value as? JsonObject)?.let { put(key, sanitizeWireActionCardPresentation(it)) }
+                        "card", "actions", "for", "answererCanClose", "closedBy", "handledBy", "seatOutcome",
+                        "change", "actor", "artifactId", "title", "taskNumber", "assignee", "previousAssignee",
+                        "reason", "delegatedReceipt", "delegatedReceipts", "joinedChannels", "joinedNotForwarded",
+                        "notice", "computerName", "agents", "detail", "window", "model", "untilMs", "noticeAtMs",
+                        -> put(key, value)
+                        // Unknown future keys are dropped here so strict Json decoders never drop the message row.
+                    }
                 }
-            if (intVersion != null) {
-                updated["version"] = JsonPrimitive(intVersion)
-            } else {
-                // Malformed/non-integer version on delivery-hold-notice must not fail whole-message decode;
-                // stripping it yields version=null so readDeliveryHoldNotice cleanly falls back to message text.
-                updated.remove("version")
+                put("previousAssigneePresent", JsonPrimitive("previousAssignee" in element))
             }
-        }
-        return JsonObject(updated)
+        return JsonObject(sanitized)
     }
 
     override fun transformSerialize(element: JsonElement): JsonElement =
@@ -742,6 +766,71 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
             element
         }
 }
+
+private fun JsonElement?.wireSafeIntOrNull(): Int? =
+    (this as? JsonPrimitive)
+        ?.takeIf { !it.isString }
+        ?.content
+        ?.toDoubleOrNull()
+        ?.takeIf { it.isFinite() && it % 1.0 == 0.0 && it >= Int.MIN_VALUE && it <= Int.MAX_VALUE }
+        ?.toInt()
+
+private fun JsonElement?.wireStringListOrNull(): JsonArray? {
+    val arr = this as? JsonArray ?: return null
+    val strings = arr.filter { it is JsonPrimitive && it.isString }
+    return JsonArray(strings)
+}
+
+/**
+ * Sanitizes wire `actionMetadata.result` per-field so a future card result kind reusing a common
+ * field name with a different JSON shape (e.g. `addresses: ["a@b.com"]` or `id: 42`) drops only
+ * that incompatible field instead of failing message deserialization.
+ */
+private fun sanitizeWireActionCardResult(obj: JsonObject): JsonObject =
+    JsonObject(
+        buildMap {
+            for ((key, value) in obj) {
+                when (key) {
+                    "kind", "id", "name", "channelId", "channelName", "clientId", "clientKey", "clientName",
+                    "ownerAgentId", "ownerAgentName", "agentId", "mcpServerId", "targetMachineId",
+                    "ticketId", "source", "setupUrl", "batchId", "state", "outcome",
+                    -> if (value is JsonPrimitive && value.isString) put(key, value)
+                    "addedHumanIds", "addedAgentIds" -> value.wireStringListOrNull()?.let { put(key, it) }
+                    "addresses" -> value.wireSafeIntOrNull()?.let { put(key, JsonPrimitive(it)) }
+                }
+            }
+        }
+    )
+
+/**
+ * Sanitizes wire `actionMetadata.presentation` per-field so an unexpected legacy field never
+ * discards `presentation.card` (`action-card.v1`) or breaks message deserialization.
+ */
+private fun sanitizeWireActionCardPresentation(obj: JsonObject): JsonObject =
+    JsonObject(
+        buildMap {
+            for ((key, value) in obj) {
+                when (key) {
+                    "title", "confirmLabel", "warning" -> if (value is JsonPrimitive && value.isString) put(key, value)
+                    "genericApprovalAllowed" ->
+                        if (value is JsonPrimitive && !value.isString && value.booleanOrNull != null) put(key, value)
+                    "displayItems" ->
+                        (value as? JsonArray)?.let { items ->
+                            val validItems =
+                                items.mapNotNull { entry ->
+                                    val item = entry as? JsonObject ?: return@mapNotNull null
+                                    val itemKey = (item["key"] as? JsonPrimitive)?.takeIf { it.isString } ?: return@mapNotNull null
+                                    val itemValue = (item["value"] as? JsonPrimitive)?.takeIf { it.isString } ?: return@mapNotNull null
+                                    val redacted = (item["redacted"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull ?: false
+                                    JsonObject(mapOf("key" to itemKey, "value" to itemValue, "redacted" to JsonPrimitive(redacted)))
+                                }
+                            put(key, JsonArray(validItems))
+                        }
+                    "card" -> put(key, value)
+                }
+            }
+        }
+    )
 
 @Serializable
 @RaftCoreInternalApi data class WireActionCardAction(
@@ -810,26 +899,27 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
     /** `agent-migration-batch`: batch id and state (`running`, `completed`, `stopped_on_failure`, `cancelled`). */
     val batchId: String? = null,
     val state: String? = null,
+    /** `prepared-request` (RFC 085 §4.4): `"approved"` or `"declined"`. */
+    val outcome: String? = null,
 )
 
 @RaftCoreInternalApi fun WireActionCardMetadata?.toThreadActionCard(): ThreadActionCard? {
     val meta = this ?: return null
     if (meta.kind != "action-card") return null
     val actionObject = meta.action ?: return null
-    val action =
-        runCatching {
-            threadActionCardJson.decodeFromJsonElement(WireActionCardAction.serializer(), actionObject)
-        }.getOrNull() ?: return null
-    val type = action.type.takeIf { it.isNotBlank() } ?: return null
+    // Read every legacy action field leniently per-field so a future action type reusing common
+    // keys with different JSON shapes (e.g. `channel: { id, name }`, `agents: [{ id }]`) never
+    // collapses a valid `action-card.v1` card down to plain-text fallback.
+    val type = actionObject.actionCardStringOrNull("type") ?: return null
     return ThreadActionCard(
         type = type,
         state = meta.state.ifBlank { "prepared" },
-        name = action.name.orEmpty(),
-        description = action.description?.takeIf { it.isNotBlank() },
-        visibility = action.visibility?.takeIf { it.isNotBlank() },
-        channel = action.channel?.takeIf { it.isNotBlank() },
-        suggestedComputer = action.suggestedComputer?.takeIf { it.isNotBlank() },
-        requiredComputer = action.requiredComputer?.takeIf { it.isNotBlank() },
+        name = actionObject.actionCardRawStringOrNull("name").orEmpty(),
+        description = actionObject.actionCardStringOrNull("description"),
+        visibility = actionObject.actionCardStringOrNull("visibility"),
+        channel = actionObject.actionCardStringOrNull("channel"),
+        suggestedComputer = actionObject.actionCardStringOrNull("suggestedComputer"),
+        requiredComputer = actionObject.actionCardStringOrNull("requiredComputer"),
         suggestedRuntime = actionObject.actionCardStringOrNull("suggestedRuntime")?.trim(),
         suggestedEnvVars = actionObject.actionCardStringMap("suggestedEnvVars"),
         hosting =
@@ -838,20 +928,21 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
                 ?.lowercase()
                 ?.takeIf { it == "computer" || it == "antiproton" },
         model = actionObject.actionCardStringOrNull("model")?.trim()?.takeIf { it.isNotEmpty() },
-        humans = action.humans,
-        agents = action.agents,
-        initialHumans = action.initialHumans,
-        initialAgents = action.initialAgents,
-        draftHint = action.draftHint?.takeIf { it.isNotBlank() },
+        humans = actionObject.actionCardStringList("humans"),
+        agents = actionObject.actionCardStringList("agents"),
+        initialHumans = actionObject.actionCardStringList("initialHumans"),
+        initialAgents = actionObject.actionCardStringList("initialAgents"),
+        draftHint = actionObject.actionCardStringOrNull("draftHint"),
         executedAt = meta.executedAt?.takeIf { it.isNotBlank() },
         executedByUserName = meta.executedByUserName?.takeIf { it.isNotBlank() },
         executedByUserId = meta.executedByUserId?.takeIf { it.isNotBlank() },
         resultKind = meta.result?.kind?.takeIf { it.isNotBlank() },
+        resultOutcome = meta.result?.outcome?.takeIf { it.isNotBlank() },
         resultTicketId = meta.result?.ticketId?.takeIf { it.isNotBlank() },
         resultSource = meta.result?.source?.takeIf { it.isNotBlank() },
         resultId = firstNonBlank(meta.result?.id, meta.result?.channelId, meta.result?.clientId, meta.result?.ownerAgentId, meta.result?.agentId),
         resultTargetMachineId = meta.result?.targetMachineId?.takeIf { it.isNotBlank() },
-        batchId = firstNonBlank(action.batchId, actionObject.actionCardStringOrNull("batchId"), meta.result?.batchId),
+        batchId = firstNonBlank(actionObject.actionCardStringOrNull("batchId"), meta.result?.batchId),
         resultBatchState =
             meta.result?.state
                 ?.takeIf { meta.result.kind == "agent-migration-batch" && it.isNotBlank() },
@@ -859,20 +950,20 @@ private fun JsonObject.questionShapes(): List<ThreadActionCardQuestion> =
         resultChannelName = meta.result?.channelName?.takeIf { it.isNotBlank() },
         resultAddedHumanIds = meta.result?.addedHumanIds.orEmpty(),
         resultAddedAgentIds = meta.result?.addedAgentIds.orEmpty(),
-        requestId = action.requestId?.takeIf { it.isNotBlank() },
-        agentId = action.agentId?.takeIf { it.isNotBlank() },
-        agentName = action.agentName?.takeIf { it.isNotBlank() },
-        mcpServerId = firstNonBlank(action.mcpServerId, actionObject.actionCardStringOrNull("mcpServerId"), meta.result?.mcpServerId),
-        clientId = action.clientId?.takeIf { it.isNotBlank() },
-        clientKey = action.clientKey?.takeIf { it.isNotBlank() },
-        clientName = action.clientName?.takeIf { it.isNotBlank() },
-        clientNameSha256 = action.clientNameSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
-        scopes = action.scopes,
-        installScopes = action.installScopes,
-        installGroups = action.installGroups,
-        installTextRevisionId = action.installTextRevisionId?.takeIf { it.isNotBlank() },
-        installText = action.installText,
-        targetAgent = action.targetAgent?.takeIf { it.isNotBlank() },
+        requestId = actionObject.actionCardStringOrNull("requestId"),
+        agentId = actionObject.actionCardStringOrNull("agentId"),
+        agentName = actionObject.actionCardStringOrNull("agentName"),
+        mcpServerId = firstNonBlank(actionObject.actionCardStringOrNull("mcpServerId"), meta.result?.mcpServerId),
+        clientId = actionObject.actionCardStringOrNull("clientId"),
+        clientKey = actionObject.actionCardStringOrNull("clientKey"),
+        clientName = actionObject.actionCardStringOrNull("clientName"),
+        clientNameSha256 = actionObject.actionCardStringOrNull("clientNameSha256")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
+        scopes = actionObject.actionCardStringList("scopes"),
+        installScopes = actionObject.actionCardNullableStringList("installScopes"),
+        installGroups = actionObject.actionCardNullableStringList("installGroups"),
+        installTextRevisionId = actionObject.actionCardStringOrNull("installTextRevisionId"),
+        installText = actionObject.actionCardInstallTextOrNull("installText"),
+        targetAgent = actionObject.actionCardStringOrNull("targetAgent"),
         metadataItems = meta.presentation?.displayItems?.toSafeServerPresentationItems()?.takeIf { it.isNotEmpty() }
             ?: actionObject.toSafeActionCardMetadataItems(),
         presentationTitle = meta.presentation?.title?.takeIf { it.isNotBlank() },
@@ -997,6 +1088,35 @@ private fun JsonElement?.parseActionCardHandledBy(): ThreadActionCardHandledBy? 
 private fun JsonObject.actionCardStringOrNull(key: String): String? =
     (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
 
+private fun JsonObject.actionCardRawStringOrNull(key: String): String? =
+    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+private fun JsonObject.actionCardStringList(key: String): List<String> {
+    val array = this[key] as? JsonArray ?: return emptyList()
+    return array.mapNotNull { element -> (element as? JsonPrimitive)?.takeIf { it.isString }?.content }
+}
+
+/** Keeps an explicit empty array (`[]`) apart from absent / null / non-array (`null`). */
+private fun JsonObject.actionCardNullableStringList(key: String): List<String>? {
+    val array = this[key] as? JsonArray ?: return null
+    val strings = ArrayList<String>(array.size)
+    for (element in array) {
+        val primitive = element as? JsonPrimitive ?: return null
+        if (!primitive.isString) return null
+        strings.add(primitive.content)
+    }
+    return strings
+}
+
+private fun JsonObject.actionCardInstallTextOrNull(key: String): ThreadActionCardInstallText? {
+    val obj = this[key] as? JsonObject ?: return null
+    return ThreadActionCardInstallText(
+        name = obj.actionCardRawStringOrNull("name").orEmpty(),
+        description = obj.actionCardRawStringOrNull("description"),
+        whenToUse = obj.actionCardRawStringOrNull("whenToUse"),
+    )
+}
+
 /** Reads a JSON string->string map leniently, preserving entry order and empty string values (slock #16341). */
 private fun JsonObject.actionCardStringMap(key: String): Map<String, String> {
     val obj = this[key] as? JsonObject ?: return emptyMap()
@@ -1057,6 +1177,7 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
         putString("executedByUserName", executedByUserName)
         putString("executedByUserId", executedByUserId)
         putString("resultKind", resultKind)
+        putString("resultOutcome", resultOutcome)
         putString("resultTicketId", resultTicketId)
         putString("resultSource", resultSource)
         putString("resultId", resultId)
@@ -1127,9 +1248,9 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
 @RaftCoreInternalApi fun messageMetadataHasActionCard(metadata: Map<String, String>): Boolean =
     metadata["${ActionCardMetadataPrefix}kind"] == "action-card"
 
-/** True when [this] action card is in a terminal state (`executed`, `withdrawn`, `expired`, `closed`). */
+/** True when [this] action card is in a terminal state (`executed`, `withdrawn`, `expired`, `closed`, `declined`). */
 @RaftCoreInternalApi val ThreadActionCard.isTerminalState: Boolean
-    get() = isExecuted || isWithdrawn || isExpired || isClosed
+    get() = isExecuted || isWithdrawn || isExpired || isClosed || isDeclined
 
 /**
  * True when [held] is an action card in a terminal state (`executed`, `withdrawn`, `expired`,
@@ -1171,6 +1292,7 @@ private val actionCardSpecCache = atomic(emptyMap<String, ActionCardSpecCard?>()
         executedByUserName = metadata["${ActionCardMetadataPrefix}executedByUserName"]?.takeIf { it.isNotBlank() },
         executedByUserId = metadata["${ActionCardMetadataPrefix}executedByUserId"]?.takeIf { it.isNotBlank() },
         resultKind = metadata["${ActionCardMetadataPrefix}resultKind"]?.takeIf { it.isNotBlank() },
+        resultOutcome = metadata["${ActionCardMetadataPrefix}resultOutcome"]?.takeIf { it.isNotBlank() },
         resultTicketId = metadata["${ActionCardMetadataPrefix}resultTicketId"]?.takeIf { it.isNotBlank() },
         resultSource = metadata["${ActionCardMetadataPrefix}resultSource"]?.takeIf { it.isNotBlank() },
         resultId = metadata["${ActionCardMetadataPrefix}resultId"]?.takeIf { it.isNotBlank() },

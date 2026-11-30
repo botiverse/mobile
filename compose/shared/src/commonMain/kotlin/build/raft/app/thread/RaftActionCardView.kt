@@ -61,15 +61,18 @@ internal enum class RaftActionCardStatus {
     /** A question card its agent withdrew as handled by a person's message (wire `withdrawn` with `handledBy`, slock #17265). */
     Handled,
 
-    /** A question card a person closed without answering (wire `closed`, or `expired` with `closedBy`). */
+    /** A card a person closed without running (wire `closed`, or `expired` with `closedBy`). */
     Closed,
+
+    /** A card a person declined without running (wire `declined`, or `expired` with `prepared-request` `declined` result). */
+    Declined,
 
     /** Any wire state this build does not know: ended, folded, view-only, no changing buttons. */
     Ended;
 
     /** Ended without running: folded, no Button that changes it. */
     val ended: Boolean
-        get() = this == Expired || this == Withdrawn || this == Handled || this == Closed || this == Ended
+        get() = this == Expired || this == Withdrawn || this == Handled || this == Closed || this == Declined || this == Ended
 }
 
 /**
@@ -256,6 +259,7 @@ internal fun RaftActionCardView(
                     questionRecord != null -> stringResource(Res.string.common_done)
                     slim != null && (executed || ended) -> null
                     executed -> stringResource(Res.string.common_done)
+                    state.status == RaftActionCardStatus.Declined -> stringResource(Res.string.thread_action_card_status_declined)
                     state.status == RaftActionCardStatus.Closed -> stringResource(Res.string.thread_action_card_status_closed)
                     state.status == RaftActionCardStatus.Expired -> stringResource(Res.string.thread_action_card_status_expired)
                     state.status == RaftActionCardStatus.Handled -> stringResource(Res.string.action_card_question_status_handled)

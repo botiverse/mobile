@@ -140,9 +140,11 @@ class ThreadActionCardExpiryTest {
             RaftActionCardStatus.Closed,
             card(type = "question:ask", state = "expired").copy(closedBy = ThreadActionCardClosedBy(userId = "u-1", handle = "mei")).actionCardSpecStatus(),
         )
-        // Unknown states (and question-only states on non-question cards) default to Ended (view-only, read-only).
-        assertEquals(RaftActionCardStatus.Ended, card(state = "withdrawn").actionCardSpecStatus())
-        assertEquals(RaftActionCardStatus.Ended, card(state = "closed").actionCardSpecStatus())
+        // Generic ended states (`withdrawn`, `closed`, `declined`) work on any card type without a client whitelist;
+        // genuinely unknown future states default to Ended (view-only, read-only).
+        assertEquals(RaftActionCardStatus.Withdrawn, card(state = "withdrawn").actionCardSpecStatus())
+        assertEquals(RaftActionCardStatus.Closed, card(state = "closed").actionCardSpecStatus())
+        assertEquals(RaftActionCardStatus.Declined, card(state = "declined").actionCardSpecStatus())
         assertEquals(RaftActionCardStatus.Ended, card(state = "someday").actionCardSpecStatus())
         assertTrue(card(state = "someday").hasEnded)
         assertTrue(card(state = "someday").isUnknownState)
@@ -374,7 +376,7 @@ class ThreadActionCardExpiryTest {
         val spec = assertNotNull(stripActionCardSpec(read, RAFT_APP_ACTION_CARD_CAPABILITIES))
         val go = spec.spec.element("go") as ActionCardSpecButton
         val site = spec.spec.element("site") as ActionCardSpecButton
-        for (status in listOf(RaftActionCardStatus.Expired, RaftActionCardStatus.Withdrawn, RaftActionCardStatus.Handled, RaftActionCardStatus.Closed, RaftActionCardStatus.Ended)) {
+        for (status in listOf(RaftActionCardStatus.Expired, RaftActionCardStatus.Withdrawn, RaftActionCardStatus.Handled, RaftActionCardStatus.Closed, RaftActionCardStatus.Declined, RaftActionCardStatus.Ended)) {
             val frame = RaftActionCardFrameState(status = status)
             assertEquals(RaftCardButtonState.Hidden, actionCardFrameButtonState(frame, "go", go), status.name)
             assertEquals(RaftCardButtonState.Enabled, actionCardFrameButtonState(frame, "site", site), status.name)

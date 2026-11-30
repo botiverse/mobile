@@ -160,6 +160,7 @@ internal val LocalThreadActionCardSpecHost = compositionLocalOf { ThreadActionCa
 internal fun ThreadActionCard.actionCardSpecStatus(): RaftActionCardStatus =
     when {
         isExecuted -> RaftActionCardStatus.Executed
+        isDeclined -> RaftActionCardStatus.Declined
         isClosed -> RaftActionCardStatus.Closed
         isExpired -> RaftActionCardStatus.Expired
         isHandled -> RaftActionCardStatus.Handled

@@ -90,33 +90,50 @@ internal fun activitySeedPreferred(
 }
 
 /**
- * artin 10-26: a seed message whose Activity preview was cut takes the full copy of the same message
- * when this device already holds one. [localMessages] are the open path's other candidate frames (the
- * superseded memory copy, the durable last-known frame), each already matched to the route identity
- * and owner; only a message with the same id is taken, and never another cut stand-in.
+ * artin 10-26 / dm:@artin:#181: a seed message from Activity (cut preview or short stand-in lacking
+ * structured `actionMetadata`/card fields) takes the full canonical copy of the same message when
+ * this device already holds one. [localMessages] are the open path's other candidate frames (the
+ * superseded memory copy, the durable last-known frame, a superseded canonical fetch), each already
+ * matched to the route identity and owner; only a message with the same id is taken, and never
+ * another cut stand-in.
  */
 internal fun List<RaftThreadMessageItem>.withLocalFullMessages(
     localMessages: Collection<RaftThreadMessageItem>,
 ): List<RaftThreadMessageItem> {
-    if (none { it.hasActivityCutBody() } || localMessages.isEmpty()) return this
+    if (none { it.isActivityPreviewStandIn() } || localMessages.isEmpty()) return this
     val fullById =
         localMessages
-            .filter { local -> !local.hasActivityCutBody() && local.body.isNotBlank() }
+            .filter { local ->
+                !local.hasActivityCutBody() &&
+                    (local.body.isNotBlank() || local.metadata.isNotEmpty() || local.forwardBundle != null || local.attachments.isNotEmpty())
+            }
             .associateBy { it.id }
-    return map { seed -> if (seed.hasActivityCutBody()) fullById[seed.id] ?: seed else seed }
+    return map { seed ->
+        if (!seed.isActivityPreviewStandIn()) {
+            seed
+        } else {
+            val local = fullById[seed.id]
+            when {
+                local == null -> seed
+                !local.activityPreviewSeed -> local
+                seed.hasActivityCutBody() -> local
+                else -> seed
+            }
+        }
+    }
 }
 
 /**
- * artin 11-12: the full text of a cut seed message from a canonical answer the refresh fetches again
- * because the conversation's freshness generation moved during the request (in a busy channel most
- * opens), instead of a loading indicator under the tapped message until every round has finished. Only
- * a cut seed takes the full copy of the same message from the same stream; nothing else on the frame
- * changes, and the refetched result still replaces the whole timeline.
+ * artin 11-12 / dm:@artin:#181: an Activity seed message (cut preview, or a short preview stand-in
+ * that may be an action/message card's plain-text fallback) takes its canonical copy from a server
+ * response even when that response is superseded and refetched because freshness moved during open.
+ * Only Activity stand-ins are upgraded with the same message id from the same stream; nothing else
+ * on the frame changes, and the refetched result still replaces the whole timeline.
  */
 internal fun RaftThreadScreenPayload.withActivitySeedBodiesFrom(
     superseded: RaftThreadScreenPayload,
 ): RaftThreadScreenPayload {
-    if (messages.none { it.hasActivityCutBody() }) return this
+    if (messages.none { it.isActivityPreviewStandIn() }) return this
     val stream = resolveThreadRouteIdentity().timelineChannelId ?: return this
     if (superseded.resolveThreadRouteIdentity().timelineChannelId != stream) return this
     val filled = messages.withLocalFullMessages(superseded.messages)
@@ -158,6 +175,10 @@ internal fun activitySeedReplyPreviewIsTruncated(truncated: Boolean?): Boolean =
  */
 internal fun RaftThreadMessageItem.hasActivityCutBody(): Boolean =
     activityPreviewTruncated || activityPreviewLoadFailed
+
+/** Whether this item is an Activity preview stand-in that should be replaced as soon as a canonical copy is known. */
+internal fun RaftThreadMessageItem.isActivityPreviewStandIn(): Boolean =
+    activityPreviewSeed || hasActivityCutBody()
 
 /**
  * A cut seed message whose full copy did not arrive (the main load failed, or the page is offline):
@@ -309,6 +330,7 @@ private fun InboxItem.activitySeedMessage(
         messageType = if (system) "System" else "Chat",
         body = preview,
         activityPreviewTruncated = truncated,
+        activityPreviewSeed = true,
     ).withActivityRetraction(this)
 }
 
@@ -361,6 +383,7 @@ private fun ReplyPreview.toActivitySeedMessage(
         // Asked for (`threadPreviewChars`), the server cuts `latestReplies[].preview` and flags it
         // `truncated`; a cut reply loads its full text like a cut row preview does.
         activityPreviewTruncated = activitySeedReplyPreviewIsTruncated(truncated),
+        activityPreviewSeed = true,
     )
 }
 

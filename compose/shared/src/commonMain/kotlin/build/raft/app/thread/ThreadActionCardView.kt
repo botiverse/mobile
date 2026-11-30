@@ -176,6 +176,7 @@ internal fun ThreadActionCardView(
             status =
                 when {
                     effectiveDone -> stringResource(Res.string.common_done)
+                    card.isDeclined -> stringResource(Res.string.thread_action_card_status_declined)
                     card.isClosed -> stringResource(Res.string.thread_action_card_status_closed)
                     card.isExpired -> stringResource(Res.string.thread_action_card_status_expired)
                     card.isHandled -> stringResource(Res.string.action_card_question_status_handled)
