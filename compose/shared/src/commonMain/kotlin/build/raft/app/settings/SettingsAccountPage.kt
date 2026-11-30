@@ -373,6 +373,9 @@ private fun SettingsAccountScreen() {
     LaunchedEffect(signedInDevicesStore, accountPasswordConfigured, accountEmail) {
         signedInDevicesStore.dispatch(SharedSignedInDevicesIntent.AccountKnown(accountPasswordConfigured, accountEmail))
     }
+    LaunchedEffect(loginSecurityStore, accountPasswordConfigured) {
+        loginSecurityStore.dispatch(SharedAccountLoginSecurityIntent.AccountKnown(accountPasswordConfigured))
+    }
     // Re-read the password-change disconnect preview when a password change finishes without error.
     val passwordActionState = settingsState.actionState
     val passwordChangeRunning =
@@ -502,13 +505,14 @@ private fun SettingsAccountScreen() {
             loginSecurity =
                 SettingsAccountLoginSecurityUi(
                     state = loginSecurityState,
+                    dispatch = loginSecurityStore::dispatch,
                     onOpen =
                         settingsAccountLoginSecurityOpener(
                             webBaseUrl = environment.webBaseUrl,
                             serverSlug = { standaloneSettingsServerSlug(session.value) },
                             log = { line -> bridge.log(line) },
                             openInBrowser = { url ->
-                                // Passkeys / two-step verification require WebAuthn, which the in-app WebView lacks.
+                                // Browser fallback when native passkeys are unavailable on this device or server.
                                 if (linkNavigator != null) {
                                     linkNavigator.open(url, RaftLinkOpenIntent.RaftWebPageInBrowser)
                                 } else {
@@ -516,6 +520,9 @@ private fun SettingsAccountScreen() {
                                 }
                             },
                         ),
+                    onOpenOtpAuthUri = { uri ->
+                        runCatching { bridge.openUrl(uri, inBrowser = true) }
+                    },
                     onRetry = { loginSecurityStore.dispatch(SharedAccountLoginSecurityIntent.Refresh) },
                 ),
             signedInDevices =
@@ -824,6 +831,7 @@ internal fun SettingsAccountContent(
                 onDismiss = { if (!busy) pendingDisconnect.value = null }
             )
         }
+        loginSecurity?.let { SettingsAccountLoginSecurityOverlays(it) }
         signedInDevices?.let { SettingsSignedInDevicesOverlays(it) }
         appLogins?.let { SettingsAppLoginsOverlays(it) }
         // Last, so it opens over the Disconnect confirm that asked for it.
