@@ -20,6 +20,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import build.raft.app.RaftAppSpacing
+import build.raft.app.RaftNameTruncatingOutlineButton
 import build.raft.app.canRetry
 import build.raft.app.data.AgentDetailSummary
 import build.raft.app.data.AgentHostedRuntimeSnapshot
@@ -186,21 +187,9 @@ internal fun MembersAgentHostedRuntimeSection(
             )
         }
         if (view.canRetry) {
-            RaftButton(
-                text =
-                    if (needsModel) {
-                        stringResource(
-                            Res.string.member_hosted_runtime_retry_with_model,
-                            stringResource(Res.string.agent_create_hosted_model_default_unnamed)
-                        )
-                    } else {
-                        stringResource(Res.string.member_hosted_runtime_retry)
-                    },
-                enabled = !retrying && agentsApiClient != null,
-                variant = RaftButtonVariant.Default,
-                size = RaftButtonSize.Md,
-                onClick = {
-                    val client = agentsApiClient ?: return@RaftButton
+            val onRetryClick: () -> Unit = {
+                val client = agentsApiClient
+                if (client != null) {
                     retrying = true
                     retryError = null
                     scope.launch {
@@ -212,7 +201,25 @@ internal fun MembersAgentHostedRuntimeSection(
                         retrying = false
                     }
                 }
-            )
+            }
+            if (needsModel) {
+                // Web HostedRuntimeStatus RetryWithModelButton (slock #17646): shared name-only
+                // truncation so only the model name ellipsizes while surrounding words stay whole.
+                RaftNameTruncatingOutlineButton(
+                    templateRes = Res.string.member_hosted_runtime_retry_with_model,
+                    name = stringResource(Res.string.agent_create_hosted_model_default_unnamed),
+                    onClick = onRetryClick,
+                    enabled = !retrying && agentsApiClient != null,
+                )
+            } else {
+                RaftButton(
+                    text = stringResource(Res.string.member_hosted_runtime_retry),
+                    enabled = !retrying && agentsApiClient != null,
+                    variant = RaftButtonVariant.Default,
+                    size = RaftButtonSize.Md,
+                    onClick = onRetryClick,
+                )
+            }
             retryError?.let { HostedRuntimeWarning(it) }
         }
     }

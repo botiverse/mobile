@@ -71,6 +71,82 @@ class ActionCardStackRoleTest {
         assertEquals(SeatsAddActionCardType, ActionCardSpecIntent.AddSeats.typedActionType())
     }
 
+    @Test
+    fun rowHoldingAButtonAlwaysWrapsEvenWhenWrapIsFalse() {
+        val json =
+            """{"catalog":"action-card.v1","title":{"key":"actionCard.test.title","text":{"en":"Test card"}},"spec":{"root":"root","elements":{""" +
+                """"root":{"type":"Stack","props":{"direction":"row","wrap":false},"children":["state","open"]},""" +
+                """"state":{"type":"Badge","props":{"text":"Waiting for admin approval before running"}},""" +
+                """"open":{"type":"Button","props":{"label":{"key":"actionCard.test.open","text":{"en":"Open"}},"action":{"kind":"execute"}}}}}}"""
+        val read = assertNotNull(parseActionCardSpec(Json.parseToJsonElement(json)), json)
+        val stripped = assertNotNull(stripActionCardSpec(read, ACTION_CARD_SPEC_CAPABILITIES))
+        assertEquals(RaftCardStackLayout.WrapRow, stripped.layout("root"))
+    }
+
+    @Test
+    fun splitNameTruncatingLabelPreservesSurroundingWordsInAnyLocaleOrder() {
+        assertEquals(
+            RaftNameTruncatingLabelParts(prefix = "Allow ", name = "Very Long App", suffix = ""),
+            splitNameTruncatingLabel("Allow \uE000", name = "Very Long App"),
+        )
+        assertEquals(
+            RaftNameTruncatingLabelParts(prefix = "", name = "長いアプリ", suffix = " を許可"),
+            splitNameTruncatingLabel("\uE000 を許可", name = "長いアプリ"),
+        )
+        assertEquals(
+            RaftNameTruncatingLabelParts(prefix = "允许 ", name = "应用", suffix = " 访问"),
+            splitNameTruncatingLabel("允许 \uE000 访问", name = "应用"),
+        )
+    }
+
+    @Test
+    fun allocateCardSingleLineWidthsShrinksBadgeFirstWithoutCrushingShortMetadata() {
+        // Long badge (340) + dot (6) + "Ava" (24) + dot (6) + "3m ago" (42) in maxWidth=260, gap=8:
+        // budget = 260 - 32 = 228; overflow = 190 -> badge shrinks to 150, short details stay intact.
+        assertEquals(
+            listOf(150, 6, 24, 6, 42),
+            allocateCardSingleLineWidths(
+                naturalWidths = listOf(340, 6, 24, 6, 42),
+                roles =
+                    listOf(
+                        RaftCardRowShrinkRole.Badge,
+                        RaftCardRowShrinkRole.Fixed,
+                        RaftCardRowShrinkRole.Text,
+                        RaftCardRowShrinkRole.Fixed,
+                        RaftCardRowShrinkRole.Text,
+                    ),
+                maxWidth = 260,
+                gapPx = 8,
+                badgeMinPx = 128,
+            ),
+        )
+
+        // Short badge (36 <= 128) + dot (6) + long text (300) in maxWidth=260, gap=8:
+        // badge stays 36 and text uses all remaining 202 (no premature 50/50 split).
+        assertEquals(
+            listOf(36, 6, 202),
+            allocateCardSingleLineWidths(
+                naturalWidths = listOf(36, 6, 300),
+                roles = listOf(RaftCardRowShrinkRole.Badge, RaftCardRowShrinkRole.Fixed, RaftCardRowShrinkRole.Text),
+                maxWidth = 260,
+                gapPx = 8,
+                badgeMinPx = 128,
+            ),
+        )
+
+        // Standalone wide badge (340) in maxWidth=220 shrinks to the full 220 width.
+        assertEquals(
+            listOf(220),
+            allocateCardSingleLineWidths(
+                naturalWidths = listOf(340),
+                roles = listOf(RaftCardRowShrinkRole.Badge),
+                maxWidth = 220,
+                gapPx = 8,
+                badgeMinPx = 128,
+            ),
+        )
+    }
+
     private fun cardWithReason(elements: String): ActionCardSpecCard {
         val json =
             """{"catalog":"action-card.v1","title":{"key":"actionCard.test.title","text":{"en":"Test card"}},"spec":{"root":"root","elements":{""" +
