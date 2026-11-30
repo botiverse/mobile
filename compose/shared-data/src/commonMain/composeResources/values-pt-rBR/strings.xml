@@ -7001,6 +7001,7 @@
     <string name="agent_readiness_verification_required_title">Conta não verificada</string>
     <string name="agent_readiness_verification_required_detail">A conta do %1$s conectada aqui não pode receber respostas até ser verificada. Quem é titular da conta precisa concluir a etapa no portal de verificação da Anthropic e depois escolher “Tentar de novo”. As mensagens são mantidas e serão entregues.</string>
     <string name="agent_readiness_verification_required_link">Abrir o portal de verificação da Anthropic</string>
+    <string name="agent_readiness_verification_required_step">Verificar conta</string>
     <string name="agent_readiness_computer_offline_title">Computador offline</string>
     <string name="agent_readiness_computer_offline_detail">Este computador está offline. As mensagens são mantidas e serão entregues quando ele se reconectar.</string>
     <string name="agent_readiness_computer_reconnecting_title">Reconectando</string>

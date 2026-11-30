@@ -39,15 +39,17 @@ internal fun agentStartFailureAttentionShortRes(reason: String?): StringResource
     }
 
 /**
- * Web `formatAgentAttentionParts` + `formatAgentAttentionText` (botiverse/slock #17124):
- * [short] for compact columns / chips / sidebar, [detail] for profile lines and hover tooltips,
- * and [fullText] (`"{title}: {detail}"`, or [short] when [detail] is blank) for accessible names
- * and Computer agent rows.
+ * Web `formatAgentAttentionParts` + `formatAgentAttentionText` (botiverse/slock #17124, #17639):
+ * [short] for compact columns / chips, [step] where a row has room only for a word or two
+ * (the sidebar: `"Verify account"` for `"Account needs verification"`, else [short]), [detail]
+ * for profile lines and hover tooltips, and [fullText] (`"{title}: {detail}"`, or [short] when
+ * [detail] is blank) for accessible names and Computer agent rows.
  */
 internal data class AgentAttentionParts(
     val short: String,
     val detail: String,
     val fullText: String,
+    val step: String = short,
 )
 
 @Composable
@@ -73,7 +75,7 @@ internal fun rememberAgentAttentionParts(
                 } else {
                     short
                 }
-            AgentAttentionParts(short = short, detail = detail, fullText = fullText)
+            AgentAttentionParts(short = short, detail = detail, fullText = fullText, step = copy.step ?: short)
         }
         is AgentAttention.StartFailure -> {
             val live = currentRaftTimeContextProvider?.current

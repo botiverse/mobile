@@ -5,16 +5,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.TextFieldValue
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
@@ -131,6 +137,7 @@ class AgentRuntimeSignInSurfacesUiTest {
             val api = FakeRuntimeSignInApi(kimiStatus = "logged_out", canAct = true)
             val state = signInIndicator()
             val member = RaftThreadMemberItem(id = "agent-1", displayName = "Milo", handle = "milo", kind = "agent")
+            var memberOpens = 0
             setContent {
                 val access = remember { testAccess(api) }
                 val pager =
@@ -170,7 +177,7 @@ class AgentRuntimeSignInSurfacesUiTest {
                         memberAvatarResolver = EmptyRaftMemberAvatarResolver,
                         onBack = {},
                         onRefresh = {},
-                        onOpenMember = {},
+                        onOpenMember = { memberOpens += 1 },
                         onRemoveMember = {},
                         onSubmit = {},
                     )
@@ -185,12 +192,29 @@ class AgentRuntimeSignInSurfacesUiTest {
             waitUntil(timeoutMillis = 5_000) {
                 onAllNodesWithTag(AgentRuntimeSignInTestTags.MemberRowAction, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
-            onNodeWithTag(AgentRuntimeSignInTestTags.MemberRowAction, useUnmergedTree = true)
-                .assertContentDescriptionEquals("Sign in to Kimi Code")
-                .performClick()
+            val statusBounds =
+                onNodeWithTag(AgentRuntimeSignInTestTags.MemberRowStatus, useUnmergedTree = true)
+                    .getUnclippedBoundsInRoot()
+            val actionNode =
+                onNodeWithTag(AgentRuntimeSignInTestTags.MemberRowAction, useUnmergedTree = true)
+                    .assertContentDescriptionEquals("Sign in to Kimi Code")
+                    .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            val actionBounds = actionNode.getUnclippedBoundsInRoot()
+            // slock #17639: Sign in sits on the status line right after "Sign-in needed for ...",
+            // sharing its vertical band rather than sitting at the far trailing edge of the row.
+            kotlin.test.assertTrue(
+                actionBounds.left >= statusBounds.right && (actionBounds.left - statusBounds.right) <= 24.dp,
+                "Expected Sign in right after status text, got status=$statusBounds action=$actionBounds",
+            )
+            kotlin.test.assertTrue(
+                actionBounds.top <= statusBounds.bottom && actionBounds.bottom >= statusBounds.top,
+                "Expected Sign in on same line as status text, got status=$statusBounds action=$actionBounds",
+            )
+            actionNode.performClick()
             waitUntil(timeoutMillis = 5_000) {
                 onAllNodesWithTag(COMPUTER_RUNTIME_SIGN_IN_DIALOG_TAG, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
+            assertEquals(0, memberOpens)
             onNodeWithText("Sign in to Kimi Code", useUnmergedTree = true).assertExists()
         }
 

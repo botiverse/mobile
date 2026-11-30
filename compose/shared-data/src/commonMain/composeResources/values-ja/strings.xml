@@ -7002,6 +7002,7 @@
     <string name="agent_readiness_verification_required_title">アカウントの認証が必要</string>
     <string name="agent_readiness_verification_required_detail">ここでログインしている %1$s アカウントは、認証が完了するまで応答を受け取れません。アカウントの所有者が Anthropic 認証ポータルで手続きを完了してから、「再試行」を選択してください。メッセージは保持され、後で配信されます。</string>
     <string name="agent_readiness_verification_required_link">Anthropic 認証ポータルを開く</string>
+    <string name="agent_readiness_verification_required_step">アカウントを認証</string>
     <string name="agent_readiness_computer_offline_title">コンピューターがオフライン</string>
     <string name="agent_readiness_computer_offline_detail">このコンピューターはオフラインです。メッセージは保持され、再接続時に配信されます。</string>
     <string name="agent_readiness_computer_reconnecting_title">再接続中</string>

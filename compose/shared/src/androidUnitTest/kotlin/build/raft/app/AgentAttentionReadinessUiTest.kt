@@ -536,4 +536,33 @@ class AgentAttentionReadinessUiTest {
                 .assertIsDisplayed()
                 .assertTextEquals("Change model")
         }
+
+    @Test
+    fun verificationRequiredReadinessExposesShortSidebarStepWhileKeepingFullTitleAndDetail() =
+        runRobolectricComposeUiTest {
+            val readiness =
+                AgentReadiness(
+                    state = "blocked",
+                    primary =
+                        AgentReadinessFact(
+                            resource = AgentReadinessResource(kind = "login", key = "shared:claude"),
+                            code = "verification_required",
+                            behaviour = "blocked",
+                            since = 1_000L,
+                        ),
+                    scope = "computer",
+                    actor = "computer_owner",
+                )
+            var displayCopy: AgentReadinessDisplayCopy? = null
+            var attentionParts: AgentAttentionParts? = null
+            setContent {
+                displayCopy = formatAgentReadinessDisplayCopy(readiness, fallbackRuntimeId = "claude")
+                attentionParts = rememberAgentAttentionParts(build.raft.app.model.AgentAttention.Readiness(readiness, "claude"))
+            }
+            waitForIdle()
+            assertEquals("Account needs verification", displayCopy?.title)
+            assertEquals("Verify account", displayCopy?.step)
+            assertEquals("Account needs verification", attentionParts?.short)
+            assertEquals("Verify account", attentionParts?.step)
+        }
 }

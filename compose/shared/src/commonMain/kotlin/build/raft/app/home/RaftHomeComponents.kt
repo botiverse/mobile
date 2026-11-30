@@ -9860,7 +9860,7 @@ private fun DirectMessageAgentMeta(
         }
     if (readinessCopy != null) {
         Text(
-            readinessCopy.title,
+            readinessCopy.step ?: readinessCopy.title,
             style = RaftType.Caption.copy(fontSize = 12.sp, lineHeight = 16.sp, fontFamily = RaftMonoFamily),
             color = if (selected) RaftColor.StickerInk else RaftColor.ForegroundHint,
             modifier =
@@ -9902,7 +9902,7 @@ private fun DirectMessageAgentMeta(
         }
     if (attentionParts != null) {
         Text(
-            attentionParts.short,
+            attentionParts.step,
             style = RaftType.Caption.copy(fontSize = 12.sp, lineHeight = 16.sp, fontFamily = RaftMonoFamily),
             color = if (selected) RaftColor.StickerInk else RaftColor.ForegroundHint,
             modifier =

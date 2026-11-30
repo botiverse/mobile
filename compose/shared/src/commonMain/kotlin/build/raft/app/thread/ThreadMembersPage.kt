@@ -136,6 +136,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -143,6 +144,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import build.raft.designsystem.components.RaftSidebarSectionHeader
 import build.raft.app.components.RaftDesignSystemTheme
@@ -2223,14 +2225,30 @@ internal fun ThreadMembersPagerRow(
                 signIn != null -> {
                     {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            RaftText(
-                                text = signIn.fullText,
-                                style = RaftTheme.typography.caption,
-                                color = RaftTheme.colors.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag(AgentRuntimeSignInTestTags.MemberRowStatus),
-                            )
+                            // Web ChannelMemberList (slock #17639): Sign in sits on the status line
+                            // right after "Sign-in needed for ...", and the status text truncates first.
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RaftText(
+                                    text = signIn.fullText,
+                                    style = RaftTheme.typography.caption,
+                                    color = RaftTheme.colors.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier =
+                                        Modifier
+                                            .weight(1f, fill = false)
+                                            .testTag(AgentRuntimeSignInTestTags.MemberRowStatus),
+                                )
+                                if (signIn.offered) {
+                                    AgentRuntimeSignInAction(
+                                        signIn = signIn,
+                                        testTag = AgentRuntimeSignInTestTags.MemberRowAction,
+                                    )
+                                }
+                            }
                             RaftText(
                                 text = signIn.detail,
                                 style = RaftTheme.typography.caption,
@@ -2273,15 +2291,6 @@ internal fun ThreadMembersPagerRow(
                     }
                 }
                 else -> null
-            },
-        trailingAction =
-            signIn?.takeIf { it.offered }?.let { s ->
-                {
-                    AgentRuntimeSignInAction(
-                        signIn = s,
-                        testTag = AgentRuntimeSignInTestTags.MemberRowAction,
-                    )
-                }
             },
         avatarWireValue = avatarWireValue,
         avatarLabel = member.modalAvatarLabel(),

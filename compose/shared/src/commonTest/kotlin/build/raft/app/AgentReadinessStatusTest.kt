@@ -620,4 +620,48 @@ class AgentReadinessStatusTest {
             resolveAgentReadinessCopySpec(trimmedFutureAction, null, 0L).actor?.res,
         )
     }
+
+    @Test
+    fun verificationRequiredSetsSidebarStepWhileOtherReadinessCodesLeaveStepNull() {
+        val verification =
+            AgentReadiness(
+                state = "blocked",
+                primary =
+                    AgentReadinessFact(
+                        resource = AgentReadinessResource(kind = "login", key = "shared:claude"),
+                        code = "verification_required",
+                        behaviour = "blocked",
+                    ),
+                scope = "computer",
+                actor = "computer_owner",
+            )
+        val verificationSpec = resolveAgentReadinessCopySpec(verification, "claude", 0L)
+        assertEquals(Res.string.agent_readiness_verification_required_title, verificationSpec.title.res)
+        assertEquals(Res.string.agent_readiness_verification_required_step, verificationSpec.step?.res)
+
+        val offline =
+            AgentReadiness(
+                state = "blocked",
+                primary =
+                    AgentReadinessFact(
+                        resource = AgentReadinessResource(kind = "computer"),
+                        code = "computer_offline",
+                        behaviour = "blocked",
+                    ),
+            )
+        assertNull(resolveAgentReadinessCopySpec(offline, "claude", 0L).step)
+
+        val modelUnavailable =
+            AgentReadiness(
+                state = "blocked",
+                primary =
+                    AgentReadinessFact(
+                        resource = AgentReadinessResource(kind = "model", key = "shared:antigravity", model = "gemini-4-neon"),
+                        code = "model_unavailable",
+                        behaviour = "blocked",
+                        model = "gemini-4-neon",
+                    ),
+            )
+        assertNull(resolveAgentReadinessCopySpec(modelUnavailable, "antigravity", 0L).step)
+    }
 }

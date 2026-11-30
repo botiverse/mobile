@@ -4,12 +4,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AppLocale
 import build.raft.app.data.stringDescLocaleType
@@ -22,6 +27,7 @@ import build.raft.app.resources.StringDesc
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -87,8 +93,32 @@ class AgentStatusBillingUiTest {
             showBillingBanner(canViewPrivate = false, onOpenModelSettings = null)
             // Catalog copy for every viewer, never the generic "agent error" fallback.
             onNodeWithText("Model service balance too low").assertExists()
-            onNodeWithText("Ask a server admin to fix this.").assertExists()
+            onNodeWithText("Ruby can't reply right now.", substring = true).assertExists()
+            onNodeWithText("Ask a server admin to fix this.", substring = true).assertExists()
+            onNodeWithTag(MembersAgentBillingBannerTestTags.Banner)
+                .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.LiveRegion))
             onAllNodesWithTag(MembersAgentBillingBannerTestTags.ModelSettings).assertCountEquals(0)
             onAllNodesWithText("Copy Info", ignoreCase = true).assertCountEquals(0)
+        }
+
+    @Test
+    fun withModelSettingsRightShowsSingleOutlineButtonWithoutCopyInfo() =
+        runRobolectricComposeUiTest {
+            var modelSettingsClicks = 0
+            showBillingBanner(
+                canViewPrivate = true,
+                onOpenModelSettings = { modelSettingsClicks += 1 },
+            )
+            onNodeWithText("Model service balance too low").assertExists()
+            onNodeWithText("Ruby can't reply right now.", substring = true).assertExists()
+            onAllNodesWithText("Ask a server admin to fix this.", substring = true).assertCountEquals(0)
+            // slock #17643: out-of-credit is not a fault to diagnose; View model settings is its sole action.
+            onAllNodesWithText("Copy Info", ignoreCase = true).assertCountEquals(0)
+            onNodeWithTag(MembersAgentBillingBannerTestTags.Banner)
+                .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.LiveRegion))
+            onNodeWithTag(MembersAgentBillingBannerTestTags.ModelSettings)
+                .assertExists()
+                .performClick()
+            assertEquals(1, modelSettingsClicks)
         }
 }

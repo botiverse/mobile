@@ -113,6 +113,12 @@ internal data class AgentReadinessCopySpec(
     val offersRetry: Boolean = false,
     val offersChangeModel: Boolean = false,
     val code: String? = null,
+    /**
+     * Web `ReadinessCopy.step` (`packages/web/src/utils/readinessCopy.ts`, slock #17639):
+     * short form where a row has room only for a word or two (the sidebar's agent row:
+     * `"Verify account"` for `"Account needs verification"`). Null when [title] is already short.
+     */
+    val step: AgentReadinessTextSpec? = null,
 )
 
 internal data class AgentReadinessDisplayCopy(
@@ -125,6 +131,7 @@ internal data class AgentReadinessDisplayCopy(
     val offersRetry: Boolean,
     val offersChangeModel: Boolean = false,
     val code: String?,
+    val step: String? = null,
 )
 
 private fun normalizedReadinessAction(action: String?): String =
@@ -263,6 +270,7 @@ internal fun resolveAgentReadinessCopySpec(
                 verificationPortalUrl = ANTHROPIC_VERIFICATION_PORTAL_URL,
                 offersRetry = true,
                 code = primary.code,
+                step = AgentReadinessTextSpec(res = Res.string.agent_readiness_verification_required_step),
             )
         "computer_offline" ->
             AgentReadinessCopySpec(
@@ -406,6 +414,7 @@ internal fun formatAgentReadinessDisplayCopy(
         offersRetry = spec.offersRetry,
         offersChangeModel = spec.offersChangeModel,
         code = spec.code,
+        step = spec.step?.localized(),
     )
 }
 
