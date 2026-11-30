@@ -172,6 +172,7 @@ internal fun MembersAgentWorkerTimelineDetail(
     onWorkersIntent: (AgentWorkersIntent) -> Unit,
     onOpenMessage: (messageId: String) -> Unit,
     modifier: Modifier = Modifier,
+    bottomSafeArea: Dp = 0.dp,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -343,6 +344,7 @@ internal fun MembersAgentWorkerTimelineDetail(
                             .fillMaxSize()
                             .testTag(MembersAgentWorkerTimelineEventsTag)
                             .nestedScroll(scrollUp = NestedScrollMode.SELF_FIRST, scrollDown = NestedScrollMode.SELF_FIRST),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottomSafeArea.coerceAtLeast(0.dp)),
                     ) {
                         if (hasFacts) {
                             item(key = "worker-timeline-facts") {

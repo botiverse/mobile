@@ -379,6 +379,8 @@ internal class MembersDetailActions(
 
 internal class MembersAgentDetailPresentation(
     val pageVisibleTick: Int = 0,
+    /** Bottom system/tab-bar safe area so floating pills and scroll lists clear Android 3-button nav & iOS home indicator. */
+    val bottomSafeArea: androidx.compose.ui.unit.Dp = 0.dp,
     val initialVisualMode: MembersAgentDetailVisualMode = MembersAgentDetailVisualMode.Profile,
     val initialAgentTab: MembersAgentDetailTab? = null,
     /** A Members row's Edit agent: open the runtime editor once it can (as Change model does). */
@@ -1495,6 +1497,7 @@ internal fun MembersDetailContent(
                             modifier = Modifier.fillMaxSize(),
                             subagentStop = activitySubagentStop,
                             workers = activityWorkers,
+                            bottomSafeArea = presentation.bottomSafeArea,
                         )
                     } else if (pageTab == MembersAgentDetailTab.Usage) {
                         MembersAgentUsageTab(
@@ -1504,6 +1507,7 @@ internal fun MembersDetailContent(
                             timeContext = timeContext,
                             onOpenComputer = onOpenComputer,
                             state = usageTabState,
+                            bottomSafeArea = presentation.bottomSafeArea,
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {

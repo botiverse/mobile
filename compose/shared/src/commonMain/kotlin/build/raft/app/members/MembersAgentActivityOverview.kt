@@ -280,6 +280,8 @@ internal fun MembersAgentActivityOverview(
     modifier: Modifier = Modifier,
     /** Opens a message by its channel and id (web `toMessage`). */
     onOpenMessage: (channelId: String, messageId: MessageId) -> Unit = { _, _ -> },
+    /** Bottom system/tab-bar safe area so the New turn button and list clear Android 3-button nav & iOS home indicator. */
+    bottomSafeArea: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
     val state by binding.state.collectAsState()
     val status = state.status
@@ -372,7 +374,12 @@ internal fun MembersAgentActivityOverview(
         modifier = Modifier
             .fillMaxSize()
             .nestedScroll(scrollUp = NestedScrollMode.SELF_FIRST, scrollDown = NestedScrollMode.SELF_FIRST),
-        contentPadding = PaddingValues(horizontal = RaftAppSpacing.Md, vertical = RaftAppSpacing.Md),
+        contentPadding = PaddingValues(
+            start = RaftAppSpacing.Md,
+            top = RaftAppSpacing.Md,
+            end = RaftAppSpacing.Md,
+            bottom = RaftAppSpacing.Md + bottomSafeArea.coerceAtLeast(0.dp),
+        ),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         if (!showTurns) {
@@ -496,7 +503,10 @@ internal fun MembersAgentActivityOverview(
                 scope.launch { listState.scrollToItem(lastIndex) }
             },
             variant = RaftButtonVariant.Primary,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = RaftAppSpacing.Md),
+            modifier =
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = RaftAppSpacing.Md + bottomSafeArea.coerceAtLeast(0.dp)),
         )
     }
     }
@@ -523,8 +533,9 @@ internal fun membersActivityOverviewNewTurnAction(
 
 private fun LazyListState.isActivityOverviewAtBottom(lastIndex: Int): Boolean {
     if (!canScrollForward) return true
+    val visibleBottom = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
     return layoutInfo.visibleItemsInfo.any { item ->
-        item.index == lastIndex && item.offset + item.size <= layoutInfo.viewportEndOffset + 4
+        item.index == lastIndex && item.offset + item.size <= visibleBottom + 4
     }
 }
 

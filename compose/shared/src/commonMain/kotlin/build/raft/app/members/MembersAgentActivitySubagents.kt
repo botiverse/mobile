@@ -266,6 +266,7 @@ internal fun MembersAgentSubagentDetail(
     onBack: () -> Unit,
     horizontalInset: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
+    bottomSafeArea: androidx.compose.ui.unit.Dp = 0.dp,
     nowEpochMillis: () -> Long = systemNowEpochMillis,
     row: @Composable (index: Int, entry: AgentActivityEntry, last: Boolean) -> Unit,
 ) {
@@ -307,6 +308,7 @@ internal fun MembersAgentSubagentDetail(
                 .fillMaxWidth()
                 .weight(1f)
                 .nestedScroll(scrollUp = NestedScrollMode.SELF_FIRST, scrollDown = NestedScrollMode.SELF_FIRST),
+            contentPadding = PaddingValues(bottom = bottomSafeArea.coerceAtLeast(0.dp)),
         ) {
             item(key = "subagent-facts") {
                 Column {
