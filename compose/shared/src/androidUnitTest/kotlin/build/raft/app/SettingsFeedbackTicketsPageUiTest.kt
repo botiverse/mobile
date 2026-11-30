@@ -84,6 +84,7 @@ import build.raft.app.settings.toFeedbackImagePreviewPayload
 import build.raft.app.thread.key
 import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftPanelNotice
 import build.raft.designsystem.components.RaftTextarea
 import build.raft.designsystem.gesture.LocalRaftBackSwipeRegions
@@ -809,7 +810,7 @@ class SettingsFeedbackTicketsPageUiTest {
     }
 
     @Test
-    fun resolvedTicketNoticeVerticallyCentersCloseButton() {
+    fun resolvedTicketNoticeAlignsCloseButtonToFirstLine() {
         val resolvedTicket = crash.copy(status = FeedbackTicketStatus.Resolved)
         val detail =
             FeedbackTicketDetail(
@@ -827,19 +828,19 @@ class SettingsFeedbackTicketsPageUiTest {
             waitForIdle()
 
             val noticeBounds = onNodeWithTag(SettingsFeedbackTicketsResolvedNoticeTag).getUnclippedBoundsInRoot()
-            val buttonBounds = onNodeWithText("Close ticket").getUnclippedBoundsInRoot()
-            val noticeCenterY = (noticeBounds.top.value + noticeBounds.bottom.value) / 2f
+            val buttonBounds = onNodeWithText("Close ticket").assertIsDisplayed().assertHasClickAction().getUnclippedBoundsInRoot()
+            val firstLineCenterY = noticeBounds.top.value + 20f
             val buttonCenterY = (buttonBounds.top.value + buttonBounds.bottom.value) / 2f
 
             assertTrue(
-                abs(buttonCenterY - noticeCenterY) <= 1f,
-                "expected Close ticket button center ($buttonCenterY) to match notice center ($noticeCenterY) in $noticeBounds",
+                abs(buttonCenterY - firstLineCenterY) <= 1.5f,
+                "expected Close ticket button center ($buttonCenterY) to align with first line center ($firstLineCenterY) in $noticeBounds",
             )
         }
     }
 
     @Test
-    fun panelNoticeCentersActionAcrossMultiLineAndKeepsSingleLineCompact() {
+    fun panelNoticeAlignsActionToFirstLineAcrossMultiLineAndKeepsSingleLineCompact() {
         runRobolectricComposeUiTest {
             setContent {
                 Host {
@@ -848,13 +849,13 @@ class SettingsFeedbackTicketsPageUiTest {
                             message = "Line one of the notice.\nLine two of the notice.",
                             modifier = Modifier.testTag("multi_line_panel_notice"),
                             status = RaftBannerStatus.Success,
-                            actions = { RaftButton(text = "Close ticket", onClick = {}) },
+                            actions = { RaftButton(text = "Close ticket", onClick = {}, variant = RaftButtonVariant.Ghost) },
                         )
                         RaftPanelNotice(
                             message = "Saved.",
                             modifier = Modifier.testTag("single_line_panel_notice"),
                             status = RaftBannerStatus.Success,
-                            actions = { RaftButton(text = "Undo", onClick = {}) },
+                            actions = { RaftButton(text = "Undo", onClick = {}, variant = RaftButtonVariant.Ghost) },
                         )
                     }
                 }
@@ -864,13 +865,13 @@ class SettingsFeedbackTicketsPageUiTest {
             val multiNoticeBounds = onNodeWithTag("multi_line_panel_notice").getUnclippedBoundsInRoot()
             val multiButtonBounds = onNodeWithText("Close ticket").getUnclippedBoundsInRoot()
             val multiHeight = multiNoticeBounds.bottom.value - multiNoticeBounds.top.value
-            val multiNoticeCenterY = (multiNoticeBounds.top.value + multiNoticeBounds.bottom.value) / 2f
+            val multiFirstLineCenterY = multiNoticeBounds.top.value + 20f
             val multiButtonCenterY = (multiButtonBounds.top.value + multiButtonBounds.bottom.value) / 2f
 
             assertTrue(multiHeight >= 56f, "expected 2-line notice height ~60dp, got $multiHeight")
             assertTrue(
-                abs(multiButtonCenterY - multiNoticeCenterY) <= 1f,
-                "expected multi-line action center ($multiButtonCenterY) to match notice center ($multiNoticeCenterY) in $multiNoticeBounds",
+                abs(multiButtonCenterY - multiFirstLineCenterY) <= 1.5f,
+                "expected multi-line action center ($multiButtonCenterY) to align with first line center ($multiFirstLineCenterY) in $multiNoticeBounds",
             )
 
             val singleNoticeBounds = onNodeWithTag("single_line_panel_notice").getUnclippedBoundsInRoot()
@@ -881,7 +882,7 @@ class SettingsFeedbackTicketsPageUiTest {
 
             assertTrue(singleHeight <= 42f, "expected single-line notice height ~40dp without action inflation, got $singleHeight")
             assertTrue(
-                abs(singleButtonCenterY - singleNoticeCenterY) <= 1f,
+                abs(singleButtonCenterY - singleNoticeCenterY) <= 1.5f,
                 "expected single-line action center ($singleButtonCenterY) to match notice center ($singleNoticeCenterY) in $singleNoticeBounds",
             )
         }

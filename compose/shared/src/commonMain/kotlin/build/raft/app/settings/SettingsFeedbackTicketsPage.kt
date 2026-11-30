@@ -1331,6 +1331,7 @@ private fun FeedbackTicketDetail(
                     RaftButton(
                         text = stringResource(Res.string.settings_feedback_tickets_close_ticket),
                         onClick = onOpenCloseDialog,
+                        variant = RaftButtonVariant.Ghost,
                         enabled = !detail.closing,
                     )
                 },
