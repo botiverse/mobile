@@ -17,6 +17,9 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.geometry.Offset
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.PageData
@@ -133,7 +136,11 @@ class SharedTasksQueryToolbarUiTest {
         onNodeWithTag("${SharedTasksQueryToolbarTags.Status}-in_progress").performClick()
         waitForIdle()
         assertEquals(setOf(TaskStatus.InProgress), harness.state().query.statuses)
-        assertTrue(has(SharedTasksToolbarTags.Clear), "Clear all once a filter is set")
+        // The Status menu stays open while picking; Clear all waits for it to close (slock#17594): a tap outside it.
+        assertFalse(has(SharedTasksToolbarTags.Clear), "no Clear all while the Status menu is still open")
+        onNodeWithTag("${SharedTasksQueryToolbarTags.Status}-in_progress").performTouchInput { click(Offset(centerX, bottom + 200f)) }
+        waitForIdle()
+        assertTrue(has(SharedTasksToolbarTags.Clear), "Clear all once the menu closes with a filter set")
 
         onNodeWithTag(SharedTasksToolbarTags.Clear).performClick()
         waitForIdle()
