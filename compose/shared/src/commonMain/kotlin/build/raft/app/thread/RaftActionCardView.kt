@@ -231,7 +231,7 @@ internal fun RaftActionCardView(
     val slimDescription = slim?.description?.takeIf { !executed && !ended && it.isNotBlank() }
     val title = slim?.title?.takeIf { it.isNotBlank() } ?: cardTitle
     val foldedResult =
-        if (executed && slim == null) card.result?.let { result -> actionCardFoldedResult(result, cardTitle, context) } else null
+        if ((executed || ended) && slim == null) card.result?.let { result -> actionCardFoldedResult(result, cardTitle, context) } else null
     RaftDesignSystemTheme {
         val iconColor = raftArgbHex(RaftTheme.colors.foregroundMuted)
         RaftMessageActionCard(
@@ -286,7 +286,17 @@ internal fun RaftActionCardView(
                             null
                         }
                     }
-                    ended -> state.endedLine?.takeIf { it.isNotBlank() }?.let { line -> { RaftMessageActionCardHeaderDescription(line) } }
+                    ended -> {
+                        val endedText = state.endedLine?.takeIf { it.isNotBlank() }
+                        val shownEnded =
+                            when {
+                                endedText != null && foldedResult != null && !expanded -> "$endedText $ACTION_CARD_RESULT_ARROW$foldedResult"
+                                endedText != null -> endedText
+                                foldedResult != null && !expanded -> foldedResult
+                                else -> null
+                            }
+                        shownEnded?.let { line -> { RaftMessageActionCardHeaderDescription(line) } }
+                    }
                     else -> state.blockedReason?.takeIf { foldsByDefault }?.let { reason -> { RaftMessageActionCardHeaderDescription(reason) } }
                 },
             status =
