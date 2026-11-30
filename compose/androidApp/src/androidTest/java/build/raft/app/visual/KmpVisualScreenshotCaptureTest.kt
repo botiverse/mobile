@@ -1574,15 +1574,6 @@ class KmpVisualScreenshotCaptureTest {
                     {
                         val base = currentDisplaySizePx().also { baseDisplay = it }
                         val density = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
-                        // The emulator's camera cutout (112px at the top) stays in the dialog
-                        // window's `safeDrawing` with the bars hidden, and the centred dialog
-                        // clears it: ~37dp lower than the browser, which has none (task #490).
-                        // Capture as on a display without a cutout.
-                        val overlays = shellCommandOutput("cmd overlay list").lines().filter { "cutout" in it }
-                        Log.i(VISUAL_LOG_TAG, "$caseId cutout overlays: ${overlays.joinToString(" | ") { it.trim() }}")
-                        val noCutout =
-                            shellCommandOutput("cmd overlay enable-exclusive --category $NO_CUTOUT_OVERLAY")
-                        Log.i(VISUAL_LOG_TAG, "$caseId no-cutout overlay: '${noCutout.trim()}'")
                         resizeDisplayWidth(caseId, (1280 * density).roundToInt(), (800 * density).roundToInt())
                         Thread.sleep(1_000)
                         waitForIdleBounded()
@@ -1590,16 +1581,7 @@ class KmpVisualScreenshotCaptureTest {
                 } else {
                     null
                 },
-            afterScreenshot =
-                if (wide) {
-                    {
-                        logFixtureWindowInsets(caseId)
-                        runShellCommand("cmd overlay disable $NO_CUTOUT_OVERLAY")
-                        baseDisplay?.let { restoreDisplaySize(caseId, it) }
-                    }
-                } else {
-                    null
-                }
+            afterScreenshot = if (wide) ({ baseDisplay?.let { restoreDisplaySize(caseId, it) } }) else null
         )
     }
 
@@ -3704,27 +3686,6 @@ class KmpVisualScreenshotCaptureTest {
         }
     }
 
-    /** Logs the insets each fixture window (a dialog) sees: what its `safeDrawing` is made of. */
-    private fun logFixtureWindowInsets(caseId: String) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        onActivityNoIdle { activity ->
-            (listOf(activity.window.decorView.rootView) + fixtureOwnedWindowViews(activity)).forEach { view ->
-                val insets = view.rootWindowInsets
-                val location = IntArray(2).also(view::getLocationOnScreen)
-                Log.i(
-                    VISUAL_LOG_TAG,
-                    "$caseId window insets: view=${view.javaClass.simpleName} at=${location.toList()} size=${view.width}x${view.height} " +
-                        "statusBars=${insets?.getInsets(WindowInsets.Type.statusBars())} " +
-                        "statusVisible=${insets?.isVisible(WindowInsets.Type.statusBars())} " +
-                        "navBars=${insets?.getInsets(WindowInsets.Type.navigationBars())} " +
-                        "cutout=${insets?.getInsets(WindowInsets.Type.displayCutout())} " +
-                        "ime=${insets?.getInsets(WindowInsets.Type.ime())} " +
-                        "stableTop=${insets?.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars())}"
-                )
-            }
-        }
-    }
-
     private fun suppressVisualKeyboard(activity: Activity) {
         activity.currentFocus?.clearFocus()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -4541,16 +4502,6 @@ class KmpVisualScreenshotCaptureTest {
     }
 
     /** Best-effort shell command via UiAutomation (drains the fd so the command completes). */
-    /** A shell command's stdout ("" when it fails). */
-    private fun shellCommandOutput(command: String): String =
-        try {
-            val fd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
-            ParcelFileDescriptor.AutoCloseInputStream(fd).use { it.readBytes().decodeToString() }
-        } catch (t: Throwable) {
-            Log.w(VISUAL_LOG_TAG, "shell command '$command' failed: ${t.message}")
-            ""
-        }
-
     private fun runShellCommand(command: String) {
         try {
             val fd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
@@ -5857,8 +5808,6 @@ class KmpVisualScreenshotCaptureTest {
         // sentinel token. 7500px ≈ 3 viewports, under common GL texture limits.
         private const val FULL_HEIGHT_TOKEN_TIMEOUT_MS = 20_000L
         private const val FULL_HEIGHT_POLL_MS = 250L
-        /** Android's display-cutout emulation overlay for "no cutout" (emulator system images ship it). */
-        private const val NO_CUTOUT_OVERLAY = "com.android.internal.display.cutout.emulation.noCutout"
         // Full-length capture (sharedCases.json capture.fullLength).
         private const val FULL_LENGTH_MAX_SCROLL_STEPS = 40
         private const val FULL_LENGTH_SCROLL_SETTLE_MS = 350L
