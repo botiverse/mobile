@@ -3,6 +3,9 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.model.raftEpochMillisUtcIso
 import build.raft.app.network.HEADER_SERVER_ID
+import build.raft.app.network.RAFT_OS_SLEEP_DETECTION_MIN_MS
+import build.raft.app.network.RaftDeviceMonotonicClockSnapshot
+import build.raft.app.network.RaftProcessVisibilitySnapshot
 import build.raft.app.network.newRaftTraceIds
 import build.raft.app.network.raftIsTelemetrySelfApiRoute
 import build.raft.app.network.raftMobileApiRouteTemplate
@@ -44,6 +47,61 @@ import kotlinx.serialization.json.JsonPrimitive
     Server5xx("5xx"),
     NetworkError("network_error"),
 }
+
+/** Closed-set app visibility states emitted on `mobile.http.client` spans (#proj-mobile:#269). */
+@RaftCoreInternalApi enum class MobileHttpAppState(val wireValue: String) {
+    Foreground("foreground"),
+    Background("background"),
+    Unknown("unknown"),
+}
+
+@RaftCoreInternalApi data class MobileHttpRequestLifecycleContext(
+    val appStateAtStart: MobileHttpAppState,
+    val appStateAtEnd: MobileHttpAppState,
+    val backgroundedDuringRequest: Boolean,
+    val osSleepMs: Long? = null,
+) {
+    val isBackgroundOrSuspended: Boolean
+        get() =
+            backgroundedDuringRequest ||
+                (osSleepMs != null && osSleepMs >= RAFT_OS_SLEEP_DETECTION_MIN_MS)
+
+    companion object {
+        fun fromSnapshots(
+            startVisibility: RaftProcessVisibilitySnapshot,
+            endVisibility: RaftProcessVisibilitySnapshot,
+            startDeviceClock: RaftDeviceMonotonicClockSnapshot?,
+            endDeviceClock: RaftDeviceMonotonicClockSnapshot?,
+        ): MobileHttpRequestLifecycleContext {
+            val startState = startVisibility.processForeground.toMobileHttpAppState()
+            val endState = endVisibility.processForeground.toMobileHttpAppState()
+            val backgroundedDuringRequest =
+                startVisibility.processForeground == false ||
+                    endVisibility.processForeground == false ||
+                    endVisibility.backgroundEntryCount > startVisibility.backgroundEntryCount
+            val rawSleepMs =
+                if (startDeviceClock != null && endDeviceClock != null) {
+                    startDeviceClock.sleepDeltaMillisUntil(endDeviceClock)
+                } else {
+                    null
+                }
+            val osSleepMs = rawSleepMs?.takeIf { it >= RAFT_OS_SLEEP_DETECTION_MIN_MS }
+            return MobileHttpRequestLifecycleContext(
+                appStateAtStart = startState,
+                appStateAtEnd = endState,
+                backgroundedDuringRequest = backgroundedDuringRequest,
+                osSleepMs = osSleepMs,
+            )
+        }
+    }
+}
+
+private fun Boolean?.toMobileHttpAppState(): MobileHttpAppState =
+    when (this) {
+        true -> MobileHttpAppState.Foreground
+        false -> MobileHttpAppState.Background
+        null -> MobileHttpAppState.Unknown
+    }
 
 @RaftCoreInternalApi data class MobileHttpFailureClassification(
     val statusBucket: MobileHttpStatusBucket,
@@ -228,6 +286,7 @@ private object MobileHttpTraceMonotonicClock {
         transportDiagnostics: String?,
         durationMs: Long,
         redactSensitive: Boolean,
+        lifecycleContext: MobileHttpRequestLifecycleContext? = null,
     ): Boolean {
         if (redactSensitive) return false
         val classification = classifyMobileHttpFailure(statusCode, errorBodyText, transportDiagnostics) ?: return false
@@ -239,7 +298,9 @@ private object MobileHttpTraceMonotonicClock {
         val clampedRate = rate.coerceAtMost(1.0)
         if (!traceSampled(clampedRate, random)) return false
 
-        val throttleKey = "$route|${classification.statusBucket.wireValue}|${classification.errorCode?.wireValue.orEmpty()}"
+        val lifecycleBucket = if (lifecycleContext?.isBackgroundOrSuspended == true) "bg" else "fg"
+        val throttleKey =
+            "$route|${classification.statusBucket.wireValue}|${classification.errorCode?.wireValue.orEmpty()}|$lifecycleBucket"
         val suppressedCount = throttle.tryAcquire(throttleKey, nowMonotonicMs()) ?: return false
 
         val (fallbackTraceId, spanId) = newSpanIds()
@@ -262,6 +323,14 @@ private object MobileHttpTraceMonotonicClock {
                 classification.errorCode?.let { put("error_code", JsonPrimitive(it.wireValue)) }
                 reusedConnection?.let { put("reused_connection", JsonPrimitive(it)) }
                 ttfbMs?.let { put("ttfb_ms", JsonPrimitive(it)) }
+                lifecycleContext?.let { lifecycle ->
+                    put("app_state_at_start", JsonPrimitive(lifecycle.appStateAtStart.wireValue))
+                    put("app_state_at_end", JsonPrimitive(lifecycle.appStateAtEnd.wireValue))
+                    put("backgrounded_during_request", JsonPrimitive(lifecycle.backgroundedDuringRequest))
+                    lifecycle.osSleepMs?.takeIf { it >= RAFT_OS_SLEEP_DETECTION_MIN_MS }?.let { sleepMs ->
+                        put("os_sleep_ms", JsonPrimitive(sleepMs))
+                    }
+                }
                 put("suppressed_count", JsonPrimitive(suppressedCount))
                 put("sample_rate", JsonPrimitive(clampedRate))
             }
@@ -295,6 +364,7 @@ private object MobileHttpTraceMonotonicClock {
         transportDiagnostics: String?,
         durationMs: Long,
         redactSensitive: Boolean,
+        lifecycleContext: MobileHttpRequestLifecycleContext? = null,
     ) {
         runCatching {
             defaultRecorder.recordFailure(
@@ -307,6 +377,7 @@ private object MobileHttpTraceMonotonicClock {
                 transportDiagnostics = transportDiagnostics,
                 durationMs = durationMs,
                 redactSensitive = redactSensitive,
+                lifecycleContext = lifecycleContext,
             )
         }
     }

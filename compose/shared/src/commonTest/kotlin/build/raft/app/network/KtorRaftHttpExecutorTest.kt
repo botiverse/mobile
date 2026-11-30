@@ -1,5 +1,7 @@
 package build.raft.app.network
 
+import build.raft.app.data.MobileHttpAppState
+import build.raft.app.data.MobileHttpRequestLifecycleContext
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
@@ -367,7 +369,7 @@ class KtorRaftHttpExecutorTest {
         val reachedCancel = CompletableDeferred<Unit>()
         val harness =
             Harness(
-                recordHttpFailureTrace = { method, url, _, sentTraceId, code, errorBody, _, _, redact ->
+                recordHttpFailureTrace = { method, url, _, sentTraceId, code, errorBody, _, _, redact, _ ->
                     recorded += RecordedFailure(method, url, sentTraceId, code, errorBody, redact)
                 },
             ) { request ->
@@ -423,7 +425,7 @@ class KtorRaftHttpExecutorTest {
         val recorded = mutableListOf<String>()
         val harness =
             Harness(
-                recordHttpFailureTrace = { method, url, _, _, statusCode, _, _, durationMs, _ ->
+                recordHttpFailureTrace = { method, url, _, _, statusCode, _, _, durationMs, _, _ ->
                     recorded += "$method $url status=$statusCode durationMs=$durationMs"
                 },
             ) {
@@ -458,11 +460,130 @@ class KtorRaftHttpExecutorTest {
         assertTrue(recorded.isEmpty(), "No phantom 0ms timeout span should be recorded when already cancelled")
     }
 
+    @Test
+    fun timeoutAcrossBackgroundAndOsSleepReportsLifecycleContextToTraceAndLogs() = runBlocking {
+        val coordinator = RaftNetworkRequestLifetimeCoordinator(nowMillis = { 10_000L })
+        coordinator.onProcessVisibilityChanged(foreground = true)
+        var currentClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 10_000L, boottimeMs = 50_000L)
+        val reachedEngine = CompletableDeferred<Unit>()
+        val releaseTimeout = CompletableDeferred<Unit>()
+        val capturedContexts = mutableListOf<MobileHttpRequestLifecycleContext?>()
+        val harness =
+            Harness(
+                coordinator = coordinator,
+                deviceClockSnapshot = { currentClock },
+                recordHttpFailureTrace = { _, _, _, _, _, _, _, _, _, lifecycleContext ->
+                    capturedContexts += lifecycleContext
+                },
+            ) {
+                reachedEngine.complete(Unit)
+                releaseTimeout.await()
+                throw HttpRequestTimeoutException("https://api.raft.test/api/messages", 30_000L)
+            }
+
+        val pending =
+            async {
+                harness.executor.execute(
+                    priority = RaftRequestPriority.Foreground,
+                    url = "https://api.raft.test/api/messages",
+                    method = "POST",
+                    headers = mapOf(HEADER_SERVER_ID to "srv-1"),
+                    bodyText = """{"text":"hi"}""",
+                    jsonBody = true,
+                )
+            }
+        withTimeout(10_000) { reachedEngine.await() }
+        coordinator.onProcessVisibilityChanged(foreground = false)
+        currentClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 12_000L, boottimeMs = 3_812_000L)
+        coordinator.onProcessVisibilityChanged(foreground = true)
+        releaseTimeout.complete(Unit)
+
+        val response = withTimeout(10_000) { pending.await() }
+        assertEquals(0, response.code)
+        val recorded = capturedContexts.single()
+        assertEquals(
+            MobileHttpRequestLifecycleContext(
+                appStateAtStart = MobileHttpAppState.Foreground,
+                appStateAtEnd = MobileHttpAppState.Foreground,
+                backgroundedDuringRequest = true,
+                osSleepMs = 3_760_000L,
+            ),
+            recorded,
+        )
+        assertTrue(
+            harness.logs.any {
+                it.startsWith("slock_http_execute_finish") &&
+                    "appStateStart=foreground appStateEnd=foreground bgDuringReq=true osSleepMs=3760000" in it
+            },
+            harness.logs.joinToString("\n"),
+        )
+    }
+
+    @Test
+    fun callerTimeoutAcrossBackgroundAndOsSleepReportsLifecycleContext() = runBlocking {
+        val coordinator = RaftNetworkRequestLifetimeCoordinator(nowMillis = { 10_000L })
+        coordinator.onProcessVisibilityChanged(foreground = true)
+        var currentClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 1_000L, boottimeMs = 5_000L)
+        val reachedEngine = CompletableDeferred<Unit>()
+        val capturedContexts = mutableListOf<MobileHttpRequestLifecycleContext?>()
+        val harness =
+            Harness(
+                coordinator = coordinator,
+                deviceClockSnapshot = { currentClock },
+                recordHttpFailureTrace = { _, _, _, _, _, _, _, _, _, lifecycleContext ->
+                    capturedContexts += lifecycleContext
+                },
+            ) {
+                reachedEngine.complete(Unit)
+                awaitCancellation()
+            }
+
+        val call =
+            async {
+                harness.executor.execute(
+                    priority = RaftRequestPriority.Foreground,
+                    url = "https://api.raft.test/api/messages",
+                    method = "POST",
+                    headers = mapOf(HEADER_SERVER_ID to "srv-1"),
+                    bodyText = """{"text":"hi"}""",
+                    jsonBody = true,
+                )
+            }
+        withTimeout(10_000) { reachedEngine.await() }
+        coordinator.onProcessVisibilityChanged(foreground = false)
+        currentClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 1_100L, boottimeMs = 605_100L)
+        val timeoutCause =
+            runCatching { withTimeout(1L) { awaitCancellation() } }.exceptionOrNull()
+                as TimeoutCancellationException
+        call.cancel(timeoutCause)
+
+        assertFailsWith<TimeoutCancellationException> { call.await() }
+        val recorded = capturedContexts.single()
+        assertEquals(
+            MobileHttpRequestLifecycleContext(
+                appStateAtStart = MobileHttpAppState.Foreground,
+                appStateAtEnd = MobileHttpAppState.Background,
+                backgroundedDuringRequest = true,
+                osSleepMs = 600_000L,
+            ),
+            recorded,
+        )
+        assertTrue(
+            harness.logs.any {
+                it.startsWith("slock_http_execute_finish") &&
+                    "detail=caller_timeout" in it &&
+                    "appStateStart=foreground appStateEnd=background bgDuringReq=true osSleepMs=600000" in it
+            },
+            harness.logs.joinToString("\n"),
+        )
+    }
+
     private class Harness(
         coordinator: RaftNetworkRequestLifetimeCoordinator = RaftNetworkRequestLifetimeCoordinator(),
         engineReportsProtocol: Boolean = true,
         failedTraceIds: RaftRecentFailedTraceId = RaftRecentFailedTraceId(),
         transportFacts: (requestId: String) -> String? = { null },
+        deviceClockSnapshot: () -> RaftDeviceMonotonicClockSnapshot? = { null },
         recordHttpFailureTrace: (
             method: String,
             url: String,
@@ -473,7 +594,8 @@ class KtorRaftHttpExecutorTest {
             transportDiagnostics: String?,
             durationMs: Long,
             redactSensitive: Boolean,
-        ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+            lifecycleContext: MobileHttpRequestLifecycleContext?,
+        ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
         handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
     ) {
         val requests = mutableListOf<HttpRequestData>()
@@ -501,6 +623,7 @@ class KtorRaftHttpExecutorTest {
                 uploadProgress = BodyWriterUploadProgressTracker,
                 failedTraceIds = failedTraceIds,
                 recordHttpFailureTrace = recordHttpFailureTrace,
+                deviceClockSnapshot = deviceClockSnapshot,
             )
     }
 }

@@ -93,6 +93,12 @@ private val ONE_TIME_AUTH_CODE_EXCHANGE_PATHS =
     val retiredRequestCount: Int
 )
 
+@RaftCoreInternalApi data class RaftProcessVisibilitySnapshot(
+    val processForeground: Boolean?,
+    val generation: Long,
+    val backgroundEntryCount: Long,
+)
+
 /**
  * Process-global owner of ordinary API request lifetime.
  *
@@ -116,6 +122,7 @@ private val ONE_TIME_AUTH_CODE_EXCHANGE_PATHS =
     private val nextRequestId = atomic(0L)
     private var generation = 1L
     private var processForeground: Boolean? = null
+    private var backgroundEntryCount = 0L
     private val active = mutableMapOf<Long, ActiveAttemptBase>()
 
     suspend fun <T> execute(
@@ -164,6 +171,15 @@ private val ONE_TIME_AUTH_CODE_EXCHANGE_PATHS =
 
     fun processForegroundOrNull(): Boolean? = synchronized(lock) { processForeground }
 
+    fun visibilitySnapshot(): RaftProcessVisibilitySnapshot =
+        synchronized(lock) {
+            RaftProcessVisibilitySnapshot(
+                processForeground = processForeground,
+                generation = generation,
+                backgroundEntryCount = backgroundEntryCount,
+            )
+        }
+
     /**
      * The first observed visibility establishes process state without retiring startup work.
      * Every subsequent foreground/background edge advances the generation exactly once.
@@ -173,6 +189,9 @@ private val ONE_TIME_AUTH_CODE_EXCHANGE_PATHS =
             val previous = processForeground
             if (previous == null) {
                 processForeground = foreground
+                if (!foreground) {
+                    backgroundEntryCount += 1L
+                }
                 return RaftNetworkLifecycleTransition(
                     changed = false,
                     generation = generation,
@@ -187,6 +206,9 @@ private val ONE_TIME_AUTH_CODE_EXCHANGE_PATHS =
                 )
             }
             processForeground = foreground
+            if (!foreground) {
+                backgroundEntryCount += 1L
+            }
             generation += 1L
             val retired =
                 active.values.filter { attempt ->
