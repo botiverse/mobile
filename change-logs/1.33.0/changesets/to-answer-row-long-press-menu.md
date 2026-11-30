@@ -2,6 +2,7 @@
 type: added
 area: activity
 platforms: [android, ios, desktop]
+pull_request: 6236
 rollout: flag:to_answer_list
 ---
 

@@ -774,16 +774,23 @@ internal fun SharedHomeActivityScreen(
     val copyLinkFailedMessage = stringResource(Res.string.thread_error_copy_link)
     val closeCardFailedMessage = stringResource(Res.string.thread_action_card_execute_failed)
     val copyToAnswerLink: (ToAnswerItem) -> Unit = { item ->
-        val slug =
-            state.snapshot?.server?.slug?.takeIf { it.isNotBlank() }
-                ?: authStore.readSession()?.currentServerSlug()
         val webBaseUrl = sharedStores.apiEnvironmentStore.current().webUrl
-        val permalink = toAnswerMessagePermalink(slug, item, webBaseUrl)
-        if (permalink != null) {
-            bridge.copyToPasteboard(permalink)
-            bridge.toast(copyLinkCopiedMessage)
+        val snapshotSlug = state.snapshot?.server?.slug?.takeIf { it.isNotBlank() }
+        fun copyWithSlug(slug: String?) {
+            val permalink = toAnswerMessagePermalink(slug, item, webBaseUrl)
+            if (permalink != null) {
+                bridge.copyToPasteboard(permalink)
+                bridge.toast(copyLinkCopiedMessage)
+            } else {
+                bridge.toast(copyLinkFailedMessage)
+            }
+        }
+        if (snapshotSlug != null) {
+            copyWithSlug(snapshotSlug)
         } else {
-            bridge.toast(copyLinkFailedMessage)
+            toAnswerScope.launch {
+                copyWithSlug(authStore.readSession()?.currentServerSlug())
+            }
         }
     }
     val closeToAnswerCard: (ToAnswerItem) -> Unit = { item ->
