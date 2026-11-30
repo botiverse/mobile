@@ -258,6 +258,23 @@ private fun ActionCardVisualContent() {
     val columnWidth = params.optInt(ACTION_CARD_VISUAL_COLUMN_WIDTH, 640).dp
     val bridge = remember(pager.pagerId) { Utils.bridgeModule(pager.pagerId) }
     val message = remember(fixture) { actionCardVisualMessage(fixture) }
+    // The web case's clock and zone (VisualFixtureData.Locale): the card's done time and the
+    // confirm page's times as `formatMessageTime` writes them there.
+    val timeContext =
+        remember {
+            RaftTimeContext(
+                localOffsetMinutes = VisualFixtureData.Locale.UTC_OFFSET_MINUTES,
+                todayEpochDay = VisualFixtureData.Locale.TODAY_EPOCH_DAY.toLong(),
+                nowEpochMillis = VisualFixtureData.Locale.NOW_EPOCH_MILLIS,
+            )
+        }
+    val timeContextProvider = remember { RaftTimeContextProvider(timeContext) }
+    val messageTime = rememberRaftMessageTimeFormat()
+    val executedTimeLabel =
+        remember(fixture, messageTime) {
+            val executedAt = RealtimeEventMapper.json.decodeFromString(WireActionCardMetadata.serializer(), actionCardVisualMetadataJson(fixture)).toThreadActionCard()?.executedAt
+            messageTime.format(executedAt, timeContext)
+        }
     var dialogOpen by remember { mutableStateOf(params.optBoolean(ACTION_CARD_VISUAL_OPEN_BATCH_DIALOG, false)) }
     var lastBottom by remember { mutableIntStateOf(-1) }
     val host =
@@ -309,12 +326,14 @@ private fun ActionCardVisualContent() {
                     onOpenMarkdownTag = { _, _ -> },
                     onOpenMarkdownUrl = {},
                     outerPadding = 0.dp,
+                    actionCardExecutedTimeLabel = executedTimeLabel,
                 )
             }
         }
         if (dialogOpen) {
             val running = fixture == ACTION_CARD_VISUAL_BATCH_RUNNING
             val api = remember(running) { ActionCardVisualBatchApi(actionCardVisualBatchView(running)) }
+            CompositionLocalProvider(LocalRaftTimeContextProvider provides timeContextProvider) {
             ThreadMigrateAgentBatchActionDialogContent(
                 batchId = VisualBatchId,
                 revision = fixture,
@@ -325,6 +344,7 @@ private fun ActionCardVisualContent() {
                 resolveComputerName = { id -> ActionCardVisualNames.name(ThreadActionCardEntityKind.Computer, id) ?: id.take(8) },
                 onDismiss = {},
             )
+            }
         }
     }
 }

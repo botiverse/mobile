@@ -488,6 +488,21 @@ fun RaftMessageActionCardProperty(
 }
 
 /**
+ * [RaftMessageActionCardProperty] with a [value] the caller draws (rich text: a name in bold, a
+ * reference chip), in the value's slot: `text-callout` `foreground` is the caller's to set.
+ */
+@Composable
+fun RaftMessageActionCardProperty(
+    label: String,
+    value: @Composable () -> Unit,
+) {
+    val labelStyle = RaftTheme.typography.footnote.copy(fontWeight = FontWeight.Medium)
+    RaftText(label, style = labelStyle, color = RaftTheme.colors.foregroundHint)
+    // One node in the list's value slot, whatever [value] draws.
+    Box { value() }
+}
+
+/**
  * raft-ui `MessageActionCardHintLabel` + `MessageActionCardHint`: the agent's own note (its
  * reason, or what it filled in) under a [label] ("Reason"), as a quote: a 2dp `line-seam` rule,
  * `text-footnote` `foreground-muted`, 4dp under the label.

@@ -15,6 +15,22 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.em
+import build.raft.app.markdown.RAFT_RICHTEXT_INLINE_CHIP_FONT_SIZE_EM
+import build.raft.app.markdown.RaftRichTextChromeKind
+import build.raft.app.markdown.raftInlineDecorations
+import build.raft.app.markdown.raftInlineGapInlineContent
+import build.raft.app.markdown.raftMarkdownInlineBoxStyle
+import build.raft.app.markdown.raftMarkdownInlineContentIds
+import build.raft.app.markdown.raftTextWithoutInlineGaps
+import build.raft.app.markdown.withRaftInlineBox
+import build.raft.app.markdown.withRaftInlineChipGaps
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -192,23 +208,21 @@ private fun RaftCardNode(
                     // As raft-ui's own warning lines (web LinkCardElements): warning-strong.
                     ActionCardSpecTextTone.Warning -> colors.warningStrong
                 }
-            RaftText(
-                text = actionCardContentText(node.text, context),
+            RaftCardRichText(
+                text = actionCardContentRichText(node.text, context),
                 style = if (node.mono) typography.monoMeta else typography.callout,
                 color = color,
                 maxLines = if (inRow) 1 else node.clamp ?: Int.MAX_VALUE,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         is ActionCardSpecDisplayElement.Badge ->
             RaftBadge(text = actionCardContentText(node.text, context).text, appearance = RaftBadgeAppearance.Soft)
         is ActionCardSpecDisplayElement.EntityRef ->
-            RaftText(
-                text = buildAnnotatedString { appendActionCardEntity(node.ref, context) },
+            RaftCardRichText(
+                text = buildAnnotatedString { appendActionCardEntityRich(node.ref, context) },
                 style = typography.callout,
                 color = colors.foreground,
                 maxLines = if (inRow) 1 else Int.MAX_VALUE,
-                overflow = TextOverflow.Ellipsis,
             )
         is ActionCardSpecDisplayElement.Field -> RaftCardFields(listOf(node), context)
         is ActionCardSpecDisplayElement.ScopeList -> RaftCardScopeList(node)
@@ -343,19 +357,49 @@ private fun RaftCardFields(fields: List<ActionCardSpecDisplayElement.Field>, con
     val colors = RaftTheme.colors
     RaftMessageActionCardProperties(fitLabels = context.fitLabels) {
         fields.forEach { field ->
-            RaftMessageActionCardProperty(
-                label = actionCardMsgText(field.label, context).text,
-                value =
-                    when (val value = field.value) {
-                        is ActionCardSpecFieldValue.Plain -> value.text
-                        is ActionCardSpecFieldValue.Message -> actionCardMsgText(value.msg, context).text
-                        is ActionCardSpecFieldValue.Entities -> value.refs.joinToString(", ") { actionCardEntityMention(it, context) }
-                    },
-                mono = field.mono == true,
-                valueColor = if (field.muted == true) colors.foregroundHint else Color.Unspecified,
-                // S0.1: at most `clamp` lines (1-6), with an ellipsis.
-                valueMaxLines = field.clamp ?: Int.MAX_VALUE,
-            )
+            val label = actionCardMsgText(field.label, context).text
+            when (val value = field.value) {
+                is ActionCardSpecFieldValue.Plain ->
+                    RaftMessageActionCardProperty(
+                        label = label,
+                        value = value.text,
+                        mono = field.mono == true,
+                        valueColor = if (field.muted == true) colors.foregroundHint else Color.Unspecified,
+                        // S0.1: at most `clamp` lines (1-6), with an ellipsis.
+                        valueMaxLines = field.clamp ?: Int.MAX_VALUE,
+                    )
+                // Web: names in a value are bold, a Computer the cyan reference chip (ActionCardEntityChip);
+                // `mono` is for text values only, never for references.
+                is ActionCardSpecFieldValue.Message, is ActionCardSpecFieldValue.Entities -> {
+                    val refs = value is ActionCardSpecFieldValue.Entities
+                    val rich =
+                        when (value) {
+                            is ActionCardSpecFieldValue.Message -> actionCardMsgRichText(value.msg, context)
+                            is ActionCardSpecFieldValue.Entities ->
+                                buildAnnotatedString {
+                                    value.refs.forEachIndexed { index, ref ->
+                                        if (index > 0) append(", ")
+                                        appendActionCardEntityRich(ref, context)
+                                    }
+                                }
+                            else -> AnnotatedString("")
+                        }
+                    val typography = RaftTheme.typography
+                    RaftMessageActionCardProperty(label = label) {
+                        RaftCardRichText(
+                            text = rich,
+                            style =
+                                if (!refs && field.mono == true) {
+                                    typography.callout.copy(fontFamily = typography.monoMeta.fontFamily ?: FontFamily.Monospace)
+                                } else {
+                                    typography.callout
+                                },
+                            color = if (field.muted == true) colors.foregroundHint else colors.foreground,
+                            maxLines = field.clamp ?: Int.MAX_VALUE,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -603,6 +647,100 @@ private fun AnnotatedString.Builder.appendActionCardEntity(ref: ActionCardSpecEn
     withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, localeList = RaftUserContentLocaleList)) {
         append(actionCardEntityMention(ref, context))
     }
+}
+
+/**
+ * A Msg where rich text is allowed and drawn by [RaftCardRichText] (a Field's value, a Text, web
+ * `ActionCardRichText`): entities as [appendActionCardEntityRich] draws them, or answer-line styling.
+ */
+internal fun actionCardMsgRichText(msg: ActionCardSpecMsg, context: RaftCardTreeContext): AnnotatedString {
+    if (msg.key in ACTION_CARD_QUESTION_ANSWER_LINE_KEYS) {
+        return actionCardAnswerMsgText(msg, context)
+    }
+    return buildAnnotatedString {
+        renderActionCardMsg(msg, context.displayLocale).forEach { segment ->
+            when (segment) {
+                is ActionCardMsgSegment.Text -> append(segment.text)
+                is ActionCardMsgSegment.Ref -> appendActionCardEntityRich(segment.ref, context)
+            }
+        }
+    }
+}
+
+internal fun actionCardContentRichText(content: ActionCardSpecContent, context: RaftCardTreeContext): AnnotatedString =
+    when (content) {
+        is ActionCardSpecContent.Plain -> AnnotatedString(content.text)
+        is ActionCardSpecContent.Message -> actionCardMsgRichText(content.msg, context)
+    }
+
+/**
+ * An entity where rich text is allowed (web `ActionCardEntityChip`): a person or an agent as their
+ * name in bold (`MentionLink`, raft-ui MessageReferenceText `secondary`); a Computer as the cyan
+ * reference chip (MessageReferenceChip `link`: `bg-info-soft`, 0.875em semibold); a channel as
+ * before. One this viewer can't see is its fallback: semibold, a Computer's plain.
+ */
+internal fun AnnotatedString.Builder.appendActionCardEntityRich(ref: ActionCardSpecEntityRef, context: RaftCardTreeContext) {
+    val known = context.entityName(ref)?.isNotBlank() == true
+    when {
+        ref.kind == ActionCardSpecEntityKind.Computer && known -> {
+            val box = raftMarkdownInlineBoxStyle(RaftRichTextChromeKind.Message)
+            withRaftInlineChipGaps(box) {
+                withRaftInlineBox(box) {
+                    withStyle(
+                        SpanStyle(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = RAFT_RICHTEXT_INLINE_CHIP_FONT_SIZE_EM.em,
+                            localeList = RaftUserContentLocaleList,
+                        ),
+                    ) {
+                        append(actionCardEntityName(ref, context))
+                    }
+                }
+            }
+        }
+        ref.kind == ActionCardSpecEntityKind.Computer -> append(actionCardEntityName(ref, context))
+        (ref.kind == ActionCardSpecEntityKind.User || ref.kind == ActionCardSpecEntityKind.Agent) && known ->
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold, localeList = RaftUserContentLocaleList)) {
+                append(actionCardEntityMention(ref, context))
+            }
+        else -> appendActionCardEntity(ref, context)
+    }
+}
+
+/**
+ * Rich card text ([actionCardMsgRichText]): a reference chip's box is painted behind the text and
+ * its sides reserved by gap placeholders (the message body's inline chips, [raftInlineDecorations]);
+ * text without a chip is plain [RaftText]. Cut at [maxLines] with an ellipsis.
+ */
+@Composable
+internal fun RaftCardRichText(
+    text: AnnotatedString,
+    style: TextStyle,
+    color: Color,
+    maxLines: Int = Int.MAX_VALUE,
+    modifier: Modifier = Modifier,
+) {
+    val decorations = remember(text, style.fontSize) { text.raftInlineDecorations(style.fontSize) }
+    if (decorations.isEmpty) {
+        RaftText(text = text, modifier = modifier, style = style, color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+        return
+    }
+    val inlineContent = remember(text) { raftInlineGapInlineContent(text.raftMarkdownInlineContentIds()) }
+    val readable = remember(text) { text.raftTextWithoutInlineGaps() }
+    var layout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    RaftText(
+        text = text,
+        modifier =
+            modifier
+                .semantics { this.text = AnnotatedString(readable) }
+                .raftInlineDecorations(decorations) { layout },
+        style = style,
+        color = color,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        inlineContent = inlineContent,
+        onTextLayout = { layout = it },
+    )
 }
 
 /** The header icon the frame paints (web `SPEC_ICONS`); none draws the default (zap). */
