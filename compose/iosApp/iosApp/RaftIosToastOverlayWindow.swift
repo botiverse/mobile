@@ -228,6 +228,24 @@ enum RaftIosAppearanceWindowPolicy {
         isAppContentWindow(window) || window is RaftIosToastOverlayWindow
     }
 
+    /// A canvas colour resolved from the trait collection it is drawn in (the OS style under
+    /// System, the window override under an explicit Light/Dark choice); the providers are read
+    /// at resolve time, so a server theme change needs no repaint either. A trait without a
+    /// style takes the app's resolved mode (`unspecifiedIsDark`).
+    static func traitResolvedCanvas(
+        light: @escaping () -> UIColor,
+        dark: @escaping () -> UIColor,
+        unspecifiedIsDark: @escaping () -> Bool
+    ) -> UIColor {
+        UIColor { traits in
+            switch traits.userInterfaceStyle {
+            case .dark: return dark()
+            case .light: return light()
+            default: return unspecifiedIsDark() ? dark() : light()
+            }
+        }
+    }
+
     static func applyAppearance(
         style: UIUserInterfaceStyle,
         canvas: UIColor,

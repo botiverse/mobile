@@ -105,9 +105,9 @@ import shared
         }
         // Before the page's first composition: always start from the live resolved app theme's
         // canvas (Light/Dark/System + active server theme) so newly pushed pages never flash a
-        // stale previous-theme canvas after an appearance switch.
-        container.raftInitialBackgroundColor =
-            UIColor(raftArgb: RaftAppAppearanceRuntime.shared.canvasArgb)
+        // stale previous-theme canvas after an appearance switch. Resolved from the container's
+        // trait, so under System it follows the OS style rather than the mode of the moment.
+        container.raftInitialBackgroundColor = RaftIosAppearanceHost.canvasColor
         // Status bar icons from the first frame, not only after composition: by what the page
         // will paint under the status bar (the app shell's head paints the theme frame, other
         // pages mostly the canvas), judged by luminance like the page's own report.

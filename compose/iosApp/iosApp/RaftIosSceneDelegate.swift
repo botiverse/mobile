@@ -65,12 +65,17 @@ final class RaftIosSceneDelegate: UIResponder, UIWindowSceneDelegate {
             let toastHost = RaftIosToastOverlayHost(windowScene: windowScene, mainWindow: window)
             self.toastOverlayHost = toastHost
             RaftIosToastOverlayRegistry.register(scene: windowScene, host: toastHost)
+            // The OS style of this scene before anything resolves the canvas: a scene that
+            // (re)connects into a running process (iPad multi-window, a scene reconnected after
+            // it was discarded) must not inherit a stale report (RaftIosAppearanceHost).
+            RaftIosAppearanceHost.reportSystemStyle(of: windowScene)
             window.rootViewController = UIHostingController(rootView: RaftIosRootView())
             // Settings > Appearance > Theme: an explicit Light/Dark choice overrides the OS
             // style for the whole window (keyboards, system menus, the native tab bar);
-            // System leaves it unspecified. The dark canvas behind the first frame avoids a
-            // white flash.
-            window.backgroundColor = UIColor(raftArgb: RaftAppAppearanceRuntime.shared.canvasArgb)
+            // System leaves it unspecified. The canvas behind the first frame avoids a white
+            // flash in dark mode (and a dark one in light mode): it is resolved from the
+            // window's trait, so it follows the OS style under System.
+            window.backgroundColor = RaftIosAppearanceHost.canvasColor
             window.overrideUserInterfaceStyle = UIUserInterfaceStyle(
                 rawValue: Int(RaftAppAppearanceRuntime.shared.hostStyleCode)
             ) ?? .unspecified
@@ -137,6 +142,13 @@ final class RaftIosSceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneWillEnterForeground(_ scene: UIScene) {
+        // Before the first foreground frame: UIKit flips the trait to the other style while the
+        // app goes to the background (it snapshots both appearances), and a page that composed
+        // then reported it to the process-wide theme. Re-read the real OS style so app tokens
+        // and native canvases do not show the other mode until the page composes again.
+        if let windowScene = scene as? UIWindowScene {
+            RaftIosAppearanceHost.reportSystemStyle(of: windowScene)
+        }
         toastOverlayHost?.sceneWillEnterForeground()
         RaftIosExternalShareLaunch.resumePendingIfNeeded(
             shellInstanceId: shellInstanceId(for: scene)
@@ -346,16 +358,13 @@ enum RaftIosAppearanceHost {
             // trait. Refresh the true OS dark state from `UIWindowScene.screen.traitCollection`
             // (never affected by `window.overrideUserInterfaceStyle`) before resolving `canvasArgb`
             // so switching Dark -> System immediately restores the real System canvas color.
-            if style == .unspecified {
-                let screenStyle = UIApplication.shared.connectedScenes
-                    .compactMap { $0 as? UIWindowScene }
-                    .first?
-                    .screen.traitCollection.userInterfaceStyle
-                if let screenStyle {
-                    _ = RaftAppAppearanceRuntime.shared.onSystemDarkChanged(dark: screenStyle == .dark)
-                }
+            if style == .unspecified,
+               let windowScene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first {
+                reportSystemStyle(of: windowScene)
             }
-            let canvas = UIColor(raftArgb: RaftAppAppearanceRuntime.shared.canvasArgb)
+            let canvas = canvasColor
             for scene in UIApplication.shared.connectedScenes {
                 guard let windowScene = scene as? UIWindowScene else { continue }
                 RaftIosAppearanceWindowPolicy.applyAppearance(
@@ -366,6 +375,29 @@ enum RaftIosAppearanceHost {
             }
             NotificationCenter.default.post(name: didChangeNotification, object: nil)
         }
+    }
+
+    /// Reports the OS light/dark style of `windowScene` to the process-wide theme. Read from the
+    /// screen's traits: never affected by `window.overrideUserInterfaceStyle`, nor by the
+    /// window trait flips UIKit makes to snapshot the other appearance in the background.
+    static func reportSystemStyle(of windowScene: UIWindowScene) {
+        let style = windowScene.screen.traitCollection.userInterfaceStyle
+        guard style != .unspecified else { return }
+        _ = RaftAppAppearanceRuntime.shared.onSystemDarkChanged(dark: style == .dark)
+    }
+
+    /// The app canvas (`layer-canvas` of the current server theme) resolved from the trait
+    /// collection it is drawn in: the OS style under System, the window override under an
+    /// explicit Light/Dark choice. A fixed colour kept whatever mode was current when it was
+    /// set, so a window or page container could show the other mode's canvas until Compose
+    /// repainted it (a dark flash on resume on a light-mode iPad under System).
+    static var canvasColor: UIColor {
+        let runtime = RaftAppAppearanceRuntime.shared
+        return RaftIosAppearanceWindowPolicy.traitResolvedCanvas(
+            light: { UIColor(raftArgb: runtime.canvasArgbFor(dark: false)) },
+            dark: { UIColor(raftArgb: runtime.canvasArgbFor(dark: true)) },
+            unspecifiedIsDark: { runtime.isDark }
+        )
     }
 
     /// Posted after every theme choice is applied to the windows.

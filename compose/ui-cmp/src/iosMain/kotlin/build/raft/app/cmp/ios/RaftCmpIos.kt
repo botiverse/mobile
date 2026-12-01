@@ -35,6 +35,8 @@ import build.raft.designsystem.components.RaftToastHost
 import build.raft.designsystem.components.RaftToastHostState
 import build.raft.designsystem.gesture.RaftBackSwipeRegions
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.theme.RaftThemeState
+import build.raft.designsystem.tokens.RaftUiThemeColors
 import kotlin.experimental.ExperimentalObjCName
 import kotlin.native.ObjCName
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import platform.Foundation.NSThread
 import platform.UIKit.UIColor
+import platform.UIKit.UIUserInterfaceStyle
 import platform.UIKit.UIViewController
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
@@ -498,23 +501,44 @@ private var raftLastCanvasColor: UIColor? = null
 
 /**
  * Gives the Compose view and its host container (`RaftPageViewController`'s view, which starts
- * with the last canvas colour or `systemBackgroundColor`) the app's canvas colour, light/dark
- * aware. CMP resets the transparent Compose view's own background on trait changes; the container
- * keeps the colour then.
+ * with the app canvas) the app's canvas colour, light/dark aware. CMP resets the transparent
+ * Compose view's own background on trait changes; the container keeps the colour then.
+ *
+ * The colour is resolved per trait collection (a dynamic `UIColor`), not fixed to the mode of
+ * the composition that reported it: [color] is the canvas of the root's [RaftTheme], whose mode
+ * is the view's trait (the OS style under System, the window override under Light/Dark), so the
+ * same canvas resolved from the trait at draw time is what the page paints, without waiting for a
+ * recomposition. UIKit flips the trait to the other style while the app goes to the background
+ * (it snapshots both appearances); a fixed colour painted then stayed in the other mode, and the
+ * container showed it (a dark canvas on a light-mode iPad) on return until the page composed
+ * again. A trait it does not know (unspecified) keeps [color].
  */
-
 private fun UIViewController.raftPaintHostCanvas(color: Color) {
+    val reported = color.toRaftUIColor()
     val uiColor =
-        UIColor.colorWithRed(
-            red = color.red.toDouble(),
-            green = color.green.toDouble(),
-            blue = color.blue.toDouble(),
-            alpha = color.alpha.toDouble(),
-        )
+        UIColor.colorWithDynamicProvider { traits ->
+            when (traits?.userInterfaceStyle) {
+                UIUserInterfaceStyle.UIUserInterfaceStyleDark -> raftAppCanvas(dark = true)
+                UIUserInterfaceStyle.UIUserInterfaceStyleLight -> raftAppCanvas(dark = false)
+                else -> reported
+            }
+        }
     raftLastCanvasColor = uiColor
     view.backgroundColor = uiColor
     view.superview?.backgroundColor = uiColor
 }
+
+/** `layer-canvas` of the app's current raft-ui theme ([RaftThemeState.App]) in the given mode. */
+private fun raftAppCanvas(dark: Boolean): UIColor =
+    RaftUiThemeColors.of(RaftThemeState.App.raftTheme, dark).layerCanvas.toRaftUIColor()
+
+private fun Color.toRaftUIColor(): UIColor =
+    UIColor.colorWithRed(
+        red = red.toDouble(),
+        green = green.toDouble(),
+        blue = blue.toDouble(),
+        alpha = alpha.toDouble(),
+    )
 
 private class IosBridgeTransport(private val bridge: RaftCmpIosBridge) : HostBridgeTransport {
     override fun call(method: String, paramsJson: String, callback: ((String?) -> Unit)?) {
