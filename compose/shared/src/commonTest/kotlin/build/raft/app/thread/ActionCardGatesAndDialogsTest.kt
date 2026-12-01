@@ -15,7 +15,9 @@ import build.raft.app.data.WireActionCardMetadata
 import build.raft.app.data.actionCardFromMessageMetadata
 import build.raft.app.data.buildCreateAgentBody
 import build.raft.app.data.evaluateThreadActionCardAccess
+import build.raft.app.data.isActionCardOperableFromPeerServer
 import build.raft.app.data.isOutsideActionCardCarrier
+import build.raft.app.data.isPeerServerCarrierEligible
 import build.raft.app.data.toMessageMetadata
 import build.raft.app.data.toThreadActionCard
 import build.raft.app.model.MemberId
@@ -209,6 +211,180 @@ class ActionCardGatesAndDialogsTest {
         assertEquals(
             ThreadActionCardBlockedReason.OwnRequest,
             eval(card = ThreadActionCard(type = "seats:add", requesterUserId = "u-viewer"), viewerServerRole = "owner"),
+        )
+    }
+
+    @Test
+    fun peerViewJointQuestionCardOperabilityMatchesSlock17716() {
+        val targetServerId = "server-peer"
+        val activeJointServers = setOf("server-host", targetServerId)
+
+        // isActionCardOperableFromPeerServer: question:ask only, non-guest member of target on active joint carrier.
+        assertTrue(
+            isActionCardOperableFromPeerServer(
+                actionType = "question:ask",
+                targetServerId = targetServerId,
+                targetServerRole = "member",
+                carrierIsJoint = true,
+                carrierActiveJointServerIds = activeJointServers,
+            ),
+        )
+        assertFalse(
+            isActionCardOperableFromPeerServer(
+                actionType = "question:ask",
+                targetServerId = targetServerId,
+                targetServerRole = null,
+                carrierIsJoint = true,
+                carrierActiveJointServerIds = activeJointServers,
+            ),
+        )
+        assertFalse(
+            isActionCardOperableFromPeerServer(
+                actionType = "question:ask",
+                targetServerId = targetServerId,
+                targetServerRole = "guest",
+                carrierIsJoint = true,
+                carrierActiveJointServerIds = activeJointServers,
+            ),
+        )
+        assertFalse(
+            isActionCardOperableFromPeerServer(
+                actionType = "question:ask",
+                targetServerId = null,
+                targetServerRole = "member",
+                carrierIsJoint = true,
+                carrierActiveJointServerIds = activeJointServers,
+            ),
+        )
+        for (actionType in listOf(
+            "channel:create",
+            "agent:create",
+            "agent:migrate",
+            "channel:invite_external",
+            "seats:add",
+            "plan:upgrade",
+            "feedback:submit",
+            "request:prepare",
+            "assistant:owner_action",
+        )) {
+            assertFalse(
+                isActionCardOperableFromPeerServer(
+                    actionType = actionType,
+                    targetServerId = targetServerId,
+                    targetServerRole = "member",
+                    carrierIsJoint = true,
+                    carrierActiveJointServerIds = activeJointServers,
+                ),
+                "expected $actionType not operable from peer view",
+            )
+        }
+        assertFalse(
+            isActionCardOperableFromPeerServer(
+                actionType = "question:ask",
+                targetServerId = targetServerId,
+                targetServerRole = "member",
+                carrierIsJoint = true,
+                carrierActiveJointServerIds = emptySet(),
+                carrierJointPeerServerId = targetServerId,
+                carrierJointPeerStatus = "pending",
+            ),
+        )
+        assertTrue(
+            isActionCardOperableFromPeerServer(
+                actionType = "question:ask",
+                targetServerId = targetServerId,
+                targetServerRole = "member",
+                carrierIsJoint = true,
+                carrierActiveJointServerIds = emptySet(),
+                carrierJointPeerServerId = targetServerId,
+                carrierJointPeerStatus = "active",
+            ),
+        )
+        assertFalse(
+            isPeerServerCarrierEligible(
+                targetServerId = targetServerId,
+                targetServerRole = "member",
+                carrierIsJoint = false,
+                carrierActiveJointServerIds = activeJointServers,
+            ),
+        )
+
+        fun evalPeer(
+            card: ThreadActionCard,
+            viewerServerRole: String? = "member",
+            targetServerRole: String? = "member",
+            carrierIsJoint: Boolean = true,
+            carrierActiveJointServerIds: Set<String> = activeJointServers,
+            carrierJoined: Boolean = true,
+            carrierArchived: Boolean = false,
+            viewerUserId: String? = "u-viewer",
+            addresseeName: String? = null,
+        ): ThreadActionCardBlockedReason? =
+            evaluateThreadActionCardAccess(
+                card = card,
+                viewerServerId = "server-host",
+                viewerUserId = viewerUserId,
+                viewerServerRole = viewerServerRole,
+                carrierArchived = carrierArchived,
+                carrierJoined = carrierJoined,
+                carrierIsDirectMessage = false,
+                carrierIsLounge = false,
+                carrierChannelName = "joint-room",
+                canMigrateAgent = true,
+                migrateAgentName = "Bot",
+                canFederateChannels = true,
+                preparedRequestAddressedToViewer = true,
+                preparedRequestAddresseeName = addresseeName,
+                targetServerRole = targetServerRole,
+                carrierIsJoint = carrierIsJoint,
+                carrierActiveJointServerIds = carrierActiveJointServerIds,
+            )
+
+        val peerQuestion = ThreadActionCard(type = "question:ask", sourceServerId = targetServerId, targetServerName = "Peer Co")
+        // Eligible non-guest target member can answer from peer view (even if guest on the viewed server).
+        assertNull(evalPeer(card = peerQuestion, viewerServerRole = "guest", targetServerRole = "member"))
+        // Unjoined member is blocked as NotMember, while unjoined owner/admin on target server can still answer.
+        assertEquals(
+            ThreadActionCardBlockedReason.NotMember("joint-room"),
+            evalPeer(card = peerQuestion, targetServerRole = "member", carrierJoined = false),
+        )
+        assertNull(evalPeer(card = peerQuestion, viewerServerRole = "member", targetServerRole = "admin", carrierJoined = false))
+        // Archived joint channel still blocks.
+        assertEquals(ThreadActionCardBlockedReason.Archived, evalPeer(card = peerQuestion, carrierArchived = true))
+        // Question addressed to someone else shows QuestionWaiting instead of TargetServer.
+        assertEquals(
+            ThreadActionCardBlockedReason.QuestionWaiting("Mei Lin"),
+            evalPeer(
+                card = peerQuestion.copy(questionAddresseeUserId = "u-mei"),
+                addresseeName = "Mei Lin",
+            ),
+        )
+        // Non-member or Guest on target server keeps TargetServer copy.
+        assertEquals(
+            ThreadActionCardBlockedReason.TargetServer("Peer Co"),
+            evalPeer(card = peerQuestion, targetServerRole = null),
+        )
+        assertEquals(
+            ThreadActionCardBlockedReason.TargetServer("Peer Co"),
+            evalPeer(card = peerQuestion, targetServerRole = "guest"),
+        )
+        // Other card types tell an eligible target-server member to switch there; ineligible/non-joint keep TargetServer/SourceWorkspace.
+        val peerCreateChannel = ThreadActionCard(type = "channel:create", sourceServerId = targetServerId, targetServerName = "Peer Co")
+        assertEquals(
+            ThreadActionCardBlockedReason.SwitchToTargetServer("Peer Co"),
+            evalPeer(card = peerCreateChannel, targetServerRole = "member"),
+        )
+        assertEquals(
+            ThreadActionCardBlockedReason.TargetServer("Peer Co"),
+            evalPeer(card = peerCreateChannel, targetServerRole = "member", carrierIsJoint = false),
+        )
+        assertEquals(
+            ThreadActionCardBlockedReason.TargetServer("Peer Co"),
+            evalPeer(card = peerCreateChannel, targetServerRole = null),
+        )
+        assertEquals(
+            ThreadActionCardBlockedReason.SourceWorkspace,
+            evalPeer(card = peerCreateChannel.copy(targetServerName = null), targetServerRole = "member"),
         )
     }
 

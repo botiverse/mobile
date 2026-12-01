@@ -31,6 +31,7 @@ import build.raft.app.data.stringDescLocaleType
 import build.raft.app.model.MemberKind
 import build.raft.app.resources.StringDesc
 import build.raft.app.thread.LocalThreadActionCardSpecHost
+import build.raft.app.thread.LocalThreadViewerServerId
 import build.raft.app.thread.ThreadActionCardSpecHost
 import build.raft.app.thread.ThreadActionCardSpecView
 import build.raft.app.thread.ThreadAddMemberCandidate
@@ -183,6 +184,117 @@ class ActionCardGatesAndDialogsUiTest {
         onNodeWithText("View only", useUnmergedTree = true).assertIsDisplayed()
         onNodeWithText("Only an owner can add seats.", useUnmergedTree = true).assertIsDisplayed()
         onNodeWithText("Add 2 seats", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun peerViewEligibleNonQuestionCardShowsSwitchToTargetServerCopy() = runRobolectricComposeUiTest {
+        val card =
+            ThreadActionCard(
+                type = "channel:create",
+                state = "prepared",
+                sourceServerId = "srv-peer",
+                targetServerName = "Peer Co",
+            )
+        val spec =
+            ActionCardSpecCard(
+                title = ActionCardSpecMsg(key = "actionCard.channelCreate.title", text = mapOf("en" to "Create channel")),
+                spec =
+                    ActionCardSpecTree(
+                        root = "root",
+                        elements =
+                            mapOf<String, ActionCardSpecElement>(
+                                "root" to CardStack(children = listOf("create-btn")),
+                                "create-btn" to
+                                    ActionCardSpecButton(
+                                        label = ActionCardSpecMsg(key = "actionCard.channelCreate.btn", text = mapOf("en" to "Create #launch")),
+                                        action = ActionCardSpecAction.Execute(),
+                                    ),
+                            ),
+                    ),
+            )
+        val host =
+            ThreadActionCardSpecHost(
+                viewerUserId = "u-viewer",
+                evaluateCardAccess = { ThreadActionCardBlockedReason.SwitchToTargetServer("Peer Co") },
+            )
+        setContent {
+            Host {
+                CompositionLocalProvider(
+                    LocalThreadViewerServerId provides "srv-host",
+                    LocalThreadActionCardSpecHost provides host,
+                ) {
+                    ThreadActionCardSpecView(
+                        messageId = "msg-peer-channel-1",
+                        card = card,
+                        spec = spec,
+                        commitEnabled = true,
+                        typedPending = false,
+                        executedTimeLabel = null,
+                        onAction = {},
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        onNodeWithText("View only", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Switch to Peer Co to use this card.", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun peerViewEligibleQuestionCardStaysInteractiveDespiteCrossServerIds() = runRobolectricComposeUiTest {
+        val card =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "prepared",
+                sourceServerId = "srv-peer",
+                targetServerName = "Peer Co",
+            )
+        val spec =
+            ActionCardSpecCard(
+                title = ActionCardSpecMsg(key = "actionCard.question.title", text = mapOf("en" to "Ship today?")),
+                spec =
+                    ActionCardSpecTree(
+                        root = "root",
+                        elements =
+                            mapOf<String, ActionCardSpecElement>(
+                                "root" to CardStack(children = listOf("answer-btn")),
+                                "answer-btn" to
+                                    ActionCardSpecButton(
+                                        label = ActionCardSpecMsg(key = "actionCard.question.answer", text = mapOf("en" to "Answer")),
+                                        action = ActionCardSpecAction.Execute(),
+                                    ),
+                            ),
+                    ),
+            )
+        val host =
+            ThreadActionCardSpecHost(
+                viewerUserId = "u-viewer",
+                evaluateCardAccess = { null },
+            )
+        setContent {
+            Host {
+                CompositionLocalProvider(
+                    LocalThreadViewerServerId provides "srv-host",
+                    LocalThreadActionCardSpecHost provides host,
+                ) {
+                    ThreadActionCardSpecView(
+                        messageId = "msg-peer-question-1",
+                        card = card,
+                        spec = spec,
+                        commitEnabled = true,
+                        typedPending = false,
+                        executedTimeLabel = null,
+                        onAction = {},
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        onNodeWithText("View only", useUnmergedTree = true).assertDoesNotExist()
+        onNodeWithText("Only members of Peer Co can use this card.", useUnmergedTree = true).assertDoesNotExist()
+        onNodeWithText("Answer", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Composable

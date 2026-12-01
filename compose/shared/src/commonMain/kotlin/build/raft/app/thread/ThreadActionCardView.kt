@@ -128,7 +128,8 @@ internal fun ThreadActionCardView(
         requesterUserId != null &&
             specHost.viewerUserId != null &&
             requesterUserId.trim().equals(specHost.viewerUserId.trim(), ignoreCase = true)
-    val crossServer = card.sourceServerId != null && viewerServerId != null && card.sourceServerId != viewerServerId
+    val isCrossServer = card.sourceServerId != null && viewerServerId != null && card.sourceServerId != viewerServerId
+    val fallbackCrossServer = !specHost.hasCardAccessEvaluator && isCrossServer
     val addressedToOther =
         (card.isPreparedRequestAction && !card.preparedRequestAddressedToViewer(specHost.viewerUserId)) ||
             (card.type.equals(QuestionAskActionCardType, ignoreCase = true) && !card.questionAsksViewer(specHost.viewerUserId)) ||
@@ -142,7 +143,7 @@ internal fun ThreadActionCardView(
                 hostBlockedReason.addresseeName?.takeIf { it.isNotBlank() } ?: card.localizedAddresseeName()
             hostBlockedReason is ThreadActionCardBlockedReason.McpAccountRequestWaiting ->
                 hostBlockedReason.addresseeName?.takeIf { it.isNotBlank() } ?: card.localizedAddresseeName()
-            hostBlockedReason != null || crossServer -> null
+            hostBlockedReason != null || fallbackCrossServer -> null
             addressedToOther -> card.localizedAddresseeName()
             else -> null
         }
@@ -151,7 +152,7 @@ internal fun ThreadActionCardView(
             effectiveDone || ended -> null
             waitingOnName != null -> null
             hostBlockedReason != null -> hostBlockedReason.localizedActionCardBlockedReason(card)
-            crossServer ->
+            fallbackCrossServer ->
                 card.targetServerName?.let { stringResource(Res.string.thread_action_card_blocked_target_server, it) }
                     ?: stringResource(Res.string.thread_action_card_blocked_source_workspace)
             isOwnRequest -> stringResource(Res.string.thread_action_card_blocked_own_request)
@@ -216,7 +217,7 @@ internal fun ThreadActionCardView(
             waitingOn =
                 waitingOnName?.takeIf { status == waitingStatus }?.let { name ->
                     // The name opens the person (web ActionCardEntityChip), on this server only.
-                    val personId = card.questionAddresseeUserId?.takeIf { onOpenMember != null && !crossServer }
+                    val personId = card.questionAddresseeUserId?.takeIf { onOpenMember != null && !isCrossServer }
                     actionCardWaitingOnLine(
                         name,
                         personId?.let { id -> { onOpenMember?.invoke(MemberDetailIdentity(MemberId(id), MemberKind.Human, viewerServerId?.let(::ServerId))) } },

@@ -1191,6 +1191,7 @@
     <string name="thread_action_card_reconfirm">重新确认</string>
     <string name="thread_action_card_reconfirm_failed">重新确认失败</string>
     <string name="thread_action_card_blocked_target_server">只有 %1$s 的成员可以使用这张卡片。</string>
+    <string name="thread_action_card_blocked_switch_to_target_server">切换到 %1$s 后即可使用这张卡片。</string>
     <string name="thread_action_card_blocked_source_workspace">这是历史操作卡片，只能在来源工作空间执行。</string>
     <string name="thread_action_card_blocked_need_migrate_agents">只有 %1$s 的创建者或有迁移 Agent 权限的人可以操作。</string>
     <string name="thread_action_card_prepared_request_waiting">等待 %1$s 确认。</string>
