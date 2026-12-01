@@ -132,15 +132,6 @@ const val WORKSPACE_ARTIFACTS_FEATURE_FLAG_KEY: String = "workspace_artifacts_v0
 const val MOBILE_ACTIVITY_INPLACE_V1_FEATURE_FLAG_KEY: String = "mobile_activity_inplace_v1"
 
 /**
- * Activity rows in incremental sync (#proj-mobile:#167; botiverse/slock #15312, the server's
- * `SYNC_INBOX_ROWS_FEATURE_FLAG_KEY`, shared with web): per server, default off. On, the sync pull asks
- * for `capabilities=inbox_row` and applies each changed Activity row it gets (`inbox_row`) in place,
- * through the same merge as a `GET /channels/inbox?ids=` answer, instead of reading the list again.
- * Off (or unresolved), the pull asks for nothing new and the response is exactly as before.
- */
-const val SYNC_INBOX_ROWS_FEATURE_FLAG_KEY: String = "sync_inbox_rows_v0"
-
-/**
  * Personal assistant (botiverse/slock `PERSONAL_ASSISTANT_FEATURE_FLAG_KEY` in
  * `packages/server/src/services/featureFlagService.ts`, web `PERSONAL_ASSISTANT_FLAG_KEY`): per
  * server, default off. A pre-check before asking `GET servers/:id/assistant`, whose `enabled` then
@@ -505,7 +496,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     ANTIPROTON_HOSTED_RUNTIME_FEATURE_FLAG_KEY,
     WORKSPACE_ARTIFACTS_FEATURE_FLAG_KEY,
     MOBILE_ACTIVITY_INPLACE_V1_FEATURE_FLAG_KEY,
-    SYNC_INBOX_ROWS_FEATURE_FLAG_KEY,
     PERSONAL_ASSISTANT_FEATURE_FLAG_KEY,
     MOBILE_NAV3_STACK_FEATURE_FLAG_KEY,
     MOBILE_IOS_NATIVE_NAV_FEATURE_FLAG_KEY,

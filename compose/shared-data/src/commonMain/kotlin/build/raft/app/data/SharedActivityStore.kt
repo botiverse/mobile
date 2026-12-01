@@ -505,8 +505,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private val onSyncPullHint: (serverId: String, reason: String) -> Unit = { _, _ -> },
     /**
-     * `sync_inbox_rows_v0` (#proj-mobile:#163): when enabled for the server (and sync pull is
-     * allowed), `RealtimeRowPatch.Absent` and `DirectMessageCreated` rely on the coalesced
+     * Activity rows in sync (#proj-mobile:#163; `sync_inbox_rows_v0`, retired fully on): when sync
+     * pull is allowed for the server, `RealtimeRowPatch.Absent` and `DirectMessageCreated` rely on the coalesced
      * [RaftSyncRealtimePull] (`inbox_row` capability) instead of firing full `GET /api/channels/inbox`
      * reloads, and foreground returns rely on the foreground sync pull.
      */
