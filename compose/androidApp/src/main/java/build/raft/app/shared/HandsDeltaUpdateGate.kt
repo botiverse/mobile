@@ -15,6 +15,10 @@ import build.raft.app.data.RaftEarlyAccessPolicyHostListener
 import build.raft.app.data.SharedSettingsUpdateTransactionState
 import build.raft.app.data.normalizeMobileEarlyAccessChannelVariant
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 
 internal const val HANDS_DELTA_ALPHA_APPLICATION_ID = "build.raft.app.alpha"
 internal const val HANDS_DELTA_ALPHA_APP_SLUG = "raft-android-alpha-delta"
@@ -429,6 +433,67 @@ internal class HandsDeltaUpdateCallOwner {
         } finally {
             running.set(false)
         }
+    }
+}
+
+private sealed interface DetachedHandsDeltaInstallOutcome<out T> {
+    data class Success<T>(val value: T) : DetachedHandsDeltaInstallOutcome<T>
+
+    data object Busy : DetachedHandsDeltaInstallOutcome<Nothing>
+
+    data class Failed(val error: Throwable) : DetachedHandsDeltaInstallOutcome<Nothing>
+}
+
+/**
+ * Runs a Hands delta install on an application-lifetime scope ([installScope]) so navigating away
+ * from the Update page while downloading or patching does not cancel [UpdateChecker.install] and
+ * emit a spurious `update_start_failed` / `JobCancellationException` right after `installer_opened`
+ * (`#proj-mobile:#509`).
+ *
+ * The caller's coroutine can still cancel while awaiting the result; the detached install finishes
+ * uninterrupted and reports any real non-cancellation failure once via [onDetachedError].
+ */
+internal suspend fun <T : Any> runDetachedHandsDeltaInstall(
+    installScope: CoroutineScope,
+    owner: HandsDeltaUpdateCallOwner,
+    install: suspend () -> T,
+    onBusy: suspend () -> T,
+    onDetachedError: (Throwable) -> Unit = {},
+): T {
+    val callerDetached = AtomicBoolean(false)
+    val failureRef = AtomicReference<Throwable?>(null)
+    val errorReported = AtomicBoolean(false)
+    fun reportDetachedOnce(error: Throwable) {
+        if (error !is CancellationException && errorReported.compareAndSet(false, true)) {
+            onDetachedError(error)
+        }
+    }
+    val deferred =
+        installScope.async {
+            try {
+                owner.runIfEligible(eligible = true) { install() }
+                    ?.let { DetachedHandsDeltaInstallOutcome.Success(it) }
+                    ?: DetachedHandsDeltaInstallOutcome.Busy
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                failureRef.set(error)
+                if (callerDetached.get()) {
+                    reportDetachedOnce(error)
+                }
+                DetachedHandsDeltaInstallOutcome.Failed(error)
+            }
+        }
+    return try {
+        when (val outcome = deferred.await()) {
+            is DetachedHandsDeltaInstallOutcome.Success -> outcome.value
+            DetachedHandsDeltaInstallOutcome.Busy -> onBusy()
+            is DetachedHandsDeltaInstallOutcome.Failed -> throw outcome.error
+        }
+    } catch (cancelled: CancellationException) {
+        callerDetached.set(true)
+        failureRef.get()?.let(::reportDetachedOnce)
+        throw cancelled
     }
 }
 
