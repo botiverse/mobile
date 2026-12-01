@@ -14,6 +14,9 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
@@ -65,16 +68,38 @@ class ThreadMessageInlineTapUiTest {
         val saves = mutableListOf<Unit>()
     }
 
+    /**
+     * [platformTouchTargets] false turns off Compose's own 48dp touch-target expansion around small
+     * pointer-input nodes. In this harness it routes a near miss to the link by itself, but on
+     * Artea's device the same kind of tap reached the row (the recording): it is per axis (a link at
+     * least 48dp wide gets none sideways) and yields to any direct hit nearby. The near-miss cases
+     * run without it so they test the row's own rule.
+     */
     private fun ComposeUiTest.showRow(
         message: RaftThreadMessageItem,
         translation: ThreadMessageTranslationUi? = null,
+        platformTouchTargets: Boolean = true,
     ): Calls {
         // Compose string resources read the app context through the shared SQLDelight holder.
         build.raft.app.data.RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
         val calls = Calls()
         setContent {
             val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
-            CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+            val platform = LocalViewConfiguration.current
+            val viewConfiguration =
+                remember(platform, platformTouchTargets) {
+                    if (platformTouchTargets) {
+                        platform
+                    } else {
+                        object : ViewConfiguration by platform {
+                            override val minimumTouchTargetSize: DpSize = DpSize.Zero
+                        }
+                    }
+                }
+            CompositionLocalProvider(
+                LocalActivity provides RaftPageActivity(pager),
+                LocalViewConfiguration provides viewConfiguration,
+            ) {
                 RaftDesignSystemTheme {
                     Column(Modifier.width(390.dp)) {
                         ThreadMessageCard(
@@ -132,7 +157,7 @@ class ThreadMessageInlineTapUiTest {
         runRobolectricComposeUiTest {
             // Artea's recording: the finger came down ~5dp under the link, just before its first
             // character (between the translate icon and the words), outside the link's 16dp box.
-            val calls = showRow(message(), translation = showTranslation())
+            val calls = showRow(message(), translation = showTranslation(), platformTouchTargets = false)
             val link = boundsOf("Show translation")
             tapAt(Offset(link.left - 3f, link.bottom + 5f))
             assertEquals(emptyList(), calls.openedThreads, "a near miss on the link must not open the thread")
@@ -140,9 +165,21 @@ class ThreadMessageInlineTapUiTest {
         }
 
     @Test
+    fun aNearMissThatComposeAlsoGivesTheLinkTranslatesOnce() =
+        runRobolectricComposeUiTest {
+            // With Compose's own touch-target expansion on, the link may take the near miss itself:
+            // the row must not run the action a second time.
+            val calls = showRow(message(), translation = showTranslation())
+            val link = boundsOf("Show translation")
+            tapAt(Offset(link.left - 3f, link.bottom + 5f))
+            assertEquals(1, calls.translationToggles.size)
+            assertEquals(emptyList(), calls.openedThreads)
+        }
+
+    @Test
     fun tapOnTheTranslateIconRunsTheLinkAction() =
         runRobolectricComposeUiTest {
-            val calls = showRow(message(), translation = showTranslation())
+            val calls = showRow(message(), translation = showTranslation(), platformTouchTargets = false)
             val link = boundsOf("Show translation")
             // The 12dp icon sits 6dp before the words.
             tapAt(Offset(link.left - 12f, link.center.y))
@@ -183,7 +220,7 @@ class ThreadMessageInlineTapUiTest {
     fun tapOnTheBodyLineAboveTheTranslationLinkStillOpensTheThread() =
         runRobolectricComposeUiTest {
             // The near-miss slop stays small (8dp): the body text a line above the link is the row's.
-            val calls = showRow(message(), translation = showTranslation())
+            val calls = showRow(message(), translation = showTranslation(), platformTouchTargets = false)
             val link = boundsOf("Show translation")
             val body = boundsOf(Body, substring = true)
             val y = body.bottom - 10f
@@ -205,7 +242,8 @@ class ThreadMessageInlineTapUiTest {
     @Test
     fun aNearMissOnTheTaskChipDoesNotOpenTheThread() =
         runRobolectricComposeUiTest {
-            val calls = showRow(message().copy(taskId = "task-161", taskNumber = 161, taskStatus = "done"))
+            val calls =
+                showRow(message().copy(taskId = "task-161", taskNumber = 161, taskStatus = "done"), platformTouchTargets = false)
             val chip = boundsOf("#161", substring = true)
             tapAt(Offset(chip.center.x, chip.bottom + 6f))
             assertEquals(emptyList(), calls.openedThreads)
@@ -223,7 +261,11 @@ class ThreadMessageInlineTapUiTest {
     @Test
     fun aNearMissUnderAReactionTogglesItNotTheThread() =
         runRobolectricComposeUiTest {
-            val calls = showRow(message().copy(reactions = listOf(RaftThreadReactionItem(emoji = "👍", count = 2))))
+            val calls =
+                showRow(
+                    message().copy(reactions = listOf(RaftThreadReactionItem(emoji = "👍", count = 2))),
+                    platformTouchTargets = false,
+                )
             val chip = boundsOf("👍", substring = true)
             tapAt(Offset(chip.center.x, chip.bottom + 4f))
             assertEquals(emptyList(), calls.openedThreads)
@@ -273,8 +315,12 @@ class ThreadMessageInlineTapUiTest {
     @Test
     fun tapOnALinkInTheBodyOpensItNotTheThread() =
         runRobolectricComposeUiTest {
-            val calls = showRow(message().copy(body = "[docs](https://example.com/docs)"))
-            tap(onNodeWithText("docs", useUnmergedTree = true))
+            val calls = showRow(message().copy(body = "[docs](https://example.com/docs) and more words"))
+            // On the link's first letters: the body's text node spans the whole line.
+            onNodeWithText("docs", substring = true, useUnmergedTree = true).performTouchInput {
+                click(Offset(left + 6f, centerY))
+            }
+            waitForIdle()
             assertEquals(listOf("https://example.com/docs"), calls.urls)
             assertEquals(emptyList(), calls.openedThreads)
         }
