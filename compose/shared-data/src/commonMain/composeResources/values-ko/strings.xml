@@ -385,7 +385,8 @@
     <string name="settings_account_passkeys_delete">삭제</string>
     <string name="settings_account_passkeys_delete_title">‘%1$s’ 패스키를 삭제할까요?</string>
     <string name="settings_account_passkeys_delete_confirm">패스키 삭제</string>
-    <string name="settings_account_passkeys_delete_warning">삭제하면 이 패스키로 로그인하거나 인증할 수 없어요. 비밀번호 관리자에서도 삭제하기 전까지는 패스키가 그곳에 그대로 남아 있어요. 다른 브라우저에서는 로그아웃돼요. 컴퓨터와 raft CLI는 연결된 상태로 유지돼요.</string>
+    <string name="settings_account_passkeys_delete_warning">삭제하면 이 패스키로 로그인하거나 인증할 수 없어요. 비밀번호 관리자에서도 삭제하기 전까지는 패스키가 그곳에 그대로 남아 있어요. 이 패스키를 사용한 다른 로그인은 로그아웃돼요. 기기를 잃어버렸다면 체크박스를 선택해 다른 모든 브라우저와 기기에서 로그아웃하세요. 컴퓨터와 raft CLI는 연결된 상태로 유지돼요.</string>
+    <string name="settings_account_passkeys_delete_sign_out_all">다른 모든 기기에서도 로그아웃</string>
     <string name="settings_account_passkeys_last_factor">하나뿐인 패스키 또는 인증 앱이라서 2단계 인증이 켜져 있는 동안에는 삭제할 수 없어요. 먼저 다른 패스키를 추가하거나 %1$s.</string>
     <string name="settings_account_passkeys_last_factor_link">2단계 인증을 꺼 주세요</string>
     <string name="settings_account_passkeys_last_factor_plain">하나뿐인 패스키 또는 인증 앱이라서 2단계 인증이 켜져 있는 동안에는 삭제할 수 없어요. 먼저 다른 패스키를 추가하거나 2단계 인증을 꺼 주세요.</string>

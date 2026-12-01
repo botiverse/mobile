@@ -385,7 +385,8 @@
     <string name="settings_account_passkeys_delete">删除</string>
     <string name="settings_account_passkeys_delete_title">删除“%1$s”？</string>
     <string name="settings_account_passkeys_delete_confirm">删除通行密钥</string>
-    <string name="settings_account_passkeys_delete_warning">之后不能再用这个通行密钥登录或验证。它会留在你的密码管理器里，直到你在那边也删掉。你在其他浏览器上会退出登录。电脑和 raft CLI 保持连接。</string>
+    <string name="settings_account_passkeys_delete_warning">之后不能再用这个通行密钥登录或验证。它会留在你的密码管理器里，直到你在那边也删掉。用过这个通行密钥的其他登录会退出。如果设备丢了，勾选下面的选项，让其他所有浏览器和设备都退出登录。电脑和 raft CLI 保持连接。</string>
+    <string name="settings_account_passkeys_delete_sign_out_all">同时退出其他所有设备</string>
     <string name="settings_account_passkeys_last_factor">这是你唯一的通行密钥或验证器，两步验证开着时不能删。请先再加一个通行密钥，或%1$s。</string>
     <string name="settings_account_passkeys_last_factor_link">关闭两步验证</string>
     <string name="settings_account_passkeys_last_factor_plain">这是你唯一的通行密钥或验证器，两步验证开着时不能删。请先再加一个通行密钥，或关闭两步验证。</string>

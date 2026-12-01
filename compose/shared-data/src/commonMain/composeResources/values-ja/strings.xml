@@ -385,7 +385,8 @@
     <string name="settings_account_passkeys_delete">削除</string>
     <string name="settings_account_passkeys_delete_title">「%1$s」を削除しますか？</string>
     <string name="settings_account_passkeys_delete_confirm">パスキーを削除</string>
-    <string name="settings_account_passkeys_delete_warning">今後、このパスキーでログインや認証はできなくなります。パスワードマネージャーからも削除するまで、パスキーはそこに残ります。ほかのブラウザーからはログアウトされます。コンピューターと raft CLI の接続は維持されます。</string>
+    <string name="settings_account_passkeys_delete_warning">今後、このパスキーでログインや認証はできなくなります。パスワードマネージャーからも削除するまで、パスキーはそこに残ります。このパスキーを使ったほかのログインはログアウトされます。デバイスをなくした場合は、チェックを入れるとほかのすべてのブラウザーとデバイスからログアウトできます。コンピューターと raft CLI の接続は維持されます。</string>
+    <string name="settings_account_passkeys_delete_sign_out_all">ほかのすべてのデバイスからもログアウトする</string>
     <string name="settings_account_passkeys_last_factor">これが唯一のパスキーまたは認証アプリのため、2 段階認証がオンの間は削除できません。先に別のパスキーを追加するか、%1$sにしてください。</string>
     <string name="settings_account_passkeys_last_factor_link">2 段階認証をオフ</string>
     <string name="settings_account_passkeys_last_factor_plain">これが唯一のパスキーまたは認証アプリのため、2 段階認証がオンの間は削除できません。先に別のパスキーを追加するか、2 段階認証をオフにしてください。</string>

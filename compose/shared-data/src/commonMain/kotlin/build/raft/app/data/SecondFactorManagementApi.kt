@@ -7,6 +7,8 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlin.time.Instant
 
 private val secondFactorManagementJson = Json {
@@ -31,7 +33,7 @@ private val secondFactorManagementJson = Json {
  *   POST   /api/auth/second-factor/passkeys/registration/options -> { options, expiresAt }
  *   POST   /api/auth/second-factor/passkeys/registration/verify -> { passkey }
  *   PATCH  /api/auth/second-factor/passkeys/:id                 -> { passkey }
- *   DELETE /api/auth/second-factor/passkeys/:id                 -> { removed: true }
+ *   DELETE /api/auth/second-factor/passkeys/:id { signOutAll }   -> { removed: true }
  */
 @RaftCoreInternalApi const val SECOND_FACTOR_BACKUP_CODE_SET_SIZE = 10
 @RaftCoreInternalApi const val SECOND_FACTOR_LOW_BACKUP_CODES = 3
@@ -333,6 +335,17 @@ fun parseSharedPasskeyRegistrationResponse(json: String): SecondFactorPasskeyReg
 
 fun buildSharedSecondFactorOptionalStepUpBody(answer: SecondFactorStepUpAnswer?): String =
     if (answer == null) "{}" else buildSharedSecondFactorStepUpBody(answer)
+
+/**
+ * `DELETE /passkeys/:id`'s body: the optional step-up answer plus `signOutAll` (botiverse/slock
+ * #17628, like web `removePasskey`): false signs out only the other sign-ins that used the
+ * passkey, true every other sign-in (Computers and the raft CLI stay either way). Always sent;
+ * a server from before #17628 reads only the step-up fields and ignores it.
+ */
+fun buildSharedRemovePasskeyBody(answer: SecondFactorStepUpAnswer?, signOutAll: Boolean): String {
+    val stepUp = secondFactorManagementJson.parseToJsonElement(buildSharedSecondFactorOptionalStepUpBody(answer)).jsonObject
+    return JsonObject(stepUp + ("signOutAll" to JsonPrimitive(signOutAll))).toString()
+}
 
 fun buildSharedSecondFactorTotpConfirmBody(code: String): String =
     secondFactorManagementJson.encodeToString(TotpConfirmRequestDto.serializer(), TotpConfirmRequestDto(code))

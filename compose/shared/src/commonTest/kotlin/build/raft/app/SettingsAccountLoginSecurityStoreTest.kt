@@ -134,7 +134,7 @@ class SettingsAccountLoginSecurityStoreTest {
         var renameHandler: suspend (String, String) -> SecondFactorManagementResult<AccountPasskeySummary> = { id, name ->
             SecondFactorManagementResult.Success(AccountPasskeySummary(id, name, "2026-10-01T00:00:00.000Z"))
         }
-        var removeHandler: suspend (String, SecondFactorStepUpAnswer?) -> SecondFactorManagementResult<Unit> = { _, _ ->
+        var removeHandler: suspend (String, SecondFactorStepUpAnswer?, Boolean) -> SecondFactorManagementResult<Unit> = { _, _, _ ->
             SecondFactorManagementResult.Success(Unit)
         }
         var assertionOptionsHandler: suspend (String?) -> SecondFactorPasskeyOptionsResult = { rp ->
@@ -163,7 +163,7 @@ class SettingsAccountLoginSecurityStoreTest {
         override suspend fun finishPasskeyRegistration(response: SecondFactorPasskeyRegistrationDto, challenge: String?, name: String?) =
             finishPasskeyRegHandler(response, challenge, name)
         override suspend fun renamePasskey(id: String, name: String) = renameHandler(id, name)
-        override suspend fun removePasskey(id: String, answer: SecondFactorStepUpAnswer?) = removeHandler(id, answer)
+        override suspend fun removePasskey(id: String, answer: SecondFactorStepUpAnswer?, signOutAll: Boolean) = removeHandler(id, answer, signOutAll)
         override suspend fun passkeyAssertionOptions(rp: String?) = assertionOptionsHandler(rp)
         override suspend fun cancelRecovery(): DataResult<Boolean> = cancelRecoveryResult
     }
@@ -521,6 +521,76 @@ class SettingsAccountLoginSecurityStoreTest {
         assertNull(regen.confirm.method)
         assertTrue(regen.confirm.offerWebFallback)
         assertEquals(LoginSecurityBanner.PasskeyLegacyOnly, regen.confirm.banner)
+    }
+
+    @Test
+    fun deletePasskeySignsOutOnlyItsSignInsUnlessTheBoxIsTicked() = runTest {
+        val dataSource = FakeLoginSecurityDataSource(DataResult.Content(statusOff.copy(passkeyCount = 2)), DataResult.Content(listOf(passkeyOne, passkeyTwo)))
+        val removed = mutableListOf<Triple<String, SecondFactorStepUpAnswer?, Boolean>>()
+        dataSource.removeHandler = { id, answer, signOutAll ->
+            removed += Triple(id, answer, signOutAll)
+            SecondFactorManagementResult.Success(Unit)
+        }
+        val store = SharedAccountLoginSecurityStore(dataSource, backgroundScope)
+        store.dispatch(SharedAccountLoginSecurityIntent.Refresh)
+        runCurrent()
+
+        // Unticked by default: only the sign-ins that used this passkey are signed out.
+        store.dispatch(SharedAccountLoginSecurityIntent.OpenDeletePasskey(passkeyOne))
+        assertFalse(assertIs<LoginSecurityDialog.DeletePasskeyConfirm>(store.state.value.dialog).signOutAll)
+        store.dispatch(SharedAccountLoginSecurityIntent.ConfirmDeletePasskey)
+        runCurrent()
+        assertEquals(LoginSecurityToast.PasskeyDeleted(passkeyOne.name), store.state.value.toast)
+
+        // Ticked, then unticked and ticked again: the last value is sent.
+        store.dispatch(SharedAccountLoginSecurityIntent.OpenDeletePasskey(passkeyTwo))
+        store.dispatch(SharedAccountLoginSecurityIntent.SetDeletePasskeySignOutAll(true))
+        store.dispatch(SharedAccountLoginSecurityIntent.SetDeletePasskeySignOutAll(false))
+        store.dispatch(SharedAccountLoginSecurityIntent.SetDeletePasskeySignOutAll(true))
+        assertTrue(assertIs<LoginSecurityDialog.DeletePasskeyConfirm>(store.state.value.dialog).signOutAll)
+        store.dispatch(SharedAccountLoginSecurityIntent.ConfirmDeletePasskey)
+        runCurrent()
+
+        assertEquals(listOf(Triple("pk-1", null, false), Triple("pk-2", null, true)), removed)
+        // A reopened dialog starts unticked again.
+        store.dispatch(SharedAccountLoginSecurityIntent.OpenDeletePasskey(passkeyOne))
+        assertFalse(assertIs<LoginSecurityDialog.DeletePasskeyConfirm>(store.state.value.dialog).signOutAll)
+    }
+
+    @Test
+    fun deletePasskeyKeepsTheTickedBoxThroughStepUpAndLastFactor() = runTest {
+        val dataSource = FakeLoginSecurityDataSource(DataResult.Content(statusOn), DataResult.Content(listOf(passkeyOne, passkeyTwo)))
+        val removed = mutableListOf<Triple<String, SecondFactorStepUpAnswer?, Boolean>>()
+        dataSource.removeHandler = { id, answer, signOutAll ->
+            removed += Triple(id, answer, signOutAll)
+            if (answer == null) {
+                SecondFactorManagementResult.Refused(SecondFactorManagementRefusal.StepUpRequired(listOf("totp")))
+            } else {
+                SecondFactorManagementResult.Refused(SecondFactorManagementRefusal.LastFactor())
+            }
+        }
+        val store = SharedAccountLoginSecurityStore(dataSource, backgroundScope, nativePasskeyAssertionAvailable = true, nativePasskeyRegistrationAvailable = true)
+        store.dispatch(SharedAccountLoginSecurityIntent.Refresh)
+        runCurrent()
+
+        store.dispatch(SharedAccountLoginSecurityIntent.OpenDeletePasskey(passkeyOne))
+        store.dispatch(SharedAccountLoginSecurityIntent.SetDeletePasskeySignOutAll(true))
+        store.dispatch(SharedAccountLoginSecurityIntent.ConfirmDeletePasskey)
+        runCurrent()
+        val stepUp = assertIs<LoginSecurityDialog.InlineStepUp>(store.state.value.dialog)
+        assertEquals(LoginSecurityInlineStepUpTarget.DeletePasskey(passkeyOne, signOutAll = true), stepUp.target)
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogSwitchMethod(SecondFactorStepUpMethod.Totp))
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogInputChanged("654321"))
+        store.dispatch(SharedAccountLoginSecurityIntent.DialogSubmit)
+        runCurrent()
+
+        assertEquals(
+            listOf(Triple("pk-1", null, true), Triple<String, SecondFactorStepUpAnswer?, Boolean>("pk-1", SecondFactorStepUpAnswer.AuthenticatorCode("654321"), true)),
+            removed,
+        )
+        val back = assertIs<LoginSecurityDialog.DeletePasskeyConfirm>(store.state.value.dialog)
+        assertTrue(back.signOutAll)
+        assertIs<LoginSecurityBanner.LastFactor>(back.banner)
     }
 
     @Test
