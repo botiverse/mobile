@@ -2,6 +2,7 @@ package build.raft.app
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -23,6 +24,8 @@ import build.raft.app.settings.SettingsAppearanceKeyboardSectionTag
 import build.raft.app.settings.SettingsAppearanceSectionTag
 import build.raft.app.settings.SettingsAppearanceSendKeyErrorTag
 import build.raft.app.settings.SettingsAppearanceSendKeyRowTag
+import build.raft.app.settings.SettingsKeyboardShortcutsCustomizeButtonTag
+import build.raft.app.settings.SettingsKeyboardShortcutsDialogTag
 import build.raft.app.settings.SettingsKeyboardShortcutsRowTag
 import build.raft.app.settings.settingsAppPreferenceVisibility
 import kotlin.test.AfterTest
@@ -125,7 +128,17 @@ class SettingsAppearanceParityUiTest {
             onNodeWithText("Send messages with").assertExists()
             onNodeWithText("Enter").assertExists()
             onNodeWithText("Ctrl+Enter").assertExists()
-            onNodeWithTag(SettingsKeyboardShortcutsRowTag).assertExists()
+            onNodeWithTag(SettingsKeyboardShortcutsRowTag).assertExists().assertHasNoClickAction()
+            onNodeWithText("None changed").assertExists()
+            onNodeWithTag(SettingsKeyboardShortcutsCustomizeButtonTag).assertExists()
+            onNodeWithText("Customize").assertExists()
+
+            onNodeWithTag(SettingsKeyboardShortcutsCustomizeButtonTag).performClick()
+            waitForIdle()
+            onNodeWithTag(SettingsKeyboardShortcutsDialogTag).assertExists()
+            onNodeWithText("Done").performClick()
+            waitForIdle()
+            onNodeWithTag(SettingsKeyboardShortcutsDialogTag).assertDoesNotExist()
 
             onNodeWithText("Ctrl+Enter").performClick()
             waitForIdle()

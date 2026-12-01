@@ -27,7 +27,6 @@ import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftDialogSize
 import build.raft.designsystem.components.RaftKbd
 import build.raft.designsystem.components.RaftListRow
-import build.raft.designsystem.components.RaftListRowChevron
 import build.raft.designsystem.components.RaftListRowVariant
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -47,6 +46,7 @@ import org.jetbrains.compose.resources.StringResource
  */
 
 internal const val SettingsKeyboardShortcutsRowTag = "settings-keyboard-shortcuts-row"
+internal const val SettingsKeyboardShortcutsCustomizeButtonTag = "settings-keyboard-shortcuts-customize"
 internal const val SettingsKeyboardShortcutsDialogTag = "settings-keyboard-shortcuts-dialog"
 
 /** One shortcut: what it does, where it works, and its keys pressed together. */
@@ -166,17 +166,31 @@ internal fun settingsKeyboardShortcutGroups(apple: Boolean): List<SettingsKeyboa
         ),
     )
 
-/** One row inside Appearance › Keyboard that opens the Keyboard shortcuts dialog. */
+/**
+ * One row inside Appearance › Keyboard (web `ShortcutSettingsEntry`): non-interactive plain row
+ * with "Keyboard shortcuts", "None changed" (mobile has no custom shortcut overrides yet), and a
+ * trailing "Customize" button that opens the Keyboard shortcuts dialog.
+ */
 @Composable
 internal fun SettingsKeyboardShortcutsRow(divider: Boolean, onClick: () -> Unit) {
     RaftListRow(
         title = stringResource(Res.string.settings_keyboard_shortcuts_title),
         modifier = Modifier.settingsSearchAnchor("keyboard-shortcuts").testTag(SettingsKeyboardShortcutsRowTag),
-        onClick = onClick,
+        onClick = null,
         variant = RaftListRowVariant.Plain,
         divider = divider,
         titleMaxLines = Int.MAX_VALUE,
-        trailing = { RaftListRowChevron() },
+        description = stringResource(Res.string.settings_keyboard_shortcuts_none_changed),
+        wrapDescription = true,
+        trailing = {
+            RaftButton(
+                text = stringResource(Res.string.settings_keyboard_shortcuts_customize),
+                onClick = onClick,
+                variant = RaftButtonVariant.Default,
+                size = RaftButtonSize.Md,
+                modifier = Modifier.testTag(SettingsKeyboardShortcutsCustomizeButtonTag),
+            )
+        },
     )
 }
 
