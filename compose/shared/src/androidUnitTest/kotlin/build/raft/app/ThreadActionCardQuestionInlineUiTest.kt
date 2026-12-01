@@ -289,6 +289,22 @@ class ThreadActionCardQuestionInlineUiTest {
         onAllNodesWithText(ActionCardSpecFixtures.QUESTION_LONG_DESCRIPTION, useUnmergedTree = true).assertCountEquals(1)
     }
 
+    /** raft-design #1549: answered, C keeps the description where it was, under the question and above "Maya answered …". */
+    @Test
+    fun anAnsweredButtonRowKeepsTheBodysDescriptionAboveTheAnswer() = runRobolectricComposeUiTest {
+        val json =
+            ActionCardSpecFixtures.questionCardAnsweredJson(
+                answer = "Postgres",
+                question = "Which database should billing use?",
+                description = ActionCardSpecFixtures.QUESTION_LONG_DESCRIPTION,
+            )
+        showCard(mayaCard(json, state = "executed", executedBy = "Maya").copy(questions = listOf(ThreadActionCardQuestion("single", 2))), viewer = "u-ada")
+        onAllNodesWithText(ActionCardSpecFixtures.QUESTION_LONG_DESCRIPTION, useUnmergedTree = true).assertCountEquals(1)
+        val description = onNodeWithText(ActionCardSpecFixtures.QUESTION_LONG_DESCRIPTION, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val answered = onNodeWithText("Maya answered", substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(description.bottom <= answered.top, "the description is above the answer")
+    }
+
     private fun answering(outcome: ActionCardExecuteOutcome = ActionCardExecuteOutcome.Executed(null), sent: MutableList<ExecuteActionFormBody?> = mutableListOf()) =
         ThreadActionCardSpecStore(
             scope = CoroutineScope(Dispatchers.Unconfined),

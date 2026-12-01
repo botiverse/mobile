@@ -151,14 +151,13 @@ internal fun ThreadActionCard.questionCardLayout(spec: ActionCardSpecCard): Ques
 }
 
 /**
- * The description C draws under its one question (questions.md, B · The card; slock #12902, #17686),
+ * The description C draws under its one question (questions.md, C and Rules; slock #12902, #17686),
  * or null: the inline Choice's own while the card is open (old and new cards alike), else the
- * server's `d_<id>` row in the body (a new card that ended unanswered, whose body web draws). None
- * once answered: the record carries no description. The body's `d_` row is never drawn on C (C draws
- * no body), so it shows once.
+ * server's `d_<id>` row in the body: a new card that ended unanswered, or was answered (the record
+ * keeps it where it was, above the answer). An old answered or ended card has neither: no form, no
+ * row. The body's `d_` row is never drawn on C (C draws no body), so it shows once.
  */
 internal fun ThreadActionCard.buttonRowDescription(spec: ActionCardSpecCard, inline: ActionCardInlineQuestionForm?, locale: String): String? {
-    if (isExecuted) return null
     val own = inline?.fields?.singleOrNull()?.description?.let { renderActionCardMsgText(it, locale) }
     val row =
         own ?: spec.spec.elements.entries.firstNotNullOfOrNull { (id, node) ->
@@ -549,6 +548,8 @@ private data class QuestionAnswerGroup(
     val id: String,
     val question: ActionCardSpecDisplayElement.Text?,
     val lines: List<ActionCardSpecDisplayElement.Text>,
+    /** The question's description (`d_<id>`, second in its `a_<id>` Stack; slock #17686), kept with the answer. */
+    val description: ActionCardSpecDisplayElement.Text? = null,
 )
 
 /** Parses a `slock#17489` answered result tree into per-question groups; null for legacy/other shapes. */
@@ -568,7 +569,15 @@ private fun ActionCardSpecTree.questionAnswerGroups(): List<QuestionAnswerGroup>
             is CardStack -> {
                 val texts = node.children.orEmpty().map { elements[it] as? ActionCardSpecDisplayElement.Text ?: return null }
                 val question = texts.firstOrNull() ?: continue
-                groups += QuestionAnswerGroup(id = id, question = question, lines = texts.drop(1))
+                // Its description, the Text `d_<id>` of the question whose Stack is `a_<id>` (shared questionAnswersResult).
+                val described = id.startsWith("a_") && node.children.orEmpty().getOrNull(1) == "$QUESTION_DESCRIPTION_ROW_PREFIX${id.removePrefix("a_")}"
+                groups +=
+                    QuestionAnswerGroup(
+                        id = id,
+                        question = question,
+                        lines = texts.drop(if (described) 2 else 1),
+                        description = if (described) texts[1] else null,
+                    )
             }
             else -> return null
         }
@@ -579,6 +588,8 @@ private fun ActionCardSpecTree.questionAnswerGroups(): List<QuestionAnswerGroup>
 /**
  * An answered question card's open body (web `QuestionCardAnswers`, slock #17489): on a card of
  * several questions, each question's text in hint-label tier (`footnote` Medium `foregroundHint`),
+ * its description under it when the record keeps one (as a muted Text, web `CardText` muted; slock
+ * #17686: an approval's record says what was approved),
  * 4dp over its answer lines (`callout` `foreground`, only chosen option semibold), 12dp between
  * questions; on one question, the answer lines alone. Falls back to [RaftCardTree] for other shapes.
  */
@@ -610,6 +621,13 @@ internal fun QuestionCardAnswers(
                         modifier = Modifier.testTag(ACTION_CARD_QUESTION_ANSWER_LABEL_TAG),
                         style = typography.footnote.copy(fontWeight = FontWeight.Medium),
                         color = colors.foregroundHint,
+                    )
+                }
+                group.description?.let { description ->
+                    RaftText(
+                        text = actionCardContentText(description.text, context),
+                        style = typography.callout,
+                        color = colors.foregroundMuted,
                     )
                 }
                 group.lines.forEach { line ->
@@ -686,8 +704,8 @@ internal fun ActionCardQuestionButtonRow(
             }
             val field = inline?.fields?.singleOrNull()
             // The question's description ([buttonRowDescription]): under the question, above the buttons (or the
-            // ended line), every line, for whoever sees the card (the asked person and everyone else alike).
-            if (description != null && answeredLine == null) RaftFieldDescription(description)
+            // answered or ended line), every line, for whoever sees the card (the asked person and everyone else alike).
+            if (description != null) RaftFieldDescription(description)
             when {
                 answeredLine != null -> QuestionStatusLine(answeredLine, check = true)
                 inline != null && field != null ->

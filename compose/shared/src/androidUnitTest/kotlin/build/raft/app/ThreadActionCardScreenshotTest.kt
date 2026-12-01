@@ -83,7 +83,8 @@ class ThreadActionCardScreenshotTest {
 
     /**
      * C (two short options, on the card) whose question has a long description: under the question,
-     * above the buttons, every line of it, for Maya (asked) and for Ada (waiting on Maya), then in Chinese.
+     * above the buttons, every line of it, for Maya (asked) and for Ada (waiting on Maya), then in Chinese;
+     * last, answered (slock #17686 keeps it in the body): still under the question, above "Maya answered".
      */
     @Test
     fun questionCardDescriptionLight() = capture("thread.action-cards.question.description", RaftAppAppearance.Light) { ThreadQuestionDescriptionVisualContent() }
@@ -329,15 +330,16 @@ private fun ThreadQuestionCardsVisualContent(answered: Boolean, ended: Boolean =
 private fun ThreadQuestionDescriptionVisualContent() {
     val timeContext = RaftTimeContext(localOffsetMinutes = 0, todayEpochDay = raftEpochDayForDate(2026, 11, 9), nowEpochMillis = 1_794_218_580_000L)
     val names = ThreadActionCardNameLookup { kind, id -> if (kind == ThreadActionCardEntityKind.Human && id == "u-maya") "Maya" else null }
-    fun card(json: String) =
+    fun card(json: String, answered: Boolean = false) =
         ThreadActionCard(
             type = "question:ask",
-            state = "prepared",
+            state = if (answered) "executed" else "prepared",
             presentationCardJson = json,
             expiresAt = "2026-11-16T10:03:00.000Z",
             questionAddresseeUserId = "u-maya",
             questionAddresseeHandle = "maya",
             questions = listOf(ThreadActionCardQuestion("single", 2)),
+            executedByUserName = if (answered) "Maya" else null,
         )
 
     @Composable
@@ -366,6 +368,13 @@ private fun ThreadQuestionDescriptionVisualContent() {
             Show("m-desc-maya", card(en), viewer = "u-maya")
             Show("m-desc-ada", card(en), viewer = "u-ada")
             Show("m-desc-zh", card(zh), viewer = "u-maya")
+            val answered =
+                ActionCardSpecFixtures.questionCardAnsweredJson(
+                    answer = "Postgres",
+                    question = "Which database should billing use?",
+                    description = ActionCardSpecFixtures.QUESTION_LONG_DESCRIPTION,
+                )
+            Show("m-desc-answered", card(answered, answered = true), viewer = "u-ada")
         }
     }
 }

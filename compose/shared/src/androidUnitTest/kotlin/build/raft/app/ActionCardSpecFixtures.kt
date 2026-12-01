@@ -167,13 +167,18 @@ internal object ActionCardSpecFixtures {
     }
 
     /** [questionCardJson] once Maya answered [answer]: no form any more (the server drops it), the record pairs the question with the answer. */
-    fun questionCardAnsweredJson(answer: String = "Fix all 4 on a branch", question: String = "How should I go about them?"): String =
+    fun questionCardAnsweredJson(
+        answer: String = "Fix all 4 on a branch",
+        question: String = "How should I go about them?",
+        /** slock #17686: the answered card keeps the question's description as the body's first row (`d_how`). */
+        description: String? = null,
+    ): String =
         """
 {"catalog":"action-card.v1","icon":"message",
  "title":{"key":"actionCard.question.title.one","text":{"en":"Answer Question"},"params":{"count":1}},
  "spec":{"root":"root","elements":{
-  "root":{"type":"Stack","props":{},"children":["properties"]},
-  "properties":{"type":"Stack","props":{},"children":["for"]},
+  "root":{"type":"Stack","props":{},"children":[${if (description != null) "\"d_how\"," else ""}"properties"]},
+  ${if (description != null) """"d_how":{"type":"Text","props":{"text":"$description","tone":"muted","mono":false}},""" else ""}"properties":{"type":"Stack","props":{},"children":["for"]},
   "for":{"type":"Field","props":{"label":{"key":"actionCard.question.for","text":{"en":"For"}},"value":[{"kind":"user","id":"$QUESTION_MAYA_ID","fallback":"maya"}]}}}},
  "result":{"root":"root","elements":{
   "root":{"type":"Stack","props":{},"children":["q_how","a_how"]},
