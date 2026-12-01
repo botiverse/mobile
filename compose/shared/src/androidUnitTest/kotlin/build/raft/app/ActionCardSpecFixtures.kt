@@ -85,15 +85,22 @@ internal object ActionCardSpecFixtures {
         question: String = "How should I go about them?",
         /** Other… on the Choice; a question of one option (a confirm, slock #14497) has none. */
         other: Boolean = true,
+        /** The question's description (slock #12902), drawn under the question and above its options. */
+        description: String? = null,
+        /** The body's `d_how` row with [description] too, first in the body (slock #17686's one question). */
+        descriptionRow: Boolean = false,
     ): String {
         val opts = options.mapIndexed { index, label -> """{"value":"o$index","label":${raw(label)}}""" }.joinToString(",")
         val otherJson = if (other) ""","other":{"label":{"key":"actionCard.question.other","text":{"en":"Other…"}},"maxLength":500}""" else ""
+        val descriptionJson = if (description != null) ""","description":${raw(description)}""" else ""
+        val rowId = if (descriptionRow && description != null) "\"d_how\"," else ""
+        val rowJson = if (descriptionRow && description != null) """"d_how":{"type":"Text","props":{"text":"$description","tone":"muted","mono":false}},""" else ""
         return """
 {"catalog":"action-card.v1","icon":"message",
  "title":{"key":"actionCard.question.title.one","text":{"en":"Answer Question"},"params":{"count":1}},
  "spec":{"root":"root","elements":{
-  "root":{"type":"Stack","props":{},"children":["properties","actions"]},
-  "properties":{"type":"Stack","props":{},"children":["for","q_how"]},
+  "root":{"type":"Stack","props":{},"children":[${rowId}"properties","actions"]},
+  $rowJson"properties":{"type":"Stack","props":{},"children":["for","q_how"]},
   "for":{"type":"Field","props":{"label":{"key":"actionCard.question.for","text":{"en":"For"}},"value":[{"kind":"user","id":"$QUESTION_MAYA_ID","fallback":"maya"}]}},
   "q_how":{"type":"Field","props":{"label":{"key":"actionCard.question.question","text":{"en":"Question"}},"value":"$question"}},
   "actions":{"type":"Stack","props":{"direction":"row","wrap":true,"role":"actions"},"children":["answer"]},
@@ -102,9 +109,26 @@ internal object ActionCardSpecFixtures {
   "submitLabel":{"key":"actionCard.question.form.submit","text":{"en":"Answer"}},
   "description":{"key":"actionCard.question.form.visibility","text":{"en":"{agent} and everyone who can read this conversation will see your answers."},"params":{"agent":{"kind":"agent","id":"$QUESTION_FIXER_ID","fallback":"fixer"}}},
   ${if (inline) "\"placement\":\"inline\"," else ""}
-  "fields":[{"type":"Choice","name":"how","label":${raw(question)},"required":true,"multiple":$multiple,"options":[$opts]$otherJson}]}}}
+  "fields":[{"type":"Choice","name":"how","label":${raw(question)}$descriptionJson,"required":true,"multiple":$multiple,"options":[$opts]$otherJson}]}}}
 """
     }
+
+    /** A question of two short options (C, the button row) whose description runs over several lines. */
+    const val QUESTION_LONG_DESCRIPTION: String =
+        "Postgres keeps billing next to the orders tables and lets one transaction cover both; SQLite is simpler to run, " +
+            "but each service would keep its own copy of the data, and the nightly reports read across all of them at once."
+
+    /** [QUESTION_LONG_DESCRIPTION] in Chinese: a CJK description wraps by character, not by word. */
+    const val QUESTION_LONG_DESCRIPTION_ZH: String =
+        "Postgres 让账单和订单表放在一起，一个事务就能同时覆盖两边；SQLite 运维更简单，但每个服务都要各存一份数据，而每晚的报表需要一次性读取所有服务的数据，合并起来会很慢，也更容易出错。"
+
+    /** One single choice of two short options, placed inline (C), with a long [description]. */
+    fun questionWithDescriptionJson(
+        description: String = QUESTION_LONG_DESCRIPTION,
+        question: String = "Which database should billing use?",
+        descriptionRow: Boolean = false,
+        options: List<String> = listOf("Postgres", "SQLite"),
+    ): String = questionCardJson(options = options, question = question, description = description, descriptionRow = descriptionRow)
 
     /** A confirm alone (slock #14497 `questionField`): one question of one option, a single Choice without Other…, on the card. */
     fun questionConfirmCardJson(option: String = "Got it", question: String = "The deploy is done. Seen it?"): String =
@@ -143,13 +167,18 @@ internal object ActionCardSpecFixtures {
     }
 
     /** [questionCardJson] once Maya answered [answer]: no form any more (the server drops it), the record pairs the question with the answer. */
-    fun questionCardAnsweredJson(answer: String = "Fix all 4 on a branch", question: String = "How should I go about them?"): String =
+    fun questionCardAnsweredJson(
+        answer: String = "Fix all 4 on a branch",
+        question: String = "How should I go about them?",
+        /** slock #17686: the answered card keeps the question's description as the body's first row (`d_how`). */
+        description: String? = null,
+    ): String =
         """
 {"catalog":"action-card.v1","icon":"message",
  "title":{"key":"actionCard.question.title.one","text":{"en":"Answer Question"},"params":{"count":1}},
  "spec":{"root":"root","elements":{
-  "root":{"type":"Stack","props":{},"children":["properties"]},
-  "properties":{"type":"Stack","props":{},"children":["for"]},
+  "root":{"type":"Stack","props":{},"children":[${if (description != null) "\"d_how\"," else ""}"properties"]},
+  ${if (description != null) """"d_how":{"type":"Text","props":{"text":"$description","tone":"muted","mono":false}},""" else ""}"properties":{"type":"Stack","props":{},"children":["for"]},
   "for":{"type":"Field","props":{"label":{"key":"actionCard.question.for","text":{"en":"For"}},"value":[{"kind":"user","id":"$QUESTION_MAYA_ID","fallback":"maya"}]}}}},
  "result":{"root":"root","elements":{
   "root":{"type":"Stack","props":{},"children":["q_how","a_how"]},

@@ -115,13 +115,17 @@ internal fun ThreadActionCard.inlineQuestionForm(spec: ActionCardSpecCard): Acti
 
 /**
  * The body without what the inline form draws itself (web `withoutInlineQuestions`): its button,
- * and each question's row (the server's Field `q_<id>`), which the form shows numbered over its
- * options. A Stack left with nothing in it goes too.
+ * each question's row (the server's Field `q_<id>`), which the form shows numbered over its
+ * options, and each question's description (its Text `d_<id>`, slock #17686), which the form shows
+ * under its question, so it shows once. A Stack left with nothing in it goes too.
  */
 internal fun ActionCardSpecTree.withoutInlineQuestions(inline: ActionCardInlineQuestionForm): ActionCardSpecTree {
     val rows = inline.fields.mapTo(HashSet()) { "q_${it.name}" }
+    val descriptions = inline.fields.mapTo(HashSet()) { "$QUESTION_DESCRIPTION_ROW_PREFIX${it.name}" }
     return withoutElements { id, node ->
-        (node is ActionCardSpecButton && id == inline.buttonId) || (node is ActionCardSpecDisplayElement.Field && id in rows)
+        (node is ActionCardSpecButton && id == inline.buttonId) ||
+            (node is ActionCardSpecDisplayElement.Field && id in rows) ||
+            (node is ActionCardSpecDisplayElement.Text && id in descriptions)
     }
 }
 
@@ -430,6 +434,7 @@ internal fun ActionCardQuestionInlineForm(
                 showLabel = inline.fields.size > 1,
                 confirmInActions = loneConfirm,
                 confirmLoading = loneConfirm && submitting,
+                descriptionAlwaysHint = true,
             )
             if (traceSpot == ActionCardTraceIdSpot.UnderField(field.name)) RaftTraceIdNote(serverIssuesTraceId)
         }

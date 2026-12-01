@@ -38,6 +38,7 @@ import build.raft.designsystem.theme.RaftAppearance
 import build.raft.designsystem.theme.RaftTheme
 import kotlin.test.Test
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -75,7 +76,10 @@ class ThreadActionCardQuestionFrameUiTest {
 
     private fun raw(text: String) = """{"key":"actionCard.text.raw","text":{"en":"{t}"},"params":{"t":"$text"}}"""
 
-    private fun singleAnsweredJson(answer: String = "Tue 10:00", reason: String? = "Before I schedule it."): String {
+    private val windowDescription = "All times are UTC; the deploy takes about forty minutes and pauses writes for five."
+
+    /** [description]: slock #17686's answered card keeps it as the body's first row (`d_window`), under the title. */
+    private fun singleAnsweredJson(answer: String = "Tue 10:00", reason: String? = "Before I schedule it.", description: String? = null): String {
         val reasonElements =
             if (reason != null) {
                 ""","reason":{"type":"Stack","props":{"role":"reason"},"children":["reasonLabel","reasonText"]},
@@ -84,13 +88,15 @@ class ThreadActionCardQuestionFrameUiTest {
             } else {
                 ""
             }
-        val rootChildren = if (reason != null) """["properties","reason"]""" else """["properties"]"""
+        val first = if (description != null) "\"d_window\"," else ""
+        val rootChildren = if (reason != null) """[$first"properties","reason"]""" else """[$first"properties"]"""
+        val descriptionElement = if (description != null) """"d_window":{"type":"Text","props":{"text":"$description","tone":"muted","mono":false}},""" else ""
         return """
         {"catalog":"action-card.v1","icon":"message",
          "title":${raw("Which window?")},
          "spec":{"root":"root","elements":{
            "root":{"type":"Stack","props":{},"children":$rootChildren},
-           "properties":{"type":"Stack","props":{},"children":["for"]},
+           $descriptionElement"properties":{"type":"Stack","props":{},"children":["for"]},
            "for":{"type":"Field","props":{"label":{"key":"actionCard.question.for","text":{"en":"For"}},"value":[{"kind":"user","id":"$meiId","fallback":"mei"}]}}$reasonElements}},
          "result":{"root":"root","elements":{
            "root":{"type":"Stack","props":{},"children":["summary"]},
@@ -98,7 +104,8 @@ class ThreadActionCardQuestionFrameUiTest {
         """.trimIndent()
     }
 
-    private fun manyAnsweredJson(): String =
+    /** [description]: slock #17686's answered card keeps it in its question's Stack (`d_window`), between the question and its answer. */
+    private fun manyAnsweredJson(description: String? = null): String =
         """
         {"catalog":"action-card.v1","icon":"message",
          "title":{"key":"actionCard.question.titleMany.other","text":{"en":"{agent} has {count} questions"},"params":{"agent":{"kind":"agent","id":"$scoutId","fallback":"scout"},"count":2}},
@@ -112,7 +119,8 @@ class ThreadActionCardQuestionFrameUiTest {
          "result":{"root":"root","elements":{
            "root":{"type":"Stack","props":{},"children":["summary","a_window","a_notes"]},
            "summary":{"type":"Text","props":{"text":{"key":"actionCard.question.answeredMore","text":{"en":"{user} answered {answer} +{count}"},"params":{"user":{"kind":"user","id":"$meiId","fallback":"mei"},"answer":"Tue 10:00","count":1}}}},
-           "a_window":{"type":"Stack","props":{},"children":["q_window","a_window-0"]},
+           "a_window":{"type":"Stack","props":{},"children":["q_window",${if (description != null) "\"d_window\"," else ""}"a_window-0"]},
+           ${if (description != null) """"d_window":{"type":"Text","props":{"text":"$description","tone":"muted","mono":false}},""" else ""}
            "q_window":{"type":"Text","props":{"text":"Which window?"}},
            "a_window-0":{"type":"Text","props":{"text":{"key":"actionCard.question.answeredLine","text":{"en":"{user} answered {answer}"},"params":{"user":{"kind":"user","id":"$meiId","fallback":"mei"},"answer":"Tue 10:00"}}}},
            "a_notes":{"type":"Stack","props":{},"children":["q_notes","a_notes-0"]},
@@ -355,6 +363,61 @@ class ThreadActionCardQuestionFrameUiTest {
         onNodeWithText("Mei Lin wrote: Use the company card.").assertExists()
         onAllNodesWithText("Which window?").assertCountEquals(1)
         onNodeWithText("For").assertDoesNotExist()
+    }
+
+    /** raft-design #1549: answered, one question's description stays under the title (in the body), out of the folded record line. */
+    @Test
+    fun singleQuestionAnsweredCardKeepsItsDescriptionAboveTheAnswerOnceOpen() = runRobolectricComposeUiTest {
+        val card =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "executed",
+                presentationCardJson = singleAnsweredJson(description = windowDescription),
+                expiresAt = expiresAt,
+                questionAddresseeUserId = meiId,
+                questionAddresseeHandle = "mei",
+                questions = listOf(ThreadActionCardQuestion("multiple", 2)),
+                executedByUserName = "Mei Lin",
+            )
+        renderQuestionCard(card, viewerId = adaId, executedTimeLabel = "09:44")
+        // Folded: the record line alone.
+        onNodeWithTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG).assertTextContains("Mei Lin answered Tue 10:00", substring = true)
+        onNodeWithText(windowDescription, useUnmergedTree = true).assertDoesNotExist()
+
+        onNodeWithContentDescription("Show or hide details").performClick()
+        waitForIdle()
+        onAllNodesWithText(windowDescription, useUnmergedTree = true).assertCountEquals(1)
+        val description = onNodeWithText(windowDescription, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val answer = onNodeWithText("Mei Lin answered Tue 10:00", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(description.bottom <= answer.top, "the description is above the answer")
+    }
+
+    /** raft-design #1549: answered, each question's description stays under its question, over what was answered. */
+    @Test
+    fun multiQuestionAnsweredCardKeepsEachDescriptionBetweenItsQuestionAndAnswer() = runRobolectricComposeUiTest {
+        val card =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "executed",
+                presentationCardJson = manyAnsweredJson(description = windowDescription),
+                expiresAt = expiresAt,
+                questionAddresseeUserId = meiId,
+                questionAddresseeHandle = "mei",
+                questions = listOf(ThreadActionCardQuestion("single", 2), ThreadActionCardQuestion("text", 0)),
+                executedByUserName = "Mei Lin",
+            )
+        renderQuestionCard(card, viewerId = adaId, executedTimeLabel = "09:44")
+        onNodeWithText(windowDescription, useUnmergedTree = true).assertDoesNotExist()
+
+        onNodeWithContentDescription("Show or hide details").performClick()
+        waitForIdle()
+        onAllNodesWithText(windowDescription, useUnmergedTree = true).assertCountEquals(1)
+        onAllNodesWithTag(ACTION_CARD_QUESTION_ANSWER_LABEL_TAG).assertCountEquals(2)
+        val question = onNodeWithText("Which window?", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val description = onNodeWithText(windowDescription, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val answer = onNodeWithText("Mei Lin answered Tue 10:00", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(question.bottom <= description.top, "the description is under its question")
+        assertTrue(description.bottom <= answer.top, "the description is above the answer")
     }
 
     @Test

@@ -597,6 +597,7 @@ internal fun ThreadActionCardSpecView(
             headerTrailing = closeControl,
             onWaitingChange = { answerWaiting = it },
             endedLine = if (!effectiveCard.isExecuted) question.endedLine else null,
+            description = remember(rendered, effectiveCard, inline, displayLocale) { effectiveCard.buttonRowDescription(rendered, inline, displayLocale) },
         )
         return
     }

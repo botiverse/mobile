@@ -5,7 +5,10 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import build.raft.app.data.ActionCardExecuteOutcome
@@ -32,6 +35,7 @@ import build.raft.designsystem.theme.RaftTheme
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Rule
@@ -225,6 +229,79 @@ class ThreadActionCardQuestionInlineUiTest {
         onNodeWithText("Fix all 4 on a branch").assertDoesNotExist()
         onNodeWithText("Other").assertDoesNotExist()
         onNodeWithText("Fixer is waiting for your answer", substring = true).assertDoesNotExist()
+    }
+
+    /** C with a long description: under the question and above the first button. */
+    private fun ComposeUiTest.assertDescriptionBetweenQuestionAndButtons(viewer: String) {
+        showCard(mayaCard(ActionCardSpecFixtures.questionWithDescriptionJson()).copy(questions = listOf(ThreadActionCardQuestion("single", 2))), viewer = viewer)
+        val question = onNodeWithText("Which database should billing use?").fetchSemanticsNode().boundsInRoot
+        val description = onNodeWithText(ActionCardSpecFixtures.QUESTION_LONG_DESCRIPTION).fetchSemanticsNode().boundsInRoot
+        val firstOption = onNodeWithText("Postgres").fetchSemanticsNode().boundsInRoot
+        assertTrue(question.bottom <= description.top, "the description is under the question")
+        assertTrue(description.bottom <= firstOption.top, "the description is above the first option")
+        // That it wraps in full is the golden's to show (thread.action-cards.question.description): text here isn't measured.
+    }
+
+    @Test
+    fun aButtonRowShowsTheQuestionsDescriptionAboveItsButtonsToTheAskedPerson() = runRobolectricComposeUiTest {
+        assertDescriptionBetweenQuestionAndButtons(viewer = "u-maya")
+    }
+
+    @Test
+    fun aButtonRowShowsTheQuestionsDescriptionAboveItsButtonsToSomeoneWaitingOnThem() = runRobolectricComposeUiTest {
+        assertDescriptionBetweenQuestionAndButtons(viewer = "u-ada")
+        onNodeWithText("Postgres").assertIsNotEnabled()
+    }
+
+    /** slock #17686's card carries the description in the body too (`d_how`): the App draws it once, as the form's. */
+    @Test
+    fun aButtonRowWithTheBodysDescriptionRowDrawsItOnce() = runRobolectricComposeUiTest {
+        showCard(
+            mayaCard(ActionCardSpecFixtures.questionWithDescriptionJson(descriptionRow = true)).copy(questions = listOf(ThreadActionCardQuestion("single", 2))),
+            viewer = "u-maya",
+        )
+        onAllNodesWithText(ActionCardSpecFixtures.QUESTION_LONG_DESCRIPTION, useUnmergedTree = true).assertCountEquals(1)
+    }
+
+    @Test
+    fun aSlimCardAnsweredOnTheCardWithTheBodysDescriptionRowDrawsItOnce() = runRobolectricComposeUiTest {
+        val five = listOf("Postgres", "SQLite", "MySQL", "DynamoDB", "Spanner")
+        showCard(
+            mayaCard(ActionCardSpecFixtures.questionWithDescriptionJson(descriptionRow = true, options = five)).copy(questions = listOf(ThreadActionCardQuestion("single", 5))),
+            viewer = "u-ada",
+        )
+        onNodeWithText("Spanner").assertExists()
+        onAllNodesWithText(ActionCardSpecFixtures.QUESTION_LONG_DESCRIPTION, useUnmergedTree = true).assertCountEquals(1)
+        val description = onNodeWithText(ActionCardSpecFixtures.QUESTION_LONG_DESCRIPTION, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(description.bottom <= onNodeWithText("Postgres").fetchSemanticsNode().boundsInRoot.top, "the description is above the first option")
+    }
+
+    /** Ended unanswered, a new card's body row is what's left of the description (web draws the body): C shows it under the question. */
+    @Test
+    fun anExpiredButtonRowKeepsTheBodysDescriptionOnce() = runRobolectricComposeUiTest {
+        showCard(
+            mayaCard(ActionCardSpecFixtures.questionWithDescriptionJson(descriptionRow = true), state = "expired")
+                .copy(questions = listOf(ThreadActionCardQuestion("single", 2)), questionExpiresInMinutes = 3 * 1_440),
+            viewer = "u-maya",
+        )
+        onNodeWithText("Postgres").assertDoesNotExist()
+        onAllNodesWithText(ActionCardSpecFixtures.QUESTION_LONG_DESCRIPTION, useUnmergedTree = true).assertCountEquals(1)
+    }
+
+    /** raft-design #1549: answered, C keeps the description where it was, under the question and above "Maya answered …". */
+    @Test
+    fun anAnsweredButtonRowKeepsTheBodysDescriptionAboveTheAnswer() = runRobolectricComposeUiTest {
+        val json =
+            ActionCardSpecFixtures.questionCardAnsweredJson(
+                answer = "Postgres",
+                question = "Which database should billing use?",
+                description = ActionCardSpecFixtures.QUESTION_LONG_DESCRIPTION,
+            )
+        showCard(mayaCard(json, state = "executed", executedBy = "Maya").copy(questions = listOf(ThreadActionCardQuestion("single", 2))), viewer = "u-ada")
+        onAllNodesWithText(ActionCardSpecFixtures.QUESTION_LONG_DESCRIPTION, useUnmergedTree = true).assertCountEquals(1)
+        val description = onNodeWithText(ActionCardSpecFixtures.QUESTION_LONG_DESCRIPTION, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val answered = onNodeWithText("Maya answered", substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(description.bottom <= answered.top, "the description is above the answer")
     }
 
     private fun answering(outcome: ActionCardExecuteOutcome = ActionCardExecuteOutcome.Executed(null), sent: MutableList<ExecuteActionFormBody?> = mutableListOf()) =

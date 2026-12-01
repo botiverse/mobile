@@ -108,6 +108,7 @@ import build.raft.designsystem.components.RaftComboboxOption
 import build.raft.designsystem.components.RaftDialogSheet
 import build.raft.designsystem.components.RaftDialogSheetSurface
 import build.raft.designsystem.components.RaftField
+import build.raft.designsystem.components.RaftFieldDescription
 import build.raft.designsystem.components.RaftFieldDescriptionPosition
 import build.raft.designsystem.components.RaftFieldError
 import build.raft.designsystem.components.RaftFieldItem
@@ -940,6 +941,8 @@ private fun ActionCardFormField(
  * [onPicked] hears every single-option tap via [RaftChoiceList]'s `onItemClick` (not Other…), which
  * moves the form on even when tapping an already-chosen answer after going Back (spec §5.10).
  * [showLabel] false draws no label: a slim card whose title is its one question.
+ * [descriptionAlwaysHint]: the description stays `foregroundHint` while the options are disabled
+ * (a question card read by someone it doesn't ask; web `ChoiceFieldControl`), not greyed out.
  * Other reads the app's "Other" when the server sent its known key ([questionOtherLabel]).
  *
  * A confirm ([isConfirm]: one option, no Other; slock #14497) is not a list of one row but one
@@ -965,6 +968,7 @@ internal fun ActionCardChoiceField(
     confirmLoading: Boolean = false,
     onOtherSelected: (() -> Unit)? = null,
     firstControlFocusRequester: FocusRequester? = null,
+    descriptionAlwaysHint: Boolean = false,
 ) {
     val other = field.other
     val otherLabel = other?.let { questionOtherLabel(it.label, locale) }
@@ -1006,9 +1010,12 @@ internal fun ActionCardChoiceField(
     val searchPlaceholder = stringResource(Res.string.action_card_form_options_search)
     val clearSearchLabel = stringResource(Res.string.common_clear)
     val noMatchLabel = stringResource(Res.string.common_no_matches)
+    val description = field.description?.render(locale)?.takeIf { it.isNotBlank() }
+    // On the card the description reads the same to everyone, options disabled or not (web: text-foreground-hint).
+    val hintDescription = description?.takeIf { descriptionAlwaysHint && !enabled }
     RaftField(
         label = if (!showLabel) null else if (number != null) "$number. $label" else label,
-        description = field.description?.render(locale),
+        description = description.takeIf { hintDescription == null },
         error = error,
         enabled = enabled,
         required = showLabel && field.required == true,
@@ -1016,6 +1023,8 @@ internal fun ActionCardChoiceField(
         descriptionPosition = RaftFieldDescriptionPosition.BelowLabel,
     ) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // In the description's place (RaftField's column and this one both space by 6dp).
+            if (hintDescription != null) RaftFieldDescription(hintDescription)
             if (field.isConfirm) {
                 val option = field.options.single()
                 val press = {
