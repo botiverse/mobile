@@ -34,9 +34,18 @@ class RaftRatingPromptCoordinatorTest {
         var today = 20_000L
         var environment = "production"
         var recentError = false
-        var hostAnswer = true
+        var hostSkipReason: String? = null
         var hostCalls = 0
-        var host: RaftStoreReviewRequester? = RaftStoreReviewRequester { hostCalls++; hostAnswer }
+        var host: RaftStoreReviewRequester? =
+            RaftStoreReviewRequester { callback ->
+                hostCalls++
+                val skip = hostSkipReason
+                if (skip != null) {
+                    callback.onSkipped(skip)
+                } else {
+                    callback.onRequested()
+                }
+            }
         val tracked = mutableListOf<RaftAppRatingPromptTrigger>()
         val shell = FakeShell()
         val coordinator =
@@ -51,9 +60,9 @@ class RaftRatingPromptCoordinatorTest {
                 requestContext = EmptyCoroutineContext,
             ).also { it.bindShell(shell) }
 
-        /** Opened on 5 distinct days, the first 4 days before today. */
-        fun activeFiveDays() {
-            for (offset in listOf(4L, 3L, 2L, 1L, 0L)) {
+        /** Opened on 3 consecutive days (Day 0, Day 1, Day 2). */
+        fun activeThreeDays() {
+            for (offset in listOf(2L, 1L, 0L)) {
                 today = 20_000L - offset
                 coordinator.onAppForeground()
             }
@@ -79,11 +88,14 @@ class RaftRatingPromptCoordinatorTest {
     @Test
     fun anEligibleApprovalAsksOnceAndNeverAgainOnThisDevice() = runTest {
         val h = Harness(this)
-        h.activeFiveDays()
+        h.activeThreeDays()
         h.coordinator.onActionCardApproved()
         runCurrent()
         assertEquals(1, h.hostCalls)
-        assertEquals(listOf(RaftAppRatingPromptTrigger.ActionCardApproved), h.tracked)
+        assertEquals(
+            listOf(RaftAppRatingPromptTrigger.ActionCardApproved),
+            h.tracked,
+        )
         assertTrue(h.requested)
 
         // Later triggers, and a new app version over the same device store, never ask again.
@@ -101,7 +113,7 @@ class RaftRatingPromptCoordinatorTest {
     @Test
     fun twoQuickSuccessesMakeOneRequest() = runTest {
         val h = Harness(this)
-        h.activeFiveDays()
+        h.activeThreeDays()
         h.coordinator.onActionCardApproved()
         h.coordinator.onActionCardApproved()
         runCurrent()
@@ -110,19 +122,43 @@ class RaftRatingPromptCoordinatorTest {
     }
 
     @Test
-    fun aHostThatCouldNotAskRecordsNothingAndAHostlessPlatformNeverEvaluates() = runTest {
+    fun excludedDistributionAndStoreFlowFailureDoNotBurnRequestedFlag() = runTest {
         val h = Harness(this)
-        h.activeFiveDays()
-        h.hostAnswer = false
-        assertEquals(RaftRatingPromptOutcome.Skipped("host_unavailable"), h.coordinator.evaluate(RaftAppRatingPromptTrigger.ActionCardApproved))
+        h.activeThreeDays()
+        h.hostSkipReason = "excluded_distribution"
+        assertEquals(
+            RaftRatingPromptOutcome.Skipped("excluded_distribution"),
+            h.coordinator.evaluate(RaftAppRatingPromptTrigger.ActionCardApproved),
+        )
         assertFalse(h.requested)
-        assertTrue(h.tracked.isEmpty(), "no event without a call")
-        h.hostAnswer = true
+        assertTrue(h.tracked.isEmpty(), "TestFlight/sideloaded build must not record or track")
+
+        h.hostSkipReason = "store_flow_failed"
+        assertEquals(
+            RaftRatingPromptOutcome.Skipped("store_flow_failed"),
+            h.coordinator.evaluate(RaftAppRatingPromptTrigger.ActionCardApproved),
+        )
+        assertFalse(h.requested)
+        assertTrue(h.tracked.isEmpty(), "Play requestReviewFlow failure must not burn requested flag")
+
+        h.hostSkipReason = "host_unavailable"
+        assertEquals(
+            RaftRatingPromptOutcome.Skipped("host_unavailable"),
+            h.coordinator.evaluate(RaftAppRatingPromptTrigger.ActionCardApproved),
+        )
+        assertFalse(h.requested)
+
+        h.hostSkipReason = null
         assertEquals(RaftRatingPromptOutcome.Requested, h.coordinator.evaluate(RaftAppRatingPromptTrigger.ActionCardApproved))
+        assertTrue(h.requested)
+        assertEquals(
+            listOf(RaftAppRatingPromptTrigger.ActionCardApproved),
+            h.tracked,
+        )
 
         // Desktop installs no host: nothing is read or loaded.
         val desktop = Harness(this)
-        desktop.activeFiveDays()
+        desktop.activeThreeDays()
         desktop.host = null
         desktop.coordinator.onActionCardApproved()
         runCurrent()
@@ -131,16 +167,40 @@ class RaftRatingPromptCoordinatorTest {
     }
 
     @Test
+    fun aHostThatThrowsOrNeverAnswersRecordsNothing() = runTest {
+        val h = Harness(this)
+        h.activeThreeDays()
+        h.host = RaftStoreReviewRequester { error("boom") }
+        assertEquals(
+            RaftRatingPromptOutcome.Skipped("store_flow_failed"),
+            h.coordinator.evaluate(RaftAppRatingPromptTrigger.ActionCardApproved),
+        )
+        assertFalse(h.requested)
+
+        // A platform flow that never calls back times out instead of hanging or burning the flag.
+        h.host = RaftStoreReviewRequester { }
+        assertEquals(
+            RaftRatingPromptOutcome.Skipped("store_flow_timeout"),
+            h.coordinator.evaluate(RaftAppRatingPromptTrigger.ActionCardApproved),
+        )
+        assertFalse(h.requested)
+        assertTrue(h.tracked.isEmpty())
+    }
+
+    @Test
     fun aFinishedOwnAgentTaskAsksWhenTheListShowsAgainNotWhenItOpens() = runTest {
         val h = Harness(this)
-        h.activeFiveDays()
+        h.activeThreeDays()
         h.coordinator.onTaskOpened(task())
         runCurrent()
         assertEquals(0, h.hostCalls, "opening the task asks nothing")
         h.coordinator.onTaskListShown()
         runCurrent()
         assertEquals(1, h.hostCalls)
-        assertEquals(listOf(RaftAppRatingPromptTrigger.TaskResultViewed), h.tracked)
+        assertEquals(
+            listOf(RaftAppRatingPromptTrigger.TaskResultViewed),
+            h.tracked,
+        )
     }
 
     @Test
@@ -148,14 +208,14 @@ class RaftRatingPromptCoordinatorTest {
         val notIt = listOf(task(status = TaskStatus.InReview), task(creatorId = "u-2"), task(assigneeKind = MemberKind.Human))
         for (opened in notIt) {
             val h = Harness(this)
-            h.activeFiveDays()
+            h.activeThreeDays()
             h.coordinator.onTaskOpened(opened)
             h.coordinator.onTaskListShown()
             runCurrent()
             assertEquals(0, h.hostCalls, opened.toString())
         }
         val h = Harness(this)
-        h.activeFiveDays()
+        h.activeThreeDays()
         // The app went to the background in between: coming back is a launch, not the list.
         h.coordinator.onTaskOpened(task())
         h.coordinator.onAppBackground()

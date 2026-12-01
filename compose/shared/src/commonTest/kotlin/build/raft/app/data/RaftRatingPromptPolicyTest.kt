@@ -8,14 +8,14 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** The rating prompt rules (spec v8): once per device, never internal, 3 days / 5 active days / a Computer. */
+/** The rating prompt rules (1.33 #proj-seo:#1): once per device, never internal, >=2 days since first open / >=3 active days / a Computer. */
 class RaftRatingPromptPolicyTest {
     private val raftServer = "bccd5969-5c94-498c-9221-625f87d5ca12"
     private val day = 20_000L
 
     private fun eligible(): RaftRatingPromptInput =
         RaftRatingPromptInput(
-            record = RaftRatingPromptRecord(firstSeenEpochDay = day - 3, activeDayCount = 5, lastActiveEpochDay = day),
+            record = RaftRatingPromptRecord(firstSeenEpochDay = day - 2, activeDayCount = 3, lastActiveEpochDay = day),
             todayEpochDay = day,
             environmentKey = "production",
             joinedServerIds = listOf("srv-customer"),
@@ -35,9 +35,9 @@ class RaftRatingPromptPolicyTest {
                 base.copy(environmentKey = SharedApiEnvironmentStore.CustomKey) to RaftRatingPromptBlock.InternalAccount,
                 base.copy(environmentKey = "") to RaftRatingPromptBlock.InternalAccount,
                 base.copy(recentServerError = true) to RaftRatingPromptBlock.RecentError,
-                base.copy(record = base.record.copy(firstSeenEpochDay = day - 2)) to RaftRatingPromptBlock.TooSoonSinceFirstOpen,
+                base.copy(record = base.record.copy(firstSeenEpochDay = day - 1)) to RaftRatingPromptBlock.TooSoonSinceFirstOpen,
                 base.copy(record = base.record.copy(firstSeenEpochDay = null)) to RaftRatingPromptBlock.TooSoonSinceFirstOpen,
-                base.copy(record = base.record.copy(activeDayCount = 4)) to RaftRatingPromptBlock.TooFewActiveDays,
+                base.copy(record = base.record.copy(activeDayCount = 2)) to RaftRatingPromptBlock.TooFewActiveDays,
                 base.copy(currentServerHasComputer = false) to RaftRatingPromptBlock.NoComputer,
             )
         for ((input, block) in cases) {

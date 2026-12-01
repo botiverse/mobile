@@ -3,25 +3,76 @@ import UIKit
 import shared
 
 /// The App Store rating prompt behind the shared rating prompt (`RaftRatingPrompt` decides when,
-/// at most once per device). Kotlin calls `requestReview()` on the main thread; it asks StoreKit
-/// over the foreground-active window scene and returns true, or returns false when no scene is
-/// active (nothing is recorded then). Whether iOS shows anything is iOS's decision.
+/// at most once per device). Kotlin calls `requestReview(callback:)` on the main thread:
+/// - Excludes DEBUG, Simulator, TestFlight (`sandboxReceipt` and iOS 16+ StoreKit 2
+///   `AppTransaction.shared` non-`.production` environments) without burning `requested = true`.
+/// - Requests StoreKit review over the foreground-active window scene and invokes
+///   `callback.onRequested()`, or `callback.onSkipped(reason:)` when
+///   excluded or no scene is active. Whether iOS shows anything is iOS's decision.
 final class RaftIosStoreReview: NSObject, RaftStoreReviewRequester {
     /// At launch (RaftIosAppDelegate).
     static func install() {
         RaftStoreReviewHost.shared.requester = RaftIosStoreReview()
     }
 
-    func requestReview() -> Bool {
-        guard Thread.isMainThread else { return false }
-        return MainActor.assumeIsolated {
-            guard let scene = Self.activeWindowScene() else { return false }
-            if #available(iOS 16.0, *) {
+    func requestReview(callback: any RaftStoreReviewCallback) {
+        guard Thread.isMainThread else {
+            callback.onSkipped(reason: "host_unavailable")
+            return
+        }
+        #if DEBUG || targetEnvironment(simulator)
+        callback.onSkipped(reason: "excluded_distribution")
+        return
+        #else
+        if Self.isSandboxReceipt() {
+            callback.onSkipped(reason: "excluded_distribution")
+            return
+        }
+        if #available(iOS 16.0, *) {
+            Task { @MainActor in
+                let isProduction = await Self.isProductionAppStoreEnvironment()
+                guard isProduction else {
+                    callback.onSkipped(reason: "excluded_distribution")
+                    return
+                }
+                guard let scene = Self.activeWindowScene() else {
+                    callback.onSkipped(reason: "host_unavailable")
+                    return
+                }
                 AppStore.requestReview(in: scene)
-            } else {
-                SKStoreReviewController.requestReview(in: scene)
+                callback.onRequested()
             }
-            return true
+        } else {
+            MainActor.assumeIsolated {
+                guard let scene = Self.activeWindowScene() else {
+                    callback.onSkipped(reason: "host_unavailable")
+                    return
+                }
+                SKStoreReviewController.requestReview(in: scene)
+                callback.onRequested()
+            }
+        }
+        #endif
+    }
+
+    private static func isSandboxReceipt() -> Bool {
+        Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
+    }
+
+    @available(iOS 16.0, *)
+    private static func isProductionAppStoreEnvironment() async -> Bool {
+        if isSandboxReceipt() {
+            return false
+        }
+        guard let verification = try? await AppTransaction.shared else {
+            // If StoreKit cannot return a cached AppTransaction (e.g. offline), fail closed when
+            // no production receipt file exists on disk.
+            guard let url = Bundle.main.appStoreReceiptURL else { return false }
+            return url.lastPathComponent != "sandboxReceipt" && FileManager.default.fileExists(atPath: url.path)
+        }
+        switch verification {
+        case .verified(let appTransaction), .unverified(let appTransaction, _):
+            return appTransaction.environment == .production
         }
     }
 

@@ -8,37 +8,57 @@ import build.raft.app.model.TaskSummary
 import build.raft.app.network.RaftFailedRequestTraceIds
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.resume
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /*
- * In-app store rating prompt (release 1.25, spec "Raft 应用内评分 Spec" v8 by Ginny, approved by
- * huxijin): after a moment that went well, the app may call the platform's own rating prompt
+ * In-app store rating prompt (release 1.25 spec v8 by Ginny / huxijin; updated in 1.33 for
+ * #proj-seo:#1): after a moment that went well, the app may call the platform's own rating prompt
  * (iOS SKStoreReviewController / AppStore.requestReview, Android Play In-App Review), and only:
- *  - at most once per device, ever: once the app has called the system API it never calls it again,
- *    across versions, whether or not the system showed anything;
- *  - never for an internal account ([RaftInternalServers]) nor on a non-production environment;
- *  - only when this device first opened the app at least 3 days ago, the app was active on at
- *    least 5 distinct local days, and the current server has at least one Computer;
+ *  - at most once per device, ever: once the platform review request has succeeded on a real store
+ *    install, the app never calls it again across versions, whether or not the system showed a UI;
+ *  - never for an internal account ([RaftInternalServers]), on a non-production environment, or on
+ *    excluded distributions (TestFlight / debug / simulator / sideloaded Play builds);
+ *  - only when this device first opened the app at least 2 local days ago, the app was active on
+ *    at least 3 distinct local days (so 3 consecutive calendar days qualify), and the current
+ *    server has at least one Computer;
  *  - only after one of two triggers ([RaftAppRatingPromptTrigger]), never right after a failed
  *    server request, while typing, or at launch.
  * No custom dialog, no "rate us" link, no Settings entry.
  */
 
+/**
+ * Platform callback for [RaftStoreReviewRequester.requestReview].
+ *
+ * Uses plain methods rather than boxed lambdas or Kotlin enum entries so Swift / Objective-C
+ * interop stays clean under strict Swift concurrency.
+ */
+interface RaftStoreReviewCallback {
+    /** The platform accepted / launched the store review request on a genuine store install. */
+    fun onRequested()
+
+    /** The platform could not or should not request review (`host_unavailable`, `excluded_distribution`, `store_flow_failed`). */
+    fun onSkipped(reason: String)
+}
+
 /** The platform's native store rating prompt (Android Play In-App Review, iOS App Store review). */
 fun interface RaftStoreReviewRequester {
     /**
-     * Asks the platform to show its rating prompt; main thread. True when the system API was called
-     * (the platform decides whether anything shows), false when it could not be called (no
-     * foreground activity / window scene): then nothing is recorded and a later trigger may try.
+     * Asks the platform to show its rating prompt; called on the main thread. Invokes
+     * [RaftStoreReviewCallback.onRequested] only once the system API actually accepts/launches the
+     * review flow on a genuine store install, or [RaftStoreReviewCallback.onSkipped] otherwise (in
+     * which case nothing is recorded and a later trigger may retry).
      */
-    fun requestReview(): Boolean
+    fun requestReview(callback: RaftStoreReviewCallback)
 }
 
 /** Where a host installs its [RaftStoreReviewRequester]. None installed (desktop) means never ask. */
@@ -129,8 +149,8 @@ sealed interface RaftRatingPromptDecision {
 
 /** The rating prompt rules, pure. */
 object RaftRatingPromptPolicy {
-    const val MinDaysSinceFirstOpen: Long = 3
-    const val MinActiveDays: Int = 5
+    const val MinDaysSinceFirstOpen: Long = 2
+    const val MinActiveDays: Int = 3
 
     fun decide(input: RaftRatingPromptInput): RaftRatingPromptDecision {
         val record = input.record
@@ -203,7 +223,14 @@ class RaftRatingPromptCoordinator(
     private val scope: CoroutineScope,
     private val requestContext: CoroutineContext,
     private val log: (String) -> Unit = {},
+    private val requestTimeoutMs: Long = DefaultStoreReviewRequestTimeoutMs,
 ) {
+    private sealed interface StoreReviewCompletion {
+        data object Requested : StoreReviewCompletion
+
+        data class Skipped(val reason: String) : StoreReviewCompletion
+    }
+
     private class OpenedTask(val status: TaskStatus, val creatorId: String?, val assigneeKind: MemberKind?)
 
     private val lock = SynchronizedObject()
@@ -297,9 +324,11 @@ class RaftRatingPromptCoordinator(
             val hasComputer = account.currentServerId?.let { context.serverHasComputer(it) } == true
             val decision = RaftRatingPromptPolicy.decide(base.copy(currentServerHasComputer = hasComputer))
             if (decision is RaftRatingPromptDecision.Skip) return skipped(trigger, decision.reason.name)
-            val called = withContext(requestContext) { host.requestReview() }
-            if (!called) return skipped(trigger, "host_unavailable")
-            // The system API was called: never again on this device, whatever it showed.
+            val completion = awaitHostReviewRequest(host)
+            if (completion is StoreReviewCompletion.Skipped) {
+                return skipped(trigger, completion.reason)
+            }
+            // The system API accepted the request on a genuine store install: never again on this device.
             records.markRequested()
             track(trigger)
             log("rating_prompt_requested trigger=${trigger.wire}")
@@ -309,9 +338,48 @@ class RaftRatingPromptCoordinator(
         }
     }
 
+    private suspend fun awaitHostReviewRequest(host: RaftStoreReviewRequester): StoreReviewCompletion =
+        withTimeoutOrNull(requestTimeoutMs) {
+            withContext(requestContext) {
+                suspendCancellableCoroutine { continuation ->
+                    val completeLock = SynchronizedObject()
+                    var completed = false
+                    fun finish(result: StoreReviewCompletion) {
+                        val shouldResume =
+                            synchronized(completeLock) {
+                                if (completed) false else {
+                                    completed = true
+                                    true
+                                }
+                            }
+                        if (shouldResume && continuation.isActive) {
+                            continuation.resume(result)
+                        }
+                    }
+                    val callback =
+                        object : RaftStoreReviewCallback {
+                            override fun onRequested() {
+                                finish(StoreReviewCompletion.Requested)
+                            }
+
+                            override fun onSkipped(reason: String) {
+                                val normalized = reason.trim().ifEmpty { "host_unavailable" }
+                                finish(StoreReviewCompletion.Skipped(normalized))
+                            }
+                        }
+                    runCatching { host.requestReview(callback) }
+                        .onFailure { finish(StoreReviewCompletion.Skipped("store_flow_failed")) }
+                }
+            }
+        } ?: StoreReviewCompletion.Skipped("store_flow_timeout")
+
     private fun skipped(trigger: RaftAppRatingPromptTrigger, reason: String): RaftRatingPromptOutcome {
         log("rating_prompt_skipped trigger=${trigger.wire} reason=$reason")
         return RaftRatingPromptOutcome.Skipped(reason)
+    }
+
+    companion object {
+        const val DefaultStoreReviewRequestTimeoutMs: Long = 15_000L
     }
 }
 
