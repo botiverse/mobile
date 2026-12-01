@@ -86,6 +86,7 @@ import build.raft.app.data.NetworkRaftThreadApi
 import build.raft.app.data.RaftAuthSessionStore
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.SharedActivityIntent
+import build.raft.app.data.SharedActivityStore
 import build.raft.app.data.SharedActivityPendingDeferredHide
 import build.raft.app.data.SharedActivitySenderProfile
 import build.raft.app.data.SharedActivityPresentationCheckpoint
@@ -278,6 +279,12 @@ internal fun SharedHomeActivityScreen(
      * a list that can leave composition (the wide split's collapsed list); null keeps one here.
      */
     arrivalVisits: ActivityArrivalVisits? = null,
+    /**
+     * Whether the Activity visit goes on (mobile #499): the tab is still the selected one, also while a
+     * page opened from it (the phone's conversation) covers it and [active] is false. The rows read in
+     * Unread stay listed, read, until the visit ends. Defaults to [active] (a host with no cover).
+     */
+    visitActive: Boolean = active,
     modifier: Modifier = Modifier
 ) {
     val pager = LocalActivity.current.getPager() as Pager
@@ -697,23 +704,10 @@ internal fun SharedHomeActivityScreen(
     // refreshes once; nothing fires while another tab is shown. The shell's SetSelectedTab and
     // the pageDidAppear tick may dispatch in the same frame: the store joins those into one load
     // (ActivityRefreshCoalesceWindowMillis) and supersedes a stale one instead of swallowing it.
-    val entryRefreshEdge = remember { ActivityTabEntryRefreshEdge(initiallyActive = active) }
-    // `inbox_row_position_v1`: the store's shown state comes from here (the mount and every edge),
-    // not from the loads the panel asks for (its mount-time LoadInitial runs while composed hidden).
-    LaunchedEffect(activityStore, active) {
-        activityStore.dispatch(SharedActivityIntent.SurfaceActive(active))
-    }
-    LaunchedEffect(active) {
-        when (entryRefreshEdge.onActiveChanged(active)) {
-            ActivityTabActiveEdge.Entered -> {
-                bridge.log("shared_activity_entry_refresh source=active_edge")
-                activityStore.dispatch(SharedActivityIntent.Refresh)
-                if (latestToAnswerEnabled && latestActivityServerId.isNotBlank()) {
-                    sharedStores.toAnswerStore.load(latestActivityServerId)
-                }
-            }
-            ActivityTabActiveEdge.Left -> activityStore.dispatch(SharedActivityIntent.SurfaceHidden)
-            ActivityTabActiveEdge.None -> Unit
+    ActivitySurfaceVisitEffects(activityStore, active = active, visitActive = visitActive) {
+        bridge.log("shared_activity_entry_refresh source=active_edge")
+        if (latestToAnswerEnabled && latestActivityServerId.isNotBlank()) {
+            sharedStores.toAnswerStore.load(latestActivityServerId)
         }
     }
     val lastOpenedStore = remember { ActivityLastOpenedStore(raftSharedPreferenceStore()) }
@@ -1046,6 +1040,81 @@ internal class ActivityTabEntryRefreshEdge(initiallyActive: Boolean) {
 }
 
 internal enum class ActivityTabActiveEdge { Entered, Left, None }
+
+/**
+ * What the panel tells the store when it leaves sight (mobile #499, web `activityVisit`): covered by a
+ * page while the visit goes on ([visitActive], e.g. the phone's conversation a row opened) keeps the
+ * rows read in Unread; leaving the tab or route ends the visit and lets them go.
+ */
+internal fun activitySurfaceLeftIntent(visitActive: Boolean): SharedActivityIntent =
+    if (visitActive) SharedActivityIntent.SurfaceCovered else SharedActivityIntent.SurfaceHidden
+
+/**
+ * The Activity panel's shown / hidden edges, told to [activityStore]. Every entry into the kept-alive
+ * Activity tab (tab switch, rail, return from a pushed page) refreshes once, then runs [onEntered];
+ * nothing fires while another tab is shown. The shell's SetSelectedTab and the pageDidAppear tick may
+ * dispatch in the same frame: the store joins those into one load (ActivityRefreshCoalesceWindowMillis)
+ * and supersedes a stale one instead of swallowing it. Leaving sight while [visitActive] (a page
+ * pushed over the tab) keeps the rows read this visit; the visit ends when [visitActive] turns false
+ * (mobile #499, web `activityVisit`).
+ */
+@Composable
+internal fun ActivitySurfaceVisitEffects(
+    activityStore: SharedActivityStore,
+    active: Boolean,
+    visitActive: Boolean,
+    onEntered: () -> Unit = {},
+) {
+    val entryRefreshEdge = remember { ActivityTabEntryRefreshEdge(initiallyActive = active) }
+    val visitEndEdge = remember { ActivityVisitEndEdge() }
+    val latestVisitActive by rememberUpdatedState(visitActive)
+    val latestOnEntered by rememberUpdatedState(onEntered)
+    // `inbox_row_position_v1`: the store's shown state comes from here (the mount and every edge),
+    // not from the loads the panel asks for (its mount-time LoadInitial runs while composed hidden).
+    LaunchedEffect(activityStore, active) {
+        activityStore.dispatch(SharedActivityIntent.SurfaceActive(active))
+    }
+    LaunchedEffect(active) {
+        when (entryRefreshEdge.onActiveChanged(active)) {
+            ActivityTabActiveEdge.Entered -> {
+                visitEndEdge.onEntered()
+                activityStore.dispatch(SharedActivityIntent.Refresh)
+                latestOnEntered()
+            }
+            ActivityTabActiveEdge.Left -> activityStore.dispatch(visitEndEdge.onLeft(latestVisitActive))
+            ActivityTabActiveEdge.None -> Unit
+        }
+    }
+    LaunchedEffect(activityStore, visitActive) {
+        if (visitEndEdge.onVisitActiveChanged(visitActive)) activityStore.dispatch(SharedActivityIntent.SurfaceHidden)
+    }
+}
+
+/**
+ * The end of a visit the list was covered in: when [onLeft] covered it (a page over the tab) and
+ * `visitActive` then turns false (another tab), [onVisitActiveChanged] is true once, so the store
+ * hears [SharedActivityIntent.SurfaceHidden]. Leaving the tab straight away already sent it.
+ */
+internal class ActivityVisitEndEdge {
+    private var covered = false
+
+    /** The list left sight: what to tell the store ([activitySurfaceLeftIntent]). */
+    fun onLeft(visitActive: Boolean): SharedActivityIntent {
+        covered = visitActive
+        return activitySurfaceLeftIntent(visitActive)
+    }
+
+    /** The list is shown again: no longer covered. */
+    fun onEntered() {
+        covered = false
+    }
+
+    fun onVisitActiveChanged(visitActive: Boolean): Boolean {
+        if (visitActive || !covered) return false
+        covered = false
+        return true
+    }
+}
 
 /**
  * task #383: app-foreground resume arrives as the app-scope appLifecycle

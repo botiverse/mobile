@@ -7636,6 +7636,10 @@ private fun RaftAppShellReadyContent(
                             authStore = shellAuthStore,
                             routeVisibleTick = pageVisibleTick,
                             active = listActive,
+                            // mobile #499: a conversation pushed over the tab (phone) hides the list but
+                            // the visit goes on while Activity is the selected tab, so Back finds the
+                            // rows read in Unread still listed, read (web activityVisit).
+                            visitActive = retainedAppShellSelectedTab(selectedTab) == "activity",
                             onOpenMessage = { request ->
                                 activityArtifactState.close()
                                 openHomeMessageRequest(
