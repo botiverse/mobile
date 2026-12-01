@@ -71,24 +71,30 @@ class ActivityUnreadOpenBackUiTest {
                 waitUntil(5_000) { onAllNodes(hasTestTag(tag(rowA.key, read = false))).fetchSemanticsNodes().isNotEmpty() }
 
                 // Tap A (SharedInboxPanel's open: read it, retain it); its conversation is pushed over the tab.
-                store.dispatch(SharedActivityIntent.MarkRead(rowA))
-                store.dispatch(SharedActivityIntent.RowOpened(rowA))
-                active = false
+                runOnIdle {
+                    store.dispatch(SharedActivityIntent.MarkRead(rowA))
+                    store.dispatch(SharedActivityIntent.RowOpened(rowA))
+                    active = false
+                }
                 waitForIdle()
 
                 // Back: the tab shows again and refreshes from the server, which no longer lists A.
-                active = true
+                runOnIdle { active = true }
                 waitUntil(5_000) { inbox.initialLoadCount >= 2 }
                 waitForIdle()
                 onNodeWithTag(tag(rowA.key, read = true)).assertExists()
                 onNodeWithTag(tag(rowB.key, read = false)).assertExists()
 
                 // Leave Activity for another tab, then come back: the visit ended, A is gone.
-                active = false
-                visitActive = false
+                runOnIdle {
+                    active = false
+                    visitActive = false
+                }
                 waitForIdle()
-                visitActive = true
-                active = true
+                runOnIdle {
+                    visitActive = true
+                    active = true
+                }
                 waitUntil(5_000) { inbox.initialLoadCount >= 3 }
                 waitForIdle()
                 onNodeWithTag(tag(rowA.key, read = true)).assertDoesNotExist()
