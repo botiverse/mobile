@@ -33,6 +33,14 @@ updates:
       - dependency-name: com.tencent.kuiklybase*
       # R8 is pinned to a version that verifies RaftAppShellReadyContent (settings.gradle.kts).
       - dependency-name: com.android.tools:r8
+      # Pinned while the repo ships patched builds of these versions. Remove the ignore once the
+      # patch is rebuilt for the new version.
+      # - Compose BOM: Android resolves patched compose foundation 1.12.1-raft.1, checked by
+      #   :verifyComposeFoundationPatch (third_party/compose-foundation-1.12.1/README.md).
+      - dependency-name: androidx.compose:compose-bom
+      # - latex-renderer: patched 1.7.2 iOS klibs, checked in compose/build.gradle.kts
+      #   (third_party/latex-renderer-1.7.2/README.md).
+      - dependency-name: io.github.huarangmeng:latex-renderer
     groups:
       # AGP gets its own PR: its R8/D8 changes have broken release dexing before.
       agp:
