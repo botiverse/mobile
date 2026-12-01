@@ -253,6 +253,7 @@ class VoiceDictationSessionMetricsTest {
                 "audio_codec",
                 "wire_audio_bytes",
                 "pcm_audio_bytes",
+                "transport",
             ),
             attrs.keys,
         )
@@ -353,6 +354,7 @@ class VoiceDictationSessionMetricsTest {
                 "audio_codec",
                 "wire_audio_bytes",
                 "pcm_audio_bytes",
+                "transport",
                 "error_code",
                 "client_scheme",
             ),

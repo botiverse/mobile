@@ -388,7 +388,7 @@ class VoiceDictationRetainedAudio(
             if (releasedFlag || cappedFlag || failedFlag) return false
             if (chunk.isEmpty()) return true
             val nextInput = inputPcmBytes + chunk.size
-            if (nextInput * 1_000L / bytesPerSecond > maxAudioMs) {
+            if (nextInput * 1_000L > maxAudioMs * bytesPerSecond) {
                 cappedFlag = true
                 return false
             }
