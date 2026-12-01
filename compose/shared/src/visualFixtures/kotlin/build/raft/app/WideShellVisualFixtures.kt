@@ -199,6 +199,15 @@ private val wideActivity = homeActivityVisualSnapshot
 
 @Composable
 private fun WideActivityTask() {
+    val activityTaskHead =
+        remember {
+            RaftTaskColumnHead(
+                expanded = false,
+                onToggleExpand = null,
+                onClose = {},
+                taskConversationOnly = true,
+            )
+        }
     RaftAdaptiveListDetailSplit(
         kind = RaftListPaneKind.List,
         widths = remember { RaftListPaneWidths(store = null) },
@@ -207,7 +216,13 @@ private fun WideActivityTask() {
         hasSelection = true,
         detailBottomInset = 0.dp,
         listPane = { WideActivityList() },
-        detailPane = { modifier -> Box(modifier) { WideTaskPage() } },
+        detailPane = { modifier ->
+            Box(modifier) {
+                CompositionLocalProvider(LocalRaftTaskColumnHead provides activityTaskHead) {
+                    WideTaskPage()
+                }
+            }
+        },
     )
 }
 

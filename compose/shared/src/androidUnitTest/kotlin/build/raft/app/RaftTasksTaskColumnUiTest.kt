@@ -47,11 +47,16 @@ import build.raft.app.data.TasksViewMode
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.data.summaryCounts
 import build.raft.app.data.toTaskSummary
+import build.raft.app.model.MemberKind
+import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.resources.StringDesc
 import build.raft.app.shell.LocalRaftPaneGridStore
 import build.raft.app.shell.LocalRaftTopSafeAreaConsumed
 import build.raft.app.shell.RaftPaneGridStore
+import build.raft.app.thread.RaftThreadScreenPayload
+import build.raft.app.thread.ThreadHeaderDisplayModel
+import build.raft.app.thread.ThreadPageHeader
 import build.raft.designsystem.gesture.LocalRaftBackSwipeRegions
 import build.raft.designsystem.gesture.RaftBackSwipeRegions
 import kotlin.test.Test
@@ -469,6 +474,191 @@ class RaftTasksTaskColumnUiTest {
         )
         assertFalse(has(RaftTasksTaskColumnTags.Expand), "modal window must not inherit column Expand")
         assertFalse(has(RaftTasksTaskColumnTags.Close), "modal window must not inherit column Close")
+    }
+
+    @Test
+    fun activityTaskDetailHeaderShowsCloseOnlyAndCallsOnClose() = runRobolectricComposeUiTest {
+        var closed = 0
+        val head =
+            RaftTaskColumnHead(
+                expanded = false,
+                onToggleExpand = null,
+                onClose = { closed += 1 },
+                taskConversationOnly = true,
+            )
+        setContent {
+            val pager =
+                remember {
+                    object : Pager() {}.apply {
+                        pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) })
+                    }
+                }
+            CompositionLocalProvider(
+                LocalActivity provides RaftPageActivity(pager),
+                LocalRaftTaskColumnHead provides head,
+            ) {
+                RaftDesignSystemTheme {
+                    ThreadPageHeader(
+                        payload =
+                            RaftThreadScreenPayload(
+                                instanceId = "activity-task-header-test",
+                                surfaceKind = RaftThreadSurfaceKind.Channel,
+                                channelKind = RaftTaskConversationChannelKind,
+                                status = "content",
+                                showModeTabs = false,
+                                showSettingsAction = false,
+                                showMembersAction = false,
+                            ),
+                        headerDisplay =
+                            ThreadHeaderDisplayModel(
+                                title = "#design:#212 Task title",
+                                subtitle = null,
+                                surfaceKind = RaftThreadSurfaceKind.Channel,
+                                channelKind = RaftTaskConversationChannelKind,
+                            ),
+                        applyTopSafeArea = false,
+                        showBack = false,
+                        onBack = {},
+                        onOpenInChannel = {},
+                        onOpenMemberProfile = {},
+                        onOpenSearch = {},
+                        onShowMembers = {},
+                        onShowSettings = {},
+                        taskConversationChrome =
+                            TaskConversationHeaderChrome(
+                                ref = "#design:#212",
+                                taskNumber = 212,
+                                status = TaskStatus.InProgress,
+                                assigneeName = "Cindy",
+                                assigneeKind = MemberKind.Agent,
+                                summarized = false,
+                                followed = true,
+                                onToggleHeadFloat = {},
+                                onViewInChannel = {},
+                                onToggleFollow = {},
+                            ),
+                    )
+                }
+            }
+        }
+        waitForIdle()
+        assertFalse(has(RaftTasksTaskColumnTags.Expand), "Activity task detail header must not show Expand")
+        assertTrue(has(RaftTasksTaskColumnTags.Close), "Activity task detail header must show Close (×)")
+        onNodeWithTag(RaftTasksTaskColumnTags.Close).performClick()
+        waitForIdle()
+        assertEquals(1, closed, "clicking Close on wide Activity task detail invokes onClose")
+    }
+
+    @Test
+    fun activityTaskOnlyHeadOmitsCloseOnChannelHeader() = runRobolectricComposeUiTest {
+        val head =
+            RaftTaskColumnHead(
+                expanded = false,
+                onToggleExpand = null,
+                onClose = {},
+                taskConversationOnly = true,
+            )
+        setContent {
+            val pager =
+                remember {
+                    object : Pager() {}.apply {
+                        pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) })
+                    }
+                }
+            CompositionLocalProvider(
+                LocalActivity provides RaftPageActivity(pager),
+                LocalRaftTaskColumnHead provides head,
+            ) {
+                RaftDesignSystemTheme {
+                    ThreadPageHeader(
+                        payload =
+                            RaftThreadScreenPayload(
+                                instanceId = "activity-channel-header-test",
+                                surfaceKind = RaftThreadSurfaceKind.Channel,
+                                channelKind = "channel",
+                                status = "content",
+                                showModeTabs = false,
+                                showSettingsAction = false,
+                                showMembersAction = false,
+                            ),
+                        headerDisplay =
+                            ThreadHeaderDisplayModel(
+                                title = "design",
+                                subtitle = null,
+                                surfaceKind = RaftThreadSurfaceKind.Channel,
+                                channelKind = "channel",
+                            ),
+                        applyTopSafeArea = false,
+                        showBack = false,
+                        onBack = {},
+                        onOpenInChannel = {},
+                        onOpenMemberProfile = {},
+                        onOpenSearch = {},
+                        onShowMembers = {},
+                        onShowSettings = {},
+                    )
+                }
+            }
+        }
+        waitForIdle()
+        assertFalse(has(RaftTasksTaskColumnTags.Close), "channel opened in wide Activity must not show task Close")
+    }
+
+    @Test
+    fun activityTaskDetailLoadingHeaderShowsCloseOnly() = runRobolectricComposeUiTest {
+        val head =
+            RaftTaskColumnHead(
+                expanded = false,
+                onToggleExpand = null,
+                onClose = {},
+                taskConversationOnly = true,
+            )
+        setContent {
+            val pager =
+                remember {
+                    object : Pager() {}.apply {
+                        pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) })
+                    }
+                }
+            CompositionLocalProvider(
+                LocalActivity provides RaftPageActivity(pager),
+                LocalRaftTaskColumnHead provides head,
+            ) {
+                RaftDesignSystemTheme {
+                    ThreadPageHeader(
+                        payload =
+                            RaftThreadScreenPayload(
+                                instanceId = "activity-task-loading-header-test",
+                                surfaceKind = RaftThreadSurfaceKind.Channel,
+                                channelKind = RaftTaskConversationChannelKind,
+                                status = "loading",
+                                showModeTabs = false,
+                                showSettingsAction = false,
+                                showMembersAction = false,
+                            ),
+                        headerDisplay =
+                            ThreadHeaderDisplayModel(
+                                title = "Task #212",
+                                subtitle = null,
+                                surfaceKind = RaftThreadSurfaceKind.Channel,
+                                channelKind = RaftTaskConversationChannelKind,
+                            ),
+                        applyTopSafeArea = false,
+                        showBack = false,
+                        showActions = false,
+                        onBack = {},
+                        onOpenInChannel = {},
+                        onOpenMemberProfile = {},
+                        onOpenSearch = {},
+                        onShowMembers = {},
+                        onShowSettings = {},
+                    )
+                }
+            }
+        }
+        waitForIdle()
+        assertFalse(has(RaftTasksTaskColumnTags.Expand), "loading Activity task header must not show Expand")
+        assertTrue(has(RaftTasksTaskColumnTags.Close), "loading Activity task header keeps Close (×)")
     }
 
     private companion object {
