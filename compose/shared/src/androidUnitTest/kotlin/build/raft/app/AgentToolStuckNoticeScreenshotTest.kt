@@ -30,7 +30,7 @@ import org.robolectric.annotation.GraphicsMode
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "w390dp-h200dp-xxhdpi")
+@Config(sdk = [34], qualifiers = "w390dp-h360dp-xxhdpi")
 class AgentToolStuckNoticeScreenshotTest {
     @get:Rule
     val activities = RobolectricComposeActivityRule()
