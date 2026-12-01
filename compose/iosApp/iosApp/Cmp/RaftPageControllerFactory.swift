@@ -15,6 +15,9 @@ import shared
         #else
         RaftCmpIos.shared.configure(debugBuild: false)
         #endif
+        // Behind every page: the app canvas resolved from the trait it is drawn in, so it never
+        // keeps the other mode's canvas (RaftIosAppearanceHost.canvasColor).
+        RaftCmpIos.shared.hostCanvasColor = { RaftIosAppearanceHost.canvasColor }
         RaftIosPageOpenGate.log = { line in RaftIosDiagnosticsRecord("info", "RaftPageRouter", line) }
     }
 
