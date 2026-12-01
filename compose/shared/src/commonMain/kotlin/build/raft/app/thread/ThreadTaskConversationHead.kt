@@ -37,14 +37,13 @@ import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
 import build.raft.app.model.TaskSummary
 import build.raft.app.rememberTaskConversationHeadRow
+import build.raft.app.resolveTaskDmPeerName
 import build.raft.app.taskChannelOpenRequest
 import build.raft.app.taskConversationHeaderChrome
 import build.raft.app.taskViewInChannelAnchor
 import build.raft.app.thread.toRaftTimeCapabilities
 import build.raft.app.toRaftTimeCapabilities
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 
 /**
@@ -106,19 +105,28 @@ internal fun rememberThreadTaskConversationHead(
             MutableStateFlow(SharedServerChannelMembersSlice(serverId = currentServerId, channelId = taskConversationParentChannelId?.value.orEmpty()))
         }
     }.collectAsState(SharedServerChannelMembersSlice(serverId = currentServerId, channelId = taskConversationParentChannelId?.value.orEmpty()))
+    val taskConversationDirectory by remember(conversationIdentityProvider, taskConversationMembersServerId) {
+        val provider = conversationIdentityProvider
+        val server = taskConversationMembersServerId
+        if (provider == null || server == null) {
+            MutableStateFlow(SharedConversationDirectoryState())
+        } else {
+            provider.observeServer(server)
+        }
+    }.collectAsState(SharedConversationDirectoryState())
     // Web canWriteTasksInChannel (slock #15155): status, assignee, title / description edit and
     // Delete only where the reader may write the task's channel (joined, not archived). A channel
     // this page does not know stays writable; the server refuses with its sentence and trace id.
-    val taskConversationChannelWritable by remember(conversationIdentityProvider, taskConversationMembersServerId, taskConversationParentChannelId) {
-        val provider = conversationIdentityProvider
-        val server = taskConversationMembersServerId
-        val channelId = taskConversationParentChannelId
-        if (provider == null || server == null || channelId == null) {
-            MutableStateFlow(true)
-        } else {
-            provider.observeServer(server).map { directory -> directory.canWriteTasksInChannel(server, channelId) }.distinctUntilChanged()
+    val taskConversationChannelWritable =
+        remember(taskConversationDirectory, taskConversationMembersServerId, taskConversationParentChannelId, conversationIdentityProvider) {
+            val server = taskConversationMembersServerId
+            val channelId = taskConversationParentChannelId
+            if (conversationIdentityProvider == null || server == null || channelId == null) {
+                true
+            } else {
+                taskConversationDirectory.canWriteTasksInChannel(server, channelId)
+            }
         }
-    }.collectAsState(true)
     // Task v2: leave the task for a place in its channel (web `onLeave` + `nav.toMessage`): its
     // source / host message, the channel itself, or a pre-v2 task's earlier discussion thread.
     fun openTaskConversationTarget(request: HomeMessageOpenRequest?, action: String) {
@@ -181,6 +189,13 @@ internal fun rememberThreadTaskConversationHead(
                 onToggleFollow = { followed -> taskConversationHeaderViewModel?.toggleFollow(followed) },
                 serverId = currentServerId,
                 viewerUserId = currentSession?.user?.id,
+                dmPeerName =
+                    resolveTaskDmPeerName(
+                        task = taskConversationTask,
+                        serverId = currentServerId,
+                        directory = taskConversationDirectory,
+                        members = taskConversationMembersSlice.members,
+                    ),
                 // Web #14115: the creator, or a server owner / admin (`deleteAnyTask`); asks first.
                 onDeleteTask =
                     { taskHeadScrollState.deleteConfirming = true }.takeIf {

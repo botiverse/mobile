@@ -2501,7 +2501,7 @@
     <string name="tasks_chip_creator">만든 사람</string>
     <string name="tasks_chip_assignee">담당자</string>
     <string name="tasks_filter_creator">만든 사람별 필터</string>
-    <string name="tasks_filter_channel">채널별 필터</string>
+    <string name="tasks_filter_channel">채널 및 DM</string>
     <string name="tasks_filter_assignee">담당자별 필터</string>
     <string name="tasks_search_channels">채널 검색</string>
     <string name="tasks_search_creators">만든 사람 검색</string>

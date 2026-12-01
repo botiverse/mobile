@@ -1722,11 +1722,15 @@ internal fun TaskSummary.taskConversationHeaderChrome(
     serverId: String? = null,
     onDeleteTask: (() -> Unit)? = null,
     viewerUserId: String? = null,
+    dmPeerName: String? = null,
 ): TaskConversationHeaderChrome {
     val followed = state.followed(conversationFollowed)
     val normalizedViewerId = viewerUserId?.trim()?.takeIf { it.isNotEmpty() }
+    val kind = parseConversationKindOrNull(channelType)
+    val normalizedPeer = dmPeerName?.trim()?.takeIf { it.isNotEmpty() }
+    val refName = if (kind == ConversationKind.DirectMessage) normalizedPeer ?: channelName else channelName
     return TaskConversationHeaderChrome(
-        ref = taskNumber?.let { formatTaskConversationRef(it, channelName, parseConversationKindOrNull(channelType)) } ?: title,
+        ref = taskNumber?.let { formatTaskConversationRef(it, refName, kind) } ?: title,
         taskNumber = taskNumber,
         status = status,
         assigneeName = assignee?.displayName?.trim()?.takeIf { it.isNotBlank() },

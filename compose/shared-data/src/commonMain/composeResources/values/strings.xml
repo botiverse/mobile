@@ -2505,7 +2505,7 @@
     <string name="tasks_chip_creator">Creator</string>
     <string name="tasks_chip_assignee">Assignee</string>
     <string name="tasks_filter_creator">Filter by creator</string>
-    <string name="tasks_filter_channel">Filter by channel</string>
+    <string name="tasks_filter_channel">Channels &amp; DMs</string>
     <string name="tasks_filter_assignee">Filter by assignee</string>
     <string name="tasks_search_channels">Search channels</string>
     <string name="tasks_search_creators">Search creators</string>

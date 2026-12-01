@@ -112,8 +112,10 @@ data class TaskConversationChannelRef(
 /** `#channel:#7 title` (or the bare task title without a number) for a task conversation header. */
 @RaftCoreInternalApi fun taskConversationDisplayTitle(parent: ConversationSummary?, task: TaskSummary): String? =
     task.taskNumber?.let { number ->
+        val resolvedKind =
+            parent?.kind ?: if (task.channelType.equals("dm", ignoreCase = true)) ConversationKind.DirectMessage else null
         formatTaskConversationTitle(
-            ref = formatTaskConversationRef(number, parent?.name ?: task.channelName, parent?.kind),
+            ref = formatTaskConversationRef(number, parent?.name ?: task.channelName, resolvedKind),
             title = task.title,
         )
     } ?: task.title.takeIf { it.isNotBlank() }

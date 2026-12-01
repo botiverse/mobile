@@ -2501,7 +2501,7 @@
     <string name="tasks_chip_creator">Criado por</string>
     <string name="tasks_chip_assignee">Responsável</string>
     <string name="tasks_filter_creator">Filtrar por criador</string>
-    <string name="tasks_filter_channel">Filtrar por canal</string>
+    <string name="tasks_filter_channel">Canais e mensagens diretas</string>
     <string name="tasks_filter_assignee">Filtrar por responsável</string>
     <string name="tasks_search_channels">Pesquisar canais</string>
     <string name="tasks_search_creators">Pesquisar criadores</string>

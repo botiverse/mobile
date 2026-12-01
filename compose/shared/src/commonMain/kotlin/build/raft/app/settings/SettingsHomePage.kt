@@ -535,6 +535,7 @@ import build.raft.app.TaskOpenSurfaceFlow
 import build.raft.app.TaskOpenSurfaceIncomingNavigationEffect
 import build.raft.app.TaskPageEditing
 import build.raft.app.TaskPendingSurfaceContent
+import build.raft.app.resolveTaskDmPeerName
 import build.raft.app.TasksTabPendingColumnEffects
 import build.raft.app.rememberWritableTaskCreateChannels
 import build.raft.app.ThreadLaunchConversationIdentity
@@ -7073,7 +7074,17 @@ private fun RaftAppShellReadyContent(
                             }
                         }
                         (tasksOpenSurfaceFlow.surface as? TaskOpenSurface.Legacy)?.let { legacy ->
-                            TaskLegacyPanelSheet(task = legacy.task, onDismiss = { tasksOpenSurfaceFlow.dismiss() })
+                            TaskLegacyPanelSheet(
+                                task = legacy.task,
+                                onDismiss = { tasksOpenSurfaceFlow.dismiss() },
+                                dmPeerName =
+                                    resolveTaskDmPeerName(
+                                        task = legacy.task,
+                                        serverId = readyServerId,
+                                        directory = appShellConversationDirectory,
+                                        members = tasksServerMembersEntry.members,
+                                    ),
+                            )
                         }
                         // The open pending page follows the board's copy of its task; when its conversation
                         // appears (someone wrote first) the conversation page opens instead.
@@ -7120,6 +7131,13 @@ private fun RaftAppShellReadyContent(
                                         detailsRepository = tasksDetailsRepository,
                                         serverId = readyServerId,
                                         viewerUserId = readySession?.user?.id,
+                                        dmPeerName =
+                                            resolveTaskDmPeerName(
+                                                task = tasksPendingSurface.task,
+                                                serverId = readyServerId,
+                                                directory = appShellConversationDirectory,
+                                                members = tasksServerMembersEntry.members,
+                                            ),
                                         timeContext = threadTimeContext,
                                         membersStore = appShellServerMembersStore,
                                         editing = tasksPendingEditing,
@@ -7266,6 +7284,8 @@ private fun RaftAppShellReadyContent(
                             identityOptions = tasksServerMembersEntry.members,
                             timeContext = threadTimeContext,
                             onOpenTask = openTasksTabTask,
+                            serverId = readyServerId,
+                            conversationDirectory = appShellConversationDirectory,
                         )
                         TaskCreateMessageDialogHost(
                             flow = taskCreateMessageFlow,
