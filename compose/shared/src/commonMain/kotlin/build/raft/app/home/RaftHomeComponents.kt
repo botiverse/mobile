@@ -9631,10 +9631,11 @@ private fun HomeSidebarAgentSideCount(
         val ink = LocalRaftContentColor.current
         Row(
             modifier =
-                modifier
-                    .raftSlot("sidebar-item-meta")
-                    // SidebarItemMeta: on the name's baseline (raft-ui 0.109.2).
+                // SidebarItemMeta: on the name's baseline (raft-ui 0.109.2), the whole meta moved.
+                Modifier
                     .raftSidebarItemMetaBaseline()
+                    .then(modifier)
+                    .raftSlot("sidebar-item-meta")
                     .testTag(tag)
                     .clearAndSetSemantics { this.contentDescription = contentDescription },
             horizontalArrangement = Arrangement.spacedBy(2.dp),

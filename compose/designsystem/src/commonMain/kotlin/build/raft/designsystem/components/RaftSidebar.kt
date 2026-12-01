@@ -867,7 +867,8 @@ internal object RaftQuietUnreadDotMetrics {
 fun RaftSidebarItemMeta(text: String, modifier: Modifier = Modifier, overflow: TextOverflow = TextOverflow.Clip) {
     RaftText(
         text,
-        modifier = modifier.raftSlot("sidebar-item-meta").raftSidebarItemMetaBaseline(),
+        // Outermost, as a CSS translate moves the whole element (its bounds too).
+        modifier = Modifier.raftSidebarItemMetaBaseline().then(modifier).raftSlot("sidebar-item-meta"),
         style = RaftTheme.typography.monoMeta.copy(fontWeight = FontWeight.Normal, fontFeatureSettings = "tnum"),
         color = LocalRaftSidebarItemHint.current ?: RaftTheme.colors.foregroundHint,
         maxLines = 1,
