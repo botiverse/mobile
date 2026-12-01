@@ -47,6 +47,17 @@ class SharedAuthDataSource(
     /** See [BEST_EFFORT_LOGOUT_TIMEOUT_MILLIS]; tests shorten it. */
     @RaftCoreInternalApi var bestEffortLogoutTimeoutMillis: Long = BEST_EFFORT_LOGOUT_TIMEOUT_MILLIS
 
+    /** Monotonic clock for [RAFT_SERVER_LIST_REUSE_MILLIS]; tests replace it. */
+    @RaftCoreInternalApi var nowMillis: () -> Long = authMonotonicMillisClock()
+
+    /**
+     * When this account's server list last came from the server (#proj-mobile:#503): the restore that
+     * confirmed `auth/me` fetched `servers` + `servers/order`, and a second restore (the session's own
+     * metadata change) and the server panel opened right after it fetched them again, 2–3 rounds.
+     */
+    @kotlin.concurrent.Volatile
+    private var serverListFetched: ServerListFetch? = null
+
     @RaftCoreInternalApi fun withAvatarCacheRuntime(
         runtime: RaftAvatarCacheRuntime?,
         nativeCache: RaftAvatarNativeCache,
@@ -930,13 +941,25 @@ class SharedAuthDataSource(
         }
     }
 
-    suspend fun loadServers(): SharedAuthResult<StoredAuthSession> {
+    /**
+     * Reloads the account's server list. [reuseFetchedWithinMillis] > 0 lets a caller that only wants
+     * the list "as it is now" (the server panel) take a list fetched that recently instead of asking
+     * again; flows that changed the list (join, create, invite) keep the default and always ask.
+     */
+    suspend fun loadServers(reuseFetchedWithinMillis: Long = 0L): SharedAuthResult<StoredAuthSession> {
         val session =
             sessionStore.readSession()
                 ?: run {
                     diagnosticsLogger("auth_servers_load_result result=unauthenticated reason=no_cached_session")
                     return SharedAuthResult.Unauthenticated
                 }
+        val fetchedAgeMillis = serverListFetchedAgeMillis(session.user.id)
+        if (reuseFetchedWithinMillis > 0L && fetchedAgeMillis != null && fetchedAgeMillis <= reuseFetchedWithinMillis) {
+            diagnosticsLogger(
+                "auth_servers_load_result result=reused ageMs=$fetchedAgeMillis cachedServers=${session.servers.size}"
+            )
+            return SharedAuthResult.Success(session)
+        }
         diagnosticsLogger(
             "auth_servers_load_start selectedServer=${!session.selectedServerId.isNullOrBlank()} cachedServers=${session.servers.size}"
         )
@@ -1065,6 +1088,7 @@ class SharedAuthDataSource(
             diagnosticsLogger("auth_servers_load_result result=stale source=$source action=drop")
             return SharedAuthResult.Unauthenticated
         }
+        noteServerListFetched(updated.user.id)
         diagnosticsLogger(
             "auth_servers_load_result result=success source=$source serversCount=${orderedServers.size} " +
                 "selectedServer=${!updated.selectedServerId.isNullOrBlank()} " +
@@ -1666,19 +1690,32 @@ class SharedAuthDataSource(
         // /servers/order used to hold the restore -- and the Home refresh and input it gates -- for the
         // full 30 s request timeout (Hands 79db9fe6). Past restoreServerListBudgetMillis the cached
         // list stands, exactly as when /servers fails; the next restore refreshes it.
+        // #proj-mobile:#503: a restore right after another one (the metadata change the first one
+        // wrote re-runs it) keeps the list that one fetched instead of asking for it again.
+        val reusedAgeMillis =
+            serverListFetchedAgeMillis(session.user.id)?.takeIf { it <= RAFT_SERVER_LIST_REUSE_MILLIS }
+        var serversFetched = false
         val orderedServers =
-            withTimeoutOrNull(restoreServerListBudgetMillis) {
-                val servers =
-                    when (val response = api.servers(session.bearer())) {
-                        is AuthApiResult.Success -> response.data
-                        is AuthApiResult.Failure -> session.servers
-                    }
-                servers.orderedByServerOrder(loadServerOrderOrNull(session.bearer(), source = "current_user"))
-            } ?: session.servers.also {
+            if (reusedAgeMillis != null) {
                 diagnosticsLogger(
-                    "auth_restore_server_list result=budget_exceeded budgetMs=$restoreServerListBudgetMillis " +
-                        "fallback=cached servers=${it.size}"
+                    "auth_restore_server_list result=reused ageMs=$reusedAgeMillis servers=${session.servers.size}"
                 )
+                session.servers
+            } else {
+                withTimeoutOrNull(restoreServerListBudgetMillis) {
+                    val servers =
+                        when (val response = api.servers(session.bearer())) {
+                            is AuthApiResult.Success -> response.data.also { serversFetched = true }
+                            is AuthApiResult.Failure -> session.servers
+                        }
+                    servers.orderedByServerOrder(loadServerOrderOrNull(session.bearer(), source = "current_user"))
+                } ?: session.servers.also {
+                    serversFetched = false
+                    diagnosticsLogger(
+                        "auth_restore_server_list result=budget_exceeded budgetMs=$restoreServerListBudgetMillis " +
+                            "fallback=cached servers=${it.size}"
+                    )
+                }
             }
         // Compute the fetched metadata (user + servers + validated selection). This is token-free;
         // its tokens are the captured `session`'s and are deliberately NOT persisted below.
@@ -1699,8 +1736,19 @@ class SharedAuthDataSource(
                 selectedServerSlug = metadata.selectedServerSlug,
             ).also { persisted = it }
         }
+        if (serversFetched && persisted != null) noteServerListFetched(session.user.id)
         // Session cleared concurrently (logout) → updateMetadata no-ops; do NOT revive it.
         return persisted?.let { SharedAuthResult.Success(it) } ?: SharedAuthResult.Unauthenticated
+    }
+
+    private fun serverListFetchedAgeMillis(accountId: String): Long? {
+        val fetched = serverListFetched ?: return null
+        if (fetched.accountId != accountId.trim()) return null
+        return (nowMillis() - fetched.atMillis).takeIf { it >= 0L }
+    }
+
+    private fun noteServerListFetched(accountId: String) {
+        serverListFetched = ServerListFetch(accountId.trim(), nowMillis())
     }
 
     private suspend fun loadServerOrderOrNull(authorization: String, source: String): List<String>? =
@@ -2822,6 +2870,20 @@ private data class AuthAppLoginCompleteBody(val code: String, val codeVerifier: 
 
 /** How long a session restore waits for /servers + /servers/order before keeping the cached list. */
 @RaftCoreInternalApi const val RESTORE_SERVER_LIST_BUDGET_MILLIS: Long = 4_000L
+
+/**
+ * #proj-mobile:#503: how long a server list fetched from the server answers a later restore, or a
+ * caller of [SharedAuthDataSource.loadServers] that allows reuse (the server panel), instead of
+ * `servers` + `servers/order` again. Flows that change the list always ask.
+ */
+@RaftCoreInternalApi const val RAFT_SERVER_LIST_REUSE_MILLIS: Long = 15_000L
+
+private data class ServerListFetch(val accountId: String, val atMillis: Long)
+
+private fun authMonotonicMillisClock(): () -> Long {
+    val origin = kotlin.time.TimeSource.Monotonic.markNow()
+    return { origin.elapsedNow().inWholeMilliseconds }
+}
 
 /**
  * Bounded timeout for best-effort `POST /api/auth/logout` before clearing or replacing a prior
