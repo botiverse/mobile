@@ -546,6 +546,8 @@ internal fun TaskOpenSurfaceHost(
     canWriteTaskChannel: (ChannelId?) -> Boolean = { true },
     /** Signed-in user's id so self-assigned tasks display "You". */
     viewerUserId: String? = null,
+    /** Resolves the peer handle for a DM task so its header shows `dm:@peer:#N`. */
+    dmPeerNameFor: (TaskSummary) -> String? = { null },
 ) {
     when (val surface = flow.surface) {
         is TaskOpenSurface.Pending -> {
@@ -565,12 +567,18 @@ internal fun TaskOpenSurfaceHost(
                     onConversationArrived = onConversationArrived,
                     canWriteTaskChannel = canWriteTaskChannel,
                     viewerUserId = viewerUserId,
+                    dmPeerName = dmPeerNameFor(surface.task),
                     useHostSafeArea = false,
                     onBack = { flow.dismiss() },
                 )
             }
         }
-        is TaskOpenSurface.Legacy -> TaskLegacyPanelSheet(task = surface.task, onDismiss = { flow.dismiss() })
+        is TaskOpenSurface.Legacy ->
+            TaskLegacyPanelSheet(
+                task = surface.task,
+                onDismiss = { flow.dismiss() },
+                dmPeerName = dmPeerNameFor(surface.task),
+            )
         null -> Unit
     }
 }
@@ -597,6 +605,7 @@ internal fun TaskPendingSurfaceContent(
     onConversationArrived: (TaskSummary) -> Unit = {},
     canWriteTaskChannel: (ChannelId?) -> Boolean = { true },
     viewerUserId: String? = null,
+    dmPeerName: String? = null,
     useHostSafeArea: Boolean = false,
     onBack: () -> Unit = { flow.dismiss() },
 ) {
@@ -715,6 +724,7 @@ internal fun TaskPendingSurfaceContent(
             viewerUserId = viewerUserId,
             agentStatusResolver = agentStatusResolver,
             discussionElsewhere = surface.discussionElsewhere,
+            dmPeerName = dmPeerName,
         )
     }
 }
@@ -918,6 +928,8 @@ internal fun TaskPendingConversationPage(
     agentStatusResolver: RaftAgentStatusResolver? = null,
     /** True when `POST /tasks/:id/conversation` refused with `403 joint_task_read_only` (slock #16739). */
     discussionElsewhere: Boolean = false,
+    /** Peer handle for a DM task (`dm:@peer:#N`) when known from the conversation directory. */
+    dmPeerName: String? = null,
 ) {
     val colors = RaftTheme.colors
     val discussionAccess = taskDiscussionAccess(task.readOnlyReason, discussionElsewhere)
@@ -932,6 +944,7 @@ internal fun TaskPendingConversationPage(
             onToggleFollow = {},
             serverId = serverId,
             viewerUserId = viewerUserId,
+            dmPeerName = dmPeerName,
         )
     val density = LocalDensity.current
     val keyboardUp =
@@ -1122,10 +1135,10 @@ internal fun TaskPendingConversationPage(
  * it and who has it, and the read-only notice. Posting is not possible.
  */
 @Composable
-internal fun TaskLegacyPanelSheet(task: TaskSummary, onDismiss: () -> Unit) {
+internal fun TaskLegacyPanelSheet(task: TaskSummary, onDismiss: () -> Unit, dmPeerName: String? = null) {
     RaftDialogSheet(
         onDismissRequest = onDismiss,
-        title = taskLegacyPanelTitle(task),
+        title = taskLegacyPanelTitle(task, dmPeerName = dmPeerName),
         commitLabel = null,
         onCommit = {},
     ) {
@@ -1133,10 +1146,19 @@ internal fun TaskLegacyPanelSheet(task: TaskSummary, onDismiss: () -> Unit) {
     }
 }
 
-/** web LegacyTaskPanel's head: `#channel` (or "unknown"); the task line sits under it. */
+/** web LegacyTaskPanel's head: `#channel` or `@peer` (or "unknown"); the task line sits under it. */
 @Composable
-internal fun taskLegacyPanelTitle(task: TaskSummary): String =
-    "#" + (task.channelName?.trim()?.takeIf { it.isNotEmpty() } ?: stringResource(Res.string.task_legacy_unknown_channel))
+internal fun taskLegacyPanelTitle(task: TaskSummary, dmPeerName: String? = null): String {
+    val unknown = stringResource(Res.string.task_legacy_unknown_channel)
+    if (parseConversationKindOrNull(task.channelType) == ConversationKind.DirectMessage) {
+        val peer =
+            dmPeerName?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
+                ?: task.channelName?.trim()?.removePrefix("@")?.removePrefix("#")?.takeIf { it.isNotEmpty() }
+                ?: unknown
+        return "@$peer"
+    }
+    return "#" + (task.channelName?.trim()?.removePrefix("#")?.takeIf { it.isNotEmpty() } ?: unknown)
+}
 
 /** The legacy panel's body (the sheet's content; screenshot tests frame it themselves). */
 @Composable

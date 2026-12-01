@@ -2501,7 +2501,7 @@
     <string name="tasks_chip_creator">Автор</string>
     <string name="tasks_chip_assignee">Исполнитель</string>
     <string name="tasks_filter_creator">Фильтр по автору</string>
-    <string name="tasks_filter_channel">Фильтр по каналу</string>
+    <string name="tasks_filter_channel">Каналы и личные чаты</string>
     <string name="tasks_filter_assignee">Фильтр по исполнителю</string>
     <string name="tasks_search_channels">Поиск каналов</string>
     <string name="tasks_search_creators">Поиск авторов</string>

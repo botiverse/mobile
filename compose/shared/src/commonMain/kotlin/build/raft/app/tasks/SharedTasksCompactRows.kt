@@ -53,6 +53,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.formatTaskConversationRef
+import build.raft.app.data.tasksSourceLabel
+import build.raft.app.model.ConversationKind
 import build.raft.app.data.tasksAssigneeDisplayName
 import build.raft.app.localizedLabel
 import build.raft.app.members.RaftMemberAvatar
@@ -123,27 +125,31 @@ internal object SharedTasksCompactRowTags {
     const val Replies = "tasks-compact-row-replies"
 }
 
-/** Leading ref for a compact row: `#channel:#N` on wide cross-channel rows, `#N` on narrow or single-channel rows. */
+/** Leading ref for a compact row: `#channel:#N` / `dm:@peer:#N` on wide cross-channel rows, `#N` on narrow or single-channel rows. */
 internal fun TaskSummary.tasksCompactLeadingRef(
     showChannel: Boolean,
     narrow: Boolean,
+    dmPeerName: String? = null,
 ): String {
     val number = taskNumber ?: return ""
     return if (showChannel && !narrow) {
-        formatTaskConversationRef(number, channelName, parseConversationKindOrNull(channelType))
+        val kind = parseConversationKindOrNull(channelType)
+        val normalizedPeer = dmPeerName?.trim()?.takeIf { it.isNotEmpty() }
+        val refName = if (kind == ConversationKind.DirectMessage) normalizedPeer ?: channelName else channelName
+        formatTaskConversationRef(number, refName, kind)
     } else {
         "#$number"
     }
 }
 
-/** Narrow cross-channel meta tag (`#channel`, web `TaskChipList` `@min-md/tasks:hidden`). */
+/** Narrow cross-channel meta tag (`#channel`, or `@peer` for a DM task; web `TaskChipList` `@min-md/tasks:hidden`). */
 internal fun TaskSummary.tasksCompactChannelTag(
     showChannel: Boolean,
     narrow: Boolean,
+    dmPeerName: String? = null,
 ): String? {
     if (!showChannel || !narrow) return null
-    val clean = channelName?.trim()?.removePrefix("#")?.takeIf { it.isNotBlank() } ?: return null
-    return "#$clean"
+    return tasksSourceLabel(dmPeerName = dmPeerName)
 }
 
 /** Web `tasksPageModel.isStaleTask`: an open task with no activity for more than 3 days. */
@@ -194,6 +200,8 @@ internal fun SharedTasksCompactRow(
     onLongPress: ((RaftPopoverAnchor) -> Unit)? = null,
     selecting: Boolean = false,
     selected: Boolean = false,
+    /** Resolved DM peer name for `channelType == "dm"` tasks (`dm:@peer:#N` / `@peer`, slock #17709). */
+    dmPeerName: String? = null,
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -230,8 +238,8 @@ internal fun SharedTasksCompactRow(
             null
         }
     val stale = showTime && task.isTasksCompactStale(effectiveTimeContext)
-    val leadingRef = task.tasksCompactLeadingRef(showChannel = showChannel, narrow = narrow)
-    val channelTag = task.tasksCompactChannelTag(showChannel = showChannel, narrow = narrow)
+    val leadingRef = task.tasksCompactLeadingRef(showChannel = showChannel, narrow = narrow, dmPeerName = dmPeerName)
+    val channelTag = task.tasksCompactChannelTag(showChannel = showChannel, narrow = narrow, dmPeerName = dmPeerName)
     val replyCount = task.taskCardReplyCount() ?: 0
     val statusLabel = task.status.localizedLabel()
     val assigneeName = task.tasksAssigneeDisplayName()

@@ -2504,7 +2504,7 @@
     <string name="tasks_chip_creator">作成者</string>
     <string name="tasks_chip_assignee">担当者</string>
     <string name="tasks_filter_creator">作成者で絞り込み</string>
-    <string name="tasks_filter_channel">チャンネルで絞り込み</string>
+    <string name="tasks_filter_channel">チャンネルと DM</string>
     <string name="tasks_filter_assignee">担当者で絞り込み</string>
     <string name="tasks_search_channels">チャンネルを検索</string>
     <string name="tasks_search_creators">作成者を検索</string>

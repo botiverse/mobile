@@ -2501,7 +2501,7 @@
     <string name="tasks_chip_creator">建立者</string>
     <string name="tasks_chip_assignee">負責人</string>
     <string name="tasks_filter_creator">依建立者篩選</string>
-    <string name="tasks_filter_channel">依頻道篩選</string>
+    <string name="tasks_filter_channel">頻道和私訊</string>
     <string name="tasks_filter_assignee">依負責人篩選</string>
     <string name="tasks_search_channels">搜尋頻道</string>
     <string name="tasks_search_creators">搜尋建立者</string>
