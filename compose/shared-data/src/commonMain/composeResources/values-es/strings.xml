@@ -385,7 +385,8 @@
     <string name="settings_account_passkeys_delete">Eliminar</string>
     <string name="settings_account_passkeys_delete_title">¿Eliminar “%1$s”?</string>
     <string name="settings_account_passkeys_delete_confirm">Eliminar llave de acceso</string>
-    <string name="settings_account_passkeys_delete_warning">Después de esto, ya no podrás iniciar sesión ni verificar tu identidad con esta llave de acceso. Seguirá en tu gestor de contraseñas hasta que también la quites de ahí. Se cerrará tu sesión en tus otros navegadores. Las computadoras y la CLI de raft seguirán conectadas.</string>
+    <string name="settings_account_passkeys_delete_warning">Después de esto, ya no podrás iniciar sesión ni verificar tu identidad con esta llave de acceso. Seguirá en tu gestor de contraseñas hasta que también la quites de ahí. Se cerrarán las otras sesiones que usaron esta llave de acceso. Si perdiste un dispositivo, marca la casilla para cerrar sesión en todos tus otros navegadores y dispositivos. Las computadoras y la CLI de raft seguirán conectadas.</string>
+    <string name="settings_account_passkeys_delete_sign_out_all">Cerrar sesión también en todos los demás dispositivos</string>
     <string name="settings_account_passkeys_last_factor">Esta es tu única llave de acceso o app de autenticación, así que no se puede eliminar mientras la verificación en dos pasos esté activada. Primero agrega otra llave de acceso o %1$s.</string>
     <string name="settings_account_passkeys_last_factor_link">desactiva la verificación en dos pasos</string>
     <string name="settings_account_passkeys_last_factor_plain">Esta es tu única llave de acceso o app de autenticación, así que no se puede eliminar mientras la verificación en dos pasos esté activada. Primero agrega otra llave de acceso o desactiva la verificación en dos pasos.</string>

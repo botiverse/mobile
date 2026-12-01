@@ -385,7 +385,8 @@
     <string name="settings_account_passkeys_delete">Удалить</string>
     <string name="settings_account_passkeys_delete_title">Удалить «%1$s»?</string>
     <string name="settings_account_passkeys_delete_confirm">Удалить ключ доступа</string>
-    <string name="settings_account_passkeys_delete_warning">После этого вы не сможете входить и подтверждать личность с помощью этого ключа. Он останется в менеджере паролей, пока вы не удалите его и там. Вы выйдете из аккаунта в других браузерах. Компьютеры и raft CLI останутся подключёнными.</string>
+    <string name="settings_account_passkeys_delete_warning">После этого вы не сможете входить и подтверждать личность с помощью этого ключа. Он останется в менеджере паролей, пока вы не удалите его и там. Другие сеансы, в которых использовался этот ключ, будут завершены. Если вы потеряли устройство, отметьте флажок, чтобы выйти из аккаунта во всех других браузерах и на всех устройствах. Компьютеры и raft CLI останутся подключёнными.</string>
+    <string name="settings_account_passkeys_delete_sign_out_all">Также выйти на всех других устройствах</string>
     <string name="settings_account_passkeys_last_factor">Это ваш единственный ключ доступа или приложение-аутентификатор, поэтому его нельзя удалить, пока включена двухэтапная аутентификация. Сначала добавьте ещё один ключ доступа или %1$s.</string>
     <string name="settings_account_passkeys_last_factor_link">отключите двухэтапную аутентификацию</string>
     <string name="settings_account_passkeys_last_factor_plain">Это ваш единственный ключ доступа или приложение-аутентификатор, поэтому его нельзя удалить, пока включена двухэтапная аутентификация. Сначала добавьте ещё один ключ доступа или отключите двухэтапную аутентификацию.</string>

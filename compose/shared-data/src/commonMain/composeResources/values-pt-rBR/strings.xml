@@ -385,7 +385,8 @@
     <string name="settings_account_passkeys_delete">Excluir</string>
     <string name="settings_account_passkeys_delete_title">Excluir “%1$s”?</string>
     <string name="settings_account_passkeys_delete_confirm">Excluir chave de acesso</string>
-    <string name="settings_account_passkeys_delete_warning">Depois disso, você não poderá entrar nem fazer a verificação com esta chave de acesso. Ela continua no seu gerenciador de senhas até que você a remova de lá também. Você sai da conta nos outros navegadores. Os computadores e a CLI do raft continuam conectados.</string>
+    <string name="settings_account_passkeys_delete_warning">Depois disso, você não poderá entrar nem fazer a verificação com esta chave de acesso. Ela continua no seu gerenciador de senhas até que você a remova de lá também. As outras sessões que usaram esta chave de acesso são encerradas. Se você perdeu um dispositivo, marque a caixa para sair da conta em todos os outros navegadores e dispositivos. Os computadores e a CLI do raft continuam conectados.</string>
+    <string name="settings_account_passkeys_delete_sign_out_all">Sair também de todos os outros dispositivos</string>
     <string name="settings_account_passkeys_last_factor">Esta é sua única forma de verificação (chave de acesso ou app autenticador), então não pode ser excluída enquanto a verificação em duas etapas estiver ativada. Adicione outra chave de acesso primeiro ou %1$s.</string>
     <string name="settings_account_passkeys_last_factor_link">desative a verificação em duas etapas</string>
     <string name="settings_account_passkeys_last_factor_plain">Esta é sua única forma de verificação (chave de acesso ou app autenticador), então não pode ser excluída enquanto a verificação em duas etapas estiver ativada. Adicione outra chave de acesso primeiro ou desative a verificação em duas etapas.</string>

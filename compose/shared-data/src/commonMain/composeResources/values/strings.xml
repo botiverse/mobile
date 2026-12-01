@@ -385,7 +385,8 @@
     <string name="settings_account_passkeys_delete">Delete</string>
     <string name="settings_account_passkeys_delete_title">Delete “%1$s”?</string>
     <string name="settings_account_passkeys_delete_confirm">Delete passkey</string>
-    <string name="settings_account_passkeys_delete_warning">You can't sign in or verify with this passkey after this. It stays in your password manager until you remove it there too. Your other browsers are signed out. Computers and the raft CLI stay connected.</string>
+    <string name="settings_account_passkeys_delete_warning">You can't sign in or verify with this passkey after this. It stays in your password manager until you remove it there too. Other sign-ins that used this passkey are signed out. If you lost a device, tick the box to sign out all your other browsers and devices. Computers and the raft CLI stay connected.</string>
+    <string name="settings_account_passkeys_delete_sign_out_all">Also sign out all other devices</string>
     <string name="settings_account_passkeys_last_factor">This is your only passkey or authenticator app, so it can't be deleted while two-step verification is on. Add another passkey first, or %1$s.</string>
     <string name="settings_account_passkeys_last_factor_link">turn off two-step verification</string>
     <string name="settings_account_passkeys_last_factor_plain">This is your only passkey or authenticator app, so it can't be deleted while two-step verification is on. Add another passkey first, or turn off two-step verification.</string>
