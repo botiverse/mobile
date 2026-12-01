@@ -16,6 +16,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -129,12 +130,70 @@ class VoiceDictationHttpFallbackTest {
         assertFalse(resolveVoiceDictationClientPolicy(dto = null).httpFallback)
 
         val cache = VoiceDictationHttpFallbackGateCache()
-        assertFalse(cache.lastKnown("srv"))
-        cache.record("srv", httpFallback = true, opusAllowed = true)
-        assertTrue(cache.lastKnown("srv"))
-        assertTrue(cache.lastKnownOpusAllowed("srv"))
-        cache.recordDisabled("srv")
-        assertFalse(cache.lastKnown("srv"))
+        assertFalse(cache.lastKnown("srv", nowMs = 0L))
+        cache.record("srv", httpFallback = true, opusAllowed = true, nowMs = 1_000L)
+        assertTrue(cache.lastKnown("srv", nowMs = 1_000L))
+        assertTrue(cache.lastKnownOpusAllowed("srv", nowMs = 1_000L))
+        cache.recordDisabled("srv", nowMs = 2_000L)
+        assertFalse(cache.lastKnown("srv", nowMs = 2_000L))
+    }
+
+    @Test
+    fun rememberedGateIsTrustedForTenMinutesOnly() {
+        val cache = VoiceDictationHttpFallbackGateCache()
+        cache.record("srv", httpFallback = true, opusAllowed = true, nowMs = 1_000L)
+        val freshUntil = 1_000L + VOICE_DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS
+        assertEquals(600_000L, VOICE_DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS)
+        assertTrue(cache.lastKnown("srv", nowMs = freshUntil))
+        assertTrue(cache.lastKnownOpusAllowed("srv", nowMs = freshUntil))
+        // Older than 10 minutes reads as off, like a missing policy.
+        assertFalse(cache.lastKnown("srv", nowMs = freshUntil + 1L))
+        assertFalse(cache.lastKnownOpusAllowed("srv", nowMs = freshUntil + 1L))
+        // A clock that went backwards does not make an old value fresh.
+        assertFalse(cache.lastKnown("srv", nowMs = 999L))
+        // A new fetch refreshes it.
+        cache.record("srv", httpFallback = true, opusAllowed = false, nowMs = freshUntil + 5L)
+        assertTrue(cache.lastKnown("srv", nowMs = freshUntil + 5L))
+    }
+
+    @Test
+    fun retentionQueueIsBoundedAndZeroesWhatIsStillQueued() {
+        val queue = VoiceDictationRetentionPcmQueue(capacity = 2)
+        val first = ByteArray(4) { 1 }
+        val second = ByteArray(4) { 2 }
+        val third = ByteArray(4) { 3 }
+        assertTrue(queue.offer(first))
+        assertTrue(queue.offer(second))
+        // Full: refused, and the refused chunk is zeroed rather than kept.
+        assertFalse(queue.offer(third))
+        assertTrue(third.all { it == 0.toByte() })
+        assertEquals(1.toByte(), first[0])
+        queue.cancel()
+        assertTrue(first.all { it == 0.toByte() })
+        assertTrue(second.all { it == 0.toByte() })
+        val late = ByteArray(4) { 4 }
+        assertFalse(queue.offer(late))
+        assertTrue(late.all { it == 0.toByte() })
+        assertEquals(64, VOICE_DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS)
+    }
+
+    @Test
+    fun spanFollowsAnotherDictationsWriteOutsideItAndLatchesOnOverlap() {
+        // Span A was "half" inserted after "Note: ".
+        val a = VoiceDictationComposerSpan(baseText = "Note: ")
+        assertEquals("Note: half", assertNotNull(a.applyText("half")).composerText)
+        // A later dictation appends after it: A follows, and the echo is not a user edit.
+        a.onOtherDictationWrote("Note: half more")
+        a.onUserEditedComposer("Note: half more")
+        assertFalse(a.ignoreSubsequentText)
+        assertEquals("Note: whole thing more", assertNotNull(a.applyText("whole thing")).composerText)
+        // A write before it shifts it.
+        a.onOtherDictationWrote("Hi. Note: whole thing more")
+        assertEquals("Hi. Note: done more", assertNotNull(a.applyText("done")).composerText)
+        // A write that touches its own text counts as an edit.
+        a.onOtherDictationWrote("Hi. Note: dXne more")
+        assertTrue(a.ignoreSubsequentText)
+        assertNull(a.applyText("late"))
     }
 
     @Test
@@ -245,8 +304,8 @@ class VoiceDictationHttpFallbackTest {
         assertIs<VoiceDictationHttpUploadOutcome.TooLong>(err(400, "E_DURATION_EXCEEDED"))
         assertIs<VoiceDictationHttpUploadOutcome.QuotaExceeded>(err(429, "E_QUOTA"))
         assertIs<VoiceDictationHttpUploadOutcome.Retryable>(err(429, "E_BUSY"))
-        assertIs<VoiceDictationHttpUploadOutcome.Retryable>(err(504, "E_TIMEOUT"))
-        assertIs<VoiceDictationHttpUploadOutcome.Retryable>(err(502, "E_UPSTREAM"))
+        assertTrue(assertIs<VoiceDictationHttpUploadOutcome.Retryable>(err(504, "E_TIMEOUT")).serverTimeout)
+        assertFalse(assertIs<VoiceDictationHttpUploadOutcome.Retryable>(err(502, "E_UPSTREAM")).serverTimeout)
         assertIs<VoiceDictationHttpUploadOutcome.Rejected>(err(401, "E_PERMIT"))
         assertIs<VoiceDictationHttpUploadOutcome.Rejected>(err(400, "E_INVALID"))
         // A 200 without text is not a transcript.
@@ -335,7 +394,7 @@ class VoiceDictationHttpFallbackTest {
 
     @Test
     fun connectFailureUsesLastKnownGateAndSendsNoSupersedeHeader() = runTest {
-        val gate = VoiceDictationHttpFallbackGateCache().apply { record("srv-1", httpFallback = true, opusAllowed = false) }
+        val gate = VoiceDictationHttpFallbackGateCache().apply { record("srv-1", httpFallback = true, opusAllowed = false, nowMs = 0L) }
         val h =
             Harness(
                 this,
@@ -427,8 +486,8 @@ class VoiceDictationHttpFallbackTest {
         val releasedAt = testScheduler.currentTime
         h.controller.stop()
         runCurrent()
-        // Known holt-live-dev 504 E_TIMEOUT: a failed attempt, never an automatic loop.
-        h.answer(504, """{"error":{"code":"E_TIMEOUT","message":"timed out"}}""")
+        // A failed attempt, never an automatic loop.
+        h.answer(502, """{"error":{"code":"E_UPSTREAM","message":"bad gateway"}}""")
         runCurrent()
         val retry = assertNotNull(h.controller.state.value.fallbackRetry)
         assertEquals(releasedAt + VOICE_DICTATION_FALLBACK_RETENTION_TTL_MS, retry.expiresAtEpochMs)
@@ -444,7 +503,7 @@ class VoiceDictationHttpFallbackTest {
         runCurrent()
         assertEquals("manual_retry", h.uploads[1].headers[VOICE_DICTATION_HTTP_HEADER_FALLBACK_REASON])
         assertEquals("ws-session-1", h.uploads[1].headers[VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION])
-        h.answer(504, """{"error":{"code":"E_TIMEOUT","message":"timed out"}}""")
+        h.answer(502, """{"error":{"code":"E_UPSTREAM","message":"bad gateway"}}""")
         runCurrent()
         assertEquals(retry, h.controller.state.value.fallbackRetry)
 
@@ -526,8 +585,266 @@ class VoiceDictationHttpFallbackTest {
         assertEquals("kept", h.composer)
         assertNull(h.controller.state.value.fallbackRetry)
         assertIs<VoiceDictationV2Error.ConnectionLost>(h.controller.state.value.error)
-        assertFalse(h.gateCache.lastKnown("srv-1"))
+        assertFalse(h.gateCache.lastKnown("srv-1", testScheduler.currentTime))
         assertEquals(VoiceDictationFallbackResult.Failed, h.summaries.single().fallbackResult)
+    }
+
+    @Test
+    fun serverTimeoutAllowsOneManualRetryOnly() = runTest {
+        val h = Harness(this)
+        h.controller.start(serverId = "srv-1", onComposerUpdate = { h.composer = it.composerText })
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        h.ws.pushText("""{"deck":"text","text":"partial","stable_len":7}""")
+        runCurrent()
+        h.ws.closeFromServer()
+        runCurrent()
+        h.recorder.emitChunk(ByteArray(1_600))
+        h.controller.stop()
+        runCurrent()
+        // Known holt-live-dev 504 E_TIMEOUT: retry is offered once.
+        h.answer(504, """{"error":{"code":"E_TIMEOUT","message":"timed out"}}""")
+        runCurrent()
+        assertNotNull(h.controller.state.value.fallbackRetry)
+        h.controller.retryFallbackTranscription()
+        runCurrent()
+        assertEquals(2, h.uploads.size)
+        h.answer(503, """{"error":{"code":"E_BUSY","message":"busy"}}""")
+        runCurrent()
+        // No further retry is offered; the half draft stays.
+        assertNull(h.controller.state.value.fallbackRetry)
+        assertFalse(h.controller.state.value.fallbackUploading)
+        assertIs<VoiceDictationV2Error.ConnectionLost>(h.controller.state.value.error)
+        assertEquals("partial", h.composer)
+        assertEquals(VoiceDictationFallbackResult.Failed, h.summaries.last().fallbackResult)
+        assertEquals(VoiceDictationFallbackAttempt.Manual, h.summaries.last().fallbackAttempt)
+        h.controller.retryFallbackTranscription()
+        runCurrent()
+        assertEquals(2, h.uploads.size)
+    }
+
+    @Test
+    fun blankTranscriptKeepsTheHalfDraftAndCountsAsFailed() = runTest {
+        val h = Harness(this)
+        h.controller.start(serverId = "srv-1", onComposerUpdate = { h.composer = it.composerText })
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        h.ws.pushText("""{"deck":"text","text":"half","stable_len":4}""")
+        runCurrent()
+        h.ws.closeFromServer()
+        runCurrent()
+        h.recorder.emitChunk(ByteArray(1_600))
+        h.controller.stop()
+        runCurrent()
+        h.answer(200, """{"text":"  ","duration_ms":50,"refined":false,"session_id":"http-1"}""")
+        runCurrent()
+        assertEquals("half", h.composer)
+        assertEquals(VoiceDictationFallbackResult.Failed, h.summaries.single().fallbackResult)
+        assertNull(h.summaries.single().releaseToTextMs)
+    }
+
+    // Item 1: a remembered gate older than 10 minutes does not turn the fallback on.
+    @Test
+    fun permitFailureAfterTheGateWentStaleKeepsTheOldFailurePath() = runTest {
+        val gate = VoiceDictationHttpFallbackGateCache().apply { record("srv-1", httpFallback = true, opusAllowed = false, nowMs = 0L) }
+        val h =
+            Harness(
+                this,
+                gateCache = gate,
+                wsPermit = VoiceDictationV2PermitOutcome.Refused(VoiceDictationV2PermitFailure.Failed(code = "voice_dictation_network_error")),
+                wsPermitDelayMs = 2_000L,
+            )
+        // Fresh when the dictation starts (so audio is retained), stale by the time the permit fails.
+        advanceTimeBy(VOICE_DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS - 1_000L)
+        h.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        advanceTimeBy(2_001L)
+        runCurrent()
+        assertEquals(VoiceDictationV2Phase.Idle, h.controller.state.value.phase)
+        assertIs<VoiceDictationV2Error.PermitRefused>(h.controller.state.value.error)
+        h.controller.stop()
+        runCurrent()
+        assertTrue(h.uploads.isEmpty())
+        assertEquals(0, h.permitApi.httpPermitCalls)
+        assertEquals(VoiceDictationTransport.Ws, h.summaries.single().transport)
+    }
+
+    // Item 3: flag off (or not known recently) means no copy of the audio and no second encoder.
+    @Test
+    fun noRetentionUnlessTheGateIsRecentlyKnownOn() = runTest {
+        val refused = VoiceDictationV2PermitOutcome.Refused(VoiceDictationV2PermitFailure.Failed(code = "voice_dictation_network_error"))
+        val off = FakeOpusEncoderFactory()
+        val gateOff = VoiceDictationHttpFallbackGateCache().apply { record("srv-1", httpFallback = false, opusAllowed = true, nowMs = 0L) }
+        val hOff = Harness(this, gateCache = gateOff, wsPermit = refused, encoderFactory = off)
+        hOff.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        hOff.recorder.emitChunk(ByteArray(3_200))
+        runCurrent()
+        assertEquals(0, off.created)
+        assertEquals(0, off.encoded)
+        assertTrue(hOff.uploads.isEmpty())
+
+        // Same with a value that was on but is older than 10 minutes.
+        val stale = FakeOpusEncoderFactory()
+        val gateStale = VoiceDictationHttpFallbackGateCache().apply { record("srv-1", httpFallback = true, opusAllowed = true, nowMs = 0L) }
+        advanceTimeBy(VOICE_DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS + 1L)
+        val hStale = Harness(this, gateCache = gateStale, wsPermit = refused, encoderFactory = stale)
+        hStale.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        hStale.recorder.emitChunk(ByteArray(3_200))
+        runCurrent()
+        assertEquals(0, stale.created)
+        assertTrue(hStale.uploads.isEmpty())
+
+        // Recently known on: retained (Opus) and uploaded.
+        val on = FakeOpusEncoderFactory()
+        val gateOn =
+            VoiceDictationHttpFallbackGateCache().apply {
+                record("srv-1", httpFallback = true, opusAllowed = true, nowMs = testScheduler.currentTime)
+            }
+        val hOn = Harness(this, gateCache = gateOn, wsPermit = refused, httpPermit = OPUS_HTTP_PERMIT, encoderFactory = on)
+        hOn.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        hOn.recorder.emitChunk(ByteArray(3_200))
+        runCurrent()
+        assertEquals(1, on.created)
+        hOn.controller.stop()
+        runCurrent()
+        assertEquals(VOICE_DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES, hOn.uploads.single().contentType)
+    }
+
+    @Test
+    fun aWebSocketSessionWithTheFlagOffLeavesTheRetentionOff() = runTest {
+        // The first session of a server with nothing remembered: no copy, old failure path.
+        val h = Harness(this, gateCache = VoiceDictationHttpFallbackGateCache())
+        h.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        runCurrent()
+        h.recorder.emitChunk(ByteArray(1_600))
+        h.ws.closeFromServer()
+        runCurrent()
+        assertIs<VoiceDictationV2Error.ConnectionLost>(h.controller.state.value.error)
+        assertTrue(h.uploads.isEmpty())
+        // Its permit said `httpFallback: true`, so the next session retains and can fall back.
+        assertTrue(h.gateCache.lastKnown("srv-1", testScheduler.currentTime))
+        h.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        runCurrent()
+        h.recorder.emitChunk(ByteArray(1_600))
+        h.ws.closeFromServer()
+        runCurrent()
+        h.controller.stop()
+        runCurrent()
+        assertEquals("mid_stream_drop", h.uploads.single().headers[VOICE_DICTATION_HTTP_HEADER_FALLBACK_REASON])
+    }
+
+    // Item 4: the Opus retention queue never grows past its bound.
+    @Test
+    fun opusRetentionStopsWhenTheEncoderFallsBehind() = runTest {
+        val refused = VoiceDictationV2PermitOutcome.Refused(VoiceDictationV2PermitFailure.Failed(code = "voice_dictation_network_error"))
+        val encoder = FakeOpusEncoderFactory()
+        val gate = VoiceDictationHttpFallbackGateCache().apply { record("srv-1", httpFallback = true, opusAllowed = true, nowMs = 0L) }
+        val h = Harness(this, gateCache = gate, wsPermit = refused, encoderFactory = encoder)
+        h.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        assertEquals(VoiceDictationV2Phase.Listening, h.controller.state.value.phase)
+        // The encoder gets no chance to run between these chunks: past the bound, retention stops.
+        repeat(VOICE_DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS + 8) { h.recorder.emitChunk(ByteArray(320) { 5 }) }
+        runCurrent()
+        assertTrue(encoder.encoded <= VOICE_DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS + 1)
+        h.controller.stop()
+        runCurrent()
+        assertTrue(h.uploads.isEmpty())
+        assertIs<VoiceDictationV2Error.ConnectionLost>(h.controller.state.value.error)
+
+        // Within the bound (the encoder keeps up), the same amount of audio is uploaded.
+        val encoder2 = FakeOpusEncoderFactory()
+        val gate2 = VoiceDictationHttpFallbackGateCache().apply { record("srv-1", httpFallback = true, opusAllowed = true, nowMs = testScheduler.currentTime) }
+        val h2 = Harness(this, gateCache = gate2, wsPermit = refused, httpPermit = OPUS_HTTP_PERMIT, encoderFactory = encoder2)
+        h2.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        repeat(VOICE_DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS + 8) {
+            h2.recorder.emitChunk(ByteArray(320) { 5 })
+            runCurrent()
+        }
+        h2.controller.stop()
+        runCurrent()
+        val upload = h2.uploads.single()
+        assertEquals(VOICE_DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES, upload.contentType)
+        assertEquals((VOICE_DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS + 8) * 5, upload.bodySize)
+    }
+
+    // Item 2: a later dictation neither cancels a running fallback upload nor hides it.
+    @Test
+    fun aLaterDictationNeverSupersedesAPendingFallbackUpload() = runTest {
+        val h = Harness(this)
+        h.controller.start(serverId = "srv-1", baseText = "Note: ", onComposerUpdate = { h.composer = it.composerText })
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        h.ws.pushText("""{"deck":"text","text":"half","stable_len":4}""")
+        runCurrent()
+        h.ws.closeFromServer()
+        runCurrent()
+        h.recorder.emitChunk(ByteArray(1_600))
+        h.controller.stop()
+        runCurrent()
+        assertEquals(1, h.uploads.size)
+        assertEquals("Note: half", h.composer)
+
+        // Dictation B starts and ends while A's upload is still running.
+        h.controller.start(serverId = "srv-1", baseText = "Note: half", onComposerUpdate = { h.composer = it.composerText })
+        runCurrent()
+        assertTrue(h.controller.state.value.fallbackUploading)
+        h.ws.pushText("""{"deck":"ready"}""")
+        h.ws.pushText("""{"deck":"text","text":"more","stable_len":4}""")
+        runCurrent()
+        assertEquals("Note: half more", h.composer)
+        // The composer echoes B's write: not a user edit for A.
+        h.controller.onUserEditedComposer("Note: half more")
+        h.controller.stop()
+        runCurrent()
+        assertTrue(h.controller.state.value.fallbackUploading)
+        assertEquals(1, h.uploads.size)
+
+        // A's answer replaces only A's half draft.
+        h.answer(200, """{"text":"whole utterance","duration_ms":900,"refined":true,"session_id":"http-1"}""")
+        runCurrent()
+        assertEquals("Note: whole utterance more", h.composer)
+        assertFalse(h.controller.state.value.fallbackUploading)
+        val fallbackSummary = h.summaries.single { it.transport == VoiceDictationTransport.HttpFallback }
+        assertEquals(VoiceDictationFallbackResult.Ok, fallbackSummary.fallbackResult)
+        assertEquals(VoiceDictationFallbackAttempt.Auto, fallbackSummary.fallbackAttempt)
+    }
+
+    @Test
+    fun aLaterDictationKeepsTheRetryEntryOfAnEarlierOne() = runTest {
+        val h = Harness(this)
+        h.controller.start(serverId = "srv-1", onComposerUpdate = { h.composer = it.composerText })
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        runCurrent()
+        h.ws.closeFromServer()
+        runCurrent()
+        h.recorder.emitChunk(ByteArray(1_600))
+        h.controller.stop()
+        runCurrent()
+        h.answer(502, """{"error":{"code":"E_UPSTREAM","message":"x"}}""")
+        runCurrent()
+        val retry = assertNotNull(h.controller.state.value.fallbackRetry)
+
+        h.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        assertEquals(retry, h.controller.state.value.fallbackRetry)
+        h.controller.retryFallbackTranscription()
+        runCurrent()
+        assertEquals("manual_retry", h.uploads.last().headers[VOICE_DICTATION_HTTP_HEADER_FALLBACK_REASON])
+
+        // Switching conversation releases it.
+        h.controller.onOwnerChanged(serverId = "srv-1", channelId = "other")
+        assertNull(h.controller.state.value.fallbackRetry)
+        assertFalse(h.controller.state.value.fallbackUploading)
     }
 
     // ---------------------------------------------------------------------
@@ -546,11 +863,21 @@ class VoiceDictationHttpFallbackTest {
     private class Harness(
         scope: TestScope,
         httpFallbackPolicy: Boolean = true,
-        val gateCache: VoiceDictationHttpFallbackGateCache = VoiceDictationHttpFallbackGateCache(),
+        /** `null`: a cache that saw this server's permit (with [httpFallbackPolicy]) just now. */
+        gateCache: VoiceDictationHttpFallbackGateCache? = null,
         wsPermit: VoiceDictationV2PermitOutcome? = null,
         httpPermit: VoiceDictationV2PermitOutcome? = null,
+        wsPermitDelayMs: Long = 0L,
+        encoderFactory: VoiceDictationAudioEncoderFactory? = null,
     ) {
-        val ws = FakeWebSocketSession()
+        val gateCache: VoiceDictationHttpFallbackGateCache =
+            gateCache ?: VoiceDictationHttpFallbackGateCache().apply {
+                record("srv-1", httpFallback = httpFallbackPolicy, opusAllowed = false, nowMs = scope.testScheduler.currentTime)
+            }
+        val sockets = mutableListOf<FakeWebSocketSession>()
+
+        /** The most recent dictation's WebSocket. */
+        val ws: FakeWebSocketSession get() = sockets.last()
         val recorder = FakeRecorder()
         val uploads = mutableListOf<RecordedUpload>()
         val summaries = mutableListOf<VoiceDictationSessionSummary>()
@@ -559,18 +886,19 @@ class VoiceDictationHttpFallbackTest {
             FakePermitApi(
                 wsOutcome = wsPermit ?: permitOutcome("wss://live.holt.botiverse.build/v1/stream", httpFallbackPolicy, sessionId = "ws-session-1"),
                 httpOutcome = httpPermit ?: permitOutcome("https://live.holt.botiverse.build/v1/dictate", httpFallback = true, sessionId = null, permit = "hv2.http.permit"),
+                wsDelayMs = wsPermitDelayMs,
             )
         val controller =
             VoiceDictationV2Controller(
                 permitApi = permitApi,
-                streamConnector = VoiceDictationV2StreamClient { _, _ -> ws },
+                streamConnector = VoiceDictationV2StreamClient { _, _ -> FakeWebSocketSession().also { sockets += it } },
                 scope = scope.backgroundScope,
                 audioRecorderProvider = { recorder },
                 stopPostRollMs = 0L,
                 nowMillis = { scope.testScheduler.currentTime },
                 onSessionTelemetry = { _, s -> summaries += s },
                 onDiagnosticLog = { _, _ -> },
-                audioEncoderFactoryProvider = { null },
+                audioEncoderFactoryProvider = { encoderFactory },
                 encoderDispatcher = null,
                 httpUploader =
                     VoiceDictationHttpUploader { url, permit, request ->
@@ -586,7 +914,7 @@ class VoiceDictationHttpFallbackTest {
                             )
                         answer.await()
                     },
-                httpFallbackGateCache = gateCache,
+                httpFallbackGateCache = this.gateCache,
             )
 
         fun answer(status: Int, body: String) {
@@ -597,6 +925,7 @@ class VoiceDictationHttpFallbackTest {
     private class FakePermitApi(
         val wsOutcome: VoiceDictationV2PermitOutcome,
         val httpOutcome: VoiceDictationV2PermitOutcome,
+        val wsDelayMs: Long = 0L,
     ) : VoiceDictationV2PermitApi {
         var httpPermitCalls = 0
 
@@ -604,7 +933,10 @@ class VoiceDictationHttpFallbackTest {
             serverId: String,
             language: String?,
             channelId: String?,
-        ): VoiceDictationV2PermitOutcome = wsOutcome
+        ): VoiceDictationV2PermitOutcome {
+            if (wsDelayMs > 0L) delay(wsDelayMs)
+            return wsOutcome
+        }
 
         override suspend fun requestHttpFallbackPermit(
             serverId: String,
@@ -638,6 +970,29 @@ class VoiceDictationHttpFallbackTest {
         }
     }
 
+    /** Opus stand-in: one 3-byte packet per PCM chunk. */
+    private class FakeOpusEncoderFactory : VoiceDictationAudioEncoderFactory {
+        var created = 0
+        var encoded = 0
+
+        override fun createOpusEncoder(inputSampleRateHz: Int): VoiceDictationAudioEncoder {
+            created += 1
+            return object : VoiceDictationAudioEncoder {
+                override val codec: VoiceDictationAudioCodec = VoiceDictationAudioCodec.Opus
+                override val wireSampleRateHz: Int = 16_000
+
+                override fun encode(pcm16LeMono: ByteArray): List<ByteArray> {
+                    encoded += 1
+                    return listOf(byteArrayOf(1, 2, 3))
+                }
+
+                override fun flush(): List<ByteArray> = emptyList()
+
+                override fun release() = Unit
+            }
+        }
+    }
+
     private class FakeWebSocketSession : RaftWebSocketSession {
         private val toClient = Channel<RaftWebSocketFrame>(Channel.UNLIMITED)
         override val incoming: ReceiveChannel<RaftWebSocketFrame> = toClient
@@ -662,11 +1017,21 @@ class VoiceDictationHttpFallbackTest {
     }
 
     private companion object {
+        val OPUS_HTTP_PERMIT: VoiceDictationV2PermitOutcome =
+            permitOutcome(
+                "https://live.holt.botiverse.build/v1/dictate",
+                httpFallback = true,
+                sessionId = null,
+                permit = "hv2.http.permit",
+                opusAllowed = true,
+            )
+
         fun permitOutcome(
             url: String,
             httpFallback: Boolean,
             sessionId: String?,
             permit: String = "hv2.ws.permit",
+            opusAllowed: Boolean = false,
         ): VoiceDictationV2PermitOutcome =
             VoiceDictationV2PermitOutcome.Issued(
                 permit =
@@ -684,7 +1049,17 @@ class VoiceDictationHttpFallbackTest {
                                 resetsAtIso = "2026-11-27T00:00:00.000Z",
                             ),
                         sessionId = sessionId,
-                        clientPolicy = ResolvedVoiceDictationClientPolicy(stopPostRollMs = 0L, httpFallback = httpFallback),
+                        clientPolicy =
+                            ResolvedVoiceDictationClientPolicy(
+                                stopPostRollMs = 0L,
+                                httpFallback = httpFallback,
+                                audioCodecs =
+                                    if (opusAllowed) {
+                                        listOf(VoiceDictationAudioCodec.Pcm16, VoiceDictationAudioCodec.Opus)
+                                    } else {
+                                        listOf(VoiceDictationAudioCodec.Pcm16)
+                                    },
+                            ),
                     ),
             )
     }

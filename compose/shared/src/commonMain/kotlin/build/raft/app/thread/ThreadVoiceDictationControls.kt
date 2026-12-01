@@ -277,9 +277,12 @@ private val sharedVoiceDictationHttpClient by lazy { createRaftRealtimeHttpClien
 private val SharedVoiceDictationCodecCapabilityProbe: VoiceDictationCodecCapabilityProbe =
     KtorVoiceDictationCodecCapabilityProbe(httpClientProvider = { sharedVoiceDictationHttpClient })
 
+/** No OkHttp connection-failure retry: the `mode: "http"` permit is single-use, so a POST is never re-sent. */
+private val sharedVoiceDictationUploadHttpClient by lazy { createRaftRealtimeHttpClient(retryOnConnectionFailure = false) }
+
 /** Process-scoped whole-utterance `POST /v1/dictate` uploader for the weak-network fallback (#wg-live:#42). */
 private val SharedVoiceDictationHttpUploader: VoiceDictationHttpUploader =
-    KtorVoiceDictationHttpUploader(httpClientProvider = { sharedVoiceDictationHttpClient })
+    KtorVoiceDictationHttpUploader(httpClientProvider = { sharedVoiceDictationUploadHttpClient })
 
 /** Lazy process-scoped WebSocket connector so no HttpClient is allocated until dictation starts. */
 private object SharedVoiceDictationStreamConnector : VoiceDictationV2StreamConnector {
