@@ -55,6 +55,8 @@ import build.raft.app.data.AgentSubagentStopStore
 import build.raft.app.data.AgentTurnStopStore
 import build.raft.app.data.AgentWorkerTimelineIntent
 import build.raft.app.data.AgentWorkerTimelineStore
+import build.raft.app.data.AgentScreenIntent
+import build.raft.app.data.AgentScreenStore
 import build.raft.app.data.AgentWorkersIntent
 import build.raft.app.data.AgentWorkersStore
 import build.raft.app.data.RaftAgentControlsApi
@@ -525,8 +527,20 @@ internal fun MemberDetailPageContent(
                 )
             }
         }
+    val agentScreenStore =
+        remember(provider, routeScope) {
+            provider.agentControlsApi?.let { api ->
+                AgentScreenStore(
+                    getScreen = api::getAgentScreen,
+                    scope = routeScope,
+                )
+            }
+        }
     LaunchedEffect(agentWorkersStore, pageVisible) {
         agentWorkersStore?.dispatch(AgentWorkersIntent.SetPageVisible(pageVisible))
+    }
+    LaunchedEffect(agentScreenStore, pageVisible) {
+        agentScreenStore?.dispatch(AgentScreenIntent.SetHostVisible(pageVisible))
     }
     val agentMigrationStore =
         remember(provider, routeScope) {
@@ -1342,6 +1356,24 @@ internal fun MemberDetailPageContent(
                             agentWorkerTimelineStore?.dispatch(AgentWorkerTimelineIntent.Close)
                         }
                     }
+                    val bottegaRuntimeEnabled =
+                        remember(provider.serverFeatureFlags, current.server.id, serverFeatureFlagRevision) {
+                            provider.serverFeatureFlags?.isBottegaRuntimeEnabled(current.server.id) == true
+                        }
+                    val screenViewEnabled =
+                        bottegaRuntimeEnabled &&
+                            current.accessMode.allowsPrivateAgentSurfaces &&
+                            !member.isExternal &&
+                            selectedAgentDetail.summary?.runtime?.trim()?.equals("bottega", ignoreCase = true) == true
+                    LaunchedEffect(agentScreenStore, current.server.id, member.id, screenViewEnabled) {
+                        agentScreenStore?.dispatch(
+                            AgentScreenIntent.Bind(
+                                serverId = current.server.id.value,
+                                agentId = member.id,
+                                enabled = screenViewEnabled,
+                            ),
+                        )
+                    }
                     MembersDetailContent(
                         member = member,
                         currentUserId = current.currentUserId,
@@ -1392,6 +1424,7 @@ internal fun MemberDetailPageContent(
                             subagentStopStore = agentSubagentStopStore,
                             workersStore = if (workersPanelEnabled) agentWorkersStore else null,
                             workerTimelineStore = if (workersPanelEnabled) agentWorkerTimelineStore else null,
+                            screenStore = if (screenViewEnabled) agentScreenStore else null,
                             migration =
                                 agentMigrationStore?.let { store ->
                                     val flags = provider.serverFeatureFlags
