@@ -19,15 +19,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.ComposeUIViewController
+import kotlinx.coroutines.delay
 import platform.UIKit.UIPasteboard
 import platform.UIKit.UIViewController
 
@@ -43,11 +46,22 @@ fun raftComposerPasteProbeViewController(composerClipboard: Boolean, reportsFocu
         val owner = remember { Any() }
         val clipboard = if (composerClipboard) rememberThreadComposerClipboard() else LocalClipboard.current
         DisposableEffect(owner) {
-            onDispose { ThreadComposerImagePasteRequests.editorFocusChanged(owner, false) }
+            onDispose {
+                ThreadComposerImagePasteRequests.editorFocusChanged(owner, false)
+                // The next case's probe starts from nothing (no menu shown on a gone field), unless
+                // it is already up: the old probe may be disposed after the new one composed.
+                if (RaftComposerPasteProbe.owner === owner) {
+                    RaftComposerPasteProbe.owner = null
+                    RaftComposerPasteProbe.toolbar = null
+                    RaftComposerPasteProbe.fieldBounds = null
+                    RaftComposerPasteProbe.fieldFocused = false
+                }
+            }
         }
         val toolbar = LocalTextToolbar.current
         val fieldState = rememberTextFieldState(initialText)
         SideEffect {
+            RaftComposerPasteProbe.owner = owner
             RaftComposerPasteProbe.toolbar = toolbar
             RaftComposerPasteProbe.fieldHasText = { fieldState.text.isNotEmpty() }
         }
@@ -62,17 +76,34 @@ fun raftComposerPasteProbeViewController(composerClipboard: Boolean, reportsFocu
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp)
-                        .onGloballyPositioned { RaftComposerPasteProbe.fieldBounds = it.boundsInRoot() }
+                        .onGloballyPositioned { if (RaftComposerPasteProbe.owner === owner) RaftComposerPasteProbe.fieldBounds = it.boundsInRoot() }
                         .focusRequester(focusRequester)
+                        .onFocusChanged { if (RaftComposerPasteProbe.owner === owner) RaftComposerPasteProbe.fieldFocused = it.isFocused }
                         .then(if (reportsFocus) Modifier.threadComposerImagePasteFocus(owner) else Modifier),
                 )
             }
         }
-        LaunchedEffect(Unit) { focusRequester.requestFocus() }
+        val focusManager = LocalFocusManager.current
+        val firstFocus = remember { RaftComposerPasteProbe.refocusRequests }
+        val refocuses = RaftComposerPasteProbe.refocusRequests
+        LaunchedEffect(refocuses) {
+            if (refocuses != firstFocus) {
+                // UIKit dropped the editor as first responder while Compose still has the field
+                // focused, so requestFocus alone changes nothing: take the focus off and give it
+                // back, as a user's second tap would, and Compose starts a new input session.
+                focusManager.clearFocus(force = true)
+                delay(100)
+            }
+            focusRequester.requestFocus()
+        }
     }
 
 private object RaftComposerPasteProbe {
     var inputRestarts by mutableIntStateOf(0)
+    var refocusRequests by mutableIntStateOf(0)
+    var fieldFocused = false
+    /** The probe on screen now (the latest composed). */
+    var owner: Any? = null
     var toolbar: TextToolbar? = null
     var fieldBounds: Rect? = null
     var fieldHasText: () -> Boolean = { false }
@@ -109,3 +140,16 @@ fun raftComposerPasteProbeImagePasteCount(): Int = ThreadComposerImagePasteReque
 fun raftComposerPasteProbeRestartInputSession() {
     RaftComposerPasteProbe.inputRestarts++
 }
+
+/**
+ * Takes the probe field's focus off and gives it back (a new input session and a new focus report
+ * to the host). For a case whose window is key but has no first responder while Compose still has
+ * the field focused: on a loaded CI simulator the keyboard service's connection drops and UIKit
+ * resigns the editor view, and nothing asks for the focus again.
+ */
+fun raftComposerPasteProbeRefocus() {
+    RaftComposerPasteProbe.refocusRequests++
+}
+
+/** Whether Compose has the probe field focused (whatever UIKit's first responder is). */
+fun raftComposerPasteProbeFieldFocused(): Boolean = RaftComposerPasteProbe.fieldFocused
