@@ -65,6 +65,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.designsystem.tokens.RaftUiDimensionTokens
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.TextUnit
+import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.app.EmptyRaftAgentStatusResolver
 import build.raft.app.members.EmptyRaftMemberAvatarResolver
 import build.raft.app.members.EmptyRaftMemberModelLabelResolver
@@ -270,6 +272,16 @@ internal val ThreadTimelineStart: Dp =
         RaftUiDimensionTokens.Compact.timelineRowInset
 
 /**
+ * The line of a notice in the timeline (web `TIMELINE_NOTICE_LINE_HEIGHT`, raft-ui
+ * `--text-mono-meta--line-height`): 18 under a mouse, 16 by touch, a wide window's too (the App's
+ * wide type is the mouse's, 18), so the notice row is as tall as the web's.
+ */
+@Composable
+private fun threadTimelineNoticeLineHeight(): TextUnit =
+    (if (RaftTheme.pointerInput == RaftPointerInput.Fine) RaftUiDimensionTokens.Fine else RaftUiDimensionTokens.Wide)
+        .textMonoMetaLineHeight.value.sp
+
+/**
  * [timelineNotice]: the notice is a row of the timeline under a rule (a task conversation's head):
  * web `TIMELINE_NOTICE_ROW`, a row's lead (`timeline-lead`, 12) above its line and the row inset
  * (`timeline-row`, 4) below, instead of 8 on either side.
@@ -336,9 +348,10 @@ internal fun ThreadHistoryStatusRow(
             } else {
                 // Web HistoryTopState: the boundary ("Beginning of messages") and the notice in its
                 // place are `font-mono text-mono-meta text-foreground-hint`, centred.
+                val monoMeta = RaftTheme.typography.monoMeta
                 Text(
                     text = spec.label.localized(),
-                    style = RaftTheme.typography.monoMeta,
+                    style = if (timelineNotice) monoMeta.copy(lineHeight = threadTimelineNoticeLineHeight()) else monoMeta,
                     color = RaftTheme.colors.foregroundHint,
                     textAlign = TextAlign.Center
                 )
