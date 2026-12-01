@@ -551,7 +551,10 @@ class SettingsAccountLoginSecurityStoreTest {
         store.dispatch(SharedAccountLoginSecurityIntent.ConfirmDeletePasskey)
         runCurrent()
 
-        assertEquals(listOf(Triple("pk-1", null, false), Triple("pk-2", null, true)), removed)
+        assertEquals(
+            listOf<Triple<String, SecondFactorStepUpAnswer?, Boolean>>(Triple("pk-1", null, false), Triple("pk-2", null, true)),
+            removed,
+        )
         // A reopened dialog starts unticked again.
         store.dispatch(SharedAccountLoginSecurityIntent.OpenDeletePasskey(passkeyOne))
         assertFalse(assertIs<LoginSecurityDialog.DeletePasskeyConfirm>(store.state.value.dialog).signOutAll)
@@ -585,7 +588,7 @@ class SettingsAccountLoginSecurityStoreTest {
         runCurrent()
 
         assertEquals(
-            listOf(Triple("pk-1", null, true), Triple<String, SecondFactorStepUpAnswer?, Boolean>("pk-1", SecondFactorStepUpAnswer.AuthenticatorCode("654321"), true)),
+            listOf<Triple<String, SecondFactorStepUpAnswer?, Boolean>>(Triple("pk-1", null, true), Triple("pk-1", SecondFactorStepUpAnswer.AuthenticatorCode("654321"), true)),
             removed,
         )
         val back = assertIs<LoginSecurityDialog.DeletePasskeyConfirm>(store.state.value.dialog)
