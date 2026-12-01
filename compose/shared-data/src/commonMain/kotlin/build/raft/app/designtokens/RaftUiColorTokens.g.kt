@@ -2,10 +2,10 @@
 // Regenerate: python3 tools/design-tokens/gen_tokens.py
 // Sources (tools/design-tokens/manifest.json):
 //   npm:tailwindcss@4.3.3/theme.css sha256=443d7af364200f8e
-//   npm:@botiverse/raft-ui@0.107.5/dist/styles.css sha256=59697ef21d90c816
-//   npm:@botiverse/raft-ui@0.107.5/dist/foundation.css sha256=83ce264d4797946f
-//   npm:@botiverse/raft-ui@0.107.5/dist/themes.css sha256=d676bb4b3ad783cf
-//   botiverse/slock@9761936475b5f8cf4b6b8aafaf420a9ef1f54d7e:packages/web/src/index.css sha256=73f5f7bf21e71681
+//   npm:@botiverse/raft-ui@0.109.2/dist/styles.css sha256=257c451c331f8e5c
+//   npm:@botiverse/raft-ui@0.109.2/dist/foundation.css sha256=83ce264d4797946f
+//   npm:@botiverse/raft-ui@0.109.2/dist/themes.css sha256=d676bb4b3ad783cf
+//   botiverse/slock@fce0dd4ae7ff5fe6ac8a0fb3a25c09c8c0180a5a:packages/web/src/index.css sha256=7484ddc2839ca1e8
 
 package build.raft.app.designtokens
 
