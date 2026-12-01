@@ -5,6 +5,7 @@ import build.raft.app.data.TranslationModePreference
 import build.raft.app.data.isAttachmentsOnlyPlaceholder
 import build.raft.app.data.messageTextBesideAttachments
 import build.raft.app.data.parseMessageQuoteSegments
+import build.raft.app.markdown.markdownToPreviewText
 import build.raft.app.network.sync.ReplyPreview
 import build.raft.app.network.sync.ThreadRepliesReadModel
 import build.raft.app.network.sync.applyReplyUpdate
@@ -123,8 +124,8 @@ class AttachmentsOnlyPlaceholderTest {
         assertEquals("", threadInlineReplyPreviewText("[2 个附件]", attachmentCount = 2))
         assertEquals("", threadInlineReplyPreviewText("> first\n> msg=54a733de\n\n[1 attachment]", attachmentCount = 1))
         assertEquals("test", threadInlineReplyPreviewText("test", attachmentCount = 1))
-        // Older server: no count, the content shows as before.
-        assertEquals("[1 attachment]", threadInlineReplyPreviewText("[1 attachment]"))
+        // Older server: no count, the content reads as before (the one-line Markdown flattening).
+        assertEquals(markdownToPreviewText("[1 attachment]"), threadInlineReplyPreviewText("[1 attachment]"))
 
         assertEquals("1 个附件", threadInlineReplyContentLine(text = "", attachmentsLabel = "1 个附件"))
         assertEquals("test · 1 个附件", threadInlineReplyContentLine(text = "test", attachmentsLabel = "1 个附件"))
