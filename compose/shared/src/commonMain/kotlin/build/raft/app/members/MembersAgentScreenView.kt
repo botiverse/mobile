@@ -77,7 +77,7 @@ import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
-import build.raft.designsystem.tokens.RaftUiColorTokens
+import build.raft.designsystem.tokens.RaftUiPalette
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
@@ -105,22 +105,22 @@ internal object AgentScreenTestTags {
 
 private val AgentScreenPaletteHues: List<Color> =
     listOf(
-        RaftUiColorTokens.paletteCyan500,
-        RaftUiColorTokens.paletteLavender500,
-        RaftUiColorTokens.paletteOrange500,
-        RaftUiColorTokens.paletteLime500,
-        RaftUiColorTokens.palettePink500,
-        RaftUiColorTokens.paletteYellow500,
-        RaftUiColorTokens.paletteRed500,
-        RaftUiColorTokens.paletteStone500,
+        RaftUiPalette.paletteCyan500,
+        RaftUiPalette.paletteLavender500,
+        RaftUiPalette.paletteOrange500,
+        RaftUiPalette.paletteLime500,
+        RaftUiPalette.palettePink500,
+        RaftUiPalette.paletteYellow500,
+        RaftUiPalette.paletteRed500,
+        RaftUiPalette.paletteStone500,
     )
 
 private val AgentScreenKnownAppHues: Map<String, Color> =
     mapOf(
-        "raft" to RaftUiColorTokens.paletteCyan500,
-        "notes" to RaftUiColorTokens.paletteLavender500,
-        "editor" to RaftUiColorTokens.paletteOrange500,
-        "terminal" to RaftUiColorTokens.paletteLime500,
+        "raft" to RaftUiPalette.paletteCyan500,
+        "notes" to RaftUiPalette.paletteLavender500,
+        "editor" to RaftUiPalette.paletteOrange500,
+        "terminal" to RaftUiPalette.paletteLime500,
     )
 
 /**
