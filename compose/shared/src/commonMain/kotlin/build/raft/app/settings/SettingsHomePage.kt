@@ -1901,7 +1901,8 @@ private fun RaftAppShellReadyContent(
             setupAdmissionState = setupAdmissionHost?.state,
             serverSetupGateEnabled = serverSetupGateOn,
             readyServerId = homePreviewServerId,
-            state = homeState
+            state = homeState,
+            requireDurableCache = false
         )
     val adaptiveRoomLeaseRegistry =
         remember(sharedStores, storeScope) { sharedStores.realtimeRoomLeaseRegistry(storeScope) }
@@ -2460,6 +2461,10 @@ private fun RaftAppShellReadyContent(
     val latestAuthoritativeHomeStartAllowedState = rememberUpdatedState(authoritativeHomeStartAllowed)
     val latestAuthoritativeHomeStartAllowed by latestAuthoritativeHomeStartAllowedState
     val latestCachedRestoreUsable by rememberUpdatedState(cachedRestoreUsable)
+    // Hands 6134cf15: a Home tap made while neither gate allows opening is kept (newest wins) and
+    // opened as soon as one does, instead of being dropped without any feedback.
+    val deferredHomeOpenState = remember { mutableStateOf<DeferredHomeConversationOpen?>(null) }
+    val homeOpenDeferredMessage = stringResource(Res.string.auth_state_opening_server)
     AppShellHomeServerSwitchEffect(
         pendingHomeServerSwitchIdState = pendingHomeServerSwitchIdState,
         observedHomeServerSwitchIdState = observedHomeServerSwitchIdState,
@@ -2976,10 +2981,26 @@ private fun RaftAppShellReadyContent(
                 cachedRestoreUsable = latestCachedRestoreUsable
             )
         ) {
+            if (adaptiveDefaultLanding) {
+                bridge.logWarn(
+                    "home_open_conversation_drop reason=home_authority_pending " +
+                        "threadId=${conversation.threadId.value} source=$source"
+                )
+                return
+            }
             bridge.logWarn(
-                "home_open_conversation_drop reason=home_authority_pending " +
+                "home_open_conversation_deferred reason=home_authority_pending " +
                     "threadId=${conversation.threadId.value} source=$source"
             )
+            if (deferredHomeOpenState.value == null) bridge.toast(homeOpenDeferredMessage)
+            deferredHomeOpenState.value =
+                DeferredHomeConversationOpen(
+                    conversation = conversation,
+                    source = source,
+                    anchorMessageId = anchorMessageId,
+                    originFallback = originFallback,
+                    requestedAt = TimeSource.Monotonic.markNow(),
+                )
             return
         }
         if (!latestAuthoritativeHomeStartAllowed) {
@@ -3048,6 +3069,35 @@ private fun RaftAppShellReadyContent(
         }
         foregroundBannerStore.topPageFocus.clearPending()
         pager.openStandaloneThreadLaunchPayload(launchPayload, navigationStoreScope)
+    }
+
+    val homeConversationOpenAllowedNow =
+        appShellHomeConversationOpenAllowed(
+            authoritativeHomeStartAllowed = authoritativeHomeStartAllowed,
+            cachedRestoreUsable = cachedRestoreUsable
+        )
+    LaunchedEffect(homeConversationOpenAllowedNow, deferredHomeOpenState.value) {
+        val pending = deferredHomeOpenState.value ?: return@LaunchedEffect
+        if (!homeConversationOpenAllowedNow) return@LaunchedEffect
+        deferredHomeOpenState.value = null
+        val waitedMs = pending.requestedAt.elapsedNow().inWholeMilliseconds
+        if (!deferredHomeConversationOpenReplayable(waitedMs)) {
+            bridge.logWarn(
+                "home_open_conversation_drop reason=deferred_expired " +
+                    "threadId=${pending.conversation.threadId.value} source=${pending.source} waitedMs=$waitedMs"
+            )
+            return@LaunchedEffect
+        }
+        bridge.log(
+            "home_open_conversation_replay threadId=${pending.conversation.threadId.value} " +
+                "source=${pending.source} waitedMs=$waitedMs"
+        )
+        openHomeConversation(
+            conversation = pending.conversation,
+            source = pending.source,
+            anchorMessageId = pending.anchorMessageId,
+            originFallback = pending.originFallback,
+        )
     }
 
     fun openHomeMessageRequest(request: HomeMessageOpenRequest, source: String, fallbackAnchorMessageId: String? = null) {
