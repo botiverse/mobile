@@ -108,7 +108,8 @@ internal class ThreadVoiceDictationDictionarySnapshot internal constructor() {
 
 /**
  * Tracks the dictation end for this composer instance ([instanceKey]): when [host]'s controller
- * stops listening and has drained its last refined text, [readComposerText] is the snapshot.
+ * stops listening, has drained its last refined text and has no HTTP fallback upload running,
+ * [readComposerText] is the snapshot.
  */
 @Composable
 internal fun rememberThreadVoiceDictationDictionarySnapshot(
@@ -122,7 +123,8 @@ internal fun rememberThreadVoiceDictationDictionarySnapshot(
     LaunchedEffect(snapshot, controller) {
         controller ?: return@LaunchedEffect
         controller.state
-            .map { it.isActive || it.hasBackgroundDrain }
+            // A whole-utterance HTTP fallback (#6281) still has to land its text: not ended yet.
+            .map { it.isActive || it.hasBackgroundDrain || it.fallbackUploading }
             .distinctUntilChanged()
             .collect { busy -> snapshot.onDictationBusyChanged(busy, currentRead()) }
     }
