@@ -2,6 +2,8 @@
 type: improved
 area: settings
 platforms: [android, ios, desktop]
+pull_request: 6211
+rollout: full
 ---
 
 ## zh-CN

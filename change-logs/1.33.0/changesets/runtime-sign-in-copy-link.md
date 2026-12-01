@@ -2,6 +2,8 @@
 type: added
 area: computers
 platforms: [android, ios, desktop]
+pull_request: 6205
+rollout: full
 ---
 
 ## zh-CN

@@ -2,6 +2,8 @@
 type: improved
 area: thread
 platforms: [android, ios]
+pull_request: 6210
+rollout: full
 ---
 
 ## zh-CN

@@ -2,7 +2,8 @@
 type: fixed
 area: activity
 platforms: [android, ios, desktop]
-rollout: full
+pull_request: 6227
+rollout: flag:to_answer_list
 ---
 
 ## zh-CN
