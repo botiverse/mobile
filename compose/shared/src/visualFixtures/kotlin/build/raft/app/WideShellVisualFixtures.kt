@@ -40,6 +40,7 @@ import build.raft.app.data.TasksContent
 import build.raft.app.data.TasksPresentationState
 import build.raft.app.data.TasksUiState
 import build.raft.app.data.TasksViewMode
+import build.raft.app.data.TaskAmendResult
 import build.raft.app.data.TaskConversationDetailsState
 import build.raft.app.data.TaskConversationHeaderState
 import build.raft.app.data.parseSharedServerTasksPayload
@@ -362,6 +363,7 @@ private fun WideTaskHeadRoute(scrollState: TaskHeadScrollState) {
         onAssign = {},
         onOpenSource = null,
         onOpenEarlierDiscussion = null,
+        onAmend = { _, _ -> TaskAmendResult.Saved(wideOpenTask) },
         scrollState = scrollState,
         placement = TaskHeadPlacement.FirstRow,
         viewerUserId = owner.ID,

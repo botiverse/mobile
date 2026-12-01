@@ -35,6 +35,9 @@ import build.raft.app.model.TaskId
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
 import build.raft.app.resources.StringDesc
+import build.raft.designsystem.theme.RaftPointerInput
+import build.raft.designsystem.theme.RaftScale
+import build.raft.designsystem.theme.RaftTheme
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -267,6 +270,72 @@ class TaskHeadCompactUiTest {
             onNodeWithText("Compact task head").assertExists()
             onNodeWithTag(TaskHeadPullDownBackToTopTestTag, useUnmergedTree = true).assertDoesNotExist()
             onNodeWithContentDescription("Back to the top").assertDoesNotExist()
+        }
+
+    @Test
+    fun wideTouchTaskBarTitleStacksRefAboveTaskLabel() =
+        runRobolectricComposeUiTest {
+            setContent {
+                Host {
+                    RaftTheme(scale = RaftScale.Wide, pointerInput = RaftPointerInput.Touch) {
+                        TaskConversationBarTitle(
+                            chrome =
+                                TaskConversationHeaderChrome(
+                                    ref = "#design:#212",
+                                    taskNumber = 212,
+                                    status = TaskStatus.InProgress,
+                                    assigneeName = "Cindy",
+                                    assigneeKind = MemberKind.Agent,
+                                    summarized = false,
+                                    followed = true,
+                                    onToggleHeadFloat = {},
+                                    onViewInChannel = {},
+                                    onToggleFollow = {},
+                                ),
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+            val refBounds = onNodeWithText(":#212").getBoundsInRoot()
+            val labelBounds = onNodeWithText("Task #212").getBoundsInRoot()
+            assertTrue(
+                refBounds.top < labelBounds.top,
+                "wide touch task header stacks #design:#212 above Task #212 (ref=$refBounds, label=$labelBounds)",
+            )
+        }
+
+    @Test
+    fun wideFinePointerTaskBarTitleKeepsLabelAndRefInline() =
+        runRobolectricComposeUiTest {
+            setContent {
+                Host {
+                    RaftTheme(scale = RaftScale.Wide, pointerInput = RaftPointerInput.Fine) {
+                        TaskConversationBarTitle(
+                            chrome =
+                                TaskConversationHeaderChrome(
+                                    ref = "#design:#212",
+                                    taskNumber = 212,
+                                    status = TaskStatus.InProgress,
+                                    assigneeName = "Cindy",
+                                    assigneeKind = MemberKind.Agent,
+                                    summarized = false,
+                                    followed = true,
+                                    onToggleHeadFloat = {},
+                                    onViewInChannel = {},
+                                    onToggleFollow = {},
+                                ),
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+            val labelBounds = onNodeWithText("Task #212").getBoundsInRoot()
+            val refBounds = onNodeWithText(":#212").getBoundsInRoot()
+            assertTrue(
+                labelBounds.right <= refBounds.left,
+                "wide fine-pointer task header places Task #212 inline before #design:#212 (label=$labelBounds, ref=$refBounds)",
+            )
         }
 
     @Composable
