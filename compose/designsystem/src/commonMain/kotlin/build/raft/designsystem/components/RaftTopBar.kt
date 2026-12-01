@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
@@ -121,14 +122,42 @@ object RaftTopBarDefaults {
 }
 
 /**
- * What the theme decor needs to know of the bar's end, measured in the layout phase and read
- * only by the decor's draw (no recomposition): the trailing region's width (from the centre's
- * end to the bar's content end) and the width of the trailing content inside it.
+ * What the bar measures of its regions in the layout phase. The theme decor reads the trailing
+ * region's width (from the centre's end to the bar's content end) and the width of the trailing
+ * content inside it, only in its draw (no recomposition). The centre ([RaftSearchTrigger]) reads
+ * the room both side regions leave over ([centerGrowPx]) and grows into it.
  */
 @Stable
-private class RaftTopBarDecorRoom {
+internal class RaftTopBarDecorRoom {
     var trailingRegionPx by mutableIntStateOf(-1)
     var trailingContentPx by mutableIntStateOf(0)
+
+    /**
+     * The leading region's room its items leave over, reported by the [RaftWorkspaceStrip] that
+     * takes the rest of that region (the strip's width less the avatars it shows); -1 until one
+     * reports, and then the centre keeps its own width.
+     */
+    var leadingLeftOverPx by mutableIntStateOf(-1)
+
+    /** The growth the centre was laid out with when the regions' room was last measured. */
+    var appliedGrowPx: Int = 0
+
+    /**
+     * Web `useElasticSearch` (task #773): the field takes the room the two side regions leave
+     * over, both sides at once so it stays centred, up to [maxGrowPx] (raft-ui SearchTrigger's
+     * 520 less its own width). The room is measured with the growth already taken, so it is
+     * counted back from the base width and stays the same however often it is measured. Always
+     * even, so the field grows by whole pixels on each side.
+     */
+    fun centerGrowPx(maxGrowPx: Int, trailingPaddingPx: Int): Int {
+        val leading = leadingLeftOverPx
+        val region = trailingRegionPx
+        if (leading < 0 || region < 0 || maxGrowPx <= 0) return 0
+        val trailing = region - trailingPaddingPx - trailingContentPx
+        val taken = appliedGrowPx / 2
+        val room = (minOf(leading, trailing) + taken).coerceAtLeast(0)
+        return minOf(maxGrowPx - maxGrowPx % 2, 2 * room)
+    }
 
     /** The strip's end offset in [density] for an [artWidth] strip ([raftThemeDecorTopPlacement]). */
     fun placement(density: Density, endInset: Dp, artWidth: Dp): Dp? =
@@ -142,6 +171,9 @@ private class RaftTopBarDecorRoom {
             )
         }
 }
+
+/** The bar its content sits in: the search field grows into its room, the workspace strip reports it. */
+internal val LocalRaftTopBarRoom = staticCompositionLocalOf<RaftTopBarDecorRoom?> { null }
 
 /**
  * The trailing region: [content] end-aligned in a wrap-content row, so [room] learns how far the
@@ -236,6 +268,7 @@ fun RaftTopBar(
         CompositionLocalProvider(
             LocalRaftContentColor provides colors.foregroundOnFrame,
             LocalRaftTooltipPlacement provides RaftTooltipPlacement.Below,
+            LocalRaftTopBarRoom provides room,
         ) {
             if (centerLeading != null && center != null) {
                 RaftTopBarWithCenterLeading(

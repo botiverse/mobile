@@ -107,7 +107,7 @@ class SettingsAppearanceParityUiTest {
             onNodeWithText("Live agent activity").assertExists()
             onNodeWithText("Show agent model").assertExists()
             onNodeWithText("Show member descriptions").assertExists()
-            onNodeWithText("Hide empty Home sections").assertExists()
+            onNodeWithText("Hide empty sidebar sections").assertExists()
             onNodeWithText(
                 "Adjust rendered message text on this device, including headings, code blocks, inline code, and reference chips. Buttons, labels, and sidebar keep their fixed UI sizes.",
             ).assertDoesNotExist()
