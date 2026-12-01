@@ -139,6 +139,7 @@ class VoiceDictationOpusUploadTest {
     fun opusSessionAnnouncesCodecAndEncodesPreReadyAndLiveAudioIntoPackets() = runTest {
         val harness = Harness(backgroundScope, flagOn = true, health = healthOpus)
         harness.start()
+        runCurrent() // mic live before chunks arrive
         harness.recorder.emit(ByteArray(3_200) { 1 })
         harness.recorder.emit(ByteArray(3_200) { 2 })
         harness.permitApi.release()
@@ -183,6 +184,7 @@ class VoiceDictationOpusUploadTest {
     fun healthWithoutOpusUploadsPcmWithoutCodecKey() = runTest {
         val harness = Harness(backgroundScope, flagOn = true, health = healthPcmOnly)
         harness.start()
+        runCurrent() // mic live before chunks arrive
         harness.recorder.emit(ByteArray(3_200) { 5 })
         harness.permitApi.release()
         runCurrent()
@@ -208,6 +210,7 @@ class VoiceDictationOpusUploadTest {
     fun protocolErrorBeforeReadyRedialsOnceWithPcmAndRemembersTheHost() = runTest {
         val harness = Harness(backgroundScope, flagOn = true, health = healthOpus)
         harness.start()
+        runCurrent() // mic live before chunks arrive
         harness.recorder.emit(ByteArray(3_200) { 1 })
         harness.permitApi.release()
         runCurrent()

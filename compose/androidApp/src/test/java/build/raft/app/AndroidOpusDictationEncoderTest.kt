@@ -49,7 +49,7 @@ class AndroidOpusDictationEncoderTest {
         val port = FakePort(outputs = ArrayDeque())
         val encoder = AndroidOpusDictationEncoder(port = port, wireSampleRateHz = 16_000, maxEndOfStreamPolls = 3)
         assertTrue(encoder.encode(ByteArray(100) { 4 }).isEmpty())
-        assertTrue(port.inputs.isEmpty(), "no input until a whole frame is buffered")
+        assertTrue("no input until a whole frame is buffered", port.inputs.isEmpty())
 
         port.outputs += AndroidOpusCodecPort.Output(byteArrayOf(0x48, 9), isCodecConfig = false, isEndOfStream = false)
         port.outputs += AndroidOpusCodecPort.Output(ByteArray(0), isCodecConfig = false, isEndOfStream = true)
@@ -63,7 +63,7 @@ class AndroidOpusDictationEncoderTest {
         assertEquals(0, port.inputs[1].pcm.size)
         assertEquals(1, tail.size)
         assertArrayEquals(byteArrayOf(0x48, 9), tail.single())
-        assertTrue(encoder.flush().isEmpty(), "flush is one-shot")
+        assertTrue("flush is one-shot", encoder.flush().isEmpty())
 
         encoder.release()
         encoder.release()
