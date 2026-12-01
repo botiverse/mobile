@@ -202,8 +202,8 @@ object RaftMobileNavDefaults {
     const val ServerPopoverMaxHeightFraction: Float = 0.6f
 
     /**
-     * Relaxed server popover height cap when `tab_bar_places_v0` adds Recently used, the More
-     * grid, and in-popover Edit navigation bar mode on phone (`BottomBar` anchor; Kirby #415 §7).
+     * Relaxed server popover height cap when `tab_bar_places_v0` adds the More grid and
+     * in-popover Edit navigation bar mode on phone (`BottomBar` anchor; Kirby #415 §7).
      */
     const val ServerPopoverExpandedMaxHeightFraction: Float = 0.78f
 

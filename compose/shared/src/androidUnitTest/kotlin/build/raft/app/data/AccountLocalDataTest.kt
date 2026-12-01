@@ -2,7 +2,6 @@ package build.raft.app.data
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import build.raft.app.shell.MobilePhoneTabCountStore
-import build.raft.app.shell.MobileRecentlyUsedStore
 import build.raft.app.shell.RaftBesideMemoryRepository
 import build.raft.app.shell.RaftBesideState
 import build.raft.app.thread.SharedThreadPayloadStore
@@ -80,13 +79,6 @@ class AccountLocalDataTest {
     )
 
     @Test
-    fun signOutKeepsMobileRecentlyUsedForItsAccountOnly() = signOutKeeps(
-        write = { mobileRecentlyUsed.recordArtifact(USER_A, S1, "art-1", "Spec") },
-        read = { user -> mobileRecentlyUsed.recentItems(user, S1).map { it.placeKey }.takeIf { it.isNotEmpty() } },
-        expected = listOf("artifact:art-1"),
-    )
-
-    @Test
     fun signOutKeepsMobilePhoneTabCountForItsAccountOnly() = signOutKeeps(
         write = { mobilePhoneTabCount.setTabCount(USER_A, S1, count = 3) },
         read = { user -> mobilePhoneTabCount.tabCount(user, S1).takeIf { it != 4 } },
@@ -146,12 +138,6 @@ class AccountLocalDataTest {
     )
 
     @Test
-    fun losingAServerDropsMobileRecentlyUsed() = serverLossDrops(
-        write = { server -> mobileRecentlyUsed.recordArtifact(USER_A, server, "art-$server", "Spec $server") },
-        read = { server -> mobileRecentlyUsed.recentItems(USER_A, server).map { it.placeKey }.takeIf { it.isNotEmpty() } },
-    )
-
-    @Test
     fun losingAServerDropsMobilePhoneTabCount() = serverLossDrops(
         write = { server -> mobilePhoneTabCount.setTabCount(USER_A, server, count = 3) },
         read = { server -> mobilePhoneTabCount.tabCount(USER_A, server).takeIf { it != 4 } },
@@ -201,7 +187,6 @@ class AccountLocalDataTest {
         val activityPages = SharedActivityPersistStorage(preferences)
         val replyWindowStorage = SqlDelightRaftThreadReplyWindowStorage(database, now = { 1L })
         val besideMemory = RaftBesideMemoryRepository(preferences, nowMillis = { 1L })
-        val mobileRecentlyUsed = MobileRecentlyUsedStore(preferenceStore = preferences, nowMillis = { 1L })
         val mobilePhoneTabCount = MobilePhoneTabCountStore(preferenceStore = preferences, nowMillis = { 1L })
         private val engine =
             CanonicalMessageV2GenerationEngine(
@@ -229,7 +214,6 @@ class AccountLocalDataTest {
                 threadPayloadStore = SharedThreadPayloadStore(scope),
                 clearViewerMemoryCaches = {},
                 besideMemory = besideMemory,
-                mobileRecentlyUsed = mobileRecentlyUsed,
                 mobilePhoneTabCount = mobilePhoneTabCount,
             )
 

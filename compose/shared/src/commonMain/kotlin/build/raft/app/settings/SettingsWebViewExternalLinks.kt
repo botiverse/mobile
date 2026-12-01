@@ -375,8 +375,6 @@ internal suspend fun dispatchSettingsWebViewHostOpen(
                         appName = matched.appName,
                         preferredServerId = serverId,
                         appLogoUrl = matched.logoUrl,
-                        appClientId = matched.clientId,
-                        appHomepageUrl = matched.homepageUrl,
                     ),
                 )
                 return "entry"

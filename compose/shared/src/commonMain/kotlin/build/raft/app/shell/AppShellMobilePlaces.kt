@@ -211,6 +211,12 @@ internal fun decodeMobilePhoneTabCountRecord(raw: String?): MobilePhoneTabCountR
 internal fun decodeMobilePhoneTabCount(raw: String?): Int? =
     decodeMobilePhoneTabCountRecord(raw)?.count
 
+/** Account × server key for [MobilePhoneTabCountStore]. */
+data class MobilePhoneTabCountScope(
+    val accountId: String,
+    val serverId: String,
+)
+
 /**
  * Local per-account × per-server phone bottom-bar place tab count & server sync watermark store:
  * - Persists the user's raw preference (`1..50`, never truncated to the current device's cap)
@@ -224,7 +230,7 @@ internal class MobilePhoneTabCountStore(
     nowMillis: () -> Long = ::defaultNowMillis,
 ) {
     private val lock = SynchronizedObject()
-    private val loadedScopes = HashSet<MobileRecentlyUsedScope>()
+    private val loadedScopes = HashSet<MobilePhoneTabCountScope>()
     private val storage: RaftLastCountsPersistStorage? =
         preferenceStore?.let { store ->
             RaftLastCountsPersistStorage(
@@ -235,8 +241,8 @@ internal class MobilePhoneTabCountStore(
                 maxServersPerUser = MOBILE_PHONE_TAB_COUNT_MAX_SERVERS,
             )
         }
-    private val mutableState = MutableStateFlow<Map<MobileRecentlyUsedScope, MobilePhoneTabCountRecord>>(emptyMap())
-    val state: StateFlow<Map<MobileRecentlyUsedScope, MobilePhoneTabCountRecord>> = mutableState.asStateFlow()
+    private val mutableState = MutableStateFlow<Map<MobilePhoneTabCountScope, MobilePhoneTabCountRecord>>(emptyMap())
+    val state: StateFlow<Map<MobilePhoneTabCountScope, MobilePhoneTabCountRecord>> = mutableState.asStateFlow()
 
     fun record(accountId: String?, serverId: String?): MobilePhoneTabCountRecord? {
         val scope = scopeOrNull(accountId, serverId) ?: return null
@@ -351,7 +357,7 @@ internal class MobilePhoneTabCountStore(
         }
     }
 
-    private fun writeRecordLocked(scope: MobileRecentlyUsedScope, record: MobilePhoneTabCountRecord?) {
+    private fun writeRecordLocked(scope: MobilePhoneTabCountScope, record: MobilePhoneTabCountRecord?) {
         loadedScopes += scope
         val current = mutableState.value
         if (record == null || (record.count == null && record.syncedVersion == null)) {
@@ -374,7 +380,7 @@ internal class MobilePhoneTabCountStore(
         }
     }
 
-    private fun ensureLoadedLocked(scope: MobileRecentlyUsedScope): MobilePhoneTabCountRecord? {
+    private fun ensureLoadedLocked(scope: MobilePhoneTabCountScope): MobilePhoneTabCountRecord? {
         if (scope in loadedScopes) return mutableState.value[scope]
         loadedScopes += scope
         val store = storage ?: return mutableState.value[scope]
@@ -388,10 +394,10 @@ internal class MobilePhoneTabCountStore(
         return decoded
     }
 
-    private fun scopeOrNull(accountId: String?, serverId: String?): MobileRecentlyUsedScope? {
+    private fun scopeOrNull(accountId: String?, serverId: String?): MobilePhoneTabCountScope? {
         val normalizedAccount = accountId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         val normalizedServer = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return MobileRecentlyUsedScope(accountId = normalizedAccount, serverId = normalizedServer)
+        return MobilePhoneTabCountScope(accountId = normalizedAccount, serverId = normalizedServer)
     }
 }
 
@@ -1181,28 +1187,17 @@ internal fun rememberAppShellMobilePlacesShellState(
 /**
  * Opens an installed App place tapped in the phone Server popover grid, bottom bar, or native
  * tablet rail (`#proj-mobile:#455` Phase 1; Phase 2 will upgrade bottom-bar taps to top-level App
- * tabs inside the shell). Records the App in [MobileRecentlyUsedStore] and opens via
- * [RaftLinkNavigator.openAppEntry].
+ * tabs inside the shell). Opens via [RaftLinkNavigator.openAppEntry].
  */
 internal fun appShellOpenMobileAppPlace(
     app: RaftRailPlaceApp,
-    accountId: String?,
     serverId: String?,
     resolveAppIconUrl: (String?) -> String?,
-    recentlyUsedStore: MobileRecentlyUsedStore,
     linkNavigator: RaftLinkNavigator,
     log: (String) -> Unit,
     source: String,
 ) {
     log("app_shell_mobile_app_place_open source=$source clientId=${app.clientId}")
-    recentlyUsedStore.recordApp(
-        accountId = accountId,
-        serverId = serverId,
-        clientId = app.clientId,
-        name = app.name,
-        iconUrl = app.iconUrl,
-        homepageUrl = app.homepageUrl,
-    )
     val scopeOrigin = raftAppEntryOriginOf(app.homepageUrl)
     if (scopeOrigin != null) {
         linkNavigator.openAppEntry(
@@ -1212,8 +1207,6 @@ internal fun appShellOpenMobileAppPlace(
                 appName = app.name,
                 preferredServerId = serverId,
                 appLogoUrl = resolveAppIconUrl(app.iconUrl),
-                appClientId = app.clientId,
-                appHomepageUrl = app.homepageUrl,
             ),
         )
     } else {
@@ -1229,8 +1222,6 @@ internal fun appShellOpenMobileAppPlace(
 internal fun appShellTryOpenMobileAppTab(
     key: String,
     mobilePlacesShell: AppShellMobilePlacesShellState,
-    sharedStores: RaftSharedStoreProvider,
-    accountId: String?,
     serverId: String?,
     linkNavigator: RaftLinkNavigator,
     log: (String) -> Unit,
@@ -1246,10 +1237,8 @@ internal fun appShellTryOpenMobileAppTab(
     }
     appShellOpenMobileAppPlace(
         app = app,
-        accountId = accountId,
         serverId = cleanServerId,
         resolveAppIconUrl = mobilePlacesShell.resolveAppIconUrl,
-        recentlyUsedStore = sharedStores.mobileRecentlyUsedStore,
         linkNavigator = linkNavigator,
         log = log,
         source = source,

@@ -201,12 +201,10 @@ class SettingsWebViewExternalLinksTest {
                         origin = "https://stamp.build",
                         appName = "Stamp",
                         logoUrl = "https://api.raft.build/logos/stamp.webp",
-                        clientId = "11111111-2222-4333-8444-555555555555",
-                        homepageUrl = "https://stamp.build",
                     )
                 },
                 openAppEntry = { url, req ->
-                    opened += "entry:$url|${req.scopeOrigin}|${req.appName}|${req.preferredServerId}|${req.appLogoUrl}|${req.appClientId}|${req.appHomepageUrl}"
+                    opened += "entry:$url|${req.scopeOrigin}|${req.appName}|${req.preferredServerId}|${req.appLogoUrl}"
                 },
                 openExternal = { opened += "external:$it" },
             )
@@ -255,7 +253,7 @@ class SettingsWebViewExternalLinksTest {
 
         assertEquals(
             listOf(
-                "entry:https://stamp.build/home|https://stamp.build|Stamp|srv-1|https://api.raft.build/logos/stamp.webp|11111111-2222-4333-8444-555555555555|https://stamp.build",
+                "entry:https://stamp.build/home|https://stamp.build|Stamp|srv-1|https://api.raft.build/logos/stamp.webp",
                 "external:https://stamp.build/home",
                 "external:https://stamp.build/home",
                 "external:https://stamp.build/home",

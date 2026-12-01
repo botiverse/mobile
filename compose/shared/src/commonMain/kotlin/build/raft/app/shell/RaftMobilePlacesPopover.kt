@@ -14,19 +14,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -36,7 +32,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -54,7 +49,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layoutId
@@ -75,23 +69,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import build.raft.app.RaftAppEntryRequest
 import build.raft.app.RaftBackHandler
-import build.raft.app.RaftCachedImage
 import build.raft.app.RaftLucideIcon
-import build.raft.app.RaftLucideIconName
-import build.raft.app.data.ArtifactLinkTarget
-import build.raft.app.data.RaftRailAppPlacePrefix
 import build.raft.app.data.RaftRailPlace
 import build.raft.app.data.RaftRailPlaceApp
 import build.raft.app.data.RaftSharedStoreProvider
-import build.raft.app.data.RaftShellStoreScope
-import build.raft.app.data.artifactWebUrl
 import build.raft.app.data.clampWireRaftMobileBarCount
 import build.raft.app.data.resolveAppLinkIconUrl
-import build.raft.app.raftAppEntryOriginOf
 import build.raft.app.raftArgbHex
-import build.raft.app.rememberRaftArtifactOpener
 import build.raft.app.resources.*
 import build.raft.app.thread.RaftConnectedAppLogo
 import build.raft.designsystem.components.RaftAvatarSize
@@ -100,10 +85,7 @@ import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
-import build.raft.designsystem.components.RaftMobileNavServerPopoverGroup
-import build.raft.designsystem.components.RaftMobileNavServerPopoverRow
 import build.raft.designsystem.components.RaftMobileNavServerPopoverSeparator
-import build.raft.designsystem.components.RaftMobileNavServerPopoverState
 import build.raft.designsystem.components.RaftReorderDefaults
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.haptics.rememberRaftHaptics
@@ -113,7 +95,6 @@ import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
-import coil3.compose.AsyncImagePainter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -122,8 +103,6 @@ import kotlin.math.roundToInt
 /** Test tags for the upgraded phone Server Tab Popover (`tab_bar_places_v0`). */
 internal object RaftMobilePlacesPopoverTags {
     const val SERVER_LIST = "mobile_places_server_list"
-    const val RECENTLY_USED_SECTION = "mobile_places_recently_used_section"
-    const val RECENTLY_USED_LIST = "mobile_places_recently_used_list"
     const val ACTION_GROUP = "mobile_places_action_group"
     const val EDIT_BUTTON = "mobile_places_edit_button"
     const val SETTINGS_ACTION_ROW = "mobile_places_settings_action_row"
@@ -153,14 +132,12 @@ internal data class RaftServerMenuMobilePlacesConfig(
     val artifactsEnabled: Boolean,
     val isGuest: Boolean,
     val appsEnabled: Boolean = false,
-    val recentlyUsed: List<MobileRecentlyUsedEntry>,
     val resolveAppIconUrl: (String?) -> String?,
     val tabBarPlaceCount: Int = AppShellPhoneDefaultPlaceTabs,
     val maxTabBarPlaceCount: Int = appShellPhoneMaxPlaceTabs(),
     val phoneTabKeys: List<String>? = null,
     val initialEditMode: Boolean = false,
     val onInitialEditModeConsumed: () -> Unit = {},
-    val onPickRecent: (MobileRecentlyUsedEntry) -> Unit,
     val onPickAppPlace: (RaftRailPlaceApp) -> Unit = {},
     val onSaveOrder: (List<String>) -> Unit,
     val onSaveTabCount: (Int) -> Unit = {},
@@ -181,7 +158,6 @@ internal fun rememberRaftServerMenuMobilePlacesConfig(
     mobilePlacesShell: AppShellMobilePlacesShellState,
     navRailActive: Boolean,
     sharedStores: RaftSharedStoreProvider,
-    storeScope: RaftShellStoreScope,
     readyAccountId: String?,
     readyServerId: String?,
     linkNavigator: RaftLinkNavigator,
@@ -192,28 +168,6 @@ internal fun rememberRaftServerMenuMobilePlacesConfig(
 ): RaftServerMenuMobilePlacesConfig? {
     val active = mobilePlacesShell.enabled && !mobilePlacesShell.isDesktopHost && !navRailActive
     if (!active) return null
-    val recentMap by sharedStores.mobileRecentlyUsedStore.state.collectAsState()
-    val artifactOpener =
-        rememberRaftArtifactOpener(storeScope = storeScope) { target ->
-            linkNavigator.open(artifactWebUrl(sharedStores.apiEnvironmentStore.current().webUrl, target))
-        }
-    val onBarPlaceKeys =
-        remember(mobilePlacesShell.activePhoneTabKeys) {
-            mobilePlacesShell.activePhoneTabKeys
-                .mapNotNull { key ->
-                    raftMobilePlaceKeyForShellTab(key)
-                        ?: key.takeIf { it.startsWith(RaftRailAppPlacePrefix, ignoreCase = true) }
-                }
-                .toSet()
-        }
-    val recentItems =
-        remember(recentMap, readyAccountId, readyServerId, onBarPlaceKeys) {
-            sharedStores.mobileRecentlyUsedStore.recentItems(
-                accountId = readyAccountId,
-                serverId = readyServerId,
-                excludedPlaceKeys = onBarPlaceKeys,
-            )
-        }
     val resolveAppIconUrl: (String?) -> String? = { icon ->
         icon?.let { resolveAppLinkIconUrl(it, sharedStores.apiEnvironmentStore.current().apiBaseUrl) }
     }
@@ -222,74 +176,12 @@ internal fun rememberRaftServerMenuMobilePlacesConfig(
         artifactsEnabled = mobilePlacesShell.artifactsEnabled,
         isGuest = mobilePlacesShell.isGuest,
         appsEnabled = mobilePlacesShell.appsEnabled,
-        recentlyUsed = recentItems,
         resolveAppIconUrl = resolveAppIconUrl,
         tabBarPlaceCount = mobilePlacesShell.placeTabCount,
         maxTabBarPlaceCount = mobilePlacesShell.maxPlaceTabs,
         phoneTabKeys = mobilePlacesShell.activePhoneTabKeys,
         initialEditMode = initialEditMode,
         onInitialEditModeConsumed = onInitialEditModeConsumed,
-        onPickRecent = { entry ->
-            val serverId = readyServerId?.takeIf { it.isNotBlank() }
-            when (entry) {
-                is MobileRecentlyUsedEntry.Artifact -> {
-                    log("app_shell_server_menu_recent_pick kind=artifact id=${entry.id}")
-                    sharedStores.mobileRecentlyUsedStore.recordArtifact(
-                        accountId = readyAccountId,
-                        serverId = serverId,
-                        artifactId = entry.id,
-                        title = entry.title,
-                    )
-                    artifactOpener.open(
-                        target = ArtifactLinkTarget(entry.id),
-                        header = null,
-                        source = "mobile_server_panel_recent",
-                    )
-                }
-                is MobileRecentlyUsedEntry.App -> {
-                    log("app_shell_server_menu_recent_pick kind=app clientId=${entry.clientId}")
-                    sharedStores.mobileRecentlyUsedStore.recordApp(
-                        accountId = readyAccountId,
-                        serverId = serverId,
-                        clientId = entry.clientId,
-                        name = entry.name,
-                        iconUrl = entry.iconUrl,
-                        homepageUrl = entry.homepageUrl,
-                    )
-                    val scopeOrigin = raftAppEntryOriginOf(entry.homepageUrl)
-                    if (scopeOrigin != null) {
-                        linkNavigator.openAppEntry(
-                            entry.homepageUrl,
-                            RaftAppEntryRequest(
-                                scopeOrigin = scopeOrigin,
-                                appName = entry.name,
-                                preferredServerId = serverId,
-                                appLogoUrl = resolveAppIconUrl(entry.iconUrl),
-                                appClientId = entry.clientId,
-                                appHomepageUrl = entry.homepageUrl,
-                            ),
-                        )
-                    } else {
-                        linkNavigator.open(entry.homepageUrl)
-                    }
-                }
-                is MobileRecentlyUsedEntry.Link -> {
-                    log("app_shell_server_menu_recent_pick kind=link url=${entry.url}")
-                    sharedStores.mobileRecentlyUsedStore.recordLink(
-                        accountId = readyAccountId,
-                        serverId = serverId,
-                        url = entry.url,
-                        title = entry.title,
-                        faviconUrl = entry.faviconUrl,
-                    )
-                    linkNavigator.open(
-                        rawUrl = entry.url,
-                        title = entry.title,
-                        faviconUrl = entry.faviconUrl,
-                    )
-                }
-            }
-        },
         onPickAppPlace = { app ->
             val serverId = readyServerId?.takeIf { it.isNotBlank() }
             if (serverId != null && !mobilePlacesShell.store.isFresh(serverId)) {
@@ -297,10 +189,8 @@ internal fun rememberRaftServerMenuMobilePlacesConfig(
             }
             appShellOpenMobileAppPlace(
                 app = app,
-                accountId = readyAccountId,
                 serverId = serverId,
                 resolveAppIconUrl = resolveAppIconUrl,
-                recentlyUsedStore = sharedStores.mobileRecentlyUsedStore,
                 linkNavigator = linkNavigator,
                 log = log,
                 source = "server_menu_places_grid",
@@ -357,196 +247,6 @@ internal fun rememberRaftServerMenuMobilePlacesConfig(
             }
         },
     )
-}
-
-/** Load lifecycle of a [MobileRecentlyUsedEntry.Link] favicon image. */
-internal enum class RecentlyUsedLinkFaviconState {
-    None,
-    Loading,
-    Loaded,
-    Failed,
-}
-
-/** Platform-neutral image painter event for [reduceRecentlyUsedLinkFaviconState]. */
-internal enum class RecentlyUsedLinkFaviconPainterEvent {
-    Loading,
-    Success,
-    Error,
-}
-
-internal fun AsyncImagePainter.State.toRecentlyUsedLinkFaviconPainterEvent(): RecentlyUsedLinkFaviconPainterEvent =
-    when (this) {
-        is AsyncImagePainter.State.Success -> RecentlyUsedLinkFaviconPainterEvent.Success
-        is AsyncImagePainter.State.Error -> RecentlyUsedLinkFaviconPainterEvent.Error
-        is AsyncImagePainter.State.Loading,
-        AsyncImagePainter.State.Empty -> RecentlyUsedLinkFaviconPainterEvent.Loading
-    }
-
-internal fun initialRecentlyUsedLinkFaviconState(faviconUrl: String?): RecentlyUsedLinkFaviconState =
-    if (faviconUrl.isNullOrBlank()) RecentlyUsedLinkFaviconState.None else RecentlyUsedLinkFaviconState.Loading
-
-internal fun reduceRecentlyUsedLinkFaviconState(
-    faviconUrl: String?,
-    event: RecentlyUsedLinkFaviconPainterEvent,
-): RecentlyUsedLinkFaviconState =
-    if (faviconUrl.isNullOrBlank()) {
-        RecentlyUsedLinkFaviconState.None
-    } else {
-        when (event) {
-            RecentlyUsedLinkFaviconPainterEvent.Success -> RecentlyUsedLinkFaviconState.Loaded
-            RecentlyUsedLinkFaviconPainterEvent.Error -> RecentlyUsedLinkFaviconState.Failed
-            RecentlyUsedLinkFaviconPainterEvent.Loading -> RecentlyUsedLinkFaviconState.Loading
-        }
-    }
-
-internal fun reduceRecentlyUsedLinkFaviconState(
-    faviconUrl: String?,
-    painterState: AsyncImagePainter.State,
-): RecentlyUsedLinkFaviconState =
-    reduceRecentlyUsedLinkFaviconState(faviconUrl, painterState.toRecentlyUsedLinkFaviconPainterEvent())
-
-internal fun recentlyUsedLinkShowsFallbackIcon(state: RecentlyUsedLinkFaviconState): Boolean =
-    state != RecentlyUsedLinkFaviconState.Loaded
-
-internal fun recentlyUsedLinkShowsFaviconImage(
-    faviconUrl: String?,
-    state: RecentlyUsedLinkFaviconState,
-): Boolean =
-    !faviconUrl.isNullOrBlank() && state != RecentlyUsedLinkFaviconState.Failed
-
-@Composable
-private fun RaftMobileRecentlyUsedLinkIcon(
-    faviconUrl: String?,
-) {
-    val colors = RaftTheme.colors
-    val normalizedFaviconUrl = faviconUrl?.trim()?.takeIf { it.isNotEmpty() }
-    var imageState by remember(normalizedFaviconUrl) {
-        mutableStateOf(initialRecentlyUsedLinkFaviconState(normalizedFaviconUrl))
-    }
-    Box(
-        modifier = Modifier.size(16.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (recentlyUsedLinkShowsFallbackIcon(imageState)) {
-            RaftLucideIcon(
-                name = RaftLucideIconName.Globe,
-                color = raftArgbHex(colors.foregroundMuted),
-                modifier = Modifier.size(16.dp),
-            )
-        }
-        if (recentlyUsedLinkShowsFaviconImage(normalizedFaviconUrl, imageState)) {
-            key(normalizedFaviconUrl) {
-                RaftCachedImage(
-                    source = normalizedFaviconUrl,
-                    contentDescription = null,
-                    modifier =
-                        Modifier
-                            .size(16.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                    contentScale = ContentScale.Crop,
-                    onImageStateChange = { state ->
-                        imageState = reduceRecentlyUsedLinkFaviconState(normalizedFaviconUrl, state)
-                    },
-                )
-            }
-        }
-    }
-}
-
-/**
- * "Recently used" section at the very top of the phone Server Tab Popover (`#proj-mobile:#431`,
- * `#proj-mobile:#443`): omitted completely (including its trailing separator) when [items] is
- * empty; shows up to [MOBILE_RECENTLY_USED_MAX_ENTRIES] (10) rows (Artifact, Raft App, or external
- * Link favicon + single-line title), capped to [MOBILE_RECENTLY_USED_VISIBLE_ROWS] (4) visible
- * rows with vertical scrolling when more than 4 entries are present.
- */
-@Composable
-internal fun RaftMobilePlacesRecentlyUsedSection(
-    items: List<MobileRecentlyUsedEntry>,
-    state: RaftMobileNavServerPopoverState,
-    resolveAppIconUrl: (String?) -> String?,
-    onPick: (MobileRecentlyUsedEntry) -> Unit,
-) {
-    val shown = items.distinctBy { it.placeKey }.take(MOBILE_RECENTLY_USED_MAX_ENTRIES)
-    if (shown.isEmpty()) return
-    val colors = RaftTheme.colors
-    val density = LocalDensity.current
-    val singleLineRowHeight =
-        maxOf(
-            RaftTheme.sizes.optionHeight,
-            with(density) { RaftTheme.typography.callout.lineHeight.toDp() },
-        )
-    val scrollState = rememberScrollState()
-    val rowsModifier =
-        Modifier
-            .testTag(RaftMobilePlacesPopoverTags.RECENTLY_USED_LIST)
-            .fillMaxWidth()
-            .then(
-                if (shown.size > MOBILE_RECENTLY_USED_VISIBLE_ROWS) {
-                    Modifier
-                        .heightIn(max = singleLineRowHeight * MOBILE_RECENTLY_USED_VISIBLE_ROWS)
-                        .verticalScroll(scrollState)
-                } else {
-                    Modifier
-                },
-            )
-    RaftMobileNavServerPopoverGroup(modifier = Modifier.testTag(RaftMobilePlacesPopoverTags.RECENTLY_USED_SECTION)) {
-        RaftText(
-            text = stringResource(Res.string.server_panel_recently_used),
-            style = RaftTheme.typography.footnote.copy(fontWeight = FontWeight.Bold),
-            color = colors.foregroundMuted,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        )
-        Column(modifier = rowsModifier) {
-            shown.forEach { entry ->
-                key(entry.placeKey) {
-                    RaftMobileNavServerPopoverRow(
-                        label = entry.title,
-                        onClick = {
-                            state.dismiss()
-                            onPick(entry)
-                        },
-                        leading = {
-                            when (entry) {
-                                is MobileRecentlyUsedEntry.Artifact -> {
-                                    RaftLucideIcon(
-                                        name = RaftLucideIconName.Artifact,
-                                        color = raftArgbHex(colors.foregroundMuted),
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                                is MobileRecentlyUsedEntry.App -> {
-                                    val logoUrl = resolveAppIconUrl(entry.iconUrl)
-                                    if (logoUrl != null) {
-                                        RaftConnectedAppLogo(
-                                            name = entry.name,
-                                            logoUrl = logoUrl,
-                                            size = RaftAvatarSize.Xs,
-                                        )
-                                    } else {
-                                        RaftLucideIcon(
-                                            name = RaftLucideIconName.Blocks,
-                                            color = raftArgbHex(colors.foregroundMuted),
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                }
-                                is MobileRecentlyUsedEntry.Link -> {
-                                    RaftMobileRecentlyUsedLinkIcon(
-                                        faviconUrl = entry.faviconUrl ?: defaultMobileRecentlyUsedFaviconUrl(entry.url),
-                                    )
-                                }
-                            }
-                        },
-                    )
-                }
-            }
-        }
-    }
-    RaftMobileNavServerPopoverSeparator()
 }
 
 @Stable

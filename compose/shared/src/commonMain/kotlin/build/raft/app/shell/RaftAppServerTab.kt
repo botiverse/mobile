@@ -222,7 +222,7 @@ internal fun RaftAppServerMenuOverlay(
      */
     switchPending: Boolean = false,
     /**
-     * Optional `tab_bar_places_v0` phone configuration (Recently used, Edit navigation bar +
+     * Optional `tab_bar_places_v0` phone configuration (Edit navigation bar +
      * Settings action rows, places-only grid, and in-popover Edit navigation bar mode). Null when
      * the flag is OFF, on wide screens, or on Desktop Compose — keeping legacy behavior 100% unchanged.
      */
@@ -360,14 +360,6 @@ internal fun RaftAppServerMenuOverlay(
                             resolveAppIconUrl = activeMobilePlaces.resolveAppIconUrl,
                         )
                     } else {
-                        if (activeMobilePlaces != null) {
-                            RaftMobilePlacesRecentlyUsedSection(
-                                items = activeMobilePlaces.recentlyUsed,
-                                state = state,
-                                resolveAppIconUrl = activeMobilePlaces.resolveAppIconUrl,
-                                onPick = activeMobilePlaces.onPickRecent,
-                            )
-                        }
                         val serverListModifier =
                             if (activeMobilePlaces != null) {
                                 val density = LocalDensity.current

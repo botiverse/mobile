@@ -1136,8 +1136,6 @@ private fun RaftMiniWindowAppWebBody(
                     appName = match.appName,
                     preferredServerId = serverId,
                     appLogoUrl = match.logoUrl,
-                    appClientId = match.clientId,
-                    appHomepageUrl = match.homepageUrl,
                 )
             val token = RaftAppEntryRegistry.process.register(targetUrl, request)
             val result =
@@ -1149,12 +1147,6 @@ private fun RaftMiniWindowAppWebBody(
                     serverId = serverId,
                     environmentKey = envKey,
                 )
-            sharedStores.recordOpenedInstalledApp(
-                accountId = accountId,
-                serverId = serverId,
-                url = targetUrl,
-                request = request,
-            )
             floatingCoordinator.floatAppTabInMiniWindow(result.tab.tabId)
         } else if (!raftPlatformSupportsIsolatedWebViewProfile()) {
             bridge.openUrl(targetUrl, systemInAppBrowser = true)
