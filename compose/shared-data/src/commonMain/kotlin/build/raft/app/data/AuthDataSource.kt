@@ -47,8 +47,12 @@ class SharedAuthDataSource(
     /** See [BEST_EFFORT_LOGOUT_TIMEOUT_MILLIS]; tests shorten it. */
     @RaftCoreInternalApi var bestEffortLogoutTimeoutMillis: Long = BEST_EFFORT_LOGOUT_TIMEOUT_MILLIS
 
-    /** Monotonic clock for [RAFT_SERVER_LIST_REUSE_MILLIS]; tests replace it. */
-    @RaftCoreInternalApi var nowMillis: () -> Long = authMonotonicMillisClock()
+    /**
+     * Wall clock for [RAFT_SERVER_LIST_REUSE_MILLIS]; tests replace it. Not the monotonic clock: on
+     * Android it stops while the device sleeps, so a list fetched before a night asleep would still
+     * look seconds old. An age below zero (the clock was set back) is never reused.
+     */
+    @RaftCoreInternalApi var nowMillis: () -> Long = { ProcessRaftDatetimeFoundationOwner.nowEpochMillis() }
 
     /**
      * When this account's server list last came from the server (#proj-mobile:#503): the restore that
@@ -1070,7 +1074,8 @@ class SharedAuthDataSource(
         servers: List<StoredAuthServer>,
         source: String
     ): SharedAuthResult<StoredAuthSession> {
-        val orderedServers = servers.orderedByServerOrder(loadServerOrderOrNull(session.bearer(), source = source))
+        val serverOrder = loadServerOrderOrNull(session.bearer(), source = source)
+        val orderedServers = servers.orderedByServerOrder(serverOrder)
         // Validate selection in the suspend body (withValidatedServerSelection is suspend), then apply
         // only the resulting server/selection FIELDS onto the store's LATEST session under the lock
         // (keeping latest tokens) — the #466 fix, mirroring currentUserWithSession. Replaces the old
@@ -1088,7 +1093,8 @@ class SharedAuthDataSource(
             diagnosticsLogger("auth_servers_load_result result=stale source=$source action=drop")
             return SharedAuthResult.Unauthenticated
         }
-        noteServerListFetched(updated.user.id)
+        // A list ordered without `servers/order` (it failed) is not the list as it is: the next caller asks again.
+        if (serverOrder != null) noteServerListFetched(updated.user.id)
         diagnosticsLogger(
             "auth_servers_load_result result=success source=$source serversCount=${orderedServers.size} " +
                 "selectedServer=${!updated.selectedServerId.isNullOrBlank()} " +
@@ -1708,7 +1714,10 @@ class SharedAuthDataSource(
                             is AuthApiResult.Success -> response.data.also { serversFetched = true }
                             is AuthApiResult.Failure -> session.servers
                         }
-                    servers.orderedByServerOrder(loadServerOrderOrNull(session.bearer(), source = "current_user"))
+                    val serverOrder = loadServerOrderOrNull(session.bearer(), source = "current_user")
+                    // Without `servers/order` the list is not the account's as it is: the next restore asks again.
+                    if (serverOrder == null) serversFetched = false
+                    servers.orderedByServerOrder(serverOrder)
                 } ?: session.servers.also {
                     serversFetched = false
                     diagnosticsLogger(
@@ -2879,11 +2888,6 @@ private data class AuthAppLoginCompleteBody(val code: String, val codeVerifier: 
 @RaftCoreInternalApi const val RAFT_SERVER_LIST_REUSE_MILLIS: Long = 15_000L
 
 private data class ServerListFetch(val accountId: String, val atMillis: Long)
-
-private fun authMonotonicMillisClock(): () -> Long {
-    val origin = kotlin.time.TimeSource.Monotonic.markNow()
-    return { origin.elapsedNow().inWholeMilliseconds }
-}
 
 /**
  * Bounded timeout for best-effort `POST /api/auth/logout` before clearing or replacing a prior

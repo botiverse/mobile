@@ -76,6 +76,68 @@ class AuthServerListReuseTest {
         assertEquals(2, api.serversAuthorizations.size, "the cached list stood in; the panel still reloads")
     }
 
+    @Test
+    fun aListOrderedWithoutServersOrderIsNotReused() = runBlocking {
+        // Review of #6295: a failed `servers/order` left the list in the default order, yet it was
+        // marked fetched and answered the panel for 15 s.
+        var now = 1_000L
+        val api = AuthDataSourceTest.FakeAuthApi(serverOrderResponse = AuthNetworkResponse(503, null, """{"error":"unavailable"}"""))
+        val source =
+            SharedAuthDataSource(transport = api, sessionStore = InMemoryRaftAuthSessionStore(session()))
+                .apply { nowMillis = { now } }
+
+        source.restoreSession()
+        now += 100L
+        source.loadServers(reuseFetchedWithinMillis = RAFT_SERVER_LIST_REUSE_MILLIS)
+        now += 100L
+        source.loadServers(reuseFetchedWithinMillis = RAFT_SERVER_LIST_REUSE_MILLIS)
+        assertEquals(3, api.serversAuthorizations.size, "restore + panel + panel: each asks while the order is missing")
+        assertEquals(3, api.serverOrderAuthorizations.size)
+    }
+
+    @Test
+    fun anotherAccountNeverReusesTheList() = runBlocking {
+        var now = 1_000L
+        val api = AuthDataSourceTest.FakeAuthApi()
+        val store = InMemoryRaftAuthSessionStore(session())
+        val source = SharedAuthDataSource(transport = api, sessionStore = store).apply { nowMillis = { now } }
+
+        source.restoreSession()
+        assertEquals(1, api.serversAuthorizations.size)
+        // Account switch a second later: the panel of the new account reads its own list.
+        store.saveSession(
+            session().copy(
+                user = StoredAuthUser(id = "user-2", email = "other@slock.ai"),
+                accessToken = "access-token-2",
+                refreshToken = "refresh-token-2",
+            )
+        )
+        now += 1_000L
+        source.loadServers(reuseFetchedWithinMillis = RAFT_SERVER_LIST_REUSE_MILLIS)
+        assertEquals(2, api.serversAuthorizations.size)
+        assertEquals("Bearer access-token-2", api.serversAuthorizations.last())
+    }
+
+    @Test
+    fun theWindowFollowsTheWallClockAcrossSleepAndNeverReusesWhenTheClockGoesBack() = runBlocking {
+        // Review of #6295: the monotonic clock stops while an Android device sleeps, so a list
+        // fetched before the screen went off still looked seconds old after hours asleep.
+        var now = 1_000_000L
+        val api = AuthDataSourceTest.FakeAuthApi()
+        val source =
+            SharedAuthDataSource(transport = api, sessionStore = InMemoryRaftAuthSessionStore(session()))
+                .apply { nowMillis = { now } }
+
+        source.restoreSession()
+        now += 8L * 60L * 60L * 1_000L // a night asleep, by the wall clock
+        source.loadServers(reuseFetchedWithinMillis = RAFT_SERVER_LIST_REUSE_MILLIS)
+        assertEquals(2, api.serversAuthorizations.size)
+
+        now -= 60_000L // the clock is set back a minute
+        source.loadServers(reuseFetchedWithinMillis = RAFT_SERVER_LIST_REUSE_MILLIS)
+        assertEquals(3, api.serversAuthorizations.size, "an age below zero is never taken as fresh")
+    }
+
     private fun session(): StoredAuthSession =
         StoredAuthSession(
             user = StoredAuthUser(id = "user-1", email = "user@slock.ai"),

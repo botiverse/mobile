@@ -715,8 +715,10 @@ internal fun AppShellServerMenuEffects(
     }
     // The server panel lists the account's servers as they are now: one joined from a link, on the
     // web or on another device shows without opening the full list first. The stored list shows at
-    // once; the reloaded one replaces it when it comes. A list fetched seconds ago (the restore that
-    // just confirmed the session) is that list already (#proj-mobile:#503).
+    // once; the reloaded one replaces it when it comes. #proj-mobile:#503: a list fetched (with its
+    // order) in the last RAFT_SERVER_LIST_REUSE_MILLIS (15 s), usually by the restore that just
+    // confirmed the session, is taken instead of asking again; a server joined elsewhere inside those
+    // seconds shows on a later open, not this one.
     LaunchedEffect(serverMenuState.open) {
         if (!serverMenuState.open) return@LaunchedEffect
         homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.SyncSessionServers))
