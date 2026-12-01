@@ -60,7 +60,7 @@ class SharedVoiceDictationDictionaryStoreTest {
     private val dictated = "Please review the scope db schema changes before we ship to staging tonight."
     private val sent = "Please review the ScopeDB schema changes before we ship to staging tonight."
 
-    private suspend fun TestScope.store(
+    private fun TestScope.store(
         flagOn: Boolean = true,
         autoLearn: Boolean = true,
         privacyOff: Boolean = true,
@@ -68,15 +68,14 @@ class SharedVoiceDictationDictionaryStoreTest {
         prefs: MemoryPreferences = MemoryPreferences(),
         userId: () -> String? = { "u1" },
     ): SharedVoiceDictationDictionaryStore {
-        val flags = SharedServerFeatureFlags(FlagsApi(flagOn))
-        flags.prefetch(ServerId("s1"))
         return SharedVoiceDictationDictionaryStore(
             api = api,
             candidates = VoiceDictationDictionaryCandidateStore(prefs),
-            featureFlags = flags,
+            featureFlags = SharedServerFeatureFlags(FlagsApi(flagOn)),
             currentUserId = userId,
             scope = backgroundScope,
             privacyAllowsLearning = { privacyOff },
+            flagLookup = { it == ServerId("s1") && flagOn },
         )
     }
 

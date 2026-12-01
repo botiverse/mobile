@@ -57,6 +57,8 @@ class SharedVoiceDictationDictionaryStore(
     private val logger: (String) -> Unit = {},
     /** Learning runs only while `RAFT_PRIVACY_MODE` is explicitly off (web `privacyMode === "off"`). */
     private val privacyAllowsLearning: () -> Boolean = { RaftTelemetryPrivacy.state.value == RaftPrivacyMode.Off },
+    /** The dictionary flag for one server (the evaluated per-server flags). */
+    private val flagLookup: (ServerId) -> Boolean = { featureFlags.isEnabled(it, VOICE_DICTATION_DICTIONARY_FEATURE_FLAG_KEY) },
 ) {
     private val mutableState = MutableStateFlow(VoiceDictationDictionaryState())
     val state: StateFlow<VoiceDictationDictionaryState> = mutableState.asStateFlow()
@@ -70,7 +72,7 @@ class SharedVoiceDictationDictionaryStore(
 
     /** Whether the flag is on for [serverId]. */
     fun flagEnabled(serverId: String?): Boolean =
-        serverId?.trim()?.takeIf { it.isNotEmpty() }?.let { featureFlags.isEnabled(ServerId(it), VOICE_DICTATION_DICTIONARY_FEATURE_FLAG_KEY) } == true
+        serverId?.trim()?.takeIf { it.isNotEmpty() }?.let { flagLookup(ServerId(it)) } == true
 
     /**
      * The server to send with `POST` / `PATCH` so the server evaluates the flag where the app found
