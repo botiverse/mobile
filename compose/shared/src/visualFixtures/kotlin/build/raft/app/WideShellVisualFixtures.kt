@@ -78,7 +78,10 @@ import build.raft.app.shell.RaftBottomTabItemPayload
 import build.raft.app.shell.RaftListPaneWidths
 import build.raft.app.shell.RaftNavigationRailTabBar
 import build.raft.app.shell.RaftPaneGridStore
+import build.raft.app.shell.RaftRailSidebarToggle
 import build.raft.app.shell.RaftSidePanePage
+import build.raft.app.shell.appShellCollapsibleColumn
+import build.raft.app.shell.raftSidebarToggleShortcutLabel
 import build.raft.app.thread.ConversationSideCardsState
 import build.raft.app.thread.LocalThreadHeaderMenuEventBus
 import build.raft.app.thread.RaftThreadMessageItem
@@ -181,6 +184,21 @@ private fun WideShellFrame(selectedTab: String, content: @Composable () -> Unit)
                 onSelect = {},
                 modifier = Modifier.fillMaxHeight(),
                 bottomItems = listOf(RaftBottomTabItemPayload("settings", "Settings", RaftLucideIconName.Settings, selected = selectedTab == "settings")),
+                // Match SettingsHomePage: show Collapse Sidebar on screens with a collapsible list
+                // column (Home, Activity, Settings) and omit it on Tasks / Members (#proj-mobile:#495).
+                sidebarToggle =
+                    appShellCollapsibleColumn(
+                        navRailActive = true,
+                        selectedTab = selectedTab,
+                        selectedHomeDestination = null,
+                        railInlineSecondaryDestination = null,
+                    )?.let {
+                        RaftRailSidebarToggle(
+                            hidden = false,
+                            onHiddenChange = {},
+                            shortcutLabel = raftSidebarToggleShortcutLabel(apple = false),
+                        )
+                    },
             )
             Box(Modifier.weight(1f).fillMaxHeight()) { content() }
         }
