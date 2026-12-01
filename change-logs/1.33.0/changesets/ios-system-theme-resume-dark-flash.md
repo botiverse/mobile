@@ -2,6 +2,7 @@
 type: fixed
 area: settings
 platforms: [ios]
+pull_request: 6245
 rollout: full
 ---
 
