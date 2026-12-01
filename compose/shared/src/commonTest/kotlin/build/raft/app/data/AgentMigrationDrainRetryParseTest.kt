@@ -2,7 +2,9 @@ package build.raft.app.data
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * `GET /agents/:id/migration` fields of botiverse/slock staging 0e8b4fab: `sourceDrain`
@@ -55,6 +57,31 @@ class AgentMigrationDrainRetryParseTest {
         assertEquals(
             AgentMigrationRetryComparison(null, null),
             parseSharedAgentMigrationStatus(status(""""retryOfMigrationId":"x","retryComparison":{"previousFailure":null,"packed":null}"""))!!.migration!!.retryComparison,
+        )
+    }
+
+    @Test
+    fun twoPassPrecopyCopyingAheadFlagParsesAndDefaultsFalse() {
+        assertTrue(
+            parseSharedAgentMigrationStatus(status(""""precopyCopyingAhead":true"""))!!
+                .migration!!
+                .precopyCopyingAhead,
+        )
+        assertFalse(
+            parseSharedAgentMigrationStatus(status(""""precopyCopyingAhead":false"""))!!
+                .migration!!
+                .precopyCopyingAhead,
+        )
+        assertFalse(
+            parseSharedAgentMigrationStatus(status(""""precopyCopyingAhead":null"""))!!
+                .migration!!
+                .precopyCopyingAhead,
+        )
+        // Older servers omit precopyCopyingAhead.
+        assertFalse(
+            parseSharedAgentMigrationStatus(status(""""prepDeadlineAt":null"""))!!
+                .migration!!
+                .precopyCopyingAhead,
         )
     }
 }
