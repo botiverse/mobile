@@ -1267,9 +1267,13 @@ jobs:
     env:
       IOS_LANE_XCODE_REQUEST: ${{ matrix.lane == 'github-xcode27.1' && '/Applications/Xcode_27.1.app' || '/Applications/Xcode_27.0.app' }}
     runs-on: xcode-27
-    # The 3-core GitHub Mac is slow: the 27.1 lane takes ~48 min there with the iOS tests,
-    # so keep headroom.
-    timeout-minutes: 90
+    # The 3-core GitHub Mac is slow, so keep headroom. 90 min for compile-only runs (scope=ios,
+    # main pushes, merge queue); 150 when the plan runs the iOS tests (run_ios_tests: nightly,
+    # release-* pushes, scope=full, release premerge, full-ci PRs). There the compile alone takes
+    # ~36-44 min, plus framework sync ~14, editor snapshots ~17 and host XCTests ~10, so the
+    # shared iosTest simulator step hit the 90-min cap: nightly 46480019451 (one lane cancelled
+    # at 90 min, the other passed at 87) and full-ci dependabot PRs #6174/#6177.
+    timeout-minutes: ${{ needs.plan.outputs.run_ios_tests == 'true' && 150 || 90 }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
