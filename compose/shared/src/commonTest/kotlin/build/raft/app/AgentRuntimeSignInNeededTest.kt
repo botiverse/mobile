@@ -58,6 +58,7 @@ class AgentRuntimeSignInNeededTest {
         assertNull(signInRuntimeFor("opencode"))
         assertNull(signInRuntimeFor("qwen"))
         assertNull(signInRuntimeFor("dsh"))
+        assertNull(signInRuntimeFor("bottega"))
         assertNull(signInRuntimeFor("builtin"))
         assertNull(signInRuntimeFor("kimi"))
         assertNull(signInRuntimeFor(null))

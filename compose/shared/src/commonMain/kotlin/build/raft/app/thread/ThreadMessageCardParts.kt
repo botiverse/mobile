@@ -11,6 +11,8 @@ import build.raft.app.thread.localizedLabel
 import build.raft.app.thread.shownAuthorName
 import build.raft.app.withRaftFontWeight
 import build.raft.app.markdown.markdownToPreviewText
+import build.raft.app.data.extractQuoteReplyPreviewText
+import build.raft.app.data.isAttachmentsOnlyPlaceholder
 import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.app.components.RaftSlotIcon
@@ -782,9 +784,23 @@ private fun ThreadInlineReplyRow(
                 memberId = reply.senderId,
                 jointSurface = memberAvatarResolver.jointSurface,
             )
+    // web InlineThreadReplies (botiverse/slock #17700): the reply's words, never the stored
+    // attachments-only placeholder, then "· N attachments" (or the label alone) in the viewer's
+    // language, in the content slot's own tone.
+    val attachmentCount = reply.attachmentCount?.takeIf { it > 0 } ?: 0
+    val attachmentsLabel =
+        when {
+            attachmentCount <= 0 -> null
+            attachmentCount == 1 -> stringResource(Res.string.thread_inline_reply_attachments_one)
+            else -> stringResource(Res.string.thread_inline_reply_attachments_many, attachmentCount)
+        }
     build.raft.designsystem.components.RaftMessageRepliesItem(
         sender = displayName,
-        content = threadInlineReplyPreviewText(reply.content),
+        content =
+            threadInlineReplyContentLine(
+                text = threadInlineReplyPreviewText(reply.content, attachmentCount),
+                attachmentsLabel = attachmentsLabel,
+            ),
         modifier =
             Modifier
                 .fillMaxWidth()
@@ -845,7 +861,25 @@ internal fun threadInlineReplyAvatarWireValue(
         memberAvatarWireValue
     }
 
-internal fun threadInlineReplyPreviewText(content: String): String = markdownToPreviewText(content)
+/**
+ * An inline reply row's words. With [attachmentCount] > 0, a reply whose words (its quotes taken
+ * off) are only the stored attachments-only placeholder ("[1 attachment]") has none: its row reads
+ * the attachments label instead (web `inlineThreadReplyPreviewParts`, botiverse/slock #17700).
+ */
+internal fun threadInlineReplyPreviewText(content: String, attachmentCount: Int = 0): String =
+    if (attachmentCount > 0 && isAttachmentsOnlyPlaceholder(extractQuoteReplyPreviewText(content))) {
+        ""
+    } else {
+        markdownToPreviewText(content)
+    }
+
+/** web InlineThreadReplies: "text · N attachments", the label alone without words, or the words alone. */
+internal fun threadInlineReplyContentLine(text: String, attachmentsLabel: String?): String =
+    when {
+        attachmentsLabel == null -> text
+        text.isEmpty() -> attachmentsLabel
+        else -> "$text · $attachmentsLabel"
+    }
 
 /**
  * Keeps the original 20dp row at the default scale while preserving its 4dp breathing room when
@@ -1280,6 +1314,15 @@ internal fun String?.threadTaskStatusOption(): SharedTaskStatusChipMeta =
 
 internal fun RaftThreadMessageItem.isSystemMessage(): Boolean =
     messageType.equals("System", ignoreCase = true) || messageType.equals("system", ignoreCase = true)
+
+/**
+ * web MessageItem `attachmentsOnlyPlaceholderBody` (botiverse/slock #17700): the message was sent with
+ * attachments and no words, so its body is only the stored placeholder ("[1 attachment]", in the
+ * sender's language). Not words: no body paragraph and nothing to translate; the attachments are the
+ * message.
+ */
+internal fun RaftThreadMessageItem.hasAttachmentsOnlyPlaceholderBody(): Boolean =
+    !isSystemMessage() && attachments.isNotEmpty() && isAttachmentsOnlyPlaceholder(body)
 
 internal data class ThreadReactionToggleTarget(
     val message: RaftThreadMessageItem,

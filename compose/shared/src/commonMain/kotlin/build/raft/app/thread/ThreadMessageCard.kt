@@ -1208,6 +1208,9 @@ private fun ThreadMessageCardContent(
         }
     val messageHasAttachments = message.attachments.isNotEmpty()
     val hasThreadAttachments = richContentEnabled && messageHasAttachments
+    // web MessageItem (botiverse/slock #17700): a message sent with attachments and no words stores a
+    // placeholder ("[1 attachment]") as its content; it has no body paragraph, the attachments are it.
+    val attachmentsOnlyPlaceholderBody = message.hasAttachmentsOnlyPlaceholderBody()
     // The body always renders in full; a long one is clipped visually by RaftLongMessageCollapsibleBody.
     val renderedBody = translation?.displayBody ?: message.body
     val bodyForRender = renderedBody
@@ -1906,7 +1909,7 @@ private fun ThreadMessageCardContent(
                                 textStyle = messageBodyTextStyle,
                                 modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)
                             )
-                        } else if (message.body.isNotBlank()) {
+                        } else if (message.body.isNotBlank() && !attachmentsOnlyPlaceholderBody) {
                             if (richContentEnabled) {
                                 message.commentRef?.let { commentRef ->
                                     ThreadMessageCommentRefChip(
@@ -2036,6 +2039,7 @@ private fun ThreadMessageCardContent(
                                                                             }
                                                                         },
                                                                 alignEnd = alignOwnMessageRight,
+                                                                hasAttachments = messageHasAttachments,
                                                             ) { markdownBody ->
                                                             RaftMarkdownBody(
                                                                 body = markdownBody,

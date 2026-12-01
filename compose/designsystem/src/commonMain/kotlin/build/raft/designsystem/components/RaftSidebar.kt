@@ -66,6 +66,11 @@ import build.raft.designsystem.tokens.RaftRadius
 import build.raft.designsystem.tokens.RaftStroke
 import build.raft.designsystem.tokens.RaftUiPalette
 import kotlin.math.min
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.TextUnit
+import kotlin.math.roundToInt
 
 // raft-ui Sidebar (sidebar-item.recipe.ts, sidebar-section.recipe.ts) at its phone size:
 // below `md` a SidebarItem is at least 44px in `text-body` at 600 (raft-ui 0.8.1+), which is
@@ -77,6 +82,26 @@ import kotlin.math.min
 
 /** The hint ink of the enclosing [RaftSidebarItem] (`sticker-ink` when it is selected). */
 private val LocalRaftSidebarItemHint = staticCompositionLocalOf<Color?> { null }
+
+/** The name's font size in the enclosing [RaftSidebarItem] (`text-body`, `text-subhead` at `md`). */
+private val LocalRaftSidebarItemNameSize = staticCompositionLocalOf { TextUnit.Unspecified }
+
+/**
+ * Puts quiet meta text (`SidebarItemMeta`: [RaftSidebarItemMeta], or a row-built meta such as an
+ * icon and a number) on the row's name baseline (raft-ui 0.109.2, raft-design #1545 #1546). The
+ * meta stays centred on the row like the rest of the aside, then moves down by the difference
+ * between the two fonts' baselines: `translate-y-[calc((0.692*name-0.759*1em)/2)]`, where 0.692
+ * and 0.759 are (ascent - descent) / em of the sans name and the mono meta. A 16sp name and a
+ * 12sp meta: 0.98dp; a 14sp name: 0.29dp. Outside a sidebar row it does nothing.
+ */
+@Composable
+fun Modifier.raftSidebarItemMetaBaseline(): Modifier {
+    val name = LocalRaftSidebarItemNameSize.current
+    if (!name.isSp) return this
+    val meta = RaftTheme.typography.monoMeta.fontSize
+    val drop = with(LocalDensity.current) { (0.692f * name.toPx() - 0.759f * meta.toPx()) / 2f }
+    return offset { IntOffset(0, drop.roundToInt()) }
+}
 
 /** Phone metrics of a sidebar row (raft-ui `SidebarItem` below `md`). */
 internal object RaftSidebarItemMetrics {
@@ -397,6 +422,7 @@ private fun RaftSidebarItemLayout(
     CompositionLocalProvider(
         LocalRaftContentColor provides hintInk,
         LocalRaftSidebarItemHint provides hintInk,
+        LocalRaftSidebarItemNameSize provides rowStyle.fontSize,
         LocalRaftSurfaceColor provides surface,
         LocalRaftSidebarItemIconSize provides shape.icon,
     ) {
@@ -832,7 +858,8 @@ internal object RaftQuietUnreadDotMetrics {
 
 /**
  * Quiet text at the end of a sidebar row (`SidebarItemMeta` / `SidebarMenuCount`): Space
- * Mono 12 tabular in `foreground-hint` (`sticker-ink` on a selected row). Saved's count,
+ * Mono 12 tabular in `foreground-hint` (`sticker-ink` on a selected row), on the name's
+ * baseline ([raftSidebarItemMetaBaseline]). Saved's count,
  * the unread number of a muted place, an agent's status word. [overflow]: how text wider than
  * the [modifier] allows ends (a status word that gives way to the name ends in an ellipsis).
  */
@@ -840,7 +867,8 @@ internal object RaftQuietUnreadDotMetrics {
 fun RaftSidebarItemMeta(text: String, modifier: Modifier = Modifier, overflow: TextOverflow = TextOverflow.Clip) {
     RaftText(
         text,
-        modifier = modifier.raftSlot("sidebar-item-meta"),
+        // Outermost, as a CSS translate moves the whole element (its bounds too).
+        modifier = Modifier.raftSidebarItemMetaBaseline().then(modifier).raftSlot("sidebar-item-meta"),
         style = RaftTheme.typography.monoMeta.copy(fontWeight = FontWeight.Normal, fontFeatureSettings = "tnum"),
         color = LocalRaftSidebarItemHint.current ?: RaftTheme.colors.foregroundHint,
         maxLines = 1,

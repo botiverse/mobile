@@ -337,6 +337,12 @@
   "many": "%1$d ответов",
   "other": "%1$d ответа"
  },
+ "thread_inline_reply_attachments": {
+  "one": "%1$d вложение",
+  "few": "%1$d вложения",
+  "many": "%1$d вложений",
+  "other": "%1$d вложения"
+ },
  "relative_time_minute_past": {
   "one": "%1$d минуту назад",
   "few": "%1$d минуты назад",

@@ -163,10 +163,13 @@ internal fun HomeActivityVisualContent() {
                     ),
                 onIntent = {},
                 onOpenItem = {},
-                onClose = {},
+                // Production phone Activity is the second bottom tab (SettingsHomePage activityListPane:
+                // onClose = null, mainTab = true): the frame head with no Back, as the web's TabRootBar.
+                onClose = null,
                 includeTopSafeArea = params.optBoolean("task797IncludeTopSafeArea", false),
                 timeContext = homeVisualFixtureTimeContext,
                 foregroundEpoch = 0L,
+                mainTab = true,
                 modifier = Modifier.fillMaxSize()
             )
         }

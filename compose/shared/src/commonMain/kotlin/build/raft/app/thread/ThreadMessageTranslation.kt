@@ -98,7 +98,10 @@ internal fun RaftThreadMessageItem.isTranslationEligible(settings: SharedMessage
         !isSystemMessage() &&
         !isOwn &&
         !hasLocalSendState() &&
-        body.isNotBlank()
+        body.isNotBlank() &&
+        // The stored attachments-only placeholder is not words: nothing to translate (web
+        // translationStore `shouldSkipClientSide`, botiverse/slock #17700).
+        !hasAttachmentsOnlyPlaceholderBody()
 
 /** The long-press menu's Translate entry (web MessageItem `showManualTranslationAction`). */
 internal enum class ThreadMessageMenuTranslateState {

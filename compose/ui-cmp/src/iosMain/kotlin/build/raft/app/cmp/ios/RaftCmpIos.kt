@@ -297,6 +297,13 @@ class RaftIosPage internal constructor(
 
 /** iOS entry points of the CMP layer, exported through the `shared` framework. */
 object RaftCmpIos {
+    /**
+     * The host's app canvas colour, resolved per trait collection (a dynamic `UIColor`, which
+     * Kotlin/Native cannot build), painted behind every page instead of the fixed colour of the
+     * mode the page composed in (see raftPaintHostCanvas). Main thread; set before the first page.
+     */
+    var hostCanvasColor: (() -> UIColor)? = null
+
     /** Call once at app start, before any routing decision. */
     fun configure(debugBuild: Boolean) {
         RaftCmpRouter.configure(debugBuild = debugBuild)
@@ -498,19 +505,25 @@ private var raftLastCanvasColor: UIColor? = null
 
 /**
  * Gives the Compose view and its host container (`RaftPageViewController`'s view, which starts
- * with the last canvas colour or `systemBackgroundColor`) the app's canvas colour, light/dark
- * aware. CMP resets the transparent Compose view's own background on trait changes; the container
- * keeps the colour then.
+ * with the app canvas) the app's canvas colour, light/dark aware. CMP resets the transparent
+ * Compose view's own background on trait changes; the container keeps the colour then.
+ *
+ * With a host [RaftCmpIos.hostCanvasColor] (the app: a trait-resolved `UIColor` of the app canvas)
+ * the colour follows the trait it is drawn in rather than the mode of the composition that
+ * reported it: UIKit flips the trait to the other style while the app goes to the background (it
+ * snapshots both appearances), and a fixed colour painted then stayed in the other mode, showing
+ * through the transparent page (a dark canvas on a light-mode iPad) on return until the page
+ * composed again. Without one, [color] as reported.
  */
-
 private fun UIViewController.raftPaintHostCanvas(color: Color) {
     val uiColor =
-        UIColor.colorWithRed(
-            red = color.red.toDouble(),
-            green = color.green.toDouble(),
-            blue = color.blue.toDouble(),
-            alpha = color.alpha.toDouble(),
-        )
+        RaftCmpIos.hostCanvasColor?.invoke()
+            ?: UIColor.colorWithRed(
+                red = color.red.toDouble(),
+                green = color.green.toDouble(),
+                blue = color.blue.toDouble(),
+                alpha = color.alpha.toDouble(),
+            )
     raftLastCanvasColor = uiColor
     view.backgroundColor = uiColor
     view.superview?.backgroundColor = uiColor

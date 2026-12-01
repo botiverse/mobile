@@ -51,8 +51,8 @@ import kotlinx.serialization.json.intOrNull
  * `kimi-sdk` signs in as `kimi`), with what it can do (`RUNTIME_AUTH_ACTIONS`), the regions its login
  * asks for (`RUNTIME_AUTH_LOGIN_REGION_CHOICES`), whether it signs in per model provider (Pi) and
  * whether its logout needs a daemon capability beyond its sign-in (`runtimeAuthLogoutNeedsCapability`).
- * A runtime with no action at all (DeepSeek Harness) is here only for its card's status and Install
- * ([statusOnly]).
+ * A runtime with no action at all (DeepSeek Harness, Bottega) is here only for its card's status and
+ * Install ([statusOnly]).
  */
 @RaftCoreInternalApi enum class RuntimeAuthRuntime(
     val wire: String,
@@ -81,7 +81,13 @@ import kotlinx.serialization.json.intOrNull
     ),
 
     /** DeepSeek Harness (slock #15549): no sign-in at all; its DeepSeek key is configured in dsh itself. */
-    Dsh("dsh", emptySet());
+    Dsh("dsh", emptySet()),
+
+    /**
+     * Bottega (slock #17670, OAR-only, behind `agent_runtime_oar_bottega`): no sign-in either; Raft gives
+     * each agent its own provider and key, so its card is status and Install only.
+     */
+    Bottega("bottega", emptySet());
 
     /** slock `runtimeAuthLiteralApiKeyFits`: the key-content rule of a per-provider runtime. */
     fun literalApiKeyFits(apiKey: String): Boolean =
@@ -123,6 +129,7 @@ import kotlinx.serialization.json.intOrNull
                 "grok" -> Grok
                 "opencode" -> Opencode
                 "dsh" -> Dsh
+                "bottega" -> Bottega
                 else -> null
             }
     }

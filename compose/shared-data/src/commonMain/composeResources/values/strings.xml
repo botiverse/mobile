@@ -774,6 +774,8 @@
     <string name="thread_inline_reply_count_many">%1$d replies</string>
     <string name="thread_inline_new_replies">%1$d new</string>
     <string name="thread_inline_draft">Draft</string>
+    <string name="thread_inline_reply_attachments_one">1 attachment</string>
+    <string name="thread_inline_reply_attachments_many">%1$d attachments</string>
     <string name="thread_replies_badge_new_count">%1$d new</string>
     <string name="thread_state_no_messages">No messages yet</string>
     <string name="thread_state_no_messages_detail">This conversation has no messages yet.</string>
@@ -1273,6 +1275,7 @@
     <string name="apps_detail_privacy_group_channel">The channel list</string>
     <string name="apps_detail_privacy_group_computer">The computer list</string>
     <string name="apps_detail_privacy_group_agent_reminder_write">Agent reminders (it can set them)</string>
+    <string name="apps_detail_privacy_group_server_admins">Which people are the server’s owners and admins</string>
     <string name="apps_add_dialog_card_usage_all">Who can use it: All agents (%1$s suggests this)</string>
     <string name="apps_add_dialog_card_usage_selected">Who can use it: Selected agents (none at first)</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s: decide in its details after you add it</string>
@@ -3690,6 +3693,7 @@
     <string name="settings_computers_runtime_auth_sign_out_action">Sign out</string>
     <string name="settings_computers_runtime_auth_upgrade_required">Upgrade this Computer to sign in from here</string>
     <string name="settings_computers_runtime_auth_dsh_credentials">DeepSeek Harness has no sign-in here. It uses the API key set for it on this Computer: one saved in dsh's own settings (dsh needs its credentials file readable by its owner only, mode 600), or DEEPSEEK_API_KEY in the Computer's environment or an agent's Environment variables. A saved key comes first.</string>
+    <string name="settings_computers_runtime_auth_bottega_credentials">Bottega has no sign-in here. Each agent on it uses the model provider and API key set in that agent's own runtime settings, not one saved on this Computer.</string>
     <string name="settings_computers_runtime_auth_unavailable_not_installed">Install this runtime's command-line tool on the Computer. Raft Computer checks again within an hour, or restart it on that machine to detect the change right away.</string>
     <string name="settings_computers_runtime_auth_unavailable_install_on">On macOS or Linux:</string>
     <string name="settings_computers_runtime_auth_unavailable_version_unsupported">Update this runtime's command-line tool on the Computer. Raft Computer checks again within an hour, or restart it on that machine to detect the change right away.</string>
@@ -5381,6 +5385,7 @@
     <string name="thread_action_card_scope_group_channel">Channel · read</string>
     <string name="thread_action_card_scope_group_computer">Computer · read</string>
     <string name="thread_action_card_scope_group_agent_reminder_write">Agent reminders</string>
+    <string name="thread_action_card_scope_group_server_admins">Owners and admins · read</string>
     <string name="action_card_form_options_search">Search</string>
     <string name="action_card_form_options_no_matches">Nothing matches “%1$s”</string>
     <string name="action_card_form_channels_search">Search channels</string>
