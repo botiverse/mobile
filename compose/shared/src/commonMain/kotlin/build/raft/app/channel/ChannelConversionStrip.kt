@@ -351,7 +351,9 @@ internal fun ChannelConversionStatus(
                 message = if (model.failed) stringResource(Res.string.channel_conversion_failed, text) else text,
                 modifier = Modifier.testTag(ChannelConversionTestTags.Error),
                 status = RaftBannerStatus.Warning,
-                maxLines = 6,
+                // The server's reason shows in full (raft-ui 0.109.1, raft-design #1535; web
+                // ChannelConversionStrip's PanelNoticeContent has no clamp).
+                maxLines = Int.MAX_VALUE,
                 stackActions = !stepsInPopover,
                 actions =
                     if (model.failed && (model.offersRetry || model.offersCancel)) {
