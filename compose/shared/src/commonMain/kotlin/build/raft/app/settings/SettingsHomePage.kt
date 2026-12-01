@@ -467,6 +467,7 @@ import build.raft.app.RaftContentLucideIcon
 import build.raft.app.shell.RaftDocumentationUrl
 import build.raft.app.RaftDraftsSource
 import build.raft.app.RaftFirstContentWatch
+import build.raft.app.appShellWhiteScreenWatchActive
 import build.raft.app.RaftFloatingVerticalPlacement
 import build.raft.app.shell.RaftForegroundBannerHost
 import build.raft.app.shell.RaftForegroundMessageBanner
@@ -1308,6 +1309,7 @@ private fun RaftAppShellReadyContent(
             } else {
                 appShellContentStage
             },
+        active = appShellWhiteScreenWatchActive(authGateState, pageVisible),
     )
     if (authGateState == SharedAuthGateState.Restoring && cachedRestoreSession == null) {
         if (suppressRestoreLanding) {
@@ -2890,6 +2892,8 @@ private fun RaftAppShellReadyContent(
         appShellContentStageState = appShellContentStageState,
         homeState = homeState,
         cachedHomePreview = cachedHomePreview,
+        setupAdmissionHost = setupAdmissionHost,
+        cachedRestoreUsable = cachedRestoreUsable,
     )
     AppShellAuthGateContent(
         authGateStateState = authGateStateState,
