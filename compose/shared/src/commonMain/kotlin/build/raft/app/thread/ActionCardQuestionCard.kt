@@ -76,6 +76,7 @@ import build.raft.designsystem.components.RaftBannerSize
 import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftFieldDescription
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftMessageActionCardDefaults
@@ -111,6 +112,9 @@ internal const val QUESTION_BUTTON_ROW_MAX_OPTION_COLUMNS: Int = 32
 /** The server's Msg key of a Choice's Other label; drawn with the app's "Other" (never "Other…"). */
 internal const val QUESTION_OTHER_MSG_KEY: String = "actionCard.question.other"
 
+/** A question's description row in a question card's body (`d_<question id>`, slock #17686), under its question. */
+internal const val QUESTION_DESCRIPTION_ROW_PREFIX: String = "d_"
+
 /** The server's Msg key of a question card's "For" row, which B shows as its description instead. */
 internal const val QUESTION_FOR_MSG_KEY: String = "actionCard.question.for"
 
@@ -144,6 +148,28 @@ internal fun ThreadActionCard.questionCardLayout(spec: ActionCardSpecCard): Ques
     val only = inline.fields.singleOrNull() ?: return QuestionCardLayout.SlimCard
     // `placement: "inline"` already says no pages and every label within 32 columns.
     return if (!only.multiple && only.options.size <= QUESTION_BUTTON_ROW_MAX_OPTIONS) QuestionCardLayout.ButtonRow else QuestionCardLayout.SlimCard
+}
+
+/**
+ * The description C draws under its one question (questions.md, B · The card; slock #12902, #17686),
+ * or null: the inline Choice's own while the card is open (old and new cards alike), else the
+ * server's `d_<id>` row in the body (a new card that ended unanswered, whose body web draws). None
+ * once answered: the record carries no description. The body's `d_` row is never drawn on C (C draws
+ * no body), so it shows once.
+ */
+internal fun ThreadActionCard.buttonRowDescription(spec: ActionCardSpecCard, inline: ActionCardInlineQuestionForm?, locale: String): String? {
+    if (isExecuted) return null
+    val own = inline?.fields?.singleOrNull()?.description?.let { renderActionCardMsgText(it, locale) }
+    val row =
+        own ?: spec.spec.elements.entries.firstNotNullOfOrNull { (id, node) ->
+            val text = (node as? ActionCardSpecDisplayElement.Text)?.takeIf { id.startsWith(QUESTION_DESCRIPTION_ROW_PREFIX) }?.text
+            when (text) {
+                is ActionCardSpecContent.Plain -> text.text
+                is ActionCardSpecContent.Message -> renderActionCardMsgText(text.msg, locale)
+                null -> null
+            }
+        }
+    return row?.takeIf { it.isNotBlank() }
 }
 
 /**
@@ -600,6 +626,7 @@ internal fun QuestionCardAnswers(
 
 /**
  * C (question-card redesign): no card frame. The question in semibold as the message's last line,
+ * its description, if any, in full under it (caption, `foreground-hint`, as web's ChoiceFieldControl),
  * a wrap row of outlined buttons (each option, then "Other"), and a small hint line under them.
  * Tapping an option submits it at once (the 1.5 s "Submitted · Undo" of [QuestionUndoableSubmit]);
  * "Other" opens the one-line input for the person's own answer, sent with its own button. A viewer
@@ -633,6 +660,7 @@ internal fun ActionCardQuestionButtonRow(
     headerTrailing: (@Composable () -> Unit)? = null,
     onWaitingChange: ((Boolean) -> Unit)? = null,
     endedLine: AnnotatedString? = null,
+    description: String? = null,
 ) {
     RaftDesignSystemTheme {
         Column(
@@ -657,6 +685,9 @@ internal fun ActionCardQuestionButtonRow(
                 RaftText(question, style = RaftTheme.typography.body.copy(fontWeight = FontWeight.SemiBold), color = RaftTheme.colors.foreground)
             }
             val field = inline?.fields?.singleOrNull()
+            // The question's description ([buttonRowDescription]): under the question, above the buttons (or the
+            // ended line), every line, for whoever sees the card (the asked person and everyone else alike).
+            if (description != null && answeredLine == null) RaftFieldDescription(description)
             when {
                 answeredLine != null -> QuestionStatusLine(answeredLine, check = true)
                 inline != null && field != null ->

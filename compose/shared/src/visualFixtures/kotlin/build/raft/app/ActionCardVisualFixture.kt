@@ -75,6 +75,9 @@ const val ACTION_CARD_VISUAL_QUESTION_ANSWERED_ZH = "question_answered_zh"
 const val ACTION_CARD_VISUAL_QUESTION_ANSWERED_MANY = "question_answered_many"
 const val ACTION_CARD_VISUAL_QUESTION_ANSWERED_MANY_ZH = "question_answered_many_zh"
 
+/** A question card waiting for Ava, answered with buttons, whose question has a long description (slock #17686's shape). */
+const val ACTION_CARD_VISUAL_QUESTION_DESCRIPTION = "question_description"
+
 /** Param: open the batch's confirm page over the card, as the web case's click on its button does. */
 const val ACTION_CARD_VISUAL_OPEN_BATCH_DIALOG = "openBatchDialog"
 
@@ -131,6 +134,7 @@ private fun actionCardVisualMetadataJson(fixture: String): String =
         ACTION_CARD_VISUAL_QUESTION_ANSWERED_ZH -> ACTION_CARD_VISUAL_QUESTION_ANSWERED_ZH_JSON
         ACTION_CARD_VISUAL_QUESTION_ANSWERED_MANY -> ACTION_CARD_VISUAL_QUESTION_ANSWERED_MANY_JSON
         ACTION_CARD_VISUAL_QUESTION_ANSWERED_MANY_ZH -> ACTION_CARD_VISUAL_QUESTION_ANSWERED_MANY_ZH_JSON
+        ACTION_CARD_VISUAL_QUESTION_DESCRIPTION -> ACTION_CARD_VISUAL_QUESTION_DESCRIPTION_JSON
         else -> ACTION_CARD_VISUAL_BATCH_PREPARED_JSON
     }
 
