@@ -2,6 +2,7 @@
 type: added
 area: agents
 platforms: [android, ios, desktop]
+pull_request: 6191
 rollout: flag:agent_migration_batch_v0
 ---
 

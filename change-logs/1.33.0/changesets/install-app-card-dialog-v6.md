@@ -2,6 +2,8 @@
 type: changed
 area: apps
 platforms: [android, ios, desktop]
+pull_request: 6208
+rollout: full
 ---
 
 ## zh-CN

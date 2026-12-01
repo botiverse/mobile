@@ -2,6 +2,7 @@
 type: removed
 area: navigation
 platforms: [android, ios]
+pull_request: 6241
 rollout: flag:tab_bar_places_v0
 ---
 

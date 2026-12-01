@@ -2,6 +2,7 @@
 type: changed
 area: chat
 platforms: [android, ios, desktop]
+pull_request: 6190
 rollout: full
 ---
 

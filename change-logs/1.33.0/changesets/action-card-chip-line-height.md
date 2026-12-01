@@ -2,6 +2,8 @@
 type: fixed
 area: chat
 platforms: [android, ios, desktop]
+pull_request: 6233
+rollout: full
 ---
 
 ## zh-CN

@@ -2,6 +2,8 @@
 type: fixed
 area: i18n
 platforms: [android, ios, desktop]
+pull_request: 6203
+rollout: full
 ---
 
 ## zh-CN

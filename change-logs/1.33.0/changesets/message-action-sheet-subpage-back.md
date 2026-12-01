@@ -2,6 +2,8 @@
 type: fixed
 area: thread
 platforms: [android, desktop]
+pull_request: 6206
+rollout: full
 ---
 
 ## zh-CN
