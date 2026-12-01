@@ -1,6 +1,5 @@
 package build.raft.app
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
@@ -13,14 +12,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -29,7 +25,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -54,11 +49,7 @@ import build.raft.app.shell.AppShellPhoneAndroidMaxPlaceTabs
 import build.raft.app.shell.AppShellPhoneDefaultPlaceTabs
 import build.raft.app.shell.AppShellPhoneMaxPlaceTabs
 import build.raft.app.shell.AppShellServerTabKey
-import build.raft.app.shell.MOBILE_RECENTLY_USED_MAX_ENTRIES
-import build.raft.app.shell.MOBILE_RECENTLY_USED_VISIBLE_ROWS
 import build.raft.app.shell.MobilePhoneTabCountStore
-import build.raft.app.shell.MobileRecentlyUsedEntry
-import build.raft.app.shell.MobileRecentlyUsedStore
 import build.raft.app.shell.RaftAppServerMenuOverlay
 import build.raft.app.shell.RaftBottomTabBar
 import build.raft.app.shell.RaftBottomTabItemPayload
@@ -75,14 +66,6 @@ import build.raft.app.shell.raftServerMenuEntriesFor
 import build.raft.app.shell.reconcileLocalMobilePhoneTabCountFromSnapshot
 import build.raft.app.shell.resolveEffectiveMobilePhoneTabCount
 import build.raft.designsystem.components.RaftMobileNavServerPopoverState
-import coil3.annotation.ExperimentalCoilApi
-import coil3.asImage
-import coil3.compose.AsyncImagePainter
-import coil3.compose.AsyncImagePreviewHandler
-import coil3.compose.LocalAsyncImagePreviewHandler
-import coil3.compose.asPainter
-import coil3.request.ErrorResult
-import coil3.request.SuccessResult
 import kotlinx.coroutines.CompletableDeferred
 import kotlin.math.abs
 import kotlin.test.Test
@@ -118,18 +101,6 @@ class MobilePlacesServerPopoverUiTest {
     @Test
     fun v9LayoutShowsActionRowsInOrderOmitsMoreHeaderAndSettingsFromGridAndLongPressEntersEdit() =
         runRobolectricComposeUiTest {
-            var recentItems by mutableStateOf<List<MobileRecentlyUsedEntry>>(
-                listOf(
-                    MobileRecentlyUsedEntry.Artifact(id = "art-1", title = "Q4 Design Spec"),
-                    MobileRecentlyUsedEntry.App(
-                        clientId = "11111111-1111-4111-8111-111111111111",
-                        name = "Stamp",
-                        iconUrl = null,
-                        homepageUrl = "https://stamp.build",
-                    ),
-                ),
-            )
-            val pickedRecent = mutableListOf<MobileRecentlyUsedEntry>()
             val pickedMenu = mutableListOf<RaftServerMenuPick>()
             val state = RaftMobileNavServerPopoverState().apply { show() }
             val places = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn)
@@ -165,9 +136,7 @@ class MobilePlacesServerPopoverUiTest {
                                         mobilePlaces = places,
                                         artifactsEnabled = true,
                                         isGuest = false,
-                                        recentlyUsed = recentItems,
                                         resolveAppIconUrl = { it },
-                                        onPickRecent = { pickedRecent += it },
                                         onSaveOrder = {},
                                         onResetToDefault = {},
                                     ),
@@ -178,10 +147,8 @@ class MobilePlacesServerPopoverUiTest {
             }
 
             waitForIdle()
-            val recentBounds =
-                onNodeWithTag(RaftMobilePlacesPopoverTags.RECENTLY_USED_SECTION, useUnmergedTree = true)
-                    .assertIsDisplayed()
-                    .getUnclippedBoundsInRoot()
+            // No Recently used section: the popover starts with the server list.
+            assertEquals(0, onAllNodesWithText("Recently used", useUnmergedTree = true).fetchSemanticsNodes().size)
             val serverListBounds =
                 onNodeWithTag(RaftMobilePlacesPopoverTags.SERVER_LIST, useUnmergedTree = true)
                     .assertIsDisplayed()
@@ -195,14 +162,6 @@ class MobilePlacesServerPopoverUiTest {
                     .assertIsDisplayed()
                     .getUnclippedBoundsInRoot()
 
-            assertTrue(
-                recentBounds.bottom < serverListBounds.top,
-                "Expected Recently used section at the top above the server list, got recent=$recentBounds serverList=$serverListBounds",
-            )
-            assertTrue(
-                serverListBounds.top - recentBounds.bottom <= 2.dp,
-                "Expected only the hairline divider between Recently used and server list, got gap=${serverListBounds.top - recentBounds.bottom}",
-            )
             assertTrue(
                 serverListBounds.bottom < actionGroupBounds.top,
                 "Expected server list above action rows, got serverList=$serverListBounds actionGroup=$actionGroupBounds",
@@ -248,32 +207,6 @@ class MobilePlacesServerPopoverUiTest {
             waitForIdle()
             assertEquals(listOf<RaftServerMenuPick>(RaftServerMenuPick.Page(RaftServerMenuEntry.Settings)), pickedMenu)
 
-            // Tapping a recently used Artifact picks it and dismisses the popover.
-            onNodeWithText("Q4 Design Spec").assertIsDisplayed().performClick()
-            waitForIdle()
-            assertEquals(listOf("artifact:art-1"), pickedRecent.map { it.placeKey })
-            assertFalse(state.open)
-
-            // Re-open with empty Recently used -> section and its divider are omitted completely.
-            recentItems = emptyList()
-            state.show()
-            waitForIdle()
-            assertEquals(
-                0,
-                onAllNodesWithTag(RaftMobilePlacesPopoverTags.RECENTLY_USED_SECTION, useUnmergedTree = true)
-                    .fetchSemanticsNodes()
-                    .size,
-            )
-            val emptyServerListBounds =
-                onNodeWithTag(RaftMobilePlacesPopoverTags.SERVER_LIST, useUnmergedTree = true)
-                    .assertIsDisplayed()
-                    .getUnclippedBoundsInRoot()
-            assertEquals(
-                serverListBounds.height,
-                emptyServerListBounds.height,
-                "Expected server list height to remain unchanged when Recently used is omitted",
-            )
-
             // Long-pressing any place tile in the places grid still enters Edit navigation bar mode.
             onNodeWithContentDescription("Artifacts").performTouchInput { longClick() }
             waitForIdle()
@@ -318,10 +251,8 @@ class MobilePlacesServerPopoverUiTest {
                                         mobilePlaces = places,
                                         artifactsEnabled = true,
                                         isGuest = false,
-                                        recentlyUsed = emptyList(),
                                         resolveAppIconUrl = { it },
                                         tabBarPlaceCount = placeTabCount,
-                                        onPickRecent = {},
                                         onSaveOrder = { next ->
                                             savedOrders += next
                                             places = next.map(RaftRailPlace::builtIn)
@@ -493,11 +424,9 @@ class MobilePlacesServerPopoverUiTest {
                                         mobilePlaces = places,
                                         artifactsEnabled = true,
                                         isGuest = false,
-                                        recentlyUsed = emptyList(),
                                         resolveAppIconUrl = { it },
                                         tabBarPlaceCount = placeTabCount,
                                         initialEditMode = true,
-                                        onPickRecent = {},
                                         onSaveOrder = { next ->
                                             savedOrders += next
                                             places = next.map(RaftRailPlace::builtIn)
@@ -696,7 +625,7 @@ class MobilePlacesServerPopoverUiTest {
         }
 
     @Test
-    fun serverListCapsAtFiveRowsLeavingRoomForRecentlyUsedActionsAndPlacesGrid() =
+    fun serverListCapsAtFiveRowsLeavingRoomForActionsAndPlacesGrid() =
         runRobolectricComposeUiTest {
             val manyServers =
                 (1..12).map { index ->
@@ -745,12 +674,7 @@ class MobilePlacesServerPopoverUiTest {
                                         mobilePlaces = places,
                                         artifactsEnabled = true,
                                         isGuest = false,
-                                        recentlyUsed =
-                                            listOf(
-                                                MobileRecentlyUsedEntry.Artifact(id = "art-1", title = "Release Notes"),
-                                            ),
                                         resolveAppIconUrl = { it },
-                                        onPickRecent = {},
                                         onSaveOrder = {},
                                         onResetToDefault = {},
                                     ),
@@ -761,10 +685,6 @@ class MobilePlacesServerPopoverUiTest {
             }
 
             waitForIdle()
-            val recentBounds =
-                onNodeWithTag(RaftMobilePlacesPopoverTags.RECENTLY_USED_SECTION, useUnmergedTree = true)
-                    .assertIsDisplayed()
-                    .getUnclippedBoundsInRoot()
             val serverListBounds =
                 onNodeWithTag(RaftMobilePlacesPopoverTags.SERVER_LIST, useUnmergedTree = true)
                     .assertIsDisplayed()
@@ -779,78 +699,8 @@ class MobilePlacesServerPopoverUiTest {
                 "Expected server switcher list to cap around 5 rows instead of stretching full-screen, got $listHeight",
             )
             assertTrue(
-                recentBounds.bottom < serverListBounds.top,
-                "Expected Recently used section above the 5-row capped server list, got recent=$recentBounds serverList=$serverListBounds",
-            )
-            assertTrue(
                 serverListBounds.bottom < placesGridBounds.top,
                 "Expected server list above places grid, got serverList=$serverListBounds placesGrid=$placesGridBounds",
-            )
-        }
-
-    @Test
-    fun recentlyUsedSectionDeduplicatesShortAndCanonicalArtifactIds() =
-        runRobolectricComposeUiTest {
-            val shortId = "2QthvfPeGfDnqwr7LG6itx"
-            val canonicalId = "pt_0b6f1c2e-5d4a-4c3b-9a8e-7f6d5c4b3a21"
-            val state = RaftMobileNavServerPopoverState().apply { show() }
-            val places = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn)
-            val tabKeys =
-                appShellDynamicPhoneTabKeys(
-                    enabled = true,
-                    mobilePlaces = places,
-                    artifactsEnabled = true,
-                    isGuest = false,
-                    maxPlaceTabs = AppShellPhoneDefaultPlaceTabs,
-                )
-            val entries = appShellMobileServerMenuEntries(places, tabKeys, wide = false, guest = false, artifacts = true)
-
-            setContent {
-                val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
-                CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
-                    RaftDesignSystemTheme {
-                        Box(Modifier.fillMaxSize()) {
-                            RaftAppServerMenuOverlay(
-                                model = model,
-                                state = state,
-                                anchor = RaftServerMenuAnchor.BottomBar,
-                                onPick = {},
-                                prefersChineseCommunity = false,
-                                onCreateServerClick = {},
-                                onInviteHumanClick = null,
-                                screenHeight = 844.dp,
-                                entries = entries,
-                                mobilePlacesConfig =
-                                    RaftServerMenuMobilePlacesConfig(
-                                        mobilePlaces = places,
-                                        artifactsEnabled = true,
-                                        isGuest = false,
-                                        recentlyUsed =
-                                            listOf(
-                                                MobileRecentlyUsedEntry.Artifact(
-                                                    id = shortId,
-                                                    title = "1.31.0 release notes — review",
-                                                ),
-                                                MobileRecentlyUsedEntry.Artifact(
-                                                    id = canonicalId,
-                                                    title = "1.31.0 release notes — review",
-                                                ),
-                                            ),
-                                        resolveAppIconUrl = { it },
-                                        onPickRecent = {},
-                                        onSaveOrder = {},
-                                        onResetToDefault = {},
-                                    ),
-                            )
-                        }
-                    }
-                }
-            }
-
-            waitForIdle()
-            assertEquals(
-                1,
-                onAllNodesWithText("1.31.0 release notes — review").fetchSemanticsNodes().size,
             )
         }
 
@@ -890,11 +740,9 @@ class MobilePlacesServerPopoverUiTest {
                                         mobilePlaces = places,
                                         artifactsEnabled = false,
                                         isGuest = true,
-                                        recentlyUsed = emptyList(),
                                         resolveAppIconUrl = { it },
                                         tabBarPlaceCount = placeTabCount,
                                         initialEditMode = true,
-                                        onPickRecent = {},
                                         onSaveOrder = { next -> places = next.map(RaftRailPlace::builtIn) },
                                         onSaveTabCount = { nextCount -> placeTabCount = nextCount },
                                         onResetToDefault = {},
@@ -952,7 +800,6 @@ class MobilePlacesServerPopoverUiTest {
             }
 
             waitForIdle()
-            assertEquals(0, onAllNodesWithTag(RaftMobilePlacesPopoverTags.RECENTLY_USED_SECTION, useUnmergedTree = true).fetchSemanticsNodes().size)
             assertEquals(0, onAllNodesWithTag(RaftMobilePlacesPopoverTags.EDIT_BUTTON, useUnmergedTree = true).fetchSemanticsNodes().size)
             assertEquals(0, onAllNodesWithTag(RaftMobilePlacesPopoverTags.SETTINGS_ACTION_ROW, useUnmergedTree = true).fetchSemanticsNodes().size)
             assertEquals(0, onAllNodesWithTag(RaftMobilePlacesPopoverTags.PLACES_GRID, useUnmergedTree = true).fetchSemanticsNodes().size)
@@ -994,234 +841,6 @@ class MobilePlacesServerPopoverUiTest {
             assertEquals(listOf("activity"), longPressedKeys)
         }
 
-    @OptIn(ExperimentalCoilApi::class)
-    private val offlineFaviconPreviewHandler =
-        AsyncImagePreviewHandler { _, request ->
-            val source = request.data as? String
-            if (source == "https://github.githubassets.com/favicons/favicon.png") {
-                val image = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).asImage()
-                AsyncImagePainter.State.Success(image.asPainter(request.context), SuccessResult(image, request))
-            } else {
-                AsyncImagePainter.State.Error(null, ErrorResult(null, request, IllegalStateException("offline test favicon")))
-            }
-        }
-
-    @OptIn(ExperimentalCoilApi::class)
-    @Test
-    fun recentlyUsedSectionRendersLinksHandlesPickAndMovesReopenedLinkToTop() =
-        runRobolectricComposeUiTest {
-            build.raft.app.image.raftInstallImageLoader()
-            val recentStore = MobileRecentlyUsedStore()
-            recentStore.recordLink("acc-1", "s1", "https://docs.raft.build/guide", title = "Docs Guide")
-            recentStore.recordArtifact("acc-1", "s1", "art-1", "Q4 Design Spec")
-            recentStore.recordLink(
-                accountId = "acc-1",
-                serverId = "s1",
-                url = "https://github.com/botiverse/mobile",
-                faviconUrl = "https://github.githubassets.com/favicons/favicon.png",
-            )
-            var recentItems by mutableStateOf(recentStore.recentItems("acc-1", "s1"))
-            val openedUrls = mutableListOf<String>()
-            val state = RaftMobileNavServerPopoverState().apply { show() }
-            val places = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn)
-            val tabKeys =
-                appShellDynamicPhoneTabKeys(
-                    enabled = true,
-                    mobilePlaces = places,
-                    artifactsEnabled = true,
-                    isGuest = false,
-                    maxPlaceTabs = AppShellPhoneDefaultPlaceTabs,
-                )
-            val entries = appShellMobileServerMenuEntries(places, tabKeys, wide = false, guest = false, artifacts = true)
-
-            setContent {
-                val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
-                CompositionLocalProvider(
-                    LocalActivity provides RaftPageActivity(pager),
-                    LocalInspectionMode provides true,
-                    LocalAsyncImagePreviewHandler provides offlineFaviconPreviewHandler,
-                ) {
-                    RaftDesignSystemTheme {
-                        Box(Modifier.fillMaxSize()) {
-                            RaftAppServerMenuOverlay(
-                                model = model,
-                                state = state,
-                                anchor = RaftServerMenuAnchor.BottomBar,
-                                onPick = {},
-                                prefersChineseCommunity = false,
-                                onCreateServerClick = {},
-                                onInviteHumanClick = null,
-                                screenHeight = 844.dp,
-                                entries = entries,
-                                mobilePlacesConfig =
-                                    RaftServerMenuMobilePlacesConfig(
-                                        mobilePlaces = places,
-                                        artifactsEnabled = true,
-                                        isGuest = false,
-                                        recentlyUsed = recentItems,
-                                        resolveAppIconUrl = { it },
-                                        onPickRecent = { entry ->
-                                            if (entry is MobileRecentlyUsedEntry.Link) {
-                                                recentStore.recordLink(
-                                                    accountId = "acc-1",
-                                                    serverId = "s1",
-                                                    url = entry.url,
-                                                    title = entry.title,
-                                                    faviconUrl = entry.faviconUrl,
-                                                )
-                                                recentItems = recentStore.recentItems("acc-1", "s1")
-                                                openedUrls += entry.url
-                                            }
-                                        },
-                                        onSaveOrder = {},
-                                        onResetToDefault = {},
-                                    ),
-                            )
-                        }
-                    }
-                }
-            }
-
-            waitForIdle()
-            onNodeWithText("github.com/botiverse/mobile").assertIsDisplayed()
-            onNodeWithText("Q4 Design Spec").assertIsDisplayed()
-            onNodeWithText("Docs Guide").assertIsDisplayed()
-
-            // Clicking the older link opens it, dismisses the popover, and moves it to the top.
-            onNodeWithText("Docs Guide").performClick()
-            waitForIdle()
-            assertEquals(listOf("https://docs.raft.build/guide"), openedUrls)
-            assertFalse(state.open)
-
-            state.show()
-            waitForIdle()
-            val docsBounds = onNodeWithText("Docs Guide").assertIsDisplayed().getUnclippedBoundsInRoot()
-            val githubBounds = onNodeWithText("github.com/botiverse/mobile").assertIsDisplayed().getUnclippedBoundsInRoot()
-            assertTrue(
-                docsBounds.top < githubBounds.top,
-                "Expected re-opened link to appear at the top, got docs=$docsBounds github=$githubBounds",
-            )
-        }
-
-    @OptIn(ExperimentalCoilApi::class)
-    @Test
-    fun recentlyUsedSectionCapsVisibleHeightAtFourRowsAndScrollsUpToTenEntries() =
-        runRobolectricComposeUiTest {
-            build.raft.app.image.raftInstallImageLoader()
-            assertEquals(10, MOBILE_RECENTLY_USED_MAX_ENTRIES)
-            assertEquals(4, MOBILE_RECENTLY_USED_VISIBLE_ROWS)
-
-            val twoEntries =
-                (1..2).map { index ->
-                    MobileRecentlyUsedEntry.Link(
-                        url = "https://example.test/link-$index",
-                        title = "External Link $index",
-                    )
-                }
-            val elevenEntries =
-                (1..11).map { index ->
-                    MobileRecentlyUsedEntry.Link(
-                        url = "https://example.test/link-$index",
-                        title = "External Link $index",
-                    )
-                }
-            var recentItems by mutableStateOf<List<MobileRecentlyUsedEntry>>(twoEntries)
-            val pickedRecent = mutableListOf<MobileRecentlyUsedEntry>()
-            val state = RaftMobileNavServerPopoverState().apply { show() }
-            val places = RaftMobileBuiltInPlaceIds.map(RaftRailPlace::builtIn)
-            val tabKeys =
-                appShellDynamicPhoneTabKeys(
-                    enabled = true,
-                    mobilePlaces = places,
-                    artifactsEnabled = true,
-                    isGuest = false,
-                    maxPlaceTabs = AppShellPhoneDefaultPlaceTabs,
-                )
-            val entries = appShellMobileServerMenuEntries(places, tabKeys, wide = false, guest = false, artifacts = true)
-
-            setContent {
-                val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
-                CompositionLocalProvider(
-                    LocalActivity provides RaftPageActivity(pager),
-                    LocalInspectionMode provides true,
-                    LocalAsyncImagePreviewHandler provides offlineFaviconPreviewHandler,
-                ) {
-                    RaftDesignSystemTheme {
-                        Box(Modifier.fillMaxSize()) {
-                            RaftAppServerMenuOverlay(
-                                model = model,
-                                state = state,
-                                anchor = RaftServerMenuAnchor.BottomBar,
-                                onPick = {},
-                                prefersChineseCommunity = false,
-                                onCreateServerClick = {},
-                                onInviteHumanClick = null,
-                                screenHeight = 844.dp,
-                                entries = entries,
-                                mobilePlacesConfig =
-                                    RaftServerMenuMobilePlacesConfig(
-                                        mobilePlaces = places,
-                                        artifactsEnabled = true,
-                                        isGuest = false,
-                                        recentlyUsed = recentItems,
-                                        resolveAppIconUrl = { it },
-                                        onPickRecent = { pickedRecent += it },
-                                        onSaveOrder = {},
-                                        onResetToDefault = {},
-                                    ),
-                            )
-                        }
-                    }
-                }
-            }
-
-            // With <= 4 items, the list wraps content height naturally without wasted vertical space.
-            waitForIdle()
-            val twoRowListHeight =
-                onNodeWithTag(RaftMobilePlacesPopoverTags.RECENTLY_USED_LIST, useUnmergedTree = true)
-                    .getBoundsInRoot()
-                    .height
-            assertTrue(
-                twoRowListHeight <= 84.dp,
-                "Expected 2-row Recently used list to wrap naturally around 72dp, got $twoRowListHeight",
-            )
-
-            // With > 4 items (11 provided), show up to 10 entries capped to 4 visible rows' height (~144dp) with vertical scroll.
-            recentItems = elevenEntries
-            waitForIdle()
-            val cappedListBounds =
-                onNodeWithTag(RaftMobilePlacesPopoverTags.RECENTLY_USED_LIST, useUnmergedTree = true)
-                    .assertIsDisplayed()
-                    .getBoundsInRoot()
-            assertTrue(
-                cappedListBounds.height > twoRowListHeight,
-                "Expected 10-item Recently used list to grow up to 4 visible rows, got ${cappedListBounds.height} vs $twoRowListHeight",
-            )
-            assertTrue(
-                cappedListBounds.height <= 152.dp,
-                "Expected 10-item Recently used list to cap at 4 visible rows (~144dp), got ${cappedListBounds.height}",
-            )
-            // Server list and places grid remain cleanly visible below the capped Recently used section.
-            onNodeWithTag(RaftMobilePlacesPopoverTags.SERVER_LIST, useUnmergedTree = true).assertIsDisplayed()
-            onNodeWithTag(RaftMobilePlacesPopoverTags.PLACES_GRID, useUnmergedTree = true).assertIsDisplayed()
-            onNodeWithText("External Link 1").assertIsDisplayed()
-            assertEquals(
-                0,
-                onAllNodesWithText("External Link 11").fetchSemanticsNodes().size,
-            )
-
-            // Scrolling the 4-row Recently used viewport reveals the 10th entry and allows clicking it.
-            // The popover surface installs a merging tap-sink (`raftFloatingContentClickTarget`), so
-            // target the unmerged inner scroll container explicitly instead of `performScrollTo()`.
-            onNodeWithTag(RaftMobilePlacesPopoverTags.RECENTLY_USED_LIST, useUnmergedTree = true)
-                .performScrollToNode(hasText("External Link 10"))
-            waitForIdle()
-            onNodeWithText("External Link 10").assertIsDisplayed().performClick()
-            waitForIdle()
-            assertEquals(listOf("link:https://example.test/link-10"), pickedRecent.map { it.placeKey })
-            assertFalse(state.open)
-        }
-
     @Test
     fun tabBarAppsOffHidesInstalledAppsInPopoverGridAndEditMode() =
         runRobolectricComposeUiTest {
@@ -1261,9 +880,7 @@ class MobilePlacesServerPopoverUiTest {
                                         artifactsEnabled = true,
                                         isGuest = false,
                                         appsEnabled = false,
-                                        recentlyUsed = emptyList(),
                                         resolveAppIconUrl = { it },
-                                        onPickRecent = {},
                                         onSaveOrder = {},
                                         onResetToDefault = {},
                                     ),
@@ -1337,11 +954,9 @@ class MobilePlacesServerPopoverUiTest {
                                         artifactsEnabled = true,
                                         isGuest = false,
                                         appsEnabled = true,
-                                        recentlyUsed = emptyList(),
                                         resolveAppIconUrl = { it },
                                         tabBarPlaceCount = placeTabCount,
                                         phoneTabKeys = tabKeys,
-                                        onPickRecent = {},
                                         onPickAppPlace = { openedApps += it },
                                         onSaveOrder = {},
                                         onSaveEdit = { nextKeys, nextCount ->
@@ -1587,12 +1202,10 @@ class MobilePlacesServerPopoverUiTest {
                                         mobilePlaces = activeSnapshot?.mobilePlaces,
                                         artifactsEnabled = true,
                                         isGuest = false,
-                                        recentlyUsed = emptyList(),
                                         resolveAppIconUrl = { it },
                                         tabBarPlaceCount = effectiveTabCount,
                                         maxTabBarPlaceCount = AppShellPhoneMaxPlaceTabs,
                                         initialEditMode = true,
-                                        onPickRecent = {},
                                         onSaveOrder = {},
                                         onSaveEdit = { visibleOrder, nextCount ->
                                             commitMobilePlacesEdit(
@@ -1791,12 +1404,10 @@ class MobilePlacesServerPopoverUiTest {
                                         mobilePlaces = activeSnapshot?.mobilePlaces,
                                         artifactsEnabled = true,
                                         isGuest = false,
-                                        recentlyUsed = emptyList(),
                                         resolveAppIconUrl = { it },
                                         tabBarPlaceCount = effectiveTabCount,
                                         maxTabBarPlaceCount = 4,
                                         initialEditMode = true,
-                                        onPickRecent = {},
                                         onSaveOrder = {},
                                         onSaveEdit = { visibleOrder, nextCount ->
                                             commitMobilePlacesEdit(
@@ -2009,12 +1620,10 @@ class MobilePlacesServerPopoverUiTest {
                                         mobilePlaces = activeSnapshot?.mobilePlaces,
                                         artifactsEnabled = true,
                                         isGuest = false,
-                                        recentlyUsed = emptyList(),
                                         resolveAppIconUrl = { it },
                                         tabBarPlaceCount = effectiveTabCount,
                                         maxTabBarPlaceCount = maxPlaces,
                                         initialEditMode = true,
-                                        onPickRecent = {},
                                         onSaveOrder = {},
                                         onSaveEdit = { visibleOrder, nextCount ->
                                             commitMobilePlacesEdit(

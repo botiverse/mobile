@@ -302,8 +302,6 @@ private fun RaftInAppBrowserScreen() {
                 appName = match.appName,
                 preferredServerId = serverId,
                 appLogoUrl = match.logoUrl,
-                appClientId = match.clientId,
-                appHomepageUrl = match.homepageUrl,
             )
         val token = RaftAppEntryRegistry.process.register(url, request)
         val result =
@@ -315,12 +313,6 @@ private fun RaftInAppBrowserScreen() {
                 serverId = serverId,
                 environmentKey = envKey,
             )
-        sharedStores.recordOpenedInstalledApp(
-            accountId = accountId,
-            serverId = serverId,
-            url = url,
-            request = request,
-        )
         inColumnOutboundUrl = null
         currentTabId = result.tab.tabId
     }

@@ -762,8 +762,6 @@ internal class RaftSharedStoreProvider private constructor(
         return match.copy(
             appName = match.appName?.trim()?.takeIf { it.isNotEmpty() } ?: placeApp.name,
             logoUrl = match.logoUrl?.trim()?.takeIf { it.isNotEmpty() } ?: resolvedPlaceLogo,
-            clientId = build.raft.app.shell.pickCanonicalInstalledAppClientId(placeApp.clientId, match.clientId),
-            homepageUrl = match.homepageUrl?.trim()?.takeIf { it.isNotEmpty() } ?: placeApp.homepageUrl,
         )
     }
 
@@ -780,44 +778,6 @@ internal class RaftSharedStoreProvider private constructor(
             origin = candidateOrigin,
             appName = placeApp.name,
             logoUrl = logoUrl,
-            clientId = placeApp.clientId,
-            homepageUrl = placeApp.homepageUrl,
-        )
-    }
-
-    internal fun recordOpenedInstalledApp(
-        accountId: String?,
-        serverId: String?,
-        url: String,
-        request: build.raft.app.RaftAppEntryRequest,
-    ) {
-        val resolvedAccountId = accountId?.trim()?.takeIf { it.isNotEmpty() } ?: currentInstalledAppAccountIdSync() ?: return
-        val resolvedServerId =
-            request.preferredServerId?.trim()?.takeIf { it.isNotEmpty() }
-                ?: serverId?.trim()?.takeIf { it.isNotEmpty() }
-                ?: runCatching { authStore.readCommittedSessionSnapshot()?.currentServerId }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-                ?: return
-        val scopeOrigin =
-            build.raft.app.raftAppEntryOriginOf(request.scopeOrigin)?.takeIf { it == request.scopeOrigin }
-                ?: build.raft.app.raftAppEntryOriginOf(url)
-                ?: return
-        val placeApp = usableInstalledAppPlaceOn(resolvedServerId, scopeOrigin)
-        val cachedMatch =
-            if (installedAppOriginsCacheLazy.isInitialized()) {
-                currentInstalledAppScopeSync(resolvedServerId)?.let { appScope ->
-                    (installedAppOriginsCache.lookupSync(appScope, scopeOrigin) as? build.raft.app.RaftInstalledAppSyncLookup.Matched)?.match
-                }
-            } else {
-                null
-            }
-        build.raft.app.shell.recordOpenedInstalledAppRecentlyUsed(
-            store = mobileRecentlyUsedStore,
-            accountId = resolvedAccountId,
-            serverId = resolvedServerId,
-            url = url,
-            request = request,
-            placeApp = placeApp,
-            cachedMatch = cachedMatch,
         )
     }
 
@@ -1140,12 +1100,12 @@ internal class RaftSharedStoreProvider private constructor(
     internal val artifactsHomeFilterRepository = ArtifactsHomeFilterRepository(sharedPreferenceStore)
     internal val artifactsHomeSettledSeenRepository = ArtifactsHomeSettledSeenRepository(sharedPreferenceStore)
 
-    /**
-     * Per-account × per-server recently opened Artifacts and installed Raft Apps (up to 4 entries)
-     * for the mobile Server Tab Popover (`#proj-mobile:#329`), persisted across restarts.
-     */
-    val mobileRecentlyUsedStore =
-        build.raft.app.shell.MobileRecentlyUsedStore(preferenceStore = sharedPreferenceStore)
+    init {
+        // The phone Server menu no longer has a Recently used list: drop what it saved on this device.
+        if (sharedPreferenceStore.getString(RetiredMobileRecentlyUsedIndexKey) != null) {
+            RaftLastCountsPersistStorage(sharedPreferenceStore, RetiredMobileRecentlyUsedIndexKey).clearAll()
+        }
+    }
 
     /**
      * Local per-account × per-server phone bottom-bar place tab count (1..4 places + Server = 2..5
@@ -1209,7 +1169,6 @@ internal class RaftSharedStoreProvider private constructor(
             besideMemory = besideMemoryRepository,
             artifactsHomeFilters = artifactsHomeFilterRepository,
             artifactsHomeSettledSeen = artifactsHomeSettledSeenRepository,
-            mobileRecentlyUsed = mobileRecentlyUsedStore,
             mobilePhoneTabCount = mobilePhoneTabCountStore,
         )
 
@@ -5981,6 +5940,9 @@ private fun SharedConversationIdentityHub.applyPendingCandidatesFor(context: Pro
 
 /** Joint connections cache caps (data-layer plan step 5, Tenny rule 3). */
 private const val JointConnectionsMaxPerServer = 32
+
+/** Index of the removed phone Server menu Recently used list's saved copies (`mobileRecentlyUsed:v1:*`). */
+private const val RetiredMobileRecentlyUsedIndexKey = "mobileRecentlyUsed:v1:index"
 private const val JointConnectionsMaxPerAccount = 64
 private const val JointConnectionsMaxRows = 128
 

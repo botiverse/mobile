@@ -5582,8 +5582,6 @@ private fun RaftAppShellReadyContent(
                 appShellTryOpenMobileAppTab(
                     key = "${build.raft.app.data.RaftRailAppPlacePrefix}${pick.clientId}",
                     mobilePlacesShell = mobilePlacesShell,
-                    sharedStores = sharedStores,
-                    accountId = readySession?.user?.id,
                     serverId = readyServerId,
                     linkNavigator = linkNavigator,
                     log = { bridge.log(it) },
@@ -5602,7 +5600,6 @@ private fun RaftAppShellReadyContent(
             mobilePlacesShell = mobilePlacesShell,
             navRailActive = navRailActive,
             sharedStores = sharedStores,
-            storeScope = storeScope,
             readyAccountId = readySession?.user?.id,
             readyServerId = readyServerId,
             linkNavigator = linkNavigator,
@@ -5880,8 +5877,6 @@ private fun RaftAppShellReadyContent(
                         },
                         onUnavailable = { unavailableRailApp = it },
                         log = { bridge.log(it) },
-                        accountId = readySession?.user?.id,
-                        recentlyUsedStore = sharedStores.mobileRecentlyUsedStore,
                         onDroppedAfterOpen = { dropped -> appShellCloseDroppedRailAppPanel(dropped) },
                     )
                 }

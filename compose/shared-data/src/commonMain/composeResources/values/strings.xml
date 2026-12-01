@@ -7296,7 +7296,6 @@
     <string name="in_app_browser_floating_pill_multi_a11y">%1$d open pages, tap to switch</string>
     <string name="in_app_browser_tab_state_live">Active</string>
     <string name="in_app_browser_tab_state_hibernated">Hibernated</string>
-    <string name="server_panel_recently_used">Recently used</string>
     <string name="mobile_nav_edit_reset">Reset</string>
     <string name="mobile_nav_edit_tab_bar">Tab bar</string>
     <string name="mobile_nav_edit_remove_place">Remove %1$s from tab bar</string>

@@ -7295,7 +7295,6 @@
     <string name="in_app_browser_floating_pill_multi_a11y">已打开 %1$d 个页面，点击切换</string>
     <string name="in_app_browser_tab_state_live">运行中</string>
     <string name="in_app_browser_tab_state_hibernated">已休眠</string>
-    <string name="server_panel_recently_used">最近使用</string>
     <string name="mobile_nav_edit_reset">重置</string>
     <string name="mobile_nav_edit_tab_bar">标签栏</string>
     <string name="mobile_nav_edit_remove_place">从标签栏移除 %1$s</string>

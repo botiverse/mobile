@@ -180,8 +180,6 @@ internal fun appShellOpenRailAppPlace(
     resolveIconUrl: (String?) -> String?,
     onUnavailable: (RaftUnavailableRailApp) -> Unit,
     log: (String) -> Unit,
-    accountId: String? = null,
-    recentlyUsedStore: MobileRecentlyUsedStore? = null,
     onDroppedAfterOpen: ((RaftRailPlaceApp) -> Unit)? = null,
 ) {
     appShellDispatchRailAppPlaceOpen(
@@ -192,14 +190,6 @@ internal fun appShellOpenRailAppPlace(
         clientId = clientId,
         fallbackAppName = fallbackAppName,
         onOpen = { usable ->
-            recentlyUsedStore?.recordApp(
-                accountId = accountId,
-                serverId = serverId,
-                clientId = usable.clientId,
-                name = usable.name,
-                iconUrl = usable.iconUrl,
-                homepageUrl = usable.homepageUrl,
-            )
             val scopeOrigin = raftAppEntryOriginOf(usable.homepageUrl)
             if (scopeOrigin != null) {
                 linkNavigator.openAppEntry(
@@ -209,8 +199,6 @@ internal fun appShellOpenRailAppPlace(
                         appName = usable.name,
                         preferredServerId = serverId,
                         appLogoUrl = resolveIconUrl(usable.iconUrl),
-                        appClientId = usable.clientId,
-                        appHomepageUrl = usable.homepageUrl,
                     ),
                 )
             } else {

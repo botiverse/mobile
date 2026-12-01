@@ -460,8 +460,6 @@ internal class AppShellMobileAppTabController(
                         appName = normalizedApp.name,
                         preferredServerId = normalizedServerId,
                         appLogoUrl = resolveIconUrl(normalizedApp.iconUrl),
-                        appClientId = clientId,
-                        appHomepageUrl = normalizedApp.homepageUrl,
                     ),
                 )
             } else {
@@ -976,8 +974,6 @@ internal fun handleAppShellMobileAppTabTap(
         key = key,
         controller = env.controller,
         mobilePlacesShell = env.mobilePlacesShell,
-        sharedStores = env.sharedStores,
-        accountId = env.accountId,
         serverId = env.serverId,
         serverName = env.serverName,
         dismissServerMenu = dismissServerMenu,
@@ -992,14 +988,12 @@ internal fun handleAppShellMobileAppTabTap(
  * when `tab_bar_apps_v0` is ON:
  * - Re-tapping the ALREADY-SELECTED App tab opens/toggles its App action menu (Android + iOS).
  * - Tapping an unselected App tab activates it in the 3-slot LRU keep-alive host (no pushed page),
- *   records the visit in [MobileRecentlyUsedStore], and refreshes stale mobile places in background.
+ *   and refreshes stale mobile places in background.
  */
 internal fun handleAppShellMobileAppTabTap(
     key: String,
     controller: AppShellMobileAppTabController,
     mobilePlacesShell: AppShellMobilePlacesShellState,
-    sharedStores: RaftSharedStoreProvider,
-    accountId: String?,
     serverId: String?,
     serverName: String,
     dismissServerMenu: () -> Unit,
@@ -1042,14 +1036,6 @@ internal fun handleAppShellMobileAppTabTap(
     dismissKeyboard()
     onBeforeActivateAppTab(canonicalKey)
     log("app_shell_mobile_app_tab_activate source=$source clientId=$clientId")
-    sharedStores.mobileRecentlyUsedStore.recordApp(
-        accountId = accountId,
-        serverId = cleanServerId,
-        clientId = app.clientId,
-        name = app.name,
-        iconUrl = app.iconUrl,
-        homepageUrl = app.homepageUrl,
-    )
     controller.openOrActivate(
         serverId = cleanServerId,
         app = app,
@@ -1581,8 +1567,6 @@ private fun AppShellMobileAppTabWebView(
                     appName = match.appName,
                     preferredServerId = targetServerId,
                     appLogoUrl = match.logoUrl,
-                    appClientId = match.clientId,
-                    appHomepageUrl = match.homepageUrl,
                 ),
             )
         } else if (raftPlatformSupportsIsolatedWebViewProfile()) {

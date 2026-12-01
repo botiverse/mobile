@@ -59,9 +59,7 @@ import build.raft.app.origin
 import build.raft.app.raftAppEntryOriginOf
 import build.raft.app.raftAppEntryScopeOrigin
 import build.raft.app.raftArtifactViewerHostConversationOrNull
-import build.raft.app.raftBrowserIsRaftHost
 import build.raft.app.raftBrowserRaftHosts
-import build.raft.app.raftBrowserUrlOf
 import build.raft.app.raftPlatformFollowsAppStoreBillingRules
 import build.raft.app.raftPlatformSupportsInAppBrowser
 import build.raft.app.raftPlatformSupportsIsolatedWebViewProfile
@@ -433,15 +431,6 @@ internal class RaftLinkNavigator(
     private val installedAppRevision: (() -> StateFlow<Long>)? = null,
     /** Reactive rail-places state flow so off-conversation App links drop ↗ on first frame (#16957). */
     private val railPlacesState: (() -> StateFlow<Any?>)? = null,
-    /**
-     * Called when an external `http`/`https` link (not an Artifact viewer open, server join link,
-     * own Raft destination/web page, or installed Raft App) is opened (`#proj-mobile:#443`).
-     */
-    private val onExternalLinkOpened: ((url: String, title: String?, faviconUrl: String?) -> Unit)? = null,
-    /**
-     * Called when an installed Raft App entry successfully opens via [openAppEntry] (`#proj-mobile:#452`).
-     */
-    private val onAppEntryOpened: ((url: String, request: RaftAppEntryRequest) -> Unit)? = null,
 ) {
     internal fun installedAppRevisionFlow(): StateFlow<Long>? = installedAppRevision?.invoke()
 
@@ -530,7 +519,6 @@ internal class RaftLinkNavigator(
             openInAppBrowserWithEntryRequest?.invoke(decision.url, token, scopedRequest)
                 ?: openInAppBrowserWithEntry(decision.url, token)
         if (opened) {
-            onAppEntryOpened?.invoke(decision.url, scopedRequest)
             return RaftLinkOpenDecision(RaftLinkOpenTarget.InAppBrowser, decision.url)
         }
         clearPendingWebPanelSource()
@@ -542,8 +530,6 @@ internal class RaftLinkNavigator(
     fun open(
         rawUrl: String,
         intent: RaftLinkOpenIntent = RaftLinkOpenIntent.Ordinary,
-        title: String? = null,
-        faviconUrl: String? = null,
     ): RaftLinkOpenDecision {
         cancelPendingInstalledAppLookup()
         // #proj-mobile:7420d9de: only installed Raft Apps open in Raft's in-app browser; all
@@ -604,8 +590,6 @@ internal class RaftLinkNavigator(
                                     appName = sync.match.appName,
                                     preferredServerId = sync.serverId,
                                     appLogoUrl = sync.match.logoUrl,
-                                    appClientId = sync.match.clientId,
-                                    appHomepageUrl = sync.match.homepageUrl,
                                 ),
                             )
                         }
@@ -624,15 +608,13 @@ internal class RaftLinkNavigator(
                                                 appName = matched.appName,
                                                 preferredServerId = serverId,
                                                 appLogoUrl = matched.logoUrl,
-                                                appClientId = matched.clientId,
-                                                appHomepageUrl = matched.homepageUrl,
                                             ),
                                         )
                                     } else {
-                                        openOrdinaryExternal(decision, intent, title, faviconUrl)
+                                        openOrdinaryExternal(decision, intent)
                                     }
                                 },
-                                { openOrdinaryExternal(decision, intent, title, faviconUrl) },
+                                { openOrdinaryExternal(decision, intent) },
                             ) == true
                         if (dispatched) {
                             return RaftLinkOpenDecision(RaftLinkOpenTarget.InAppBrowser, decision.url)
@@ -642,14 +624,12 @@ internal class RaftLinkNavigator(
                 }
             }
         }
-        return openOrdinaryExternal(decision, intent, title, faviconUrl)
+        return openOrdinaryExternal(decision, intent)
     }
 
     private fun openOrdinaryExternal(
         decision: RaftLinkOpenDecision,
         intent: RaftLinkOpenIntent,
-        title: String? = null,
-        faviconUrl: String? = null,
     ): RaftLinkOpenDecision =
         when (decision.target) {
             RaftLinkOpenTarget.InAppBrowser -> {
@@ -662,11 +642,9 @@ internal class RaftLinkNavigator(
                         openRaftWebPageInBrowser(decision.url)
                     } else {
                         openExternalBrowser(decision.url)
-                        recordExternalLinkIfEligible(decision.url, intent, title, faviconUrl)
                     }
                     RaftLinkOpenDecision(RaftLinkOpenTarget.ExternalBrowser, decision.url)
                 } else if (openInAppBrowser(decision.url)) {
-                    recordExternalLinkIfEligible(decision.url, intent, title, faviconUrl)
                     decision
                 } else {
                     clearPendingWebPanelSource()
@@ -682,16 +660,10 @@ internal class RaftLinkNavigator(
                 when {
                     intent == RaftLinkOpenIntent.RaftWebPage || intent == RaftLinkOpenIntent.RaftWebPageInBrowser ->
                         openRaftWebPageInBrowser(decision.url)
-                    intent == RaftLinkOpenIntent.Ordinary && isHttpUrl -> {
+                    intent == RaftLinkOpenIntent.Ordinary && isHttpUrl ->
                         openSystemInAppBrowser(decision.url)
-                        recordExternalLinkIfEligible(decision.url, intent, title, faviconUrl)
-                    }
-                    else -> {
+                    else ->
                         openExternalBrowser(decision.url)
-                        if (isHttpUrl) {
-                            recordExternalLinkIfEligible(decision.url, intent, title, faviconUrl)
-                        }
-                    }
                 }
                 decision
             }
@@ -707,25 +679,6 @@ internal class RaftLinkNavigator(
                 decision
             }
         }
-
-    private fun recordExternalLinkIfEligible(
-        url: String,
-        intent: RaftLinkOpenIntent,
-        title: String?,
-        faviconUrl: String?,
-    ) {
-        val recorder = onExternalLinkOpened ?: return
-        if (intent == RaftLinkOpenIntent.RaftWebPage || intent == RaftLinkOpenIntent.RaftWebPageInBrowser) return
-        if (
-            !url.startsWith("https://", ignoreCase = true) &&
-            !url.startsWith("http://", ignoreCase = true)
-        ) {
-            return
-        }
-        val parsed = raftBrowserUrlOf(url)
-        if (parsed != null && raftBrowserIsRaftHost(parsed.host, raftHostsProvider())) return
-        recorder(url, title, faviconUrl)
-    }
 }
 
 /**
@@ -1020,39 +973,6 @@ internal fun rememberRaftLinkNavigator(
                     { RaftSharedStoreRegistry.get(bridge).installedAppOriginsCache.revision }
                 },
             railPlacesState = { RaftSharedStoreRegistry.get(bridge).railPlacesStore.state },
-            onExternalLinkOpened = { url, title, faviconUrl ->
-                val sharedStores = RaftSharedStoreRegistry.get(bridge)
-                val session = runCatching { sharedStores.authStore.readCommittedSessionSnapshot() }.getOrNull()
-                val accountId = session?.user?.id?.trim()?.takeIf { it.isNotEmpty() }
-                val serverId =
-                    cleanInstalledAppServerId
-                        ?: sharedStores.mobileRailPlacesStore.state.value.activeServerId?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: sharedStores.railPlacesStore.state.value.activeServerId?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: session?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
-                sharedStores.mobileRecentlyUsedStore.recordLink(
-                    accountId = accountId,
-                    serverId = serverId,
-                    url = url,
-                    title = title,
-                    faviconUrl = faviconUrl,
-                )
-            },
-            onAppEntryOpened = { url, request ->
-                val sharedStores = RaftSharedStoreRegistry.get(bridge)
-                val session = runCatching { sharedStores.authStore.readCommittedSessionSnapshot() }.getOrNull()
-                val serverId =
-                    request.preferredServerId?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: cleanInstalledAppServerId
-                        ?: sharedStores.mobileRailPlacesStore.state.value.activeServerId?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: sharedStores.railPlacesStore.state.value.activeServerId?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: session?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
-                sharedStores.recordOpenedInstalledApp(
-                    accountId = session?.user?.id,
-                    serverId = serverId,
-                    url = url,
-                    request = request,
-                )
-            },
         )
     }
 }

@@ -73,12 +73,9 @@ import build.raft.app.settings.rememberSettingsWebViewHostAuthBinding
 import build.raft.app.settings.settingsWebViewAuthStorageJavaScript
 import build.raft.app.settings.settingsWebViewErrorBody
 import build.raft.app.settings.standaloneSettingsWebBaseUrl
-import build.raft.app.shell.RaftArtifactRecentlyUsedSessionRecorder
-import build.raft.app.shell.normalizeMobileRecentlyUsedArtifactId
 import build.raft.app.shell.openRaftPage
 import build.raft.app.shell.raftBottomSafeAreaPadding
 import build.raft.app.shell.raftShellStoreScope
-import build.raft.app.shell.sanitizeArtifactRecentlyUsedTitle
 import build.raft.app.thread.RaftArtifactLinkInbox
 import build.raft.app.thread.RaftMessageLinkIngress
 import build.raft.app.thread.openTarget
@@ -383,9 +380,6 @@ internal fun rememberRaftArtifactOpener(
     val conversation = raftArtifactViewerHostConversationOrNull(conversationId)
     // The head height the viewer opened from here sends (the split pane's; none elsewhere), as at the tap.
     val currentHostHead by rememberUpdatedState(raftArtifactViewerHostHead(openInColumn, RaftTheme.controls.headHeight))
-    val untitledPlaceholder = stringResource(Res.string.artifacts_activity_untitled)
-    val artifactsAppNamePlaceholder = stringResource(Res.string.artifacts_app_name)
-    val currentPlaceholderTitles by rememberUpdatedState(listOf(untitledPlaceholder, artifactsAppNamePlaceholder))
     val useMultiSlot = rememberRaftWebContainerV1Enabled()
     return remember(host, coroutineScope, conversation, useMultiSlot) {
         RaftArtifactOpener { target, header, source, opening ->
@@ -484,17 +478,6 @@ internal fun rememberRaftArtifactOpener(
             val opened =
                 currentOpenPageOverride?.invoke(target, host.openStoreScope, conversation)
                     ?: host.pager.openRaftArtifactViewerPage(target, host.openStoreScope, conversation, cleanOpening)
-            if (opened && scope != null) {
-                val recentTitle = sanitizeArtifactRecentlyUsedTitle(header?.title, currentPlaceholderTitles)
-                if (recentTitle != null) {
-                    host.sharedStores.mobileRecentlyUsedStore.recordArtifact(
-                        accountId = scope.accountId,
-                        serverId = scope.serverId,
-                        artifactId = target.canonicalId,
-                        title = recentTitle,
-                    )
-                }
-            }
             if (!opened) {
                 RaftArtifactOpenTrace.mark("browser_fallback", "reason=no_page_scope")
                 currentFallback(target)
@@ -956,8 +939,6 @@ private fun RaftArtifactViewerScreen() {
     val controller = rememberRaftWebViewController()
 
     val untitled = stringResource(Res.string.artifacts_activity_untitled)
-    val artifactsAppName = stringResource(Res.string.artifacts_app_name)
-    val recentRecorder = remember(params.toString()) { RaftArtifactRecentlyUsedSessionRecorder() }
     val downloadSaved = stringResource(Res.string.file_preview_private_download_saved)
     val downloadSavedToDownloads = stringResource(Res.string.file_preview_download_saved)
     val downloadAlreadySaved = stringResource(Res.string.file_preview_download_already_saved)
@@ -992,25 +973,6 @@ private fun RaftArtifactViewerScreen() {
         }
     }
     val viewing = bodyState == RaftArtifactViewerBodyState.Viewing
-    LaunchedEffect(scope, shown.canonicalId, header?.id, header?.title, viewing, untitled, artifactsAppName) {
-        if (!viewing) return@LaunchedEffect
-        val currentScope = scope ?: return@LaunchedEffect
-        val currentHeader = header ?: return@LaunchedEffect
-        if (
-            normalizeMobileRecentlyUsedArtifactId(currentHeader.id) !=
-                normalizeMobileRecentlyUsedArtifactId(shown.canonicalId)
-        ) {
-            return@LaunchedEffect
-        }
-        recentRecorder.observeTitle(
-            store = host.sharedStores.mobileRecentlyUsedStore,
-            accountId = currentScope.accountId,
-            serverId = currentScope.serverId,
-            artifactId = shown.canonicalId,
-            rawTitle = currentHeader.title,
-            placeholderTitles = listOf(untitled, artifactsAppName),
-        )
-    }
     var floatingToMiniWindow by remember(params.toString()) { mutableStateOf(false) }
     DisposableEffect(inColumn, shown.key) {
         val windowKey = shown.key
