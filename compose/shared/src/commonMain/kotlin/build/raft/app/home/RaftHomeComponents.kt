@@ -1,5 +1,6 @@
 package build.raft.app
 
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
 import build.raft.designsystem.components.RaftMobileNavServerPopoverItem
 import build.raft.designsystem.components.rememberRaftMobileNavServerPopoverState
 import build.raft.designsystem.components.RaftSideAction
@@ -2698,7 +2699,9 @@ private fun RaftStructuralHomeShellContent(
     val jointChannelSectionSelection = sidebarSelection.sectionSelection(RaftHomeConversationSection.JointChannel)
     val directMessageSectionSelection = sidebarSelection.sectionSelection(RaftHomeConversationSection.DirectMessage)
     val pinnedSectionSelection = sidebarSelection.sectionSelection(RaftHomeConversationSection.Pinned)
-    val pullToRefreshEnabled = homePullToRefreshEnabled(contentRefreshEnabled && !showLoadingSkeletons)
+    val pullToRefreshEnabled =
+        homePullToRefreshEnabled(contentRefreshEnabled && !showLoadingSkeletons) &&
+            rememberRaftRealtimePagePullToRefreshEnabled()
     val lazyItemCount =
         homeLazyItemCount(
             channelsCount = displayedChannels.size,

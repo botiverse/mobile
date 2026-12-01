@@ -1,5 +1,6 @@
 package build.raft.app.members
 
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
 import build.raft.app.resources.*
 import build.raft.app.thread.RaftConnectedAppLogo
 import build.raft.app.thread.icon
@@ -366,7 +367,7 @@ internal fun MembersAgentActivityOverview(
         refreshing = state.refreshing,
         onRefresh = { binding.onIntent(AgentActivityOverviewIntent.Refresh) },
         modifier = modifier,
-        enabled = loaded,
+        enabled = loaded && rememberRaftRealtimePagePullToRefreshEnabled(),
     ) {
     Box(Modifier.fillMaxSize()) {
     LazyColumn(

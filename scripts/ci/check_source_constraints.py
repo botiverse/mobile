@@ -1783,16 +1783,6 @@ PULL_REFRESH_INLINE_LOADING_RE = re.compile(
 # trailing lambda is still rejected unconditionally, and stale entries fail closed.
 PULL_REFRESH_OUTER_GUARDED_SITES: tuple[tuple[str, int, str], ...] = (
     (
-        "compose/shared/src/commonMain/kotlin/build/raft/app/home/SharedInboxPanel.kt",
-        2,
-        "Outer `when` handles `snapshot == null && state.loading` before SharedActivityList and SharedActivityRefreshableStateBody",
-    ),
-    (
-        "compose/shared/src/commonMain/kotlin/build/raft/app/members/MembersList.kt",
-        1,
-        "Outer SettingsHomeMembers renders SharedMembersUiState.Loading before mounting MembersRouteContent/MembersListContent",
-    ),
-    (
         "compose/shared/src/commonMain/kotlin/build/raft/app/settings/SettingsHomeSaved.kt",
         1,
         "Early return `if (state.loading && projectedItems.isEmpty())` renders RaftCenteredLoading before RaftPullToRefreshBox",

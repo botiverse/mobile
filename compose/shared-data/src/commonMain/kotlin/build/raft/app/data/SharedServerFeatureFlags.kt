@@ -235,6 +235,17 @@ const val MOBILE_SCREENSHOT_FEEDBACK_FEATURE_FLAG_KEY: String = "mobile_screensh
 const val MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY: String = "mobile_web_container_v1"
 
 /**
+ * Pull-to-refresh off on realtime pages (#proj-mobile:#501, 1.34): per server, default OFF. On, the
+ * pages whose content realtime already keeps current (Home, Activity and its To answer filter, Tasks,
+ * server and channel Members, an agent's Activity overview, Workers and Worker timeline, Computers
+ * and a Computer's page) no longer pull to refresh; pages without realtime (Saved, Feedback list and
+ * ticket, a channel's Files) keep it. Off, unresolved or missing: every page pulls as before. Local
+ * QA switch: the diagnostics "Local Feature Overrides" ForceOn/ForceOff latch
+ * ([build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry]).
+ */
+const val MOBILE_REALTIME_PULL_REFRESH_OFF_FEATURE_FLAG_KEY: String = "mobile_realtime_pull_refresh_off_v0"
+
+/**
  * Android dual-engine push: end-to-end silent FCM reachability probe + automatic direct-APK
  * foreground-service fallback/recovery + probed-reachability local notification gating + Play
  * dismissible notice (`#proj-mobile:#379`). Per server, default OFF (unresolved evaluates false).
@@ -513,6 +524,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MOBILE_SCREENSHOT_FEEDBACK_FEATURE_FLAG_KEY,
     // Standalone cross-platform Hybrid WebView Container (`compose/web-container`, default OFF).
     MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY,
+    // Pull-to-refresh off on pages realtime keeps current (#proj-mobile:#501, default OFF).
+    MOBILE_REALTIME_PULL_REFRESH_OFF_FEATURE_FLAG_KEY,
     // Android silent FCM reachability probe + dual-engine fallback (#proj-mobile:#379, default OFF).
     MOBILE_FCM_PROBE_FEATURE_FLAG_KEY,
     // Long-lived Early access visibility & default-channel gates (#proj-mobile:e48030bc, default OFF).

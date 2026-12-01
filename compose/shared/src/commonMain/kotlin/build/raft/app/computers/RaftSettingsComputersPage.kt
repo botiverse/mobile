@@ -1,5 +1,6 @@
 package build.raft.app
 
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
 import build.raft.app.data.raftSelectedServerIdFlow
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.app.resources.*
@@ -604,7 +605,7 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
         RaftStorePullToRefreshBox(
             refreshing = refreshing,
             onRefresh = ::refresh,
-            enabled = model !is RaftComputersListModel.Loading,
+            enabled = model !is RaftComputersListModel.Loading && rememberRaftRealtimePagePullToRefreshEnabled(),
             modifier = Modifier.fillMaxSize(),
         ) {
         // A usage line's card (web rack `UsageCardTrigger` → RuntimeUsageHoverCard): on a mouse's
@@ -3268,7 +3269,7 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
                     settingsViewModel.dispatch(SharedSettingsIntent.ScanComputerWorkspaces(target.machineId))
                 }
             },
-            enabled = model !is RaftComputerDetailModel.Loading,
+            enabled = model !is RaftComputerDetailModel.Loading && rememberRaftRealtimePagePullToRefreshEnabled(),
             modifier = Modifier.fillMaxSize(),
         ) {
         RaftComputersTheme {
