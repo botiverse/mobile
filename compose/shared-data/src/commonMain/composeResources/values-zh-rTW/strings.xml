@@ -340,6 +340,8 @@
     <string name="settings_archived_agents_view_workspace">檢視工作區</string>
     <string name="settings_archived_agents_view_workspace_label">檢視 %1$s 的工作區</string>
     <string name="settings_keyboard_shortcuts_title">鍵盤快速鍵</string>
+    <string name="settings_keyboard_shortcuts_none_changed">未修改</string>
+    <string name="settings_keyboard_shortcuts_customize">自訂</string>
     <string name="settings_keyboard_shortcuts_group_global">全域</string>
     <string name="settings_keyboard_shortcuts_group_message_box">訊息輸入框</string>
     <string name="settings_keyboard_shortcuts_format_text_where">包住選取的文字，或插在游標處</string>

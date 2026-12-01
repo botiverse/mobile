@@ -340,6 +340,8 @@
     <string name="settings_archived_agents_view_workspace">Ver espacio de trabajo</string>
     <string name="settings_archived_agents_view_workspace_label">Ver el espacio de trabajo de %1$s</string>
     <string name="settings_keyboard_shortcuts_title">Atajos de teclado</string>
+    <string name="settings_keyboard_shortcuts_none_changed">Ninguno cambiado</string>
+    <string name="settings_keyboard_shortcuts_customize">Personalizar</string>
     <string name="settings_keyboard_shortcuts_group_global">Generales</string>
     <string name="settings_keyboard_shortcuts_group_message_box">Cuadro de mensaje</string>
     <string name="settings_keyboard_shortcuts_format_text_where">Alrededor del texto seleccionado o en el cursor</string>
