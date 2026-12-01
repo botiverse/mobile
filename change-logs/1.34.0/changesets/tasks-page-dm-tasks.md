@@ -3,6 +3,7 @@ type: improved
 area: tasks
 platforms: [android, ios, desktop]
 rollout: full
+pull_request: 6297
 ---
 
 ## zh-CN
