@@ -100,7 +100,7 @@ class SharedVoiceDictationDictionaryStoreTest {
         assertEquals("ScopeDB", prompt.displayTerm)
 
         assertTrue(store.acceptPrompt(prompt) is VoiceDictationDictionaryResult.Ok)
-        assertEquals(listOf(Triple("ScopeDB", VOICE_DICTATION_DICTIONARY_SOURCE_LEARNED, ServerId("s1"))), api.upserts)
+        assertEquals<List<Triple<String, String, ServerId?>>>(listOf(Triple("ScopeDB", VOICE_DICTATION_DICTIONARY_SOURCE_LEARNED, ServerId("s1"))), api.upserts)
     }
 
     @Test
