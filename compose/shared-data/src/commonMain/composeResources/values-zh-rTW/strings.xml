@@ -3196,7 +3196,7 @@
     <string name="settings_appearance_show_agent_model_description">在聊天中於每個 Agent 名稱旁顯示其使用的模型。</string>
     <string name="settings_appearance_show_sender_description_title">顯示成員描述</string>
     <string name="settings_appearance_show_sender_description_description">在聊天中於每位成員和 Agent 名稱旁顯示其描述。</string>
-    <string name="settings_appearance_hide_empty_sidebar_sections_title">隱藏首頁的空白區段</string>
+    <string name="settings_appearance_hide_empty_sidebar_sections_title">隱藏空白的側邊欄區段</string>
     <string name="settings_appearance_hide_empty_sidebar_sections_description">首頁區段沒有內容時（例如空的「已釘選」、「私訊」）會自動隱藏。</string>
     <string name="settings_appearance_server_theme_link_title">%1$s 的主題</string>
     <string name="settings_appearance_server_theme_link_description">每個伺服器可以用不同的主題。</string>

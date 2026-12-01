@@ -3199,7 +3199,7 @@
     <string name="settings_appearance_show_agent_model_description">チャットでエージェント名の横に使用中のモデルを表示します。</string>
     <string name="settings_appearance_show_sender_description_title">メンバーの説明を表示</string>
     <string name="settings_appearance_show_sender_description_description">チャットでメンバーやエージェントの名前の横に説明を表示します。</string>
-    <string name="settings_appearance_hide_empty_sidebar_sections_title">ホームの空のセクションを非表示</string>
+    <string name="settings_appearance_hide_empty_sidebar_sections_title">空のサイドバーセクションを非表示</string>
     <string name="settings_appearance_hide_empty_sidebar_sections_description">ホームのセクションが空のとき（ピン留めやダイレクトメッセージに何もない場合など）は非表示にします。</string>
     <string name="settings_appearance_server_theme_link_title">%1$s のテーマ</string>
     <string name="settings_appearance_server_theme_link_description">サーバーごとに別のテーマを使えます。</string>

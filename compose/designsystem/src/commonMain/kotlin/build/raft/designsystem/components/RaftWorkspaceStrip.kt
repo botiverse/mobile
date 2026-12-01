@@ -15,10 +15,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -136,6 +138,25 @@ fun RaftWorkspaceStrip(
         val reportShown by rememberUpdatedState(onShownChange)
         val visible = layout.items.isNotEmpty()
         LaunchedEffect(visible) { reportShown?.invoke(visible) }
+        // In the top bar, the room after the avatars (and the hairline always kept for an
+        // out-of-range current server) is the leading region's left over: the search field grows
+        // into it (web useElasticSearch). Never more than shrinks the strip by an avatar.
+        val topBarRoom = LocalRaftTopBarRoom.current
+        if (topBarRoom != null && constraints.hasBoundedWidth) {
+            val density = LocalDensity.current
+            val leftOver =
+                with(density) {
+                    // What [RaftWorkspaceStripDefaults.capacity] needs to keep [shown] avatars.
+                    val used =
+                        if (shown > 0) {
+                            with(RaftWorkspaceStripDefaults) { Lead + Slot * shown - Gap + Divider }.toPx().let { kotlin.math.ceil(it).toInt() }
+                        } else {
+                            0
+                        }
+                    (constraints.maxWidth - used).coerceAtLeast(0)
+                }
+            SideEffect { topBarRoom.leadingLeftOverPx = leftOver }
+        }
         if (visible) {
             Row(
                 Modifier.padding(start = RaftWorkspaceStripDefaults.Lead),

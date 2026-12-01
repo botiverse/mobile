@@ -97,6 +97,7 @@ import build.raft.app.thread.threadOlderMessagesStatusSpec
 import build.raft.app.thread.threadTimelineOuterInset
 import build.raft.app.thread.key
 import build.raft.app.thread.raftMessageBodyTextStyle
+import build.raft.designsystem.components.RaftKeyGlyph
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import kotlin.time.Instant
@@ -161,6 +162,8 @@ private fun WideShellFrame(selectedTab: String, content: @Composable () -> Unit)
             onServerPick = {},
             searchLabel = "Search",
             onSearchClick = {},
+            // As the shell passes it (SettingsHomePage): Ctrl+K off Apple platforms, as the web shows.
+            searchShortcut = RaftKeyGlyph.searchShortcut(apple = false),
             windowWidth = 1280.dp,
             bell = topBar,
         )
