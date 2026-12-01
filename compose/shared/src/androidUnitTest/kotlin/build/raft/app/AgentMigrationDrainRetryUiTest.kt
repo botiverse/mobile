@@ -68,4 +68,28 @@ class AgentMigrationDrainRetryUiTest {
             onNodeWithText("48,210 files").assertExists()
             onNodeWithText("31,002 files, 3 GiB when it stopped").assertExists()
         }
+
+    @Test
+    fun twoPassPassOneShowsCopyingAheadLine() =
+        runRobolectricComposeUiTest {
+            val passOne =
+                AgentMigrationDrainRetryFixtures.waiting.copy(
+                    sourceDrainUntil = "2026-11-11T09:10:00.000Z",
+                    precopyCopyingAhead = true,
+                )
+            section(passOne)
+            onNodeWithText(
+                "The agent keeps working on Studio Mac while its workspace is copied ahead to Build box. It stops only briefly at the end, for the last changes.",
+            ).assertExists()
+        }
+
+    @Test
+    fun twoPassPassOneFalseFallsBackToWaitingCopy() =
+        runRobolectricComposeUiTest {
+            section(AgentMigrationDrainRetryFixtures.waiting.copy(precopyCopyingAhead = false))
+            onNodeWithText(
+                "Waiting for the agent to finish its current work on Studio Mac",
+                substring = true,
+            ).assertExists()
+        }
 }

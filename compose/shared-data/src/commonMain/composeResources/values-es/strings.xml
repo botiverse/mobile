@@ -4960,6 +4960,7 @@
     <string name="agent_migration_hosted_step_switch">Pasar a la nube</string>
     <string name="agent_migration_hosted_step_complete">En ejecución en la nube</string>
     <string name="agent_migration_detail_migration_stopping_source">Deteniendo el agente en %1$s para empaquetar su espacio de trabajo.</string>
+    <string name="agent_migration_detail_migration_copying_ahead">El agente sigue trabajando en %1$s mientras su espacio de trabajo se copia por adelantado a %2$s. Solo se detiene brevemente al final, para los últimos cambios.</string>
     <string name="agent_migration_detail_migration_waiting_for_agent_one">Esperando a que el agente termine su trabajo actual en %1$s (como máximo %2$d minuto más). Después se detiene y se empaqueta su espacio de trabajo. Detén el agente para continuar ahora.</string>
     <string name="agent_migration_detail_migration_waiting_for_agent_other">Esperando a que el agente termine su trabajo actual en %1$s (como máximo %2$d minutos más). Después se detiene y se empaqueta su espacio de trabajo. Detén el agente para continuar ahora.</string>
     <string name="agent_migration_detail_migration_packing">Empaquetando el espacio de trabajo en %1$s. Los espacios de trabajo grandes pueden tardar hasta 30 minutos.</string>

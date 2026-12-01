@@ -687,11 +687,16 @@ private fun agentMigrationNoticeCopy(notice: AgentMigrationNotice, inputs: Agent
                         } else {
                             stringResource(Res.string.agent_migration_detail_migration_uploading, source, target)
                         }
-                    // What the source waits for before it stops the agent (#14230), when it said;
+                    // Two-pass move (slock #17795): pass 1 runs while the agent works; the drain comes after it.
+                    // Otherwise, what the source waits for before it stops the agent (#14230), when it said;
                     // else how long it may still wait (`sourceDrainUntil`).
                     notice.sourceQuiescedAt == null ->
-                        notice.sourceDrain?.let { agentMigrationSourceDrainMessage(it, inputs) }
-                            ?: agentMigrationStoppingMessage(notice, source, inputs.nowMillis())
+                        if (notice.precopyCopyingAhead) {
+                            stringResource(Res.string.agent_migration_detail_migration_copying_ahead, source, target)
+                        } else {
+                            notice.sourceDrain?.let { agentMigrationSourceDrainMessage(it, inputs) }
+                                ?: agentMigrationStoppingMessage(notice, source, inputs.nowMillis())
+                        }
                     // What the source has packed so far once it reported any, else how long it has packed.
                     else -> agentMigrationPackingMessage(notice, source, inputs.nowMillis())
                 }

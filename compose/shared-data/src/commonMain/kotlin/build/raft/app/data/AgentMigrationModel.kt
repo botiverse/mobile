@@ -17,7 +17,10 @@ import kotlinx.serialization.json.Json
 // retryComparison, services/agentMigrationRetry.ts, shared/src/agentMigration.ts).
 // sourceDrainUntil: botiverse/slock staging 7a631c0ffe9bf219129165049114f193d7098a29 (routes/agents.ts
 // serializeOwnerMigrationStatus, services/agentMigrationService.ts `sourceDrainUntil`).
-private val migrationJson = Json { ignoreUnknownKeys = true }
+private val migrationJson = Json {
+    ignoreUnknownKeys = true
+    coerceInputValues = true
+}
 private val migrationRequestJson = Json { explicitNulls = false }
 
 @Serializable
@@ -104,6 +107,12 @@ private val migrationRequestJson = Json { explicitNulls = false }
      * #14221 `sourceDrainOf`, shared `AgentMigrationSourceDrain`); null once quiesced or unreported.
      */
     val sourceDrain: AgentMigrationSourceDrain? = null,
+    /**
+     * Two-pass move (botiverse/slock #17795, `#wg-agent-migration:#32` PR 6): the source has begun
+     * pass 1 and it is still running, so the workspace is copied ahead while the agent keeps
+     * working. REST only; false for single-pass moves or older servers.
+     */
+    val precopyCopyingAhead: Boolean = false,
     /** The agent's own retry of a migration that failed for size (`raft migration retry`, #14275): the failed one's id. */
     val retryOfMigrationId: String? = null,
     /** The agent that retried it (#14275). */
