@@ -1472,14 +1472,9 @@ internal class RaftSharedStoreProvider private constructor(
             api =
                 RaftSyncChangesNetworkApi(
                     networkClient,
-                    // `sync_inbox_rows_v0` on for the server: ask for its Activity rows (inbox_row).
-                    capabilities = { serverId ->
-                        if (serverFeatureFlags.isEnabled(serverId, SYNC_INBOX_ROWS_FEATURE_FLAG_KEY)) {
-                            setOf(SYNC_CAPABILITY_INBOX_ROW)
-                        } else {
-                            emptySet()
-                        }
-                    },
+                    // Always ask for each server's Activity rows (inbox_row); `sync_inbox_rows_v0` is
+                    // retired, fully on in production.
+                    capabilities = { setOf(SYNC_CAPABILITY_INBOX_ROW) },
                 ),
             cursors = syncCursorStore,
             sink =
@@ -1543,14 +1538,13 @@ internal class RaftSharedStoreProvider private constructor(
 
     /**
      * Activity could not settle a realtime event ([reason]) from its own read: one debounced pull of
-     * [serverId] ([RaftSyncRealtimePull]). Only for a server a shell has selected, signed in, with the
-     * inbox_row capability on (without it the pull carries no Activity rows). Called under the
-     * Activity store's realtime lock: it only queues.
+     * [serverId] ([RaftSyncRealtimePull]). Only for a server a shell has selected, signed in (the
+     * pull always asks for the inbox_row capability). Called under the Activity store's realtime
+     * lock: it only queues.
      */
     internal fun requestRealtimeSyncPull(serverId: String, reason: String) {
         val scope = currentSyncScope(serverId) ?: return
         if (scopesForServer(scope.serverId).isEmpty()) return
-        if (!serverFeatureFlags.isEnabled(ServerId(serverId), SYNC_INBOX_ROWS_FEATURE_FLAG_KEY)) return
         syncRealtimePull.request(scope, reason)
     }
 
@@ -2682,10 +2676,8 @@ internal class RaftSharedStoreProvider private constructor(
     private fun inboxRowPositionEnabled(serverId: String): Boolean =
         serverFeatureFlags.isActivityInPlaceEnabled(ServerId(serverId))
 
-    /** `sync_inbox_rows_v0` enabled and incremental sync allowed for [serverId]. */
-    private fun syncInboxRowsEnabled(serverId: String): Boolean =
-        syncChangesPullAllowed(serverId) &&
-            serverFeatureFlags.isEnabled(ServerId(serverId), SYNC_INBOX_ROWS_FEATURE_FLAG_KEY)
+    /** Incremental sync, which always carries Activity rows (inbox_row), allowed for [serverId]. */
+    private fun syncInboxRowsEnabled(serverId: String): Boolean = syncChangesPullAllowed(serverId)
 
     /** `task_waiting_on_you_v0` enabled for [serverId] (botiverse/slock #16759 / #17085). */
     private fun taskWaitingOnYouEnabled(serverId: String): Boolean =
