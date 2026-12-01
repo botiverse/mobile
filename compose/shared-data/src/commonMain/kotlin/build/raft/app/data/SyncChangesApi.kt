@@ -36,7 +36,7 @@ private val syncChangesErrorJson = Json { ignoreUnknownKeys = true }
 
 /**
  * `GET sync/changes?since=&limit=[&capabilities=]` through the shared network client, bound to [serverId].
- * [capabilities]: what to ask for on [serverId] now (`inbox_row` while `sync_inbox_rows_v0` is on); none
+ * [capabilities]: what to ask for on [serverId] now (the app always asks for `inbox_row`); none
  * sends no parameter, and the response is exactly as before the capability.
  */
 @RaftCoreInternalApi class RaftSyncChangesNetworkApi(

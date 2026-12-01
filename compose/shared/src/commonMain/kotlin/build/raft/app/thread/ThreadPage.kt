@@ -3448,6 +3448,7 @@ private fun SharedThreadRouteContentContent(
             currentServerId = currentServerId,
             threadServerMembersEntry = threadServerMembersEntry,
             feedbackCardEntryEnabled = feedbackCardEntryEnabled,
+            taskParentChannelId = taskParentChannelId,
         )
     val actionCardStepUp = threadRouteActionCards.actionCardStepUp
     val actionCardStepUpState by threadRouteActionCards.actionCardStepUpStateHolder

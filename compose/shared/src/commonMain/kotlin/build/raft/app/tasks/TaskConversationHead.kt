@@ -148,6 +148,7 @@ import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftMenuItem
 import build.raft.designsystem.components.RaftSectionEyebrow
+import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.RaftSkeleton
 import build.raft.designsystem.components.RaftTaskStatusBadge
 import build.raft.designsystem.components.RaftTaskStatusBadgeSize
@@ -526,15 +527,35 @@ internal val LocalTaskHeadPullDownBackToTop = compositionLocalOf<(() -> Unit)?> 
 
 /**
  * The head in its row: measured, so the list can tell when it is out of view ([taskHeadRowInView]).
- * The row ends where the conversation begins: no rule under it (web: the first message follows it
- * as the messages follow one another, Kirby).
+ * The row ends with the hairline under the head (web TaskModalHead's `Separator` after its
+ * PanelSection, the rule under a thread's root; artin 2026-12-01), across the whole pane: [ruleOutset]
+ * is the side inset the list gives its rows, which the rule reaches back over
+ * ([build.raft.app.thread.threadTimelineOuterInset]).
  */
 @Composable
-internal fun TaskConversationHeadRowContent(row: TaskConversationHeadRow, modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().onSizeChanged { row.scrollState.rowHeadHeightPx = it.height }) {
+internal fun TaskConversationHeadRowContent(row: TaskConversationHeadRow, modifier: Modifier = Modifier, ruleOutset: Dp = 0.dp) {
+    Column(modifier.fillMaxWidth().onSizeChanged { row.scrollState.rowHeadHeightPx = it.height }) {
         row.Content()
+        RaftSeparator(Modifier.taskHeadRuleOutset(ruleOutset))
     }
 }
+
+/** Widens the rule by [outset] on each side, past the list's own side padding. */
+private fun Modifier.taskHeadRuleOutset(outset: Dp): Modifier =
+    if (outset == 0.dp) {
+        this
+    } else {
+        layout { measurable, constraints ->
+            if (!constraints.hasBoundedWidth) {
+                val placeable = measurable.measure(constraints)
+                return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            }
+            val extra = outset.roundToPx()
+            val width = constraints.maxWidth + 2 * extra
+            val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+            layout(constraints.maxWidth, placeable.height) { placeable.place(-extra, 0) }
+        }
+    }
 
 /**
  * A task conversation with no messages to list yet (loading, or empty): the head is still its
@@ -670,7 +691,8 @@ private fun TaskHeadTitleRow(
     onBackToTop: (() -> Unit)? = null,
 ) {
     // Follow / Unfollow Task is the header More menu's, as on web (ThreadOverflowMenu).
-    Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    // Web TaskModalHead: the title block's `mb-2`; the frame's top is the section's own.
+    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         RaftText(
             model.title,
             Modifier.weight(1f).semantics { heading() },
@@ -1190,16 +1212,18 @@ private fun TaskHeadHistorySection(history: TaskHeadHistory, initiallyOpen: Bool
     var open by remember { mutableStateOf(initiallyOpen) }
     val colors = RaftTheme.colors
     val title = stringResource(Res.string.task_history_title)
-    Column(Modifier.padding(top = 4.dp)) {
+    // Web TaskProperties (compact): History `pt-2` under the facts.
+    Column(Modifier.padding(top = 8.dp)) {
         // Web SectionEyebrow as a button: the History heading folds the timeline (closed at first).
-        TaskHeadToggleTarget(label = title, expanded = open, onToggle = { open = !open }) {
+        TaskHeadToggleTarget(label = title, expanded = open, onToggle = { open = !open }, overhang = true) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 RaftSectionEyebrow(title)
                 RaftGlyphIcon(if (open) RaftGlyph.ChevronDown else RaftGlyph.ChevronRight, size = 14.dp, color = colors.foregroundHint)
             }
         }
         if (open) {
-            Box(Modifier.padding(top = 4.dp).fillMaxWidth()) {
+            // Web: the timeline `mt-3` under the History heading.
+            Box(Modifier.padding(top = 12.dp).fillMaxWidth()) {
                 when (history) {
                     TaskHeadHistory.Loading -> RaftSkeleton(Modifier.fillMaxWidth().height(16.dp))
                     is TaskHeadHistory.Failed ->
@@ -1240,13 +1264,24 @@ private fun TaskHeadHistorySection(history: TaskHeadHistory, initiallyOpen: Bool
  * collapse.
  */
 @Composable
-private fun TaskHeadToggleTarget(label: String, expanded: Boolean, onToggle: () -> Unit, content: @Composable () -> Unit) {
+private fun TaskHeadToggleTarget(
+    label: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    /**
+     * The target overhangs the label (raft-ui's `::after`, [raftTouchTarget]) instead of taking
+     * room, so the label sits where the web's does (History's `pt-2` under the facts).
+     */
+    overhang: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val source = remember { MutableInteractionSource() }
     Box(
         Modifier
-            .minimumInteractiveComponentSize()
+            .then(if (overhang) Modifier.raftTouchTarget(enabled = true, interactionSource = source, onClick = onToggle) else Modifier.minimumInteractiveComponentSize())
             // raw-click: a 48dp target round a small text label; a press overlay would fill the whole
             // target past the label.
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onToggle)
+            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onToggle)
             .semantics(mergeDescendants = true) {
                 contentDescription = label
                 if (expanded) collapse { onToggle(); true } else expand { onToggle(); true }
@@ -1520,7 +1555,7 @@ internal fun TaskConversationHeadRoute(
                 TaskHeadFloat(scrollState = scrollState, label = label, content = content)
             }
             // The panel's frame without the panel: the head reads the same in the row as pulled down.
-            TaskHeadPlacement.FirstRow -> TaskHeadFrame(taskHeadFirstRowInset(), content)
+            TaskHeadPlacement.FirstRow -> TaskHeadFrame(taskHeadFirstRowInset(), top = 8.dp, content = content)
             TaskHeadPlacement.Page -> TaskConversationHeadPageEffects(scrollState, keyboardUp)
         }
         // A phone's sheet (in place on a wide window: composed in the head above).
@@ -1875,10 +1910,14 @@ internal fun TaskHeadFloat(
     }
 }
 
-/** The head's insets on a phone, in the conversation's first row and pulled down from the bar alike. */
+/**
+ * The head's insets, in the conversation's first row and pulled down from the bar alike: web
+ * TaskModalHead's PanelSection (`py-4`), 16 above the title and under History. In the first row
+ * the message list's own 8dp top makes up the rest of the 16 ([top] 8).
+ */
 @Composable
-internal fun TaskHeadFrame(horizontal: Dp = 16.dp, content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth().raftSafeAreaHorizontalPadding().padding(start = horizontal, end = horizontal, top = 8.dp, bottom = 12.dp)) {
+internal fun TaskHeadFrame(horizontal: Dp = 16.dp, top: Dp = 16.dp, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth().raftSafeAreaHorizontalPadding().padding(start = horizontal, end = horizontal, top = top, bottom = 16.dp)) {
         content()
     }
 }

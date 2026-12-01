@@ -132,15 +132,6 @@ const val WORKSPACE_ARTIFACTS_FEATURE_FLAG_KEY: String = "workspace_artifacts_v0
 const val MOBILE_ACTIVITY_INPLACE_V1_FEATURE_FLAG_KEY: String = "mobile_activity_inplace_v1"
 
 /**
- * Activity rows in incremental sync (#proj-mobile:#167; botiverse/slock #15312, the server's
- * `SYNC_INBOX_ROWS_FEATURE_FLAG_KEY`, shared with web): per server, default off. On, the sync pull asks
- * for `capabilities=inbox_row` and applies each changed Activity row it gets (`inbox_row`) in place,
- * through the same merge as a `GET /channels/inbox?ids=` answer, instead of reading the list again.
- * Off (or unresolved), the pull asks for nothing new and the response is exactly as before.
- */
-const val SYNC_INBOX_ROWS_FEATURE_FLAG_KEY: String = "sync_inbox_rows_v0"
-
-/**
  * Personal assistant (botiverse/slock `PERSONAL_ASSISTANT_FEATURE_FLAG_KEY` in
  * `packages/server/src/services/featureFlagService.ts`, web `PERSONAL_ASSISTANT_FLAG_KEY`): per
  * server, default off. A pre-check before asking `GET servers/:id/assistant`, whose `enabled` then
@@ -235,6 +226,17 @@ const val MOBILE_SCREENSHOT_FEEDBACK_FEATURE_FLAG_KEY: String = "mobile_screensh
 const val MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY: String = "mobile_web_container_v1"
 
 /**
+ * Pull-to-refresh off on realtime pages (#proj-mobile:#501, 1.34): per server, default OFF. On, the
+ * pages whose content realtime already keeps current (Home, Activity and its To answer filter, Tasks,
+ * server and channel Members, an agent's Activity overview, Workers and Worker timeline, Computers
+ * and a Computer's page) no longer pull to refresh; pages without realtime (Saved, Feedback list and
+ * ticket, a channel's Files) keep it. Off, unresolved or missing: every page pulls as before. Local
+ * QA switch: the diagnostics "Local Feature Overrides" ForceOn/ForceOff latch
+ * ([build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry]).
+ */
+const val MOBILE_REALTIME_PULL_REFRESH_OFF_FEATURE_FLAG_KEY: String = "mobile_realtime_pull_refresh_off_v0"
+
+/**
  * Android dual-engine push: end-to-end silent FCM reachability probe + automatic direct-APK
  * foreground-service fallback/recovery + probed-reachability local notification gating + Play
  * dismissible notice (`#proj-mobile:#379`). Per server, default OFF (unresolved evaluates false).
@@ -324,6 +326,13 @@ const val AGENT_VOICE_FEATURE_FLAG_KEY: String = "agent_voice_v1"
  * Gates the Computer detail page's "Runtimes for Workers" section and subsequent Worker v1 surfaces.
  */
 @RaftCoreInternalApi const val WORKER_V1_FEATURE_FLAG_KEY: String = "worker_v1"
+
+/**
+ * Bottega OAR runtime & Screen view (`#wg-mobile-sync:#406`, botiverse/slock #17565 / #17694
+ * `AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or missing
+ * evaluates false). Gates the Bottega agent's Screen view in Activity (`GET /api/agents/:id/screen`).
+ */
+@RaftCoreInternalApi const val AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY: String = "agent_runtime_oar_bottega"
 
 /**
  * DMs without threads, a Lab (botiverse/slock #16664 `packages/shared/src/featureFlags.ts`
@@ -494,7 +503,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     ANTIPROTON_HOSTED_RUNTIME_FEATURE_FLAG_KEY,
     WORKSPACE_ARTIFACTS_FEATURE_FLAG_KEY,
     MOBILE_ACTIVITY_INPLACE_V1_FEATURE_FLAG_KEY,
-    SYNC_INBOX_ROWS_FEATURE_FLAG_KEY,
     PERSONAL_ASSISTANT_FEATURE_FLAG_KEY,
     MOBILE_NAV3_STACK_FEATURE_FLAG_KEY,
     MOBILE_IOS_NATIVE_NAV_FEATURE_FLAG_KEY,
@@ -513,6 +521,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MOBILE_SCREENSHOT_FEEDBACK_FEATURE_FLAG_KEY,
     // Standalone cross-platform Hybrid WebView Container (`compose/web-container`, default OFF).
     MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY,
+    // Pull-to-refresh off on pages realtime keeps current (#proj-mobile:#501, default OFF).
+    MOBILE_REALTIME_PULL_REFRESH_OFF_FEATURE_FLAG_KEY,
     // Android silent FCM reachability probe + dual-engine fallback (#proj-mobile:#379, default OFF).
     MOBILE_FCM_PROBE_FEATURE_FLAG_KEY,
     // Long-lived Early access visibility & default-channel gates (#proj-mobile:e48030bc, default OFF).
@@ -556,6 +566,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY,
     // App prompt-text consent in Marketplace install confirmation (botiverse/slock #13189, default OFF).
     APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY,
+    // Bottega OAR runtime & agent Screen view (botiverse/slock #17565/#17670, default OFF).
+    AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY,
     // Minimum supported build (RaftMinBuildGate): the threshold is the flag's variant.
     MOBILE_MIN_BUILD_ANDROID_V1_FEATURE_FLAG_KEY,
     MOBILE_MIN_BUILD_IOS_V1_FEATURE_FLAG_KEY,
@@ -896,6 +908,13 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isWorkerV1Enabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, WORKER_V1_FEATURE_FLAG_KEY)
+
+    /**
+     * Bottega OAR runtime gate (`#wg-mobile-sync:#406`, botiverse/slock
+     * `AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY`): per server, default OFF.
+     */
+    @RaftCoreInternalApi fun isBottegaRuntimeEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY)
 
     /**
      * DMs without threads Lab gate (`#wg-mobile-sync:#305`, botiverse/slock #16664

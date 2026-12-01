@@ -40,6 +40,7 @@ import build.raft.app.data.AgentSubagentStopState
 import build.raft.app.data.AgentAppGrantsRevokeStore
 import build.raft.app.data.AgentSubagentStopStore
 import build.raft.app.data.AgentWorkerTimelineStore
+import build.raft.app.data.AgentScreenStore
 import build.raft.app.data.AgentWorkersIntent
 import build.raft.app.data.AgentWorkersState
 import build.raft.app.data.AgentWorkersStore
@@ -303,6 +304,8 @@ internal class MembersAgentRemoteControls(
     val workersStore: AgentWorkersStore? = null,
     /** Worker v1 observability: one launch's timeline pushed inside the Workers panel; null when flag off or external. */
     val workerTimelineStore: AgentWorkerTimelineStore? = null,
+    /** Bottega Screen view (`agent_runtime_oar_bottega` on for a Bottega agent): Activity › Screen store; null when off. */
+    val screenStore: AgentScreenStore? = null,
     /** The Apps tab's Revoke access and per-grant Revoke (web AgentAppAccessTab); null offers neither. */
     val appAccess: MembersAgentAppAccessBinding? = null
 )
@@ -713,6 +716,18 @@ internal fun MembersDetailContent(
                 onTimelineIntent = workerTimelineStore?.let { it::dispatch },
                 onOpenTimelineMessage = actions.onOpenWorkerTimelineMessage,
             )
+        } else {
+            null
+        }
+    val screenStore = remoteControls?.screenStore
+    val activityScreen: MembersAgentScreenBinding? =
+        if (member.kind == MemberKind.Agent && screenStore != null && !isExternalAgent) {
+            remember(screenStore) {
+                MembersAgentScreenBinding(
+                    state = screenStore.state,
+                    onIntent = screenStore::dispatch,
+                )
+            }
         } else {
             null
         }
@@ -1499,6 +1514,7 @@ internal fun MembersDetailContent(
                             modifier = Modifier.fillMaxSize(),
                             subagentStop = activitySubagentStop,
                             workers = activityWorkers,
+                            screen = activityScreen,
                             bottomSafeArea = presentation.bottomSafeArea,
                         )
                     } else if (pageTab == MembersAgentDetailTab.Usage) {

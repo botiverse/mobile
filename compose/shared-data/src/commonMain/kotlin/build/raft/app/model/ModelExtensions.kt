@@ -114,6 +114,8 @@ fun ConversationSummary.withTitleFallback(fallback: ConversationSummary?): Conve
         jointPeerServerSlug = jointPeerServerSlug ?: fallback.jointPeerServerSlug.takeIf { sameConversation },
         jointPeerStatus = jointPeerStatus ?: fallback.jointPeerStatus.takeIf { sameConversation },
         jointServers = if (jointServers.isNotEmpty()) jointServers else fallback.jointServers.takeIf { sameConversation }.orEmpty(),
+        activeJointServerIds =
+            if (activeJointServerIds.isNotEmpty()) activeJointServerIds else fallback.activeJointServerIds.takeIf { sameConversation }.orEmpty(),
         jointBillingLocked = jointBillingLocked ?: fallback.jointBillingLocked.takeIf { sameConversation },
         jointOverLimitGraceEndsAt =
             jointOverLimitGraceEndsAt ?: fallback.jointOverLimitGraceEndsAt.takeIf { sameConversation },

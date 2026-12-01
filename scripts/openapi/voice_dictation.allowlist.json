@@ -9,6 +9,7 @@
     "VoiceDictationClientPolicy",
     "VoiceDictationInvalidRequestError",
     "VoiceDictationDisabledError",
+    "VoiceDictationHttpFallbackDisabledError",
     "VoiceDictationRateLimitedError",
     "VoiceDictationQuotaExceededV2Error",
     "VoiceDictationQuotaExceededDetailsV2",

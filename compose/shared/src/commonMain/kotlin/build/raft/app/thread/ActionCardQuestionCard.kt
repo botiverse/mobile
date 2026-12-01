@@ -80,7 +80,6 @@ import build.raft.designsystem.components.RaftFieldDescription
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftMessageActionCardDefaults
-import build.raft.designsystem.components.RaftMessageActionCardHint
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.text.RaftText
@@ -418,13 +417,14 @@ internal const val ACTION_CARD_QUESTION_REASON_TAG = "action_card_question_reaso
 internal const val ACTION_CARD_QUESTION_RECORD_LINE_TAG = "action_card_question_record_line"
 internal const val ACTION_CARD_QUESTION_ANSWERS_TAG = "action_card_question_answers"
 internal const val ACTION_CARD_QUESTION_ANSWER_LABEL_TAG = "action_card_question_answer_label"
+internal const val ACTION_CARD_QUESTION_ANSWERED_AT_TAG = "action_card_question_answered_at"
 
 private const val QUESTION_RECORD_WORD_JOINER = "\u2060"
 
 /**
- * A question card's reason (web `QuestionCardReason`, slock #17489, #triage:#691): rendered via
- * [RaftMessageActionCardHint] with its 2dp left bar (`lineSeam`, agent's note) and no "Reason"
- * label.
+ * A question card's reason (web `QuestionCardReason`, slock #17710, #triage:#722): one plain grey
+ * note line under the title with no "Reason" label and no quote rule — it is the question's own
+ * description, not a quotation.
  */
 @Composable
 internal fun QuestionCardReason(
@@ -432,10 +432,38 @@ internal fun QuestionCardReason(
     context: RaftCardTreeContext,
     modifier: Modifier = Modifier,
 ) {
-    RaftMessageActionCardHint(
+    RaftText(
         text = actionCardContentText(reason, context),
-        modifier = modifier.semantics(mergeDescendants = true) {}.testTag(ACTION_CARD_QUESTION_REASON_TAG),
-        label = null,
+        modifier = modifier.fillMaxWidth().semantics(mergeDescendants = true) {}.testTag(ACTION_CARD_QUESTION_REASON_TAG),
+        style = RaftTheme.typography.footnote,
+        color = RaftTheme.colors.foregroundMuted,
+    )
+}
+
+/**
+ * Under an open answered question card's answers (web `QuestionCardAnsweredAt`, slock #17710,
+ * #triage:#722): the completion line ("Answered · 09:47"), with tabular-nums mono time so it reads
+ * as when the question was answered rather than asked. Renders nothing without a time label.
+ */
+@Composable
+internal fun QuestionCardAnsweredAt(
+    timeLabel: String?,
+    modifier: Modifier = Modifier,
+) {
+    val cleanTime = timeLabel?.trim()?.takeIf { it.isNotEmpty() } ?: return
+    val line = stringResource(Res.string.action_card_question_answered_at, cleanTime)
+    val at = line.lastIndexOf(cleanTime)
+    val timeStyle = RaftTheme.typography.monoMeta.copy(fontWeight = FontWeight.Normal, fontFeatureSettings = "tnum").toSpanStyle()
+    val styled =
+        buildAnnotatedString {
+            append(line)
+            if (at >= 0) addStyle(timeStyle, at, at + cleanTime.length)
+        }
+    RaftText(
+        text = styled,
+        modifier = modifier.fillMaxWidth().testTag(ACTION_CARD_QUESTION_ANSWERED_AT_TAG),
+        style = RaftTheme.typography.footnote,
+        color = RaftTheme.colors.foregroundHint,
     )
 }
 

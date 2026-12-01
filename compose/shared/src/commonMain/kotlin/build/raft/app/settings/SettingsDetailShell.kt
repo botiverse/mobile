@@ -56,7 +56,9 @@ internal fun SettingsDetailShell(
         RaftTopPageHeader(
             title = title,
             subtitle = subtitle,
-            iconName = iconName,
+            // Web SettingsPanel's PanelHeader has no icon tile: where no Back leads the head (the
+            // wide detail pane, the phone Settings tab), the title starts on the head's margin.
+            iconName = iconName.takeUnless { wideDetail || phoneTabRoot },
             backgroundColor = RaftColor.SurfaceWhite,
             applyTopSafeArea = applyTopSafeArea && !wideDetail,
             headerHeight = headerHeight,

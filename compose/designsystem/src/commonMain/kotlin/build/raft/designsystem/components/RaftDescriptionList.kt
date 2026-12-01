@@ -361,8 +361,10 @@ private object VerticalScope : RaftDescriptionListScope {
 
 /**
  * One fact of an inline list: the label, then 12dp on its value (`items-baseline gap-3`), on the
- * value's first baseline; the item sits on its line's first baseline too. The value has no
- * 28dp row to centre in: a chip or a frameless trigger lines its text up with the label's.
+ * value's first baseline; the item sits on its line's first baseline too. A one-line value is
+ * centred in raft-ui's 28dp `min-h-7`, so a plain text fact's line is as tall as a chip's (web
+ * task head: Created by sits as far under Status as on the web); a chip or a frameless trigger
+ * lines its text up with the label's.
  */
 private class InlineScope(private val row: FlowRowScope) : RaftDescriptionListScope {
     /** raft-ui inline facts truncate: a text value is one line, cut with an ellipsis. */
@@ -396,7 +398,9 @@ private class InlineScope(private val row: FlowRowScope) : RaftDescriptionListSc
             Layout(
                 content = {
                     DescriptionTerm(term, termAccessory, lines = lines)
-                    DescriptionDetails(0.dp, details, lines = lines)
+                    // raft-ui `description-details` `min-h-7` (the inline variant keeps it): a
+                    // one-line value is centred in 28dp, so a text fact's line is as tall as a chip's.
+                    DescriptionDetails(28.dp, details, lines = lines)
                 },
                 // On its line's first baseline, read from what the fact measured (not by querying
                 // its alignment lines, which would lay out its value while the row measures).

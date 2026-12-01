@@ -8,6 +8,7 @@ import build.raft.app.resources.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,12 +18,21 @@ class SharedAuthGateStore(
     private val restoreSession: suspend () -> SharedAuthResult<StoredAuthSession>,
     private val cachedSession: suspend () -> StoredAuthSession? = { null },
     private val scope: CoroutineScope,
-    private val diagnosticsLogger: (String) -> Unit = {}
+    private val diagnosticsLogger: (String) -> Unit = {},
+    /**
+     * Hands 6134cf15: how long the cached-ready launch waits for auth/me before it stops gating Home
+     * on it. The request keeps running and still lands its result; only the wait is bounded, so a
+     * hung request on a recovering network cannot keep every Home tap blocked.
+     */
+    private val cachedRestoreConfirmDeadlineMs: Long = CachedRestoreConfirmDeadlineMs,
+    /** Backoff between background re-confirmations after a failed cached-ready restore. */
+    private val cachedRestoreRetryDelaysMs: List<Long> = CachedRestoreRetryDelaysMs,
 ) {
     private val _state = MutableStateFlow<SharedAuthGateState>(SharedAuthGateState.Restoring)
     val state: StateFlow<SharedAuthGateState> = _state.asStateFlow()
 
     private var restoreJob: Job? = null
+    private var retryJob: Job? = null
 
     fun dispatch(intent: SharedAuthGateIntent) {
         when (intent) {
@@ -64,6 +74,7 @@ class SharedAuthGateStore(
     fun clear() {
         restoreJob?.cancel()
         restoreJob = null
+        cancelCachedRestoreRetry()
     }
 
     suspend fun accept(intent: SharedAuthGateIntent) {
@@ -84,6 +95,7 @@ class SharedAuthGateStore(
     }
 
     private suspend fun restore() {
+        cancelCachedRestoreRetry()
         setGateState(SharedAuthGateState.Restoring, source = "restore_start")
         val cachedReady =
             runCatchingPreservingCancellation { cachedSession()?.takeIf { it.isColdStartCachedReadyEligible() } }
@@ -131,26 +143,89 @@ class SharedAuthGateStore(
     }
 
     private suspend fun restoreAfterCachedReady(previousReady: StoredAuthSession) {
+        // Launched in the store scope, not as a child: the restore job must finish the moment its
+        // result lands, or a silent refresh dispatched right after would be joined to it and lost.
+        val deadline =
+            scope.launch {
+                delay(cachedRestoreConfirmDeadlineMs)
+                val current = _state.value
+                if (
+                    current is SharedAuthGateState.Ready &&
+                    current.phase == SharedAuthReadyPhase.CachedRestorePending &&
+                    current.session.user.id == previousReady.user.id
+                ) {
+                    diagnosticsLogger(
+                        "auth_gate_restore_background_deadline deadlineMs=$cachedRestoreConfirmDeadlineMs keeping_ready=true"
+                    )
+                    setGateState(
+                        current.copy(phase = SharedAuthReadyPhase.CachedRestoreCompleted),
+                        source = "restore_background_deadline_keep_ready"
+                    )
+                }
+            }
+        try {
+            if (!restoreAfterCachedReadyAttempt(previousReady, retry = 0)) {
+                scheduleCachedRestoreRetry(previousReady)
+            }
+        } finally {
+            deadline.cancel()
+        }
+    }
+
+    /**
+     * After a failed cached-ready confirmation, keep re-confirming in the background with backoff so
+     * the session is confirmed once the network is back, without holding the caller of the restore.
+     */
+    private fun scheduleCachedRestoreRetry(previousReady: StoredAuthSession) {
+        retryJob?.cancel()
+        retryJob =
+            scope.launch {
+                for ((index, delayMs) in cachedRestoreRetryDelaysMs.withIndex()) {
+                    val retry = index + 1
+                    diagnosticsLogger("auth_gate_restore_background_retry_scheduled retry=$retry delayMs=$delayMs")
+                    delay(delayMs)
+                    val current = _state.value
+                    if (current !is SharedAuthGateState.Ready || current.session.user.id != previousReady.user.id) {
+                        diagnosticsLogger("auth_gate_restore_background_retry_abandoned reason=state_changed")
+                        return@launch
+                    }
+                    if (restoreAfterCachedReadyAttempt(previousReady, retry)) return@launch
+                }
+                diagnosticsLogger("auth_gate_restore_background_retry_exhausted retries=${cachedRestoreRetryDelaysMs.size}")
+            }
+    }
+
+    private fun cancelCachedRestoreRetry() {
+        retryJob?.cancel()
+        retryJob = null
+    }
+
+    /** One cached-ready confirmation; true once it settled (confirmed or signed out), false to retry. */
+    private suspend fun restoreAfterCachedReadyAttempt(previousReady: StoredAuthSession, retry: Int): Boolean {
+        val source = if (retry == 0) "restore_background_result" else "restore_background_retry_result"
         try {
             when (val result = restoreSession()) {
-                is SharedAuthResult.Success ->
-                    setGateState(
-                        result.data.asGateState().withCompletedCachedRestore(),
-                        source = "restore_background_result"
-                    )
-                SharedAuthResult.Unauthenticated ->
-                    setGateState(SharedAuthGateState.AuthRequired, source = "restore_background_result")
+                is SharedAuthResult.Success -> {
+                    setGateState(result.data.asGateState().withCompletedCachedRestore(), source = source)
+                    return true
+                }
+                SharedAuthResult.Unauthenticated -> {
+                    setGateState(SharedAuthGateState.AuthRequired, source = source)
+                    return true
+                }
                 is SharedAuthResult.Failure -> {
                     diagnosticsLogger(
                         "auth_gate_restore_background_failure code=${result.code} message=${result.message.authGateDiagnosticsToken()} keeping_ready=true"
                     )
-                    setGateState(
+                    // A retry that fails again leaves the (already completed) Ready state as it is.
+                    if (retry == 0) setGateState(
                         SharedAuthGateState.Ready(
                             session = previousReady,
                             phase = SharedAuthReadyPhase.CachedRestoreCompleted
                         ),
                         source = "restore_background_keep_ready"
                     )
+                    return false
                 }
             }
         } catch (cancellation: CancellationException) {
@@ -159,13 +234,15 @@ class SharedAuthGateStore(
             diagnosticsLogger(
                 "auth_gate_restore_background_exception errorType=${throwable.safeAuthGateDiagnosticsType()} keeping_ready=true"
             )
-            setGateState(
+            // A retry that fails again leaves the (already completed) Ready state as it is.
+            if (retry == 0) setGateState(
                 SharedAuthGateState.Ready(
                     session = previousReady,
                     phase = SharedAuthReadyPhase.CachedRestoreCompleted
                 ),
                 source = "restore_background_exception_keep_ready"
             )
+            return false
         }
     }
 
@@ -214,6 +291,7 @@ class SharedAuthGateStore(
     private fun setExplicitGateState(nextState: SharedAuthGateState, source: String) {
         restoreJob?.cancel()
         restoreJob = null
+        cancelCachedRestoreRetry()
         setGateState(nextState, source)
     }
 
@@ -278,6 +356,12 @@ sealed interface SharedAuthGateState {
     /** Restore failed; [message] is what the error page says, in the app language. */
     data class Error(val message: StringDesc) : SharedAuthGateState
 }
+
+/** See [SharedAuthGateStore]'s `cachedRestoreConfirmDeadlineMs`. */
+const val CachedRestoreConfirmDeadlineMs: Long = 8_000L
+
+/** Background re-confirmation backoff after a failed cached-ready restore (then it stops). */
+val CachedRestoreRetryDelaysMs: List<Long> = listOf(2_000L, 5_000L, 15_000L, 30_000L, 60_000L)
 
 enum class SharedAuthReadyPhase {
     Confirmed,

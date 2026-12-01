@@ -3,6 +3,7 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.data.generated.VoiceDictationDisabledErrorDto
 import build.raft.app.data.generated.VoiceDictationInvalidRequestErrorDto
+import build.raft.app.data.generated.VoiceDictationPermitModeDto
 import build.raft.app.data.generated.VoiceDictationPermitRequestDto
 import build.raft.app.data.generated.VoiceDictationQuotaExceededV2ErrorDto
 import build.raft.app.data.generated.VoiceDictationRateLimitedErrorDto
@@ -268,6 +269,7 @@ fun buildVoiceDictationV2PermitRequestBody(
     draftBefore: String? = null,
     draftAfter: String? = null,
     contactHints: List<String>? = null,
+    mode: VoiceDictationPermitModeDto? = null,
 ): String =
     voiceDictationJson.encodeToString(
         VoiceDictationPermitRequestDto.serializer(),
@@ -278,6 +280,7 @@ fun buildVoiceDictationV2PermitRequestBody(
             draftBefore = normalizeVoiceDictationDraftBefore(draftBefore),
             language = normalizeVoiceDictationLanguage(language),
             v = VOICE_DICTATION_PROTOCOL_VERSION.toLong(),
+            mode = mode?.takeIf { it != VoiceDictationPermitModeDto.Unknown },
         ),
     )
 
@@ -288,7 +291,11 @@ fun buildVoiceDictationV2PermitRequestBody(
  * Unknown top-level, `quota`, and `clientPolicy` keys are ignored under `ignoreUnknownKeys = true`.
  */
 @RaftCoreInternalApi
-fun parseVoiceDictationV2Permit(bodyText: String): VoiceDictationV2Permit? {
+fun parseVoiceDictationV2Permit(
+    bodyText: String,
+    mode: VoiceDictationPermitModeDto = VoiceDictationPermitModeDto.Ws,
+): VoiceDictationV2Permit? {
+    val httpMode = mode == VoiceDictationPermitModeDto.Http
     val root = runCatching { voiceDictationJson.parseToJsonElement(bodyText) }.getOrNull() as? JsonObject ?: return null
     // Fail-soft on optional tracking/policy metadata with wrong JSON types (e.g. non-string `fallbackUrl`
     // or `streamUrlSource`) while keeping strict DTO validation on all required permit/quota fields.
@@ -307,7 +314,9 @@ fun parseVoiceDictationV2Permit(bodyText: String): VoiceDictationV2Permit? {
             .getOrNull() ?: return null
 
     val permit = dto.permit.takeIf { it.isNotBlank() && it.none(Char::isWhitespace) } ?: return null
-    val url = dto.url.takeIf(::isValidVoiceDictationStreamUrl) ?: return null
+    // `mode: "http"` permits point at `https://.../v1/dictate`; WebSocket permits at `wss://.../v1/stream`.
+    val url =
+        dto.url.takeIf { if (httpMode) isValidVoiceDictationHttpUrl(it) else isValidVoiceDictationStreamUrl(it) } ?: return null
     val expiresAtIso = dto.expiresAt.takeIf { it.isNotBlank() } ?: return null
     val expiresAtEpochMs = runCatching { Instant.parse(expiresAtIso).toEpochMilliseconds() }.getOrNull() ?: return null
     val maxDurationSeconds = dto.maxDurationSeconds.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt() ?: return null
@@ -330,7 +339,8 @@ fun parseVoiceDictationV2Permit(bodyText: String): VoiceDictationV2Permit? {
             ?.takeIf { it.isNotBlank() && it.length <= VOICE_FEEDBACK_SESSION_ID_MAX_CHARS }
     val traceId = raftValidTraceIdOrNull(dto.traceId)
     val streamUrlSource = sanitizeVoiceStreamUrlSource(dto.streamUrlSource)
-    val fallbackUrl = dto.fallbackUrl?.takeIf(::isValidVoiceDictationWssUrl)
+    // The HTTP fallback never switches hosts (its permit is single-use), so an HTTP `fallbackUrl` is ignored.
+    val fallbackUrl = if (httpMode) null else dto.fallbackUrl?.takeIf(::isValidVoiceDictationWssUrl)
     val clientPolicy = resolveVoiceDictationClientPolicy(dto = dto.clientPolicy, hasFallbackUrl = fallbackUrl != null)
 
     return VoiceDictationV2Permit(
@@ -516,7 +526,31 @@ interface VoiceDictationV2PermitApi {
             draftBefore = draftBefore,
             contactHints = contactHints,
         )
+
+    /**
+     * Mints a single-use `v: 2, mode: "http"` permit for the whole-utterance `POST /v1/dictate`
+     * fallback (`#wg-live:#42`). The issued permit's `url` is the upload URL; it is never built locally.
+     * Defaults to the `voice_dictation_http_fallback_disabled` refusal so implementations without HTTP
+     * fallback never upload.
+     */
+    suspend fun requestHttpFallbackPermit(
+        serverId: String,
+        language: String?,
+        channelId: String?,
+    ): VoiceDictationV2PermitOutcome =
+        VoiceDictationV2PermitOutcome.Refused(
+            VoiceDictationV2PermitFailure.Failed(statusCode = 404, code = VOICE_DICTATION_HTTP_FALLBACK_DISABLED_CODE),
+        )
 }
+
+/** `404` refusal code when `dictation_http_fallback_v0` is off: give up the upload only, keep dictation. */
+@RaftCoreInternalApi
+const val VOICE_DICTATION_HTTP_FALLBACK_DISABLED_CODE: String = "voice_dictation_http_fallback_disabled"
+
+/** True when [failure] is the `404 voice_dictation_http_fallback_disabled` refusal. */
+@RaftCoreInternalApi
+fun isVoiceDictationHttpFallbackDisabled(failure: VoiceDictationV2PermitFailure): Boolean =
+    failure is VoiceDictationV2PermitFailure.Failed && failure.code == VOICE_DICTATION_HTTP_FALLBACK_DISABLED_CODE
 
 /**
  * Bounded, thread-safe short-TTL negative cache remembering server scopes whose strict permit
@@ -735,9 +769,31 @@ class RaftVoiceDictationV2PermitApi(
         return initialOutcome
     }
 
+    override suspend fun requestHttpFallbackPermit(
+        serverId: String,
+        language: String?,
+        channelId: String?,
+    ): VoiceDictationV2PermitOutcome {
+        val cleanServerId = serverId.trim()
+        if (cleanServerId.isEmpty()) {
+            return VoiceDictationV2PermitOutcome.Refused(VoiceDictationV2PermitFailure.InvalidRequest())
+        }
+        return executePermitRequest(
+            serverId = cleanServerId,
+            bodyText =
+                buildVoiceDictationV2PermitRequestBody(
+                    language = language,
+                    channelId = channelId,
+                    mode = VoiceDictationPermitModeDto.Http,
+                ),
+            mode = VoiceDictationPermitModeDto.Http,
+        )
+    }
+
     private suspend fun executePermitRequest(
         serverId: String,
         bodyText: String,
+        mode: VoiceDictationPermitModeDto = VoiceDictationPermitModeDto.Ws,
     ): VoiceDictationV2PermitOutcome =
         try {
             val response =
@@ -751,7 +807,7 @@ class RaftVoiceDictationV2PermitApi(
             if (!response.isSuccessful) {
                 VoiceDictationV2PermitOutcome.Refused(parseVoiceDictationV2PermitRefusal(response))
             } else {
-                val parsed = parseVoiceDictationV2Permit(response.bodyText.orEmpty())
+                val parsed = parseVoiceDictationV2Permit(response.bodyText.orEmpty(), mode = mode)
                 if (parsed != null) {
                     VoiceDictationV2PermitOutcome.Issued(permit = parsed, traceId = response.traceId)
                 } else {

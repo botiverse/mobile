@@ -60,6 +60,7 @@ import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftCheckboxRow
 import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftDialogSize
 import build.raft.designsystem.components.RaftField
@@ -85,6 +86,7 @@ import io.github.alexzhirkevich.qrose.rememberQrCodePainter
 
 internal const val SettingsLoginSecurityDialogTag = "settings-login-security-dialog"
 internal const val SettingsLoginSecuritySubmitTag = "settings-login-security-submit"
+internal const val SettingsLoginSecurityDeleteSignOutAllTag = "settings-login-security-delete-sign-out-all"
 internal const val SettingsLoginSecurityTotpSecretTag = "settings-login-security-totp-secret"
 internal const val SettingsLoginSecurityBackupCodesTag = "settings-login-security-backup-codes"
 internal const val SettingsLoginSecurityCopyCodesTag = "settings-login-security-copy-codes"
@@ -232,6 +234,7 @@ internal fun SettingsAccountLoginSecurityOverlays(
             DeletePasskeyConfirmDialog(
                 dialog = dialog,
                 timeContext = ui.timeContext,
+                onSignOutAllChanged = { ui.dispatch(SharedAccountLoginSecurityIntent.SetDeletePasskeySignOutAll(it)) },
                 onConfirm = { ui.dispatch(SharedAccountLoginSecurityIntent.ConfirmDeletePasskey) },
                 onDismiss = { ui.dispatch(SharedAccountLoginSecurityIntent.DialogDismiss) },
             )
@@ -1057,6 +1060,7 @@ private fun RenamePasskeyDialog(
 private fun DeletePasskeyConfirmDialog(
     dialog: LoginSecurityDialog.DeletePasskeyConfirm,
     timeContext: RaftTimeContext?,
+    onSignOutAllChanged: (Boolean) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1091,6 +1095,14 @@ private fun DeletePasskeyConfirmDialog(
                 description = stringResource(Res.string.settings_account_passkeys_delete_warning),
                 status = RaftBannerStatus.Destructive,
                 size = RaftBannerSize.Sm,
+            )
+            // Unticked: only the other sign-ins that used this passkey are signed out (web PasskeysSection.tsx).
+            RaftCheckboxRow(
+                label = stringResource(Res.string.settings_account_passkeys_delete_sign_out_all),
+                checked = dialog.signOutAll,
+                onCheckedChange = onSignOutAllChanged,
+                modifier = Modifier.testTag(SettingsLoginSecurityDeleteSignOutAllTag),
+                enabled = !dialog.submitting,
             )
             dialog.banner?.let { LoginSecurityBannerView(it, timeContext = timeContext) }
         }

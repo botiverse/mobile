@@ -434,7 +434,9 @@ callable kotlin.Triple.Companion.*
 callable build.raft.app.raftComposerImagePasteClaim
 callable build.raft.app.raftComposerImagesPasted
 callable build.raft.app.raftComposerPasteLabel
+callable build.raft.app.raftComposerPasteProbeFieldFocused
 callable build.raft.app.raftComposerPasteProbeImagePasteCount
+callable build.raft.app.raftComposerPasteProbeRefocus
 callable build.raft.app.raftComposerPasteProbeRestartInputSession
 callable build.raft.app.raftComposerPasteProbeShowEditMenu
 callable build.raft.app.raftComposerPasteProbeViewController

@@ -297,6 +297,17 @@ private val agentControlsRequestJson = Json { explicitNulls = false }
             parse = ::parseSharedAgentWorkersRead,
         )
 
+    /** Bottega Screen view (`GET /api/agents/:id/screen`, slock #17565/#17694/#17702): latest window-card screen snapshot. */
+    suspend fun getAgentScreen(
+        agentId: MemberId,
+        priority: DataRequestPriority = DataRequestPriority.Visible,
+    ): DataResult<AgentScreenReadResponse> =
+        send(
+            priority = priority,
+            path = "agents/${agentId.value}/screen",
+            parse = ::parseSharedAgentScreenRead,
+        )
+
     /** Worker v1 (`POST /api/agents/:id/workers/:worker/stop`): stops one Worker and hands its conversation back. */
     suspend fun stopWorker(agentId: MemberId, worker: String): DataResult<AgentWorkerStopOutcome> =
         send(
@@ -458,6 +469,14 @@ private val agentControlsRequestJson = Json { explicitNulls = false }
             bodyText = agentMigrationRevisionRequestBody(migrationRef, expectedRevision),
             parse = { Unit }
         )
+
+    override suspend fun runningWorkers(agentId: MemberId): DataResult<AgentWorkersReadSnapshot?> =
+        when (val result = listWorkers(agentId, DataRequestPriority.Visible)) {
+            is DataResult.Content -> DataResult.Content(result.data)
+            is DataResult.Empty -> DataResult.Content(null)
+            is DataResult.Error -> result
+            is DataResult.NoPermission -> result
+        }
 
     /**
      * The server plan from `GET /billing/subscription` (web `serverStore.loadBilling`),

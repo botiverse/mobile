@@ -1,5 +1,6 @@
 package build.raft.app.members
 
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
 import build.raft.app.resources.*
 import build.raft.app.thread.RaftConnectedAppLogo
 import build.raft.app.thread.icon
@@ -143,12 +144,13 @@ internal data class MembersAgentActivityOverviewBinding(
     val onIntent: (AgentActivityOverviewIntent) -> Unit,
 )
 
-internal enum class MembersAgentActivityView { Overview, Raw, Subagents }
+internal enum class MembersAgentActivityView { Overview, Raw, Screen, Subagents }
 
 /**
- * Web AgentActivityLog's SegmentedControl: Overview / Raw Log, and Subagents with its count, 0
- * included, when [subagentCount] is non-null ([membersAgentActivityShowsSubagents]). Without the Overview ([showOverview] false,
- * its flag off) the switch is Raw Log / Subagents.
+ * Web AgentActivityLog's SegmentedControl: Overview / Raw Log, Screen (Bottega agents when
+ * `agent_runtime_oar_bottega` is on), and Subagents with its count, 0 included, when
+ * [subagentCount] is non-null ([membersAgentActivityShowsSubagents]). Without the Overview
+ * ([showOverview] false, its flag off) the switch omits Overview.
  */
 @Composable
 internal fun MembersAgentActivityViewSwitch(
@@ -156,6 +158,7 @@ internal fun MembersAgentActivityViewSwitch(
     onViewChange: (MembersAgentActivityView) -> Unit,
     modifier: Modifier = Modifier,
     showOverview: Boolean = true,
+    showScreen: Boolean = false,
     subagentCount: Int? = null,
     /** Worker v1 (`worker_v1` on for a Computer agent): renames the Subagents segment to Workers. */
     workersEnabled: Boolean = false,
@@ -180,6 +183,13 @@ internal fun MembersAgentActivityViewSwitch(
             selected = view == MembersAgentActivityView.Raw,
             onClick = { onViewChange(MembersAgentActivityView.Raw) },
         )
+        if (showScreen) {
+            RaftSegment(
+                text = stringResource(Res.string.member_activity_overview_view_screen),
+                selected = view == MembersAgentActivityView.Screen,
+                onClick = { onViewChange(MembersAgentActivityView.Screen) },
+            )
+        }
         if (subagentCount != null) {
             RaftSegment(
                 text = stringResource(
@@ -366,7 +376,7 @@ internal fun MembersAgentActivityOverview(
         refreshing = state.refreshing,
         onRefresh = { binding.onIntent(AgentActivityOverviewIntent.Refresh) },
         modifier = modifier,
-        enabled = loaded,
+        enabled = loaded && rememberRaftRealtimePagePullToRefreshEnabled(),
     ) {
     Box(Modifier.fillMaxSize()) {
     LazyColumn(

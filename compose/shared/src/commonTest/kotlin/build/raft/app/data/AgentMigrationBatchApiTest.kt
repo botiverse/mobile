@@ -47,6 +47,7 @@ class AgentMigrationBatchApiTest {
                     "checks": [
                       { "check": "permission", "status": "pass" },
                       { "check": "target_online", "status": "fail", "code": "TARGET_OFFLINE", "message": "Target computer is offline." },
+                      { "check": "workers_running", "status": "warn", "message": "1 Worker is running: w1 (#eng:#7)." },
                       { "check": "future_check", "status": "unknown" }
                     ]
                   }
@@ -61,9 +62,12 @@ class AgentMigrationBatchApiTest {
         assertEquals(1, view.items.size)
         val precheck = assertNotNull(view.precheck)
         assertEquals(false, precheck.ok)
-        assertEquals(3, precheck.items.single().checks.size)
+        assertEquals(4, precheck.items.single().checks.size)
         assertEquals("Target computer is offline.", precheck.items.single().checks[1].message)
-        assertEquals("future_check", precheck.items.single().checks[2].check)
+        assertEquals("workers_running", precheck.items.single().checks[2].check)
+        assertEquals("warn", precheck.items.single().checks[2].status)
+        assertEquals("1 Worker is running: w1 (#eng:#7).", precheck.items.single().checks[2].message)
+        assertEquals("future_check", precheck.items.single().checks[3].check)
     }
 
     @Test

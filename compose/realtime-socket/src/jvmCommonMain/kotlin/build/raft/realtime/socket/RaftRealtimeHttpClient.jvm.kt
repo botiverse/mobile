@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
 internal const val RAFT_REALTIME_PING_INTERVAL_SECONDS = 15L
 internal const val RAFT_REALTIME_CONNECT_TIMEOUT_SECONDS = 10L
 
-actual fun createRaftRealtimeHttpClient(): HttpClient =
+actual fun createRaftRealtimeHttpClient(retryOnConnectionFailure: Boolean): HttpClient =
     HttpClient(OkHttp) {
         engine {
             config {
@@ -22,7 +22,7 @@ actual fun createRaftRealtimeHttpClient(): HttpClient =
                 connectTimeout(RAFT_REALTIME_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 readTimeout(0L, TimeUnit.MILLISECONDS)
                 writeTimeout(20L, TimeUnit.SECONDS)
-                retryOnConnectionFailure(true)
+                retryOnConnectionFailure(retryOnConnectionFailure)
             }
         }
         install(WebSockets)

@@ -24,12 +24,53 @@ final class RaftIosComposerPasteTests: XCTestCase {
     /// no target.
     private static let patience: TimeInterval = 30
 
+    /// How long the key probe window may go without a first responder before the probe is asked
+    /// for the focus again (`raftComposerPasteProbeRefocus`), and the least time between two such
+    /// asks. Runs 46569211300, 46578746898 and 46601639511 (2026-12-01): the editor was the first
+    /// responder (`focusedEditor` and the first `pasteReadyEditor` passed), then UIKit resigned it
+    /// while the keyboard service's connection dropped (`XPC connection invalidated`,
+    /// `_UIRemoteKeyboards proxy` errors) and it never came back for the 30 s waited: Compose still
+    /// had the field focused, so nothing asked for the focus again. A user taps the field again;
+    /// the probe takes the focus off and gives it back. Longer than a normal focus takes on a slow
+    /// runner (the first focus of a run, keyboard included, under 2 s in the passing runs).
+    private static let refocusAfter: TimeInterval = 3
+    private static let refocusEvery: TimeInterval = 4
+
+    /// Times this case asked the probe for the focus again, and the keyboard notifications seen
+    /// (for a failure message).
+    private var refocuses = 0
+    private var keyboardEvents: [String] = []
+    private var keyboardObservers: [NSObjectProtocol] = []
+
     override func setUp() {
         super.setUp()
         savedItems = UIPasteboard.general.items
+        refocuses = 0
+        keyboardEvents = []
+        started = ProcessInfo.processInfo.systemUptime
+        // A case starts with no editor left focused by an earlier case or suite (any window).
+        Self.allWindows().forEach { $0.endEditing(true) }
+        let events: [(Notification.Name, String)] = [
+            (UIResponder.keyboardWillShowNotification, "willShow"),
+            (UIResponder.keyboardDidShowNotification, "didShow"),
+            (UIResponder.keyboardWillHideNotification, "willHide"),
+            (UIResponder.keyboardDidHideNotification, "didHide"),
+        ]
+        keyboardObservers = events.map { name, label in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                self.keyboardEvents.append(String(format: "%@@%.1f", label, ProcessInfo.processInfo.systemUptime - self.started))
+            }
+        }
     }
 
+    /// When the case began (uptime), for the times in a failure message.
+    private var started: TimeInterval = 0
+
     override func tearDown() {
+        keyboardObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        keyboardObservers = []
+        if refocuses > 0 { print("RAFT_PASTE_TEST \(name) refocuses=\(refocuses) keyboard=\(keyboardEvents)") }
         if let window {
             window.endEditing(true)
             window.isHidden = true
@@ -271,9 +312,7 @@ final class RaftIosComposerPasteTests: XCTestCase {
                 view.subviews.forEach { collect($0, depth: depth + 1) }
             }
         }
-        let windows = UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
+        let windows = Self.allWindows()
         windows.filter { !$0.isHidden }.forEach { collect($0, depth: 0) }
         return labels
     }
@@ -294,8 +333,9 @@ final class RaftIosComposerPasteTests: XCTestCase {
             "Paste offered with text on the clipboard (\(type(of: editor)))", file: file, line: line
         )
         target.perform(Self.paste, with: nil)
-        XCTAssertTrue(
-            waitFor(seconds: Self.patience) { self.liveFieldText() == text },
+        let window = try XCTUnwrap(self.window, "the probe window", file: file, line: line)
+        XCTAssertNotNil(
+            awaitEditor(in: window) { self.editorText($0) == text },
             "the clipboard's text pasted; \(editorState())",
             file: file, line: line
         )
@@ -316,12 +356,10 @@ final class RaftIosComposerPasteTests: XCTestCase {
         )
         window.makeKeyAndVisible()
         self.window = window
-        var editor: UIResponder?
-        let focused = waitFor(seconds: Self.patience) {
-            editor = Self.firstResponder(in: window)
-            return window.isKeyWindow && editor.map { self.editorText($0) == initialText } == true
-        }
-        let found = try XCTUnwrap(focused ? editor : nil, "the probe's text field took the focus; \(editorState())")
+        let found = try XCTUnwrap(
+            awaitEditor(in: window) { self.editorText($0) == initialText },
+            "the probe's text field took the focus; \(editorState())"
+        )
         // The host captures the editor at the composer's focus report, on the next turn and 0.3 s
         // later (RaftIosImagePaste). The report comes before the editor takes the focus, so 0.6 s
         // on they have all run: a lower bound, which a slower run only lengthens. The restart cases
@@ -366,16 +404,47 @@ final class RaftIosComposerPasteTests: XCTestCase {
     /// walks.
     private func pasteReadyEditor(_ what: String, file: StaticString = #filePath, line: UInt = #line) throws -> UIResponder {
         let window = try XCTUnwrap(self.window, "the probe window", file: file, line: line)
+        let ready = awaitEditor(in: window) { $0.canPerformAction(Self.paste, withSender: nil) }
+        return try XCTUnwrap(ready, "\(what); \(editorState())", file: file, line: line)
+    }
+
+    /// The first responder of [window] once the window is key and it is an editor that [accepts],
+    /// within `patience`; nil when none is. Looked up again on each try. While the window has no
+    /// first responder for `refocusAfter`, the probe is asked for the focus again (and the window
+    /// made key if it is not): the editor UIKit resigned under a dropped keyboard connection does
+    /// not come back on its own. Only the focus is restored; what [accepts] checks of the editor
+    /// is not, so a case still fails when the editor it gets does not paste. Returns right after
+    /// the check that held, with no run loop pass.
+    private func awaitEditor(in window: UIWindow, _ accepts: (UIResponder) -> Bool) -> UIResponder? {
         var ready: UIResponder?
+        let now = { ProcessInfo.processInfo.systemUptime }
+        var lastFocused = now()
+        var lastRefocus = -Double.infinity
         _ = waitFor(seconds: Self.patience) {
             ready = nil
-            if window.isKeyWindow, let editor = Self.firstResponder(in: window),
-               editor.canPerformAction(Self.paste, withSender: nil) {
+            let editor = window.isKeyWindow ? Self.firstResponder(in: window) : nil
+            if let editor, accepts(editor) {
                 ready = editor
+                return true
             }
-            return ready != nil
+            if editor != nil {
+                lastFocused = now()
+            } else if now() - lastFocused >= Self.refocusAfter, now() - lastRefocus >= Self.refocusEvery {
+                lastRefocus = now()
+                self.refocus(window)
+            }
+            return false
         }
-        return try XCTUnwrap(ready, "\(what); \(editorState())", file: file, line: line)
+        return ready
+    }
+
+    /// Asks the probe for the focus again: the window made key, the field's focus taken off and
+    /// given back (a new input session, and a new focus report the host captures the editor at).
+    private func refocus(_ window: UIWindow) {
+        refocuses += 1
+        print("RAFT_PASTE_TEST \(name) refocus #\(refocuses): \(editorState())")
+        if !window.isKeyWindow { window.makeKey() }
+        RaftIosComposerPasteProbeKt.raftComposerPasteProbeRefocus()
     }
 
     /// The host takes one image paste per press: one within 600 ms of the last
@@ -388,18 +457,9 @@ final class RaftIosComposerPasteTests: XCTestCase {
     /// The probe field's text as its editor reads it, once there is a live editor to read it from
     /// (the first responder in the probe window, with its input session up).
     private func fieldText(file: StaticString = #filePath, line: UInt = #line) throws -> String {
-        var text: String?
-        _ = waitFor(seconds: Self.patience) {
-            text = self.liveFieldText()
-            return text != nil
-        }
-        return try XCTUnwrap(text, "the field's editor, to read its text; \(editorState())", file: file, line: line)
-    }
-
-    /// The text of the probe window's editor right now; nil when no editor has a live session.
-    private func liveFieldText() -> String? {
-        guard let window, let editor = Self.firstResponder(in: window) else { return nil }
-        return editorText(editor)
+        let window = try XCTUnwrap(self.window, "the probe window", file: file, line: line)
+        let editor = awaitEditor(in: window) { self.editorText($0) != nil }
+        return try XCTUnwrap(editor.flatMap { editorText($0) }, "the field's editor, to read its text; \(editorState())", file: file, line: line)
     }
 
     /// The probe window as a failure message describes it.
@@ -408,7 +468,34 @@ final class RaftIosComposerPasteTests: XCTestCase {
         let editor = Self.firstResponder(in: window)
         let name = editor.map { String(describing: type(of: $0)) } ?? "none"
         let text = editor.flatMap { self.editorText($0) }.map { "\"\($0)\"" } ?? "none (no input session)"
-        return "key window \(window.isKeyWindow), first responder \(name), its text \(text)"
+        let windows = Self.allWindows()
+        let keyWindow: UIWindow? = windows.first(where: { $0.isKeyWindow })
+        let key: String = keyWindow.map { $0 === window ? "probe" : String(describing: type(of: $0)) } ?? "none"
+        let responder: UIResponder? = windows.lazy.compactMap { Self.anyFirstResponder(in: $0) }.first
+        let anyResponder: String = responder.map { String(describing: type(of: $0)) } ?? "none"
+        let elapsed = String(format: "%.1f", ProcessInfo.processInfo.systemUptime - started)
+        let composeFocused: Bool = RaftIosComposerPasteProbeKt.raftComposerPasteProbeFieldFocused()
+        let inputModes: Int = UITextInputMode.activeInputModes.count
+        let parts: [String] = [
+            "key window \(window.isKeyWindow), first responder \(name), its text \(text)",
+            "app key window \(key), first responder in any window \(anyResponder)",
+            "Compose field focused \(composeFocused), refocuses \(refocuses)",
+            "keyboard \(keyboardEvents), input modes \(inputModes), at \(elapsed) s",
+        ]
+        return parts.joined(separator: "; ")
+    }
+
+    private static func allWindows() -> [UIWindow] {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+    }
+
+    /// Any first responder under [view], text input or not.
+    private static func anyFirstResponder(in view: UIView) -> UIResponder? {
+        if view.isFirstResponder { return view }
+        for subview in view.subviews {
+            if let found = anyFirstResponder(in: subview) { return found }
+        }
+        return nil
     }
 
     private static func firstResponder(in view: UIView) -> UIResponder? {

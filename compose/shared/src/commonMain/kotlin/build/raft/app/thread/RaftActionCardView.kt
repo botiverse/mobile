@@ -49,7 +49,6 @@ import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftMessageActionCard
 import build.raft.designsystem.components.RaftMessageActionCardDefaults
 import build.raft.designsystem.components.RaftMessageActionCardHeaderDescription
-import build.raft.designsystem.components.RaftMessageActionCardHeaderMeta
 import build.raft.designsystem.components.RaftMessageActionCardStatusTone
 import build.raft.designsystem.theme.RaftTheme
 
@@ -150,11 +149,11 @@ internal sealed interface RaftActionCardDescriptionOverride {
  * ("Fixer is asking you · 7 days left", "Waiting for Maya · 7 days left"), [reason] is the
  * agent's note drawn as one plain hint line at the top of the body without a "Reason" label.
  *
- * Answered with a server-built `summary` record line (`slock#17489`): folds to the header by
+ * Answered with a server-built `summary` record line (`slock#17489`, `#17710`): folds to the header by
  * default with `Done` status, showing the record line (no `✓`, no arrow, bold chosen option only)
- * plus [executedTimeLabel]; expanding shows [executedTimeLabel] alone in the header and
- * [QuestionCardAnswers] in the body without duplicating `summary`. Legacy pre-#17489 answered
- * cards (no `summary`) and ended cards keep [statusLine] inline.
+ * plus [executedTimeLabel]; expanding hides the header description and renders [QuestionCardAnswers]
+ * followed by [QuestionCardAnsweredAt] (`Answered · <time>`) in the body without duplicating `summary`.
+ * Legacy pre-#17489 answered cards (no `summary`) and ended cards keep [statusLine] inline.
  */
 internal data class RaftActionCardSlim(
     val title: String?,
@@ -312,9 +311,7 @@ internal fun RaftActionCardView(
                     descriptionOverride is RaftActionCardDescriptionOverride.Custom -> descriptionOverride.content
                     questionRecord != null ->
                         if (expanded) {
-                            slim?.executedTimeLabel?.takeIf { it.isNotBlank() }?.let { time ->
-                                { RaftMessageActionCardHeaderMeta(time) }
-                            }
+                            null
                         } else {
                             { QuestionCardRecordLine(record = questionRecord, timeLabel = slim?.executedTimeLabel, context = context) }
                         }
@@ -398,7 +395,10 @@ internal fun RaftActionCardView(
             }
             if (questionRecord != null) {
                 val resultContext = context(inSpecOfExecutedCard = false)
-                card.result?.let { result -> QuestionCardAnswers(tree = result.withoutQuestionRecord(), context = resultContext) }
+                card.result?.let { result ->
+                    QuestionCardAnswers(tree = result.withoutQuestionRecord(), context = resultContext)
+                    QuestionCardAnsweredAt(timeLabel = slim?.executedTimeLabel)
+                }
             } else {
                 merged?.result?.takeIf { it.hasVisibleContent() }?.let { result -> RaftCardTree(result.root, result.elements, context(inSpecOfExecutedCard = false)) }
                 slim?.statusLine?.takeIf { (executed || ended) && it.isNotBlank() }?.let { line -> QuestionStatusLine(line, check = slim.statusCheck) }

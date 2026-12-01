@@ -505,8 +505,8 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      */
     private val onSyncPullHint: (serverId: String, reason: String) -> Unit = { _, _ -> },
     /**
-     * `sync_inbox_rows_v0` (#proj-mobile:#163): when enabled for the server (and sync pull is
-     * allowed), `RealtimeRowPatch.Absent` and `DirectMessageCreated` rely on the coalesced
+     * Activity rows in sync (#proj-mobile:#163; `sync_inbox_rows_v0`, retired fully on): when sync
+     * pull is allowed for the server, `RealtimeRowPatch.Absent` and `DirectMessageCreated` rely on the coalesced
      * [RaftSyncRealtimePull] (`inbox_row` capability) instead of firing full `GET /api/channels/inbox`
      * reloads, and foreground returns rely on the foreground sync pull.
      */
@@ -988,7 +988,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             SharedActivityIntent.DetachPrewarmViewport -> prewarmVisibleReplyThreads(emptySet())
             SharedActivityIntent.SurfaceHidden -> {
                 if (panelActive == null) panelActiveWake.value = false
-                onSurfaceHidden()
+                onSurfaceHidden(endsVisit = true)
+            }
+            SharedActivityIntent.SurfaceCovered -> {
+                if (panelActive == null) panelActiveWake.value = false
+                onSurfaceHidden(endsVisit = false)
             }
             is SharedActivityIntent.SurfaceActive -> {
                 panelActive = intent.active
@@ -1046,13 +1050,15 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         }
     }
 
-    private fun onSurfaceHidden() {
+    private fun onSurfaceHidden(endsVisit: Boolean) {
         activitySurfaceHidden = true
         synchronized(realtimeOwnerLock) {
             foregroundResetLoadStartedAtMillis = null
         }
-        // Leaving the Activity tab or route ends the visit: the rows read in it leave.
-        releaseRetainedReadRows(SharedActivityIntent.SurfaceHidden)
+        // Leaving the Activity tab or route ends the visit: the rows read in it leave. A page opened
+        // over it (the phone's conversation) does not: Back returns to the same visit, the rows read
+        // in it still listed, read (web activityVisit: the opened conversation is part of the visit).
+        if (endsVisit) releaseRetainedReadRows(SharedActivityIntent.SurfaceHidden)
     }
 
     private fun onRowOpened(intent: SharedActivityIntent.RowOpened) {
@@ -8581,6 +8587,15 @@ sealed interface SharedActivityIntent {
     data object SurfaceHidden : SharedActivityIntent
 
     /**
+     * The Activity surface is out of sight while the visit goes on: a page opened over it (on a phone,
+     * the conversation a row opened, or any page pushed over the Activity tab). Hidden as
+     * [SurfaceHidden] for its loads, but the rows read this visit stay retained: Back to the list
+     * shows them where they were, read (web `activityVisit`; mobile #499). Only [SurfaceHidden]
+     * (another tab, the route left), a filter change, a pull to refresh or another server let them go.
+     */
+    data object SurfaceCovered : SharedActivityIntent
+
+    /**
      * The Activity panel is active (shown) or not: sent on its mount and on every Entered / Left edge.
      * Read with `inbox_row_position_v1` on (which list reads, at which window, run while hidden); off,
      * nothing changes.
@@ -8694,6 +8709,7 @@ private fun SharedActivityIntent.activitySummarySource(): String =
         is SharedActivityIntent.PrewarmActivityTail -> "prewarm_tail"
         SharedActivityIntent.DetachPrewarmViewport -> "prewarm_detach"
         SharedActivityIntent.SurfaceHidden -> "surface_hidden"
+        SharedActivityIntent.SurfaceCovered -> "surface_covered"
         is SharedActivityIntent.SurfaceActive -> "surface_active"
         is SharedActivityIntent.RowOpened -> "row_opened"
         is SharedActivityIntent.ChannelAccessLost -> "channel_access_lost"
@@ -8744,6 +8760,7 @@ private fun SharedActivityIntent.defaultUnreadFlipSource(): ActivityUnreadFlipSo
         is SharedActivityIntent.PrewarmActivityTail,
         SharedActivityIntent.DetachPrewarmViewport,
         SharedActivityIntent.SurfaceHidden,
+        SharedActivityIntent.SurfaceCovered,
         is SharedActivityIntent.SurfaceActive,
         is SharedActivityIntent.ReportDoneTrace,
         is SharedActivityIntent.RowOpened -> ActivityUnreadFlipSource.Unknown
@@ -8789,6 +8806,7 @@ private fun SharedActivityState.showsMessage(messageId: MessageId): Boolean =
         is SharedActivityIntent.PrewarmActivityTail,
         SharedActivityIntent.DetachPrewarmViewport,
         SharedActivityIntent.SurfaceHidden,
+        SharedActivityIntent.SurfaceCovered,
         is SharedActivityIntent.SurfaceActive,
         is SharedActivityIntent.RowOpened,
         is SharedActivityIntent.ReconcileTaskWaiting,
