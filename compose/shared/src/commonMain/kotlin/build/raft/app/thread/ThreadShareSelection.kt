@@ -263,6 +263,21 @@ internal fun threadForwardFailure(code: String?): ThreadForwardFailure =
         else -> ThreadForwardFailure.Generic
     }
 
+/**
+ * Hands f3076a8c ("消息一直转发失败"): a destination receipt that failed a drift gate
+ * ([ThreadForwardFailure.TargetChanged]) fails the same way on every later Send — the directory
+ * generation only grows and the frozen identity never changes — and in single-tap mode tapping the
+ * same row again kept that receipt. So those picks are dropped and the picker goes back to the
+ * target list: the next tap mints a fresh receipt. Any other failure keeps the picks for a retry.
+ */
+internal fun threadForwardFailureDropsPicks(code: String?): Boolean =
+    threadForwardFailure(code) == ThreadForwardFailure.TargetChanged
+
+/** The picker after [threadForwardFailureDropsPicks]: nothing selected, back on the target list. */
+internal fun RaftForwardPickerFlowState.afterForwardPicksDropped(): RaftForwardPickerFlowState =
+    reduce(RaftForwardPickerFlowEvent.ClearSelected(stableKeys = selectedKeys))
+        .reduce(RaftForwardPickerFlowEvent.NoteBack)
+
 /** The toast for [ThreadForwardFailure], in the catalog (web `message.forwardComposer.*` where web has it). */
 internal val ThreadForwardFailure.messageRes: StringResource
     get() =

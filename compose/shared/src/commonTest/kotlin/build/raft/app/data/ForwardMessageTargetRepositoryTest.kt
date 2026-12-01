@@ -427,6 +427,51 @@ class ForwardMessageTargetRepositoryTest {
     }
 
     @Test
+    fun batchForwardLogsEachDestinationOutcomeIncludingUnreadableDeliveries() = runBlocking {
+        val network = RecordingForwardNetworkClient()
+        network.forwardResponseBody = """
+            {
+              "results": [
+                {"destinationChannelId":"channel-a","status":"success","message":${canonicalMessageBody(channelId = "channel-other", content = "note")}},
+                {"destinationChannelId":"channel-b","status":"failed","code":"dm_peer_not_member"}
+              ]
+            }
+        """.trimIndent()
+        val logs = mutableListOf<String>()
+        val store = authStore()
+        val repository = RealForwardMessageTargetRepository(
+            sessionStore = store,
+            networkClient = network,
+            channelRepository = RealChannelRepository(store, network),
+            memberRepository = RealMemberRepository(store, network),
+            warningLogger = { logs += it }
+        )
+
+        val result = repository.forwardMessagesBatch(
+            ForwardMessageBatchExecuteRequest(
+                sourceServerId = serverId,
+                sourceChannelId = ChannelId("source"),
+                destinations = listOf(
+                    ForwardMessageDestination(serverId, ChannelId("channel-a"), ConversationKind.Channel),
+                    ForwardMessageDestination(serverId, ChannelId("channel-b"), ConversationKind.Channel)
+                ),
+                messageIds = listOf("11111111-1111-4111-8111-111111111111"),
+                mode = ForwardMessageSendMode.Merged,
+                note = "note",
+                requestId = "11111111-2222-4333-8444-555555555555"
+            )
+        )
+
+        val batch = assertIs<DataResult.Content<ForwardMessageBatchResult>>(result).data
+        assertEquals(listOf("forward_response_invalid", "dm_peer_not_member"), batch.failures.map { it.code })
+        assertEquals(
+            "forward_messages_batch result=partial destinations=2 delivered=0 failedCount=2 " +
+                "codes=forward_response_invalid,dm_peer_not_member",
+            logs.single { it.startsWith("forward_messages_batch") }
+        )
+    }
+
+    @Test
     fun ordinaryCrossServerTargetFailsClosedBeforeNetwork() = runBlocking {
         val network = RecordingForwardNetworkClient()
         val repository = realRepository(network)

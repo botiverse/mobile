@@ -254,6 +254,14 @@ internal fun ThreadForwardOverlays(
                                             )
                                         }
                                     } else {
+                                        val failureCode = outcome.failureCode ?: ThreadForwardFailureCodePartial
+                                        if (threadForwardFailureDropsPicks(failureCode)) {
+                                            shareState.forwardPickerFlow =
+                                                shareState.forwardPickerFlow.afterForwardPicksDropped()
+                                            shareState.forwardSelectedReceipts = emptyList()
+                                            shareState.forwardRequestId = null
+                                            activeModal = "forwardTargets"
+                                        }
                                         outcome.result?.let { result ->
                                             if (outcome.failedReceipts.isNotEmpty()) {
                                                 val failedKeys = outcome.failedReceipts
@@ -270,7 +278,7 @@ internal fun ThreadForwardOverlays(
                                         }
                                         onThreadEvent(
                                             "forwardMessagesFailed",
-                                            outcome.failureCode ?: ThreadForwardFailureCodePartial,
+                                            failureCode,
                                             null,
                                             outcome.traceId
                                         )
