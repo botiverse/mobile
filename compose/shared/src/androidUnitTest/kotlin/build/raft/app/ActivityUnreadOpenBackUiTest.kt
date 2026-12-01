@@ -8,6 +8,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -52,7 +54,20 @@ class ActivityUnreadOpenBackUiTest {
             // The store's clock: each entry comes long after the last load, so its refresh never
             // joins one still in flight (ActivityRefreshCoalesceWindowMillis).
             var now = 0L
-            val store = activityStore(scope, inbox, nowMillis = { now })
+            val logs = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val store = activityStore(scope, inbox, nowMillis = { now }, diagnosticsLogger = { logs += it })
+            fun ComposeUiTest.awaitLoads(count: Int) {
+                try {
+                    waitUntil(timeoutMillis = 5_000) { inbox.initialLoadCount >= count }
+                } catch (e: ComposeTimeoutException) {
+                    throw AssertionError(
+                        "expected $count loads, saw ${inbox.initialLoadCount}; items=" +
+                            store.state.value.items.map { it.key to it.unreadCount } +
+                            " retained=${store.state.value.retainedReadRowKeys}\n" + logs.takeLast(60).joinToString("\n"),
+                        e
+                    )
+                }
+            }
             store.dispatch(SharedActivityIntent.SetFilter(InboxFilter.Unread))
             // The shell's two inputs: the list shown (the tab placed, nothing pushed over it), and the
             // Activity tab still the selected one (the visit).
@@ -86,7 +101,7 @@ class ActivityUnreadOpenBackUiTest {
                     now += 60_000L
                     active = true
                 }
-                waitUntil(timeoutMillis = 5_000) { inbox.initialLoadCount >= 2 }
+                awaitLoads(2)
                 waitForIdle()
                 onNodeWithTag(tag(rowA.key, read = true)).assertExists()
                 onNodeWithTag(tag(rowB.key, read = false)).assertExists()
@@ -102,7 +117,7 @@ class ActivityUnreadOpenBackUiTest {
                     visitActive = true
                     active = true
                 }
-                waitUntil(timeoutMillis = 5_000) { inbox.initialLoadCount >= 3 }
+                awaitLoads(3)
                 waitForIdle()
                 onNodeWithTag(tag(rowA.key, read = true)).assertDoesNotExist()
                 onNodeWithTag(tag(rowB.key, read = false)).assertExists()
