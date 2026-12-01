@@ -48,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import platform.Foundation.NSThread
 import platform.UIKit.UIColor
+import platform.UIKit.UITraitCollection
 import platform.UIKit.UIUserInterfaceStyle
 import platform.UIKit.UIViewController
 import platform.darwin.dispatch_async
@@ -516,13 +517,15 @@ private var raftLastCanvasColor: UIColor? = null
 private fun UIViewController.raftPaintHostCanvas(color: Color) {
     val reported = color.toRaftUIColor()
     val uiColor =
-        UIColor.colorWithDynamicProvider { traits ->
-            when (traits?.userInterfaceStyle) {
-                UIUserInterfaceStyle.UIUserInterfaceStyleDark -> raftAppCanvas(dark = true)
-                UIUserInterfaceStyle.UIUserInterfaceStyleLight -> raftAppCanvas(dark = false)
-                else -> reported
-            }
-        }
+        UIColor(
+            dynamicProvider = { traits: UITraitCollection? ->
+                when (traits?.userInterfaceStyle) {
+                    UIUserInterfaceStyle.UIUserInterfaceStyleDark -> raftAppCanvas(dark = true)
+                    UIUserInterfaceStyle.UIUserInterfaceStyleLight -> raftAppCanvas(dark = false)
+                    else -> reported
+                }
+            },
+        )
     raftLastCanvasColor = uiColor
     view.backgroundColor = uiColor
     view.superview?.backgroundColor = uiColor
