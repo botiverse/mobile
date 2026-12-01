@@ -10,7 +10,9 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 // Composer streaming voice dictation — thin-client protocol v2 controller, audio recorder seam,
 // and composer span helper (`#wg-mobile-sync:#334`).
@@ -63,6 +66,10 @@ const val VOICE_DICTATION_CLOSE_REASON_DRAIN_TIMEOUT: String = "drain_timeout"
 
 @RaftCoreInternalApi
 const val VOICE_DICTATION_CLOSE_REASON_PRE_READY_OVERFLOW: String = "pre_ready_overflow"
+
+/** Close reason when an Opus attempt is dropped to redial the same host with PCM16 (`#wg-live:#39`). */
+@RaftCoreInternalApi
+const val VOICE_DICTATION_CLOSE_REASON_CODEC_FALLBACK: String = "codec_fallback"
 
 @RaftCoreInternalApi
 const val VOICE_DICTATION_CLOSE_REASON_SUBMIT: String = "submit"
@@ -535,9 +542,20 @@ class VoiceDictationV2Controller(
     },
     private val connectTimeoutMsOverride: Long? = null,
     private val fallbackAfterMsOverride: Long? = null,
+    private val audioEncoderFactoryProvider: () -> VoiceDictationAudioEncoderFactory? =
+        RaftVoiceDictationAudioEncoderRegistry::currentOrNull,
+    /** Reads a stream host's `GET /health`; `null` means no probe, so Opus is never used. */
+    private val codecCapabilityProbe: VoiceDictationCodecCapabilityProbe? = null,
+    private val opusCapabilityCache: VoiceDictationOpusCapabilityCache = VoiceDictationOpusCapabilityCache.Process,
+    private val codecProbeWaitMs: Long = VOICE_DICTATION_CODEC_PROBE_WAIT_MS,
+    /** Where blocking platform encoder calls run; `null` runs them inline (tests). */
+    private val encoderDispatcher: CoroutineDispatcher? = Dispatchers.Default,
 ) {
     private sealed interface DialAttemptOutcome {
         data object Completed : DialAttemptOutcome
+
+        /** The host refused `codec:"opus"` before `ready`: redial the same URL once with PCM16. */
+        data object RetryWithPcm : DialAttemptOutcome
 
         data class TransportFailure(val error: VoiceDictationV2Error) : DialAttemptOutcome
 
@@ -602,6 +620,12 @@ class VoiceDictationV2Controller(
             resolveVoiceDictationClientPolicy(dto = null, hasFallbackUrl = false)
         var preReadyMaxChunks: Int = VOICE_DICTATION_MAX_PRE_READY_CHUNKS
         var usedFallback: Boolean = false
+
+        /** The permit's `clientPolicy.audioCodecs` allows Opus (server switch `dictation_opus_v0`). */
+        var opusWanted: Boolean = false
+
+        /** Once an attempt fell back to PCM16 after a refusal, later attempts never go back to Opus. */
+        var codecLockedPcm: Boolean = false
         var activeAttemptId: Int = 0
         var timedOutAttemptId: Int = 0
         var drainTimeoutRescheduled: Boolean = false
@@ -739,6 +763,7 @@ class VoiceDictationV2Controller(
     private var backgroundSession: Session? = null
     private var pendingRecorderCleanupJob: Job? = null
     private var pendingReRecordSignal: Boolean = false
+    private val codecProbeJobs: HashMap<String, Job> = HashMap()
 
     private val outcomeTracker =
         VoiceDictationOutcomeTracker(
@@ -1052,6 +1077,7 @@ class VoiceDictationV2Controller(
                                 session.streamUrlSource = permit.streamUrlSource
                                 session.metrics.streamUrlSource = permit.streamUrlSource
                                 session.resolvedPolicy = policy
+                                session.opusWanted = policy.opusAllowed
                                 session.preReadyMaxChunks = voiceDictationPreReadyMaxChunks(policy.preReadyBufferMs)
                                 if (session.stopping && stopDrainTimeoutMs == null) {
                                     val stopAt = session.metrics.stopRequestedAtMs ?: nowMillis()
@@ -1109,6 +1135,15 @@ class VoiceDictationV2Controller(
                         staleTimeoutToCancel?.cancel()
                     }
 
+                    // Ask the stream host whether it takes Opus while the WebSocket dials (#wg-live:#39).
+                    if (
+                        permit.clientPolicy.opusAllowed &&
+                        audioEncoderFactoryProvider() != null &&
+                        !opusCapabilityCache.encoderFailed()
+                    ) {
+                        ensureCodecProbe(permit.url)
+                    }
+
                     // Step 3-5: Connect WebSocket with pre-ready single fallback switchover (`slock#17593` / `#17604`).
                     val policy = permit.clientPolicy
                     val validFallbackUrl = permit.fallbackUrl?.takeIf(::isValidVoiceDictationWssUrl)
@@ -1155,6 +1190,7 @@ class VoiceDictationV2Controller(
                             )
                         when (outcome) {
                             DialAttemptOutcome.Completed -> return@launch
+                            DialAttemptOutcome.RetryWithPcm -> continue
                             is DialAttemptOutcome.TerminalError -> {
                                 failSession(
                                     session,
@@ -1677,6 +1713,10 @@ class VoiceDictationV2Controller(
             var attemptConnection: VoiceDictationV2StreamConnection? = null
             var attemptSenderJob: Job? = null
             var dialTimerJob: Job? = null
+            // Owned here until the sender takes it; whoever owns it last releases it.
+            var attemptEncoder: VoiceDictationAudioEncoder? = null
+            var attemptCodec = VoiceDictationAudioCodec.Pcm16
+            val attemptOrigin = voiceDictationStreamOrigin(attemptUrl)
 
             val attemptJob =
                 launch {
@@ -1739,9 +1779,26 @@ class VoiceDictationV2Controller(
                             settle(DialAttemptOutcome.Completed)
                         }
 
+                        // One codec per WebSocket, chosen before `start`; the PCM pre-ready buffer drains
+                        // through this attempt's encoder after `ready` (#wg-live:#39).
+                        val (encoder, codecFallback) = resolveAttemptCodec(session, attemptUrl, sampleRateHz)
+                        attemptEncoder = encoder
+                        attemptCodec = encoder?.codec ?: VoiceDictationAudioCodec.Pcm16
+                        if (!isLiveAttempt(session, attemptId)) {
+                            settle(DialAttemptOutcome.Completed)
+                        }
+                        val startSampleRateHz = encoder?.wireSampleRateHz ?: sampleRateHz
                         val startSent =
                             try {
-                                connection.sendStart(sampleRateHz = sampleRateHz, mode = resolvedMode)
+                                if (encoder == null) {
+                                    connection.sendStart(sampleRateHz = startSampleRateHz, mode = resolvedMode)
+                                } else {
+                                    connection.sendStart(
+                                        sampleRateHz = startSampleRateHz,
+                                        mode = resolvedMode,
+                                        codec = attemptCodec,
+                                    )
+                                }
                             } catch (cancellation: CancellationException) {
                                 currentCoroutineContext().ensureActive()
                                 settle(
@@ -1759,26 +1816,55 @@ class VoiceDictationV2Controller(
                                 DialAttemptOutcome.TransportFailure(VoiceDictationV2Error.ConnectionLost("Failed to send start frame")),
                             )
                         }
+                        synchronized(stateLock) {
+                            session.metrics.audioCodec = attemptCodec
+                            session.metrics.codecFallback = codecFallback
+                        }
 
                         if (!isLiveAttempt(session, attemptId)) {
                             settle(DialAttemptOutcome.Completed)
                         }
 
-                        // Step 4: Drain FIFO pre-ready buffer and live PCM16 frames strictly after `ready`.
+                        // Step 4: Drain FIFO pre-ready buffer and live PCM16 frames strictly after `ready`
+                        // (each chunk encoded to Opus packets first when this attempt announced Opus).
+                        val senderEncoder = encoder
                         val sender =
                             scope.launch {
                                 session.readyReceived.await()
+                                var drained = true
                                 for (chunk in session.liveAudioChannel) {
-                                    if (!isLiveAttempt(session, attemptId)) break
-                                    val ok = connection.sendAudio(chunk.bytes)
-                                    if (!ok) break
-                                    if (chunk.preReady) {
-                                        synchronized(stateLock) {
+                                    if (!isLiveAttempt(session, attemptId)) {
+                                        drained = false
+                                        break
+                                    }
+                                    val payloads =
+                                        if (senderEncoder == null) {
+                                            listOf(chunk.bytes)
+                                        } else {
+                                            runEncoder(session, senderEncoder) { it.encode(chunk.bytes) }
+                                        }
+                                    if (payloads == null || !sendAudioPayloads(session, connection, payloads)) {
+                                        drained = false
+                                        break
+                                    }
+                                    synchronized(stateLock) {
+                                        session.metrics.pcmAudioBytes += chunk.bytes.size.toLong()
+                                        if (chunk.preReady) {
                                             session.metrics.preReadyChunksSent += 1
                                         }
                                     }
                                 }
+                                if (drained && senderEncoder != null && isLiveAttempt(session, attemptId)) {
+                                    val tail = runEncoder(session, senderEncoder) { it.flush() }
+                                    if (tail != null) {
+                                        sendAudioPayloads(session, connection, tail)
+                                    }
+                                }
                             }
+                        if (senderEncoder != null) {
+                            attemptEncoder = null
+                            sender.invokeOnCompletion { runCatching { senderEncoder.release() } }
+                        }
                         val continueAfterSenderAttach =
                             synchronized(stateLock) {
                                 if (session.aborted || !isLiveLocked(session) || session.activeAttemptId != attemptId) {
@@ -1833,6 +1919,28 @@ class VoiceDictationV2Controller(
                                         is VoiceDictationV2ServerFrame.Error -> {
                                             val wasReady = synchronized(stateLock) { session.transportReady }
                                             val err = VoiceDictationV2Error.StreamError(code = frame.code, message = frame.message)
+                                            if (
+                                                attemptCodec == VoiceDictationAudioCodec.Opus &&
+                                                frame.code == VoiceDictationV2ErrorCode.ProtocolError
+                                            ) {
+                                                // Opus refused (old server rejects the `codec` key; a new one
+                                                // closes 4003 on a bad packet): this host stays PCM16 for the
+                                                // process. Before `ready` no audio went out, so redial once
+                                                // with PCM16 and the same PCM pre-ready buffer.
+                                                attemptOrigin?.let(opusCapabilityCache::recordRefused)
+                                                if (!wasReady) {
+                                                    synchronized(stateLock) {
+                                                        session.codecLockedPcm = true
+                                                    }
+                                                    runCatching {
+                                                        onDiagnosticLog(
+                                                            VOICE_DICTATION_DIAGNOSTIC_LOG_TAG,
+                                                            "voice_dictation_codec_fallback reason=start_refused",
+                                                        )
+                                                    }
+                                                    settle(DialAttemptOutcome.RetryWithPcm)
+                                                }
+                                            }
                                             if (!wasReady && frame.code == VoiceDictationV2ErrorCode.Unavailable) {
                                                 settle(DialAttemptOutcome.TransportFailure(err))
                                             }
@@ -1909,6 +2017,10 @@ class VoiceDictationV2Controller(
                         session.handshakeTimeoutJob = null
                     }
                 }
+                attemptEncoder?.let { unused ->
+                    attemptEncoder = null
+                    runCatching { unused.release() }
+                }
             }
 
             val didTimeOut = synchronized(stateLock) { timedOut }
@@ -1938,11 +2050,14 @@ class VoiceDictationV2Controller(
                 }
                 val conn = attemptConnection
                 val reachedReady = synchronized(stateLock) { session.transportReady }
-                if (conn != null && !reachedReady && resolvedOutcome is DialAttemptOutcome.TransportFailure) {
+                val redial =
+                    resolvedOutcome is DialAttemptOutcome.TransportFailure || resolvedOutcome is DialAttemptOutcome.RetryWithPcm
+                if (conn != null && !reachedReady && redial) {
                     val detached = synchronized(stateLock) { session.detachConnectionLocked(conn) }
                     if (detached) {
                         val silentReason =
                             when {
+                                resolvedOutcome is DialAttemptOutcome.RetryWithPcm -> VOICE_DICTATION_CLOSE_REASON_CODEC_FALLBACK
                                 canSwitchOnPreReadyFailure -> VOICE_DICTATION_CLOSE_REASON_FALLBACK
                                 didTimeOut -> VOICE_DICTATION_CLOSE_REASON_CONNECT_TIMEOUT
                                 else -> VOICE_DICTATION_CLOSE_REASON_ERROR
@@ -1961,6 +2076,132 @@ class VoiceDictationV2Controller(
 
             resolvedOutcome
         }
+
+    /**
+     * Picks this attempt's codec: Opus only when the session wanted it, nothing refused it earlier in
+     * the session, the device has an encoder, and the host's `/health` lists `"opus"` (waiting at most
+     * [codecProbeWaitMs] for an uncached answer). Returns the encoder (or `null` for PCM16) and, for
+     * PCM16 in a session that wanted Opus, why.
+     */
+    private suspend fun resolveAttemptCodec(
+        session: Session,
+        attemptUrl: String,
+        inputSampleRateHz: Int,
+    ): Pair<VoiceDictationAudioEncoder?, VoiceDictationCodecFallbackReason?> {
+        val (wanted, lockedPcm) = synchronized(stateLock) { session.opusWanted to session.codecLockedPcm }
+        if (!wanted) return null to null
+        if (lockedPcm) return null to VoiceDictationCodecFallbackReason.StartRefused
+        val factory = audioEncoderFactoryProvider()
+        if (factory == null || opusCapabilityCache.encoderFailed()) {
+            return null to VoiceDictationCodecFallbackReason.EncoderUnavailable
+        }
+        val origin = voiceDictationStreamOrigin(attemptUrl) ?: return null to VoiceDictationCodecFallbackReason.HealthUnknown
+        var status = opusCapabilityCache.status(origin)
+        if (status == VoiceDictationOpusHostStatus.Unknown) {
+            val probe = ensureCodecProbe(attemptUrl)
+            if (probe != null) {
+                withTimeoutOrNull(codecProbeWaitMs.coerceAtLeast(0L)) { probe.join() }
+            }
+            status = opusCapabilityCache.status(origin)
+        }
+        return when (status) {
+            VoiceDictationOpusHostStatus.Refused -> null to VoiceDictationCodecFallbackReason.StartRefused
+            VoiceDictationOpusHostStatus.NoOpus -> null to VoiceDictationCodecFallbackReason.HealthNoOpus
+            VoiceDictationOpusHostStatus.Unknown -> null to VoiceDictationCodecFallbackReason.HealthUnknown
+            VoiceDictationOpusHostStatus.Supported -> {
+                val encoder =
+                    runCatching {
+                        // NonCancellable: a codec created here must reach the caller, who releases it.
+                        val dispatcher = encoderDispatcher
+                        if (dispatcher == null) {
+                            factory.createOpusEncoder(inputSampleRateHz)
+                        } else {
+                            withContext(dispatcher + NonCancellable) { factory.createOpusEncoder(inputSampleRateHz) }
+                        }
+                    }.getOrNull()
+                when {
+                    encoder == null -> null to VoiceDictationCodecFallbackReason.EncoderUnavailable
+                    encoder.codec != VoiceDictationAudioCodec.Opus ||
+                        encoder.wireSampleRateHz !in VOICE_DICTATION_OPUS_SAMPLE_RATES_HZ -> {
+                        runCatching { encoder.release() }
+                        null to VoiceDictationCodecFallbackReason.EncoderUnavailable
+                    }
+                    else -> encoder to null
+                }
+            }
+        }
+    }
+
+    /** Starts (or joins) the one in-flight `/health` read for [streamUrl]'s host; `null` when none can run. */
+    private fun ensureCodecProbe(streamUrl: String): Job? {
+        val probe = codecCapabilityProbe ?: return null
+        val origin = voiceDictationStreamOrigin(streamUrl) ?: return null
+        val healthUrl = voiceDictationHealthUrlForStreamUrl(streamUrl) ?: return null
+        if (opusCapabilityCache.status(origin) != VoiceDictationOpusHostStatus.Unknown) return null
+        synchronized(stateLock) {
+            codecProbeJobs[origin]?.takeIf { it.isActive }?.let { return it }
+            val job =
+                scope.launch {
+                    try {
+                        val body = runCatching { probe.fetchHealthBody(healthUrl) }.getOrNull()
+                        opusCapabilityCache.recordHealth(origin, parseVoiceDictationHealthCodecs(body))
+                    } finally {
+                        synchronized(stateLock) {
+                            if (codecProbeJobs[origin] === coroutineContext[Job]) {
+                                codecProbeJobs.remove(origin)
+                            }
+                        }
+                    }
+                }
+            codecProbeJobs[origin] = job
+            return job
+        }
+    }
+
+    /** Runs one encoder call off the caller's thread; on failure Opus is turned off and the session fails. */
+    private suspend fun runEncoder(
+        session: Session,
+        encoder: VoiceDictationAudioEncoder,
+        block: (VoiceDictationAudioEncoder) -> List<ByteArray>,
+    ): List<ByteArray>? {
+        val result =
+            try {
+                val dispatcher = encoderDispatcher
+                if (dispatcher == null) block(encoder) else withContext(dispatcher) { block(encoder) }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Throwable) {
+                null
+            }
+        if (result == null) {
+            opusCapabilityCache.recordEncoderFailure()
+            runCatching {
+                onDiagnosticLog(VOICE_DICTATION_DIAGNOSTIC_LOG_TAG, "voice_dictation_codec_encoder_failed codec=${encoder.codec.wire}")
+            }
+            failSession(
+                session,
+                error = VoiceDictationV2Error.AudioCaptureFailed("Audio encoder failed"),
+                closeReason = VOICE_DICTATION_CLOSE_REASON_ERROR,
+            )
+        }
+        return result
+    }
+
+    /** Sends each payload as one binary message, counting wire bytes; `false` once a send fails. */
+    private suspend fun sendAudioPayloads(
+        session: Session,
+        connection: VoiceDictationV2StreamConnection,
+        payloads: List<ByteArray>,
+    ): Boolean {
+        for (payload in payloads) {
+            if (payload.isEmpty()) continue
+            if (!connection.sendAudio(payload)) return false
+            synchronized(stateLock) {
+                session.metrics.wireAudioBytes += payload.size.toLong()
+            }
+        }
+        return true
+    }
 
     private fun isLiveAttempt(session: Session, attemptId: Int): Boolean =
         synchronized(stateLock) {
@@ -2575,6 +2816,10 @@ class VoiceDictationV2Controller(
             append(" preReadySent=").append(summary.preReadyChunksSent.coerceAtLeast(0))
             append(" streamSource=").append(sanitizeVoiceStreamUrlSource(summary.streamUrlSource) ?: VOICE_STREAM_URL_SOURCE_UNKNOWN)
             append(" usedFallback=").append(summary.usedFallback)
+            append(" codec=").append(summary.audioCodec.wire)
+            append(" wireBytes=").append(summary.wireAudioBytes.coerceAtLeast(0L))
+            append(" pcmBytes=").append(summary.pcmAudioBytes.coerceAtLeast(0L))
+            append(" codecFallback=").append(summary.codecFallback?.wire ?: "none")
             append(" errorCode=").append(summary.errorCode?.wire ?: "none")
         }
 

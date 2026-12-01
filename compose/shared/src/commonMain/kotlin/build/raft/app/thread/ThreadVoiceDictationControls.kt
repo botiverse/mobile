@@ -53,6 +53,7 @@ import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.currentRaftEffectiveDateTimeContext
+import build.raft.app.data.KtorVoiceDictationCodecCapabilityProbe
 import build.raft.app.data.RaftClientTraceEvents
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.RaftShellStoreScope
@@ -66,6 +67,7 @@ import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.VOICE_DICTATION_FEEDBACK_AUTO_DISMISS_MS
 import build.raft.app.data.VOICE_DICTATION_FEEDBACK_THANKS_DISMISS_MS
 import build.raft.app.data.VoiceDictationButtonGesture
+import build.raft.app.data.VoiceDictationCodecCapabilityProbe
 import build.raft.app.data.VoiceDictationFeedbackRequest
 import build.raft.app.data.VoiceDictationFeedbackThrottle
 import build.raft.app.data.VoiceDictationGestureMode
@@ -261,10 +263,17 @@ internal fun voiceDictationErrorTraceId(error: VoiceDictationV2Error): String? =
         else -> null
     }
 
+/** Lazy process-scoped HttpClient shared by the dictation WebSocket and its `/health` codec probe. */
+private val sharedVoiceDictationHttpClient by lazy { createRaftRealtimeHttpClient() }
+
+/** Process-scoped `/health` reader for the Opus upload capability check (#wg-live:#39). */
+private val SharedVoiceDictationCodecCapabilityProbe: VoiceDictationCodecCapabilityProbe =
+    KtorVoiceDictationCodecCapabilityProbe(httpClientProvider = { sharedVoiceDictationHttpClient })
+
 /** Lazy process-scoped WebSocket connector so no HttpClient is allocated until dictation starts. */
 private object SharedVoiceDictationStreamConnector : VoiceDictationV2StreamConnector {
     private val delegate: VoiceDictationV2StreamClient by lazy {
-        VoiceDictationV2StreamClient(KtorRaftWebSocketConnector(createRaftRealtimeHttpClient()))
+        VoiceDictationV2StreamClient(KtorRaftWebSocketConnector(sharedVoiceDictationHttpClient))
     }
 
     override suspend fun connect(url: String, permit: String): VoiceDictationV2StreamConnection =
@@ -385,6 +394,7 @@ internal fun rememberComposerVoiceDictationHost(
     collectContactHints: () -> List<String>? = { null },
     onSessionTelemetry: ((serverId: String, summary: VoiceDictationSessionSummary) -> Unit)? = null,
     feedbackThrottle: VoiceDictationFeedbackThrottle? = null,
+    codecCapabilityProbe: VoiceDictationCodecCapabilityProbe? = SharedVoiceDictationCodecCapabilityProbe,
 ): ThreadVoiceDictationHost {
     val flagRevision by key(serverFeatureFlags) { serverFeatureFlags.snapshotRevision.collectAsState() }
     val effectiveServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
@@ -432,7 +442,15 @@ internal fun rememberComposerVoiceDictationHost(
                 )
         }
     val controller =
-        remember(permitApi, streamConnector, dictationScope, audioRecorderProvider, feedbackApi, resolvedFeedbackThrottle) {
+        remember(
+            permitApi,
+            streamConnector,
+            dictationScope,
+            audioRecorderProvider,
+            feedbackApi,
+            resolvedFeedbackThrottle,
+            codecCapabilityProbe,
+        ) {
             VoiceDictationV2Controller(
                 permitApi = permitApi,
                 streamConnector = streamConnector,
@@ -455,6 +473,7 @@ internal fun rememberComposerVoiceDictationHost(
                     currentOnSessionTelemetry?.invoke(targetServerId, summary)
                 },
                 feedbackThrottle = resolvedFeedbackThrottle,
+                codecCapabilityProbe = codecCapabilityProbe,
             )
         }
     val lowQuotaDismissState = remember(controller) { ThreadVoiceDictationLowQuotaDismissState() }
