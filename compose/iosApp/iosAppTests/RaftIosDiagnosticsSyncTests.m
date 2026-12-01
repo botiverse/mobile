@@ -130,11 +130,20 @@
         dispatch_semaphore_wait(releaseOwner, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)));
     });
 
-    XCTAssertEqual(
-        dispatch_semaphore_wait(ownerEntered, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))),
-        0,
-        @"owner queue blocker did not start in time"
+    // The blocker is queued behind whatever the host app has already logged (launch, auth restore),
+    // and on a loaded CI simulator that backlog took longer than 2 s to drain (run 46579011783:
+    // the blocker had not started yet, so the case failed before the timeout under test ran). Its
+    // start is a precondition, not the bound under test: wait for it generously, and stop the case
+    // if it never starts rather than measuring a timeout against a queue it is not blocking.
+    long blockerStarted = dispatch_semaphore_wait(
+        ownerEntered,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_SEC))
     );
+    if (blockerStarted != 0) {
+        dispatch_semaphore_signal(releaseOwner);
+        XCTFail(@"owner queue blocker did not start within 30 s");
+        return;
+    }
 
     CFTimeInterval start = CACurrentMediaTime();
     BOOL flushed = RaftIosDiagnosticsRecordCriticalSynchronouslyWithTimeoutForTesting(@"TestTimeout", marker, 80);
@@ -149,8 +158,9 @@
 
     // Drain owner queue with a follow-up synchronous probe to confirm the previously queued
     // record still finishes cleanly after the blocker releases (and leaves queue state healthy).
+    // Recovery is what this checks, not speed: the budget only bounds a wedged queue.
     NSString *afterMarker = [NSString stringWithFormat:@"after_release_%@", NSUUID.UUID.UUIDString];
-    BOOL recovered = RaftIosDiagnosticsRecordCriticalSynchronouslyWithTimeoutForTesting(@"TestTimeout", afterMarker, 2000);
+    BOOL recovered = RaftIosDiagnosticsRecordCriticalSynchronouslyWithTimeoutForTesting(@"TestTimeout", afterMarker, 10000);
     XCTAssertTrue(recovered, @"subsequent synchronous write must succeed once owner queue unblocks");
     NSString *logPath = RaftIosDiagnosticsActiveLogPath();
     XCTAssertNotNil([self findEntryContainingMarker:marker atLogPath:logPath]);
