@@ -161,6 +161,7 @@ import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.raftComboboxPickerInPlace
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.tokens.RaftRadius
 
@@ -1785,10 +1786,10 @@ internal fun TaskConversationBarTitle(chrome: TaskConversationHeaderChrome, modi
         }
     // The ref names the task's channel: its place goes there, to the task (artin, task #35).
     val refLink: @Composable (Modifier) -> Unit = { refModifier -> TaskConversationBarRef(chrome, refModifier) }
-    if (RaftTheme.scale == RaftScale.Wide && !chrome.summarized) {
-        // The wide layout: one line, as every head from 768 (raft-design desktop-density rule 2;
-        // web taskConversationBarClasses BAR_NAME_CLASS): "Task #7", then the ref after it on its
-        // baseline, the ref giving up its room first (`shrink-[1000]`).
+    if (RaftTheme.scale == RaftScale.Wide && RaftTheme.pointerInput == RaftPointerInput.Fine && !chrome.summarized) {
+        // Desktop wide layout (web taskConversationBarClasses BAR_NAME_CLASS `md:pointer-fine:flex-row`):
+        // one line — "Task #7", then the ref after it on its baseline, the ref giving up its room
+        // first (`shrink-[1000]`). Wide touch devices (tablets) keep the two-line stack below.
         Row(modifier.then(toggle), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             RaftText(
                 label,
