@@ -1065,7 +1065,7 @@ internal fun ActivitySurfaceVisitEffects(
     onEntered: () -> Unit = {},
 ) {
     val entryRefreshEdge = remember { ActivityTabEntryRefreshEdge(initiallyActive = active) }
-    val visitEndEdge = remember { ActivityVisitEndEdge(initiallyInVisit = visitActive) }
+    val visitEndEdge = remember { ActivityVisitEndEdge() }
     val latestVisitActive by rememberUpdatedState(visitActive)
     val latestOnEntered by rememberUpdatedState(onEntered)
     // `inbox_row_position_v1`: the store's shown state comes from here (the mount and every edge),
@@ -1076,10 +1076,11 @@ internal fun ActivitySurfaceVisitEffects(
     LaunchedEffect(active) {
         when (entryRefreshEdge.onActiveChanged(active)) {
             ActivityTabActiveEdge.Entered -> {
+                visitEndEdge.onEntered()
                 activityStore.dispatch(SharedActivityIntent.Refresh)
                 latestOnEntered()
             }
-            ActivityTabActiveEdge.Left -> activityStore.dispatch(activitySurfaceLeftIntent(latestVisitActive))
+            ActivityTabActiveEdge.Left -> activityStore.dispatch(visitEndEdge.onLeft(latestVisitActive))
             ActivityTabActiveEdge.None -> Unit
         }
     }
@@ -1088,14 +1089,29 @@ internal fun ActivitySurfaceVisitEffects(
     }
 }
 
-/** The visit's end edge: true exactly when [visitActive] turns false (the tab was left). */
-internal class ActivityVisitEndEdge(initiallyInVisit: Boolean) {
-    private var inVisit = initiallyInVisit
+/**
+ * The end of a visit the list was covered in: when [onLeft] covered it (a page over the tab) and
+ * `visitActive` then turns false (another tab), [onVisitActiveChanged] is true once, so the store
+ * hears [SharedActivityIntent.SurfaceHidden]. Leaving the tab straight away already sent it.
+ */
+internal class ActivityVisitEndEdge {
+    private var covered = false
+
+    /** The list left sight: what to tell the store ([activitySurfaceLeftIntent]). */
+    fun onLeft(visitActive: Boolean): SharedActivityIntent {
+        covered = visitActive
+        return activitySurfaceLeftIntent(visitActive)
+    }
+
+    /** The list is shown again: no longer covered. */
+    fun onEntered() {
+        covered = false
+    }
 
     fun onVisitActiveChanged(visitActive: Boolean): Boolean {
-        val ended = inVisit && !visitActive
-        inVisit = visitActive
-        return ended
+        if (visitActive || !covered) return false
+        covered = false
+        return true
     }
 }
 

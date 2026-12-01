@@ -49,7 +49,10 @@ class ActivityUnreadOpenBackUiTest {
         val inbox = FakeInboxRepository(initialSnapshots = listOf(snapshot(listOf(rowA, rowB)), snapshot(listOf(rowB))))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
-            val store = activityStore(scope, inbox)
+            // The store's clock: each entry comes long after the last load, so its refresh never
+            // joins one still in flight (ActivityRefreshCoalesceWindowMillis).
+            var now = 0L
+            val store = activityStore(scope, inbox, nowMillis = { now })
             store.dispatch(SharedActivityIntent.SetFilter(InboxFilter.Unread))
             // The shell's two inputs: the list shown (the tab placed, nothing pushed over it), and the
             // Activity tab still the selected one (the visit).
@@ -79,7 +82,10 @@ class ActivityUnreadOpenBackUiTest {
                 waitForIdle()
 
                 // Back: the tab shows again and refreshes from the server, which no longer lists A.
-                runOnIdle { active = true }
+                runOnIdle {
+                    now += 60_000L
+                    active = true
+                }
                 waitUntil(timeoutMillis = 5_000) { inbox.initialLoadCount >= 2 }
                 waitForIdle()
                 onNodeWithTag(tag(rowA.key, read = true)).assertExists()
@@ -92,6 +98,7 @@ class ActivityUnreadOpenBackUiTest {
                 }
                 waitForIdle()
                 runOnIdle {
+                    now += 60_000L
                     visitActive = true
                     active = true
                 }

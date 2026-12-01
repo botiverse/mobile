@@ -25,12 +25,15 @@ class ActivityUnreadVisitTest {
             )
         fun visitActive(step: Step) = step.selectedTab == "activity"
         val activeEdge = ActivityTabEntryRefreshEdge(initiallyActive = active(steps.first()))
-        val visitEdge = ActivityVisitEndEdge(initiallyInVisit = visitActive(steps.first()))
+        val visitEdge = ActivityVisitEndEdge()
         val intents = mutableListOf<SharedActivityIntent>()
         steps.drop(1).forEach { step ->
             when (activeEdge.onActiveChanged(active(step))) {
-                ActivityTabActiveEdge.Entered -> intents += SharedActivityIntent.Refresh
-                ActivityTabActiveEdge.Left -> intents += activitySurfaceLeftIntent(visitActive(step))
+                ActivityTabActiveEdge.Entered -> {
+                    visitEdge.onEntered()
+                    intents += SharedActivityIntent.Refresh
+                }
+                ActivityTabActiveEdge.Left -> intents += visitEdge.onLeft(visitActive(step))
                 ActivityTabActiveEdge.None -> Unit
             }
             if (visitEdge.onVisitActiveChanged(visitActive(step))) intents += SharedActivityIntent.SurfaceHidden
