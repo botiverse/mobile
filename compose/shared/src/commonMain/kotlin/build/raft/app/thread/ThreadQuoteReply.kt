@@ -34,6 +34,7 @@ import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.buildWholeMessageQuoteExcerpt
 import build.raft.app.data.formatPlainBlockquote
 import build.raft.app.data.hasSameConversationQuoteRef
+import build.raft.app.data.isAttachmentsOnlyPlaceholder
 import build.raft.app.data.isQuoteReplyMessageId
 import build.raft.app.data.messageCardRevisionOf
 import build.raft.app.data.parseMessageQuoteSegments
@@ -240,6 +241,7 @@ internal sealed interface ThreadQuoteReplyBlock {
 internal fun threadQuoteReplyBlocks(
     segments: List<MessageQuoteSegment>,
     resolvedQuotes: Map<String, ResolvedInlineQuote>,
+    hasAttachments: Boolean = false,
 ): List<ThreadQuoteReplyBlock> {
     val blocks = mutableListOf<ThreadQuoteReplyBlock>()
     val markdown = mutableListOf<String>()
@@ -248,9 +250,16 @@ internal fun threadQuoteReplyBlocks(
         blocks += ThreadQuoteReplyBlock.Markdown(markdown.joinToString("\n\n"))
         markdown.clear()
     }
-    for (segment in segments) {
+    segments.forEachIndexed { index, segment ->
         when (segment) {
-            is MessageQuoteSegment.Text -> if (segment.text.isNotBlank()) markdown += segment.text
+            is MessageQuoteSegment.Text -> {
+                // web QuoteReplyBlocks `hasAttachments` (botiverse/slock #17700): a quote sent with
+                // files and no words stores the quotes plus the attachments-only placeholder; that
+                // last text is not drawn.
+                val placeholderTail =
+                    hasAttachments && index == segments.lastIndex && isAttachmentsOnlyPlaceholder(segment.text)
+                if (segment.text.isNotBlank() && !placeholderTail) markdown += segment.text
+            }
             is MessageQuoteSegment.QuoteBlock -> {
                 val quote =
                     resolvedQuotes[segment.blockIndex.toString()]
@@ -289,6 +298,8 @@ internal fun ThreadQuoteReplyBody(
     onJumpToQuotedMessage: ((String) -> Unit)?,
     modifier: Modifier = Modifier,
     alignEnd: Boolean = false,
+    /** The message has attachments: a last text that is only the attachments-only placeholder is not drawn. */
+    hasAttachments: Boolean = false,
     avatarLookup: ThreadQuoteChipAvatarLookup = LocalThreadQuoteReplyHost.current.avatarLookup,
     markdown: @Composable (String) -> Unit,
 ) {
@@ -301,7 +312,7 @@ internal fun ThreadQuoteReplyBody(
         return
     }
     val quotes = rememberThreadResolvedQuotes(messageId, body, resolvedQuotes)
-    val blocks = remember(segments, quotes) { threadQuoteReplyBlocks(segments, quotes) }
+    val blocks = remember(segments, quotes, hasAttachments) { threadQuoteReplyBlocks(segments, quotes, hasAttachments) }
     val only = blocks.singleOrNull()
     if (only is ThreadQuoteReplyBlock.Markdown) {
         // No quote resolved: the body as one piece of Markdown, its quotes plain.

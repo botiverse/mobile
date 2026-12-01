@@ -3239,6 +3239,7 @@ internal class SharedThreadStore(
                 senderType = senderType,
                 senderName = sent.senderName?.trim().orEmpty(),
                 createdAt = sent.createdAt?.trim().orEmpty(),
+                attachmentCount = sent.attachments.size.takeIf { it > 0 },
             )
         val loadedReplies =
             if (payload.canLoadMoreBefore) {

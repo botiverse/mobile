@@ -774,6 +774,8 @@
     <string name="thread_inline_reply_count_many">%1$d respostas</string>
     <string name="thread_inline_new_replies">%1$d novas</string>
     <string name="thread_inline_draft">Rascunho</string>
+    <string name="thread_inline_reply_attachments_one">1 anexo</string>
+    <string name="thread_inline_reply_attachments_many">%1$d anexos</string>
     <string name="thread_replies_badge_new_count">%1$d novas</string>
     <string name="thread_state_no_messages">Nenhuma mensagem ainda</string>
     <string name="thread_state_no_messages_detail">Esta conversa ainda não tem mensagens.</string>
