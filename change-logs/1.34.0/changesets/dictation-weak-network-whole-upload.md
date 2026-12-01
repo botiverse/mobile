@@ -2,7 +2,7 @@
 type: improved
 area: voice
 platforms: [android, ios, desktop]
-pull_request: TBD
+pull_request: 6281
 rollout: flag:dictation_http_fallback_v0
 ---
 

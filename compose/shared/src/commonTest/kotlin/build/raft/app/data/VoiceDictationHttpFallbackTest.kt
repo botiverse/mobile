@@ -424,7 +424,7 @@ class VoiceDictationHttpFallbackTest {
         h.ws.closeFromServer()
         runCurrent()
         h.recorder.emitChunk(ByteArray(1_600))
-        val releasedAt = currentTime
+        val releasedAt = testScheduler.currentTime
         h.controller.stop()
         runCurrent()
         // Known holt-live-dev 504 E_TIMEOUT: a failed attempt, never an automatic loop.
