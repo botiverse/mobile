@@ -3,6 +3,7 @@ type: added
 area: agents
 platforms: [android, ios, desktop]
 rollout: flag:agent_runtime_oar_bottega
+pull_request: 6288
 ---
 
 ## zh-CN
