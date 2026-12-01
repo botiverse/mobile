@@ -61,7 +61,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import build.raft.designsystem.tokens.RaftUiDimensionTokens
 import androidx.compose.ui.unit.sp
 import build.raft.app.EmptyRaftAgentStatusResolver
 import build.raft.app.members.EmptyRaftMemberAvatarResolver
@@ -258,11 +260,26 @@ internal fun ThreadInlineActionRow(
     )
 }
 
+/**
+ * raft-ui `timeline-start` (a section step less the lead every row brings: 24 - 16 + 4): over the
+ * first row of a conversation, under the rule that ends the head above it (web
+ * `TIMELINE_START_ABOVE_ROW`, the boundary row under a task head's `Separator`).
+ */
+internal val ThreadTimelineStart: Dp =
+    RaftUiDimensionTokens.Compact.timelineGapSection - RaftUiDimensionTokens.Compact.timelineGapMessage +
+        RaftUiDimensionTokens.Compact.timelineRowInset
+
+/**
+ * [timelineNotice]: the notice is a row of the timeline under a rule (a task conversation's head):
+ * web `TIMELINE_NOTICE_ROW`, a row's lead (`timeline-lead`, 12) above its line and the row inset
+ * (`timeline-row`, 4) below, instead of 8 on either side.
+ */
 @Composable
 internal fun ThreadHistoryStatusRow(
     spec: ThreadHistoryStatusSpec,
     loadingRevealDelayMs: Long = ThreadStandInLoadingRevealDelayMs,
-    spinnerStillStep: Int? = null
+    spinnerStillStep: Int? = null,
+    timelineNotice: Boolean = false,
 ) {
     // Collapse to 0dp while waiting out any non-zero delay so a hidden loading row never reserves
     // invisible blank height (Hands a7842ad1 / #proj-mobile:#386).
@@ -281,7 +298,12 @@ internal fun ThreadHistoryStatusRow(
         modifier =
             Modifier.fillMaxWidth()
                 .raftSafeAreaHorizontalPadding()
-                .padding(horizontal = RaftAppSpacing.Md, vertical = 8.dp),
+                .padding(
+                    start = RaftAppSpacing.Md,
+                    end = RaftAppSpacing.Md,
+                    top = if (timelineNotice) RaftUiDimensionTokens.Compact.spacingTimelineLead else 8.dp,
+                    bottom = if (timelineNotice) RaftUiDimensionTokens.Compact.spacingTimelineRow else 8.dp,
+                ),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(

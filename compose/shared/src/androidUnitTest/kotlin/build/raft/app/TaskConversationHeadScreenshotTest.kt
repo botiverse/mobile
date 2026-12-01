@@ -16,6 +16,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -54,6 +55,7 @@ import build.raft.app.thread.ThreadAgentFollowersHeader
 import build.raft.app.thread.ThreadComposerDock
 import build.raft.app.thread.ThreadHeaderDisplayModel
 import build.raft.app.thread.ThreadHistoryStatusRow
+import build.raft.app.thread.ThreadTimelineStart
 import build.raft.app.thread.ThreadListViewport
 import build.raft.app.thread.ThreadMessageCard
 import build.raft.app.thread.ThreadPageHeader
@@ -214,7 +216,11 @@ private fun TaskPhonePage(
                     item(key = HeadRowKey) {
                         Column(Modifier.fillMaxWidth()) {
                             TaskConversationHeadRowContent(headRow)
-                            ThreadHistoryStatusRow(requireNotNull(threadOlderMessagesStatusSpec(canLoadMoreBefore = false, replyThread = true)))
+                            Spacer(Modifier.height(ThreadTimelineStart))
+                            ThreadHistoryStatusRow(
+                                requireNotNull(threadOlderMessagesStatusSpec(canLoadMoreBefore = false, replyThread = true)),
+                                timelineNotice = true,
+                            )
                         }
                     }
                 }

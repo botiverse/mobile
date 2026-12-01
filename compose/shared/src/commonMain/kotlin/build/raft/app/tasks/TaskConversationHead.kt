@@ -148,6 +148,7 @@ import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftMenuItem
 import build.raft.designsystem.components.RaftSectionEyebrow
+import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.RaftSkeleton
 import build.raft.designsystem.components.RaftTaskStatusBadge
 import build.raft.designsystem.components.RaftTaskStatusBadgeSize
@@ -526,15 +527,35 @@ internal val LocalTaskHeadPullDownBackToTop = compositionLocalOf<(() -> Unit)?> 
 
 /**
  * The head in its row: measured, so the list can tell when it is out of view ([taskHeadRowInView]).
- * The row ends where the conversation begins: no rule under it (web: the first message follows it
- * as the messages follow one another, Kirby).
+ * The row ends with the hairline under the head (web TaskModalHead's `Separator` after its
+ * PanelSection, the rule under a thread's root; artin 2026-12-01), across the whole pane: [ruleOutset]
+ * is the side inset the list gives its rows, which the rule reaches back over
+ * ([build.raft.app.thread.threadTimelineOuterInset]).
  */
 @Composable
-internal fun TaskConversationHeadRowContent(row: TaskConversationHeadRow, modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().onSizeChanged { row.scrollState.rowHeadHeightPx = it.height }) {
+internal fun TaskConversationHeadRowContent(row: TaskConversationHeadRow, modifier: Modifier = Modifier, ruleOutset: Dp = 0.dp) {
+    Column(modifier.fillMaxWidth().onSizeChanged { row.scrollState.rowHeadHeightPx = it.height }) {
         row.Content()
+        RaftSeparator(Modifier.taskHeadRuleOutset(ruleOutset))
     }
 }
+
+/** Widens the rule by [outset] on each side, past the list's own side padding. */
+private fun Modifier.taskHeadRuleOutset(outset: Dp): Modifier =
+    if (outset == 0.dp) {
+        this
+    } else {
+        layout { measurable, constraints ->
+            if (!constraints.hasBoundedWidth) {
+                val placeable = measurable.measure(constraints)
+                return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            }
+            val extra = outset.roundToPx()
+            val width = constraints.maxWidth + 2 * extra
+            val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+            layout(constraints.maxWidth, placeable.height) { placeable.place(-extra, 0) }
+        }
+    }
 
 /**
  * A task conversation with no messages to list yet (loading, or empty): the head is still its
