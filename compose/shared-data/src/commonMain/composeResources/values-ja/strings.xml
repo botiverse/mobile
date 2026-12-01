@@ -7447,6 +7447,9 @@
     <string name="thread_voice_dictation_error_session_limit">今回の音声入力は長さの上限に達しました。話した内容は保持されています。マイクをタップして続けてください。</string>
     <string name="thread_voice_dictation_error_connection_lost">音声入力の接続が切断されました。変換済みのテキストは保持されています。もう一度お試しください。</string>
     <string name="thread_voice_dictation_error_failed">音声入力を開始できませんでした。もう一度お試しください。</string>
+    <string name="thread_voice_dictation_fallback_uploading">録音を文字に変換しています…</string>
+    <string name="thread_voice_dictation_fallback_failed">録音を文字に変換できませんでした。変換済みのテキストは保持されています。</string>
+    <string name="thread_voice_dictation_fallback_retry">変換を再試行</string>
     <string name="thread_voice_dictation_feedback_prompt">音声入力の精度はいかがでしたか？</string>
     <string name="thread_voice_dictation_feedback_good">良かった</string>
     <string name="thread_voice_dictation_feedback_report">問題を報告</string>

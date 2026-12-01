@@ -139,6 +139,15 @@ data class VoiceDictationSessionSummary(
     val pcmAudioBytes: Long = 0L,
     /** Why a session that wanted Opus sent PCM16 (`codec_fallback`); `null` when Opus was not wanted or was used. */
     val codecFallback: VoiceDictationCodecFallbackReason? = null,
+    /** `ws`, or `http_fallback` when the text came (or was meant to come) from `POST /v1/dictate` (`#wg-live:#42`). */
+    val transport: VoiceDictationTransport = VoiceDictationTransport.Ws,
+    val fallbackReason: VoiceDictationFallbackReason? = null,
+    val fallbackAttempt: VoiceDictationFallbackAttempt? = null,
+    val fallbackResult: VoiceDictationFallbackResult? = null,
+    /** Mic release -> fallback text applied, in whole ms. */
+    val releaseToTextMs: Long? = null,
+    /** Length of the locally retained utterance audio, in whole ms. */
+    val bufferedMs: Long? = null,
 )
 
 /**
@@ -160,6 +169,12 @@ class VoiceDictationSessionMetrics(
     var wireAudioBytes: Long = 0L
     var pcmAudioBytes: Long = 0L
     var codecFallback: VoiceDictationCodecFallbackReason? = null
+    var transport: VoiceDictationTransport = VoiceDictationTransport.Ws
+    var fallbackReason: VoiceDictationFallbackReason? = null
+    var fallbackAttempt: VoiceDictationFallbackAttempt? = null
+    var fallbackResult: VoiceDictationFallbackResult? = null
+    var releaseToTextMs: Long? = null
+    var bufferedMs: Long? = null
     var stopRequestedAtMs: Long? = null
         private set
     var stoppedBy: VoiceDictationStopReason? = null
@@ -327,6 +342,12 @@ class VoiceDictationSessionMetrics(
             wireAudioBytes = wireAudioBytes.coerceAtLeast(0L),
             pcmAudioBytes = pcmAudioBytes.coerceAtLeast(0L),
             codecFallback = codecFallback,
+            transport = transport,
+            fallbackReason = fallbackReason,
+            fallbackAttempt = fallbackAttempt,
+            fallbackResult = fallbackResult,
+            releaseToTextMs = releaseToTextMs?.coerceAtLeast(0L),
+            bufferedMs = bufferedMs?.coerceAtLeast(0L),
         )
     }
 
@@ -346,6 +367,9 @@ class VoiceDictationSessionMetrics(
  *   route label, falling back to `"unknown"` when missing or malformed (`#raft-feature-flag:#33`).
  * - `audio_codec` (`pcm16` | `opus`), `wire_audio_bytes` and `pcm_audio_bytes` are always emitted so
  *   PCM16 and Opus sessions compare directly; `codec_fallback` only when Opus was wanted but not used.
+ * - `transport` (`ws` | `http_fallback`) is always emitted; `fallback_reason`, `fallback_attempt`,
+ *   `fallback_result`, `release_to_text_ms` and `buffered_ms` only when the HTTP fallback ran
+ *   (`#wg-live:#42`). `wire_audio_bytes` then also counts the uploaded body bytes.
  * - `error_code` is emitted strictly when `stopped_by == "error"` (defaulting to `"failed"` if null).
  * - `client_scheme` is omitted by default on mobile (`null`), where `RaftClientTraceEventSender`
  *   identifies clients via `clientPlatform` (`android` / `ios` / `desktop`) and `appVersion`.
@@ -379,6 +403,12 @@ fun voiceDictationSessionTraceAttrs(
         put("wire_audio_bytes", summary.wireAudioBytes.coerceAtLeast(0L))
         put("pcm_audio_bytes", summary.pcmAudioBytes.coerceAtLeast(0L))
         summary.codecFallback?.let { put("codec_fallback", it.wire) }
+        put("transport", summary.transport.wire)
+        summary.fallbackReason?.let { put("fallback_reason", it.wire) }
+        summary.fallbackAttempt?.let { put("fallback_attempt", it.wire) }
+        summary.fallbackResult?.let { put("fallback_result", it.wire) }
+        summary.releaseToTextMs?.let { put("release_to_text_ms", it.coerceAtLeast(0L)) }
+        summary.bufferedMs?.let { put("buffered_ms", it.coerceAtLeast(0L)) }
         if (summary.stoppedBy == VoiceDictationStopReason.Error) {
             put("error_code", (summary.errorCode ?: VoiceDictationSessionErrorCode.Failed).wire)
         }

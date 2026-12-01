@@ -7448,6 +7448,9 @@
     <string name="thread_voice_dictation_error_session_limit">This dictation hit its length limit. Everything you said is kept — tap the mic to continue.</string>
     <string name="thread_voice_dictation_error_connection_lost">The dictation connection dropped. Already transcribed text was kept — try again.</string>
     <string name="thread_voice_dictation_error_failed">Voice dictation couldn't start. Try again.</string>
+    <string name="thread_voice_dictation_fallback_uploading">Transcribing your recording…</string>
+    <string name="thread_voice_dictation_fallback_failed">Couldn't transcribe your recording. The text so far was kept.</string>
+    <string name="thread_voice_dictation_fallback_retry">Retry transcription</string>
     <string name="thread_voice_dictation_feedback_prompt">How was voice dictation?</string>
     <string name="thread_voice_dictation_feedback_good">Helpful</string>
     <string name="thread_voice_dictation_feedback_report">Report issue</string>
