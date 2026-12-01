@@ -23,6 +23,7 @@ import build.raft.app.data.ThreadActionCardBlockedReason
 import build.raft.app.data.ThreadActionCardQuestion
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.raftEpochDayForDate
+import build.raft.app.thread.ACTION_CARD_QUESTION_ANSWERED_AT_TAG
 import build.raft.app.thread.ACTION_CARD_QUESTION_ANSWERS_TAG
 import build.raft.app.thread.ACTION_CARD_QUESTION_ANSWER_LABEL_TAG
 import build.raft.app.thread.ACTION_CARD_QUESTION_REASON_TAG
@@ -45,11 +46,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Shape B question card frame behavior (botiverse/slock #17489, raft-design questions.md +
+ * Shape B question card frame behavior (botiverse/slock #17489, #17710, raft-design questions.md +
  * cards-in-messages.md): title is the question, description replaces the For row, reason renders
- * through `RaftMessageActionCardHint` (with its 2dp left bar and no "Reason" label), answered cards
- * with server `summary` fold by default with no ✓ or arrow and time kept visible, and expanding
- * shows only the answers without duplicating `summary`.
+ * as a plain muted note (no quote bar and no "Reason" label), answered cards with server `summary`
+ * fold by default with no ✓ or arrow and time kept visible, and expanding shows the answers
+ * followed by `Answered · <time>` without duplicating `summary`.
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -315,16 +316,42 @@ class ThreadActionCardQuestionFrameUiTest {
         onNodeWithTag(ACTION_CARD_QUESTION_ANSWERS_TAG).assertDoesNotExist()
         onNodeWithText("For").assertDoesNotExist()
 
-        // Expand: record line leaves header (time stays), body shows reason + answer exactly once.
+        // Expand: record line leaves header (no bare time under title); body shows reason, answer once, then "Answered · 09:44" after answers.
         onNodeWithContentDescription("Show or hide details").performClick()
         waitForIdle()
         onNodeWithTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG).assertDoesNotExist()
-        onNodeWithText("09:44").assertExists()
+        onNodeWithText("09:44").assertDoesNotExist()
         onNodeWithTag(ACTION_CARD_QUESTION_REASON_TAG).assertTextContains("Before I schedule it.")
         onNodeWithTag(ACTION_CARD_QUESTION_ANSWERS_TAG).assertExists()
+        onNodeWithTag(ACTION_CARD_QUESTION_ANSWERED_AT_TAG).assertTextContains("Answered · 09:44")
+        val answersBounds = onNodeWithTag(ACTION_CARD_QUESTION_ANSWERS_TAG).fetchSemanticsNode().boundsInRoot
+        val answeredAtBounds = onNodeWithTag(ACTION_CARD_QUESTION_ANSWERED_AT_TAG).fetchSemanticsNode().boundsInRoot
+        assertTrue(answersBounds.bottom <= answeredAtBounds.top, "Answered time line follows the answers")
         onAllNodesWithText("Mei Lin answered Tue 10:00").assertCountEquals(1)
         onNodeWithText("For").assertDoesNotExist()
         onNodeWithText("Reason").assertDoesNotExist()
+    }
+
+    @Test
+    fun singleQuestionAnsweredCardWithoutTimeOmitsAnsweredAtLineWhenOpen() = runRobolectricComposeUiTest {
+        val card =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "executed",
+                presentationCardJson = singleAnsweredJson(),
+                expiresAt = expiresAt,
+                questionAddresseeUserId = meiId,
+                questionAddresseeHandle = "mei",
+                questions = listOf(ThreadActionCardQuestion("multiple", 2)),
+                executedByUserName = "Mei Lin",
+            )
+        renderQuestionCard(card, viewerId = adaId, executedTimeLabel = null)
+
+        onNodeWithContentDescription("Show or hide details").performClick()
+        waitForIdle()
+        onNodeWithTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG).assertDoesNotExist()
+        onNodeWithTag(ACTION_CARD_QUESTION_ANSWERS_TAG).assertExists()
+        onNodeWithTag(ACTION_CARD_QUESTION_ANSWERED_AT_TAG).assertDoesNotExist()
     }
 
     @Test
@@ -356,6 +383,11 @@ class ThreadActionCardQuestionFrameUiTest {
         onNodeWithTag(ACTION_CARD_QUESTION_RECORD_LINE_TAG).assertDoesNotExist()
         onNodeWithText("Mei Lin answered Tue 10:00 +1", substring = true).assertDoesNotExist()
         onNodeWithTag(ACTION_CARD_QUESTION_ANSWERS_TAG).assertExists()
+        onNodeWithText("09:44").assertDoesNotExist()
+        onNodeWithTag(ACTION_CARD_QUESTION_ANSWERED_AT_TAG).assertTextContains("Answered · 09:44")
+        val answersBounds = onNodeWithTag(ACTION_CARD_QUESTION_ANSWERS_TAG).fetchSemanticsNode().boundsInRoot
+        val answeredAtBounds = onNodeWithTag(ACTION_CARD_QUESTION_ANSWERED_AT_TAG).fetchSemanticsNode().boundsInRoot
+        assertTrue(answersBounds.bottom <= answeredAtBounds.top, "Answered time line follows the answers")
         onAllNodesWithTag(ACTION_CARD_QUESTION_ANSWER_LABEL_TAG).assertCountEquals(2)
         onNodeWithText("Which window?").assertExists()
         onNodeWithText("Mei Lin answered Tue 10:00").assertExists()
