@@ -494,6 +494,9 @@ Checked with `git diff v0.7.1 v0.8.0` in raft-design:
 
 ## Differences from raft-ui and its docs
 
+- **No CJK/Latin autospace.** raft-ui 0.108.0 sets `text-autospace: normal`, so the browser
+  draws a 1/8em gap where Chinese, Japanese or Korean meets a Latin letter or a digit. Compose
+  has no such property, so the app shows mixed text exactly as written (raft-design #1526).
 - **Activity: no hover Done check.** On a touch screen of any width the web and the app match:
   no Done check at rest, Done is the left swipe and the press-and-hold menu (slock #17587,
   raft-design #1528). The web still shows a ghost check when a mouse hovers a row; the app has no
@@ -509,8 +512,8 @@ Checked with `git diff v0.7.1 v0.8.0` in raft-design:
 - **FitToolbar.** `RaftFitToolbar` takes its parts as data in fixed slots instead of
   raft-ui's free `FitToolbarGroup`s with per-item step numbers: the order is the list
   toolbar's (raft-design responsive.md), so a page can't reorder the steps. It has no
-  arrow-key roving focus (each control is its own focus stop), the scrolling filter line has
-  no edge fade, and a split button's pair has no `role="group"` name.
+  arrow-key roving focus (each control is its own focus stop), and a split button's pair has
+  no `role="group"` name.
 - **Segmented content follows the finger.** raft-ui's SegmentedControl switches the view under
   it at once and has no motion spec for its sticker. On a phone `RaftSegmentedPager` puts the
   views in a pager that a sideways drag moves, like the app's tab pager, so the sticker slides with
