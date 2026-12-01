@@ -97,13 +97,28 @@ class NullabilityTest(unittest.TestCase):
         ]:
             self.assertIn(line, out)
 
+    def test_lenient_objects_keep_string_entries_of_string_lists(self):
+        out = render(
+            answer({"policy": {"$ref": "#/components/schemas/Policy"}}),
+            config=dict(CONFIG, lenientObjects=["Policy"]),
+            extra_schemas={"Policy": answer({"codecs": {"type": "array", "items": {"type": "string"}}})},
+        )
+        for line in [
+            "val codecs: List<String>? = null,",
+            '"codecs" ->',
+            "if (value is JsonArray) {",
+            "put(key, JsonArray(value.filter { it is JsonPrimitive && it.isString }))",
+            "import kotlinx.serialization.json.JsonArray",
+        ]:
+            self.assertIn(line, out)
+
     def test_lenient_objects_refuses_required_non_scalar_and_unknown_entries(self):
         with self.assertRaises(Unsupported):
             render(answer({"a": {"type": "integer"}}), dict(CONFIG, lenientObjects=["Missing"]))
         with self.assertRaises(Unsupported):
             render(answer({"a": {"type": "integer"}}, required=["a"]), dict(CONFIG, lenientObjects=["Answer"]))
         with self.assertRaises(Unsupported):
-            render(answer({"items": {"type": "array", "items": {"type": "string"}}}), dict(CONFIG, lenientObjects=["Answer"]))
+            render(answer({"items": {"type": "array", "items": {"type": "integer"}}}), dict(CONFIG, lenientObjects=["Answer"]))
         with self.assertRaises(Unsupported):
             render(answer({"k": KIND}), dict(CONFIG, lenientObjects=["Answer"]))
 

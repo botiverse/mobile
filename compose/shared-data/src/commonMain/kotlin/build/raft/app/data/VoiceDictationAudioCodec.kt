@@ -22,7 +22,9 @@ import kotlinx.serialization.json.contentOrNull
 // container, <= 4000 bytes). `GET /health` advertises `"codecs":["pcm16","opus"]`; a server without
 // `"opus"` (or one that refuses the `start` frame with `protocol_error`) gets plain PCM16 with no
 // `codec` key. One WebSocket never mixes codecs: the codec is chosen before `start` and the
-// pre-ready PCM buffer is encoded with that same codec when it drains after `ready`.
+// pre-ready PCM buffer is encoded with that same codec when it drains after `ready`. Opus is only
+// tried when the permit's `clientPolicy.audioCodecs` lists it (server switch `dictation_opus_v0`,
+// slock #17734); `/health` and the refusal fallback are a safety net behind that switch.
 //
 // Platform encoders plug in through [RaftVoiceDictationAudioEncoderRegistry]: Android registers a
 // `MediaCodec` (`audio/opus`) factory; iOS can later register an `AVAudioConverter`
@@ -36,7 +38,7 @@ enum class VoiceDictationAudioCodec(val wire: String) {
 }
 
 /**
- * Why a session that wanted Opus (flag ON) uploaded PCM16 instead (telemetry `codec_fallback`).
+ * Why a session whose permit allowed Opus (`clientPolicy.audioCodecs`) uploaded PCM16 instead (telemetry `codec_fallback`).
  * Closed set; never carries server text.
  */
 @RaftCoreInternalApi

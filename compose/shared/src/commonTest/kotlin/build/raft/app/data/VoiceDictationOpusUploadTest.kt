@@ -1,5 +1,6 @@
 package build.raft.app.data
 
+import build.raft.app.data.generated.VoiceDictationClientPolicyDto
 import build.raft.realtime.socket.RaftWebSocketFrame
 import build.raft.realtime.socket.RaftWebSocketSession
 import kotlin.test.AfterTest
@@ -131,13 +132,46 @@ class VoiceDictationOpusUploadTest {
         assertTrue(cache.encoderFailed())
     }
 
+    @Test
+    fun clientPolicyAudioCodecsMirrorSharedVectors() {
+        // slock #17734 voiceDictationClientPolicy.vectors.json audio-codecs-* cases (dictation_opus_v0).
+        val cases =
+            listOf(
+                null to listOf(VoiceDictationAudioCodec.Pcm16),
+                """{"audioCodecs":["pcm16"]}""" to listOf(VoiceDictationAudioCodec.Pcm16),
+                """{"audioCodecs":["opus","pcm16"]}""" to listOf(VoiceDictationAudioCodec.Opus, VoiceDictationAudioCodec.Pcm16),
+                """{"audioCodecs":["future_codec",123,"OPUS"]}""" to listOf(VoiceDictationAudioCodec.Pcm16),
+                """{"audioCodecs":["opus","future_codec","opus"]}""" to listOf(VoiceDictationAudioCodec.Opus, VoiceDictationAudioCodec.Pcm16),
+                """{"audioCodecs":"opus"}""" to listOf(VoiceDictationAudioCodec.Pcm16),
+                """{"audioCodecs":[]}""" to listOf(VoiceDictationAudioCodec.Pcm16),
+            )
+        for ((policyJson, expected) in cases) {
+            val policyField = policyJson?.let { "\"clientPolicy\": $it," }.orEmpty()
+            val permit =
+                parseVoiceDictationV2Permit(
+                    """
+                    {
+                      "permit": "hv2.k1.payload.sig",
+                      "url": "$streamUrl",
+                      $policyField
+                      "expiresAt": "2026-12-01T20:00:00.000Z",
+                      "maxDurationSeconds": 600,
+                      "quota": {"usedSeconds": 0, "limitSeconds": 7200, "remainingSeconds": 7200, "resetsAt": "2026-12-02T00:00:00.000Z"}
+                    }
+                    """.trimIndent(),
+                )
+            assertEquals(expected, permit!!.clientPolicy.audioCodecs, "audioCodecs for $policyJson")
+            assertEquals(VoiceDictationAudioCodec.Opus in expected, permit.clientPolicy.opusAllowed)
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Controller: codec choice, pre-ready buffer, fallbacks
     // ---------------------------------------------------------------------------------------------
 
     @Test
     fun opusSessionAnnouncesCodecAndEncodesPreReadyAndLiveAudioIntoPackets() = runTest {
-        val harness = Harness(backgroundScope, flagOn = true, health = healthOpus)
+        val harness = Harness(backgroundScope, opusAllowed = true, health = healthOpus)
         harness.start()
         runCurrent() // mic live before chunks arrive
         harness.recorder.emit(ByteArray(3_200) { 1 })
@@ -182,7 +216,7 @@ class VoiceDictationOpusUploadTest {
 
     @Test
     fun healthWithoutOpusUploadsPcmWithoutCodecKey() = runTest {
-        val harness = Harness(backgroundScope, flagOn = true, health = healthPcmOnly)
+        val harness = Harness(backgroundScope, opusAllowed = true, health = healthPcmOnly)
         harness.start()
         runCurrent() // mic live before chunks arrive
         harness.recorder.emit(ByteArray(3_200) { 5 })
@@ -208,7 +242,7 @@ class VoiceDictationOpusUploadTest {
 
     @Test
     fun protocolErrorBeforeReadyRedialsOnceWithPcmAndRemembersTheHost() = runTest {
-        val harness = Harness(backgroundScope, flagOn = true, health = healthOpus)
+        val harness = Harness(backgroundScope, opusAllowed = true, health = healthOpus)
         harness.start()
         runCurrent() // mic live before chunks arrive
         harness.recorder.emit(ByteArray(3_200) { 1 })
@@ -252,7 +286,7 @@ class VoiceDictationOpusUploadTest {
 
     @Test
     fun protocolErrorAfterReadyFailsSessionAndKeepsLaterSessionsOnPcm() = runTest {
-        val harness = Harness(backgroundScope, flagOn = true, health = healthOpus)
+        val harness = Harness(backgroundScope, opusAllowed = true, health = healthOpus)
         harness.start()
         harness.permitApi.release()
         runCurrent()
@@ -267,8 +301,8 @@ class VoiceDictationOpusUploadTest {
     }
 
     @Test
-    fun noEncoderOrFlagOffKeepsPcmWithoutProbing() = runTest {
-        val noEncoder = Harness(backgroundScope, flagOn = true, health = healthOpus, registerEncoder = false)
+    fun noEncoderOrPermitWithoutOpusKeepsPcmWithoutProbing() = runTest {
+        val noEncoder = Harness(backgroundScope, opusAllowed = true, health = healthOpus, registerEncoder = false)
         noEncoder.start()
         noEncoder.permitApi.release()
         runCurrent()
@@ -282,7 +316,7 @@ class VoiceDictationOpusUploadTest {
         runCurrent()
         assertEquals(VoiceDictationCodecFallbackReason.EncoderUnavailable, noEncoder.summaries.single().codecFallback)
 
-        val flagOff = Harness(backgroundScope, flagOn = false, health = healthOpus)
+        val flagOff = Harness(backgroundScope, opusAllowed = false, health = healthOpus)
         flagOff.start()
         flagOff.permitApi.release()
         runCurrent()
@@ -297,19 +331,19 @@ class VoiceDictationOpusUploadTest {
         runCurrent()
         val summary = flagOff.summaries.single()
         assertEquals(VoiceDictationAudioCodec.Pcm16, summary.audioCodec)
-        assertNull(summary.codecFallback, "flag OFF is not a fallback")
+        assertNull(summary.codecFallback, "a permit without opus is not a fallback")
         assertEquals("pcm16", voiceDictationSessionTraceAttrs(summary)["audio_codec"]?.jsonPrimitive?.content)
     }
 
     @Test
     fun unreadableHealthFallsBackToPcmAndEncoderCreationFailureToo() = runTest {
-        val unreadable = Harness(backgroundScope, flagOn = true, health = null)
+        val unreadable = Harness(backgroundScope, opusAllowed = true, health = null)
         unreadable.start()
         unreadable.permitApi.release()
         runCurrent()
         assertFalse(unreadable.sockets.single().sentText.single().contains("codec"))
 
-        val brokenEncoder = Harness(backgroundScope, flagOn = true, health = healthOpus, encoderCreateFails = true)
+        val brokenEncoder = Harness(backgroundScope, opusAllowed = true, health = healthOpus, encoderCreateFails = true)
         brokenEncoder.start()
         brokenEncoder.permitApi.release()
         runCurrent()
@@ -329,13 +363,13 @@ class VoiceDictationOpusUploadTest {
 
     private inner class Harness(
         scope: CoroutineScope,
-        flagOn: Boolean,
+        opusAllowed: Boolean, // permit clientPolicy.audioCodecs includes opus
         health: String?,
         registerEncoder: Boolean = true,
         encoderCreateFails: Boolean = false,
     ) {
         val recorder = Recorder()
-        val permitApi = GatedPermitApi(streamUrl)
+        val permitApi = GatedPermitApi(streamUrl, opusAllowed = opusAllowed)
         val sockets = mutableListOf<Socket>()
         val encoders = mutableListOf<FakeEncoder>()
         val summaries = mutableListOf<VoiceDictationSessionSummary>()
@@ -356,7 +390,6 @@ class VoiceDictationOpusUploadTest {
                     audioRecorderProvider = { recorder },
                     stopPostRollMs = 0L,
                     onSessionTelemetry = { _, summary -> summaries += summary },
-                    opusUploadEnabledProvider = { flagOn },
                     audioEncoderFactoryProvider = { if (registerEncoder) factory else null },
                     codecCapabilityProbe = probe,
                     opusCapabilityCache = cache,
@@ -423,7 +456,10 @@ class VoiceDictationOpusUploadTest {
         }
     }
 
-    private class GatedPermitApi(private val url: String) : VoiceDictationV2PermitApi {
+    private class GatedPermitApi(
+        private val url: String,
+        private val opusAllowed: Boolean,
+    ) : VoiceDictationV2PermitApi {
         private var gate = CompletableDeferred<Unit>()
 
         fun release() {
@@ -458,7 +494,11 @@ class VoiceDictationOpusUploadTest {
                         sessionId = null,
                         traceId = null,
                         streamUrlSource = null,
-                        clientPolicy = resolveVoiceDictationClientPolicy(dto = null, hasFallbackUrl = false),
+                        clientPolicy =
+                            resolveVoiceDictationClientPolicy(
+                                dto = VoiceDictationClientPolicyDto(audioCodecs = if (opusAllowed) listOf("opus", "pcm16") else listOf("pcm16")),
+                                hasFallbackUrl = false,
+                            ),
                     ),
             )
         }

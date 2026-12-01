@@ -330,7 +330,7 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
             RaftVoiceDictationAudioRecorderRegistry.register(
                 AndroidVoiceDictationAudioRecorder(application.applicationContext),
             )
-            // Opus upload encoder (#wg-live:#39); used only when voice_dictation_opus_upload_v0 is ON.
+            // Opus upload encoder (#wg-live:#39); used only when the permit's clientPolicy allows Opus.
             RaftVoiceDictationAudioEncoderRegistry.register(
                 AndroidMediaCodecOpusEncoderFactory(logWarning = { message -> RaftAppLog.w(LOG_TAG, message) }),
             )

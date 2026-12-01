@@ -418,12 +418,6 @@ internal fun rememberComposerVoiceDictationHost(
         remember(serverFeatureFlags, serverIdObj, flagRevision) {
             serverFeatureFlags.isVoiceFeedbackSampleEnabled(serverIdObj)
         }
-    val opusUploadEnabled =
-        remember(serverFeatureFlags, serverIdObj, flagRevision) {
-            serverFeatureFlags.isVoiceDictationOpusUploadEnabled(serverIdObj)
-        }
-    val currentOpusUploadEnabled by rememberUpdatedState(opusUploadEnabled)
-    val currentOpusServerId by rememberUpdatedState(effectiveServerId)
     val recorderAvailable = audioRecorderProvider() != null
     val effectiveChannelId = channelId?.trim()?.takeIf { it.isNotEmpty() }
     val effectiveThreadId = threadId?.trim()?.takeIf { it.isNotEmpty() }
@@ -479,9 +473,6 @@ internal fun rememberComposerVoiceDictationHost(
                     currentOnSessionTelemetry?.invoke(targetServerId, summary)
                 },
                 feedbackThrottle = resolvedFeedbackThrottle,
-                opusUploadEnabledProvider = { sessionServerId ->
-                    currentOpusUploadEnabled && sessionServerId == currentOpusServerId
-                },
                 codecCapabilityProbe = codecCapabilityProbe,
             )
         }

@@ -48,6 +48,27 @@ enum class VoiceDictationQuotaWarningLevel(val wire: String) {
     }
 }
 
+/** Codec tokens are `^[a-z0-9_]{1,32}$`; at most this many are read (`voiceDictationPolicy.ts`). */
+private val VOICE_DICTATION_AUDIO_CODEC_TOKEN = Regex("^[a-z0-9_]{1,32}$")
+private const val VOICE_DICTATION_MAX_AUDIO_CODECS = 16
+
+/**
+ * Mirrors `resolveAudioCodecs` (slock #17734, `dictation_opus_v0`): keeps the known codecs the
+ * server permits in its order, always ends with PCM16, and fails closed to `[pcm16]` when the field
+ * is missing, empty, or holds only unknown/malformed tokens.
+ */
+@RaftCoreInternalApi
+fun resolveVoiceDictationAudioCodecs(raw: List<String>?): List<VoiceDictationAudioCodec> {
+    val tokens =
+        raw.orEmpty()
+            .filter { VOICE_DICTATION_AUDIO_CODEC_TOKEN.matches(it) }
+            .distinct()
+            .take(VOICE_DICTATION_MAX_AUDIO_CODECS)
+    val known = tokens.mapNotNull { token -> VoiceDictationAudioCodec.entries.firstOrNull { it.wire == token } }.toMutableList()
+    if (VoiceDictationAudioCodec.Pcm16 !in known) known += VoiceDictationAudioCodec.Pcm16
+    return known
+}
+
 /** Normalized, clamped client timing and quota-warning policy for one dictation session. */
 @RaftCoreInternalApi
 data class ResolvedVoiceDictationClientPolicy(
@@ -57,7 +78,15 @@ data class ResolvedVoiceDictationClientPolicy(
     val stopPostRollMs: Long = VOICE_DICTATION_DEFAULT_STOP_POST_ROLL_MS,
     val preReadyBufferMs: Long = VOICE_DICTATION_DEFAULT_PRE_READY_BUFFER_MS,
     val quotaWarning: VoiceDictationQuotaWarningLevel = VoiceDictationQuotaWarningLevel.None,
-)
+    /**
+     * Codecs this permit allows on the stream (`clientPolicy.audioCodecs`, server switch
+     * `dictation_opus_v0`, `#wg-live:#39`). Always contains PCM16; Opus only when the server says so.
+     */
+    val audioCodecs: List<VoiceDictationAudioCodec> = listOf(VoiceDictationAudioCodec.Pcm16),
+) {
+    /** True when the server permits `codec: "opus"` for this permit. */
+    val opusAllowed: Boolean get() = VoiceDictationAudioCodec.Opus in audioCodecs
+}
 
 /**
  * Mirrors `resolveVoiceDictationClientPolicy` (`packages/shared/src/voiceDictationPolicy.ts`):
@@ -107,6 +136,7 @@ fun resolveVoiceDictationClientPolicy(
         stopPostRollMs = stopPostRollMs,
         preReadyBufferMs = preReadyBufferMs,
         quotaWarning = VoiceDictationQuotaWarningLevel.fromWire(dto?.quotaWarning),
+        audioCodecs = resolveVoiceDictationAudioCodecs(dto?.audioCodecs),
     )
 }
 

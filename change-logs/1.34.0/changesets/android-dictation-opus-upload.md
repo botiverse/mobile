@@ -2,7 +2,7 @@
 type: improved
 area: voice
 platforms: [android]
-rollout: flag:voice_dictation_opus_upload_v0
+rollout: flag:dictation_opus_v0
 ---
 
 ## zh-CN

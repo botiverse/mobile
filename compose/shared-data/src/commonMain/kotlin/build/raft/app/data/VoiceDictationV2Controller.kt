@@ -542,8 +542,6 @@ class VoiceDictationV2Controller(
     },
     private val connectTimeoutMsOverride: Long? = null,
     private val fallbackAfterMsOverride: Long? = null,
-    /** Per-server `voice_dictation_opus_upload_v0` gate, read once at each session start. */
-    private val opusUploadEnabledProvider: (serverId: String) -> Boolean = { false },
     private val audioEncoderFactoryProvider: () -> VoiceDictationAudioEncoderFactory? =
         RaftVoiceDictationAudioEncoderRegistry::currentOrNull,
     /** Reads a stream host's `GET /health`; `null` means no probe, so Opus is never used. */
@@ -623,7 +621,7 @@ class VoiceDictationV2Controller(
         var preReadyMaxChunks: Int = VOICE_DICTATION_MAX_PRE_READY_CHUNKS
         var usedFallback: Boolean = false
 
-        /** `voice_dictation_opus_upload_v0` was ON for this server when the session started. */
+        /** The permit's `clientPolicy.audioCodecs` allows Opus (server switch `dictation_opus_v0`). */
         var opusWanted: Boolean = false
 
         /** Once an attempt fell back to PCM16 after a refusal, later attempts never go back to Opus. */
@@ -925,7 +923,6 @@ class VoiceDictationV2Controller(
             return
         }
 
-        val opusWanted = runCatching { opusUploadEnabledProvider(cleanServerId) }.getOrDefault(false)
         val session =
             synchronized(stateLock) {
                 nextSessionId += 1L
@@ -941,7 +938,6 @@ class VoiceDictationV2Controller(
                         deferStartMode = deferStartMode,
                         onComposerUpdate = onComposerUpdate,
                     )
-                created.opusWanted = opusWanted
                 val prev = stateFlow.value
                 val keepExhausted = prev.owner == owner && prev.isQuotaExhaustedAt(now)
                 activeSession = created
@@ -1081,6 +1077,7 @@ class VoiceDictationV2Controller(
                                 session.streamUrlSource = permit.streamUrlSource
                                 session.metrics.streamUrlSource = permit.streamUrlSource
                                 session.resolvedPolicy = policy
+                                session.opusWanted = policy.opusAllowed
                                 session.preReadyMaxChunks = voiceDictationPreReadyMaxChunks(policy.preReadyBufferMs)
                                 if (session.stopping && stopDrainTimeoutMs == null) {
                                     val stopAt = session.metrics.stopRequestedAtMs ?: nowMillis()
@@ -1139,7 +1136,11 @@ class VoiceDictationV2Controller(
                     }
 
                     // Ask the stream host whether it takes Opus while the WebSocket dials (#wg-live:#39).
-                    if (opusWanted && audioEncoderFactoryProvider() != null && !opusCapabilityCache.encoderFailed()) {
+                    if (
+                        permit.clientPolicy.opusAllowed &&
+                        audioEncoderFactoryProvider() != null &&
+                        !opusCapabilityCache.encoderFailed()
+                    ) {
                         ensureCodecProbe(permit.url)
                     }
 
