@@ -2,7 +2,7 @@
 type: fixed
 area: settings
 platforms: [android, ios]
-pull_request: PENDING
+pull_request: 6242
 rollout: full
 ---
 
