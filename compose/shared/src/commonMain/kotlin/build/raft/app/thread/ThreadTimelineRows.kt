@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,11 +62,11 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.designsystem.tokens.RaftUiDimensionTokens
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.TextUnit
 import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.app.EmptyRaftAgentStatusResolver
 import build.raft.app.members.EmptyRaftMemberAvatarResolver
@@ -273,13 +274,16 @@ internal val ThreadTimelineStart: Dp =
 
 /**
  * The line of a notice in the timeline (web `TIMELINE_NOTICE_LINE_HEIGHT`, raft-ui
- * `--text-mono-meta--line-height`): 18 under a mouse, 16 by touch, a wide window's too (the App's
- * wide type is the mouse's, 18), so the notice row is as tall as the web's.
+ * `--text-mono-meta--line-height`): 18 under a mouse, 16 by touch, on a wide window too. The
+ * notice's text is centred in it, so the row is as tall as the web's whatever box the platform
+ * lays the mono line out in.
  */
 @Composable
-private fun threadTimelineNoticeLineHeight(): TextUnit =
-    (if (RaftTheme.pointerInput == RaftPointerInput.Fine) RaftUiDimensionTokens.Fine else RaftUiDimensionTokens.Wide)
-        .textMonoMetaLineHeight.value.sp
+private fun threadTimelineNoticeLineHeight(): Dp {
+    val line = (if (RaftTheme.pointerInput == RaftPointerInput.Fine) RaftUiDimensionTokens.Fine else RaftUiDimensionTokens.Wide).textMonoMetaLineHeight
+    // In sp, as the type's line: it grows with the reader's text size.
+    return with(LocalDensity.current) { line.value.sp.toDp() }
+}
 
 /**
  * [timelineNotice]: the notice is a row of the timeline under a rule (a task conversation's head):
@@ -348,13 +352,22 @@ internal fun ThreadHistoryStatusRow(
             } else {
                 // Web HistoryTopState: the boundary ("Beginning of messages") and the notice in its
                 // place are `font-mono text-mono-meta text-foreground-hint`, centred.
-                val monoMeta = RaftTheme.typography.monoMeta
-                Text(
-                    text = spec.label.localized(),
-                    style = if (timelineNotice) monoMeta.copy(lineHeight = threadTimelineNoticeLineHeight()) else monoMeta,
-                    color = RaftTheme.colors.foregroundHint,
-                    textAlign = TextAlign.Center
-                )
+                val label: @Composable (Modifier) -> Unit = { modifier ->
+                    Text(
+                        text = spec.label.localized(),
+                        style = RaftTheme.typography.monoMeta,
+                        color = RaftTheme.colors.foregroundHint,
+                        textAlign = TextAlign.Center,
+                        modifier = modifier,
+                    )
+                }
+                if (timelineNotice) {
+                    Box(Modifier.height(threadTimelineNoticeLineHeight()), contentAlignment = Alignment.Center) {
+                        label(Modifier.wrapContentHeight(unbounded = true))
+                    }
+                } else {
+                    label(Modifier)
+                }
             }
         }
         val secondaryText =
