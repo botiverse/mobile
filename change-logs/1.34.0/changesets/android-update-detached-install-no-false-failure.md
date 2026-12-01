@@ -3,6 +3,7 @@ type: fixed
 area: settings
 platforms: [android]
 rollout: full
+pull_request: 6292
 ---
 
 ## zh-CN
