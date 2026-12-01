@@ -5774,44 +5774,47 @@ internal class RaftBridgeModule(
                     return@launch
                 }
                 val result =
-                        runCatching {
-                                    val install = action != "handsUpdateStatus"
-                                    val tracked = handsUpdateDownloads.values.firstOrNull {
-                                        it.downloadId.toString() == request.optString("token")
-                                    }
-                                    if (action == "handsUpdateInstall" && tracked != null && !tracked.failed &&
-                                        tracked.status() == DownloadManager.STATUS_SUCCESSFUL) {
-                                        // A completed local APK must remain installable while Hands is offline.
-                                        val local = tracked.toInstallResult(appContext, source = "progress_button")
-                                        loadSettingsDeveloper() + mapOf(
-                                            "updateCheckSupported" to true,
-                                            "updateAvailable" to true,
-                                            "currentVersionLabel" to BuildConfig.VERSION_NAME,
-                                            "currentVersionCode" to BuildConfig.VERSION_CODE.toLong(),
-                                            "latestVersionCode" to tracked.versionCode,
-                                            "updateTransactionState" to if (local.errorCode == null) "installer_opened" else "ready_to_install",
-                                            "updateCheckStatusLabel" to local.statusLabel,
-                                            "updateCheckActionLabel" to local.actionLabel,
-                                            "updateCheckDetail" to local.detail,
-                                            "updateCheckErrorCode" to local.errorCode.orEmpty(),
-                                            "updateDownloadProgressToken" to tracked.downloadId.toString()
-                                        )
-                                    } else {
-                                        checkHandsUpdate(install = install)
-                                    }
-                                }
-                                .getOrElse { throwable ->
-                                    RaftAppLog.infoAlways(
-                                            "SlockHandsUpdate",
-                                            "check_failed action=$action base=${BuildConfig.HANDS_BASE_URL} " +
-                                                    "error=${throwable.javaClass.simpleName} message=${throwable.message ?: "-"}"
-                                    )
-                                    mapOf(
-                                            "status" to "error",
-                                            "code" to "settings_hands_update_check_failed",
-                                            "message" to (throwable.message ?: "Hands update check failed")
-                                    )
-                                }
+                        try {
+                            val install = action != "handsUpdateStatus"
+                            val tracked = handsUpdateDownloads.values.firstOrNull {
+                                it.downloadId.toString() == request.optString("token")
+                            }
+                            if (action == "handsUpdateInstall" && tracked != null && !tracked.failed &&
+                                tracked.status() == DownloadManager.STATUS_SUCCESSFUL) {
+                                // A completed local APK must remain installable while Hands is offline.
+                                val local = tracked.toInstallResult(appContext, source = "progress_button")
+                                loadSettingsDeveloper() + mapOf(
+                                    "updateCheckSupported" to true,
+                                    "updateAvailable" to true,
+                                    "currentVersionLabel" to BuildConfig.VERSION_NAME,
+                                    "currentVersionCode" to BuildConfig.VERSION_CODE.toLong(),
+                                    "latestVersionCode" to tracked.versionCode,
+                                    "updateTransactionState" to if (local.errorCode == null) "installer_opened" else "ready_to_install",
+                                    "updateCheckStatusLabel" to local.statusLabel,
+                                    "updateCheckActionLabel" to local.actionLabel,
+                                    "updateCheckDetail" to local.detail,
+                                    "updateCheckErrorCode" to local.errorCode.orEmpty(),
+                                    "updateDownloadProgressToken" to tracked.downloadId.toString()
+                                )
+                            } else {
+                                checkHandsUpdate(install = install)
+                            }
+                        } catch (cancelled: CancellationException) {
+                            // Leaving the Update page cancels lifecycleScope; never log a normal
+                            // coroutine cancellation as a failed update check (#proj-mobile:#509).
+                            throw cancelled
+                        } catch (throwable: Throwable) {
+                            RaftAppLog.infoAlways(
+                                    "SlockHandsUpdate",
+                                    "check_failed action=$action base=${BuildConfig.HANDS_BASE_URL} " +
+                                            "error=${throwable.javaClass.simpleName} message=${throwable.message ?: "-"}"
+                            )
+                            mapOf(
+                                    "status" to "error",
+                                    "code" to "settings_hands_update_check_failed",
+                                    "message" to (throwable.message ?: "Hands update check failed")
+                            )
+                        }
                 callback?.invoke(result)
             }
             return
@@ -6925,21 +6928,42 @@ internal class RaftBridgeModule(
      * switch instead, and so does an install() whose patch finished inside the call. One tap at a
      * time: a concurrent one only reads the live status.
      */
-    private suspend fun installHandsDeltaUpdate(checker: UpdateChecker, languageTag: String): HandsUpdateStatus =
-            handsDeltaUpdateCallOwner.runIfEligible(eligible = true) {
-                if (!checker.canInstallUpdates()) {
-                    val current = checker.status()
-                    if (handsDeltaInstallPermission(current, checker).openPermissionSettings) {
-                        requestHandsDeltaInstallPermission(source = "install_tap", status = current)
-                        return@runIfEligible current
+    private suspend fun installHandsDeltaUpdate(checker: UpdateChecker, languageTag: String): HandsUpdateStatus {
+        val activityRef = WeakReference(activity)
+        return runDetachedHandsDeltaInstall(
+                installScope = handsDownloadCompleteScope,
+                owner = handsDeltaUpdateCallOwner,
+                install = {
+                    if (!checker.canInstallUpdates()) {
+                        val current = checker.status()
+                        if (handsDeltaInstallPermission(current, checker).openPermissionSettings) {
+                            requestHandsDeltaInstallPermission(
+                                    source = "install_tap",
+                                    status = current,
+                                    hostActivity = activityRef.get()
+                            )
+                            return@runDetachedHandsDeltaInstall current
+                        }
                     }
+                    val installed = checker.install(languageTag)
+                    if (handsDeltaInstallPermission(installed, checker).openPermissionSettings) {
+                        requestHandsDeltaInstallPermission(
+                                source = "install_result",
+                                status = installed,
+                                hostActivity = activityRef.get()
+                        )
+                    }
+                    installed
+                },
+                onBusy = { checker.statusUpdates().first() },
+                onDetachedError = { error ->
+                    RaftAppLog.w(
+                            "SlockHandsUpdate",
+                            "install_detached_failed error=${error.javaClass.simpleName} message=${error.message ?: "-"}"
+                    )
                 }
-                val installed = checker.install(languageTag)
-                if (handsDeltaInstallPermission(installed, checker).openPermissionSettings) {
-                    requestHandsDeltaInstallPermission(source = "install_result", status = installed)
-                }
-                installed
-            } ?: checker.statusUpdates().first()
+        )
+    }
 
     private suspend fun readHandsDeltaDownloadProgress(token: String): Map<String, Any>? {
         val updateRoute = handsUpdateRouteForRuntime(appContext)
@@ -6956,7 +6980,11 @@ internal class RaftBridgeModule(
                                         systemLanguageTag = Locale.getDefault().toLanguageTag()
                                 )
                 )
-        val status = runCatching { checker.statusUpdates().first() }.getOrNull() ?: return null
+        val status =
+                runCatching { checker.statusUpdates().first() }
+                        .onFailure { if (it is CancellationException) throw it }
+                        .getOrNull()
+                        ?: return null
         return handsDeltaProgressPayload(token = token, status = status)
     }
 
@@ -6976,12 +7004,16 @@ internal class RaftBridgeModule(
      * page opens keeps "reopen the installer when Raft is back" ([RaftAppUpdatePermissionResume]):
      * Android restarts Raft when the switch changes; [resumeHandsDeltaInstallAfterPermission] reads it.
      */
-    private fun requestHandsDeltaInstallPermission(source: String, status: HandsUpdateStatus) {
+    private fun requestHandsDeltaInstallPermission(
+            source: String,
+            status: HandsUpdateStatus,
+            hostActivity: Activity? = activity
+    ) {
         val detail = "source=$source state=${status.state.wireValue} target=${status.targetVersionCode ?: 0L}"
         val requested =
                 AndroidPackageInstallPermission.requestUnknownSourcesSettings(
                         context = appContext,
-                        activity = activity,
+                        activity = hostActivity,
                         logPrefix = "app_update_install_permission",
                         beforeOpenSettings = { RaftAppUpdatePermissionResume.repository.mark() },
                         record = { line -> RaftAppLog.w("SlockHandsUpdate", "$line $detail") }
