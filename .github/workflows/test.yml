@@ -1515,14 +1515,34 @@ jobs:
           device_id=$(xcrun simctl list devices available -j | SDK="$(xcrun --sdk iphonesimulator --show-sdk-version)" python3 -c 'import json,os,re,sys; v=lambda s: tuple(int(p) for p in re.findall(r"\d+", s)); rs=sorted(((v(k.rsplit(".iOS-", 1)[1]), k, vs) for k, vs in json.load(sys.stdin)["devices"].items() if ".iOS-" in k), key=lambda t: t[0], reverse=True); rs=[t for t in rs if t[0] <= v(os.environ["SDK"])] or rs; ds=[(k, x) for _, k, vs in rs for x in vs if "iPhone" in x["name"]]; k, x=next((d for d in ds if "Duo" not in d[1]["name"]), ds[0]); print(x["name"], k, file=sys.stderr); print(x["udid"])')
           # The XCTest steps above leave this simulator booted; the Kotlin test task boots it itself.
           xcrun simctl shutdown "$device_id" 2>/dev/null || true
+          # #proj-mobile:#510: the test binary hung silently until the job limit. Gradle now logs
+          # each case's STARTED/PASSED/FAILED line and stops the test task after 20 min (the
+          # whole suite runs in ~10 s once linked). Before that, this watchdog prints the stuck
+          # binary's thread stacks (macOS `sample`) so the log names the blocking frame too.
+          (
+            first_seen=""
+            while sleep 30; do
+              pid=$(pgrep -x test.kexe | head -n 1)
+              if [ -z "$pid" ]; then first_seen=""; continue; fi
+              [ -n "$first_seen" ] || first_seen=$SECONDS
+              if [ $((SECONDS - first_seen)) -ge 900 ]; then
+                echo "::warning::iosTest watchdog: test.kexe (pid $pid) still running after 15 min; sampling its stacks"
+                sample "$pid" 5 2>&1 || sudo -n sample "$pid" 5 2>&1 || true
+                exit 0
+              fi
+            done
+          ) &
+          watchdog_pid=$!
           gradle_rc=0
           ./gradlew :shared:iosSimulatorArm64Test \
             -Praft.iosSimulatorTestDevice="$device_id" \
+            -Praft.iosSimulatorTestTimeoutMinutes=20 \
             --tests '*IosTest' \
             --tests '*IosSmokeTest' \
             --no-daemon \
             --console=plain \
             --stacktrace || gradle_rc=$?
+          kill "$watchdog_pid" 2>/dev/null || true
           python3 - <<'PY'
           import pathlib, re, sys, xml.etree.ElementTree as ET
           reports = sorted(pathlib.Path("shared/build/test-results/iosSimulatorArm64Test").glob("*.xml"))

@@ -428,6 +428,26 @@ providers.gradleProperty("raft.iosSimulatorTestDevice").orNull?.takeIf { it.isNo
     }
 }
 
+// #proj-mobile:#510: the simulator test binary hung with no output until the 150-min job limit
+// (release 46601639511, main 46646825182, nightlies 11/27-11/30); Gradle's partial binary results
+// only showed it was past RaftSqlDatabaseIosSmokeTest. Each case now logs when it starts and ends,
+// so the last STARTED line in a hung log names the case. -Praft.iosSimulatorTestTimeoutMinutes=N
+// stops the task after N minutes (test.yml passes it) so a hang fails the step instead of the job.
+val raftIosSimulatorTestTimeoutMinutes =
+    providers.gradleProperty("raft.iosSimulatorTestTimeoutMinutes").orNull?.toLongOrNull()?.takeIf { it > 0 }
+tasks.withType(org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTest::class.java).configureEach {
+    testLogging {
+        events(
+            org.gradle.api.tasks.testing.logging.TestLogEvent.STARTED,
+            org.gradle.api.tasks.testing.logging.TestLogEvent.PASSED,
+            org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED,
+            org.gradle.api.tasks.testing.logging.TestLogEvent.SKIPPED,
+        )
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+    raftIosSimulatorTestTimeoutMinutes?.let { minutes -> timeout.set(java.time.Duration.ofMinutes(minutes)) }
+}
+
 android {
     namespace = "build.raft.app.shared"
     // AndroidX Compose 1.12 (CMP 1.12.x) requires compileSdk 37 (and AGP 9.1).
