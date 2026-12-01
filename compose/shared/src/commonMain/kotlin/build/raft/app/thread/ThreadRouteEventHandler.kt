@@ -701,11 +701,14 @@ internal class ThreadRouteEventHandler(
 
     private fun handleForwardMessagesFailed(itemId: String?, traceId: String?) {
                     // The event carries a failure code; the toast says it in this locale and only
-                    // the log keeps the code itself.
+                    // the log keeps the code itself. Every code is logged (Hands f3076a8c: the typed
+                    // toasts — "destination list changed", "retry the rest" — left no trace in a
+                    // feedback report, so a real failure could not be told from a client gate).
                     val failure = threadForwardFailure(itemId)
-                    if (failure == ThreadForwardFailure.Generic) {
-                        bridge.log("thread_forward_failed code=${itemId.orEmpty()}")
-                    }
+                    bridge.log(
+                        "thread_forward_failed code=${itemId.orEmpty()} failure=${failure.name}" +
+                            (traceId?.takeIf { it.isNotBlank() }?.let { " traceId=$it" } ?: "")
+                    )
                     bridge.errorToast(failure.messageRes.desc().resolve(), traceId)
     }
 
