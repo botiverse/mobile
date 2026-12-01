@@ -328,6 +328,13 @@ const val AGENT_VOICE_FEATURE_FLAG_KEY: String = "agent_voice_v1"
 @RaftCoreInternalApi const val WORKER_V1_FEATURE_FLAG_KEY: String = "worker_v1"
 
 /**
+ * Bottega OAR runtime & Screen view (`#wg-mobile-sync:#406`, botiverse/slock #17565 / #17694
+ * `AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or missing
+ * evaluates false). Gates the Bottega agent's Screen view in Activity (`GET /api/agents/:id/screen`).
+ */
+@RaftCoreInternalApi const val AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY: String = "agent_runtime_oar_bottega"
+
+/**
  * DMs without threads, a Lab (botiverse/slock #16664 `packages/shared/src/featureFlags.ts`
  * `DM_MAIN_TIMELINE_LAB_FEATURE_FLAG_KEY`, web `serverFeatureFlags.ts` `dmMainTimelineLab`,
  * `#wg-mobile-sync:#305`): per server, default OFF (unresolved or missing evaluates false).
@@ -559,6 +566,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY,
     // App prompt-text consent in Marketplace install confirmation (botiverse/slock #13189, default OFF).
     APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY,
+    // Bottega OAR runtime & agent Screen view (botiverse/slock #17565/#17670, default OFF).
+    AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY,
     // Minimum supported build (RaftMinBuildGate): the threshold is the flag's variant.
     MOBILE_MIN_BUILD_ANDROID_V1_FEATURE_FLAG_KEY,
     MOBILE_MIN_BUILD_IOS_V1_FEATURE_FLAG_KEY,
@@ -899,6 +908,13 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isWorkerV1Enabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, WORKER_V1_FEATURE_FLAG_KEY)
+
+    /**
+     * Bottega OAR runtime gate (`#wg-mobile-sync:#406`, botiverse/slock
+     * `AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY`): per server, default OFF.
+     */
+    @RaftCoreInternalApi fun isBottegaRuntimeEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY)
 
     /**
      * DMs without threads Lab gate (`#wg-mobile-sync:#305`, botiverse/slock #16664
