@@ -469,15 +469,20 @@ final class RaftIosComposerPasteTests: XCTestCase {
         let name = editor.map { String(describing: type(of: $0)) } ?? "none"
         let text = editor.flatMap { self.editorText($0) }.map { "\"\($0)\"" } ?? "none (no input session)"
         let windows = Self.allWindows()
-        let key = windows.first(where: \.isKeyWindow).map { $0 === window ? "probe" : String(describing: type(of: $0)) } ?? "none"
-        let anyResponder = windows.lazy.compactMap { Self.anyFirstResponder(in: $0) }.first
-            .map { String(describing: type(of: $0)) } ?? "none"
+        let keyWindow: UIWindow? = windows.first(where: { $0.isKeyWindow })
+        let key: String = keyWindow.map { $0 === window ? "probe" : String(describing: type(of: $0)) } ?? "none"
+        let responder: UIResponder? = windows.lazy.compactMap { Self.anyFirstResponder(in: $0) }.first
+        let anyResponder: String = responder.map { String(describing: type(of: $0)) } ?? "none"
         let elapsed = String(format: "%.1f", ProcessInfo.processInfo.systemUptime - started)
-        return "key window \(window.isKeyWindow), first responder \(name), its text \(text); " +
-            "app key window \(key), first responder in any window \(anyResponder), " +
-            "Compose field focused \(RaftIosComposerPasteProbeKt.raftComposerPasteProbeFieldFocused()), " +
-            "refocuses \(refocuses), keyboard \(keyboardEvents), " +
-            "input modes \(UITextInputMode.activeInputModes.count), at \(elapsed) s"
+        let composeFocused: Bool = RaftIosComposerPasteProbeKt.raftComposerPasteProbeFieldFocused()
+        let inputModes: Int = UITextInputMode.activeInputModes.count
+        let parts: [String] = [
+            "key window \(window.isKeyWindow), first responder \(name), its text \(text)",
+            "app key window \(key), first responder in any window \(anyResponder)",
+            "Compose field focused \(composeFocused), refocuses \(refocuses)",
+            "keyboard \(keyboardEvents), input modes \(inputModes), at \(elapsed) s",
+        ]
+        return parts.joined(separator: "; ")
     }
 
     private static func allWindows() -> [UIWindow] {
