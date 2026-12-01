@@ -112,6 +112,7 @@ import org.jetbrains.compose.resources.painterResource
 import build.raft.designsystem.components.raftSidebarItemIconSize
 import build.raft.designsystem.components.RaftSidebarItemMarks
 import build.raft.designsystem.components.RaftSidebarItemMeta
+import build.raft.designsystem.components.raftSidebarItemMetaBaseline
 import build.raft.designsystem.components.RaftQuietUnreadDot
 import build.raft.designsystem.components.RaftSidebarSectionAction
 import build.raft.designsystem.components.RaftSidebarSectionHeader
@@ -9632,6 +9633,8 @@ private fun HomeSidebarAgentSideCount(
             modifier =
                 modifier
                     .raftSlot("sidebar-item-meta")
+                    // SidebarItemMeta: on the name's baseline (raft-ui 0.109.2).
+                    .raftSidebarItemMetaBaseline()
                     .testTag(tag)
                     .clearAndSetSemantics { this.contentDescription = contentDescription },
             horizontalArrangement = Arrangement.spacedBy(2.dp),
