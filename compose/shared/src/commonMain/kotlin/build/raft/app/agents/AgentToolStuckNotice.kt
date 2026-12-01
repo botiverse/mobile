@@ -2,21 +2,21 @@ package build.raft.app
 
 import build.raft.app.resources.*
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.AgentActivityDetailKindWakeCrashLoopBlocked
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.model.AgentStatus
 import build.raft.app.model.AgentToolStuck
-import build.raft.designsystem.components.RaftTextLink
-import build.raft.designsystem.components.RaftTextLinkVariant
+import build.raft.designsystem.components.RaftTooltip
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 
@@ -108,8 +108,12 @@ internal fun localizedAgentToolStuckText(toolStuck: AgentToolStuck): String {
 }
 
 /**
- * The profile's notice under the status chip: the stuck line in the warning colour, the hint,
- * and (for whoever can control the agent) Stop Current Turn — the agent itself stays.
+ * The profile's notice under the status chip (web AgentToolStuckNotice, botiverse/slock #17570):
+ * one line, the stuck line in the warning colour and, for whoever can control the agent, Stop
+ * Current Turn right after it — the agent itself stays. The text gives up the width first (it
+ * ends in "…"); its tooltip (tap or long press) holds the full line and then what it means. Stop
+ * is the status row's chip-height outline button ([AgentStatusRowActionButton]) and never shrinks
+ * or wraps.
  */
 @Composable
 internal fun AgentToolStuckNotice(
@@ -121,34 +125,40 @@ internal fun AgentToolStuckNotice(
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
     val text = localizedAgentToolStuckText(toolStuck)
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+    val hint = stringResource(Res.string.agent_status_tool_stuck_hint)
+    // Web `flex min-w-0 items-center gap-2`: no wrap; the text truncates, Stop keeps its width.
+    Row(
+        modifier = modifier.fillMaxWidth().testTag(AgentToolStuckNoticeTestTags.Notice),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        RaftTooltip(text = "$text\n$hint", modifier = Modifier.weight(1f, fill = false), openOnTap = true) {
             RaftText(
                 text = text,
                 style = typography.footnote,
                 color = colors.warningStrong,
-                modifier = Modifier.weight(1f, fill = false).semantics { contentDescription = text },
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier =
+                    Modifier
+                        .testTag(AgentToolStuckNoticeTestTags.Text)
+                        .semantics { contentDescription = "$text. $hint" },
             )
-            if (onStopTurn != null) {
-                RaftTextLink(
-                    text = stringResource(Res.string.agent_stop_turn),
-                    onClick = onStopTurn,
-                    variant = RaftTextLinkVariant.Strong,
-                    style = typography.footnote,
-                    enabled = stopTurnEnabled,
-                )
-            }
         }
-        RaftText(
-            text = stringResource(Res.string.agent_status_tool_stuck_hint),
-            style = typography.caption,
-            color = colors.foregroundHint,
-        )
+        if (onStopTurn != null) {
+            AgentStatusRowActionButton(
+                text = stringResource(Res.string.agent_stop_turn),
+                onClick = onStopTurn,
+                enabled = stopTurnEnabled,
+                modifier = Modifier.testTag(AgentToolStuckNoticeTestTags.Stop),
+            )
+        }
     }
+}
+
+internal object AgentToolStuckNoticeTestTags {
+    const val Notice = "agent-tool-stuck"
+    const val Text = "agent-tool-stuck-text"
+    const val Stop = "agent-tool-stuck-stop"
 }

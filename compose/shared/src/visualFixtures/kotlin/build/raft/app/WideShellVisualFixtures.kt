@@ -412,6 +412,9 @@ private fun WideChannel(withThread: Boolean) {
                 selectedChannelId = wide.CHANNEL_ID,
                 pinnedChannelIds = fixture.PINNED_CHANNEL_IDS,
                 savedCount = fixture.SAVED_TOTAL,
+                // As the phone Home fixture: web's Drafts row counts the rows flagged `draft`, and production passes the localized labels.
+                draftsCount = channels.count { it.hasDraft },
+                labels = RaftHomeShellLabels.localized(),
                 contentRefreshEnabled = false,
                 selectedTabKey = "home",
                 showBottomBar = false,

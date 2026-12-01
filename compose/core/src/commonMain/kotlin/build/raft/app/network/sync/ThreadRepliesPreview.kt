@@ -46,6 +46,13 @@ data class ReplyPreview(
      * null (absent) or false means [content] is the whole reply.
      */
     val truncated: Boolean? = null,
+    /**
+     * The reply's visible attachments (thread summary `latestReplies[].attachmentCount` and the
+     * `thread:updated` `latestReply`, botiverse/slock #17700); the server leaves it out when there are
+     * none, and older servers always. The inline reply row labels them in the viewer's language
+     * ("N attachments"), beside or instead of [content].
+     */
+    val attachmentCount: Int? = null,
 )
 
 /** The maintained latest-N reply-preview window pushed by `listenLatestNReplies`. */
@@ -150,13 +157,24 @@ fun ThreadRepliesReadModel.applyReplyUpdate(
     seq: Long,
     content: String,
     updatedAt: String,
+    attachmentCount: Int? = null,
 ): ThreadRepliesReadModel {
     val version = parseRaftTimestampEpochMillisOrNull(updatedAt) ?: return this
     val index = replies.indexOfFirst { it.messageId == messageId && it.seq == seq }
     val existing = replies.getOrNull(index) ?: return this
-    if (version <= existing.contentVersion()) return this
+    val replacesContent = version > existing.contentVersion()
+    // [attachmentCount]: the message's attachments now, when the update carries the list; null leaves
+    // the count as it was. A revoked attachment leaves the words (and maybe their version) as they
+    // were: a copy no older than the row's still corrects the count (web applyThreadReplyUpdate).
+    val countChanged =
+        attachmentCount != null &&
+            attachmentCount != (existing.attachmentCount ?: 0) &&
+            version >= existing.contentVersion()
+    if (!replacesContent && !countChanged) return this
+    var updated = if (replacesContent) existing.copy(content = content, updatedAt = updatedAt) else existing
+    if (attachmentCount != null) updated = updated.copy(attachmentCount = attachmentCount.takeIf { it > 0 })
     val next = replies.toMutableList()
-    next[index] = existing.copy(content = content, updatedAt = updatedAt)
+    next[index] = updated
     return copy(replies = next)
 }
 

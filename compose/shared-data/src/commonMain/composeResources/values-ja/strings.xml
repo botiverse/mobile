@@ -774,6 +774,8 @@
     <string name="thread_inline_reply_count_many">%1$d 件の返信</string>
     <string name="thread_inline_new_replies">新着 %1$d 件</string>
     <string name="thread_inline_draft">下書き</string>
+    <string name="thread_inline_reply_attachments_one">添付ファイル 1 件</string>
+    <string name="thread_inline_reply_attachments_many">添付ファイル %1$d 件</string>
     <string name="thread_replies_badge_new_count">新着 %1$d 件</string>
     <string name="thread_state_no_messages">まだメッセージはありません</string>
     <string name="thread_state_no_messages_detail">この会話にはまだメッセージがありません。</string>
@@ -1272,6 +1274,7 @@
     <string name="apps_detail_privacy_group_channel">チャンネルの一覧</string>
     <string name="apps_detail_privacy_group_computer">コンピューターの一覧</string>
     <string name="apps_detail_privacy_group_agent_reminder_write">エージェントのリマインダー（設定できます）</string>
+    <string name="apps_detail_privacy_group_server_admins">サーバーのオーナーと管理者が誰か</string>
     <string name="apps_add_dialog_card_usage_all">使用できるエージェント：すべてのエージェント（%1$s の推奨）</string>
     <string name="apps_add_dialog_card_usage_selected">使用できるエージェント：選択したエージェント（最初はすべてオフ）</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s：追加後にアプリの詳細で決めます</string>
@@ -3689,6 +3692,7 @@
     <string name="settings_computers_runtime_auth_sign_out_action">ログアウト</string>
     <string name="settings_computers_runtime_auth_upgrade_required">このコンピューターをアップグレードすると、ここからログインできます</string>
     <string name="settings_computers_runtime_auth_dsh_credentials">DeepSeek Harness はここではログインしません。このコンピューターで設定された API キーを使います。dsh 自身の設定に保存したキー（dsh は認証情報ファイルが所有者のみ読み取り可能、モード 600 であることを求めます）か、コンピューターの環境またはエージェントの「環境変数」にある DEEPSEEK_API_KEY です。保存したキーが優先されます。</string>
+    <string name="settings_computers_runtime_auth_bottega_credentials">Bottega はここではログインしません。Bottega を使う各エージェントは、そのエージェント自身のランタイム設定で設定したモデルプロバイダーと API キーを使います。このコンピューターに保存されたものは使いません。</string>
     <string name="settings_computers_runtime_auth_unavailable_not_installed">コンピューターにこのランタイムのコマンドラインツールをインストールしてください。Raft Computer は 1 時間以内に自動で再確認します。すぐに反映するには、そのマシンで Raft Computer を再起動してください。</string>
     <string name="settings_computers_runtime_auth_unavailable_install_on">macOS または Linux の場合：</string>
     <string name="settings_computers_runtime_auth_unavailable_version_unsupported">コンピューター上のこのランタイムのコマンドラインツールを更新してください。Raft Computer は 1 時間以内に自動で再確認します。すぐに反映するには、そのマシンで Raft Computer を再起動してください。</string>
@@ -5380,6 +5384,7 @@
     <string name="thread_action_card_scope_group_channel">チャンネル · 読み取り</string>
     <string name="thread_action_card_scope_group_computer">コンピューター · 読み取り</string>
     <string name="thread_action_card_scope_group_agent_reminder_write">エージェントのリマインダー</string>
+    <string name="thread_action_card_scope_group_server_admins">オーナーと管理者 · 読み取り</string>
     <string name="action_card_form_options_search">検索</string>
     <string name="action_card_form_options_no_matches">「%1$s」に一致する項目はありません</string>
     <string name="action_card_form_channels_search">チャンネルを検索</string>

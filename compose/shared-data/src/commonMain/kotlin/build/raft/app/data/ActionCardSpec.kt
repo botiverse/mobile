@@ -467,7 +467,7 @@ sealed interface ActionCardSpecDisplayElement : ActionCardSpecElement {
 
     /**
      * `ScopeList`: 1-64 unique scope ids and, when set, 1-32 unique permission group ids ([groups]:
-     * `server`, `agent`, `channel`, `computer`, `agent_reminder_write` today, see
+     * `server`, `agent`, `channel`, `computer`, `agent_reminder_write`, `server_admins` today, see
      * [actionCardScopeGroupLabel]); the client names each itself.
      */
     data class ScopeList(
@@ -495,6 +495,7 @@ fun actionCardScopeGroupLabel(group: String): StringResource? =
         "channel" -> Res.string.thread_action_card_scope_group_channel
         "computer" -> Res.string.thread_action_card_scope_group_computer
         "agent_reminder_write" -> Res.string.thread_action_card_scope_group_agent_reminder_write
+        "server_admins" -> Res.string.thread_action_card_scope_group_server_admins
         else -> null
     }
 

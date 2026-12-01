@@ -774,6 +774,8 @@
     <string name="thread_inline_reply_count_many">%1$d respostas</string>
     <string name="thread_inline_new_replies">%1$d novas</string>
     <string name="thread_inline_draft">Rascunho</string>
+    <string name="thread_inline_reply_attachments_one">1 anexo</string>
+    <string name="thread_inline_reply_attachments_many">%1$d anexos</string>
     <string name="thread_replies_badge_new_count">%1$d novas</string>
     <string name="thread_state_no_messages">Nenhuma mensagem ainda</string>
     <string name="thread_state_no_messages_detail">Esta conversa ainda não tem mensagens.</string>
@@ -1272,6 +1274,7 @@
     <string name="apps_detail_privacy_group_channel">A lista de canais</string>
     <string name="apps_detail_privacy_group_computer">A lista de computadores</string>
     <string name="apps_detail_privacy_group_agent_reminder_write">Lembretes de agentes (ele pode criá-los)</string>
+    <string name="apps_detail_privacy_group_server_admins">Quais pessoas são proprietárias e administradoras do servidor</string>
     <string name="apps_add_dialog_card_usage_all">Quem pode usar: Todos os agentes (%1$s sugere isso)</string>
     <string name="apps_add_dialog_card_usage_selected">Quem pode usar: Agentes selecionados (nenhum no início)</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s: decida nos detalhes depois de adicionar</string>
@@ -5151,6 +5154,7 @@
     <string name="thread_action_card_scope_group_channel">Canal · leitura</string>
     <string name="thread_action_card_scope_group_computer">Computador · leitura</string>
     <string name="thread_action_card_scope_group_agent_reminder_write">Lembretes de agentes</string>
+    <string name="thread_action_card_scope_group_server_admins">Proprietários e administradores · leitura</string>
     <string name="action_card_form_options_search">Pesquisar</string>
     <string name="action_card_form_options_no_matches">Nada corresponde a “%1$s”</string>
     <string name="action_card_form_channels_search">Buscar canais</string>
@@ -6566,6 +6570,7 @@
     <string name="settings_computers_runtime_auth_sign_out_action">Sair</string>
     <string name="settings_computers_runtime_auth_upgrade_required">Atualize este computador para fazer login por aqui</string>
     <string name="settings_computers_runtime_auth_dsh_credentials">O DeepSeek Harness não faz login por aqui. Ele usa a chave de API configurada para ele neste computador: uma salva nas configurações do próprio dsh (o dsh exige que o arquivo de credenciais só possa ser lido pelo dono, modo 600), ou DEEPSEEK_API_KEY no ambiente do computador ou nas Variáveis de ambiente de um agente. Uma chave salva tem prioridade.</string>
+    <string name="settings_computers_runtime_auth_bottega_credentials">O Bottega não faz login por aqui. Cada agente que o usa utiliza o provedor de modelos e a chave de API definidos nas configurações de runtime do próprio agente, não uma salva neste computador.</string>
     <string name="settings_computers_runtime_auth_unavailable_not_installed">Instale a ferramenta de linha de comando deste runtime no computador. O Raft Computer verifica de novo em até uma hora; para detectar a mudança na hora, reinicie o Raft Computer nessa máquina.</string>
     <string name="settings_computers_runtime_auth_unavailable_install_on">No macOS ou Linux:</string>
     <string name="settings_computers_runtime_auth_unavailable_version_unsupported">Atualize a ferramenta de linha de comando deste runtime no computador. O Raft Computer verifica de novo em até uma hora; para detectar a mudança na hora, reinicie o Raft Computer nessa máquina.</string>

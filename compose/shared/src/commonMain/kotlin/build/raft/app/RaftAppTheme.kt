@@ -235,6 +235,9 @@ internal object RaftAppThemeState {
     val colors: RaftUiThemeColors
         get() = RaftUiThemeColors.of(state.raftTheme.toAppThemeId(), isDark)
 
+    /** [colors] of the current [raftTheme] in the given mode, whatever the resolved one is. */
+    fun colorsFor(dark: Boolean): RaftUiThemeColors = RaftUiThemeColors.of(state.raftTheme.toAppThemeId(), dark)
+
     val theme: RaftAppTheme
         get() = raftAppThemeOf(colors)
 

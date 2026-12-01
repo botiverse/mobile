@@ -774,6 +774,8 @@
     <string name="thread_inline_reply_count_many">답글 %1$d개</string>
     <string name="thread_inline_new_replies">새 답글 %1$d개</string>
     <string name="thread_inline_draft">초안</string>
+    <string name="thread_inline_reply_attachments_one">첨부 파일 1개</string>
+    <string name="thread_inline_reply_attachments_many">첨부 파일 %1$d개</string>
     <string name="thread_replies_badge_new_count">새 답글 %1$d개</string>
     <string name="thread_state_no_messages">아직 메시지가 없어요</string>
     <string name="thread_state_no_messages_detail">이 대화에는 아직 메시지가 없어요.</string>
@@ -1272,6 +1274,7 @@
     <string name="apps_detail_privacy_group_channel">채널 목록</string>
     <string name="apps_detail_privacy_group_computer">컴퓨터 목록</string>
     <string name="apps_detail_privacy_group_agent_reminder_write">에이전트 알림(설정 가능)</string>
+    <string name="apps_detail_privacy_group_server_admins">서버의 소유자와 관리자가 누구인지</string>
     <string name="apps_add_dialog_card_usage_all">사용 범위: 모든 에이전트(%1$s 앱 권장)</string>
     <string name="apps_add_dialog_card_usage_selected">사용 범위: 선택한 에이전트(처음에는 모두 꺼짐)</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s: 추가한 뒤 상세 정보에서 결정해요</string>
@@ -5151,6 +5154,7 @@
     <string name="thread_action_card_scope_group_channel">채널 · 읽기</string>
     <string name="thread_action_card_scope_group_computer">컴퓨터 · 읽기</string>
     <string name="thread_action_card_scope_group_agent_reminder_write">에이전트 리마인더</string>
+    <string name="thread_action_card_scope_group_server_admins">소유자 및 관리자 · 읽기</string>
     <string name="action_card_form_options_search">검색</string>
     <string name="action_card_form_options_no_matches">‘%1$s’와(과) 일치하는 항목이 없어요</string>
     <string name="action_card_form_channels_search">채널 검색</string>
@@ -6566,6 +6570,7 @@
     <string name="settings_computers_runtime_auth_sign_out_action">로그아웃</string>
     <string name="settings_computers_runtime_auth_upgrade_required">이 컴퓨터를 업그레이드하면 여기서 로그인할 수 있어요</string>
     <string name="settings_computers_runtime_auth_dsh_credentials">DeepSeek Harness는 여기서 로그인하지 않습니다. 이 컴퓨터에 설정된 API 키를 사용합니다. dsh 자체 설정에 저장한 키(dsh는 자격 증명 파일을 소유자만 읽을 수 있어야 합니다. 권한 600) 또는 컴퓨터 환경이나 에이전트의 ‘환경 변수’에 있는 DEEPSEEK_API_KEY입니다. 저장한 키가 우선합니다.</string>
+    <string name="settings_computers_runtime_auth_bottega_credentials">Bottega는 여기서 로그인하지 않아요. Bottega를 쓰는 각 에이전트는 이 컴퓨터에 저장된 키가 아니라, 그 에이전트의 런타임 설정에 지정한 모델 제공자와 API 키를 사용해요.</string>
     <string name="settings_computers_runtime_auth_unavailable_not_installed">컴퓨터에 이 런타임의 명령줄 도구를 설치하세요. Raft Computer가 1시간 안에 자동으로 다시 확인해요. 바로 반영하려면 그 컴퓨터에서 Raft Computer를 다시 시작하세요.</string>
     <string name="settings_computers_runtime_auth_unavailable_install_on">macOS 또는 Linux에서:</string>
     <string name="settings_computers_runtime_auth_unavailable_version_unsupported">컴퓨터에서 이 런타임의 명령줄 도구를 업데이트하세요. Raft Computer가 1시간 안에 자동으로 다시 확인해요. 바로 반영하려면 그 컴퓨터에서 Raft Computer를 다시 시작하세요.</string>

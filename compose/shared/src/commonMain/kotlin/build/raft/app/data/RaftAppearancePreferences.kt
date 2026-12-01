@@ -149,6 +149,14 @@ object RaftAppAppearanceRuntime {
         get() = RaftAppThemeState.colors.layerCanvas.toArgb()
 
     /**
+     * `layer-canvas` of the current server theme in the given mode as ARGB, whatever the
+     * resolved mode is: iOS builds a trait-resolved (dynamic) `UIColor` from both, so native
+     * window / container backgrounds follow the trait they are drawn in (the OS style under
+     * System, the window override under Light/Dark) without waiting for Compose to repaint them.
+     */
+    fun canvasArgbFor(dark: Boolean): Int = RaftAppThemeState.colorsFor(dark).layerCanvas.toArgb()
+
+    /**
      * `layer-frame` of the resolved theme as ARGB: the frame the top bar and rail sit on (Raft
      * Yellow in light, the server theme's frame otherwise), which heads paint under the status bar.
      */

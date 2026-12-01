@@ -112,6 +112,11 @@ internal fun HomeChannelListVisualContent(
         directMessages = directMessages,
         pinnedChannelIds = fixture.PINNED_CHANNEL_IDS,
         savedCount = fixture.SAVED_TOTAL,
+        // Web primeHomeChannelListStores seeds a draft per channel row flagged `draft`, so its
+        // Drafts row (flag drafts_section_v0, on in production) counts them.
+        draftsCount = channels.count { it.hasDraft },
+        // Production Home passes the localized labels ("Direct messages", web layout.sidebar.directMessages).
+        labels = RaftHomeShellLabels.localized(),
         agentStatusResolver = resolver,
         contentRefreshEnabled = false,
         selectedTabKey = "home",

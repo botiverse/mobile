@@ -94,4 +94,30 @@ class RaftAppearancePreferencesTest {
         assertFalse(RaftAppAppearanceRuntime.onSystemDarkChanged(true))
         assertFalse(RaftAppAppearanceRuntime.isDark)
     }
+
+    @Test
+    fun canvasForEitherModeIsTheResolvedCanvasOfThatMode() {
+        // iOS paints its window / page containers with a trait-resolved colour built from both
+        // modes, so a backing view never keeps the other mode's canvas (a dark flash on resume
+        // under System + light OS) until Compose repaints it.
+        RaftAppThemeState.apply(RaftAppAppearance.System)
+        RaftAppThemeState.onSystemDarkChanged(false)
+        val light = RaftAppAppearanceRuntime.canvasArgb
+        RaftAppThemeState.onSystemDarkChanged(true)
+        val dark = RaftAppAppearanceRuntime.canvasArgb
+        assertTrue(light != dark, "light and dark canvases differ")
+
+        for (appearance in RaftAppAppearance.entries) {
+            RaftAppThemeState.apply(appearance)
+            for (systemDark in listOf(false, true)) {
+                RaftAppThemeState.onSystemDarkChanged(systemDark)
+                assertEquals(light, RaftAppAppearanceRuntime.canvasArgbFor(dark = false), "$appearance/$systemDark")
+                assertEquals(dark, RaftAppAppearanceRuntime.canvasArgbFor(dark = true), "$appearance/$systemDark")
+                assertEquals(
+                    RaftAppAppearanceRuntime.canvasArgbFor(RaftAppAppearanceRuntime.isDark),
+                    RaftAppAppearanceRuntime.canvasArgb,
+                )
+            }
+        }
+    }
 }

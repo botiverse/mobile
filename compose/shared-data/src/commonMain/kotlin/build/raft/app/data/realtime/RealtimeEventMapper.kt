@@ -884,6 +884,8 @@ private data class ThreadReplyUpdatedDto(
     val content: String? = null,
     val updatedAt: String? = null,
     val conversationContext: ThreadReplyConversationContextDto? = null,
+    /** The message's attachments, when the payload carries the list (counted for the inline row's label). */
+    val attachments: JsonElement? = null,
 )
 
 @Serializable
@@ -906,6 +908,7 @@ private fun ThreadReplyUpdatedDto.toDomain(): ThreadReplyUpdated? {
         seq = seq?.takeIf { it > 0L } ?: return null,
         content = content ?: return null,
         updatedAt = updatedAt?.takeIf { it.isNotBlank() } ?: return null,
+        attachmentCount = (attachments as? JsonArray)?.size,
     )
 }
 
@@ -983,6 +986,9 @@ private data class ThreadLatestReplyDto(
     val deletedAt: String? = null,
     val countsUnread: Boolean? = null,
     val quietForPeople: Boolean? = null,
+    /** botiverse/slock #17700: the reply's visible attachments; older servers send only [attachments]. */
+    val attachmentCount: Int? = null,
+    val attachments: JsonElement? = null,
 )
 
 @Serializable
@@ -1967,6 +1973,8 @@ private fun ThreadLatestReplyDto.toReplyPreview(): ReplyPreview? {
         updatedAt = updatedAt?.trim()?.takeIf { it.isNotBlank() },
         // The realtime payload carries the message's whole `content`, never a cut preview.
         truncated = false,
+        // web projectThreadReplyFrame: the server's count, else the message's own attachment list.
+        attachmentCount = (attachmentCount ?: (attachments as? JsonArray)?.size)?.takeIf { it > 0 },
     )
 }
 
