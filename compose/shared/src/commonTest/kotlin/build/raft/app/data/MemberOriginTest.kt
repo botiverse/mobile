@@ -167,5 +167,6 @@ class MemberOriginTest {
             ),
             parsedChannel?.jointServers,
         )
+        assertEquals(setOf("srv-alpha"), parsedChannel?.activeJointServerIds)
     }
 }

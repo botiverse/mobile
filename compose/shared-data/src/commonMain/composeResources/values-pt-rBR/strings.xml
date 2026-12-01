@@ -1191,6 +1191,7 @@
     <string name="thread_action_card_reconfirm">Reconfirmar</string>
     <string name="thread_action_card_reconfirm_failed">Não foi possível reconfirmar</string>
     <string name="thread_action_card_blocked_target_server">Só membros de %1$s podem usar este cartão.</string>
+    <string name="thread_action_card_blocked_switch_to_target_server">Mude para %1$s para usar este cartão.</string>
     <string name="thread_action_card_blocked_source_workspace">Esta é uma cópia do histórico. Somente o espaço de trabalho de origem pode executar esta ação.</string>
     <string name="thread_action_card_blocked_need_migrate_agents">Só quem criou %1$s ou alguém com permissão para migrar agentes pode fazer isso.</string>
     <string name="thread_action_card_prepared_request_waiting">Aguardando %1$s confirmar.</string>

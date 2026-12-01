@@ -820,6 +820,13 @@ fun parseSharedChannelDeleteResult(bodyText: String, channelId: ChannelId): Chan
                     avatarUrl = server.serverAvatarUrl?.trim()?.takeIf { it.isNotEmpty() },
                 )
             },
+        activeJointServerIds =
+            jointServers.orEmpty()
+                .mapNotNull { server ->
+                    val cleanId = server.serverId.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                    cleanId.takeIf { server.status?.trim()?.equals("active", ignoreCase = true) == true }
+                }
+                .toSet(),
         jointBillingLocked = jointBillingLocked,
         jointOverLimitGraceEndsAt = jointOverLimitGraceEndsAt?.takeIf { it.isNotBlank() },
         externalFreezeAt = externalFreezeAt?.takeIf { it.isNotBlank() },
