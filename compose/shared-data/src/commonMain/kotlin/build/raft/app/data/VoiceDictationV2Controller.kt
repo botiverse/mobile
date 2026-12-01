@@ -251,6 +251,11 @@ class VoiceDictationComposerSpan(
     baseText: String,
     insertStart: Int = baseText.length,
     insertEnd: Int = insertStart,
+    /**
+     * Which text field the span lives in: the segmented quote block id, or `null` for the plain
+     * composer. Spans only re-anchor on writes into the same field ([onOtherDictationWrote]).
+     */
+    val targetKey: String? = null,
 ) {
     val start: Int = insertStart.coerceIn(0, baseText.length)
     val end: Int = insertEnd.coerceIn(start, baseText.length)
@@ -945,6 +950,8 @@ class VoiceDictationV2Controller(
         contactHints: List<String>? = null,
         mode: VoiceDictationSessionMode = VoiceDictationSessionMode.Tap,
         deferStartMode: Boolean = false,
+        /** The segmented quote block id the dictation writes into; `null` for the plain composer. */
+        targetKey: String? = null,
         onComposerUpdate: (VoiceDictationComposerUpdate) -> Unit,
     ) {
         val cleanServerId = serverId.trim()
@@ -1039,7 +1046,13 @@ class VoiceDictationV2Controller(
                         owner = owner,
                         language = language,
                         recorder = recorder,
-                        span = VoiceDictationComposerSpan(baseText = baseText, insertStart = insertStart, insertEnd = insertEnd),
+                        span =
+                            VoiceDictationComposerSpan(
+                                baseText = baseText,
+                                insertStart = insertStart,
+                                insertEnd = insertEnd,
+                                targetKey = targetKey,
+                            ),
                         startedAtMs = now,
                         mode = mode,
                         deferStartMode = deferStartMode,
@@ -1654,13 +1667,18 @@ class VoiceDictationV2Controller(
      * When [discardProvisional] is `true` (e.g. pressing Escape during dictation), reverts any
      * uncommitted live partial tail (or restores the initial base draft if nothing was confirmed
      * yet) while preserving already-confirmed utterances.
+     *
+     * [clearFallbacks] also drops earlier utterances' pending HTTP fallback uploads and "Retry
+     * transcription" entries (dispose, leaving the page). Esc on the live dictation passes `false`:
+     * it ends only that dictation, and an earlier utterance's upload keeps going.
      */
     fun cancel(
         discardProvisional: Boolean = false,
         stoppedBy: VoiceDictationStopReason =
             if (discardProvisional) VoiceDictationStopReason.Esc else VoiceDictationStopReason.Reset,
+        clearFallbacks: Boolean = true,
     ) {
-        cancelInternal(discardProvisional = discardProvisional, stoppedBy = stoppedBy, clearFallbacks = true)
+        cancelInternal(discardProvisional = discardProvisional, stoppedBy = stoppedBy, clearFallbacks = clearFallbacks)
     }
 
     private fun cancelInternal(
@@ -1685,6 +1703,8 @@ class VoiceDictationV2Controller(
                         val update = active.span.discardProvisional()
                         if (update != null) {
                             discardCallback = active.onComposerUpdate to update
+                            // Keeps a pending fallback's span anchored past this write.
+                            notifyOtherDictationSpansLocked(writer = active.span, composerText = update.composerText)
                         }
                         update
                     }
@@ -1987,6 +2007,14 @@ class VoiceDictationV2Controller(
                 if (!queue.offer(chunk.copyOf())) {
                     retained.markFailed()
                     queue.cancel()
+                    // Counts only, never audio.
+                    runCatching {
+                        onDiagnosticLog(
+                            VOICE_DICTATION_DIAGNOSTIC_LOG_TAG,
+                            "voice_dictation_fallback_retention_overflow queued_chunks=$VOICE_DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS " +
+                                "buffered_ms=${retained.bufferedMs}",
+                        )
+                    }
                 }
             }
             val maxMs = session.maxDurationMs
@@ -2046,7 +2074,7 @@ class VoiceDictationV2Controller(
             return false
         }
         synchronized(stateLock) {
-            // Only a value fetched within the last 10 minutes counts; older or unknown means off.
+            // Only a value seen in this process within the last 24 hours counts; older or unknown means off.
             session.httpFallbackGate = httpFallbackGateCache.lastKnown(session.owner.serverId, nowMillis())
         }
         return enterHttpFallback(session, VoiceDictationFallbackReason.ConnectFailed)
@@ -2419,15 +2447,25 @@ class VoiceDictationV2Controller(
     /**
      * Keeps every other dictation span (live session, pending fallbacks) anchored after one of them
      * wrote the composer, so a pending fallback survives a later dictation and vice versa.
+     *
+     * Only spans in the same text field ([VoiceDictationComposerSpan.targetKey]) are told: in segmented
+     * mode each span sees only its own quote block's text, so another block's text is not comparable.
+     *
+     * Ordering: the composer applies A's and B's writes in the order their `onComposerUpdate` callbacks
+     * run. That matches the order of the snapshots seen here only because the controller's scope is the
+     * composable's `rememberCoroutineScope()`, i.e. the single Main dispatcher.
      */
     private fun notifyOtherDictationSpansLocked(
         writer: VoiceDictationComposerSpan,
         composerText: String,
     ) {
         if (fallbackEntries.isEmpty()) return
-        activeSession?.span?.takeIf { it !== writer }?.onOtherDictationWrote(composerText)
-        backgroundSession?.span?.takeIf { it !== writer }?.onOtherDictationWrote(composerText)
-        fallbackEntries.forEach { entry -> entry.ctx.span.takeIf { it !== writer }?.onOtherDictationWrote(composerText) }
+        fun VoiceDictationComposerSpan.notify() {
+            if (this !== writer && targetKey == writer.targetKey) onOtherDictationWrote(composerText)
+        }
+        activeSession?.span?.notify()
+        backgroundSession?.span?.notify()
+        fallbackEntries.forEach { entry -> entry.ctx.span.notify() }
     }
 
     /**

@@ -118,11 +118,14 @@ const val VOICE_DICTATION_FALLBACK_OPUS_MAX_FRAMED_BYTES: Int = 2_097_152
 const val VOICE_DICTATION_FALLBACK_PCM_MAX_AUDIO_MS: Long = 180_000L
 
 /**
- * How long a remembered `clientPolicy.httpFallback` is trusted (10 minutes). Older values read as off,
- * since the contract treats a missing policy or a failed fetch as `false`.
+ * How long the last `clientPolicy.httpFallback` seen in this process is trusted (24 hours), so the first
+ * dictation after a quiet spell is still covered. Older or unseen values read as off, since the contract
+ * treats a missing policy or a failed fetch as `false`. Trusting it this long is safe: every upload mints
+ * a fresh `mode: "http"` permit, so the server still decides at upload time, and a
+ * `voice_dictation_http_fallback_disabled` answer records "off" at once.
  */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS: Long = 600_000L
+const val VOICE_DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS: Long = 86_400_000L
 
 /**
  * PCM chunks that may wait for the retention Opus encoder. When it falls this far behind, the segment

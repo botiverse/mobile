@@ -139,14 +139,16 @@ class VoiceDictationHttpFallbackTest {
     }
 
     @Test
-    fun rememberedGateIsTrustedForTenMinutesOnly() {
+    fun rememberedGateIsTrustedForADayOnly() {
         val cache = VoiceDictationHttpFallbackGateCache()
         cache.record("srv", httpFallback = true, opusAllowed = true, nowMs = 1_000L)
         val freshUntil = 1_000L + VOICE_DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS
-        assertEquals(600_000L, VOICE_DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS)
+        assertEquals(86_400_000L, VOICE_DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS)
+        // A dictation half an hour after the last one is still covered.
+        assertTrue(cache.lastKnown("srv", nowMs = 1_000L + 30 * 60_000L))
         assertTrue(cache.lastKnown("srv", nowMs = freshUntil))
         assertTrue(cache.lastKnownOpusAllowed("srv", nowMs = freshUntil))
-        // Older than 10 minutes reads as off, like a missing policy.
+        // Older than 24 hours reads as off, like a missing policy.
         assertFalse(cache.lastKnown("srv", nowMs = freshUntil + 1L))
         assertFalse(cache.lastKnownOpusAllowed("srv", nowMs = freshUntil + 1L))
         // A clock that went backwards does not make an old value fresh.
@@ -643,7 +645,7 @@ class VoiceDictationHttpFallbackTest {
         assertNull(h.summaries.single().releaseToTextMs)
     }
 
-    // Item 1: a remembered gate older than 10 minutes does not turn the fallback on.
+    // Item 1: a remembered gate older than 24 hours does not turn the fallback on.
     @Test
     fun permitFailureAfterTheGateWentStaleKeepsTheOldFailurePath() = runTest {
         val gate = VoiceDictationHttpFallbackGateCache().apply { record("srv-1", httpFallback = true, opusAllowed = false, nowMs = 0L) }
@@ -684,7 +686,7 @@ class VoiceDictationHttpFallbackTest {
         assertEquals(0, off.encoded)
         assertTrue(hOff.uploads.isEmpty())
 
-        // Same with a value that was on but is older than 10 minutes.
+        // Same with a value that was on but is older than 24 hours.
         val stale = FakeOpusEncoderFactory()
         val gateStale = VoiceDictationHttpFallbackGateCache().apply { record("srv-1", httpFallback = true, opusAllowed = true, nowMs = 0L) }
         advanceTimeBy(VOICE_DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS + 1L)
@@ -845,6 +847,106 @@ class VoiceDictationHttpFallbackTest {
         h.controller.onOwnerChanged(serverId = "srv-1", channelId = "other")
         assertNull(h.controller.state.value.fallbackRetry)
         assertFalse(h.controller.state.value.fallbackUploading)
+    }
+
+    /** Dictation A in [h] lost its WebSocket after the half draft "half" and is uploading. */
+    private fun TestScope.startUploadingA(
+        h: Harness,
+        baseText: String,
+        targetKey: String? = null,
+        onComposerUpdate: (VoiceDictationComposerUpdate) -> Unit,
+    ) {
+        h.controller.start(serverId = "srv-1", baseText = baseText, targetKey = targetKey, onComposerUpdate = onComposerUpdate)
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        h.ws.pushText("""{"deck":"text","text":"half","stable_len":4}""")
+        runCurrent()
+        h.ws.closeFromServer()
+        runCurrent()
+        h.recorder.emitChunk(ByteArray(1_600))
+        h.controller.stop()
+        runCurrent()
+        assertEquals(1, h.uploads.size)
+    }
+
+    // Re-review item 1: Esc on dictation B ends only B; A's upload keeps going and still lands.
+    @Test
+    fun escOnALaterDictationKeepsTheEarlierUpload() = runTest {
+        val h = Harness(this)
+        startUploadingA(h, baseText = "Note: ") { h.composer = it.composerText }
+        assertEquals("Note: half", h.composer)
+
+        h.controller.start(serverId = "srv-1", baseText = "Note: half", onComposerUpdate = { h.composer = it.composerText })
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        h.ws.pushText("""{"deck":"text","text":"more","stable_len":0}""")
+        runCurrent()
+        assertEquals("Note: half more", h.composer)
+
+        // Esc (ThreadComposerPage): discards B's provisional tail, keeps A's upload.
+        h.controller.cancel(discardProvisional = true, clearFallbacks = false)
+        runCurrent()
+        assertEquals("Note: half", h.composer)
+        assertTrue(h.controller.state.value.fallbackUploading)
+        // The composer echoes B's discard write: not a user edit for A.
+        h.controller.onUserEditedComposer("Note: half")
+
+        h.answer(200, """{"text":"whole utterance","duration_ms":900,"refined":true,"session_id":"http-1"}""")
+        runCurrent()
+        assertEquals("Note: whole utterance", h.composer)
+        val fallbackSummary = h.summaries.single { it.transport == VoiceDictationTransport.HttpFallback }
+        assertEquals(VoiceDictationFallbackResult.Ok, fallbackSummary.fallbackResult)
+    }
+
+    @Test
+    fun plainCancelStillDropsPendingUploads() = runTest {
+        val h = Harness(this)
+        startUploadingA(h, baseText = "") { h.composer = it.composerText }
+        assertTrue(h.controller.state.value.fallbackUploading)
+        // Dispose / leaving the page.
+        h.controller.cancel()
+        runCurrent()
+        assertFalse(h.controller.state.value.fallbackUploading)
+        assertEquals(VoiceDictationFallbackResult.Failed, h.summaries.single { it.transport == VoiceDictationTransport.HttpFallback }.fallbackResult)
+    }
+
+    // Re-review item 2: in segmented mode B writes another quote block; A's span must not compare it.
+    @Test
+    fun aDictationInAnotherQuoteBlockNeitherDiscardsNorLeaksIntoTheEarlierOne() = runTest {
+        val h = Harness(this)
+        var block1: String? = null
+        var block2: String? = null
+        startUploadingA(h, baseText = "Note: ", targetKey = "block-1") { block1 = it.composerText }
+        assertEquals("Note: half", block1)
+
+        h.controller.start(serverId = "srv-1", baseText = "Hi", targetKey = "block-2", onComposerUpdate = { block2 = it.composerText })
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        h.ws.pushText("""{"deck":"text","text":"more","stable_len":4}""")
+        runCurrent()
+        assertEquals("Hi more", block2)
+        h.controller.stop()
+        runCurrent()
+
+        h.answer(200, """{"text":"whole utterance","duration_ms":900,"refined":true,"session_id":"http-1"}""")
+        runCurrent()
+        assertEquals("Note: whole utterance", block1)
+        assertEquals("Hi more", block2)
+        val fallbackSummary = h.summaries.single { it.transport == VoiceDictationTransport.HttpFallback }
+        assertEquals(VoiceDictationFallbackResult.Ok, fallbackSummary.fallbackResult)
+    }
+
+    @Test
+    fun spansReanchorOnlyOnWritesIntoTheSameField() {
+        val a = VoiceDictationComposerSpan(baseText = "Note: ", targetKey = "block-1")
+        a.applyText("half")
+        // A write into the same field after the span shifts nothing and keeps the span usable.
+        a.onOtherDictationWrote("Note: half more")
+        assertFalse(a.ignoreSubsequentText)
+        assertEquals("Note: whole more", a.applyText("whole")?.composerText)
+        // Comparing another block's text would look like an overlapping edit (why the controller filters).
+        a.onOtherDictationWrote("Hi more")
+        assertTrue(a.ignoreSubsequentText)
     }
 
     // ---------------------------------------------------------------------
