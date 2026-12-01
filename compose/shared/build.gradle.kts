@@ -1,4 +1,5 @@
 import java.security.MessageDigest
+import java.time.Duration
 
 plugins {
     kotlin("multiplatform")
@@ -445,7 +446,7 @@ tasks.withType(org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimu
         )
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
-    raftIosSimulatorTestTimeoutMinutes?.let { minutes -> timeout.set(java.time.Duration.ofMinutes(minutes)) }
+    raftIosSimulatorTestTimeoutMinutes?.let { minutes -> timeout.set(Duration.ofMinutes(minutes)) }
 }
 
 android {
