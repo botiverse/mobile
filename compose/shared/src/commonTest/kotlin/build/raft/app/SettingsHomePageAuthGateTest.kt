@@ -20,6 +20,8 @@ import build.raft.app.settings.appShellAuthoritativeHomeStartAllowed
 import build.raft.app.settings.appShellBootstrapAuthDecision
 import build.raft.app.settings.appShellCanRenderCachedHomePreview
 import build.raft.app.settings.appShellHomeConversationOpenAllowed
+import build.raft.app.settings.DeferredHomeConversationOpenMaxWaitMs
+import build.raft.app.settings.deferredHomeConversationOpenReplayable
 import build.raft.app.settings.shouldApplyHomeAuthErrorGate
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -191,6 +193,68 @@ class SettingsHomePageAuthGateTest {
         assertTrue(appShellHomeConversationOpenAllowed(authoritativeHomeStartAllowed = true, cachedRestoreUsable = false))
         // No usable cache and no confirmed authority (mismatched account, blocked admission): still dropped.
         assertFalse(appShellHomeConversationOpenAllowed(authoritativeHomeStartAllowed = false, cachedRestoreUsable = false))
+    }
+
+    @Test
+    fun networkRefreshedHomeStaysUsableWhileRestoreIsStillConfirming() {
+        // Hands 6134cf15: after a network outage, auth/me stayed in flight for 20s while Home had
+        // already refreshed from the network; the refresh cleared isDurableIdentityCache, so every
+        // tap on a channel or DM was dropped (home_authority_pending) until the app was restarted.
+        val session = storedSession()
+        val cached = cachedHomeState(session)
+        val refreshed =
+            cached.copy(
+                content =
+                    (cached.content as SharedHomeContentState.Content).copy(
+                        contentRefreshing = false,
+                        isDurableIdentityCache = false,
+                        needsNetworkRefresh = false
+                    )
+            )
+        fun usable(
+            state: SharedHomeState,
+            phase: SharedAuthReadyPhase = SharedAuthReadyPhase.CachedRestorePending,
+            readySession: StoredAuthSession = session,
+            admission: ServerSetupAdmissionState? = null,
+        ) = appShellCanRenderCachedHomePreview(
+            readySession = readySession,
+            readyPhase = phase,
+            setupAdmissionState = admission,
+            readyServerId = "server-1",
+            state = state,
+            requireDurableCache = false
+        )
+        assertTrue(usable(cached))
+        assertTrue(usable(refreshed))
+        assertTrue(appShellHomeConversationOpenAllowed(authoritativeHomeStartAllowed = false, cachedRestoreUsable = usable(refreshed)))
+        // The cached-preview renderer still requires the durable cache.
+        assertFalse(
+            appShellCanRenderCachedHomePreview(
+                readySession = session,
+                readyPhase = SharedAuthReadyPhase.CachedRestorePending,
+                readyServerId = "server-1",
+                state = refreshed
+            )
+        )
+        // Identity, confirmed-session and blocked-admission guards still hold for refreshed content.
+        assertFalse(usable(refreshed, readySession = session.copy(user = session.user.copy(id = "other-user"))))
+        assertFalse(usable(refreshed, phase = SharedAuthReadyPhase.Confirmed))
+        val identity = ServerSetupAdmissionIdentity("env", session.user.id, "server-1", "generation:1")
+        assertFalse(
+            usable(
+                refreshed,
+                admission = ServerSetupAdmissionState.Blocked(identity, setupProjection(blocksChat = true))
+            )
+        )
+    }
+
+    @Test
+    fun homeTapHeldDuringRestoreOpensOnceAllowedUnlessItWaitedTooLong() {
+        // Hands 6134cf15: a held tap opens when the gate allows it, within the restore deadline.
+        assertTrue(deferredHomeConversationOpenReplayable(0))
+        assertTrue(deferredHomeConversationOpenReplayable(build.raft.app.data.CachedRestoreConfirmDeadlineMs + 1_000))
+        assertTrue(deferredHomeConversationOpenReplayable(DeferredHomeConversationOpenMaxWaitMs))
+        assertFalse(deferredHomeConversationOpenReplayable(DeferredHomeConversationOpenMaxWaitMs + 1))
     }
 
     private fun setupProjection(blocksChat: Boolean) =
