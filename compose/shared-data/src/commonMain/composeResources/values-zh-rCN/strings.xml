@@ -3593,7 +3593,6 @@
     <string name="settings_computers_runtime_usage_reading">正在读取用量…</string>
     <string name="settings_computers_runtime_usage_read_failed">读不到用量。</string>
     <string name="settings_computers_runtime_usage_no_snapshot">暂无用量</string>
-    <string name="settings_computers_runtime_usage_antigravity_unavailable_by_terms">根据条款暂不支持查询。</string>
     <string name="settings_computers_runtime_usage_stale">已过时</string>
     <string name="settings_computers_runtime_usage_account_fallback">运行时账户</string>
     <string name="settings_computers_runtime_usage_parse_unavailable">无法显示用量</string>
