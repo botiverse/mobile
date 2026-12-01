@@ -1274,6 +1274,7 @@
     <string name="apps_detail_privacy_group_channel">频道列表</string>
     <string name="apps_detail_privacy_group_computer">电脑列表</string>
     <string name="apps_detail_privacy_group_agent_reminder_write">Agent 提醒（它可以设置）</string>
+    <string name="apps_detail_privacy_group_server_admins">服务器的所有者和管理员是谁</string>
     <string name="apps_add_dialog_card_usage_all">使用范围：全部 Agent（%1$s 建议的）</string>
     <string name="apps_add_dialog_card_usage_selected">使用范围：选定的 Agent（先都不开）</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s 添加后在详情里决定</string>
@@ -5383,6 +5384,7 @@
     <string name="thread_action_card_scope_group_channel">频道 · 只读</string>
     <string name="thread_action_card_scope_group_computer">计算机 · 只读</string>
     <string name="thread_action_card_scope_group_agent_reminder_write">Agent 提醒</string>
+    <string name="thread_action_card_scope_group_server_admins">所有者和管理员 · 只读</string>
     <string name="action_card_form_options_search">搜索</string>
     <string name="action_card_form_options_no_matches">没有与“%1$s”匹配的结果</string>
     <string name="action_card_form_channels_search">搜索频道</string>

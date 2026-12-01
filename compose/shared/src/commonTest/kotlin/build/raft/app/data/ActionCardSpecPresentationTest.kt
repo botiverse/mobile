@@ -188,7 +188,7 @@ class ActionCardSpecPresentationTest {
 
     @Test
     fun scopeGroupsHaveTheAppsOwnNames() {
-        for (group in listOf("server", "agent", "channel", "computer", "agent_reminder_write")) assertNotNull(actionCardScopeGroupLabel(group), group)
+        for (group in listOf("server", "agent", "channel", "computer", "agent_reminder_write", "server_admins")) assertNotNull(actionCardScopeGroupLabel(group), group)
         assertNull(actionCardScopeGroupLabel("billing"))
     }
 }

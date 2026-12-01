@@ -1275,6 +1275,7 @@
     <string name="apps_detail_privacy_group_channel">The channel list</string>
     <string name="apps_detail_privacy_group_computer">The computer list</string>
     <string name="apps_detail_privacy_group_agent_reminder_write">Agent reminders (it can set them)</string>
+    <string name="apps_detail_privacy_group_server_admins">Which people are the server’s owners and admins</string>
     <string name="apps_add_dialog_card_usage_all">Who can use it: All agents (%1$s suggests this)</string>
     <string name="apps_add_dialog_card_usage_selected">Who can use it: Selected agents (none at first)</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s: decide in its details after you add it</string>
@@ -5384,6 +5385,7 @@
     <string name="thread_action_card_scope_group_channel">Channel · read</string>
     <string name="thread_action_card_scope_group_computer">Computer · read</string>
     <string name="thread_action_card_scope_group_agent_reminder_write">Agent reminders</string>
+    <string name="thread_action_card_scope_group_server_admins">Owners and admins · read</string>
     <string name="action_card_form_options_search">Search</string>
     <string name="action_card_form_options_no_matches">Nothing matches “%1$s”</string>
     <string name="action_card_form_channels_search">Search channels</string>

@@ -1274,6 +1274,7 @@
     <string name="apps_detail_privacy_group_channel">チャンネルの一覧</string>
     <string name="apps_detail_privacy_group_computer">コンピューターの一覧</string>
     <string name="apps_detail_privacy_group_agent_reminder_write">エージェントのリマインダー（設定できます）</string>
+    <string name="apps_detail_privacy_group_server_admins">サーバーのオーナーと管理者が誰か</string>
     <string name="apps_add_dialog_card_usage_all">使用できるエージェント：すべてのエージェント（%1$s の推奨）</string>
     <string name="apps_add_dialog_card_usage_selected">使用できるエージェント：選択したエージェント（最初はすべてオフ）</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s：追加後にアプリの詳細で決めます</string>
@@ -5383,6 +5384,7 @@
     <string name="thread_action_card_scope_group_channel">チャンネル · 読み取り</string>
     <string name="thread_action_card_scope_group_computer">コンピューター · 読み取り</string>
     <string name="thread_action_card_scope_group_agent_reminder_write">エージェントのリマインダー</string>
+    <string name="thread_action_card_scope_group_server_admins">オーナーと管理者 · 読み取り</string>
     <string name="action_card_form_options_search">検索</string>
     <string name="action_card_form_options_no_matches">「%1$s」に一致する項目はありません</string>
     <string name="action_card_form_channels_search">チャンネルを検索</string>

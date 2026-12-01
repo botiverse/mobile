@@ -1274,6 +1274,7 @@
     <string name="apps_detail_privacy_group_channel">Список каналов</string>
     <string name="apps_detail_privacy_group_computer">Список компьютеров</string>
     <string name="apps_detail_privacy_group_agent_reminder_write">Напоминания агентов (может их создавать)</string>
+    <string name="apps_detail_privacy_group_server_admins">Кто является владельцами и администраторами сервера</string>
     <string name="apps_add_dialog_card_usage_all">Кто может пользоваться: все агенты (рекомендует %1$s)</string>
     <string name="apps_add_dialog_card_usage_selected">Кто может пользоваться: выбранные агенты (поначалу ни одного)</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s: решите в сведениях о приложении после добавления</string>
@@ -5153,6 +5154,7 @@
     <string name="thread_action_card_scope_group_channel">Канал · чтение</string>
     <string name="thread_action_card_scope_group_computer">Компьютер · чтение</string>
     <string name="thread_action_card_scope_group_agent_reminder_write">Напоминания агентов</string>
+    <string name="thread_action_card_scope_group_server_admins">Владельцы и администраторы · чтение</string>
     <string name="action_card_form_options_search">Поиск</string>
     <string name="action_card_form_options_no_matches">Ничего не найдено по запросу «%1$s»</string>
     <string name="action_card_form_channels_search">Поиск каналов</string>
