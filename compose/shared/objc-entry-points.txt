@@ -235,6 +235,9 @@ callable build.raft.app.data.RaftSharedKeyValueStoreBinding.*
 callable build.raft.app.data.RaftSharedKeyValueStoreBinding.Companion.*
 callable build.raft.app.data.RaftSharedKeyValueStoreProvider.*
 callable build.raft.app.data.RaftSharedKeyValueStoreProvider.Companion.*
+function build.raft.app.data.RaftStoreReviewCallback.onRequested
+function build.raft.app.data.RaftStoreReviewCallback.onSkipped
+callable build.raft.app.data.RaftStoreReviewCallback.Companion.*
 callable build.raft.app.data.RaftStoreReviewHost.*
 callable build.raft.app.data.RaftStoreReviewHost.Companion.*
 function build.raft.app.data.RaftStoreReviewRequester.requestReview
