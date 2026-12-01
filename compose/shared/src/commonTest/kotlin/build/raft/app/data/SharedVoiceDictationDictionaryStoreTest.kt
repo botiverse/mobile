@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.runTest
  * When the composer may learn a dictionary term and what confirming it sends (#wg-live:#47, web
  * slock #17802): flag on, auto-learn on and privacy mode off, or nothing is counted.
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class SharedVoiceDictationDictionaryStoreTest {
     private class MemoryPreferences : SharedPreferenceStore {
         val values = mutableMapOf<String, String>()
@@ -73,7 +74,8 @@ class SharedVoiceDictationDictionaryStoreTest {
             candidates = VoiceDictationDictionaryCandidateStore(prefs),
             featureFlags = SharedServerFeatureFlags(FlagsApi(flagOn)),
             currentUserId = userId,
-            scope = backgroundScope,
+            // Not backgroundScope: TestScope.advanceUntilIdle does not wait for background work.
+            scope = this,
             privacyAllowsLearning = { privacyOff },
             flagLookup = { it == ServerId("s1") && flagOn },
         )
