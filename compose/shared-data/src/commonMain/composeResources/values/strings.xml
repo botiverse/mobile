@@ -7801,12 +7801,14 @@
     <string name="agent_migration_batch_check_source_matches">On the computer the card names</string>
     <string name="agent_migration_batch_check_source_online">Current computer online</string>
     <string name="agent_migration_batch_check_target_disk">Room on the target disk</string>
+    <string name="agent_migration_batch_check_workers_running">Running Workers</string>
     <string name="agent_migration_batch_check_target_online">Target computer online</string>
     <string name="agent_migration_batch_check_workspace_size">Workspace size known</string>
     <string name="agent_migration_batch_check_line">%1$s · %2$s</string>
     <string name="agent_migration_batch_check_status_fail">failed</string>
     <string name="agent_migration_batch_check_status_pass">passed</string>
     <string name="agent_migration_batch_check_status_unknown">unknown</string>
+    <string name="agent_migration_batch_check_status_warn">warning</string>
     <string name="agent_migration_batch_checked_at">Checked %1$s</string>
     <string name="agent_migration_batch_confirming">Confirming…</string>
     <string name="agent_migration_batch_expired">This card expired, so it can’t be confirmed. Ask the agent for a new one.</string>

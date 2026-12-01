@@ -7799,12 +7799,14 @@
     <string name="agent_migration_batch_check_source_matches">На компьютере, указанном в карточке</string>
     <string name="agent_migration_batch_check_source_online">Текущий компьютер в сети</string>
     <string name="agent_migration_batch_check_target_disk">Место на целевом диске</string>
+    <string name="agent_migration_batch_check_workers_running">Запущенные Worker</string>
     <string name="agent_migration_batch_check_target_online">Целевой компьютер в сети</string>
     <string name="agent_migration_batch_check_workspace_size">Размер рабочего пространства известен</string>
     <string name="agent_migration_batch_check_line">%1$s · %2$s</string>
     <string name="agent_migration_batch_check_status_fail">не пройдено</string>
     <string name="agent_migration_batch_check_status_pass">пройдено</string>
     <string name="agent_migration_batch_check_status_unknown">неизвестно</string>
+    <string name="agent_migration_batch_check_status_warn">предупреждение</string>
     <string name="agent_migration_batch_checked_at">Проверено: %1$s</string>
     <string name="agent_migration_batch_confirming">Подтверждение…</string>
     <string name="agent_migration_batch_expired">Срок действия карточки истёк, её нельзя подтвердить. Попросите агента прислать новую.</string>

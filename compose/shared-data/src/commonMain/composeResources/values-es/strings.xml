@@ -7799,12 +7799,14 @@
     <string name="agent_migration_batch_check_source_matches">En la computadora que indica la tarjeta</string>
     <string name="agent_migration_batch_check_source_online">Computadora actual en línea</string>
     <string name="agent_migration_batch_check_target_disk">Espacio en el disco de destino</string>
+    <string name="agent_migration_batch_check_workers_running">Workers en ejecución</string>
     <string name="agent_migration_batch_check_target_online">Computadora de destino en línea</string>
     <string name="agent_migration_batch_check_workspace_size">Tamaño del espacio de trabajo conocido</string>
     <string name="agent_migration_batch_check_line">%1$s · %2$s</string>
     <string name="agent_migration_batch_check_status_fail">falló</string>
     <string name="agent_migration_batch_check_status_pass">correcto</string>
     <string name="agent_migration_batch_check_status_unknown">desconocido</string>
+    <string name="agent_migration_batch_check_status_warn">advertencia</string>
     <string name="agent_migration_batch_checked_at">Comprobado: %1$s</string>
     <string name="agent_migration_batch_confirming">Confirmando…</string>
     <string name="agent_migration_batch_expired">Esta tarjeta venció, así que ya no se puede confirmar. Pídele una nueva al agente.</string>
