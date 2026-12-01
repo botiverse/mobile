@@ -59,6 +59,7 @@ import build.raft.app.data.RuntimeQuotaWindowKind
 import build.raft.app.data.cardWindowKind
 import build.raft.app.data.isDefaultAccount
 import build.raft.app.data.isPlausibleUsageResetAt
+import build.raft.app.data.runtimeAccountUsageRequiresManualRefresh
 import build.raft.app.data.runtimePlanHeading
 import build.raft.app.data.unsupportedReasonLine
 import build.raft.app.data.usageBadge
@@ -545,6 +546,9 @@ internal class ComputerRuntimeUsageController(
     internal suspend fun autoCheck() {
         val next = read(force = false)
         if (next !is RuntimeAccountUsageLoad.Loaded) return
+        // Manual-only providers (Antigravity, slock #17717 / #17771): read the cached snapshot on
+        // open/foreground return, but never trigger automatic `stale_or_missing` refreshes.
+        if (runtimeAccountUsageRequiresManualRefresh(key.provider)) return
         if (checkState == ComputerRuntimeUsageCheckState.Checking || !computerRuntimeUsageCheckDue(next, nowMillis())) return
         val replacing = next.availableCollectedAt()
         val result = store.refresh(key, RuntimeAccountUsageRefreshReason.StaleOrMissing)
@@ -1007,7 +1011,7 @@ internal class ComputerRuntimeUsageController(
      * Check again wait.
      */
     fun readAfterSignIn() {
-        if (checkState == ComputerRuntimeUsageCheckState.Checking) return
+        if (runtimeAccountUsageRequiresManualRefresh(key.provider) || checkState == ComputerRuntimeUsageCheckState.Checking) return
         val replacing = load.availableCollectedAt()
         log("computer_runtime_usage_read_after_sign_in provider=${key.provider.wire}")
         startFollowUpReads(replacing = replacing, manual = false)
@@ -1151,9 +1155,7 @@ private fun ComputerRuntimeUsageChip(
     // gated by the server (slock #15445).
     val authBinding = auth?.let { ComputerRuntimeAuthBinding(it, runtimeName, computerName, agents, access?.auth?.openUrl ?: {}) }
     // A Computer that reads no usage for this runtime (`unsupported`, slock #14667): as a runtime with none.
-    // Antigravity keeps its controller on `unsupported` so its card/sheet can show the unavailable-under-terms
-    // notice (`botiverse/slock#17344`) while still hiding the health dot and Check again button.
-    val usageController = controller?.takeUnless { it.load.unsupportedRead && key?.provider != RuntimeAccountUsageProvider.Antigravity }
+    val usageController = controller?.takeUnless { it.load.unsupportedRead }
     // A runtime with neither usage nor a sign-in has no card.
     if (usageController == null && authBinding == null) {
         plain()
@@ -1477,7 +1479,7 @@ private fun ComputerRuntimeUsageSheet(
     runtimeCatalog: ServerRuntimeCatalog = BundledRuntimeCatalog,
     onOpenReadinessUrl: (String) -> Unit = {},
 ) {
-    // Signed out or unsupported: there is no usage to show, only the terms notice (Antigravity) and sign-in (web `showsUsage`).
+    // Signed out or unsupported: there is no usage to show, only the sign-in (web `showsUsage`).
     val signedOut = auth?.signedOut == true
     val unsupported = state.load.unsupportedRead
     val showsUsage = !signedOut && !unsupported
@@ -1532,6 +1534,7 @@ internal fun ComputerRuntimeUsageSheetSurface(
     timeContext: RaftTimeContext?,
     modifier: Modifier = Modifier,
     auth: ComputerRuntimeAuthCardState? = null,
+    onRefresh: () -> Unit = {},
     runtimeId: String? = null,
 ) {
     val signedOut = auth?.signedOut == true
@@ -1556,8 +1559,8 @@ internal fun ComputerRuntimeUsageSheetSurface(
                 inset = 0.dp,
                 showsUsage = showsUsage,
                 auth = auth,
-                onRefresh = {},
-                onRetryRead = {},
+                onRefresh = onRefresh,
+                onRetryRead = onRefresh,
                 onUseLimitReset = {},
                 onClaudeLimitReset = {},
                 onSignIn = {},
@@ -2059,21 +2062,6 @@ internal const val COMPUTER_RUNTIME_USAGE_REFRESH_TAG = "runtime-usage-refresh"
 internal const val COMPUTER_RUNTIME_USAGE_UPDATED_TAG = "runtime-usage-updated"
 internal const val COMPUTER_RUNTIME_USAGE_ACTIONS_TAG = "runtime-usage-actions"
 internal const val COMPUTER_RUNTIME_LIMIT_CALLOUT_TAG = "runtime-limit-callout"
-internal const val COMPUTER_RUNTIME_USAGE_UNAVAILABLE_TERMS_TAG = "runtime-usage-unavailable-terms"
-
-/**
- * Web `RuntimeUsageSurface` (`botiverse/slock#17344`): Antigravity usage lookup is disabled under
- * Antigravity's terms; when signed in (not [signedOut]) and the read returns `unsupported`, the
- * surface shows the terms notice instead of usage meters or a Check again button.
- */
-internal fun computerRuntimeUsageShowsAntigravityUnavailableByTerms(
-    provider: RuntimeAccountUsageProvider?,
-    signedOut: Boolean,
-    load: RuntimeAccountUsageLoad?,
-): Boolean =
-    provider == RuntimeAccountUsageProvider.Antigravity &&
-        !signedOut &&
-        load.unsupportedRead
 
 /** Web `runtimeUsagePercentUsed`: `round(usedRatio * 100)`. */
 internal fun runtimeUsagePercentUsed(usedRatio: Double): Int = kotlin.math.round(usedRatio * 100.0).toInt()
@@ -2325,7 +2313,6 @@ internal fun ComputerRuntimeAuthOnlyCard(
     runtimeCatalog: ServerRuntimeCatalog = BundledRuntimeCatalog,
     nowMillis: Long = 0L,
     onOpenReadinessUrl: (String) -> Unit = {},
-    showAntigravityUnavailableByTerms: Boolean = false,
 ) {
     ComputerRuntimeCardHeader(title = runtimeName, runtimeVersion = runtimeVersion, onClose = onClose, auth = auth, usageShowsAccount = false, authOnly = true)
     if (runtimeReadiness.holds() && runtimeId != null) {
@@ -2344,11 +2331,10 @@ internal fun ComputerRuntimeAuthOnlyCard(
         onSignIn = onSignIn,
         onSignOut = onSignOut,
         onSignOutProvider = onSignOutProvider,
-        showAntigravityUnavailableByTerms = showAntigravityUnavailableByTerms,
     )
 }
 
-/** Web `Surface` without usage: the terms notice (when applicable), stored providers, the sign-in action (full width), and who may see it. */
+/** Web `Surface` without usage: stored providers, the sign-in action (full width), and who may see it. */
 @Composable
 private fun ComputerRuntimeAuthOnlyBody(
     auth: ComputerRuntimeAuthCardState?,
@@ -2356,20 +2342,7 @@ private fun ComputerRuntimeAuthOnlyBody(
     onSignIn: () -> Unit,
     onSignOut: () -> Unit,
     onSignOutProvider: (RuntimeAuthSignedInProvider) -> Unit,
-    showAntigravityUnavailableByTerms: Boolean = false,
 ) {
-    if (showAntigravityUnavailableByTerms) {
-        RaftText(
-            stringResource(Res.string.settings_computers_runtime_usage_antigravity_unavailable_by_terms),
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = inset, vertical = 12.dp)
-                    .testTag(COMPUTER_RUNTIME_USAGE_UNAVAILABLE_TERMS_TAG),
-            style = RaftTheme.typography.footnote,
-            color = RaftTheme.colors.foreground,
-        )
-    }
     if (auth != null) {
         ComputerRuntimeAuthProviderRows(auth, onSignOutProvider)
         if (auth.hasActions) {
@@ -2378,7 +2351,7 @@ private fun ComputerRuntimeAuthOnlyBody(
             }
         }
     }
-    ComputerRuntimeUsagePrivateLine(inset, top = if (auth?.hasActions == true || showAntigravityUnavailableByTerms) 0.dp else 10.dp)
+    ComputerRuntimeUsagePrivateLine(inset, top = if (auth?.hasActions == true) 0.dp else 10.dp)
 }
 
 /**
@@ -2587,11 +2560,10 @@ internal fun ComputerRuntimeUsageCard(
     runtimeCatalog: ServerRuntimeCatalog = BundledRuntimeCatalog,
     onOpenReadinessUrl: (String) -> Unit = {},
 ) {
-    // Signed out or unsupported: there is no usage to show, only the terms notice (Antigravity) and sign-in (web `showsUsage`).
+    // Signed out or unsupported: there is no usage to show, only the sign-in (web `showsUsage`).
     val signedOut = auth?.signedOut == true
     val unsupported = state.load.unsupportedRead
     if (signedOut || unsupported) {
-        val provider = state.provider ?: RuntimeAccountUsageProvider.forRuntime(runtimeId)
         val noticeNowMillis = currentRaftTimeContext(timeContext)?.nowEpochMillis ?: defaultNowMillis()
         ComputerRuntimeAuthOnlyCard(
             runtimeName = authRuntimeName,
@@ -2606,7 +2578,6 @@ internal fun ComputerRuntimeUsageCard(
             runtimeCatalog = runtimeCatalog,
             nowMillis = noticeNowMillis,
             onOpenReadinessUrl = onOpenReadinessUrl,
-            showAntigravityUnavailableByTerms = computerRuntimeUsageShowsAntigravityUnavailableByTerms(provider, signedOut, state.load),
         )
         return
     }
@@ -2678,15 +2649,12 @@ private fun ComputerRuntimeUsageSurfaceContent(
         )
     }
     if (!showsUsage) {
-        val provider = state.provider ?: RuntimeAccountUsageProvider.forRuntime(runtimeId)
-        val signedOut = auth?.signedOut == true
         ComputerRuntimeAuthOnlyBody(
             auth = auth,
             inset = inset,
             onSignIn = onSignIn,
             onSignOut = onSignOut,
             onSignOutProvider = onSignOutProvider,
-            showAntigravityUnavailableByTerms = computerRuntimeUsageShowsAntigravityUnavailableByTerms(provider, signedOut, state.load),
         )
         return
     }

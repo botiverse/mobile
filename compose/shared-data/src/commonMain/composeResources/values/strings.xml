@@ -3593,7 +3593,6 @@
     <string name="settings_computers_runtime_usage_reading">Reading usage…</string>
     <string name="settings_computers_runtime_usage_read_failed">Couldn't read usage.</string>
     <string name="settings_computers_runtime_usage_no_snapshot">No usage yet</string>
-    <string name="settings_computers_runtime_usage_antigravity_unavailable_by_terms">Usage lookup is currently unavailable under Antigravity's terms.</string>
     <string name="settings_computers_runtime_usage_stale">Out of date</string>
     <string name="settings_computers_runtime_usage_account_fallback">Runtime account</string>
     <string name="settings_computers_runtime_usage_parse_unavailable">Usage unavailable</string>

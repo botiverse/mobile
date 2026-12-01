@@ -3592,7 +3592,6 @@
     <string name="settings_computers_runtime_usage_reading">使用量を読み込み中…</string>
     <string name="settings_computers_runtime_usage_read_failed">使用量を読み込めませんでした。</string>
     <string name="settings_computers_runtime_usage_no_snapshot">まだ使用量はありません</string>
-    <string name="settings_computers_runtime_usage_antigravity_unavailable_by_terms">利用規約により、現在使用量の照会はサポートされていません。</string>
     <string name="settings_computers_runtime_usage_stale">最新ではありません</string>
     <string name="settings_computers_runtime_usage_account_fallback">ランタイムアカウント</string>
     <string name="settings_computers_runtime_usage_parse_unavailable">使用量を表示できません</string>

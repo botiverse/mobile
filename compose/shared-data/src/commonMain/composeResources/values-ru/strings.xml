@@ -3589,7 +3589,6 @@
     <string name="settings_computers_runtime_usage_reading">Чтение использования…</string>
     <string name="settings_computers_runtime_usage_read_failed">Не удалось прочитать данные об использовании.</string>
     <string name="settings_computers_runtime_usage_no_snapshot">Использования пока нет</string>
-    <string name="settings_computers_runtime_usage_antigravity_unavailable_by_terms">Запрос данных об использовании временно недоступен согласно условиям Antigravity.</string>
     <string name="settings_computers_runtime_usage_stale">Устарело</string>
     <string name="settings_computers_runtime_usage_account_fallback">Аккаунт среды выполнения</string>
     <string name="settings_computers_runtime_usage_parse_unavailable">Данные недоступны</string>

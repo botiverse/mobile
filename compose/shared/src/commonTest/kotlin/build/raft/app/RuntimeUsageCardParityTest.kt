@@ -115,70 +115,63 @@ class RuntimeUsageCardParityTest {
         }
     }
 
-    // --- #17344: Antigravity usage unavailable under terms --------------------------------------
+    // --- #17717 / #17771: Manual-only Antigravity usage lookup ----------------------------------
 
     @Test
-    fun antigravityUnavailableByTermsMatchesWebConditionsAndHidesCheckButton() {
-        val unsupported = RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Unsupported)
-        val missing = RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Missing)
-        val failed = RuntimeAccountUsageLoad.Failed("network", retryable = true)
+    fun antigravityManualOnlyNeverAutoRefreshesAndRefreshesOnlyOnManualCheck() = runTest {
+        val scope = CoroutineScope(coroutineContext + Job())
+        val freshSnapshot =
+            """{"accepted":true,"state":"fresh","snapshot":{"protocolVersion":2,"provider":"antigravity","collectedAt":"2026-11-28T06:00:00.000Z","accounts":[{"accountKey":"acct-ag","health":"ok","windows":[{"id":"g","label":"Gemini Models","status":"ok","usedRatio":0.25}]}]}}"""
+        val api =
+            RuntimeLimitResetTest.FakeLimitResetApi(
+                usage = { ok("""{"state":"missing","snapshot":null}""") },
+                auth = { ok("""{"status":{"collectedAt":"2026-11-28T06:00:00.000Z","runtimes":{"antigravity":{"kind":"logged_in"}}},"availability":"ok","runtimes":["antigravity"],"canAct":true}""") },
+                refresh = { ok(freshSnapshot) },
+            )
+        val owner = RuntimeLimitResetTest.OWNER
+        val store = SharedRuntimeAccountUsageStore(RaftComputersApiClient(api), currentIdentity = { owner }, clock = { 0L })
+        val controller =
+            ComputerRuntimeUsageController(
+                key = RuntimeAccountUsageKey(owner, "s1", "m1", RuntimeAccountUsageProvider.Antigravity),
+                store = store,
+                scope = scope,
+                nowMillis = { 1_795_856_400_000L },
+            )
+        try {
+            // Opening, returning to foreground, and signing in never send stale_or_missing refreshes for Antigravity.
+            controller.onOpen()
+            advanceUntilIdle()
+            controller.onForegroundReturn()
+            advanceUntilIdle()
+            controller.readAfterSignIn()
+            advanceUntilIdle()
 
-        assertTrue(
-            computerRuntimeUsageShowsAntigravityUnavailableByTerms(
-                provider = RuntimeAccountUsageProvider.Antigravity,
-                signedOut = false,
-                load = unsupported,
+            assertEquals(0, api.calls.count { it.contains("/refresh") })
+            val sheetState = controller.sheetState(runtimeVersion = "1.0.0", nowMillis = 1_795_856_400_000L)
+            assertEquals(RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Missing), sheetState.load)
+            assertEquals(RuntimeAccountUsageProvider.Antigravity, sheetState.provider)
+            assertTrue(sheetState.checkDue)
+            assertTrue(computerRuntimeUsageShowsCheckButton(sheetState))
+
+            // Manual Check sends reason=manual and populates the snapshot.
+            controller.refreshNow()
+            advanceUntilIdle()
+            val refreshCalls = api.calls.filter { it.contains("/refresh") }
+            assertEquals(
+                listOf("""POST servers/s1/machines/m1/runtime-account-usage/antigravity/refresh {"reason":"manual"}"""),
+                refreshCalls,
             )
-        )
-        assertFalse(
-            computerRuntimeUsageShowsAntigravityUnavailableByTerms(
-                provider = RuntimeAccountUsageProvider.Antigravity,
-                signedOut = true,
-                load = unsupported,
-            )
-        )
-        assertFalse(
-            computerRuntimeUsageShowsAntigravityUnavailableByTerms(
-                provider = RuntimeAccountUsageProvider.Antigravity,
-                signedOut = false,
-                load = missing,
-            )
-        )
-        assertFalse(
-            computerRuntimeUsageShowsAntigravityUnavailableByTerms(
-                provider = RuntimeAccountUsageProvider.Antigravity,
-                signedOut = false,
-                load = failed,
-            )
-        )
-        assertFalse(
-            computerRuntimeUsageShowsAntigravityUnavailableByTerms(
-                provider = RuntimeAccountUsageProvider.Codex,
-                signedOut = false,
-                load = unsupported,
-            )
-        )
-        assertFalse(
-            computerRuntimeUsageShowsAntigravityUnavailableByTerms(
-                provider = null,
-                signedOut = false,
-                load = unsupported,
-            )
-        )
-        assertFalse(
-            computerRuntimeUsageShowsCheckButton(
-                ComputerRuntimeUsageSheetState(
-                    load = unsupported,
-                    loading = false,
-                    checkDue = true,
-                    provider = RuntimeAccountUsageProvider.Antigravity,
-                )
-            )
-        )
+            val available = shown(controller)
+            assertEquals("2026-11-28T06:00:00.000Z", available.snapshot.collectedAt)
+            assertEquals(ComputerRuntimeUsageCheckState.Idle, controller.checkState)
+        } finally {
+            controller.cancel()
+            scope.cancel()
+        }
     }
 
     @Test
-    fun antigravityUnsupportedOpenSendsNoRefreshAndPopulatesProvider() = runTest {
+    fun antigravityUnsupportedOpenSendsNoRefreshAndHidesCheckButton() = runTest {
         val scope = CoroutineScope(coroutineContext + Job())
         val api =
             RuntimeLimitResetTest.FakeLimitResetApi(

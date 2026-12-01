@@ -63,10 +63,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Robolectric Compose UI tests for 1.32.0 Web/Backend parity polish items:
- * - `botiverse/slock#17344`: Antigravity usage card/sheet renders the unavailable-under-terms notice
- *   with no Check again button when signed in and `state == unsupported` (hidden when signed out or
- *   for other providers).
+ * Robolectric Compose UI tests for Web/Backend parity polish items:
+ * - `botiverse/slock#17717` / `#17771`: Antigravity usage card/sheet restores manual-only lookup
+ *   ("No usage yet" + Check again button when signed in with `state == missing`, no terms notice
+ *   and no Check again when signed out or `unsupported`).
  * - `botiverse/slock#17336`: Settings › Account App Logins renders card-specific row and revoke
  *   confirmation copy for `kind = "card"` while preserving sign-in copy for `kind = "sign_in"`.
  * - `#proj-runtime:#124`: Read-only agent profile rows render the Provider row for `runtime = "pi-sdk"`.
@@ -101,11 +101,19 @@ class WebParityPolish132UiTest {
         StringDesc.localeType = previousLocale
     }
 
-    // --- #17344: Antigravity usage unavailable under terms --------------------------------------
+    // --- #17717 / #17771: Manual-only Antigravity usage lookup ----------------------------------
 
     @Test
-    fun antigravityUnsupportedCardAndSheetShowTermsNoticeWithoutCheckAgainWhenSignedIn() =
+    fun antigravityCardShowsManualCheckWhenMissingAndHidesCheckWhenSignedOutOrUnsupported() =
         runRobolectricComposeUiTest {
+            val missingState =
+                ComputerRuntimeUsageSheetState(
+                    load = RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Missing),
+                    loading = false,
+                    checkDue = true,
+                    runtimeVersion = "1.0.0",
+                    provider = RuntimeAccountUsageProvider.Antigravity,
+                )
             val unsupportedState =
                 ComputerRuntimeUsageSheetState(
                     load = RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Unsupported),
@@ -127,32 +135,29 @@ class WebParityPolish132UiTest {
                     status = mapOf(RuntimeAuthRuntime.Antigravity to RuntimeAuthStatus.LoggedOut()),
                 )
             var signedOut by mutableStateOf(false)
-            var provider by mutableStateOf(RuntimeAccountUsageProvider.Antigravity)
+            var unsupported by mutableStateOf(false)
+            var refreshClicks = 0
 
             setContent {
                 CompositionLocalProvider(LocalRaftTimeContextProvider provides RaftTimeContextProvider(fixedTimeContext)) {
                     RaftTheme(appearance = RaftAppearance.Light) {
                         RaftComputersTheme {
                             val auth =
-                                if (provider == RuntimeAccountUsageProvider.Antigravity) {
-                                    ComputerRuntimeAuthCardState(
-                                        raftRuntimeId = "antigravity",
-                                        runtime = RuntimeAuthRuntime.Antigravity,
-                                        view = if (signedOut) signedOutView else signedInView,
-                                    )
-                                } else {
-                                    null
-                                }
+                                ComputerRuntimeAuthCardState(
+                                    raftRuntimeId = "antigravity",
+                                    runtime = RuntimeAuthRuntime.Antigravity,
+                                    view = if (signedOut) signedOutView else signedInView,
+                                )
                             Column(Modifier.fillMaxSize()) {
                                 ComputerRuntimeUsageCard(
-                                    runtimeLabel = if (provider == RuntimeAccountUsageProvider.Antigravity) "Antigravity" else "Codex CLI",
-                                    state = unsupportedState.copy(provider = provider),
+                                    runtimeLabel = "Antigravity",
+                                    state = if (unsupported) unsupportedState else missingState,
                                     timeContext = fixedTimeContext,
-                                    onRefresh = {},
+                                    onRefresh = { refreshClicks += 1 },
                                     onClose = {},
                                     auth = auth,
-                                    authRuntimeName = if (provider == RuntimeAccountUsageProvider.Antigravity) "Antigravity" else "Codex CLI",
-                                    runtimeId = provider.wire,
+                                    authRuntimeName = "Antigravity",
+                                    runtimeId = "antigravity",
                                 )
                             }
                         }
@@ -161,30 +166,30 @@ class WebParityPolish132UiTest {
             }
             waitForIdle()
 
-            // Signed in + Antigravity + unsupported -> terms notice, no Check again, no "No usage yet".
-            onNodeWithTag(COMPUTER_RUNTIME_USAGE_UNAVAILABLE_TERMS_TAG).assertIsDisplayed()
-            onNodeWithText("Usage lookup is currently unavailable under Antigravity's terms.").assertIsDisplayed()
-            onAllNodesWithTag(COMPUTER_RUNTIME_USAGE_REFRESH_TAG).assertCountEquals(0)
-            onAllNodesWithText("No usage yet").assertCountEquals(0)
+            // Signed in + Antigravity + missing -> "No usage yet" + manual Check again button.
+            onNodeWithText("No usage yet").assertIsDisplayed()
+            onNodeWithTag(COMPUTER_RUNTIME_USAGE_REFRESH_TAG).assertIsDisplayed().performClick()
+            waitForIdle()
+            kotlin.test.assertEquals(1, refreshClicks)
 
-            // Signed out + Antigravity + unsupported -> Sign in shown, no terms notice.
+            // Signed out + Antigravity -> Sign in shown, no Check again button.
             signedOut = true
             waitForIdle()
-            onAllNodesWithTag(COMPUTER_RUNTIME_USAGE_UNAVAILABLE_TERMS_TAG).assertCountEquals(0)
             onNodeWithTag(COMPUTER_RUNTIME_AUTH_SIGN_IN_TAG).assertIsDisplayed()
             onAllNodesWithTag(COMPUTER_RUNTIME_USAGE_REFRESH_TAG).assertCountEquals(0)
 
-            // Other provider + unsupported -> no Antigravity terms notice, no Check again.
+            // Signed in + Antigravity + unsupported -> auth-only card, no Check again, no old terms notice.
             signedOut = false
-            provider = RuntimeAccountUsageProvider.Codex
+            unsupported = true
             waitForIdle()
-            onAllNodesWithTag(COMPUTER_RUNTIME_USAGE_UNAVAILABLE_TERMS_TAG).assertCountEquals(0)
             onAllNodesWithTag(COMPUTER_RUNTIME_USAGE_REFRESH_TAG).assertCountEquals(0)
+            onAllNodesWithText("Usage lookup is currently unavailable under Antigravity's terms.").assertCountEquals(0)
         }
 
     @Test
-    fun antigravityUnsupportedSheetSurfaceShowsTermsNoticeWithoutCheckAgain() =
+    fun antigravityMissingSheetSurfaceShowsManualCheckButton() =
         runRobolectricComposeUiTest {
+            var refreshClicks = 0
             setContent {
                 CompositionLocalProvider(LocalRaftTimeContextProvider provides RaftTimeContextProvider(fixedTimeContext)) {
                     RaftTheme(appearance = RaftAppearance.Light) {
@@ -193,12 +198,13 @@ class WebParityPolish132UiTest {
                                 runtimeLabel = "Antigravity",
                                 state =
                                     ComputerRuntimeUsageSheetState(
-                                        load = RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Unsupported),
+                                        load = RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Missing),
                                         loading = false,
-                                        checkDue = false,
+                                        checkDue = true,
                                         provider = RuntimeAccountUsageProvider.Antigravity,
                                     ),
                                 timeContext = fixedTimeContext,
+                                onRefresh = { refreshClicks += 1 },
                                 runtimeId = "antigravity",
                             )
                         }
@@ -207,9 +213,10 @@ class WebParityPolish132UiTest {
             }
             waitForIdle()
 
-            onNodeWithTag(COMPUTER_RUNTIME_USAGE_UNAVAILABLE_TERMS_TAG).assertIsDisplayed()
-            onNodeWithText("Usage lookup is currently unavailable under Antigravity's terms.").assertIsDisplayed()
-            onAllNodesWithTag(COMPUTER_RUNTIME_USAGE_REFRESH_TAG).assertCountEquals(0)
+            onNodeWithText("No usage yet").assertIsDisplayed()
+            onNodeWithTag(COMPUTER_RUNTIME_USAGE_REFRESH_TAG).assertIsDisplayed().performClick()
+            waitForIdle()
+            kotlin.test.assertEquals(1, refreshClicks)
         }
 
     // --- #17336: App Logins kind: "card" copy ---------------------------------------------------

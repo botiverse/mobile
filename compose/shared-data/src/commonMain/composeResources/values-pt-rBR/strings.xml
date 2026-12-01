@@ -3589,7 +3589,6 @@
     <string name="settings_computers_runtime_usage_reading">Lendo o uso…</string>
     <string name="settings_computers_runtime_usage_read_failed">Não foi possível ler o uso.</string>
     <string name="settings_computers_runtime_usage_no_snapshot">Ainda sem uso</string>
-    <string name="settings_computers_runtime_usage_antigravity_unavailable_by_terms">A consulta de uso não está disponível no momento segundo os termos do Antigravity.</string>
     <string name="settings_computers_runtime_usage_stale">Desatualizado</string>
     <string name="settings_computers_runtime_usage_account_fallback">Conta do runtime</string>
     <string name="settings_computers_runtime_usage_parse_unavailable">Uso indisponível</string>
