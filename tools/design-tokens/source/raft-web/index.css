@@ -625,12 +625,18 @@
    below xl even when their full-width row happens to clear that bare geometric
    minimum (iPad mini is 744px wide in portrait). Keep browser resize CSS-only:
    crossing either boundary does not run a React resize listener or disturb
-   timeline anchoring. */
+   timeline anchoring.
+   `overflow: clip`, not hidden: a hidden box is still a scroll container, so
+   a focus() or scrollIntoView() of anything past the row's edge (a column
+   laid out past it for a frame as the row changes, a box kept out of sight)
+   scrolled the whole row sideways, and nothing scrolled it back (a narrow
+   window's workspace shifted 500px left, the right side blank). The row has
+   no scroll of its own on either axis: its columns scroll inside. */
 .thread-layout-container {
   container-type: inline-size;
   container-name: thread-layout;
   min-width: 0;
-  overflow: hidden;
+  overflow: clip;
 }
 
 .thread-side-column-resizer {
@@ -1517,6 +1523,22 @@
 [data-slot="tooltip-portal"],
 [data-slot="tooltip-portal"] > * {
   pointer-events: none;
+}
+
+/* While something is dragged (raft-ui's DragLift sets data-dragging on the
+   root: a tab, an object picked up from a message, a side section), no
+   message's hover toolbar and no tooltip shows under the hand: the row the
+   object came from still has the pointer over it, and the hand crosses other
+   rows and their toolbars on its way to the panes (#proj-workspace:#486).
+   Pointer-free too, so nothing new opens; all back on the drop or Escape,
+   when DragLift takes the attribute off. Unlayered, so the toolbar's own
+   opacity and pointer-events utilities don't win. */
+:root[data-dragging] [data-slot="message-item-toolbar"] {
+  opacity: 0;
+  pointer-events: none;
+}
+:root[data-dragging] [data-slot="tooltip-portal"] {
+  display: none;
 }
 
 /* Keep both columns in flow at their ordinary widths. Only the thread
