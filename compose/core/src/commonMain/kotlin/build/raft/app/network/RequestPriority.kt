@@ -68,9 +68,10 @@ const val RAFT_RECONNECT_BURST_MAX_BACKGROUND_IN_FLIGHT: Int = 4
  * OkHttp Dispatcher / NSURLSession per priority), not here.
  *
  * One exception (#proj-mobile:#504): for a short window after [limitBackgroundFor] (the network came
- * back, a dropped socket reconnected), at most that many Background requests are in flight; the
- * rest wait their turn. Foreground and Visible requests never wait. Time spent waiting does not
- * count against a request's own timeout.
+ * back, a dropped socket reconnected), at most that many Background reads are in flight; the rest
+ * wait their turn. Foreground and Visible requests never wait, nor does a Background write
+ * (`burstCapped = false`: telemetry, read receipts and uploads are not the catch-up burst). Time
+ * spent waiting does not count against a request's own timeout.
  */
 class RaftRequestScheduler(
     private val requestTimeoutMillis: Long = 30_000,
@@ -122,20 +123,25 @@ class RaftRequestScheduler(
          * itself fails.
          */
         timeoutMillis: Long? = null,
+        /** False for writes: a Background write is never held by the reconnect burst cap. */
+        burstCapped: Boolean = true,
         block: suspend () -> T
     ): T {
         // Fail fast before logging or running any undispatched preamble of [block] if the caller
         // is already cancelled (e.g. an outer withTimeout expired).
         currentCoroutineContext().ensureActive()
         val listener = currentCoroutineContext()[RaftRequestQueueListener]
-        val queuedMs = if (priority == RaftRequestPriority.Background) admitBackground(listener) else 0L
-        listener?.onSent?.invoke()
+        val holdsSlot = priority == RaftRequestPriority.Background && burstCapped
+        // Takes a slot only once admitted; a cancellation while queued takes none.
+        val queuedMs = if (holdsSlot) admitBackground(listener) else 0L
         val startedAt = TimeSource.Monotonic.markNow()
-        logStart(priority, key, reason, queuedMs = queuedMs)
+        // From here the slot is held: anything that throws, even the listener or the log, releases it.
         try {
+            listener?.onSent?.invoke()
+            logStart(priority, key, reason, queuedMs = queuedMs)
             return runWithTimeout(priority, key, reason, timeoutMillis, block)
         } finally {
-            if (priority == RaftRequestPriority.Background) {
+            if (holdsSlot) {
                 backgroundAdmission.update { it.copy(inFlight = it.inFlight - 1, version = it.version + 1) }
             }
             logFinish(

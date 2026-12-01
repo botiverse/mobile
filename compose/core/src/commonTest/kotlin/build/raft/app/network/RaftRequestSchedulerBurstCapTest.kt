@@ -2,6 +2,8 @@ package build.raft.app.network
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -126,6 +128,84 @@ class RaftRequestSchedulerBurstCapTest {
         second.await()
         assertEquals(listOf("queued", "sent", "running"), events)
         assertTrue(scheduler.backgroundInFlight == 0)
+    }
+
+    @Test
+    fun aRequestCancelledWhileQueuedTakesNoSlotAndTheNextOneGoesOut() = runTest {
+        val scheduler = scheduler()
+        val hold = CompletableDeferred<Unit>()
+        scheduler.limitBackgroundFor(durationMillis = 15_000L, maxInFlight = 1)
+        val first = async { scheduler.run(RaftRequestPriority.Background, key = "a") { hold.await() } }
+        runCurrent()
+        var cancelledRan = false
+        val cancelled = async { scheduler.run(RaftRequestPriority.Background, key = "b") { cancelledRan = true } }
+        var thirdRan = false
+        val third = async { scheduler.run(RaftRequestPriority.Background, key = "c") { thirdRan = true } }
+        runCurrent()
+        assertEquals(1, scheduler.backgroundInFlight)
+
+        // The page that asked goes away while its read waits for a slot.
+        cancelled.cancel()
+        runCurrent()
+        assertEquals(1, scheduler.backgroundInFlight, "a cancelled wait never took a slot")
+        assertFalse(cancelledRan)
+
+        hold.complete(Unit)
+        first.await()
+        third.await()
+        assertTrue(thirdRan, "the freed slot went to the next waiter, not to the cancelled one")
+        assertEquals(0, scheduler.backgroundInFlight)
+    }
+
+    @Test
+    fun aSlotIsReleasedWhenTheRequestOrItsListenerThrows() = runTest {
+        val scheduler = scheduler()
+        scheduler.limitBackgroundFor(durationMillis = 15_000L, maxInFlight = 1)
+
+        assertFailsWith<IllegalStateException> {
+            scheduler.run(RaftRequestPriority.Background, key = "boom") { error("transport") }
+        }
+        assertEquals(0, scheduler.backgroundInFlight)
+
+        // Review of #6296: onSent / logStart ran outside the try, so a throw there kept the slot.
+        assertFailsWith<IllegalStateException> {
+            withContext(RaftRequestQueueListener(onQueued = {}, onSent = { error("listener") })) {
+                scheduler.run(RaftRequestPriority.Background, key = "listener") { "unreached" }
+            }
+        }
+        assertEquals(0, scheduler.backgroundInFlight)
+        val throwingLog = RaftRequestScheduler(logger = { error("log") }, nowMillis = { testScheduler.currentTime })
+        assertFailsWith<IllegalStateException> { throwingLog.run(RaftRequestPriority.Background, key = "log") { "unreached" } }
+        assertEquals(0, throwingLog.backgroundInFlight)
+
+        // With the cap at one, a leaked slot would hold this read until the window ends.
+        var ran = false
+        scheduler.run(RaftRequestPriority.Background, key = "after") { ran = true }
+        assertTrue(ran)
+        assertEquals(0L, testScheduler.currentTime, "it went out at once")
+    }
+
+    @Test
+    fun aBackgroundWriteIsNeverHeldByTheCap() = runTest {
+        val scheduler = scheduler()
+        val hold = CompletableDeferred<Unit>()
+        scheduler.limitBackgroundFor(durationMillis = 15_000L, maxInFlight = 1)
+        val read = async { scheduler.run(RaftRequestPriority.Background, key = "channels/inbox") { hold.await() } }
+        runCurrent()
+
+        var telemetrySent = false
+        val telemetry =
+            async {
+                scheduler.run(RaftRequestPriority.Background, key = "product-events", reason = "POST", burstCapped = false) {
+                    telemetrySent = true
+                }
+            }
+        runCurrent()
+        assertTrue(telemetrySent, "telemetry and receipts are not the catch-up burst")
+        assertEquals(1, scheduler.backgroundInFlight, "and it does not use a read's slot")
+        telemetry.await()
+        hold.complete(Unit)
+        read.await()
     }
 
     private fun TestScope.scheduler() = RaftRequestScheduler(nowMillis = { testScheduler.currentTime })

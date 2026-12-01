@@ -10,6 +10,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import build.raft.app.network.RaftRequestPriority
 import build.raft.app.network.RaftRequestQueueListener
 
 /**
@@ -19,14 +20,17 @@ import build.raft.app.network.RaftRequestQueueListener
  *
  * A GET whose [Key] matches one that started at most [joinWindowMillis] ago and has not answered yet
  * waits for that request's answer instead of sending its own. The priority is not part of the key:
- * a Foreground ask joins a Visible request already on the wire (the shared scheduler has no priority
- * gate, so a request never queues and there is nothing left to raise once it is sent).
+ * a Foreground ask joins a Visible or Background request already on the wire (once sent there is
+ * nothing left to raise).
  *
  * The window is short on purpose: an ask is usually made because something changed, and a request sent
  * well before that change may answer without it. Only requests started together are shared.
  *
- * A GET still waiting for a Background slot (the scheduler's reconnect burst cap, #proj-mobile:#504)
- * has not been sent: any identical ask joins it, and its window starts when it leaves for the wire.
+ * The one place priority matters is the scheduler's reconnect burst cap (#proj-mobile:#504): a
+ * Background GET may wait for a slot before it is sent. Such a GET is joined only by another
+ * Background ask (any time while queued; its window starts when it leaves for the wire). A
+ * Foreground or Visible ask never joins a Background GET that has not been sent: it sends its own,
+ * which later asks join, so opening a conversation after a reconnect never waits behind the cap.
  *
  * Write barrier: a write (any non-GET) of the same account on the same environment, started or
  * finished after a GET was sent, closes that GET to joiners. A read acked mid-flight followed by a
@@ -57,11 +61,14 @@ import build.raft.app.network.RaftRequestQueueListener
         val writeScope: WriteScope get() = WriteScope(baseUrl, sessionUserId)
     }
 
-    private class Flight(var startedAtMillis: Long, val writeSequence: Long) {
+    private class Flight(var startedAtMillis: Long, val writeSequence: Long, val priority: RaftRequestPriority) {
         val answer = CompletableDeferred<HomeNetworkResponse>()
         /** Waiting in the scheduler's Background queue: not sent yet, so any identical ask may join. */
         var queued: Boolean = false
         var sentNoted: Boolean = false
+
+        /** A Background GET the scheduler has not let out yet (queued, or not yet admitted). */
+        val unsentBackground: Boolean get() = priority == RaftRequestPriority.Background && !sentNoted
     }
 
     /** The sender went away before an answer; a waiter sends the request itself. */
@@ -108,7 +115,12 @@ import build.raft.app.network.RaftRequestQueueListener
     var joined: Long = 0L
         private set
 
-    suspend fun run(key: Key, send: suspend () -> HomeNetworkResponse): HomeNetworkResponse {
+    /** Runs [send] for [key], asked at [priority] (the caller's). */
+    suspend fun run(
+        key: Key,
+        priority: RaftRequestPriority = RaftRequestPriority.Visible,
+        send: suspend () -> HomeNetworkResponse,
+    ): HomeNetworkResponse {
         while (true) {
             val now = nowMillis()
             var mine: Flight? = null
@@ -119,13 +131,15 @@ import build.raft.app.network.RaftRequestQueueListener
                     if (
                         existing != null &&
                         !existing.answer.isCompleted &&
+                        (priority == RaftRequestPriority.Background || !existing.unsentBackground) &&
                         (existing.queued || now - existing.startedAtMillis <= joinWindowMillis) &&
                         existing.writeSequence == writeSequence
                     ) {
                         joined += 1
                         existing
                     } else {
-                        Flight(now, writeSequence).also { flight ->
+                        // May replace an unsent Background [existing]; it still answers its own waiters.
+                        Flight(now, writeSequence, priority).also { flight ->
                             flights[key] = flight
                             mine = flight
                             sent += 1

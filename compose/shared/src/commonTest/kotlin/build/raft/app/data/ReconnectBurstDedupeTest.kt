@@ -18,9 +18,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 /**
- * #proj-mobile:#504: during the reconnect burst cap, an identical read asked while the first one is
- * still waiting for a Background slot joins it (nothing was sent yet, so its answer is as new as the
- * later ask). Once sent, the ordinary 500 ms join window applies from the moment it left.
+ * #proj-mobile:#504: during the reconnect burst cap, an identical Background read asked while the
+ * first one is still waiting for a Background slot joins it (nothing was sent yet, so its answer is
+ * as new as the later ask). A Foreground or Visible ask sends its own. Once sent, the ordinary 500 ms
+ * join window applies from the moment it left.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReconnectBurstDedupeTest {
@@ -77,7 +78,45 @@ class ReconnectBurstDedupeTest {
         assertEquals(listOf(RaftRequestPriority.Visible), executor.priorities)
     }
 
-    private fun TestScope.client(executor: RaftHttpExecutor, scheduler: RaftRequestScheduler): SharedRaftNetworkClient =
+    @Test
+    fun aForegroundOrVisibleReadNeverJoinsAQueuedBackgroundRead() = runTest {
+        // Review of #6296: opening a conversation after a reconnect joined the catch-up's identical
+        // read still waiting for a Background slot, and waited 15 s+ for it.
+        val executor = HeldExecutor()
+        val scheduler = RaftRequestScheduler(nowMillis = { testScheduler.currentTime })
+        val dedupe = RaftInFlightGetDedupe(nowMillis = { testScheduler.currentTime })
+        val client = client(executor, scheduler, dedupe)
+        scheduler.limitBackgroundFor(durationMillis = 15_000L, maxInFlight = 1)
+
+        val holder = async { client.request(DataRequestPriority.Background, "channels/c1/threads") }
+        runCurrent()
+        val catchUp = async { client.request(DataRequestPriority.Background, "channels/c2/messages") }
+        runCurrent()
+        assertEquals(0, executor.calls("channels/c2/messages"), "the catch-up read is queued")
+
+        val open = async { client.request(DataRequestPriority.Foreground, "channels/c2/messages") }
+        runCurrent()
+        assertEquals(1, executor.calls("channels/c2/messages"), "the conversation's own read went out at once")
+        val visible = async { client.request(DataRequestPriority.Visible, "channels/c2/messages") }
+        runCurrent()
+        assertEquals(1, executor.calls("channels/c2/messages"), "a later Visible ask joins the Foreground one on the wire")
+        assertEquals(RaftRequestPriority.Foreground, executor.priorityOf("channels/c2/messages"))
+
+        // A later Background ask takes the read already on the wire too.
+        val secondCatchUp = async { client.request(DataRequestPriority.Background, "channels/c2/messages") }
+        runCurrent()
+        assertEquals(2L, dedupe.joined, "the Visible ask and the second catch-up joined the Foreground read")
+
+        executor.release.complete(Unit)
+        listOf(holder, catchUp, open, visible, secondCatchUp).awaitAll()
+        assertEquals(2, executor.calls("channels/c2/messages"), "the queued catch-up still answers its own caller")
+    }
+
+    private fun TestScope.client(
+        executor: RaftHttpExecutor,
+        scheduler: RaftRequestScheduler,
+        dedupe: RaftInFlightGetDedupe = RaftInFlightGetDedupe(nowMillis = { testScheduler.currentTime }),
+    ): SharedRaftNetworkClient =
         SharedRaftNetworkClient(
             sessionStore =
                 InMemoryRaftAuthSessionStore(
@@ -92,7 +131,7 @@ class ReconnectBurstDedupeTest {
             baseUrlProvider = { "https://api.raft.build/api" },
             requestScheduler = scheduler,
             executor = executor,
-            inFlightGets = RaftInFlightGetDedupe(nowMillis = { testScheduler.currentTime }),
+            inFlightGets = dedupe,
         )
 
     private class HeldExecutor : RaftHttpExecutor {
@@ -101,6 +140,9 @@ class ReconnectBurstDedupeTest {
         val release = CompletableDeferred<Unit>()
 
         fun calls(path: String): Int = urls.count { it.substringBefore('?').endsWith("/$path") }
+
+        fun priorityOf(path: String): RaftRequestPriority =
+            priorities[urls.indexOfFirst { it.substringBefore('?').endsWith("/$path") }]
 
         override suspend fun execute(
             priority: RaftRequestPriority,

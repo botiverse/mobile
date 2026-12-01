@@ -320,7 +320,7 @@ import kotlin.time.TimeSource
                 sessionUserId = session?.user?.id,
                 sessionServerId = if (includeServerId) session?.currentServerId else null,
             )
-        return inFlightGets.run(key, send)
+        return inFlightGets.run(key, priority.toNetworkPriority(), send)
     }
 
     private suspend fun sendRequest(
@@ -364,6 +364,8 @@ import kotlin.time.TimeSource
                 key = path,
                 reason = method.uppercase(),
                 timeoutMillis = totalTimeoutMillis,
+                // #proj-mobile:#504: the reconnect burst cap holds Background reads only.
+                burstCapped = method.equals("GET", ignoreCase = true),
             ) scheduled@{
                 if (!expectedAuthority.matchesCurrentEnvironment(currentBaseUrl())) {
                     return@scheduled routeEnvironmentChangedResponse()
@@ -485,7 +487,8 @@ import kotlin.time.TimeSource
             requestScheduler.run(
                 priority = priority.toNetworkPriority(),
                 key = diagnosticPath,
-                reason = "raw:${method.uppercase()}"
+                reason = "raw:${method.uppercase()}",
+                burstCapped = method.equals("GET", ignoreCase = true),
             ) {
                 val response =
                     executor.execute(
@@ -1072,6 +1075,7 @@ import kotlin.time.TimeSource
                 key = key,
                 reason = "PUT",
                 timeoutMillis = schedulerTimeoutMillis,
+                burstCapped = false,
             ) {
                 if (!expectedAuthority.isCurrentForPresignedPut()) {
                     return@run routeEnvironmentChangedResponse()
@@ -1413,7 +1417,8 @@ import kotlin.time.TimeSource
                 priority = priority.toNetworkPriority(),
                 key = key,
                 reason = "multipart",
-                timeoutMillis = schedulerTimeoutMillis
+                timeoutMillis = schedulerTimeoutMillis,
+                burstCapped = false,
             ) scheduled@{
                 if (!expectedAuthority.matchesCurrentEnvironment(currentBaseUrl())) {
                     return@scheduled routeEnvironmentChangedResponse()
