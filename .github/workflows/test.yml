@@ -1522,7 +1522,8 @@ jobs:
           (
             first_seen=""
             while sleep 30; do
-              pid=$(pgrep -x test.kexe | head -n 1)
+              # `|| true`: the step shell runs with -e -o pipefail, so an empty pgrep would end the watchdog.
+              pid=$(pgrep -f 'test\.kexe' | head -n 1 || true)
               if [ -z "$pid" ]; then first_seen=""; continue; fi
               [ -n "$first_seen" ] || first_seen=$SECONDS
               if [ $((SECONDS - first_seen)) -ge 900 ]; then
