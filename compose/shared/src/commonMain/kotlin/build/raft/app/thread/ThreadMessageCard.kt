@@ -1214,7 +1214,16 @@ private fun ThreadMessageCardContent(
     // The body always renders in full; a long one is clipped visually by RaftLongMessageCollapsibleBody.
     val renderedBody = translation?.displayBody ?: message.body
     val bodyForRender = renderedBody
-    val onOpenMarkdownUrl = rawOnOpenMarkdownUrl
+    // #498: whatever inside the row opens a URL (a link, an App link chip or card, an action
+    // card's button, a forwarded bundle's source, a quoted message) claims the tap, so the row's
+    // own tap never also opens the thread, whether or not that child consumed the pointer.
+    val onOpenMarkdownUrl: (String) -> Unit =
+        remember(rawOnOpenMarkdownUrl, tapMovementGate) {
+            { url: String ->
+                tapMovementGate.rejectChildAction("url")
+                rawOnOpenMarkdownUrl(url)
+            }
+        }
     val showSavedBadge =
         shouldShowThreadMessageSavedBadge(
             showSaveAction = showSaveAction,
@@ -1369,6 +1378,9 @@ private fun ThreadMessageCardContent(
     // web ArtifactCardMenu (#16110): live Artifact cards in this row own right-clicks over their
     // bounds, while touch long-press on a card forwards to this row's message menu.
     val childContextMenus = remember(message.id) { ThreadMessageChildContextMenus() }
+    // #498: every control inside this row registers here; the row's tap opens the thread only
+    // where none is (ThreadMessageInlineControls).
+    val inlineControls = remember(message.id) { ThreadMessageInlineControls() }
     val artifactChildLongPressHandler =
         remember(message.id, longPressGestureOwner) {
             ThreadMessageChildLongPressHandler { source, position ->
@@ -1403,6 +1415,7 @@ private fun ThreadMessageCardContent(
                 .raftPointerHoverPosition(enabled = hoverToolbar != null) { rowPointerOver = it != null }
                 .onGloballyPositioned { coordinates ->
                     childContextMenus.rowCoordinates = coordinates
+                    inlineControls.rowCoordinates = coordinates
                     inPlaceSelection?.rowCoordinates = coordinates
                 }
                 .then(
@@ -1464,6 +1477,7 @@ private fun ThreadMessageCardContent(
                                 onShowActions(anchor)
                             },
                             deferContextClickAt = { offset -> childContextMenus.containsRowOffset(offset) },
+                            inlineControlAt = { offset, minTouchTarget, maxSlop -> inlineControls.hitAt(offset, minTouchTarget, maxSlop) },
                             onInputReady = onLongPressInputReady,
                             deferLongPressAt =
                                 inPlaceSelection?.let { selection ->
@@ -1491,908 +1505,924 @@ private fun ThreadMessageCardContent(
                     }
                 )
     ) {
-        // raft-ui MessageItem `--mi-row-fill`: one value for the row wash and for the parts that
-        // paint the row's surface around themselves (the assistant face's ring).
-        val rowFill =
-            // raft-ui MessageItem: a checked multi-select row washes info-soft.
-            if (shareSelectionActive && selectedForShare) {
-                RaftColor.InfoSoft
-            } else if (popupOpen) {
-                // raft-ui 0.13 MessageItem `data-popup-open:bg-fill-row-open`: the row
-                // under an open context menu keeps one step past the hover.
-                RaftTheme.colors.fillSubtle
-            } else if (searchMatch) {
-                // raft-ui: the current match of a search inside a page is a selection; it
-                // stays info-soft while it is current, and doesn't fade.
-                RaftColor.InfoSoft
-            } else {
-                threadMessageLocatedFill(locatedStrength)
-            }
-        // The delegated face's ring paints the row's surface, hover included (read only then, so
-        // other rows don't recompose as the hover fades).
-        val rowSurface =
-            if (message.delegatedBy != null) {
-                rowHover.value.compositeOver(rowFill.compositeOver(RaftColor.Canvas))
-            } else {
-                rowFill.compositeOver(RaftColor.Canvas)
-            }
-        Column(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    // raft-ui 0.61 `MessageItem` root (timeline rhythm): a turn's first row
-                    // carries `timeline-turn` (8) as a transparent top border the wash doesn't
-                    // paint (`bg-clip-padding`); a continuation row (`compact`) has none. The share
-                    // image replaces it with its own 2dp row frame (web selectScreenshot.ts sets the
-                    // clone's `border: 2px solid transparent`), so a captured row has no band.
-                    .padding(top = if (showAuthorChrome && !shareCaptureActive) ThreadMessageTimelineTurn else 0.dp)
-                    // The row wash spans the whole row; the content sits at px-2
-                    // `py-timeline-row` (4) inside it.
-                    .background(rowFill)
-                    .raftStateOverlay(rowHover, RectangleShape)
-                    // The wash runs edge to edge; the message stays out of the safe area.
-                    .raftSafeAreaHorizontalPadding()
-                    .padding(horizontal = outerPadding, vertical = ThreadMessageTimelineRowInset),
-            verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = horizontalArrangement
+        CompositionLocalProvider(LocalThreadMessageInlineControls provides inlineControls) {
+            // raft-ui MessageItem `--mi-row-fill`: one value for the row wash and for the parts that
+            // paint the row's surface around themselves (the assistant face's ring).
+            val rowFill =
+                // raft-ui MessageItem: a checked multi-select row washes info-soft.
+                if (shareSelectionActive && selectedForShare) {
+                    RaftColor.InfoSoft
+                } else if (popupOpen) {
+                    // raft-ui 0.13 MessageItem `data-popup-open:bg-fill-row-open`: the row
+                    // under an open context menu keeps one step past the hover.
+                    RaftTheme.colors.fillSubtle
+                } else if (searchMatch) {
+                    // raft-ui: the current match of a search inside a page is a selection; it
+                    // stays info-soft while it is current, and doesn't fade.
+                    RaftColor.InfoSoft
+                } else {
+                    threadMessageLocatedFill(locatedStrength)
+                }
+            // The delegated face's ring paints the row's surface, hover included (read only then, so
+            // other rows don't recompose as the hover fades).
+            val rowSurface =
+                if (message.delegatedBy != null) {
+                    rowHover.value.compositeOver(rowFill.compositeOver(RaftColor.Canvas))
+                } else {
+                    rowFill.compositeOver(RaftColor.Canvas)
+                }
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        // raft-ui 0.61 `MessageItem` root (timeline rhythm): a turn's first row
+                        // carries `timeline-turn` (8) as a transparent top border the wash doesn't
+                        // paint (`bg-clip-padding`); a continuation row (`compact`) has none. The share
+                        // image replaces it with its own 2dp row frame (web selectScreenshot.ts sets the
+                        // clone's `border: 2px solid transparent`), so a captured row has no band.
+                        .padding(top = if (showAuthorChrome && !shareCaptureActive) ThreadMessageTimelineTurn else 0.dp)
+                        // The row wash spans the whole row; the content sits at px-2
+                        // `py-timeline-row` (4) inside it.
+                        .background(rowFill)
+                        .raftStateOverlay(rowHover, RectangleShape)
+                        // The wash runs edge to edge; the message stays out of the safe area.
+                        .raftSafeAreaHorizontalPadding()
+                        .padding(horizontal = outerPadding, vertical = ThreadMessageTimelineRowInset),
+                verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs)
             ) {
-                if (shareSelectionActive && !alignOwnMessageRight) {
-                    ThreadMessageSelectionToggle(
-                        checked = selectedForShare,
-                        onClick = onToggleShareSelection,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                }
-                if (!alignOwnMessageRight) {
-                    ThreadMessageAvatarSlot(
-                        interactionIdentity = authorGestureIdentity,
-                        showAvatar = showAuthorChrome,
-                        showTimestamp = showTimestampInAvatarSlot,
-                        timestampAccessibilityLabel = rowTimeAccessibilityLabel,
-                        compactTimestampGutter = compactTimestampGutter,
-                        timestampLabel = compactTimestampLabel,
-                        timestampAlignment = Alignment.TopStart,
-                        timestampTextAlign = TextAlign.Start,
-                        avatarLabel = message.threadAvatarName(),
-                        avatarKind = message.threadAvatarKind(),
-                        avatarWireValue =
-                            if (message.externalAuthor != null) message.avatarWireValue else avatarWireValue,
-                        avatarPending = authorAvatarPending,
-                        avatarDiagnostics = avatarDiagnostics,
-                        cacheSubject =
-                            raftMemberAvatarCacheSubject(
-                                message.authorKind.projectedMemberKindOrNull(),
-                                message.authorId
-                            ),
-                        status = agentStatus,
-                        // web MessageItem: only an archived agent's face is dimmed (`grayscale opacity-dimmed`);
-                        // a person who left or was removed keeps theirs.
-                        muted = message.isDeletedThreadAuthor(),
-                        delegatedBy = message.delegatedBy,
-                        delegatedSurface = rowSurface,
-                        originServers = authorOriginServers,
-                        // Selecting messages: the avatar toggles the row like its body does, so the
-                        // strip it shares with the checkbox's touch target selects too (Lagoon,
-                        // device check of #4091); no profile, mention or hover card meanwhile.
-                        onClick = if (shareSelectionActive) onToggleShareSelection else { { openAuthorProfile("avatar") } },
-                        onLongPress = if (shareSelectionActive) ({}) else { { onMentionAuthor(message) } },
-                        profileActions = !shareSelectionActive,
-                        previewCard = authorPreviewCard.takeUnless { shareSelectionActive },
-                        // Lagoon 11-02: a finger gets what a hover gets; the card replaces the hint toast.
-                        previewCardPinOnClick = message.externalAuthor != null && !shareSelectionActive,
-                    )
-                }
-                // Raw clickable on purpose: while selecting, the message body is a tap target
-                // of the message row, which shows selection through its checkbox and row fill,
-                // not a press wash (message rows keep their own tap, long press and selection).
-                val contentModifier =
-                    if (shareSelectionActive) {
-                        Modifier
-                            .weight(1f)
-                            // raw-click: message rows keep their own tap, long press and selection
-                            .clickable(onClick = onToggleShareSelection)
-                    } else {
-                        Modifier.weight(1f)
-                    }
-                Box(
-                    modifier = contentModifier
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = horizontalArrangement
                 ) {
-                    Column(
-                        modifier =
+                    if (shareSelectionActive && !alignOwnMessageRight) {
+                        ThreadMessageSelectionToggle(
+                            checked = selectedForShare,
+                            onClick = onToggleShareSelection,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    if (!alignOwnMessageRight) {
+                        ThreadMessageAvatarSlot(
+                            interactionIdentity = authorGestureIdentity,
+                            showAvatar = showAuthorChrome,
+                            showTimestamp = showTimestampInAvatarSlot,
+                            timestampAccessibilityLabel = rowTimeAccessibilityLabel,
+                            compactTimestampGutter = compactTimestampGutter,
+                            timestampLabel = compactTimestampLabel,
+                            timestampAlignment = Alignment.TopStart,
+                            timestampTextAlign = TextAlign.Start,
+                            avatarLabel = message.threadAvatarName(),
+                            avatarKind = message.threadAvatarKind(),
+                            avatarWireValue =
+                                if (message.externalAuthor != null) message.avatarWireValue else avatarWireValue,
+                            avatarPending = authorAvatarPending,
+                            avatarDiagnostics = avatarDiagnostics,
+                            cacheSubject =
+                                raftMemberAvatarCacheSubject(
+                                    message.authorKind.projectedMemberKindOrNull(),
+                                    message.authorId
+                                ),
+                            status = agentStatus,
+                            // web MessageItem: only an archived agent's face is dimmed (`grayscale opacity-dimmed`);
+                            // a person who left or was removed keeps theirs.
+                            muted = message.isDeletedThreadAuthor(),
+                            delegatedBy = message.delegatedBy,
+                            delegatedSurface = rowSurface,
+                            originServers = authorOriginServers,
+                            // Selecting messages: the avatar toggles the row like its body does, so the
+                            // strip it shares with the checkbox's touch target selects too (Lagoon,
+                            // device check of #4091); no profile, mention or hover card meanwhile.
+                            onClick = if (shareSelectionActive) onToggleShareSelection else { { openAuthorProfile("avatar") } },
+                            onLongPress = if (shareSelectionActive) ({}) else { { onMentionAuthor(message) } },
+                            profileActions = !shareSelectionActive,
+                            previewCard = authorPreviewCard.takeUnless { shareSelectionActive },
+                            // Lagoon 11-02: a finger gets what a hover gets; the card replaces the hint toast.
+                            previewCardPinOnClick = message.externalAuthor != null && !shareSelectionActive,
+                        )
+                    }
+                    // Raw clickable on purpose: while selecting, the message body is a tap target
+                    // of the message row, which shows selection through its checkbox and row fill,
+                    // not a press wash (message rows keep their own tap, long press and selection).
+                    val contentModifier =
+                        if (shareSelectionActive) {
                             Modifier
-                                .then(if (showAuthorChrome) Modifier.threadMessageHeaderBodyGapTrim() else Modifier)
-                                .fillMaxWidth(),
-                        // raft-ui MessageItemHeader `mb-px`: the body starts 1px under the header;
-                        // the parts after the body keep the 4dp step.
-                        verticalArrangement =
-                            if (showAuthorChrome) ThreadMessageHeaderFirstArrangement else Arrangement.spacedBy(RaftAppSpacing.Xs),
-                        horizontalAlignment = contentAlignment
-                    ) {
-                        if (showAuthorChrome) {
-                            Box(
-                                modifier =
-                                    Modifier
-                                        .threadMessageContentWidth(messageMaxWidthFraction)
-                                        .padding(end = if (reserveInlineTrailingSpace) 30.dp else 0.dp)
-                                        .background(Color.Transparent)
-                            ) {
-                                // Web MessageItem: the sender's name mentions them in the composer
-                                // (tooltip "Mention @name"); the avatar opens the profile (artin
-                                // 2026-11-02). External, deleted and removed authors keep the profile.
-                                val nameMentionHandle =
-                                    message.authorHandle.trim().removePrefix("@").takeIf {
-                                        it.isNotBlank() && !shareSelectionActive && message.externalAuthor == null &&
-                                            message.threadAuthorBadgeLabel() == null
-                                    }
-                                // raft-ui 0.17 MessageItemHeader `items-baseline`: name, meta,
-                                // subtitle and time share the first baseline.
-                                ThreadMessageHeaderRow(
-                                    alignEnd = alignOwnMessageRight,
-                                    modifier = Modifier.fillMaxWidth().raftMessageItemToolbarHeaderMask(headerMaskWidth),
-                                    time = { timeModifier ->
-                                        if (showTimestampInHeader) {
-                                            ThreadMessageTimestampLabel(
-                                                timestampLabel = timestampLabel,
-                                                modifier = timeModifier,
-                                                onToggle = {
-                                                    tapMovementGate.rejectChildAction("timestamp")
-                                                }
-                                            )
-                                        }
-                                    },
-                                    meta = {
-                                        authorAppBot?.let { appBot ->
-                                            RaftAppBotBadge(identity = appBot, botName = localizedAuthorName)
-                                        }
-                                        // task #392 (port of Web PR #7545): agent
-                                        // model name after the name, before
-                                        // badge/subtitle; raft-ui MessageItemMeta.
-                                        authorModelLabel?.takeIf { authorAppBot == null }?.let { modelLabel ->
-                                            Text(
-                                                text = modelLabel,
-                                                style =
-                                                    RaftType.Caption.copy(
-                                                        fontWeight = FontWeight.Medium,
-                                                        color = RaftColor.ForegroundHint,
-                                                    ),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.alignByBaseline(),
-                                            )
-                                        }
-                                        authorBadgeLabel?.let { label ->
-                                            ThreadMessageAuthorBadge(label)
-                                        }
-                                        // Web: this server's Guest, then the description. Same meta
-                                        // style; the Guest word keeps its room, the description
-                                        // gives way first.
-                                        authorGuestLabel?.let { guest ->
-                                            ThreadMessageAuthorSubtitle(
-                                                description = guest,
-                                                enableArtifactChips = false,
-                                                modifier = Modifier.alignByBaseline()
-                                            )
-                                        }
-                                        authorDescription?.let { description ->
-                                            val subtitleAnchor =
-                                                remember(message.id) {
-                                                    RaftLiveRootAnchorRef(
-                                                        identity = "thread_author_subtitle:${message.id}"
-                                                    )
-                                                }
-                                            val onShowDescription = callbacks.onShowAuthorDescription
-                                            val handleSubtitleClick: (() -> Unit)? =
-                                                if (onShowDescription != null && !shareSelectionActive && description.isNotBlank()) {
-                                                    {
-                                                        tapMovementGate.rejectChildAction("author_subtitle")
-                                                        diagnosticsLogger("thread_author_subtitle_tap messageId=${message.id}")
-                                                        subtitleAnchor
-                                                            .resolve(RaftPopoverLocalPoint.BottomStart)
-                                                            ?.let { anchor ->
-                                                                onShowDescription(description, anchor)
-                                                            }
-                                                    }
-                                                } else {
-                                                    null
-                                                }
-                                            ThreadMessageAuthorSubtitle(
-                                                description = description,
-                                                rootAnchor = subtitleAnchor,
-                                                onClick = handleSubtitleClick,
-                                                enableArtifactChips = message.externalAuthor == null,
-                                                interactive = !shareSelectionActive,
-                                                onBeforeOpenArtifact = {
-                                                    tapMovementGate.rejectChildAction("author_subtitle_artifact")
-                                                },
-                                                modifier = Modifier.weight(1f, fill = false).alignByBaseline()
-                                            )
-                                        }
-                                        // RFC 077: "sent by Friday" after the sender cluster, before
-                                        // the time (web MessageItem DelegatedByLabel).
-                                        message.delegatedBy?.let { delegatedBy ->
-                                            ThreadMessageDelegatedByLabel(
-                                                delegatedBy = delegatedBy,
-                                                placement = DelegatedLabelPlacement.Header,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                        }
-                                    }
-                                ) { inCluster, nameText ->
-                                    // Web MessageItem sender context menu: a long press (a finger's
-                                    // right click) on the name offers Copy name / Copy handle.
-                                    var senderMenuOpen by remember(message.id) { mutableStateOf(false) }
-                                    val senderMenuItems =
-                                        remember(localizedAuthorName, nameMentionHandle) {
-                                            threadSenderMenuItems(localizedAuthorName, nameMentionHandle)
-                                        }
-                                    val authorNameText: @Composable (Modifier) -> Unit = { nameModifier ->
-                                        Text(
-                                            text = localizedAuthorName,
-                                            // raft-ui `MessageItemSender`: text-subhead (15/20) bold.
-                                            style = RaftType.Button.withRaftFontWeight(FontWeight.Bold).copy(color = RaftColor.TextBlack, fontSize = 15.sp, lineHeight = 20.sp).withRaftUserContentLocale(),
-                                            color = RaftColor.TextBlack,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier =
-                                                nameModifier
-                                                    .raftClickable(
-                                                        onClick = {
-                                                            if (nameMentionHandle != null) onMentionAuthor(message) else openAuthorProfile("author_name")
-                                                        },
-                                                        shape = RoundedCornerShape(RaftAppRadius.Sm),
-                                                        tier = RaftHoverTier.Subtle,
-                                                        onLongClick =
-                                                            if (shareSelectionActive || senderMenuItems.isEmpty()) {
-                                                                null
-                                                            } else {
-                                                                {
-                                                                    diagnosticsLogger("thread_sender_menu_open messageId=${message.id}")
-                                                                    senderMenuOpen = true
-                                                                }
-                                                            },
-                                                    )
-                                        )
-                                        ThreadMessageSenderMenu(
-                                            expanded = senderMenuOpen,
-                                            items = senderMenuItems,
-                                            onDismiss = { senderMenuOpen = false },
-                                            diagnosticsLogger = diagnosticsLogger,
-                                        )
-                                    }
-                                    if (nameMentionHandle != null) {
-                                        RaftTooltip(
-                                            text = stringResource(Res.string.message_mention_sender, nameMentionHandle),
-                                            modifier = inCluster,
-                                            openOnLongPress = false,
-                                        ) { authorNameText(nameText) }
-                                    } else {
-                                        authorNameText(inCluster.then(nameText))
-                                    }
-                                }
-                            }
+                                .weight(1f)
+                                // raw-click: message rows keep their own tap, long press and selection
+                                .clickable(onClick = onToggleShareSelection)
+                        } else {
+                            Modifier.weight(1f)
                         }
-                        val forwardBundle = message.forwardBundle
-                        // RFC 082: a card message's card, else its text below.
-                        val messageCard = if (richContentEnabled && actionCard == null) rememberThreadMessageCard(message.metadata) else null
-                        if (richContentEnabled && actionCard != null) {
-                            // A prepared card past its `expiresAt` by the live clock draws as expired: no button,
-                            // no dialog (the server's 409 stays final).
-                            val actionCardNowMillis = currentRaftTimeContextProvider?.current?.nowEpochMillis ?: defaultNowMillis()
-                            val shownActionCard = actionCard.expiredAsOf(actionCardNowMillis)
-                            // A4: the spec card; for every card without a spec, the typed card.
-                            val specHost = LocalThreadActionCardSpecHost.current
-                            // A card a phone shows as one line (plan:trial, web mobile): no card at all.
-                            val mobileLine = shownActionCard.actionCardMobileLine()
-                            val viewerServerId = LocalThreadViewerServerId.current
-                            val feedbackTicketVisible =
-                                shownActionCard.showsFeedbackTicket(specHost.viewerUserId, specHost.clientOs)
-                            val specCard =
-                                remember(shownActionCard, specHost.capabilities, feedbackTicketVisible, specHost.mcpPersonalAccountsEnabled) {
-                                    if (mobileLine != null) {
-                                        null
-                                    } else {
-                                        shownActionCard.actionCardSpecToRender(
-                                            capabilities = specHost.capabilities,
-                                            feedbackTicketVisible = feedbackTicketVisible,
-                                            mcpConnectNative = specHost.mcpPersonalAccountsEnabled,
-                                        )
-                                    }
-                                }
-                            if (mobileLine != null) {
-                                ThreadActionCardMobileLineView(
-                                    line = mobileLine,
-                                    textStyle = messageBodyTextStyle,
-                                    modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
-                                )
-                            } else if (specCard != null) {
-                                ThreadActionCardSpecView(
-                                    messageId = message.id,
-                                    card = shownActionCard,
-                                    spec = specCard,
-                                    commitEnabled = writeActionsEnabled,
-                                    typedPending = message.id in pendingActionCardIds,
-                                    executedTimeLabel = data.actionCardExecutedTimeLabel,
-                                    modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
-                                    askerName = localizedAuthorName,
-                                    onOpenMember = callbacks.onOpenMember,
-                                    onAction = { elementId ->
-                                        when (val press = threadActionCardSpecPress(shownActionCard, specCard, elementId, viewerServerId)) {
-                                            ThreadActionCardSpecPress.Ignore -> Unit
-                                            ThreadActionCardSpecPress.Typed -> {
-                                                specHost.onIntent(ThreadActionCardSpecIntent.TypedPress(message.id, elementId))
-                                                onCommitActionCard(message.id)
-                                            }
-                                            ThreadActionCardSpecPress.Store ->
-                                                specHost.onIntent(ThreadActionCardSpecIntent.Press(message.id, elementId, shownActionCard, specCard))
-                                            ThreadActionCardSpecPress.OpenInWeb -> specHost.openInWeb(message.id)
-                                            ThreadActionCardSpecPress.ViewPlan -> specHost.openPlan()
-                                            is ThreadActionCardSpecPress.OpenFeedbackTicket -> specHost.openFeedbackTicket(press.ticketId)
-                                            is ThreadActionCardSpecPress.OpenUrl -> onOpenMarkdownUrl(press.url)
-                                            is ThreadActionCardSpecPress.Navigate ->
-                                                openActionCardSpecTarget(
-                                                    target = press.target,
-                                                    cardSourceServerId = shownActionCard.sourceServerId,
-                                                    viewerServerId = viewerServerId,
-                                                    serverSlug = currentServerSlug,
-                                                    isDirectMessageChannel = specHost.isDirectMessageChannel,
-                                                    onOpenUrl = onOpenMarkdownUrl,
-                                                    onOpenChannel = callbacks.onOpenActionCardChannel,
-                                                    onOpenMember = callbacks.onOpenMember,
-                                                    onOpenTask = callbacks.onOpenTask,
-                                                )
+                    Box(
+                        modifier = contentModifier
+                    ) {
+                        Column(
+                            modifier =
+                                Modifier
+                                    .then(if (showAuthorChrome) Modifier.threadMessageHeaderBodyGapTrim() else Modifier)
+                                    .fillMaxWidth(),
+                            // raft-ui MessageItemHeader `mb-px`: the body starts 1px under the header;
+                            // the parts after the body keep the 4dp step.
+                            verticalArrangement =
+                                if (showAuthorChrome) ThreadMessageHeaderFirstArrangement else Arrangement.spacedBy(RaftAppSpacing.Xs),
+                            horizontalAlignment = contentAlignment
+                        ) {
+                            if (showAuthorChrome) {
+                                Box(
+                                    modifier =
+                                        Modifier
+                                            .threadMessageContentWidth(messageMaxWidthFraction)
+                                            .padding(end = if (reserveInlineTrailingSpace) 30.dp else 0.dp)
+                                            .background(Color.Transparent)
+                                ) {
+                                    // Web MessageItem: the sender's name mentions them in the composer
+                                    // (tooltip "Mention @name"); the avatar opens the profile (artin
+                                    // 2026-11-02). External, deleted and removed authors keep the profile.
+                                    val nameMentionHandle =
+                                        message.authorHandle.trim().removePrefix("@").takeIf {
+                                            it.isNotBlank() && !shareSelectionActive && message.externalAuthor == null &&
+                                                message.threadAuthorBadgeLabel() == null
                                         }
-                                    },
-                                )
-                            } else {
-                                ThreadActionCardView(
-                                    card = shownActionCard,
-                                    pending = message.id in pendingActionCardIds,
-                                    commitEnabled = writeActionsEnabled,
-                                    executedTimeLabel = data.actionCardExecutedTimeLabel,
-                                    modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
-                                    onOpenInWeb = { specHost.openUnsupportedInWeb(message.id, shownActionCard.type) },
-                                    onOpenExternalUrl = specHost.openExternalUrl,
-                                    onOpenMember = callbacks.onOpenMember,
-                                    onCommit = { onCommitActionCard(message.id) }
-                                )
-                            }
-                        } else if (messageCard != null) {
-                            RaftMessageCardView(
-                                card = messageCard,
-                                onOpenUrl = onOpenMarkdownUrl,
-                                modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
-                                // RFC 086: a message already sent, whose acting buttons are read for this viewer.
-                                messageId = message.id.takeIf { message.pendingSendContext == null },
-                            )
-                        } else if (richContentEnabled && forwardBundle != null) {
-                            // Web MessageItem parity: the server stores the forward
-                            // note as the message content; render it above the card
-                            // unless it is the generated placeholder itself.
-                            val forwardNoteBody = threadForwardNoteBody(message.body, forwardBundle.displayCount())
-                            if (forwardNoteBody != null) {
-                                CompositionLocalProvider(LocalRaftMarkdownCodeTapObserver provides codeBlockTapObserver) {
-                                    RaftMarkdownBody(
-                                        body = forwardNoteBody,
-                                        textStyle = messageBodyTextStyle,
-                                        // The note is this message's own text: its refs read the
-                                        // conversation's tag context like the body (Web MessageItem).
-                                        isTagValid = isMarkdownTagValid,
-                                        resolveTagLabel = resolveMarkdownTagLabel,
-                                        onOpenTagAction = { tag, actionId ->
-                                            tapMovementGate.rejectChildAction("markdown_tag")
-                                            onOpenMarkdownTag(tag, actionId)
-                                        },
-                                        onOpenUrl = onOpenMarkdownUrl,
-                                        modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)
-                                    )
-                                }
-                            }
-                            ThreadForwardBundleCard(
-                                bundle = forwardBundle,
-                                messageBodyTextStyle = messageBodyTextStyle,
-                                modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
-                                onOpenUrl = onOpenMarkdownUrl,
-                                onOpenAll = { onOpenForwardBundle(message.id) },
-                                // web handleOpenForwardedSource: the source message's link,
-                                // which opens a reply in its thread.
-                                onOpenSource = { visible ->
-                                    visible.forwardSourcePermalink(currentServerSlug)?.let(onOpenMarkdownUrl)
-                                },
-                                onOpenAttachment = onOpenAttachment
-                            )
-                        } else if (message.isRetracted) {
-                            ThreadMessageRetractedBody(
-                                textStyle = messageBodyTextStyle,
-                                modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)
-                            )
-                        } else if (message.body.isNotBlank() && !attachmentsOnlyPlaceholderBody) {
-                            if (richContentEnabled) {
-                                message.commentRef?.let { commentRef ->
-                                    ThreadMessageCommentRefChip(
-                                        ref = commentRef,
-                                        enabled = commentRef.hasThreadCommentHostSource(),
-                                        modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
-                                        onOpen = { onOpenCommentHost(commentRef) }
-                                    )
-                                }
-                            }
-                            Column(
-                                modifier =
-                                    Modifier
-                                        .threadMessageContentWidth(messageMaxWidthFraction)
-                                        .background(geometryTints?.capTint ?: Color.Transparent),
-                                verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs),
-                                horizontalAlignment = contentAlignment
-                            ) {
-                                // task #800: the sending spinner shares the End
-                                // content coordinates with the body — an in-flow
-                                // Row child, so sending → sent removes only
-                                // left-side width and the End edge cannot move.
-                                val messageBodyContent: @Composable () -> Unit = {
-                                    // #proj-mobile:#201: while the translation is read, the original body
-                                    // keeps the row's height (measured, not drawn) and the placeholder sits on
-                                    // it, so the row doesn't collapse to one line and grow again.
-                                    ThreadMessageTranslationPendingFrame(
-                                        pending = translation?.pendingPlaceholder == true,
+                                    // raft-ui 0.17 MessageItemHeader `items-baseline`: name, meta,
+                                    // subtitle and time share the first baseline.
+                                    ThreadMessageHeaderRow(
                                         alignEnd = alignOwnMessageRight,
-                                    ) {
-                                        val bilingualOriginalBody =
-                                            translation?.bilingualOriginalBody?.takeIf { !translation.pendingPlaceholder }
-                                        RaftLongMessageCollapsibleBody(
-                                            controller = longMessageCollapse,
-                                            messageId = message.id,
-                                            contentKey =
-                                                "${message.id}:${bodyForRender.length}:${bodyForRender.hashCode()}:" +
-                                                    "${bilingualOriginalBody != null}",
-                                            alignEnd = alignOwnMessageRight,
-                                            onToggle = {
-                                                tapMovementGate.rejectChildAction("long_message_toggle")
-                                                onToggleLongMessage()
+                                        modifier = Modifier.fillMaxWidth().raftMessageItemToolbarHeaderMask(headerMaskWidth),
+                                        time = { timeModifier ->
+                                            if (showTimestampInHeader) {
+                                                ThreadMessageTimestampLabel(
+                                                    timestampLabel = timestampLabel,
+                                                    modifier = timeModifier,
+                                                    onToggle = {
+                                                        tapMovementGate.rejectChildAction("timestamp")
+                                                    }
+                                                )
                                             }
-                                        ) {
-                                            ThreadInPlaceSelectableBody(
-                                                controller = inPlaceSelection,
-                                                messageMenuOpen = popupOpen,
-                                                fullMessageText =
-                                                    if (bodyForRender == message.body) {
-                                                        threadMessageSelectionSourceText(message)
-                                                    } else {
-                                                        null
-                                                    },
-                                                wholeMessageText = threadMessageSelectionSourceText(message),
-                                                diagnosticsLogger = diagnosticsLogger
-                                            ) {
-                                                Column(
-                                                    horizontalAlignment = contentAlignment,
-                                                    verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs),
-                                                ) {
-                                                // A cut Activity preview is plain text: no Markdown,
-                                                // link chips or mentions made from the cut text.
-                                                if (threadMessageRendersRichBody(message, richContentEnabled)) {
-                                                    val markdownRenderSignature =
-                                                        remember(message.id, bodyForRender, message.externalMentionSpans) {
-                                                            if (bodyForRender == message.body) {
-                                                                message.threadMarkdownRenderSignature()
-                                                            } else {
-                                                                message.copy(
-                                                                    body = bodyForRender,
-                                                                    externalMentionSpans = emptyList(),
-                                                                ).threadMarkdownRenderSignature()
-                                                            }
-                                                        }
-                                                    LaunchedEffect(markdownRenderSignature) {
-                                                        diagnosticsLogger(
-                                                            "thread_markdown_row key=${messagePerformanceKey.orEmpty()} " +
-                                                                "message=${message.id.take(8)} bodyLen=${bodyForRender.length} " +
-                                                                "sourceBodyLen=${renderedBody.length} " +
-                                                                "bodyHash=${bodyForRender.hashCode().toString(16)} " +
-                                                                "context=$markdownTagContextSignature"
+                                        },
+                                        meta = {
+                                            authorAppBot?.let { appBot ->
+                                                RaftAppBotBadge(identity = appBot, botName = localizedAuthorName)
+                                            }
+                                            // task #392 (port of Web PR #7545): agent
+                                            // model name after the name, before
+                                            // badge/subtitle; raft-ui MessageItemMeta.
+                                            authorModelLabel?.takeIf { authorAppBot == null }?.let { modelLabel ->
+                                                Text(
+                                                    text = modelLabel,
+                                                    style =
+                                                        RaftType.Caption.copy(
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = RaftColor.ForegroundHint,
+                                                        ),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.alignByBaseline(),
+                                                )
+                                            }
+                                            authorBadgeLabel?.let { label ->
+                                                ThreadMessageAuthorBadge(label)
+                                            }
+                                            // Web: this server's Guest, then the description. Same meta
+                                            // style; the Guest word keeps its room, the description
+                                            // gives way first.
+                                            authorGuestLabel?.let { guest ->
+                                                ThreadMessageAuthorSubtitle(
+                                                    description = guest,
+                                                    enableArtifactChips = false,
+                                                    modifier = Modifier.alignByBaseline()
+                                                )
+                                            }
+                                            authorDescription?.let { description ->
+                                                val subtitleAnchor =
+                                                    remember(message.id) {
+                                                        RaftLiveRootAnchorRef(
+                                                            identity = "thread_author_subtitle:${message.id}"
                                                         )
                                                     }
-                                                    key(markdownRenderSignature) {
-                                                        // web MessageItem taskByNumber: the message's own
-                                                        // linked task wins, for this body only.
-                                                        RaftMarkdownOwnTaskStatusScope(
-                                                            taskNumber = message.taskNumber,
-                                                            taskStatus = message.taskStatus,
-                                                            isTagValid = isMarkdownTagValid,
-                                                        ) { ownTaskTagValid ->
-                                                          RaftMarkdownMentionReadStateScope(mentionReadStates) {
-                                                          // artin #20 lane L: App links as chips, read
-                                                          // for a sent message only (web MessageItem).
-                                                          ThreadAppLinkPreviewScope(
-                                                              messageId = message.id,
-                                                              body = message.body,
-                                                              enabled = message.pendingSendContext == null,
-                                                              onOpenLink = onOpenMarkdownUrl,
-                                                          ) {
-                                                          // A tap on a code block is not the row's tap (web skips `pre, code`).
-                                                          CompositionLocalProvider(
-                                                            LocalRaftMarkdownCodeTapObserver provides codeBlockTapObserver,
-                                                            LocalRaftMarkdownLinkLongPress provides linkLongPress,
-                                                            LocalRaftUnavailableQuotedPermalink provides
-                                                                quotedPermalinkTarget.takeIf {
-                                                                    quotedPermalinkState.value == ThreadQuotedPermalinkUiState.Unavailable
-                                                                },
-                                                            // Search in this thread marks its words in the open match only.
-                                                            LocalRaftMarkdownFindQuery provides
-                                                                (if (searchMatch) LocalThreadFindHighlightQuery.current else null)
-                                                          ) {
-                                                            // Quote replies (web QuoteReplyBlocks): a verified quote is a
-                                                            // card; any other keeps its words, without its `msg=` line.
-                                                            ThreadQuoteReplyBody(
-                                                                messageId = message.id,
-                                                                body = bodyForRender,
-                                                                resolvedQuotes = message.resolvedQuotes,
-                                                                // While selecting messages a tap selects the row instead.
-                                                                onJumpToQuotedMessage =
-                                                                    callbacks.onJumpToQuotedMessage
-                                                                        ?.takeUnless { shareSelectionActive }
-                                                                        ?.let { jump ->
-                                                                            { quotedMessageId: String ->
-                                                                                tapMovementGate.rejectChildAction("quote_reply")
-                                                                                jump(quotedMessageId)
-                                                                            }
-                                                                        },
-                                                                alignEnd = alignOwnMessageRight,
-                                                                hasAttachments = messageHasAttachments,
-                                                            ) { markdownBody ->
-                                                            RaftMarkdownBody(
-                                                                body = markdownBody,
-                                                                fillWidth = !alignOwnMessageRight,
-                                                                textStyle = messageBodyTextStyle,
-                                                                highlightedMentions = highlightedMentions,
-                                                                isTagValid = ownTaskTagValid,
-                                                                resolveTagLabel = resolveMarkdownTagLabel,
-                                                                inlineContentScope = markdownRenderSignature.inlineContentScope,
-                                                                activeTagKey = activeMarkdownTagKey,
-                                                                onOpenTagAction = { tag, actionId ->
-                                                                    tapMovementGate.rejectChildAction("markdown_tag")
-                                                                    onOpenMarkdownTag(tag, actionId)
-                                                                },
-                                                                onOpenUrl = { url ->
-                                                                    tapMovementGate.rejectChildAction("markdown_url")
-                                                                    onOpenMarkdownUrl(url)
-                                                                },
-                                                                performanceKey = messagePerformanceKey,
-                                                                performanceLogger = diagnosticsLogger,
-                                                                externalMentionSpans =
-                                                                    if (
-                                                                        message.externalAuthor != null &&
-                                                                        bodyForRender == message.body &&
-                                                                        markdownBody == message.body
-                                                                    ) {
-                                                                        message.externalMentionSpans
-                                                                    } else {
-                                                                        emptyList()
-                                                                    }
-                                                            )
-                                                            }
-                                                          }
-                                                          }
-                                                          }
+                                                val onShowDescription = callbacks.onShowAuthorDescription
+                                                val handleSubtitleClick: (() -> Unit)? =
+                                                    if (onShowDescription != null && !shareSelectionActive && description.isNotBlank()) {
+                                                        {
+                                                            tapMovementGate.rejectChildAction("author_subtitle")
+                                                            diagnosticsLogger("thread_author_subtitle_tap messageId=${message.id}")
+                                                            subtitleAnchor
+                                                                .resolve(RaftPopoverLocalPoint.BottomStart)
+                                                                ?.let { anchor ->
+                                                                    onShowDescription(description, anchor)
+                                                                }
                                                         }
+                                                    } else {
+                                                        null
                                                     }
-                                                } else {
-                                                    val findQuery = if (searchMatch) LocalThreadFindHighlightQuery.current else null
-                                                    Text(
-                                                        // A cut preview's quote reply reads without its `msg=` line too.
-                                                        text = AnnotatedString(stripQuoteReplyRefsForPreview(bodyForRender)).withRaftMarkdownFindMarks(findQuery),
-                                                        style = messageBodyTextStyle,
-                                                        color = RaftColor.TextBlack,
-                                                        modifier = if (!alignOwnMessageRight) Modifier.fillMaxWidth() else Modifier
-                                                    )
-                                                }
-                                                if (bilingualOriginalBody != null) {
-                                                    ThreadMessageBilingualOriginalContent(
-                                                        message = message,
-                                                        bilingualOriginalBody = bilingualOriginalBody,
-                                                        messageBodyTextStyle = messageBodyTextStyle,
-                                                        richContentEnabled = richContentEnabled,
-                                                        alignOwnMessageRight = alignOwnMessageRight,
-                                                        searchMatch = searchMatch,
-                                                        highlightedMentions = highlightedMentions,
-                                                        isMarkdownTagValid = isMarkdownTagValid,
-                                                        resolveMarkdownTagLabel = resolveMarkdownTagLabel,
-                                                        activeMarkdownTagKey = activeMarkdownTagKey,
-                                                        mentionReadStates = mentionReadStates,
-                                                        codeBlockTapObserver = codeBlockTapObserver,
-                                                        linkLongPress = linkLongPress,
-                                                        tapMovementGate = tapMovementGate,
-                                                        onOpenMarkdownTag = onOpenMarkdownTag,
-                                                        onOpenMarkdownUrl = onOpenMarkdownUrl,
-                                                    )
-                                                }
-                                                }
+                                                ThreadMessageAuthorSubtitle(
+                                                    description = description,
+                                                    rootAnchor = subtitleAnchor,
+                                                    onClick = handleSubtitleClick,
+                                                    enableArtifactChips = message.externalAuthor == null,
+                                                    interactive = !shareSelectionActive,
+                                                    onBeforeOpenArtifact = {
+                                                        tapMovementGate.rejectChildAction("author_subtitle_artifact")
+                                                    },
+                                                    modifier = Modifier.weight(1f, fill = false).alignByBaseline()
+                                                )
+                                            }
+                                            // RFC 077: "sent by Friday" after the sender cluster, before
+                                            // the time (web MessageItem DelegatedByLabel).
+                                            message.delegatedBy?.let { delegatedBy ->
+                                                ThreadMessageDelegatedByLabel(
+                                                    delegatedBy = delegatedBy,
+                                                    placement = DelegatedLabelPlacement.Header,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
                                             }
                                         }
-                                                                        }
+                                    ) { inCluster, nameText ->
+                                        // Web MessageItem sender context menu: a long press (a finger's
+                                        // right click) on the name offers Copy name / Copy handle.
+                                        var senderMenuOpen by remember(message.id) { mutableStateOf(false) }
+                                        val senderMenuItems =
+                                            remember(localizedAuthorName, nameMentionHandle) {
+                                                threadSenderMenuItems(localizedAuthorName, nameMentionHandle)
+                                            }
+                                        val authorNameText: @Composable (Modifier) -> Unit = { nameModifier ->
+                                            Text(
+                                                text = localizedAuthorName,
+                                                // raft-ui `MessageItemSender`: text-subhead (15/20) bold.
+                                                style = RaftType.Button.withRaftFontWeight(FontWeight.Bold).copy(color = RaftColor.TextBlack, fontSize = 15.sp, lineHeight = 20.sp).withRaftUserContentLocale(),
+                                                color = RaftColor.TextBlack,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier =
+                                                    nameModifier
+                                                        .raftClickable(
+                                                            onClick = {
+                                                                if (nameMentionHandle != null) onMentionAuthor(message) else openAuthorProfile("author_name")
+                                                            },
+                                                            shape = RoundedCornerShape(RaftAppRadius.Sm),
+                                                            tier = RaftHoverTier.Subtle,
+                                                            onLongClick =
+                                                                if (shareSelectionActive || senderMenuItems.isEmpty()) {
+                                                                    null
+                                                                } else {
+                                                                    {
+                                                                        diagnosticsLogger("thread_sender_menu_open messageId=${message.id}")
+                                                                        senderMenuOpen = true
+                                                                    }
+                                                                },
+                                                        )
+                                            )
+                                            ThreadMessageSenderMenu(
+                                                expanded = senderMenuOpen,
+                                                items = senderMenuItems,
+                                                onDismiss = { senderMenuOpen = false },
+                                                diagnosticsLogger = diagnosticsLogger,
+                                            )
+                                        }
+                                        if (nameMentionHandle != null) {
+                                            RaftTooltip(
+                                                text = stringResource(Res.string.message_mention_sender, nameMentionHandle),
+                                                modifier = inCluster,
+                                                openOnLongPress = false,
+                                            ) { authorNameText(nameText) }
+                                        } else {
+                                            authorNameText(inCluster.then(nameText))
+                                        }
+                                    }
                                 }
-                                // artin 10-26: a body cut from an Activity preview ends in a loading
-                                // indicator until the canonical load replaces the message, or says
-                                // the full message couldn't load when that load failed.
-                                val messageBodyBlock: @Composable () -> Unit = {
-                                    if (message.hasActivityCutBody()) {
-                                        Column(
-                                            horizontalAlignment =
-                                                if (alignOwnMessageRight) Alignment.End else Alignment.Start
+                            }
+                            val forwardBundle = message.forwardBundle
+                            // RFC 082: a card message's card, else its text below.
+                            val messageCard = if (richContentEnabled && actionCard == null) rememberThreadMessageCard(message.metadata) else null
+                            if (richContentEnabled && actionCard != null) {
+                                // A prepared card past its `expiresAt` by the live clock draws as expired: no button,
+                                // no dialog (the server's 409 stays final).
+                                val actionCardNowMillis = currentRaftTimeContextProvider?.current?.nowEpochMillis ?: defaultNowMillis()
+                                val shownActionCard = actionCard.expiredAsOf(actionCardNowMillis)
+                                // A4: the spec card; for every card without a spec, the typed card.
+                                val specHost = LocalThreadActionCardSpecHost.current
+                                // A card a phone shows as one line (plan:trial, web mobile): no card at all.
+                                val mobileLine = shownActionCard.actionCardMobileLine()
+                                val viewerServerId = LocalThreadViewerServerId.current
+                                val feedbackTicketVisible =
+                                    shownActionCard.showsFeedbackTicket(specHost.viewerUserId, specHost.clientOs)
+                                val specCard =
+                                    remember(shownActionCard, specHost.capabilities, feedbackTicketVisible, specHost.mcpPersonalAccountsEnabled) {
+                                        if (mobileLine != null) {
+                                            null
+                                        } else {
+                                            shownActionCard.actionCardSpecToRender(
+                                                capabilities = specHost.capabilities,
+                                                feedbackTicketVisible = feedbackTicketVisible,
+                                                mcpConnectNative = specHost.mcpPersonalAccountsEnabled,
+                                            )
+                                        }
+                                    }
+                                if (mobileLine != null) {
+                                    ThreadActionCardMobileLineView(
+                                        line = mobileLine,
+                                        textStyle = messageBodyTextStyle,
+                                        modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
+                                    )
+                                } else if (specCard != null) {
+                                    ThreadActionCardSpecView(
+                                        messageId = message.id,
+                                        card = shownActionCard,
+                                        spec = specCard,
+                                        commitEnabled = writeActionsEnabled,
+                                        typedPending = message.id in pendingActionCardIds,
+                                        executedTimeLabel = data.actionCardExecutedTimeLabel,
+                                        modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
+                                        askerName = localizedAuthorName,
+                                        onOpenMember = callbacks.onOpenMember,
+                                        onAction = { elementId ->
+                                            when (val press = threadActionCardSpecPress(shownActionCard, specCard, elementId, viewerServerId)) {
+                                                ThreadActionCardSpecPress.Ignore -> Unit
+                                                ThreadActionCardSpecPress.Typed -> {
+                                                    specHost.onIntent(ThreadActionCardSpecIntent.TypedPress(message.id, elementId))
+                                                    onCommitActionCard(message.id)
+                                                }
+                                                ThreadActionCardSpecPress.Store ->
+                                                    specHost.onIntent(ThreadActionCardSpecIntent.Press(message.id, elementId, shownActionCard, specCard))
+                                                ThreadActionCardSpecPress.OpenInWeb -> specHost.openInWeb(message.id)
+                                                ThreadActionCardSpecPress.ViewPlan -> specHost.openPlan()
+                                                is ThreadActionCardSpecPress.OpenFeedbackTicket -> specHost.openFeedbackTicket(press.ticketId)
+                                                is ThreadActionCardSpecPress.OpenUrl -> onOpenMarkdownUrl(press.url)
+                                                is ThreadActionCardSpecPress.Navigate ->
+                                                    openActionCardSpecTarget(
+                                                        target = press.target,
+                                                        cardSourceServerId = shownActionCard.sourceServerId,
+                                                        viewerServerId = viewerServerId,
+                                                        serverSlug = currentServerSlug,
+                                                        isDirectMessageChannel = specHost.isDirectMessageChannel,
+                                                        onOpenUrl = onOpenMarkdownUrl,
+                                                        onOpenChannel = callbacks.onOpenActionCardChannel,
+                                                        onOpenMember = callbacks.onOpenMember,
+                                                        onOpenTask = callbacks.onOpenTask,
+                                                    )
+                                            }
+                                        },
+                                    )
+                                } else {
+                                    ThreadActionCardView(
+                                        card = shownActionCard,
+                                        pending = message.id in pendingActionCardIds,
+                                        commitEnabled = writeActionsEnabled,
+                                        executedTimeLabel = data.actionCardExecutedTimeLabel,
+                                        modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
+                                        onOpenInWeb = { specHost.openUnsupportedInWeb(message.id, shownActionCard.type) },
+                                        onOpenExternalUrl = specHost.openExternalUrl,
+                                        onOpenMember = callbacks.onOpenMember,
+                                        onCommit = { onCommitActionCard(message.id) }
+                                    )
+                                }
+                            } else if (messageCard != null) {
+                                RaftMessageCardView(
+                                    card = messageCard,
+                                    onOpenUrl = onOpenMarkdownUrl,
+                                    modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
+                                    // RFC 086: a message already sent, whose acting buttons are read for this viewer.
+                                    messageId = message.id.takeIf { message.pendingSendContext == null },
+                                )
+                            } else if (richContentEnabled && forwardBundle != null) {
+                                // Web MessageItem parity: the server stores the forward
+                                // note as the message content; render it above the card
+                                // unless it is the generated placeholder itself.
+                                val forwardNoteBody = threadForwardNoteBody(message.body, forwardBundle.displayCount())
+                                if (forwardNoteBody != null) {
+                                    CompositionLocalProvider(LocalRaftMarkdownCodeTapObserver provides codeBlockTapObserver) {
+                                        RaftMarkdownBody(
+                                            body = forwardNoteBody,
+                                            textStyle = messageBodyTextStyle,
+                                            // The note is this message's own text: its refs read the
+                                            // conversation's tag context like the body (Web MessageItem).
+                                            isTagValid = isMarkdownTagValid,
+                                            resolveTagLabel = resolveMarkdownTagLabel,
+                                            onOpenTagAction = { tag, actionId ->
+                                                tapMovementGate.rejectChildAction("markdown_tag")
+                                                onOpenMarkdownTag(tag, actionId)
+                                            },
+                                            onOpenUrl = onOpenMarkdownUrl,
+                                            modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)
+                                        )
+                                    }
+                                }
+                                ThreadMessageInlineControl(role = "forward_bundle") {
+                                    ThreadForwardBundleCard(
+                                        bundle = forwardBundle,
+                                        messageBodyTextStyle = messageBodyTextStyle,
+                                        modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
+                                        onOpenUrl = onOpenMarkdownUrl,
+                                        onOpenAll = { onOpenForwardBundle(message.id) },
+                                        // web handleOpenForwardedSource: the source message's link,
+                                        // which opens a reply in its thread.
+                                        onOpenSource = { visible ->
+                                            visible.forwardSourcePermalink(currentServerSlug)?.let(onOpenMarkdownUrl)
+                                        },
+                                        onOpenAttachment = onOpenAttachment
+                                    )
+                                }
+                            } else if (message.isRetracted) {
+                                ThreadMessageRetractedBody(
+                                    textStyle = messageBodyTextStyle,
+                                    modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)
+                                )
+                            } else if (message.body.isNotBlank() && !attachmentsOnlyPlaceholderBody) {
+                                if (richContentEnabled) {
+                                    message.commentRef?.let { commentRef ->
+                                        ThreadMessageInlineControl(role = "comment_ref") {
+                                            ThreadMessageCommentRefChip(
+                                                ref = commentRef,
+                                                enabled = commentRef.hasThreadCommentHostSource(),
+                                                modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
+                                                onOpen = { onOpenCommentHost(commentRef) }
+                                            )
+                                        }
+                                    }
+                                }
+                                Column(
+                                    modifier =
+                                        Modifier
+                                            .threadMessageContentWidth(messageMaxWidthFraction)
+                                            .background(geometryTints?.capTint ?: Color.Transparent),
+                                    verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs),
+                                    horizontalAlignment = contentAlignment
+                                ) {
+                                    // task #800: the sending spinner shares the End
+                                    // content coordinates with the body — an in-flow
+                                    // Row child, so sending → sent removes only
+                                    // left-side width and the End edge cannot move.
+                                    val messageBodyContent: @Composable () -> Unit = {
+                                        // #proj-mobile:#201: while the translation is read, the original body
+                                        // keeps the row's height (measured, not drawn) and the placeholder sits on
+                                        // it, so the row doesn't collapse to one line and grow again.
+                                        ThreadMessageTranslationPendingFrame(
+                                            pending = translation?.pendingPlaceholder == true,
+                                            alignEnd = alignOwnMessageRight,
                                         ) {
+                                            val bilingualOriginalBody =
+                                                translation?.bilingualOriginalBody?.takeIf { !translation.pendingPlaceholder }
+                                            RaftLongMessageCollapsibleBody(
+                                                controller = longMessageCollapse,
+                                                messageId = message.id,
+                                                contentKey =
+                                                    "${message.id}:${bodyForRender.length}:${bodyForRender.hashCode()}:" +
+                                                        "${bilingualOriginalBody != null}",
+                                                alignEnd = alignOwnMessageRight,
+                                                onToggle = {
+                                                    tapMovementGate.rejectChildAction("long_message_toggle")
+                                                    onToggleLongMessage()
+                                                }
+                                            ) {
+                                                ThreadInPlaceSelectableBody(
+                                                    controller = inPlaceSelection,
+                                                    messageMenuOpen = popupOpen,
+                                                    fullMessageText =
+                                                        if (bodyForRender == message.body) {
+                                                            threadMessageSelectionSourceText(message)
+                                                        } else {
+                                                            null
+                                                        },
+                                                    wholeMessageText = threadMessageSelectionSourceText(message),
+                                                    diagnosticsLogger = diagnosticsLogger
+                                                ) {
+                                                    Column(
+                                                        horizontalAlignment = contentAlignment,
+                                                        verticalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs),
+                                                    ) {
+                                                    // A cut Activity preview is plain text: no Markdown,
+                                                    // link chips or mentions made from the cut text.
+                                                    if (threadMessageRendersRichBody(message, richContentEnabled)) {
+                                                        val markdownRenderSignature =
+                                                            remember(message.id, bodyForRender, message.externalMentionSpans) {
+                                                                if (bodyForRender == message.body) {
+                                                                    message.threadMarkdownRenderSignature()
+                                                                } else {
+                                                                    message.copy(
+                                                                        body = bodyForRender,
+                                                                        externalMentionSpans = emptyList(),
+                                                                    ).threadMarkdownRenderSignature()
+                                                                }
+                                                            }
+                                                        LaunchedEffect(markdownRenderSignature) {
+                                                            diagnosticsLogger(
+                                                                "thread_markdown_row key=${messagePerformanceKey.orEmpty()} " +
+                                                                    "message=${message.id.take(8)} bodyLen=${bodyForRender.length} " +
+                                                                    "sourceBodyLen=${renderedBody.length} " +
+                                                                    "bodyHash=${bodyForRender.hashCode().toString(16)} " +
+                                                                    "context=$markdownTagContextSignature"
+                                                            )
+                                                        }
+                                                        key(markdownRenderSignature) {
+                                                            // web MessageItem taskByNumber: the message's own
+                                                            // linked task wins, for this body only.
+                                                            RaftMarkdownOwnTaskStatusScope(
+                                                                taskNumber = message.taskNumber,
+                                                                taskStatus = message.taskStatus,
+                                                                isTagValid = isMarkdownTagValid,
+                                                            ) { ownTaskTagValid ->
+                                                              RaftMarkdownMentionReadStateScope(mentionReadStates) {
+                                                              // artin #20 lane L: App links as chips, read
+                                                              // for a sent message only (web MessageItem).
+                                                              ThreadAppLinkPreviewScope(
+                                                                  messageId = message.id,
+                                                                  body = message.body,
+                                                                  enabled = message.pendingSendContext == null,
+                                                                  onOpenLink = onOpenMarkdownUrl,
+                                                              ) {
+                                                              // A tap on a code block is not the row's tap (web skips `pre, code`).
+                                                              CompositionLocalProvider(
+                                                                LocalRaftMarkdownCodeTapObserver provides codeBlockTapObserver,
+                                                                LocalRaftMarkdownLinkLongPress provides linkLongPress,
+                                                                LocalRaftUnavailableQuotedPermalink provides
+                                                                    quotedPermalinkTarget.takeIf {
+                                                                        quotedPermalinkState.value == ThreadQuotedPermalinkUiState.Unavailable
+                                                                    },
+                                                                // Search in this thread marks its words in the open match only.
+                                                                LocalRaftMarkdownFindQuery provides
+                                                                    (if (searchMatch) LocalThreadFindHighlightQuery.current else null)
+                                                              ) {
+                                                                // Quote replies (web QuoteReplyBlocks): a verified quote is a
+                                                                // card; any other keeps its words, without its `msg=` line.
+                                                                ThreadQuoteReplyBody(
+                                                                    messageId = message.id,
+                                                                    body = bodyForRender,
+                                                                    resolvedQuotes = message.resolvedQuotes,
+                                                                    // While selecting messages a tap selects the row instead.
+                                                                    onJumpToQuotedMessage =
+                                                                        callbacks.onJumpToQuotedMessage
+                                                                            ?.takeUnless { shareSelectionActive }
+                                                                            ?.let { jump ->
+                                                                                { quotedMessageId: String ->
+                                                                                    tapMovementGate.rejectChildAction("quote_reply")
+                                                                                    jump(quotedMessageId)
+                                                                                }
+                                                                            },
+                                                                    alignEnd = alignOwnMessageRight,
+                                                                    hasAttachments = messageHasAttachments,
+                                                                ) { markdownBody ->
+                                                                RaftMarkdownBody(
+                                                                    body = markdownBody,
+                                                                    fillWidth = !alignOwnMessageRight,
+                                                                    textStyle = messageBodyTextStyle,
+                                                                    highlightedMentions = highlightedMentions,
+                                                                    isTagValid = ownTaskTagValid,
+                                                                    resolveTagLabel = resolveMarkdownTagLabel,
+                                                                    inlineContentScope = markdownRenderSignature.inlineContentScope,
+                                                                    activeTagKey = activeMarkdownTagKey,
+                                                                    onOpenTagAction = { tag, actionId ->
+                                                                        tapMovementGate.rejectChildAction("markdown_tag")
+                                                                        onOpenMarkdownTag(tag, actionId)
+                                                                    },
+                                                                    onOpenUrl = { url ->
+                                                                        tapMovementGate.rejectChildAction("markdown_url")
+                                                                        onOpenMarkdownUrl(url)
+                                                                    },
+                                                                    performanceKey = messagePerformanceKey,
+                                                                    performanceLogger = diagnosticsLogger,
+                                                                    externalMentionSpans =
+                                                                        if (
+                                                                            message.externalAuthor != null &&
+                                                                            bodyForRender == message.body &&
+                                                                            markdownBody == message.body
+                                                                        ) {
+                                                                            message.externalMentionSpans
+                                                                        } else {
+                                                                            emptyList()
+                                                                        }
+                                                                )
+                                                                }
+                                                              }
+                                                              }
+                                                              }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        val findQuery = if (searchMatch) LocalThreadFindHighlightQuery.current else null
+                                                        Text(
+                                                            // A cut preview's quote reply reads without its `msg=` line too.
+                                                            text = AnnotatedString(stripQuoteReplyRefsForPreview(bodyForRender)).withRaftMarkdownFindMarks(findQuery),
+                                                            style = messageBodyTextStyle,
+                                                            color = RaftColor.TextBlack,
+                                                            modifier = if (!alignOwnMessageRight) Modifier.fillMaxWidth() else Modifier
+                                                        )
+                                                    }
+                                                    if (bilingualOriginalBody != null) {
+                                                        ThreadMessageBilingualOriginalContent(
+                                                            message = message,
+                                                            bilingualOriginalBody = bilingualOriginalBody,
+                                                            messageBodyTextStyle = messageBodyTextStyle,
+                                                            richContentEnabled = richContentEnabled,
+                                                            alignOwnMessageRight = alignOwnMessageRight,
+                                                            searchMatch = searchMatch,
+                                                            highlightedMentions = highlightedMentions,
+                                                            isMarkdownTagValid = isMarkdownTagValid,
+                                                            resolveMarkdownTagLabel = resolveMarkdownTagLabel,
+                                                            activeMarkdownTagKey = activeMarkdownTagKey,
+                                                            mentionReadStates = mentionReadStates,
+                                                            codeBlockTapObserver = codeBlockTapObserver,
+                                                            linkLongPress = linkLongPress,
+                                                            tapMovementGate = tapMovementGate,
+                                                            onOpenMarkdownTag = onOpenMarkdownTag,
+                                                            onOpenMarkdownUrl = onOpenMarkdownUrl,
+                                                        )
+                                                    }
+                                                    }
+                                                }
+                                            }
+                                                                            }
+                                    }
+                                    // artin 10-26: a body cut from an Activity preview ends in a loading
+                                    // indicator until the canonical load replaces the message, or says
+                                    // the full message couldn't load when that load failed.
+                                    val messageBodyBlock: @Composable () -> Unit = {
+                                        if (message.hasActivityCutBody()) {
+                                            Column(
+                                                horizontalAlignment =
+                                                    if (alignOwnMessageRight) Alignment.End else Alignment.Start
+                                            ) {
+                                                messageBodyContent()
+                                                if (message.activityPreviewTruncated) {
+                                                    ThreadMessageFullBodyLoadingIndicator()
+                                                } else {
+                                                    ThreadMessageFullBodyLoadFailedNote()
+                                                }
+                                            }
+                                        } else {
                                             messageBodyContent()
-                                            if (message.activityPreviewTruncated) {
-                                                ThreadMessageFullBodyLoadingIndicator()
-                                            } else {
-                                                ThreadMessageFullBodyLoadFailedNote()
+                                        }
+                                    }
+                                    if (alignOwnMessageRight) {
+                                        Row(
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs)
+                                        ) {
+                                            if (richContentEnabled && message.isSendingLocalSend()) {
+                                                ThreadMessageGeometryTintBox(geometryTints?.statusTint) {
+                                                    ThreadMessageSendingIndicator(visible = sendingIndicatorVisible)
+                                                }
+                                            }
+                                            ThreadMessageGeometryTintBox(geometryTints?.bodyTint) {
+                                                messageBodyBlock()
                                             }
                                         }
                                     } else {
-                                        messageBodyContent()
-                                    }
-                                }
-                                if (alignOwnMessageRight) {
-                                    Row(
-                                        verticalAlignment = Alignment.Top,
-                                        horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs)
-                                    ) {
-                                        if (richContentEnabled && message.isSendingLocalSend()) {
-                                            ThreadMessageGeometryTintBox(geometryTints?.statusTint) {
-                                                ThreadMessageSendingIndicator(visible = sendingIndicatorVisible)
-                                            }
-                                        }
                                         ThreadMessageGeometryTintBox(geometryTints?.bodyTint) {
                                             messageBodyBlock()
                                         }
                                     }
-                                } else {
-                                    ThreadMessageGeometryTintBox(geometryTints?.bodyTint) {
-                                        messageBodyBlock()
-                                    }
-                                }
-                                // web MessageItem `ArtifactMessageRefs`: the cards for the Artifacts
-                                // the text links to, right under the body (web `mt-2`: 8dp, the
-                                // column adds 4); viewer-only, so a share image has none.
-                                if (richContentEnabled) {
-                                    CompositionLocalProvider(
-                                        LocalThreadMessageChildContextMenus provides childContextMenus,
-                                        LocalThreadMessageChildLongPress provides childLongPress,
-                                    ) {
-                                        ThreadArtifactMessageRefs(
-                                            messageId = message.id,
-                                            body = message.body,
-                                            enabled = message.pendingSendContext == null,
-                                            contextMenuEnabled = !shareSelectionActive,
-                                            modifier = Modifier.padding(top = RaftAppSpacing.Xs),
-                                        )
-                                    }
-                                }
-                                // A share image is public: the quoted message is viewer-only, so
-                                // capture mode drops the whole preview (and its margin); the link
-                                // stays in the body above.
-                                quotedPermalinkState.value
-                                    ?.takeIf { threadQuotedPermalinkPreviewVisible(it, shareCaptureActive) }
-                                    ?.let { state ->
-                                    ThreadQuotedPermalinkCard(
-                                        state = state,
-                                        target = quotedPermalinkTarget,
-                                        memberAvatarResolver = memberAvatarResolver,
-                                        onOpen = {
-                                            quotedPermalinkTarget?.let { target ->
-                                                onOpenMarkdownUrl(target.rawUrl)
+                                    // web MessageItem `ArtifactMessageRefs`: the cards for the Artifacts
+                                    // the text links to, right under the body (web `mt-2`: 8dp, the
+                                    // column adds 4); viewer-only, so a share image has none.
+                                    if (richContentEnabled) {
+                                        CompositionLocalProvider(
+                                            LocalThreadMessageChildContextMenus provides childContextMenus,
+                                            LocalThreadMessageChildLongPress provides childLongPress,
+                                        ) {
+                                            ThreadMessageInlineControl(role = "artifact_refs") {
+                                                ThreadArtifactMessageRefs(
+                                                    messageId = message.id,
+                                                    body = message.body,
+                                                    enabled = message.pendingSendContext == null,
+                                                    contextMenuEnabled = !shareSelectionActive,
+                                                    modifier = Modifier.padding(top = RaftAppSpacing.Xs),
+                                                )
                                             }
-                                        },
-                                        // web `mt-1.5`: 6dp under the body (the column adds 4).
-                                        modifier = Modifier.padding(top = RaftAppSpacing.Xxs)
-                                    )
-                                }
-                            }
-                        }
-                        // RFC 077: a continuation row has no header, so "(sent by Friday)" ends
-                        // its text instead, without the face (web MessageItem continuation).
-                        val delegatedBy = message.delegatedBy
-                        if (delegatedBy != null && !showAuthorChrome) {
-                            Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
-                                ThreadMessageDelegatedByLabel(
-                                    delegatedBy = delegatedBy,
-                                    placement = DelegatedLabelPlacement.InBody
-                                )
-                            }
-                        }
-                        if (actionCard == null && messageCard == null) {
-                            translation?.indicator?.let { indicator ->
-                                Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
-                                    ThreadMessageTranslationIndicator(
-                                        indicator = indicator,
-                                        onToggleOriginal = onToggleTranslationOriginal,
-                                        onRetry = onRetryTranslation
-                                    )
-                                }
-                            }
-                        }
-                        if (hasThreadAttachments) {
-                            Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
-                                ThreadMessageAttachments(
-                                    attachments = message.attachments,
-                                    alignEnd = alignOwnMessageRight,
-                                    pending = message.isSendingLocalSend(),
-                                    pendingIndicatorVisible = sendingIndicatorVisible,
-                                    attachmentOpenStates = attachmentOpenStates,
-                                    onOpenAttachment = onOpenAttachment,
-                                    onDownloadAttachment = onDownloadAttachment
-                                )
-                            }
-                        }
-                        if (message.isFailedLocalSend()) {
-                            Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
-                                ThreadMessageGeometryTintBox(geometryTints?.statusTint) {
-                                    ThreadMessageLocalSendStatus(
-                                        message = message,
-                                        alignEnd = alignOwnMessageRight,
-                                        retryEnabled = writeActionsEnabled,
-                                        onRetry = onRetryLocalSend,
-                                        onCopyDetails = onCopyLocalSendFailureDetails
-                                    )
-                                }
-                            }
-                        }
-                        threadMessageTrailingSectionOrder(
-                            hasMetaChips = hasFooterMeta,
-                            hasInlineReplies = inlineReplyPresentation != null,
-                            hasSourceTasks = sourceTasks.isNotEmpty(),
-                        ).forEach { section ->
-                            when (section) {
-                                ThreadMessageTrailingSection.SourceTasks -> {
-                                    Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
-                                        ThreadMessageSourceTaskList(
-                                            tasks = sourceTasks,
-                                            memberAvatarResolver = memberAvatarResolver,
-                                            agentStatusResolver = agentStatusResolver,
-                                            onOpenTask = onOpenSourceTask,
-                                            // web `mt-1.5`: 6dp under the body (the column adds 4).
-                                            modifier = Modifier.padding(top = RaftAppSpacing.Xxs),
-                                            foldDone = data.foldDoneTasks,
-                                        )
+                                        }
                                     }
-                                }
-                                ThreadMessageTrailingSection.MetaChips -> {
-                                    // web MessageItemFooter `mt-1.5`: 6dp under the body (the column adds 4).
-                                    Box(
-                                        modifier =
-                                            Modifier
-                                                .threadMessageContentWidth(messageMaxWidthFraction)
-                                                .padding(top = RaftAppSpacing.Xxs)
-                                    ) {
-                                        ThreadMessageFooterMeta(
-                                            message = message,
-                                            taskOpenEnabled = taskOpenEnabled,
-                                            taskStatusActionsEnabled = taskStatusActionsEnabled,
-                                            resolvedTaskAssigneeName = resolvedTaskAssigneeName,
-                                            alignEnd = alignOwnMessageRight,
-                                            onOpenTask = onOpenTask,
-                                            onShowActions = onShowActions,
-                                            onOpenTaskStatusMenu = onOpenTaskStatusMenu,
-                                            showSavedBadge = showSavedBadge,
-                                            onToggleSave = onToggleSave,
-                                            repliesBadge = repliesBadge,
-                                            onOpenReplies = { onOpenThread(message.id) },
-                                            showReactionAddAction = showReactionAddAction && writeActionsEnabled,
-                                            onToggleReaction = if (writeActionsEnabled) onToggleReaction else null,
-                                            showReactionReactors = showReactionReactors,
-                                            onShowQuickReactions =
-                                                if (quickReactionsEnabled && writeActionsEnabled) onShowQuickReactions else null
-                                        )
-                                    }
-                                }
-                                ThreadMessageTrailingSection.InlineReplies -> {
-                                    inlineReplyPresentation?.let { presentation ->
-                                        Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
-                                            ThreadInlineRepliesSurface(
-                                                presentation = presentation,
-                                                participantsById = inlineReplyParticipantsById,
+                                    // A share image is public: the quoted message is viewer-only, so
+                                    // capture mode drops the whole preview (and its margin); the link
+                                    // stays in the body above.
+                                    quotedPermalinkState.value
+                                        ?.takeIf { threadQuotedPermalinkPreviewVisible(it, shareCaptureActive) }
+                                        ?.let { state ->
+                                        ThreadMessageInlineControl(role = "quoted_permalink") {
+                                            ThreadQuotedPermalinkCard(
+                                                state = state,
+                                                target = quotedPermalinkTarget,
                                                 memberAvatarResolver = memberAvatarResolver,
-                                                onOpenThread = { onOpenThread(message.id) }
+                                                onOpen = {
+                                                    quotedPermalinkTarget?.let { target ->
+                                                        onOpenMarkdownUrl(target.rawUrl)
+                                                    }
+                                                },
+                                                // web `mt-1.5`: 6dp under the body (the column adds 4).
+                                                modifier = Modifier.padding(top = RaftAppSpacing.Xxs)
                                             )
                                         }
                                     }
                                 }
                             }
+                            // RFC 077: a continuation row has no header, so "(sent by Friday)" ends
+                            // its text instead, without the face (web MessageItem continuation).
+                            val delegatedBy = message.delegatedBy
+                            if (delegatedBy != null && !showAuthorChrome) {
+                                Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
+                                    ThreadMessageDelegatedByLabel(
+                                        delegatedBy = delegatedBy,
+                                        placement = DelegatedLabelPlacement.InBody
+                                    )
+                                }
+                            }
+                            if (actionCard == null && messageCard == null) {
+                                translation?.indicator?.let { indicator ->
+                                    Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
+                                        ThreadMessageTranslationIndicator(
+                                            indicator = indicator,
+                                            onToggleOriginal = onToggleTranslationOriginal,
+                                            onRetry = onRetryTranslation
+                                        )
+                                    }
+                                }
+                            }
+                            if (hasThreadAttachments) {
+                                Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
+                                    ThreadMessageInlineControl(role = "attachments") {
+                                        ThreadMessageAttachments(
+                                            attachments = message.attachments,
+                                            alignEnd = alignOwnMessageRight,
+                                            pending = message.isSendingLocalSend(),
+                                            pendingIndicatorVisible = sendingIndicatorVisible,
+                                            attachmentOpenStates = attachmentOpenStates,
+                                            onOpenAttachment = onOpenAttachment,
+                                            onDownloadAttachment = onDownloadAttachment
+                                        )
+                                    }
+                                }
+                            }
+                            if (message.isFailedLocalSend()) {
+                                Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
+                                    ThreadMessageGeometryTintBox(geometryTints?.statusTint) {
+                                        ThreadMessageLocalSendStatus(
+                                            message = message,
+                                            alignEnd = alignOwnMessageRight,
+                                            retryEnabled = writeActionsEnabled,
+                                            onRetry = onRetryLocalSend,
+                                            onCopyDetails = onCopyLocalSendFailureDetails
+                                        )
+                                    }
+                                }
+                            }
+                            threadMessageTrailingSectionOrder(
+                                hasMetaChips = hasFooterMeta,
+                                hasInlineReplies = inlineReplyPresentation != null,
+                                hasSourceTasks = sourceTasks.isNotEmpty(),
+                            ).forEach { section ->
+                                when (section) {
+                                    ThreadMessageTrailingSection.SourceTasks -> {
+                                        Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
+                                            ThreadMessageInlineControl(role = "source_tasks") {
+                                                ThreadMessageSourceTaskList(
+                                                    tasks = sourceTasks,
+                                                    memberAvatarResolver = memberAvatarResolver,
+                                                    agentStatusResolver = agentStatusResolver,
+                                                    onOpenTask = onOpenSourceTask,
+                                                    // web `mt-1.5`: 6dp under the body (the column adds 4).
+                                                    modifier = Modifier.padding(top = RaftAppSpacing.Xxs),
+                                                    foldDone = data.foldDoneTasks,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    ThreadMessageTrailingSection.MetaChips -> {
+                                        // web MessageItemFooter `mt-1.5`: 6dp under the body (the column adds 4).
+                                        Box(
+                                            modifier =
+                                                Modifier
+                                                    .threadMessageContentWidth(messageMaxWidthFraction)
+                                                    .padding(top = RaftAppSpacing.Xxs)
+                                        ) {
+                                            ThreadMessageFooterMeta(
+                                                message = message,
+                                                taskOpenEnabled = taskOpenEnabled,
+                                                taskStatusActionsEnabled = taskStatusActionsEnabled,
+                                                resolvedTaskAssigneeName = resolvedTaskAssigneeName,
+                                                alignEnd = alignOwnMessageRight,
+                                                onOpenTask = onOpenTask,
+                                                onShowActions = onShowActions,
+                                                onOpenTaskStatusMenu = onOpenTaskStatusMenu,
+                                                showSavedBadge = showSavedBadge,
+                                                onToggleSave = onToggleSave,
+                                                repliesBadge = repliesBadge,
+                                                onOpenReplies = { onOpenThread(message.id) },
+                                                showReactionAddAction = showReactionAddAction && writeActionsEnabled,
+                                                onToggleReaction = if (writeActionsEnabled) onToggleReaction else null,
+                                                showReactionReactors = showReactionReactors,
+                                                onShowQuickReactions =
+                                                    if (quickReactionsEnabled && writeActionsEnabled) onShowQuickReactions else null
+                                            )
+                                        }
+                                    }
+                                    ThreadMessageTrailingSection.InlineReplies -> {
+                                        inlineReplyPresentation?.let { presentation ->
+                                            Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
+                                                ThreadMessageInlineControl(role = "inline_replies") {
+                                                    ThreadInlineRepliesSurface(
+                                                        presentation = presentation,
+                                                        participantsById = inlineReplyParticipantsById,
+                                                        memberAvatarResolver = memberAvatarResolver,
+                                                        onOpenThread = { onOpenThread(message.id) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                    }
-                    if (richContentEnabled) {
-                        when {
-                            message.isSendingLocalSend() && !alignOwnMessageRight -> {
-                                ThreadMessageSendingIndicator(
-                                    visible = sendingIndicatorVisible,
-                                    modifier = Modifier.align(Alignment.TopEnd)
-                                )
+                        if (richContentEnabled) {
+                            when {
+                                message.isSendingLocalSend() && !alignOwnMessageRight -> {
+                                    ThreadMessageSendingIndicator(
+                                        visible = sendingIndicatorVisible,
+                                        modifier = Modifier.align(Alignment.TopEnd)
+                                    )
+                                }
                             }
                         }
                     }
-                }
-                if (alignOwnMessageRight) {
-                    ThreadMessageAvatarSlot(
-                        interactionIdentity = authorGestureIdentity,
-                        showAvatar = showAuthorChrome,
-                        showTimestamp = showTimestampInAvatarSlot,
-                        timestampAccessibilityLabel = rowTimeAccessibilityLabel,
-                        compactTimestampGutter = compactTimestampGutter,
-                        timestampLabel = compactTimestampLabel,
-                        timestampAlignment = Alignment.TopEnd,
-                        timestampTextAlign = TextAlign.End,
-                        avatarLabel = message.threadAvatarName(),
-                        avatarKind = message.threadAvatarKind(),
-                        avatarWireValue =
-                            if (message.externalAuthor != null) message.avatarWireValue else avatarWireValue,
-                        avatarPending = authorAvatarPending,
-                        avatarDiagnostics = avatarDiagnostics,
-                        cacheSubject =
-                            raftMemberAvatarCacheSubject(
-                                message.authorKind.projectedMemberKindOrNull(),
-                                message.authorId
-                            ),
-                        status = agentStatus,
-                        // web MessageItem: only an archived agent's face is dimmed (`grayscale opacity-dimmed`);
-                        // a person who left or was removed keeps theirs.
-                        muted = message.isDeletedThreadAuthor(),
-                        delegatedBy = message.delegatedBy,
-                        delegatedSurface = rowSurface,
-                        originServers = authorOriginServers,
-                        onClick = { openAuthorProfile("avatar") },
-                        onLongPress = { onMentionAuthor(message) }
-                    )
-                }
-                if (shareSelectionActive && alignOwnMessageRight) {
-                    ThreadMessageSelectionToggle(
-                        checked = selectedForShare,
-                        onClick = onToggleShareSelection,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                }
-            }
-        }
-        ThreadMessagePressRipple(
-            pressed = pressed,
-            origin = pressRippleOrigin,
-            onFadeOutFinished = {
-                val releasedOrigin = pressRippleOrigin ?: return@ThreadMessagePressRipple
-                val rippleLease = longPressGestureOwner.captureActiveLease() ?: return@ThreadMessagePressRipple
-                longPressGestureOwner.clearReleasedPressRipple(rippleLease, releasedOrigin)
-            }
-        )
-        if (hoverToolbar != null) {
-            val pendingReactionVisuals = LocalThreadPendingReactionVisuals.current
-            ThreadMessageHoverToolbar(
-                messageId = message.id,
-                actions = hoverToolbar,
-                rowHovered = rowPointerOver,
-                popupOpen = popupOpen,
-                onShowActions = onShowActions,
-                onReplyInThread = { onOpenThread(message.id) },
-                onToggleQuickReaction = onToggleReaction,
-                isQuickReactionSelected = { emoji ->
-                    threadMessageHasViewerReaction(
-                        messageId = message.id,
-                        reactions = message.reactions,
-                        pendingVisuals = pendingReactionVisuals,
-                        emoji = emoji,
-                    )
-                },
-                onShownChange = { hoverToolbarShown = it },
-                modifier =
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .threadMessageHoverToolbarOverlay()
-                        .offset(
-                            x = -RaftMessageItemToolbarDefaults.EndInset,
-                            // web `top-[-18px]` is measured inside the row's border, below a turn's
-                            // transparent `timeline-turn` band.
-                            y =
-                                RaftMessageItemToolbarDefaults.TopOffset +
-                                    if (showAuthorChrome) ThreadMessageTimelineTurn else 0.dp
+                    if (alignOwnMessageRight) {
+                        ThreadMessageAvatarSlot(
+                            interactionIdentity = authorGestureIdentity,
+                            showAvatar = showAuthorChrome,
+                            showTimestamp = showTimestampInAvatarSlot,
+                            timestampAccessibilityLabel = rowTimeAccessibilityLabel,
+                            compactTimestampGutter = compactTimestampGutter,
+                            timestampLabel = compactTimestampLabel,
+                            timestampAlignment = Alignment.TopEnd,
+                            timestampTextAlign = TextAlign.End,
+                            avatarLabel = message.threadAvatarName(),
+                            avatarKind = message.threadAvatarKind(),
+                            avatarWireValue =
+                                if (message.externalAuthor != null) message.avatarWireValue else avatarWireValue,
+                            avatarPending = authorAvatarPending,
+                            avatarDiagnostics = avatarDiagnostics,
+                            cacheSubject =
+                                raftMemberAvatarCacheSubject(
+                                    message.authorKind.projectedMemberKindOrNull(),
+                                    message.authorId
+                                ),
+                            status = agentStatus,
+                            // web MessageItem: only an archived agent's face is dimmed (`grayscale opacity-dimmed`);
+                            // a person who left or was removed keeps theirs.
+                            muted = message.isDeletedThreadAuthor(),
+                            delegatedBy = message.delegatedBy,
+                            delegatedSurface = rowSurface,
+                            originServers = authorOriginServers,
+                            onClick = { openAuthorProfile("avatar") },
+                            onLongPress = { onMentionAuthor(message) }
                         )
+                    }
+                    if (shareSelectionActive && alignOwnMessageRight) {
+                        ThreadMessageSelectionToggle(
+                            checked = selectedForShare,
+                            onClick = onToggleShareSelection,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+            }
+            ThreadMessagePressRipple(
+                pressed = pressed,
+                origin = pressRippleOrigin,
+                onFadeOutFinished = {
+                    val releasedOrigin = pressRippleOrigin ?: return@ThreadMessagePressRipple
+                    val rippleLease = longPressGestureOwner.captureActiveLease() ?: return@ThreadMessagePressRipple
+                    longPressGestureOwner.clearReleasedPressRipple(rippleLease, releasedOrigin)
+                }
             )
+            if (hoverToolbar != null) {
+                val pendingReactionVisuals = LocalThreadPendingReactionVisuals.current
+                ThreadMessageHoverToolbar(
+                    messageId = message.id,
+                    actions = hoverToolbar,
+                    rowHovered = rowPointerOver,
+                    popupOpen = popupOpen,
+                    onShowActions = onShowActions,
+                    onReplyInThread = { onOpenThread(message.id) },
+                    onToggleQuickReaction = onToggleReaction,
+                    isQuickReactionSelected = { emoji ->
+                        threadMessageHasViewerReaction(
+                            messageId = message.id,
+                            reactions = message.reactions,
+                            pendingVisuals = pendingReactionVisuals,
+                            emoji = emoji,
+                        )
+                    },
+                    onShownChange = { hoverToolbarShown = it },
+                    modifier =
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .threadMessageHoverToolbarOverlay()
+                            .offset(
+                                x = -RaftMessageItemToolbarDefaults.EndInset,
+                                // web `top-[-18px]` is measured inside the row's border, below a turn's
+                                // transparent `timeline-turn` band.
+                                y =
+                                    RaftMessageItemToolbarDefaults.TopOffset +
+                                        if (showAuthorChrome) ThreadMessageTimelineTurn else 0.dp
+                            )
+                )
+            }
         }
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
@@ -333,7 +334,8 @@ internal fun Modifier.threadMessageLongPressActions(
     onDoubleTap: ((RaftPopoverAnchor) -> Unit)? = null,
     consumeSelectionDismissalTap: (() -> Boolean)? = null,
     onContextClick: ((RaftPopoverAnchor) -> Unit)? = null,
-    deferContextClickAt: ((Offset) -> Boolean)? = null
+    deferContextClickAt: ((Offset) -> Boolean)? = null,
+    inlineControlAt: ((Offset, Size, Float) -> ThreadMessageInlineControlHit?)? = null
 ): Modifier {
     SideEffect {
         gestureOwner.updateCallbacks(
@@ -350,7 +352,8 @@ internal fun Modifier.threadMessageLongPressActions(
                 onDoubleTap = onDoubleTap,
                 consumeSelectionDismissalTap = consumeSelectionDismissalTap,
                 onContextClick = onContextClick,
-                deferContextClickAt = deferContextClickAt
+                deferContextClickAt = deferContextClickAt,
+                inlineControlAt = inlineControlAt
             )
         )
     }
@@ -473,6 +476,12 @@ internal fun Modifier.threadMessageLongPressActions(
                     pressCallbacks?.onInputReady?.invoke(messageId)
                     // In-place selection owns presses on the message body: no row press feedback.
                     if (pressCallbacks?.deferLongPressAt?.invoke(downPosition) == true) return@detectTapGestures
+                    // A press on (or right by) an inline control is the control's: no row press feedback.
+                    val minTouchTarget = ThreadMessageInlineControlMinTouchTarget.toSize()
+                    val maxSlop = ThreadMessageInlineControlMaxSlop.toPx()
+                    if (pressCallbacks?.inlineControlAt?.invoke(downPosition, minTouchTarget, maxSlop) != null) {
+                        return@detectTapGestures
+                    }
                     var indicated = false
                     try {
                         // Scrolls steal the pointer and cancel this scope
@@ -488,6 +497,8 @@ internal fun Modifier.threadMessageLongPressActions(
                     }
                 },
                 onTap = {
+                    val minTouchTarget = ThreadMessageInlineControlMinTouchTarget.toSize()
+                    val maxSlop = ThreadMessageInlineControlMaxSlop.toPx()
                     val gestureToken = gestureOwner.tapMovementGate.currentGestureToken()
                     val compositionLease =
                         gestureOwner.captureActiveLease(gestureToken.compositionGeneration)
@@ -509,6 +520,25 @@ internal fun Modifier.threadMessageLongPressActions(
                             return@launch
                         }
                         val selectionShowingAtDown = callbacks.consumeSelectionDismissalTap?.invoke() == true
+                        // #498: the row's tap is only for where the row has nothing of its own. A
+                        // tap on an inline control (consumed by it or not) is the control's; a near
+                        // miss in its touch slop is handed to it (ThreadMessageInlineControls).
+                        val inlineHit =
+                            if (selectionShowingAtDown) {
+                                null
+                            } else {
+                                callbacks.inlineControlAt?.invoke(gestureOwner.lastDownPosition, minTouchTarget, maxSlop)
+                            }
+                        if (inlineHit != null) {
+                            gestureOwner.doubleTapTracker.reset()
+                            val forwarded = !inlineHit.direct && inlineHit.onNearTap != null
+                            callbacks.diagnosticsLogger(
+                                "thread_message_row_tap_inline_control messageId=$messageId " +
+                                    "role=${inlineHit.role} direct=${inlineHit.direct} forwarded=$forwarded"
+                            )
+                            if (forwarded) inlineHit.onNearTap?.invoke()
+                            return@launch
+                        }
                         val doubleTapAvailable =
                             callbacks.onDoubleTap != null &&
                                 gestureOwner.lastDownFromTouch &&
@@ -732,7 +762,10 @@ internal data class ThreadMessageLongPressCallbacks(
     val onContextClick: ((RaftPopoverAnchor) -> Unit)? = null,
     // Row-local point owned by a child's own context menu (e.g. an ArtifactMessageCard, web #16110):
     // leave the secondary press unconsumed so the child opens its menu instead of the message's.
-    val deferContextClickAt: ((Offset) -> Boolean)? = null
+    val deferContextClickAt: ((Offset) -> Boolean)? = null,
+    // The inline control (ThreadMessageInlineControls, #498) under a row-local point, or one whose
+    // touch slop covers it: a tap there is the control's, never the row's.
+    val inlineControlAt: ((Offset, Size, Float) -> ThreadMessageInlineControlHit?)? = null
 )
 
 /**
@@ -1197,6 +1230,9 @@ internal class ThreadMessageTapMovementGate {
 
     fun rejectChildAction(source: String) {
         if (downPosition == null) return
+        // The first child to claim a gesture names it (a markdown link also passes through the
+        // row's catch-all URL claim).
+        if (canceled && reason.startsWith("child_action:")) return
         canceled = true
         reason = "child_action:$source"
     }

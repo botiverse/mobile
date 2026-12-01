@@ -155,11 +155,12 @@ class ThreadMessageInlineTapUiTest {
     @Test
     fun aFingerJustUnderTheShowTranslationLinkTranslatesInsteadOfOpeningTheThread() =
         runRobolectricComposeUiTest {
-            // Artea's recording: the finger came down ~5dp under the link, just before its first
+            // Artea's recording: the finger came down ~2dp under the link and ~3dp before its first
             // character (between the translate icon and the words), outside the link's 16dp box.
+            // (Here the link ends the row, whose bottom inset is 4dp: 3dp under it is still the row.)
             val calls = showRow(message(), translation = showTranslation(), platformTouchTargets = false)
             val link = boundsOf("Show translation")
-            tapAt(Offset(link.left - 3f, link.bottom + 5f))
+            tapAt(Offset(link.left - 3f, link.bottom + 3f))
             assertEquals(emptyList(), calls.openedThreads, "a near miss on the link must not open the thread")
             assertEquals(1, calls.translationToggles.size, "the near miss is the link's tap")
         }
@@ -245,7 +246,7 @@ class ThreadMessageInlineTapUiTest {
             val calls =
                 showRow(message().copy(taskId = "task-161", taskNumber = 161, taskStatus = "done"), platformTouchTargets = false)
             val chip = boundsOf("#161", substring = true)
-            tapAt(Offset(chip.center.x, chip.bottom + 6f))
+            tapAt(Offset(chip.center.x, chip.bottom + 3f))
             assertEquals(emptyList(), calls.openedThreads)
         }
 
