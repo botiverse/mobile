@@ -231,7 +231,7 @@ class ThreadActionCardQuestionInlineUiTest {
         onNodeWithText("Fixer is waiting for your answer", substring = true).assertDoesNotExist()
     }
 
-    /** C with a long description: under the question and above the first button, every line of it. */
+    /** C with a long description: under the question and above the first button. */
     private fun ComposeUiTest.assertDescriptionBetweenQuestionAndButtons(viewer: String) {
         showCard(mayaCard(ActionCardSpecFixtures.questionWithDescriptionJson()).copy(questions = listOf(ThreadActionCardQuestion("single", 2))), viewer = viewer)
         val question = onNodeWithText("Which database should billing use?").fetchSemanticsNode().boundsInRoot
@@ -239,8 +239,7 @@ class ThreadActionCardQuestionInlineUiTest {
         val firstOption = onNodeWithText("Postgres").fetchSemanticsNode().boundsInRoot
         assertTrue(question.bottom <= description.top, "the description is under the question")
         assertTrue(description.bottom <= firstOption.top, "the description is above the first option")
-        // Wrapped over several lines, not cut to one.
-        assertTrue(description.height > question.height * 2, "the description shows every line")
+        // That it wraps in full is the golden's to show (thread.action-cards.question.description): text here isn't measured.
     }
 
     @Test
