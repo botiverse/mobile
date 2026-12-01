@@ -1,5 +1,6 @@
 package build.raft.app.data
 
+import build.raft.app.network.RaftAuthMeSingleFlight
 import build.raft.app.shell.RaftBesideMemoryRepository
 import build.raft.app.RaftComputersRackToolbarStore
 import build.raft.app.image.raftClearImageCaches
@@ -4910,7 +4911,8 @@ internal class RaftSharedStoreProvider private constructor(
                     executor = networkExecutor,
                     reachabilityGates = networkReachabilityGates,
                     inFlightGets = networkInFlightGets,
-                    channelDetailCoalescer = networkChannelDetailCoalescer
+                    channelDetailCoalescer = networkChannelDetailCoalescer,
+                    authMeFlight = RaftAuthMeSingleFlight.Process,
                 )
             }
             val ownerScopedNetworkClientFactory: (RaftAuthSessionStore, String) -> RaftNetworkClient =
@@ -4931,7 +4933,8 @@ internal class RaftSharedStoreProvider private constructor(
                         executor = networkExecutor,
                         reachabilityGates = networkReachabilityGates,
                         inFlightGets = networkInFlightGets,
-                        channelDetailCoalescer = networkChannelDetailCoalescer
+                        channelDetailCoalescer = networkChannelDetailCoalescer,
+                        authMeFlight = RaftAuthMeSingleFlight.Process,
                     )
                 }
             val networkClient = scopedNetworkClientFactory(authStore)

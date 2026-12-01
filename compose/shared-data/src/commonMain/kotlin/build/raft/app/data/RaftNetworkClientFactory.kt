@@ -13,5 +13,6 @@ fun createRaftNetworkClient(
     SharedRaftNetworkClient(
         sessionStore = sessionStore,
         baseUrl = baseUrl,
-        warningLogger = warningLogger
+        warningLogger = warningLogger,
+        authMeFlight = build.raft.app.network.RaftAuthMeSingleFlight.Process,
     )
