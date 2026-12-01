@@ -146,7 +146,7 @@ internal sealed interface ComputerRuntimeAuthAction {
     data object SignIn : ComputerRuntimeAuthAction
 
     /**
-     * A runtime Raft does not sign in (DeepSeek Harness, slock #15549 `RuntimeCredentialsNote`): how
+     * A runtime Raft does not sign in (DeepSeek Harness, Bottega; slock #15549 `RuntimeCredentialsNote`): how
      * its credentials are set on the Computer. Shown to every viewer, not only one who may act.
      */
     data class CredentialsNote(val text: StringResource) : ComputerRuntimeAuthAction
@@ -156,11 +156,12 @@ internal sealed interface ComputerRuntimeAuthAction {
 internal fun runtimeCredentialsNote(runtime: RuntimeAuthRuntime): StringResource? =
     when (runtime) {
         RuntimeAuthRuntime.Dsh -> Res.string.settings_computers_runtime_auth_dsh_credentials
+        RuntimeAuthRuntime.Bottega -> Res.string.settings_computers_runtime_auth_bottega_credentials
         else -> null
     }
 
 internal fun ComputerRuntimeAuthCardState.action(): ComputerRuntimeAuthAction? {
-    // Nothing to sign in from here (DeepSeek Harness): a missing or too-old CLI as for any runtime,
+    // Nothing to sign in from here (DeepSeek Harness, Bottega): a missing or too-old CLI as for any runtime,
     // else how its key is set (every viewer). Web `runtimeAuthAction`, slock #15549.
     if (runtime.statusOnly) {
         val current = status

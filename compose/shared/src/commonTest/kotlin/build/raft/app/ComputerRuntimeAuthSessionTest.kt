@@ -17,6 +17,7 @@ import build.raft.app.data.RuntimeAuthUnavailableReason
 import build.raft.app.data.RuntimeAuthView
 import build.raft.app.data.RUNTIME_INSTALL_COMMANDS
 import build.raft.app.resources.Res
+import build.raft.app.resources.settings_computers_runtime_auth_bottega_credentials
 import build.raft.app.resources.settings_computers_runtime_auth_dsh_credentials
 import build.raft.app.model.RuntimeAuthAccountLabel
 import build.raft.app.model.RuntimeAuthLoginEventPushed
@@ -217,6 +218,21 @@ class ComputerRuntimeAuthSessionTest {
         assertTrue(RuntimeAuthRuntime.Dsh.statusOnly)
         assertEquals(RuntimeAuthRuntime.Dsh, RuntimeAuthRuntime.forRaftRuntime("dsh"))
         assertEquals("npm install -g @deepseek-ai/dsh", RUNTIME_INSTALL_COMMANDS["dsh"])
+        // Bottega is status-only too (slock #17670): each agent's provider and key are its own, set by Raft.
+        val bottegaNote = ComputerRuntimeAuthAction.CredentialsNote(Res.string.settings_computers_runtime_auth_bottega_credentials)
+        assertEquals(bottegaNote, action(RuntimeAuthRuntime.Bottega, RuntimeAuthStatus.Unknown))
+        assertEquals(bottegaNote, action(RuntimeAuthRuntime.Bottega, RuntimeAuthStatus.Unknown, VIEW.copy(canAct = false)), "not only a viewer who may act")
+        assertEquals(
+            ComputerRuntimeAuthAction.Unavailable(RuntimeAuthUnavailableReason.NotInstalled),
+            action(RuntimeAuthRuntime.Bottega, RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.NotInstalled)),
+        )
+        assertEquals(
+            ComputerRuntimeAuthAction.Unavailable(RuntimeAuthUnavailableReason.VersionUnsupported),
+            action(RuntimeAuthRuntime.Bottega, RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.VersionUnsupported)),
+        )
+        assertTrue(RuntimeAuthRuntime.Bottega.statusOnly)
+        assertEquals(RuntimeAuthRuntime.Bottega, RuntimeAuthRuntime.forRaftRuntime("bottega"))
+        assertEquals(RuntimeAuthRuntime.Bottega, RuntimeAuthRuntime.fromWire("bottega"))
         assertEquals(
             ComputerRuntimeAuthAction.Unavailable(RuntimeAuthUnavailableReason.NotInstalled),
             action(RuntimeAuthRuntime.Claude, RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.NotInstalled)),
