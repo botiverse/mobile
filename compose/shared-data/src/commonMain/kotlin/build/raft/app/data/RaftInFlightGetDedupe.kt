@@ -9,6 +9,8 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import build.raft.app.network.RaftRequestQueueListener
 
 /**
  * Single flight for identical GETs (feedback fb-52cc0499: Home, Activity and the thread page asked for
@@ -22,6 +24,9 @@ import kotlinx.coroutines.ensureActive
  *
  * The window is short on purpose: an ask is usually made because something changed, and a request sent
  * well before that change may answer without it. Only requests started together are shared.
+ *
+ * A GET still waiting for a Background slot (the scheduler's reconnect burst cap, #proj-mobile:#504)
+ * has not been sent: any identical ask joins it, and its window starts when it leaves for the wire.
  *
  * Write barrier: a write (any non-GET) of the same account on the same environment, started or
  * finished after a GET was sent, closes that GET to joiners. A read acked mid-flight followed by a
@@ -52,8 +57,11 @@ import kotlinx.coroutines.ensureActive
         val writeScope: WriteScope get() = WriteScope(baseUrl, sessionUserId)
     }
 
-    private class Flight(val startedAtMillis: Long, val writeSequence: Long) {
+    private class Flight(var startedAtMillis: Long, val writeSequence: Long) {
         val answer = CompletableDeferred<HomeNetworkResponse>()
+        /** Waiting in the scheduler's Background queue: not sent yet, so any identical ask may join. */
+        var queued: Boolean = false
+        var sentNoted: Boolean = false
     }
 
     /** The sender went away before an answer; a waiter sends the request itself. */
@@ -78,6 +86,22 @@ import kotlinx.coroutines.ensureActive
         }
     }
 
+    private fun queueListener(flight: Flight): RaftRequestQueueListener =
+        RaftRequestQueueListener(
+            onQueued = { synchronized(lock) { if (!flight.sentNoted) flight.queued = true } },
+            onSent = {
+                synchronized(lock) {
+                    if (!flight.sentNoted) {
+                        flight.sentNoted = true
+                        if (flight.queued) {
+                            flight.queued = false
+                            flight.startedAtMillis = nowMillis()
+                        }
+                    }
+                }
+            },
+        )
+
     /** GETs sent / GETs that took another request's answer, for tests and diagnostics. */
     var sent: Long = 0L
         private set
@@ -95,7 +119,7 @@ import kotlinx.coroutines.ensureActive
                     if (
                         existing != null &&
                         !existing.answer.isCompleted &&
-                        now - existing.startedAtMillis <= joinWindowMillis &&
+                        (existing.queued || now - existing.startedAtMillis <= joinWindowMillis) &&
                         existing.writeSequence == writeSequence
                     ) {
                         joined += 1
@@ -120,7 +144,7 @@ import kotlinx.coroutines.ensureActive
             }
             val flight = mine ?: continue
             try {
-                val response = send()
+                val response = withContext(queueListener(flight)) { send() }
                 flight.answer.complete(response)
                 return response
             } catch (cancellation: CancellationException) {

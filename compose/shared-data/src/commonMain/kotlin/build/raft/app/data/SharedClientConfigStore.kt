@@ -88,8 +88,10 @@ fun raftClientConfigPrivacyMode(response: HomeNetworkResponse?): RaftPrivacyMode
  * nothing read it again after sign-in until the next app start), on the environment asked for.
  */
 @RaftCoreInternalApi class NetworkRaftClientConfigApi(private val networkClient: RaftNetworkClient) : RaftClientConfigApi {
+    // Visible, not Background (#proj-mobile:#504): privacy mode and Raft's own link hosts gate what
+    // pages show; behind a reconnect burst the Background read took 17 s on artin's phone.
     override suspend fun read(environment: String): HomeNetworkResponse =
-        networkClient.requestRawAbsoluteUrl(priority = DataRequestPriority.Background, url = clientConfigUrl(environment))
+        networkClient.requestRawAbsoluteUrl(priority = DataRequestPriority.Visible, url = clientConfigUrl(environment))
 }
 
 /** Declared before any store reads it (a member would still be null in the initializer). */
