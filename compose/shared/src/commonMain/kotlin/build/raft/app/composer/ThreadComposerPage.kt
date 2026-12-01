@@ -11,7 +11,9 @@ import build.raft.app.thread.LocalThreadVoiceDictationHost
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.ThreadComposerQuoteCountBadge
 import build.raft.app.thread.ThreadTaskComposerPlaceholder
-import build.raft.app.thread.ThreadVoiceDictationFeedbackOverlaySlot
+import build.raft.app.thread.ThreadVoiceDictationPostDictationSlot
+import build.raft.app.thread.onSent
+import build.raft.app.thread.rememberThreadVoiceDictationDictionarySnapshot
 import build.raft.app.thread.ThreadVoiceDictationHost
 import build.raft.app.thread.ThreadVoiceDictationNoticeSlot
 import build.raft.app.thread.ThreadVoiceDictationToolbarButton
@@ -2837,6 +2839,8 @@ private fun ThreadComposerContentLeafBody(
     val quoteReplyHost = LocalThreadQuoteReplyHost.current
     val voiceDictationHost = LocalThreadVoiceDictationHost.current
     val currentVoiceDictationHost by rememberUpdatedState(voiceDictationHost)
+    // Personal dictionary: the composer text when dictation ended, diffed once on an actual send.
+    val voiceDictionarySnapshot = rememberThreadVoiceDictationDictionarySnapshot(voiceDictationHost, state.instanceId) { editorOwner.text }
     var voiceDictationQuoteBlockId by remember(state.instanceId) { mutableStateOf<String?>(null) }
     LaunchedEffect(state.instanceId, editorOwner.handledCommandId) {
         if (editorOwner.handledCommandId > 0) {
@@ -3765,11 +3769,13 @@ private fun ThreadComposerContentLeafBody(
             val admission = onSendRequest.invoke(request)
             if (admission != ThreadComposerSendAdmission.Rejected) {
                 currentVoiceDictationHost?.controller?.reportComposerSubmitted(sendFieldValue.text)
+                voiceDictionarySnapshot.onSent(currentVoiceDictationHost, sendFieldValue.text)
                 expandState?.collapse()
             }
         } else {
             if (sendFieldValue.text.isNotBlank()) {
                 currentVoiceDictationHost?.controller?.reportComposerSubmitted(sendFieldValue.text)
+                voiceDictionarySnapshot.onSent(currentVoiceDictationHost, sendFieldValue.text)
             }
             expandState?.collapse()
             currentOnEvent("send", sendFieldValue.text, effectiveAsTask, null)
@@ -4575,7 +4581,7 @@ private fun ThreadComposerContentLeafBody(
                     } else {
                         0
                     }
-                ThreadVoiceDictationFeedbackOverlaySlot(
+                ThreadVoiceDictationPostDictationSlot(
                     host = voiceDictationHost,
                     composerEditable = composerEnabled,
                     composerWidthPx = composerCardSize.width,

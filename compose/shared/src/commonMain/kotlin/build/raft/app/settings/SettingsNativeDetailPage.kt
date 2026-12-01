@@ -33,6 +33,12 @@ internal enum class SettingsNativeDetailPage(
     Appearance("appearance", SharedSettingsDestination.Appearance),
     Notifications("notifications", SharedSettingsDestination.Notifications),
     /**
+     * Voice dictation (web Settings › Voice dictation, slock #17796): the account's personal
+     * dictation dictionary (#wg-live:#47). It reads its own store, not a settings snapshot;
+     * Language & region's (account-level) is the nearest.
+     */
+    VoiceDictation("voice-dictation", SharedSettingsDestination.LanguageRegion),
+    /**
      * The member's own look on the current server (web Settings > Theme). It loads no settings
      * snapshot of its own; Appearance's is the nearest (the server theme reads the stored session).
      */

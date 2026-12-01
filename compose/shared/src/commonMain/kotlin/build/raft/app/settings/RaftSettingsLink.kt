@@ -43,6 +43,7 @@ internal fun raftSettingsDestinationKeyForWebTab(webTab: String?): String? =
         "language-region" -> SettingsNativeDetailPage.LanguageRegion.key
         "appearance" -> SettingsNativeDetailPage.Appearance.key
         "notifications", "browser" -> SettingsNativeDetailPage.Notifications.key
+        "voice-dictation" -> SettingsNativeDetailPage.VoiceDictation.key
         "theme" -> SettingsNativeDetailPage.Theme.key
         "server-notifications" -> SettingsNativeDetailPage.ServerNotifications.key
         "server" -> SettingsNativeDetailPage.Server.key

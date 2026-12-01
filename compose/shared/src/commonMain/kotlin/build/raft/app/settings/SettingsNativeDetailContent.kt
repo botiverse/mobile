@@ -966,6 +966,8 @@ internal fun SettingsNativeDetailPageContent(
                         )
                     },
                 )
+            SettingsNativeDetailPage.VoiceDictation ->
+                SettingsVoiceDictationContent(session = session, bottomContentPadding = bottomContentPadding)
             SettingsNativeDetailPage.OpenSourceLicenses ->
                 SharedSettingsOpenSourceLicensesContent(
                     state = settingsState.openSourceLicenses,
@@ -1057,6 +1059,7 @@ private fun settingsNativeDetailPageTitle(route: SettingsNativeDetailRoute): Str
         SettingsNativeDetailPage.LanguageRegion -> stringResource(Res.string.settings_language_region_title)
         SettingsNativeDetailPage.Appearance -> stringResource(Res.string.settings_appearance_title)
         SettingsNativeDetailPage.Notifications -> stringResource(Res.string.settings_notifications_title)
+        SettingsNativeDetailPage.VoiceDictation -> stringResource(Res.string.settings_voice_dictation_title)
         SettingsNativeDetailPage.Theme -> stringResource(Res.string.settings_theme_title)
         SettingsNativeDetailPage.ServerNotifications -> stringResource(Res.string.settings_notifications_title)
         SettingsNativeDetailPage.Server -> stringResource(Res.string.settings_server_profile_title)
@@ -1082,6 +1085,7 @@ private fun settingsNativeDetailPageIcon(page: SettingsNativeDetailPage): RaftLu
         SettingsNativeDetailPage.LanguageRegion -> RaftLucideIconName.Languages
         SettingsNativeDetailPage.Appearance -> RaftLucideIconName.Type
         SettingsNativeDetailPage.Notifications -> RaftLucideIconName.Bell
+        SettingsNativeDetailPage.VoiceDictation -> RaftLucideIconName.Mic
         SettingsNativeDetailPage.Theme -> RaftLucideIconName.Palette
         SettingsNativeDetailPage.ServerNotifications -> RaftLucideIconName.BellDot
         SettingsNativeDetailPage.Server -> RaftLucideIconName.Building2

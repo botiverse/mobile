@@ -431,6 +431,15 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
 @RaftCoreInternalApi const val VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY: String = "voice_feedback_sample_v0"
 
 /**
+ * Personal voice dictation dictionary (`#wg-live:#47`, botiverse/slock `#17788`
+ * `VOICE_DICTATION_DICTIONARY_FLAG_KEY`): user-level on the server, evaluated per server here,
+ * default OFF (unresolved or missing evaluates false; non-last-known). On: Settings › Voice
+ * dictation can add terms and change the dictionary settings, and the composer learns from edits
+ * after dictation when auto-learn is on. Off: existing entries stay viewable and deletable.
+ */
+@RaftCoreInternalApi const val VOICE_DICTATION_DICTIONARY_FEATURE_FLAG_KEY: String = "voice_dictation_dictionary_v0"
+
+/**
  * Pro seat add, non-owner seat-request cards, and seat-join-blocked notices (botiverse/slock
  * `#11507 #11576` `PRO_SEAT_ADD_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or
  * missing evaluates false; non-last-known).
@@ -558,6 +567,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     COMPOSER_LIVE_MARKDOWN_FEATURE_FLAG_KEY,
     // Internal-only voice dictation bad-case sample opt-in (#wg-call:#7, slock #17246, default OFF).
     VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY,
+    // Personal voice dictation dictionary + learning from edits (#wg-live:#47, slock #17788, default OFF).
+    VOICE_DICTATION_DICTIONARY_FEATURE_FLAG_KEY,
     // Pro seat add, non-owner seat requests, and seat-join-blocked notices (botiverse/slock #11507 #11576, default OFF).
     PRO_SEAT_ADD_FEATURE_FLAG_KEY,
     // Post-onboarding "How did you hear about Raft?" prompt (botiverse/slock referral_source_prompt_v0, default OFF).

@@ -2613,6 +2613,29 @@ internal class RaftSharedStoreProvider private constructor(
         }
     }
 
+    /**
+     * The account's personal dictation dictionary (#wg-live:#47, slock #17788): Settings › Voice
+     * dictation and the composer's local learning. Account-level, so one per process.
+     */
+    val voiceDictationDictionaryStore: SharedVoiceDictationDictionaryStore by lazy {
+        SharedVoiceDictationDictionaryStore(
+            api = VoiceDictationDictionaryNetworkApi(networkClient),
+            candidates = VoiceDictationDictionaryCandidateStore(sharedPreferenceStore),
+            featureFlags = serverFeatureFlags,
+            currentUserId = { authStore.readSession()?.user?.id },
+            scope = threadSendScope,
+            logger = sharedInfoLogger("RaftVoiceDictionary"),
+        ).also { store ->
+            threadSendScope.launch {
+                authStore.authSessionEvents.collect { event ->
+                    if (event is AuthSessionEvent.Cleared) {
+                        store.onSignedOut()
+                    }
+                }
+            }
+        }
+    }
+
     /** The current API environment's id: the feature-flag evaluation context. */
     private fun updateNetworkKmmRecoveryEnvironment(): String {
         val environment = apiEnvironmentStore.current()
@@ -5085,6 +5108,8 @@ internal class RaftSharedStoreProvider private constructor(
                                 build.raft.app.settings.RaftScreenshotFeedbackRuntime.notifyEligibilitySignalChanged()
                                 build.raft.app.settings.RaftScreenshotFeedbackRuntime.controller.onEligibilityLost()
                                 RaftFcmProbeHost.onSignedOut()
+                                // Learned dictation terms of the signed-out account (the store may not exist yet).
+                                VoiceDictationDictionaryCandidateStore(sharedPreferenceStore).clearAll()
                                 processServerMembersCore.invalidateAll(reason = "cleared")
                                 activityUnreadSummaryStore.invalidateAll(reason = "cleared")
                             }
