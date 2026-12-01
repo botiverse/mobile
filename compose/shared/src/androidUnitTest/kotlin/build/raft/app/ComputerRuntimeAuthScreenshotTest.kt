@@ -68,6 +68,12 @@ class ComputerRuntimeAuthScreenshotTest {
     @Config(sdk = [34], qualifiers = "w520dp-h1400dp-xxhdpi")
     fun cardsDark() = capture("settings.computer.runtime_auth.cards.dark", RaftAppAppearance.Dark) { RuntimeAuthCards() }
 
+    // Status-only runtimes (slock #17670 Bottega, #15549 DeepSeek Harness): installed with the
+    // credentials note and no Sign in; not installed with its npm install line; too old.
+    @Test
+    @Config(sdk = [34], qualifiers = "w520dp-h1100dp-xxhdpi")
+    fun statusOnlyLight() = capture("settings.computer.runtime_auth.status_only", RaftAppAppearance.Light) { StatusOnlyCards() }
+
     @Test
     fun signInDeviceCodeLight() =
         capture("settings.computer.runtime_auth.sign_in_device_code", RaftAppAppearance.Light) {
@@ -197,6 +203,15 @@ private fun RuntimeAuthCards() {
             ),
             usage = null,
         )
+    }
+}
+
+@Composable
+private fun StatusOnlyCards() {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        AuthCard("Bottega", RuntimeAuthRuntime.Bottega, "bottega", RuntimeAuthStatus.Unknown, usage = null)
+        AuthCard("Bottega", RuntimeAuthRuntime.Bottega, "bottega", RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.NotInstalled), usage = null)
+        AuthCard("Bottega", RuntimeAuthRuntime.Bottega, "bottega", RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.VersionUnsupported), usage = null)
     }
 }
 
