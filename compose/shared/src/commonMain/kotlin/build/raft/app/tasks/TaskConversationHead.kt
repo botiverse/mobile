@@ -1201,7 +1201,8 @@ private fun TaskHeadHistorySection(history: TaskHeadHistory, initiallyOpen: Bool
             }
         }
         if (open) {
-            Box(Modifier.padding(top = 4.dp).fillMaxWidth()) {
+            // Web: the timeline `mt-3` under the History heading.
+            Box(Modifier.padding(top = 12.dp).fillMaxWidth()) {
                 when (history) {
                     TaskHeadHistory.Loading -> RaftSkeleton(Modifier.fillMaxWidth().height(16.dp))
                     is TaskHeadHistory.Failed ->
