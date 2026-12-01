@@ -81,6 +81,13 @@ class ThreadActionCardScreenshotTest {
     @Test
     fun questionCardsAnsweredLight() = capture("thread.action-cards.question.answered", RaftAppAppearance.Light) { ThreadQuestionCardsVisualContent(answered = true) }
 
+    /**
+     * C (two short options, on the card) whose question has a long description: under the question,
+     * above the buttons, every line of it, for Maya (asked) and for Ada (waiting on Maya), then in Chinese.
+     */
+    @Test
+    fun questionCardDescriptionLight() = capture("thread.action-cards.question.description", RaftAppAppearance.Light) { ThreadQuestionDescriptionVisualContent() }
+
     private fun capture(name: String, appearance: RaftAppAppearance, content: @Composable () -> Unit = { ThreadActionCardsVisualContent() }) =
         RaftRobolectricScreenshot.capture(name, appearance, reportDir = "build/reports/home-screenshots", activities = activities) {
             val pager =
@@ -313,6 +320,52 @@ private fun ThreadQuestionCardsVisualContent(answered: Boolean, ended: Boolean =
                     viewer = "u-maya",
                 )
             }
+        }
+    }
+}
+
+/** A button-row question card with a long description, as Maya (asked) and Ada (not asked) see it. */
+@Composable
+private fun ThreadQuestionDescriptionVisualContent() {
+    val timeContext = RaftTimeContext(localOffsetMinutes = 0, todayEpochDay = raftEpochDayForDate(2026, 11, 9), nowEpochMillis = 1_794_218_580_000L)
+    val names = ThreadActionCardNameLookup { kind, id -> if (kind == ThreadActionCardEntityKind.Human && id == "u-maya") "Maya" else null }
+    fun card(json: String) =
+        ThreadActionCard(
+            type = "question:ask",
+            state = "prepared",
+            presentationCardJson = json,
+            expiresAt = "2026-11-16T10:03:00.000Z",
+            questionAddresseeUserId = "u-maya",
+            questionAddresseeHandle = "maya",
+            questions = listOf(ThreadActionCardQuestion("single", 2)),
+        )
+
+    @Composable
+    fun Show(messageId: String, card: ThreadActionCard, viewer: String) {
+        val spec = requireNotNull(card.actionCardSpecToRender(capabilities = RAFT_APP_ACTION_CARD_CAPABILITIES))
+        CompositionLocalProvider(LocalThreadActionCardSpecHost provides ThreadActionCardSpecHost(viewerUserId = viewer)) {
+            ThreadActionCardSpecView(
+                messageId = messageId,
+                card = card,
+                spec = spec,
+                commitEnabled = true,
+                typedPending = false,
+                executedTimeLabel = null,
+                askerName = "Fixer",
+                onAction = {},
+            )
+        }
+    }
+    val en = ActionCardSpecFixtures.questionWithDescriptionJson()
+    val zh = ActionCardSpecFixtures.questionWithDescriptionJson(description = ActionCardSpecFixtures.QUESTION_LONG_DESCRIPTION_ZH, question = "账单服务用哪个数据库？")
+    CompositionLocalProvider(
+        LocalRaftTimeContextProvider provides RaftTimeContextProvider(timeContext),
+        LocalThreadActionCardNames provides names,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            Show("m-desc-maya", card(en), viewer = "u-maya")
+            Show("m-desc-ada", card(en), viewer = "u-ada")
+            Show("m-desc-zh", card(zh), viewer = "u-maya")
         }
     }
 }

@@ -85,9 +85,12 @@ internal object ActionCardSpecFixtures {
         question: String = "How should I go about them?",
         /** Other… on the Choice; a question of one option (a confirm, slock #14497) has none. */
         other: Boolean = true,
+        /** The question's description (slock #12902), drawn under the question and above its options. */
+        description: String? = null,
     ): String {
         val opts = options.mapIndexed { index, label -> """{"value":"o$index","label":${raw(label)}}""" }.joinToString(",")
         val otherJson = if (other) ""","other":{"label":{"key":"actionCard.question.other","text":{"en":"Other…"}},"maxLength":500}""" else ""
+        val descriptionJson = if (description != null) ""","description":${raw(description)}""" else ""
         return """
 {"catalog":"action-card.v1","icon":"message",
  "title":{"key":"actionCard.question.title.one","text":{"en":"Answer Question"},"params":{"count":1}},
@@ -102,9 +105,22 @@ internal object ActionCardSpecFixtures {
   "submitLabel":{"key":"actionCard.question.form.submit","text":{"en":"Answer"}},
   "description":{"key":"actionCard.question.form.visibility","text":{"en":"{agent} and everyone who can read this conversation will see your answers."},"params":{"agent":{"kind":"agent","id":"$QUESTION_FIXER_ID","fallback":"fixer"}}},
   ${if (inline) "\"placement\":\"inline\"," else ""}
-  "fields":[{"type":"Choice","name":"how","label":${raw(question)},"required":true,"multiple":$multiple,"options":[$opts]$otherJson}]}}}
+  "fields":[{"type":"Choice","name":"how","label":${raw(question)}$descriptionJson,"required":true,"multiple":$multiple,"options":[$opts]$otherJson}]}}}
 """
     }
+
+    /** A question of two short options (C, the button row) whose description runs over several lines. */
+    const val QUESTION_LONG_DESCRIPTION: String =
+        "Postgres keeps billing next to the orders tables and lets one transaction cover both; SQLite is simpler to run, " +
+            "but each service would keep its own copy of the data, and the nightly reports read across all of them at once."
+
+    /** [QUESTION_LONG_DESCRIPTION] in Chinese: a CJK description wraps by character, not by word. */
+    const val QUESTION_LONG_DESCRIPTION_ZH: String =
+        "Postgres 让账单和订单表放在一起，一个事务就能同时覆盖两边；SQLite 运维更简单，但每个服务都要各存一份数据，而每晚的报表需要一次性读取所有服务的数据，合并起来会很慢，也更容易出错。"
+
+    /** One single choice of two short options, placed inline (C), with a long [description]. */
+    fun questionWithDescriptionJson(description: String = QUESTION_LONG_DESCRIPTION, question: String = "Which database should billing use?"): String =
+        questionCardJson(options = listOf("Postgres", "SQLite"), question = question, description = description)
 
     /** A confirm alone (slock #14497 `questionField`): one question of one option, a single Choice without Other…, on the card. */
     fun questionConfirmCardJson(option: String = "Got it", question: String = "The deploy is done. Seen it?"): String =
