@@ -9,6 +9,7 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * One `GET auth/me` per session at a time, for every caller in the process (Hands 6134cf15, artin
@@ -24,6 +25,12 @@ import kotlinx.coroutines.ensureActive
  * - Any other method on `auth/me` or below it (`PATCH auth/me`, avatar uploads, complete-profile)
  *   drops the reused answer when it starts and when it ends, so a read after a write is fresh.
  * - The key is the token: after a refresh or a sign-out nothing is shared with the old session.
+ *   `X-Server-Id` is not part of it: the server answers `GET /api/auth/me` for the account alone
+ *   (botiverse/slock `routes/auth.ts`, `userService.getUser(req.userId)`), whichever server is current.
+ * - A [RaftRequestPriority.Foreground] caller never waits on a request it did not send for longer
+ *   than [foregroundJoinWaitMillis]. Past that it sends its own, and later callers join that one.
+ *   So a hung Background prewarm (or a hung earlier attempt) cannot hold the restore that gates Home
+ *   taps, nor the gate's +2 s / +5 s retries, until the transport times out.
  *
  * Cancellation follows [build.raft.app.data.RaftInFlightGetDedupe]: the request runs in the coroutine
  * of the caller that sent it; if that caller goes away, the first waiter sends the request again.
@@ -31,6 +38,7 @@ import kotlinx.coroutines.ensureActive
 @RaftCoreInternalApi class RaftAuthMeSingleFlight(
     private val successReuseMillis: Long = RAFT_AUTH_ME_SUCCESS_REUSE_MILLIS,
     private val nowMillis: () -> Long = monotonicMillis(),
+    private val foregroundJoinWaitMillis: Long = RAFT_AUTH_ME_FOREGROUND_JOIN_WAIT_MILLIS,
 ) {
     private data class Key(val url: String, val authorization: String)
 
@@ -53,31 +61,43 @@ import kotlinx.coroutines.ensureActive
     var shared: Long = 0L
         private set
 
+    /** Foreground callers that stopped waiting on another caller's request and sent their own. */
+    var outwaitedJoins: Long = 0L
+        private set
+
     /**
      * Runs [send] for one request. `GET auth/me` is shared as described above; a write to `auth/me…`
-     * invalidates; anything else runs [send] untouched.
+     * invalidates; anything else runs [send] untouched. [priority] is the caller's.
      */
     suspend fun execute(
         method: String,
         url: String,
         headers: Map<String, String>,
+        priority: RaftRequestPriority = RaftRequestPriority.Visible,
         send: suspend () -> RaftHttpExecutorResponse,
     ): RaftHttpExecutorResponse {
         val path = url.authMePathOrNull() ?: return send()
-        if (!method.equals("GET", ignoreCase = true)) {
-            noteWrite()
-            try {
-                return send()
-            } finally {
-                noteWrite()
-            }
-        }
+        if (!method.equals("GET", ignoreCase = true)) return invalidating(url, send)
         // A query or a sub-path is not the plain read of the session's user: never shared.
         if (path != AUTH_ME_PATH || '?' in url) return send()
         val authorization =
             headers.entries.firstOrNull { it.key.equals(HEADER_AUTHORIZATION, ignoreCase = true) }?.value
         if (authorization.isNullOrBlank()) return send()
-        return shareGet(Key(url.substringBefore('#').trimEnd('/'), authorization), send)
+        return shareGet(Key(url.substringBefore('#').trimEnd('/'), authorization), priority, send)
+    }
+
+    /**
+     * Runs [send], a write that may address `auth/me…` (multipart avatar upload, PATCH, complete
+     * profile): when it does, the reused answer is dropped when it starts and when it ends.
+     */
+    suspend fun <T> invalidating(url: String, send: suspend () -> T): T {
+        if (url.authMePathOrNull() == null) return send()
+        noteWrite()
+        try {
+            return send()
+        } finally {
+            noteWrite()
+        }
     }
 
     /** Forget every reused answer (sign-out, environment switch). In-flight requests are left alone. */
@@ -97,8 +117,11 @@ import kotlinx.coroutines.ensureActive
 
     private suspend fun shareGet(
         key: Key,
+        priority: RaftRequestPriority,
         send: suspend () -> RaftHttpExecutorResponse,
     ): RaftHttpExecutorResponse {
+        // The flight this Foreground caller already waited on past its bound: never joined again.
+        var outwaited: Flight? = null
         while (true) {
             var mine: Flight? = null
             var reused: RaftHttpExecutorResponse? = null
@@ -113,10 +136,13 @@ import kotlinx.coroutines.ensureActive
                     }
                     if (answer != null) answers.remove(key)
                     val existing = flights[key]
-                    if (existing != null && !existing.answer.isCompleted && existing.writeSequence == writeSequence) {
+                    if (existing != null && existing !== outwaited && !existing.answer.isCompleted &&
+                        existing.writeSequence == writeSequence
+                    ) {
                         shared += 1
                         existing
                     } else {
+                        // A newer flight replaces [existing] for later callers; [existing] still answers its own.
                         Flight(writeSequence).also {
                             flights[key] = it
                             mine = it
@@ -128,7 +154,12 @@ import kotlinx.coroutines.ensureActive
             reused?.let { return it }
             if (joined != null) {
                 try {
-                    return joined.answer.await()
+                    if (priority != RaftRequestPriority.Foreground) return joined.answer.await()
+                    val answer = withTimeoutOrNull(foregroundJoinWaitMillis) { joined.answer.await() }
+                    if (answer != null) return answer
+                    synchronized(lock) { outwaitedJoins += 1 }
+                    outwaited = joined
+                    continue
                 } catch (cancellation: CancellationException) {
                     currentCoroutineContext().ensureActive()
                     continue
@@ -170,6 +201,14 @@ import kotlinx.coroutines.ensureActive
  * that a foreground return still reads the account again.
  */
 @RaftCoreInternalApi const val RAFT_AUTH_ME_SUCCESS_REUSE_MILLIS: Long = 10_000L
+
+/**
+ * How long a Foreground `GET auth/me` (the restore that gates Home taps, its retries) waits on a
+ * request another caller sent before it sends its own. A healthy auth/me answers in about 1 s
+ * (artin 12-01), so a cold start still sends one; a hung one costs the restore 2 s, not the
+ * transport timeout, inside the 8 s restore deadline.
+ */
+@RaftCoreInternalApi const val RAFT_AUTH_ME_FOREGROUND_JOIN_WAIT_MILLIS: Long = 2_000L
 
 private const val AUTH_ME_PATH = "auth/me"
 

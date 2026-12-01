@@ -3021,6 +3021,8 @@ internal class RaftSharedStoreProvider private constructor(
             // Task #150: a new default network (e.g. a VPN switched on/off) may resolve the host
             // again; stop short-circuiting requests at once instead of waiting for the next probe.
             networkReachabilityGates.onNetworkAvailable()
+            // #proj-mobile:#507: a refresh that failed offline is not replayed once the network is back.
+            SharedAuthRefreshCoordinator.onNetworkAvailable()
             // #198: reads that failed while offline may succeed now; pages re-check what they show.
             RaftFreshnessSignal.onNetworkRestored()
             threadSendScope.launch {
@@ -4776,7 +4778,11 @@ internal class RaftSharedStoreProvider private constructor(
             // Content-addressed avatar keys are host-free only for the active environment's hosts.
             apiEnvironmentStore.current().let { RaftAvatarTrustedHosts.configure(it.apiBaseUrl, it.webUrl) }
             CoroutineScope(SupervisorJob()).launch {
-                apiEnvironmentStore.state.collect { RaftAvatarTrustedHosts.configure(it.apiBaseUrl, it.webUrl) }
+                apiEnvironmentStore.state.collect {
+                    RaftAvatarTrustedHosts.configure(it.apiBaseUrl, it.webUrl)
+                    // Environment switch: no `auth/me` answer outlives it (the key has the base URL too).
+                    RaftAuthMeSingleFlight.Process.clear()
+                }
             }
             val offlineResourceCache =
                 RaftOfflineResourceCache(
@@ -5088,6 +5094,7 @@ internal class RaftSharedStoreProvider private constructor(
                                 build.raft.app.settings.RaftScreenshotFeedbackRuntime.notifyEligibilitySignalChanged()
                                 build.raft.app.settings.RaftScreenshotFeedbackRuntime.controller.onEligibilityLost()
                                 RaftFcmProbeHost.onSignedOut()
+                                RaftAuthMeSingleFlight.Process.clear()
                                 processServerMembersCore.invalidateAll(reason = "cleared")
                                 activityUnreadSummaryStore.invalidateAll(reason = "cleared")
                             }

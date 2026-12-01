@@ -124,6 +124,33 @@ class SharedAuthRefreshSingleFlightTest {
     }
 
     @Test
+    fun theNetworkComingBackForgetsATransportFailure() = runBlocking {
+        val now = 3_000_000L
+        val store = InMemoryRaftAuthSessionStore(authRefreshFixtureSession("online-access", "online-refresh"))
+        val api =
+            FakeRefreshAuthApi(
+                refreshTokenAssertion = "online-refresh",
+                responses =
+                    listOf(
+                        AuthApiResult.Failure(code = 0, errorBodyText = """{"error":"network_error"}"""),
+                        AuthApiResult.Failure(code = 0, errorBodyText = """{"error":"network_error"}"""),
+                        AuthApiResult.Success(AuthRefreshResponse("online-new-access", "online-new-refresh")),
+                    ),
+            )
+        val coordinator = SharedAuthRefreshCoordinator(sessionStore = store, authApi = api, clockMillis = { now })
+        coordinator.refreshSession(failedAccessToken = "online-access", clearOnUnauthorized = false, reason = "http_401", caller = "a")
+        val callsWhileOffline = api.refreshCalls
+
+        // Review of #6293: inside the 5 s window, but the platform says the network is back.
+        SharedAuthRefreshCoordinator.forgetTransientFailures()
+        val result =
+            coordinator.refreshSession(failedAccessToken = "online-access", clearOnUnauthorized = false, reason = "http_401", caller = "b")
+
+        assertEquals("online-new-access", (result as SharedAuthRefreshResult.Success).session.accessToken)
+        assertEquals(callsWhileOffline + 1, api.refreshCalls)
+    }
+
+    @Test
     fun aTransportFailureIsNotSharedWithAnotherSessionHolder() = runBlocking {
         val now = 2_000_000L
         val offline = AuthApiResult.Failure(code = 0, errorBodyText = """{"error":"network_error"}""")

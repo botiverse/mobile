@@ -565,12 +565,25 @@ import kotlin.random.Random
         )
     }
 
-    private companion object {
-        val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val coordinationMutex = Mutex()
-        val inFlightByRefreshToken = mutableMapOf<String, InFlightRefresh>()
-        val recentUnauthorizedByRefreshToken = mutableMapOf<String, RecentUnauthorizedRefresh>()
-        val recentTransientFailureByRefreshToken = mutableMapOf<String, RecentTransientRefreshFailure>()
+    companion object {
+        private val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        private val coordinationMutex = Mutex()
+        private val inFlightByRefreshToken = mutableMapOf<String, InFlightRefresh>()
+        private val recentUnauthorizedByRefreshToken = mutableMapOf<String, RecentUnauthorizedRefresh>()
+        private val recentTransientFailureByRefreshToken = mutableMapOf<String, RecentTransientRefreshFailure>()
+
+        /**
+         * The platform says the network is back: a refresh that failed in transport a moment ago
+         * says nothing about now, so the next 401 refreshes at once instead of replaying it.
+         */
+        fun onNetworkAvailable() {
+            coordinatorScope.launch { forgetTransientFailures() }
+        }
+
+        /** [onNetworkAvailable]'s work, awaitable (tests). */
+        suspend fun forgetTransientFailures() {
+            coordinationMutex.withLock { recentTransientFailureByRefreshToken.clear() }
+        }
     }
 }
 

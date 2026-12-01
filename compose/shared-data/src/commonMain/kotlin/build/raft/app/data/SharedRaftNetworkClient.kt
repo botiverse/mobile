@@ -399,7 +399,7 @@ import kotlin.time.TimeSource
                             }
                         val effectiveTransportTimeoutMillis = perAttemptTimeoutMillis ?: totalTimeoutMillis
                         val sent =
-                            authMeFlight.execute(method.uppercase(), requestUrl, requestHeaders) {
+                            authMeFlight.execute(method.uppercase(), requestUrl, requestHeaders, priority.toNetworkPriority()) {
                                 if (effectiveTransportTimeoutMillis == null) {
                                     executor.execute(
                                         priority = priority.toNetworkPriority(),
@@ -494,7 +494,7 @@ import kotlin.time.TimeSource
                 reason = "raw:${method.uppercase()}"
             ) {
                 val response =
-                    authMeFlight.execute(method.uppercase(), url, headers) {
+                    authMeFlight.execute(method.uppercase(), url, headers, priority.toNetworkPriority()) {
                         executor.execute(
                             priority = priority.toNetworkPriority(),
                             url = url,
@@ -1437,24 +1437,28 @@ import kotlin.time.TimeSource
                             return@authenticated routeEnvironmentChangedResponse()
                         }
                         uploadTiming?.transferStarting(RaftAttachmentUploadRouteLegacy)
+                        val multipartUrl = absoluteUrl(requestBaseUrl, path)
+                        // Avatar upload (`auth/me/avatar`) changes what `GET auth/me` answers.
                         val response =
-                            executor.executeMultipart(
-                                priority = priority.toNetworkPriority(),
-                                url = absoluteUrl(requestBaseUrl, path),
-                                fields = fields,
-                                files = files,
-                                // Auth and server binding win over a same-named extra header.
-                                headers =
-                                    extraHeaders.filterKeys { name ->
-                                        !name.equals(HEADER_AUTHORIZATION, ignoreCase = true) &&
-                                            !name.equals(HEADER_SERVER_ID, ignoreCase = true)
-                                    } +
-                                        mapOf(
-                                            HEADER_AUTHORIZATION to auth.authorization,
-                                            HEADER_SERVER_ID to auth.serverId
-                                        ),
-                                onUploadProgress = uploadTiming.observing(onUploadProgress)
-                            ).also { sent ->
+                            authMeFlight.invalidating(multipartUrl) {
+                                executor.executeMultipart(
+                                    priority = priority.toNetworkPriority(),
+                                    url = multipartUrl,
+                                    fields = fields,
+                                    files = files,
+                                    // Auth and server binding win over a same-named extra header.
+                                    headers =
+                                        extraHeaders.filterKeys { name ->
+                                            !name.equals(HEADER_AUTHORIZATION, ignoreCase = true) &&
+                                                !name.equals(HEADER_SERVER_ID, ignoreCase = true)
+                                        } +
+                                            mapOf(
+                                                HEADER_AUTHORIZATION to auth.authorization,
+                                                HEADER_SERVER_ID to auth.serverId
+                                            ),
+                                    onUploadProgress = uploadTiming.observing(onUploadProgress)
+                                )
+                            }.also { sent ->
                                 // A send after a token refresh replaces the earlier one.
                                 uploadTiming?.transferFinished(RaftAttachmentUploadRouteLegacy, sent.uploadFacts)
                             }.toHomeNetworkResponse()
@@ -1733,7 +1737,7 @@ class SharedRaftAuthTransport @RaftCoreInternalApi constructor(
                             authorization?.let { put(HEADER_AUTHORIZATION, it) }
                             putAll(extraHeaders)
                         }
-                    authMeFlight.execute(normalizedMethod, url, headers) {
+                    authMeFlight.execute(normalizedMethod, url, headers, RaftRequestPriority.Foreground) {
                         executor.execute(
                             priority = RaftRequestPriority.Foreground,
                             url = url,
