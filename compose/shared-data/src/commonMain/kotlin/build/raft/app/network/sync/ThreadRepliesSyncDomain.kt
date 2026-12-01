@@ -245,7 +245,7 @@ private data class ThreadRepliesDomainEvent(
             val scopeOwner = ownerOrNull(identity.scopeId) ?: return@synchronized null
             synchronized(scopeOwner.lock) {
                 val before = scopeOwner.activeCore.threadRepliesState(identity.scopeId)
-                val updated = before.applyReplyUpdate(event.messageId.value, event.seq, event.content, event.updatedAt)
+                val updated = before.applyReplyUpdate(event.messageId.value, event.seq, event.content, event.updatedAt, event.attachmentCount)
                 if (updated === before) return@synchronized null
                 val syncState = scopeOwner.activeCore.scopeSyncState(THREAD_REPLIES_SYNC_DOMAIN, identity.scopeId)
                     ?: return@synchronized null

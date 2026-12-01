@@ -774,6 +774,8 @@
     <string name="thread_inline_reply_count_many">답글 %1$d개</string>
     <string name="thread_inline_new_replies">새 답글 %1$d개</string>
     <string name="thread_inline_draft">초안</string>
+    <string name="thread_inline_reply_attachments_one">첨부 파일 1개</string>
+    <string name="thread_inline_reply_attachments_many">첨부 파일 %1$d개</string>
     <string name="thread_replies_badge_new_count">새 답글 %1$d개</string>
     <string name="thread_state_no_messages">아직 메시지가 없어요</string>
     <string name="thread_state_no_messages_detail">이 대화에는 아직 메시지가 없어요.</string>

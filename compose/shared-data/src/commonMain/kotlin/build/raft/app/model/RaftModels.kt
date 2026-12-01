@@ -1403,6 +1403,11 @@ data class ThreadReplyUpdated(
     val seq: Long,
     val content: String,
     val updatedAt: String,
+    /**
+     * The reply's attachments now, when the payload carried the list; null says nothing about the
+     * count (web consumeThreadReplyUpdateWithSyncCore).
+     */
+    val attachmentCount: Int? = null,
 ) : RealtimeEvent
 
 @Serializable
