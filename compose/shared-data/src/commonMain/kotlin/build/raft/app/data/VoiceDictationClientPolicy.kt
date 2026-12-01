@@ -83,6 +83,11 @@ data class ResolvedVoiceDictationClientPolicy(
      * `dictation_opus_v0`, `#wg-live:#39`). Always contains PCM16; Opus only when the server says so.
      */
     val audioCodecs: List<VoiceDictationAudioCodec> = listOf(VoiceDictationAudioCodec.Pcm16),
+    /**
+     * Whole-utterance `POST /v1/dictate` fallback allowed (`clientPolicy.httpFallback`, server switch
+     * `dictation_http_fallback_v0`, `#wg-live:#42`). `false` when missing or not a boolean.
+     */
+    val httpFallback: Boolean = false,
 ) {
     /** True when the server permits `codec: "opus"` for this permit. */
     val opusAllowed: Boolean get() = VoiceDictationAudioCodec.Opus in audioCodecs
@@ -137,6 +142,7 @@ fun resolveVoiceDictationClientPolicy(
         preReadyBufferMs = preReadyBufferMs,
         quotaWarning = VoiceDictationQuotaWarningLevel.fromWire(dto?.quotaWarning),
         audioCodecs = resolveVoiceDictationAudioCodecs(dto?.audioCodecs),
+        httpFallback = dto?.httpFallback == true,
     )
 }
 

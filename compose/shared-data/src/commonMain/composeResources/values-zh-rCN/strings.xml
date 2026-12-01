@@ -7427,6 +7427,9 @@
     <string name="thread_voice_dictation_error_session_limit">这次语音输入到上限了，说过的话都在，点麦克风继续。</string>
     <string name="thread_voice_dictation_error_connection_lost">语音识别连接已断开，已识别的文字已保留，可以重试。</string>
     <string name="thread_voice_dictation_error_failed">语音输入未能启动，请重试。</string>
+    <string name="thread_voice_dictation_fallback_uploading">正在转写录音…</string>
+    <string name="thread_voice_dictation_fallback_failed">录音未能转写，已识别的文字已保留。</string>
+    <string name="thread_voice_dictation_fallback_retry">重试转写</string>
     <string name="thread_voice_dictation_feedback_prompt">刚才的语音识别准确吗？</string>
     <string name="thread_voice_dictation_feedback_good">好用</string>
     <string name="thread_voice_dictation_feedback_report">报告问题</string>

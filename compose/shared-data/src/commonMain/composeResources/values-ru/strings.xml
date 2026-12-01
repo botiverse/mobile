@@ -7426,6 +7426,9 @@
     <string name="thread_voice_dictation_error_session_limit">Этот голосовой ввод достиг лимита длины. Всё сказанное сохранено — нажмите на микрофон, чтобы продолжить.</string>
     <string name="thread_voice_dictation_error_connection_lost">Соединение голосового ввода прервалось. Уже распознанный текст сохранён — попробуйте снова.</string>
     <string name="thread_voice_dictation_error_failed">Не удалось запустить голосовой ввод. Повторите попытку.</string>
+    <string name="thread_voice_dictation_fallback_uploading">Расшифровываем запись…</string>
+    <string name="thread_voice_dictation_fallback_failed">Не удалось расшифровать запись. Уже распознанный текст сохранён.</string>
+    <string name="thread_voice_dictation_fallback_retry">Повторить расшифровку</string>
     <string name="thread_voice_dictation_feedback_prompt">Как сработал голосовой ввод?</string>
     <string name="thread_voice_dictation_feedback_good">Полезно</string>
     <string name="thread_voice_dictation_feedback_report">Сообщить о проблеме</string>

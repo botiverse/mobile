@@ -7426,6 +7426,9 @@
     <string name="thread_voice_dictation_error_session_limit">這次語音輸入已達上限，說過的話都已保留，點麥克風即可繼續。</string>
     <string name="thread_voice_dictation_error_connection_lost">語音辨識連線已中斷，已辨識的文字已保留，可以再試一次。</string>
     <string name="thread_voice_dictation_error_failed">語音輸入無法啟動，請再試一次。</string>
+    <string name="thread_voice_dictation_fallback_uploading">正在轉寫錄音…</string>
+    <string name="thread_voice_dictation_fallback_failed">錄音未能轉寫，已辨識的文字已保留。</string>
+    <string name="thread_voice_dictation_fallback_retry">重試轉寫</string>
     <string name="thread_voice_dictation_feedback_prompt">剛才的語音辨識準確嗎？</string>
     <string name="thread_voice_dictation_feedback_good">好用</string>
     <string name="thread_voice_dictation_feedback_report">回報問題</string>

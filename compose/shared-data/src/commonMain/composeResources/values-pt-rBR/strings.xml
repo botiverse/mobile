@@ -7426,6 +7426,9 @@
     <string name="thread_voice_dictation_error_session_limit">Este ditado atingiu o limite de duração. Tudo o que você disse foi mantido — toque no microfone para continuar.</string>
     <string name="thread_voice_dictation_error_connection_lost">A conexão do ditado caiu. O texto já transcrito foi mantido — tente novamente.</string>
     <string name="thread_voice_dictation_error_failed">Não foi possível iniciar o ditado por voz. Tente novamente.</string>
+    <string name="thread_voice_dictation_fallback_uploading">Transcrevendo sua gravação…</string>
+    <string name="thread_voice_dictation_fallback_failed">Não foi possível transcrever sua gravação. O texto já transcrito foi mantido.</string>
+    <string name="thread_voice_dictation_fallback_retry">Tentar transcrever novamente</string>
     <string name="thread_voice_dictation_feedback_prompt">Como foi o ditado por voz?</string>
     <string name="thread_voice_dictation_feedback_good">Útil</string>
     <string name="thread_voice_dictation_feedback_report">Relatar problema</string>
