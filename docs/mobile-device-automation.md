@@ -101,6 +101,40 @@ The first interaction builds the `iosAppUITests` scheme into `/tmp/ios-use-deriv
 - `--coordinate-space global` is intentionally rejected: host-desktop coordinates cannot be mapped safely without host-global input.
 - If multiple simulators are booted, avoid `--device booted`; pass a UDID from `devices`.
 
+## HarmonyOS
+
+Use `ohos-use` for DevEco Studio's `hdc` and Emulator. DevBridge is not required.
+The defaults resolve both binaries under `/Applications/DevEco-Studio.app`; set
+`OHOS_HDC`, `OHOS_EMULATOR`, and `OHOS_DEVICE`, or pass `--hdc`, `--emulator`,
+and `--device` to override them.
+
+```bash
+ohos-use doctor --pretty
+ohos-use devices --pretty
+ohos-use emulator-images --device-type Phone --pretty
+ohos-use emulator-list --pretty
+ohos-use emulator-create --name 'Raft QA' --device-type Phone --os-version 'HarmonyOS 6.1.1(24)' --memory 2 --pretty
+ohos-use emulator-start --name 'Raft QA' --memory 2 --pretty
+ohos-use sysinfo --pretty
+ohos-use state --out /tmp/ohos-use --pretty
+ohos-use tap 180 300 --pretty
+ohos-use swipe 600 2400 600 800 --velocity 1200 --pretty
+ohos-use key Home --pretty
+ohos-use hilog --duration 10 --out /tmp/ohos-use --pretty
+ohos-use emulator-stop --name 'Raft QA' --pretty
+```
+
+`emulator-start` stays in the foreground so the caller can own its lifecycle. On
+this Mac, `raft proc` has a 4GB per-job memory cap that can stop the emulator
+even with a 2GB guest. For a bounded same-turn QA run, use the runtime's managed
+background task and stop the instance afterward; ask the machine owner before
+changing the cap. Do not leave an untracked emulator running.
+
+Coordinates are device pixels. `state` writes both a JPEG screenshot and UI
+layout JSON. If more than one hdc target is Connected, `--device` is mandatory;
+the CLI refuses to choose one implicitly. A real USB/TCP device needs separate
+physical-device validation; emulator evidence is not a substitute.
+
 ## Minimum Cross-Platform Smoke Shape
 
 For a task that claims "mobile screen X works on all platforms", the minimum evidence should be:
