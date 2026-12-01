@@ -1871,7 +1871,7 @@ internal fun TaskHeadFloat(
         paneTitle = label,
         reducedMotion = reducedMotion,
     ) {
-        TaskHeadFrame(content)
+        TaskHeadFrame(content = content)
     }
 }
 
