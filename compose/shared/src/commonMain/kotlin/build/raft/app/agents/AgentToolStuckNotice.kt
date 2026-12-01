@@ -2,7 +2,6 @@ package build.raft.app
 
 import build.raft.app.resources.*
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
@@ -133,21 +132,19 @@ internal fun AgentToolStuckNotice(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.weight(1f, fill = false)) {
-            RaftTooltip(text = "$text\n$hint", openOnTap = true) {
-                RaftText(
-                    text = text,
-                    style = typography.footnote,
-                    color = colors.warningStrong,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier =
-                        Modifier
-                            .testTag(AgentToolStuckNoticeTestTags.Text)
-                            .semantics { contentDescription = "$text. $hint" },
-                )
-            }
+        RaftTooltip(text = "$text\n$hint", modifier = Modifier.weight(1f, fill = false), openOnTap = true) {
+            RaftText(
+                text = text,
+                style = typography.footnote,
+                color = colors.warningStrong,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier =
+                    Modifier
+                        .testTag(AgentToolStuckNoticeTestTags.Text)
+                        .semantics { contentDescription = "$text. $hint" },
+            )
         }
         if (onStopTurn != null) {
             AgentStatusRowActionButton(
