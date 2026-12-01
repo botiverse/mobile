@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalDensity
@@ -1519,7 +1520,7 @@ internal fun TaskConversationHeadRoute(
                 TaskHeadFloat(scrollState = scrollState, label = label, content = content)
             }
             // The panel's frame without the panel: the head reads the same in the row as pulled down.
-            TaskHeadPlacement.FirstRow -> TaskHeadFrame(content)
+            TaskHeadPlacement.FirstRow -> TaskHeadFrame(taskHeadFirstRowInset(), content)
             TaskHeadPlacement.Page -> TaskConversationHeadPageEffects(scrollState, keyboardUp)
         }
         // A phone's sheet (in place on a wide window: composed in the head above).
@@ -1876,11 +1877,20 @@ internal fun TaskHeadFloat(
 
 /** The head's insets on a phone, in the conversation's first row and pulled down from the bar alike. */
 @Composable
-internal fun TaskHeadFrame(content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth().raftSafeAreaHorizontalPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp)) {
+internal fun TaskHeadFrame(horizontal: Dp = 16.dp, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth().raftSafeAreaHorizontalPadding().padding(start = horizontal, end = horizontal, top = 8.dp, bottom = 12.dp)) {
         content()
     }
 }
+
+/**
+ * The first-row head's side inset. On a wide window the timeline already pads each side
+ * ([build.raft.app.thread.threadTimelineOuterInset]), so the head takes only a row's own 8dp and
+ * its text starts where a message's does (web: 20 from the pane's edge by touch, 16 under a mouse).
+ */
+@Composable
+@ReadOnlyComposable
+internal fun taskHeadFirstRowInset(): Dp = if (RaftTheme.scale == RaftScale.Wide) 8.dp else 16.dp
 
 /**
  * On the whole task page: a press anywhere outside the pulled-down head puts it back up, the
