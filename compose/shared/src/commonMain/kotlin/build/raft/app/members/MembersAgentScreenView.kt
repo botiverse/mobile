@@ -3,7 +3,6 @@ package build.raft.app.members
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -75,6 +74,7 @@ import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftEmptyState
 import build.raft.designsystem.components.RaftEmptyStateDefaults
 import build.raft.designsystem.components.RaftSeparator
+import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftUiColorTokens
@@ -384,7 +384,12 @@ private fun AgentScreenMeter(
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(2.dp))
                             .background(hue.copy(alpha = 0.85f))
-                            .clickable(role = Role.Button, onClickLabel = segmentLabel) { onPick(win.id) }
+                            .raftClickable(
+                                onClick = { onPick(win.id) },
+                                role = Role.Button,
+                                onClickLabel = segmentLabel,
+                                shape = RoundedCornerShape(2.dp),
+                            )
                             .semantics { contentDescription = segmentLabel }
                             .testTag(AgentScreenTestTags.meterSegment(win.id)),
                 )
@@ -481,7 +486,11 @@ private fun AgentScreenWindowCard(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = win.onScreen && hasLines) { shut = !shut }
+                    .raftClickable(
+                        onClick = { shut = !shut },
+                        enabled = win.onScreen && hasLines,
+                        role = Role.Button,
+                    )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
