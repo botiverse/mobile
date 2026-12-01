@@ -190,7 +190,7 @@ private fun hasJsWhitespace(text: String): Boolean = text.any(::isJsWhitespace)
 
 /** `Array.from(text).length`: a lone surrogate counts as one. */
 @RaftCoreInternalApi
-fun countCodePoints(text: String): Int {
+fun countVoiceDictationCodePoints(text: String): Int {
     var count = 0
     var i = 0
     while (i < text.length) {
@@ -271,9 +271,9 @@ fun validateVoiceDictationDictionaryTerm(
     if (collapsed.any { it == '<' || it == '>' || it == '`' || it == ',' }) {
         return VoiceDictationDictionaryTermValidation.Invalid(VoiceDictationDictionaryInvalidReason.ForbiddenChars)
     }
-    val termCodePoints = countCodePoints(collapsed)
+    val termCodePoints = countVoiceDictationCodePoints(collapsed)
     val normalizedTerm = collapsed.lowercase()
-    if (termCodePoints > maxTermCodePoints || countCodePoints(normalizedTerm) > maxTermCodePoints) {
+    if (termCodePoints > maxTermCodePoints || countVoiceDictationCodePoints(normalizedTerm) > maxTermCodePoints) {
         return VoiceDictationDictionaryTermValidation.Invalid(VoiceDictationDictionaryInvalidReason.TooLong)
     }
     if (collapsed.split(' ').size > VOICE_DICTATION_DICTIONARY_MAX_WORDS) {
@@ -757,7 +757,7 @@ fun extractVoiceDictationDictionaryCandidates(
     val dictated = jsTrim(normalizeUnicodeNfc(stripLoneSurrogates(dictatedText)))
     val sent = jsTrim(normalizeUnicodeNfc(stripLoneSurrogates(sentText)))
     if (dictated.isEmpty() || sent.isEmpty() || dictated == sent) return emptyList()
-    if (countCodePoints(dictated) > DiffConfig.MAX_MESSAGE_CODE_POINTS || countCodePoints(sent) > DiffConfig.MAX_MESSAGE_CODE_POINTS) {
+    if (countVoiceDictationCodePoints(dictated) > DiffConfig.MAX_MESSAGE_CODE_POINTS || countVoiceDictationCodePoints(sent) > DiffConfig.MAX_MESSAGE_CODE_POINTS) {
         return emptyList()
     }
     if (voiceDictationEditRatio(dictated, sent) > DiffConfig.MAX_EDIT_RATIO) return emptyList()
@@ -783,13 +783,13 @@ fun extractVoiceDictationDictionaryCandidates(
         val lastDel = hunk.deleted.last()
 
         val rawDeleted = jsTrim(collapseJsWhitespace(stripEdgePunctuation(dictated.substring(firstDel.start, lastDel.end))))
-        if (rawDeleted.isEmpty() || countCodePoints(rawDeleted) > DiffConfig.MAX_DELETED_CODE_POINTS) continue
+        if (rawDeleted.isEmpty() || countVoiceDictationCodePoints(rawDeleted) > DiffConfig.MAX_DELETED_CODE_POINTS) continue
 
         val rawInserted = stripEdgePunctuation(sent.substring(firstIns.start, lastIns.end))
         val validated = validateVoiceDictationDictionaryTerm(rawInserted) as? VoiceDictationDictionaryTermValidation.Valid ?: continue
         val term = validated.term
         val normalizedTerm = validated.normalizedTerm
-        val cp = countCodePoints(term)
+        val cp = countVoiceDictationCodePoints(term)
         if (cp < DiffConfig.MIN_CANDIDATE_CODE_POINTS || cp > DiffConfig.MAX_CANDIDATE_CODE_POINTS) continue
         if (term.split(' ').size > DiffConfig.MAX_CANDIDATE_WORDS) continue
         if (isPureCjk(term) && (cp < DiffConfig.MIN_PURE_CJK_CODE_POINTS || cp > DiffConfig.MAX_PURE_CJK_CODE_POINTS)) continue
