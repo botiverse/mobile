@@ -68,7 +68,7 @@ class ActivityUnreadOpenBackUiTest {
                         }
                     }
                 }
-                waitUntil(5_000) { onAllNodes(hasTestTag(tag(rowA.key, read = false))).fetchSemanticsNodes().isNotEmpty() }
+                waitUntil(timeoutMillis = 5_000) { onAllNodes(hasTestTag(tag(rowA.key, read = false))).fetchSemanticsNodes().isNotEmpty() }
 
                 // Tap A (SharedInboxPanel's open: read it, retain it); its conversation is pushed over the tab.
                 runOnIdle {
@@ -80,7 +80,7 @@ class ActivityUnreadOpenBackUiTest {
 
                 // Back: the tab shows again and refreshes from the server, which no longer lists A.
                 runOnIdle { active = true }
-                waitUntil(5_000) { inbox.initialLoadCount >= 2 }
+                waitUntil(timeoutMillis = 5_000) { inbox.initialLoadCount >= 2 }
                 waitForIdle()
                 onNodeWithTag(tag(rowA.key, read = true)).assertExists()
                 onNodeWithTag(tag(rowB.key, read = false)).assertExists()
@@ -95,7 +95,7 @@ class ActivityUnreadOpenBackUiTest {
                     visitActive = true
                     active = true
                 }
-                waitUntil(5_000) { inbox.initialLoadCount >= 3 }
+                waitUntil(timeoutMillis = 5_000) { inbox.initialLoadCount >= 3 }
                 waitForIdle()
                 onNodeWithTag(tag(rowA.key, read = true)).assertDoesNotExist()
                 onNodeWithTag(tag(rowB.key, read = false)).assertExists()
