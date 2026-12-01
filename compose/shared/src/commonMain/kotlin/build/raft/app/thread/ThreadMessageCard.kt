@@ -1906,21 +1906,19 @@ private fun ThreadMessageCardContent(
                                         )
                                     }
                                 }
-                                ThreadMessageInlineControl(role = "forward_bundle") {
-                                    ThreadForwardBundleCard(
-                                        bundle = forwardBundle,
-                                        messageBodyTextStyle = messageBodyTextStyle,
-                                        modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
-                                        onOpenUrl = onOpenMarkdownUrl,
-                                        onOpenAll = { onOpenForwardBundle(message.id) },
-                                        // web handleOpenForwardedSource: the source message's link,
-                                        // which opens a reply in its thread.
-                                        onOpenSource = { visible ->
-                                            visible.forwardSourcePermalink(currentServerSlug)?.let(onOpenMarkdownUrl)
-                                        },
-                                        onOpenAttachment = onOpenAttachment
-                                    )
-                                }
+                                ThreadForwardBundleCard(
+                                    bundle = forwardBundle,
+                                    messageBodyTextStyle = messageBodyTextStyle,
+                                    modifier = Modifier.threadMessageInlineControl(role = "forward_bundle").threadMessageContentWidth(messageMaxWidthFraction),
+                                    onOpenUrl = onOpenMarkdownUrl,
+                                    onOpenAll = { onOpenForwardBundle(message.id) },
+                                    // web handleOpenForwardedSource: the source message's link,
+                                    // which opens a reply in its thread.
+                                    onOpenSource = { visible ->
+                                        visible.forwardSourcePermalink(currentServerSlug)?.let(onOpenMarkdownUrl)
+                                    },
+                                    onOpenAttachment = onOpenAttachment
+                                )
                             } else if (message.isRetracted) {
                                 ThreadMessageRetractedBody(
                                     textStyle = messageBodyTextStyle,
@@ -1929,14 +1927,12 @@ private fun ThreadMessageCardContent(
                             } else if (message.body.isNotBlank() && !attachmentsOnlyPlaceholderBody) {
                                 if (richContentEnabled) {
                                     message.commentRef?.let { commentRef ->
-                                        ThreadMessageInlineControl(role = "comment_ref") {
-                                            ThreadMessageCommentRefChip(
-                                                ref = commentRef,
-                                                enabled = commentRef.hasThreadCommentHostSource(),
-                                                modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
-                                                onOpen = { onOpenCommentHost(commentRef) }
-                                            )
-                                        }
+                                        ThreadMessageCommentRefChip(
+                                            ref = commentRef,
+                                            enabled = commentRef.hasThreadCommentHostSource(),
+                                            modifier = Modifier.threadMessageInlineControl(role = "comment_ref").threadMessageContentWidth(messageMaxWidthFraction),
+                                            onOpen = { onOpenCommentHost(commentRef) }
+                                        )
                                     }
                                 }
                                 Column(
@@ -2178,15 +2174,14 @@ private fun ThreadMessageCardContent(
                                             LocalThreadMessageChildContextMenus provides childContextMenus,
                                             LocalThreadMessageChildLongPress provides childLongPress,
                                         ) {
-                                            ThreadMessageInlineControl(role = "artifact_refs") {
-                                                ThreadArtifactMessageRefs(
-                                                    messageId = message.id,
-                                                    body = message.body,
-                                                    enabled = message.pendingSendContext == null,
-                                                    contextMenuEnabled = !shareSelectionActive,
-                                                    modifier = Modifier.padding(top = RaftAppSpacing.Xs),
-                                                )
-                                            }
+                                            ThreadArtifactMessageRefs(
+                                                messageId = message.id,
+                                                body = message.body,
+                                                enabled = message.pendingSendContext == null,
+                                                contextMenuEnabled = !shareSelectionActive,
+                                                // #498: one inline control of the row (no wrapper: the refs often render nothing).
+                                                modifier = Modifier.threadMessageInlineControl(role = "artifact_refs").padding(top = RaftAppSpacing.Xs),
+                                            )
                                         }
                                     }
                                     // A share image is public: the quoted message is viewer-only, so
@@ -2195,20 +2190,18 @@ private fun ThreadMessageCardContent(
                                     quotedPermalinkState.value
                                         ?.takeIf { threadQuotedPermalinkPreviewVisible(it, shareCaptureActive) }
                                         ?.let { state ->
-                                        ThreadMessageInlineControl(role = "quoted_permalink") {
-                                            ThreadQuotedPermalinkCard(
-                                                state = state,
-                                                target = quotedPermalinkTarget,
-                                                memberAvatarResolver = memberAvatarResolver,
-                                                onOpen = {
-                                                    quotedPermalinkTarget?.let { target ->
-                                                        onOpenMarkdownUrl(target.rawUrl)
-                                                    }
-                                                },
-                                                // web `mt-1.5`: 6dp under the body (the column adds 4).
-                                                modifier = Modifier.padding(top = RaftAppSpacing.Xxs)
-                                            )
-                                        }
+                                        ThreadQuotedPermalinkCard(
+                                            state = state,
+                                            target = quotedPermalinkTarget,
+                                            memberAvatarResolver = memberAvatarResolver,
+                                            onOpen = {
+                                                quotedPermalinkTarget?.let { target ->
+                                                    onOpenMarkdownUrl(target.rawUrl)
+                                                }
+                                            },
+                                            // web `mt-1.5`: 6dp under the body (the column adds 4).
+                                            modifier = Modifier.threadMessageInlineControl(role = "quoted_permalink").padding(top = RaftAppSpacing.Xxs)
+                                        )
                                     }
                                 }
                             }

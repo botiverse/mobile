@@ -531,7 +531,9 @@ internal fun Modifier.threadMessageLongPressActions(
                             }
                         if (inlineHit != null) {
                             gestureOwner.doubleTapTracker.reset()
-                            val forwarded = !inlineHit.direct && inlineHit.onNearTap != null
+                            // The row only sees taps the control did not consume (a dead-on tap on a
+                            // clickable never reaches it): on its padding or just beside it, run it.
+                            val forwarded = inlineHit.onNearTap != null
                             callbacks.diagnosticsLogger(
                                 "thread_message_row_tap_inline_control messageId=$messageId " +
                                     "role=${inlineHit.role} direct=${inlineHit.direct} forwarded=$forwarded"

@@ -27,7 +27,9 @@ import kotlin.math.sqrt
  * attachments, the "show more" toggle…) marks itself with [threadMessageInlineControl]. The row's
  * tap ([threadMessageLongPressActions]) asks [hitAt] where its finger came down before it opens the
  * thread:
- * - on a control: the control's tap, never the thread, whether or not the control consumed it;
+ * - on a control: the control's, never the thread. A dead-on tap on its clickable never reaches
+ *   the row (the clickable consumes it); one that does (on the control's padding, or a control
+ *   that does not consume) runs the control's plain action (`onNearTap`);
  * - just outside a control smaller than a fingertip ([ThreadMessageInlineControlMinTouchTarget]),
  *   within its touch slop (at most [ThreadMessageInlineControlMaxSlop]; [threadMessageInlineControlDistance]):
  *   a near miss. A 16dp link like "Show translation" is smaller than a fingertip; a finger landing
