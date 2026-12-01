@@ -31,7 +31,8 @@ import kotlinx.serialization.json.put
 //
 // Strictly v2 only:
 // - Native auth uses `Authorization: Bearer <permit>` header (NEVER `?permit=` in query string).
-// - Closed-set client frames: `start`, raw PCM16 LE mono binary frames (strictly between `start` and `stop`), `stop`.
+// - Closed-set client frames: `start`, binary audio frames (raw PCM16 LE mono, or one raw Opus packet each
+//   when `start` carried `codec: "opus"`, strictly between `start` and `stop`), `stop`.
 // - Closed-set server frames: `ready`, `text`, `done`, `error`.
 
 /** Default PCM16 mono sample rate requested from mobile microphones. */
@@ -141,22 +142,33 @@ sealed interface VoiceDictationV2StreamEvent {
 
 /**
  * Encodes the strict v2 client `start` frame:
- * `{ "deck": "start", "v": 2, "sample_rate": <sampleRateHz>, "mode": "tap" | "hold" }`.
+ * `{ "deck": "start", "v": 2, "sample_rate": <sampleRateHz>, "mode": "tap" | "hold" }`, plus
+ * `"codec": "opus"` only when [codec] is [VoiceDictationAudioCodec.Opus] (PCM16 omits the key so
+ * servers without codec support keep accepting the frame).
  * Carries zero forbidden fields (`permit`, `context`, `hotwords`, `language`, `refine`).
  */
 @RaftCoreInternalApi
 fun buildVoiceDictationV2StartFrame(
     sampleRateHz: Int,
     mode: VoiceDictationSessionMode = VoiceDictationSessionMode.Tap,
+    codec: VoiceDictationAudioCodec = VoiceDictationAudioCodec.Pcm16,
 ): String {
     require(sampleRateHz in VOICE_DICTATION_MIN_SAMPLE_RATE_HZ..VOICE_DICTATION_MAX_SAMPLE_RATE_HZ) {
         "Voice dictation sampleRateHz must be in $VOICE_DICTATION_MIN_SAMPLE_RATE_HZ..$VOICE_DICTATION_MAX_SAMPLE_RATE_HZ, got $sampleRateHz"
+    }
+    if (codec == VoiceDictationAudioCodec.Opus) {
+        require(sampleRateHz in VOICE_DICTATION_OPUS_SAMPLE_RATES_HZ) {
+            "Opus voice dictation sampleRateHz must be one of $VOICE_DICTATION_OPUS_SAMPLE_RATES_HZ, got $sampleRateHz"
+        }
     }
     return buildJsonObject {
         put("deck", "start")
         put("v", VOICE_DICTATION_PROTOCOL_VERSION)
         put("sample_rate", sampleRateHz)
         put("mode", mode.wire)
+        if (codec == VoiceDictationAudioCodec.Opus) {
+            put("codec", codec.wire)
+        }
     }.toString()
 }
 
@@ -222,7 +234,25 @@ interface VoiceDictationV2StreamConnection {
         mode: VoiceDictationSessionMode = VoiceDictationSessionMode.Tap,
     ): Boolean
 
-    /** Sends raw PCM16 LE mono audio strictly after [sendStart] and before [sendStop]. */
+    /**
+     * Sends the `start` frame announcing [codec] once. [VoiceDictationAudioCodec.Pcm16] is the plain
+     * frame above; connections that cannot announce another codec return `false`.
+     */
+    suspend fun sendStart(
+        sampleRateHz: Int,
+        mode: VoiceDictationSessionMode,
+        codec: VoiceDictationAudioCodec,
+    ): Boolean =
+        if (codec == VoiceDictationAudioCodec.Pcm16) {
+            sendStart(sampleRateHz = sampleRateHz, mode = mode)
+        } else {
+            false
+        }
+
+    /**
+     * Sends one binary audio message strictly after [sendStart] and before [sendStop]: raw PCM16 LE
+     * mono, or exactly one raw Opus packet when the stream started with `codec: "opus"`.
+     */
     suspend fun sendAudio(pcm16LeMonoBytes: ByteArray): Boolean
 
     /** Sends `{ "deck": "stop" }` once (only if [sendStart] already succeeded). */
@@ -360,8 +390,14 @@ private class RaftVoiceDictationV2StreamConnection(
     override suspend fun sendStart(
         sampleRateHz: Int,
         mode: VoiceDictationSessionMode,
+    ): Boolean = sendStart(sampleRateHz = sampleRateHz, mode = mode, codec = VoiceDictationAudioCodec.Pcm16)
+
+    override suspend fun sendStart(
+        sampleRateHz: Int,
+        mode: VoiceDictationSessionMode,
+        codec: VoiceDictationAudioCodec,
     ): Boolean {
-        val frame = buildVoiceDictationV2StartFrame(sampleRateHz = sampleRateHz, mode = mode)
+        val frame = buildVoiceDictationV2StartFrame(sampleRateHz = sampleRateHz, mode = mode, codec = codec)
         return sendMutex.withLock {
             if (started || stopped || isClosed()) return@withLock false
             try {

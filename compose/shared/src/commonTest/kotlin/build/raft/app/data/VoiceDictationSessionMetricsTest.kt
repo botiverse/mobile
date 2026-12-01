@@ -250,6 +250,9 @@ class VoiceDictationSessionMetricsTest {
                 "finishing_ms",
                 "stream_url_source",
                 "used_fallback",
+                "audio_codec",
+                "wire_audio_bytes",
+                "pcm_audio_bytes",
             ),
             attrs.keys,
         )

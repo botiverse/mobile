@@ -131,6 +131,14 @@ data class VoiceDictationSessionSummary(
     val wsConnectMs: Long? = null,
     /** True when the session switched from primary `url` to `fallbackUrl` before `ready`. */
     val usedFallback: Boolean = false,
+    /** Codec announced in the last `start` frame sent (`audio_codec`, `#wg-live:#39`). */
+    val audioCodec: VoiceDictationAudioCodec = VoiceDictationAudioCodec.Pcm16,
+    /** Audio bytes actually sent as WebSocket binary messages (`wire_audio_bytes`). */
+    val wireAudioBytes: Long = 0L,
+    /** PCM16 bytes captured and handed to the wire, before any compression (`pcm_audio_bytes`). */
+    val pcmAudioBytes: Long = 0L,
+    /** Why a session that wanted Opus sent PCM16 (`codec_fallback`); `null` when Opus was not wanted or was used. */
+    val codecFallback: VoiceDictationCodecFallbackReason? = null,
 )
 
 /**
@@ -148,6 +156,10 @@ class VoiceDictationSessionMetrics(
     var firstPartialAtMs: Long? = null
     var streamUrlSource: String? = null
     var usedFallback: Boolean = false
+    var audioCodec: VoiceDictationAudioCodec = VoiceDictationAudioCodec.Pcm16
+    var wireAudioBytes: Long = 0L
+    var pcmAudioBytes: Long = 0L
+    var codecFallback: VoiceDictationCodecFallbackReason? = null
     var stopRequestedAtMs: Long? = null
         private set
     var stoppedBy: VoiceDictationStopReason? = null
@@ -311,6 +323,10 @@ class VoiceDictationSessionMetrics(
             streamUrlSource = streamUrlSource,
             errorCode = errorCode,
             usedFallback = usedFallback,
+            audioCodec = audioCodec,
+            wireAudioBytes = wireAudioBytes.coerceAtLeast(0L),
+            pcmAudioBytes = pcmAudioBytes.coerceAtLeast(0L),
+            codecFallback = codecFallback,
         )
     }
 
@@ -328,6 +344,8 @@ class VoiceDictationSessionMetrics(
  * - Absent nullable timing values are omitted (never written as `0` or `"null"`).
  * - `stream_url_source` is always emitted as a format-validated (`^[a-z0-9_]{1,32}$`) server-issued
  *   route label, falling back to `"unknown"` when missing or malformed (`#raft-feature-flag:#33`).
+ * - `audio_codec` (`pcm16` | `opus`), `wire_audio_bytes` and `pcm_audio_bytes` are always emitted so
+ *   PCM16 and Opus sessions compare directly; `codec_fallback` only when Opus was wanted but not used.
  * - `error_code` is emitted strictly when `stopped_by == "error"` (defaulting to `"failed"` if null).
  * - `client_scheme` is omitted by default on mobile (`null`), where `RaftClientTraceEventSender`
  *   identifies clients via `clientPlatform` (`android` / `ios` / `desktop`) and `appVersion`.
@@ -357,6 +375,10 @@ fun voiceDictationSessionTraceAttrs(
         summary.finishingMs?.let { put("finishing_ms", it.coerceAtLeast(0L)) }
         put("stream_url_source", sanitizeVoiceStreamUrlSource(summary.streamUrlSource) ?: VOICE_STREAM_URL_SOURCE_UNKNOWN)
         put("used_fallback", summary.usedFallback)
+        put("audio_codec", summary.audioCodec.wire)
+        put("wire_audio_bytes", summary.wireAudioBytes.coerceAtLeast(0L))
+        put("pcm_audio_bytes", summary.pcmAudioBytes.coerceAtLeast(0L))
+        summary.codecFallback?.let { put("codec_fallback", it.wire) }
         if (summary.stoppedBy == VoiceDictationStopReason.Error) {
             put("error_code", (summary.errorCode ?: VoiceDictationSessionErrorCode.Failed).wire)
         }

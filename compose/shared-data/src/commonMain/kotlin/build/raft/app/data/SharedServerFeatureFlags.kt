@@ -424,6 +424,17 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
 @RaftCoreInternalApi const val VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY: String = "voice_feedback_sample_v0"
 
 /**
+ * Opus dictation upload (`#wg-live:#39`, holt-live `apps/holt-live/docs/client.md` §2.1, 1.34): per
+ * server, default OFF (unresolved or missing evaluates false; non-last-known). When ON and the device
+ * has an Opus encoder (Android `MediaCodec` `audio/opus`) and the stream host's `GET /health` lists
+ * `"opus"`, the v2 `start` frame carries `"codec":"opus"` and each binary frame is one raw 20 ms Opus
+ * packet; otherwise, or after the host refuses Opus, the session uploads PCM16 as before. Local QA
+ * switch: the diagnostics "Local Feature Overrides" ForceOn/ForceOff latch
+ * ([build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry]).
+ */
+@RaftCoreInternalApi const val VOICE_DICTATION_OPUS_UPLOAD_V0_FEATURE_FLAG_KEY: String = "voice_dictation_opus_upload_v0"
+
+/**
  * Pro seat add, non-owner seat-request cards, and seat-join-blocked notices (botiverse/slock
  * `#11507 #11576` `PRO_SEAT_ADD_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or
  * missing evaluates false; non-last-known).
@@ -551,6 +562,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     COMPOSER_LIVE_MARKDOWN_FEATURE_FLAG_KEY,
     // Internal-only voice dictation bad-case sample opt-in (#wg-call:#7, slock #17246, default OFF).
     VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY,
+    // Opus dictation upload with PCM16 fallback (#wg-live:#39, default OFF).
+    VOICE_DICTATION_OPUS_UPLOAD_V0_FEATURE_FLAG_KEY,
     // Pro seat add, non-owner seat requests, and seat-join-blocked notices (botiverse/slock #11507 #11576, default OFF).
     PRO_SEAT_ADD_FEATURE_FLAG_KEY,
     // Post-onboarding "How did you hear about Raft?" prompt (botiverse/slock referral_source_prompt_v0, default OFF).
@@ -994,6 +1007,14 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isVoiceFeedbackSampleEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, VOICE_FEEDBACK_SAMPLE_V0_FEATURE_FLAG_KEY)
+
+    /**
+     * Opus dictation upload gate (`#wg-live:#39`, `voice_dictation_opus_upload_v0`): per server,
+     * default OFF (unresolved or missing evaluates false). Still subject to the device encoder and
+     * the stream host's `/health` `codecs`.
+     */
+    @RaftCoreInternalApi fun isVoiceDictationOpusUploadEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, VOICE_DICTATION_OPUS_UPLOAD_V0_FEATURE_FLAG_KEY)
 
 /**
      * Pro seat add, seat-join-blocked notices, and non-owner seat requests (`#wg-mobile-sync:#335`,

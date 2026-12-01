@@ -8,6 +8,7 @@ import build.raft.app.data.MOBILE_SCREENSHOT_FEEDBACK_FEATURE_FLAG_KEY
 import build.raft.app.data.MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY
 import build.raft.app.data.SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY
 import build.raft.app.data.THREAD_MARKDOWN_SINGLE_PARAGRAPH_LIGHT_FEATURE_FLAG_KEY
+import build.raft.app.data.VOICE_DICTATION_OPUS_UPLOAD_V0_FEATURE_FLAG_KEY
 import build.raft.app.data.defaultNowMillis
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -447,6 +448,12 @@ class DiagnosticFeatureFlagOverrideRegistry(
                 nowMillis = nowMillis,
                 expiryScheduler = expiryScheduler,
                 onChanged = { bumpRevision(MOBILE_REALTIME_PULL_REFRESH_OFF_FEATURE_FLAG_KEY) },
+            ),
+            ServerExactDiagnosticFeatureFlagConsumer(
+                key = VOICE_DICTATION_OPUS_UPLOAD_V0_FEATURE_FLAG_KEY,
+                nowMillis = nowMillis,
+                expiryScheduler = expiryScheduler,
+                onChanged = { bumpRevision(VOICE_DICTATION_OPUS_UPLOAD_V0_FEATURE_FLAG_KEY) },
             ),
         ).associateBy { it.key }
 

@@ -3944,6 +3944,10 @@ class VoiceDictationV2Test {
                 " preReadySent=2" +
                 " streamSource=accel" +
                 " usedFallback=false" +
+                " codec=pcm16" +
+                " wireBytes=6400" +
+                " pcmBytes=6400" +
+                " codecFallback=none" +
                 " errorCode=none",
             line,
         )
