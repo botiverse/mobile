@@ -665,7 +665,7 @@ internal const val SettingsDestinationHandsFeedback = "hands-feedback"
 internal const val SettingsDestinationDocumentation = "documentation"
 
 internal const val AppShellInitialTabKey = "slockInitialTab"
-private const val AppShellRealtimeAuthRefreshAction = "authRefreshRequired"
+private const val AppShellRealtimeAuthRefreshAction = RaftRealtimeNotifyContract.ActionAuthRefreshRequired
 /** WindowNavigationIntent.source of an external message link (#proj-mobile #25/#26). */
 internal const val MessageLinkNavigationSource = "message_link"
 private const val MessageLinkServerNamePlaceholder = "__raft_message_link_server__"
