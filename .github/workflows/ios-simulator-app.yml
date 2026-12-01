@@ -149,13 +149,19 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: .workflow-ci-tools
-          # Read-only copy of one script; nothing here talks to the remote again.
+          # Read-only copies of the scripts below plus every module they import (ios_home_shot_host.mjs ->
+          # visible_servers_probe.mjs -> app_identity_receipt_lib / login_phase -> release_auto_login_lib,
+          # system_blocker); nothing here talks to the remote again.
           persist-credentials: false
           sparse-checkout: |
             scripts/ci/stamp_ios_xcode_lane.py
             scripts/ci/source_app_version.sh
             scripts/ci/ios_home_shot_host.mjs
             scripts/qa/visible_servers_probe.mjs
+            scripts/qa/app_identity_receipt_lib.mjs
+            scripts/qa/login_phase.mjs
+            scripts/qa/release_auto_login_lib.mjs
+            scripts/qa/system_blocker.mjs
             compose/iosApp/iosAppUITests/QaAcceptanceLoopTests.swift
           sparse-checkout-cone-mode: false
 
