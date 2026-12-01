@@ -1272,6 +1272,7 @@
     <string name="apps_detail_privacy_group_channel">頻道列表</string>
     <string name="apps_detail_privacy_group_computer">電腦列表</string>
     <string name="apps_detail_privacy_group_agent_reminder_write">Agent 提醒（它可以設定）</string>
+    <string name="apps_detail_privacy_group_server_admins">伺服器的擁有者和管理員是誰</string>
     <string name="apps_add_dialog_card_usage_all">使用範圍：所有 Agent（%1$s 建議的）</string>
     <string name="apps_add_dialog_card_usage_selected">使用範圍：選定的 Agent（一開始都不開啟）</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s 新增後在詳細資料中決定</string>
@@ -5151,6 +5152,7 @@
     <string name="thread_action_card_scope_group_channel">頻道 · 唯讀</string>
     <string name="thread_action_card_scope_group_computer">電腦 · 唯讀</string>
     <string name="thread_action_card_scope_group_agent_reminder_write">Agent 提醒</string>
+    <string name="thread_action_card_scope_group_server_admins">擁有者和管理員 · 唯讀</string>
     <string name="action_card_form_options_search">搜尋</string>
     <string name="action_card_form_options_no_matches">沒有符合「%1$s」的結果</string>
     <string name="action_card_form_channels_search">搜尋頻道</string>

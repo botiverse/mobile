@@ -1272,6 +1272,7 @@
     <string name="apps_detail_privacy_group_channel">채널 목록</string>
     <string name="apps_detail_privacy_group_computer">컴퓨터 목록</string>
     <string name="apps_detail_privacy_group_agent_reminder_write">에이전트 알림(설정 가능)</string>
+    <string name="apps_detail_privacy_group_server_admins">서버의 소유자와 관리자가 누구인지</string>
     <string name="apps_add_dialog_card_usage_all">사용 범위: 모든 에이전트(%1$s 앱 권장)</string>
     <string name="apps_add_dialog_card_usage_selected">사용 범위: 선택한 에이전트(처음에는 모두 꺼짐)</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s: 추가한 뒤 상세 정보에서 결정해요</string>
@@ -5151,6 +5152,7 @@
     <string name="thread_action_card_scope_group_channel">채널 · 읽기</string>
     <string name="thread_action_card_scope_group_computer">컴퓨터 · 읽기</string>
     <string name="thread_action_card_scope_group_agent_reminder_write">에이전트 리마인더</string>
+    <string name="thread_action_card_scope_group_server_admins">소유자 및 관리자 · 읽기</string>
     <string name="action_card_form_options_search">검색</string>
     <string name="action_card_form_options_no_matches">‘%1$s’와(과) 일치하는 항목이 없어요</string>
     <string name="action_card_form_channels_search">채널 검색</string>

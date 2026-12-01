@@ -1272,6 +1272,7 @@
     <string name="apps_detail_privacy_group_channel">La lista de canales</string>
     <string name="apps_detail_privacy_group_computer">La lista de computadoras</string>
     <string name="apps_detail_privacy_group_agent_reminder_write">Recordatorios de agentes (puede crearlos)</string>
+    <string name="apps_detail_privacy_group_server_admins">Qué personas son propietarias y administradoras del servidor</string>
     <string name="apps_add_dialog_card_usage_all">Quién puede usarla: Todos los agentes (%1$s lo sugiere)</string>
     <string name="apps_add_dialog_card_usage_selected">Quién puede usarla: Agentes seleccionados (ninguno al principio)</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s: decide en sus detalles después de agregarla</string>
@@ -5151,6 +5152,7 @@
     <string name="thread_action_card_scope_group_channel">Canal · lectura</string>
     <string name="thread_action_card_scope_group_computer">Computadora · lectura</string>
     <string name="thread_action_card_scope_group_agent_reminder_write">Recordatorios de agentes</string>
+    <string name="thread_action_card_scope_group_server_admins">Propietarios y administradores · lectura</string>
     <string name="action_card_form_options_search">Buscar</string>
     <string name="action_card_form_options_no_matches">Nada coincide con “%1$s”</string>
     <string name="action_card_form_channels_search">Buscar canales</string>
