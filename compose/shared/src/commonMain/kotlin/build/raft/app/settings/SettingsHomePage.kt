@@ -500,6 +500,8 @@ import build.raft.app.shell.RaftShellNavigationIntake
 import build.raft.app.shell.RaftShellOverlayContentEntry
 import build.raft.app.shell.RaftShellOverlayContentRegistry
 import build.raft.app.shell.RaftSidePanePage
+import build.raft.app.LocalRaftTaskColumnHead
+import build.raft.app.RaftTaskColumnHead
 import build.raft.app.RaftTasksColumnTaskIds
 import build.raft.app.RaftTasksTaskColumnLayout
 import build.raft.app.RaftThreadSurfaceKind
@@ -3457,6 +3459,19 @@ private fun RaftAppShellReadyContent(
         tasksDetailColumnActive = false
         tasksDetailColumnExpanded = false
         RaftRatingPrompt.onTaskListShown()
+        if (selection == null) return
+        adaptiveWorkspaceStore.update { it.closeDetailCompletely() }
+        releaseAdaptiveHandoffLease(selection.generation)
+        homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(null))
+    }
+
+    /**
+     * #proj-mobile:#494 (web InboxContentRoute / TaskContentSlot): Close (×) on a task opened in
+     * wide Activity's detail pane clears the detail selection and returns to Activity's empty pane.
+     */
+    fun closeActivityTaskDetail() {
+        val selection = adaptiveWorkspaceStore.snapshot().workspace?.selection
+        bridge.log("activity_detail_task_close selection=${selection?.identity?.key.orEmpty()}")
         if (selection == null) return
         adaptiveWorkspaceStore.update { it.closeDetailCompletely() }
         releaseAdaptiveHandoffLease(selection.generation)
@@ -7326,21 +7341,42 @@ private fun RaftAppShellReadyContent(
                                 detailAccepted = detailAccepted,
                             )
                         val hasSelection = overrideDetailPane != null || selection != null
+                        // task #243: fall back to adaptivePane when workspace is still null
+                        // (Frame 1 / CachedRestorePending) so wide layouts render split panes
+                        // immediately in lockstep with navRailActive and tasksDetailColumnOpen.
+                        val dualPane =
+                            (workspace?.pane ?: adaptivePane).layout == RaftAdaptivePaneLayout.DualPane
+                        val latestCloseActivityTaskDetail by rememberUpdatedState({ closeActivityTaskDetail() })
+                        val activityTaskHead =
+                            remember {
+                                RaftTaskColumnHead(
+                                    expanded = false,
+                                    onToggleExpand = null,
+                                    onClose = { latestCloseActivityTaskDetail() },
+                                    taskConversationOnly = true,
+                                )
+                            }
                         val detailPane: @Composable (Modifier) -> Unit = { modifier ->
                             if (overrideDetailPane != null) {
                                 overrideDetailPane(modifier)
                             } else {
-                                adaptiveDetailPane(modifier, active, detailAccepted, true, defaultLandingEligible)
+                                // Keep adaptiveDetailPane in a single Compose slot across wide ↔
+                                // compact transitions so RaftChildPage keeps scroll/draft state;
+                                // #proj-mobile:#494 provides Close (×) for wide Activity tasks only.
+                                val providedTaskHead =
+                                    if (enabled && dualPane && collapseColumn == RaftCollapsibleColumn.ActivityList) {
+                                        activityTaskHead
+                                    } else {
+                                        LocalRaftTaskColumnHead.current
+                                    }
+                                CompositionLocalProvider(LocalRaftTaskColumnHead provides providedTaskHead) {
+                                    adaptiveDetailPane(modifier, active, detailAccepted, true, defaultLandingEligible)
+                                }
                             }
                         }
                         if (enabled) {
                             // task #37 / artin task #20: per-kind list width and the split live in
                             // RaftAdaptiveListDetailSplit.kt.
-                            // task #243: fall back to adaptivePane when workspace is still null
-                            // (Frame 1 / CachedRestorePending) so wide layouts render split panes
-                            // immediately in lockstep with navRailActive and tasksDetailColumnOpen.
-                            val dualPane =
-                                (workspace?.pane ?: adaptivePane).layout == RaftAdaptivePaneLayout.DualPane
                             RaftAdaptiveListDetailSplit(
                                 kind = listKind,
                                 widths = adaptiveListPaneWidths,

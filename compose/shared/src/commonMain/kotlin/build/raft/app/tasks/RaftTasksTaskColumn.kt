@@ -78,9 +78,20 @@ internal class RaftTaskColumnHead(
     val expanded: Boolean,
     val onToggleExpand: (() -> Unit)?,
     val onClose: () -> Unit,
+    /**
+     * True when only task conversations in this pane show [RaftTaskColumnHeadActions] (wide
+     * Activity's detail pane, matching web `InboxContentRoute` / `TaskContentSlot`); false inside
+     * the Tasks tab's task column where every page (including a channel navigated from the task)
+     * keeps Expand and Close.
+     */
+    val taskConversationOnly: Boolean = false,
 )
 
-/** Set inside the Tasks page's task column only; the conversation head there adds [RaftTaskColumnHeadActions]. */
+/**
+ * Set inside the Tasks page's task column (all pages) and wide Activity's detail pane
+ * (`taskConversationOnly = true`, task conversations only); the conversation head adds
+ * [RaftTaskColumnHeadActions].
+ */
 internal val LocalRaftTaskColumnHead = compositionLocalOf<RaftTaskColumnHead?> { null }
 
 internal object RaftTasksTaskColumnTags {
