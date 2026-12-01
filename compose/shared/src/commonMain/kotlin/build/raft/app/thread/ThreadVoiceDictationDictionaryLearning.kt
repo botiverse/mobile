@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -22,6 +23,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -31,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.data.RaftSharedStoreRegistry
+import build.raft.app.data.RaftPrivacyMode
 import build.raft.app.data.RaftTelemetryPrivacy
 import build.raft.app.data.SharedVoiceDictationDictionaryStore
 import build.raft.app.data.VoiceDictationDictionaryFailure
@@ -43,6 +46,8 @@ import build.raft.app.settings.voiceDictionaryFailureMessage
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftCloseButton
+import build.raft.designsystem.components.RaftCloseButtonSize
 import build.raft.designsystem.components.RaftDismissOnPageCover
 import build.raft.designsystem.components.RaftSelectionSafePopup
 import build.raft.designsystem.text.RaftText
@@ -61,6 +66,7 @@ import kotlinx.coroutines.launch
 internal const val ThreadVoiceDictionaryPromptTestTag: String = "composer-voice-dictionary-prompt"
 internal const val ThreadVoiceDictionaryPromptAddTestTag: String = "composer-voice-dictionary-prompt-add"
 internal const val ThreadVoiceDictionaryPromptNeverTestTag: String = "composer-voice-dictionary-prompt-never"
+internal const val ThreadVoiceDictionaryPromptDismissTestTag: String = "composer-voice-dictionary-prompt-dismiss"
 
 /** The offer fades after this long unanswered (8–10 s); the term then rests for 7 days. */
 internal const val VOICE_DICTIONARY_PROMPT_AUTO_HIDE_MS: Long = 9_000L
@@ -137,8 +143,9 @@ internal fun ThreadVoiceDictationDictionarySnapshot.onSent(host: ThreadVoiceDict
 }
 
 /**
- * The composer's post-dictation slot: the internal feedback card when it shows, otherwise the
- * add-to-dictionary offer for this server. Never both.
+ * The composer's post-dictation slot: the add-to-dictionary offer for this server when there is
+ * one, otherwise the internal feedback card. Never both; the offer wins and clears the feedback
+ * target without starting its cooldown (web `useComposerVoiceDictation`, slock #17802).
  */
 @Composable
 internal fun ThreadVoiceDictationPostDictationSlot(
@@ -150,35 +157,34 @@ internal fun ThreadVoiceDictationPostDictationSlot(
     if (host == null) return
     val state by host.controller.state.collectAsState()
     val privacyMode by RaftTelemetryPrivacy.state.collectAsState()
-    val feedbackShowing =
-        host.onSubmitFeedback != null &&
-            host.canShow(composerEditable) &&
-            canShowVoiceDictationFeedbackStrip(
-                recentFeedbackTarget = state.recentFeedbackTarget,
-                sampleFeedbackEnabled = host.sampleFeedbackEnabled,
-                privacyMode = privacyMode,
-                hasError = state.error != null,
-                isDictationActive = state.isActive,
-                showLowQuota = host.lowQuotaDismissState.shouldShowLowQuota(state, serverId = host.serverId),
-            )
-    if (feedbackShowing) {
-        ThreadVoiceDictationFeedbackOverlaySlot(
-            host = host,
-            composerEditable = composerEditable,
+    val store = remember { RaftSharedStoreRegistry.currentOrNull()?.voiceDictationDictionaryStore }
+    val prompt = store?.prompt?.collectAsState()?.value
+    val dictionaryState = store?.state?.collectAsState()?.value
+    val offer =
+        prompt?.takeIf {
+            it.serverId == host.serverId?.trim() &&
+                privacyMode == RaftPrivacyMode.Off &&
+                dictionaryState?.snapshot?.settings?.autoLearnEnabled == true &&
+                store?.flagEnabled(it.serverId) == true &&
+                state.error == null &&
+                !state.isActive &&
+                !host.lowQuotaDismissState.shouldShowLowQuota(state, serverId = host.serverId) &&
+                host.canShow(composerEditable)
+        }
+    if (store != null && offer != null) {
+        LaunchedEffect(offer.id) { host.controller.clearRecentFeedbackTarget() }
+        ThreadVoiceDictationDictionaryPromptOverlay(
+            store = store,
+            prompt = offer,
+            limits = dictionaryState?.snapshot?.limits ?: VoiceDictationDictionaryLimits(),
             composerWidthPx = composerWidthPx,
             stackedAbovePx = stackedAbovePx,
         )
         return
     }
-    val store = remember { RaftSharedStoreRegistry.currentOrNull()?.voiceDictationDictionaryStore } ?: return
-    val prompt by store.prompt.collectAsState()
-    val dictionaryState by store.state.collectAsState()
-    val current = prompt?.takeIf { it.serverId == host.serverId?.trim() } ?: return
-    if (state.isActive || !host.canShow(composerEditable)) return
-    ThreadVoiceDictationDictionaryPromptOverlay(
-        store = store,
-        prompt = current,
-        limits = dictionaryState.snapshot?.limits ?: VoiceDictationDictionaryLimits(),
+    ThreadVoiceDictationFeedbackOverlaySlot(
+        host = host,
+        composerEditable = composerEditable,
         composerWidthPx = composerWidthPx,
         stackedAbovePx = stackedAbovePx,
     )
@@ -275,11 +281,25 @@ private fun ThreadVoiceDictationDictionaryPromptOverlay(
                         RaftTraceIdNote(current.failure.traceId)
                     }
                     DictionaryPromptPhase.Asking, DictionaryPromptPhase.Adding -> {
-                        RaftText(
-                            text = stringResource(Res.string.thread_voice_dictionary_prompt, prompt.displayTerm),
-                            style = typography.footnote,
-                            color = colors.foreground,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RaftText(
+                                text = stringResource(Res.string.thread_voice_dictionary_prompt, prompt.displayTerm),
+                                style = typography.footnote,
+                                color = colors.foreground,
+                                modifier = Modifier.weight(1f),
+                            )
+                            // ✕: unanswered, like the timeout (7-day cooldown).
+                            RaftCloseButton(
+                                onClick = { if (phase == DictionaryPromptPhase.Asking) store.promptTimedOut(prompt) },
+                                label = stringResource(Res.string.thread_voice_dictionary_prompt_dismiss),
+                                size = RaftCloseButtonSize.Dialog,
+                                modifier = Modifier.testTag(ThreadVoiceDictionaryPromptDismissTestTag),
+                            )
+                        }
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -305,7 +325,7 @@ private fun ThreadVoiceDictationDictionaryPromptOverlay(
                                 modifier = Modifier.testTag(ThreadVoiceDictionaryPromptAddTestTag),
                             )
                             RaftButton(
-                                text = stringResource(Res.string.thread_voice_dictionary_prompt_never),
+                                text = stringResource(Res.string.thread_voice_dictionary_prompt_dont_suggest),
                                 onClick = { if (phase == DictionaryPromptPhase.Asking) store.dismissPromptForever(prompt) },
                                 variant = RaftButtonVariant.Ghost,
                                 size = RaftButtonSize.Md,

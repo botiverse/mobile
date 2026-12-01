@@ -2628,8 +2628,10 @@ internal class RaftSharedStoreProvider private constructor(
         ).also { store ->
             threadSendScope.launch {
                 authStore.authSessionEvents.collect { event ->
-                    if (event is AuthSessionEvent.Cleared) {
-                        store.onSignedOut()
+                    when (event) {
+                        is AuthSessionEvent.Cleared -> store.onSignedOut()
+                        is AuthSessionEvent.Authenticated -> store.onAuthenticated(authStore.readSession()?.user?.id)
+                        else -> Unit
                     }
                 }
             }

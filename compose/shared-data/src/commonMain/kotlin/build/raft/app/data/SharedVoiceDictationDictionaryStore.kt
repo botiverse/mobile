@@ -55,6 +55,8 @@ class SharedVoiceDictationDictionaryStore(
     private val currentUserId: suspend () -> String?,
     private val scope: CoroutineScope,
     private val logger: (String) -> Unit = {},
+    /** Learning runs only while `RAFT_PRIVACY_MODE` is explicitly off (web `privacyMode === "off"`). */
+    private val privacyAllowsLearning: () -> Boolean = { RaftTelemetryPrivacy.state.value == RaftPrivacyMode.Off },
 ) {
     private val mutableState = MutableStateFlow(VoiceDictationDictionaryState())
     val state: StateFlow<VoiceDictationDictionaryState> = mutableState.asStateFlow()
@@ -170,16 +172,17 @@ class SharedVoiceDictationDictionaryStore(
     /**
      * One actual send after a dictation in [serverId]'s composer: diffs [dictatedSnapshot] (the
      * composer right after dictation ended) against [sentText] once and counts the extracted
-     * terms locally. Runs only with the flag on, the dictionary on and auto-learn on.
+     * terms locally. Runs only with the flag on, auto-learn on and privacy mode off (web
+     * `useComposerVoiceDictation.reportSubmitted`, slock #17802).
      */
     fun learnFromSend(serverId: String, dictatedSnapshot: String, sentText: String) {
-        if (!flagEnabled(serverId)) return
+        if (!flagEnabled(serverId) || !privacyAllowsLearning()) return
         scope.launch {
             val userId = currentUserId()?.trim()?.takeIf { it.isNotEmpty() } ?: return@launch
             loadNow(DataRequestPriority.Background, force = false)
             val state = mutableState.value
             val snapshot = state.snapshot?.takeIf { state.userId == userId } ?: return@launch
-            if (!snapshot.settings.enabled || !snapshot.settings.autoLearnEnabled) return@launch
+            if (!snapshot.settings.autoLearnEnabled || !privacyAllowsLearning()) return@launch
             val extracted =
                 extractVoiceDictationDictionaryCandidates(
                     dictatedText = dictatedSnapshot,
@@ -236,6 +239,19 @@ class SharedVoiceDictationDictionaryStore(
 
     private fun dismissPrompt() {
         mutablePrompt.value = null
+    }
+
+    /**
+     * A session was established: when it is another person than the one this store holds, the
+     * previous person's dictionary and learned candidates go (user switch).
+     */
+    fun onAuthenticated(userId: String?) {
+        val previous = mutableState.value.userId ?: return
+        if (previous == userId?.trim()) return
+        loadJob?.cancel()
+        mutableState.value = VoiceDictationDictionaryState()
+        dismissPrompt()
+        candidates.clearUser(previous)
     }
 
     /** Sign-out: nothing of the previous account stays in memory or on the device. */

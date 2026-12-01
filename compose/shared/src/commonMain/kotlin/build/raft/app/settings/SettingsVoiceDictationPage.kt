@@ -64,6 +64,7 @@ import kotlinx.coroutines.launch
 internal const val SettingsVoiceDictionaryAddFieldTag = "settings-voice-dictionary-add-field"
 internal const val SettingsVoiceDictionaryAddButtonTag = "settings-voice-dictionary-add"
 internal const val SettingsVoiceDictionaryClearButtonTag = "settings-voice-dictionary-clear"
+internal const val SettingsVoiceDictionaryCountTag = "settings-voice-dictionary-count"
 
 /** The process store, or null before the shared stores exist (tests, previews). */
 private fun voiceDictationDictionaryStoreOrNull(): SharedVoiceDictationDictionaryStore? =
@@ -126,6 +127,8 @@ internal fun SettingsVoiceDictationContent(
             val snapshot = state.snapshot?.takeIf { state.userId == userId }
             val loadFailure = state.loadFailure
             when {
+                // Flag off with nothing saved: no card (web PersonalDictionaryVoiceDictationCard).
+                snapshot != null && !canEdit && snapshot.entries.isEmpty() -> Unit
                 snapshot != null ->
                     SettingsVoiceDictionaryCard(
                         store = store,
@@ -165,6 +168,9 @@ internal fun SettingsVoiceDictationContent(
     }
 }
 
+/** Which action failed: the same refusal reads differently for an add, a delete or a setting. */
+internal enum class VoiceDictionaryAction { Add, Delete, Clear, Settings }
+
 @Composable
 private fun SettingsVoiceDictionaryCard(
     store: SharedVoiceDictationDictionaryStore,
@@ -182,11 +188,12 @@ private fun SettingsVoiceDictionaryCard(
 ) {
     val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf("") }
-    var failure by remember { mutableStateOf<VoiceDictationDictionaryFailure?>(null) }
+    var failure by remember { mutableStateOf<Pair<VoiceDictionaryAction, VoiceDictationDictionaryFailure>?>(null) }
     var localInvalid by remember { mutableStateOf<VoiceDictationDictionaryInvalidReason?>(null) }
+    var localFull by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
 
-    fun <T> handle(result: VoiceDictationDictionaryResult<T>): Boolean =
+    fun <T> handle(action: VoiceDictionaryAction, result: VoiceDictationDictionaryResult<T>): Boolean =
         when (result) {
             is VoiceDictationDictionaryResult.Ok -> {
                 failure = null
@@ -194,19 +201,26 @@ private fun SettingsVoiceDictionaryCard(
             }
             is VoiceDictationDictionaryResult.Err -> {
                 if (result.failure is VoiceDictationDictionaryFailure.Disabled) onServerSaysDisabled()
-                failure = result.failure
+                failure = action to result.failure
                 false
             }
         }
 
     fun submitDraft() {
         if (adding || !canEdit) return
+        failure = null
+        localFull = false
         when (val validated = validateVoiceDictationDictionaryTerm(draft, limits.maxTermCodePoints)) {
             is VoiceDictationDictionaryTermValidation.Invalid -> localInvalid = validated.reason
             is VoiceDictationDictionaryTermValidation.Valid -> {
                 localInvalid = null
+                // Full: the Add button stays enabled so a tap says why (web).
+                if (entries.size >= limits.maxEntries) {
+                    localFull = true
+                    return
+                }
                 scope.launch {
-                    if (handle(store.add(validated.term, VOICE_DICTATION_DICTIONARY_SOURCE_MANUAL, flagServerId))) draft = ""
+                    if (handle(VoiceDictionaryAction.Add, store.add(validated.term, VOICE_DICTATION_DICTIONARY_SOURCE_MANUAL, flagServerId))) draft = ""
                 }
             }
         }
@@ -216,18 +230,21 @@ private fun SettingsVoiceDictionaryCard(
         iconName = RaftLucideIconName.BookOpenText,
         title = stringResource(Res.string.settings_voice_dictionary_title),
     ) {
-        SettingsFormDetailText(stringResource(Res.string.settings_voice_dictionary_description))
-        SettingsFormDetailText(stringResource(Res.string.settings_voice_dictionary_provider_note))
+        SettingsFormDetailText(
+            stringResource(
+                if (canEdit) Res.string.settings_voice_dictionary_description else Res.string.settings_voice_dictionary_disabled_description,
+            ),
+        )
         if (canEdit) {
             RaftListRowGroup(Modifier.fillMaxWidth()) {
                 SettingsVoiceDictionarySwitchRow(
                     title = stringResource(Res.string.settings_voice_dictionary_enabled_title),
-                    description = stringResource(Res.string.settings_voice_dictionary_enabled_description),
+                    description = null,
                     checked = snapshotSettingsEnabled,
                     enabled = !savingSettings,
                     divider = false,
                     onCheckedChange = { checked ->
-                        scope.launch { handle(store.updateSettings(enabled = checked, flagServerId = flagServerId)) }
+                        scope.launch { handle(VoiceDictionaryAction.Settings, store.updateSettings(enabled = checked, flagServerId = flagServerId)) }
                     },
                 )
                 SettingsVoiceDictionarySwitchRow(
@@ -237,10 +254,31 @@ private fun SettingsVoiceDictionaryCard(
                     enabled = !savingSettings,
                     divider = true,
                     onCheckedChange = { checked ->
-                        scope.launch { handle(store.updateSettings(autoLearnEnabled = checked, flagServerId = flagServerId)) }
+                        scope.launch { handle(VoiceDictionaryAction.Settings, store.updateSettings(autoLearnEnabled = checked, flagServerId = flagServerId)) }
                     },
                 )
             }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RaftText(
+                text = stringResource(Res.string.settings_voice_dictionary_terms_title),
+                style = RaftTheme.typography.callout,
+                color = RaftTheme.colors.foreground,
+                modifier = Modifier.weight(1f),
+            )
+            // Plain muted "12 / 200", tabular figures, no box (web `tabular-nums`).
+            RaftText(
+                text = stringResource(Res.string.settings_voice_dictionary_count, entries.size, limits.maxEntries),
+                style = RaftTheme.typography.footnote.copy(fontFeatureSettings = "tnum"),
+                color = RaftTheme.colors.foregroundMuted,
+                modifier = Modifier.testTag(SettingsVoiceDictionaryCountTag),
+            )
+        }
+        if (canEdit) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -251,33 +289,37 @@ private fun SettingsVoiceDictionaryCard(
                     onValueChange = {
                         draft = it
                         localInvalid = null
+                        localFull = false
                     },
                     placeholder = stringResource(Res.string.settings_voice_dictionary_add_placeholder),
-                    invalid = localInvalid != null || failure is VoiceDictationDictionaryFailure.InvalidTerm,
+                    invalid = localInvalid != null || localFull || failure?.first == VoiceDictionaryAction.Add,
                     enabled = !adding,
                     modifier = Modifier.weight(1f).testTag(SettingsVoiceDictionaryAddFieldTag),
                 )
                 RaftButton(
                     text = stringResource(Res.string.settings_voice_dictionary_add_action),
                     onClick = ::submitDraft,
-                    enabled = draft.isNotBlank() && entries.size < limits.maxEntries,
+                    // Disabled only while submitting or empty (web): a full dictionary says so on tap.
+                    enabled = draft.isNotBlank(),
                     loading = adding,
                     size = RaftButtonSize.Md,
                     leadingIcon = { RaftSlotIcon(RaftLucideIconName.Plus) },
                     modifier = Modifier.testTag(SettingsVoiceDictionaryAddButtonTag),
                 )
             }
-        } else {
-            SettingsFormDetailText(stringResource(Res.string.settings_voice_dictionary_disabled_note))
         }
-        val message = localInvalid?.let { voiceDictionaryInvalidReasonMessage(it, limits) } ?: failure?.let { voiceDictionaryFailureMessage(it, limits) }
+        val message =
+            when {
+                localInvalid != null -> voiceDictionaryInvalidReasonMessage(localInvalid!!, limits)
+                localFull -> stringResource(Res.string.settings_voice_dictionary_error_full, limits.maxEntries)
+                else -> failure?.let { (action, cause) -> voiceDictionaryFailureMessage(cause, limits, action) }
+            }
         if (message != null) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 SettingsFormErrorText(message)
-                if (localInvalid == null) RaftTraceIdNote(failure?.traceId)
+                if (localInvalid == null && !localFull) RaftTraceIdNote(failure?.second?.traceId)
             }
         }
-        SettingsFormDetailText(stringResource(Res.string.settings_voice_dictionary_count, entries.size, limits.maxEntries))
         if (entries.isEmpty()) {
             SettingsFormEmptyText(stringResource(Res.string.settings_voice_dictionary_empty))
         } else {
@@ -291,8 +333,8 @@ private fun SettingsVoiceDictionaryCard(
                         titleMaxLines = 2,
                         trailing = {
                             RaftIconButton(
-                                onClick = { scope.launch { handle(store.delete(id)) } },
-                                tooltip = stringResource(Res.string.settings_voice_dictionary_delete, term),
+                                onClick = { scope.launch { handle(VoiceDictionaryAction.Delete, store.delete(id)) } },
+                                tooltip = stringResource(Res.string.settings_voice_dictionary_remove, term),
                                 variant = RaftButtonVariant.Ghost,
                                 enabled = !deleting && !clearing,
                                 loading = deleting,
@@ -319,7 +361,7 @@ private fun SettingsVoiceDictionaryCard(
             clearing = clearing,
             onConfirm = {
                 scope.launch {
-                    handle(store.clear())
+                    handle(VoiceDictionaryAction.Clear, store.clear())
                     confirmClear = false
                 }
             },
@@ -331,7 +373,7 @@ private fun SettingsVoiceDictionaryCard(
 @Composable
 private fun SettingsVoiceDictionarySwitchRow(
     title: String,
-    description: String,
+    description: String?,
     checked: Boolean,
     enabled: Boolean,
     divider: Boolean,
@@ -342,7 +384,7 @@ private fun SettingsVoiceDictionarySwitchRow(
         variant = RaftListRowVariant.Plain,
         divider = divider,
         description = description,
-        wrapDescription = true,
+        wrapDescription = description != null,
         titleMaxLines = Int.MAX_VALUE,
         trailing = { RaftSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled, label = title) },
     )
@@ -407,14 +449,20 @@ internal fun voiceDictionaryInvalidReasonMessage(
 internal fun voiceDictionaryFailureMessage(
     failure: VoiceDictationDictionaryFailure,
     limits: VoiceDictationDictionaryLimits,
+    action: VoiceDictionaryAction? = null,
 ): String =
     when (failure) {
         is VoiceDictationDictionaryFailure.InvalidTerm -> voiceDictionaryInvalidReasonMessage(failure.reason, limits)
         is VoiceDictationDictionaryFailure.LimitReached ->
-            stringResource(Res.string.settings_voice_dictionary_error_limit, failure.maxEntries ?: limits.maxEntries)
-        is VoiceDictationDictionaryFailure.Disabled -> stringResource(Res.string.settings_voice_dictionary_disabled_note)
+            stringResource(Res.string.settings_voice_dictionary_error_full, failure.maxEntries ?: limits.maxEntries)
+        is VoiceDictationDictionaryFailure.Disabled -> stringResource(Res.string.settings_voice_dictionary_error_disabled)
         is VoiceDictationDictionaryFailure.RateLimited -> stringResource(Res.string.settings_voice_dictionary_error_rate_limited)
         is VoiceDictationDictionaryFailure.NotFound,
         is VoiceDictationDictionaryFailure.Failed,
-        -> stringResource(Res.string.settings_voice_dictionary_error_failed)
+        ->
+            when (action) {
+                VoiceDictionaryAction.Delete, VoiceDictionaryAction.Clear -> stringResource(Res.string.settings_voice_dictionary_delete_failed)
+                VoiceDictionaryAction.Settings -> stringResource(Res.string.settings_voice_dictionary_save_failed)
+                VoiceDictionaryAction.Add, null -> stringResource(Res.string.settings_voice_dictionary_add_failed)
+            }
     }
