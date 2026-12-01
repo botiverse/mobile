@@ -105,15 +105,32 @@
     NSString *reason = [NSString stringWithFormat:@"IllegalArgumentException: reentrant_%@", marker];
     NSString *stack = [NSString stringWithFormat:@"at build.raft.app.OwnerQueue.boom(OwnerQueue.kt:8)\nmarker=%@", marker];
 
+    // The block is queued behind whatever is already on the owner queue (launch and auth logging,
+    // and the 600-entry burst testUnhandledExceptionSurvivesQueueCongestionPastOutstandingLimit
+    // leaves). On a loaded CI simulator that backlog took longer than 2 s to drain (release/1.33.0
+    // run 46601639511, job 142532289491: the block had not run, entry nil), the same as #6258 saw
+    // for the blocked-queue case. When the block starts is a precondition, not what is under test:
+    // wait for it generously. What is under test is timed from inside the block: once on the owner
+    // queue, the re-entrant synchronous write returns inline (no deadlock: a dispatch_sync onto its
+    // own queue would never return, and a timed wait would take its whole budget) with the entry
+    // on disk before it returns.
     XCTestExpectation *done = [self expectationWithDescription:@"re-entrant write completes on owner queue"];
+    __block CFTimeInterval writeSeconds = -1;
+    __block NSDictionary *entryAtReturn = nil;
+    NSString *logPath = RaftIosDiagnosticsActiveLogPath();
     RaftIosDiagnosticsDispatchOnOwnerQueueForTesting(^{
+        CFTimeInterval start = CACurrentMediaTime();
         RaftIosDiagnosticsRecordUnhandledException(@"owner_queue", 0, reason, stack);
+        writeSeconds = CACurrentMediaTime() - start;
+        entryAtReturn = [self findEntryContainingMarker:marker atLogPath:logPath];
         [done fulfill];
     });
 
-    [self waitForExpectations:@[done] timeout:2.0];
+    [self waitForExpectations:@[done] timeout:30.0];
 
-    NSString *logPath = RaftIosDiagnosticsActiveLogPath();
+    XCTAssertGreaterThanOrEqual(writeSeconds, 0, @"the re-entrant write ran on the owner queue");
+    XCTAssertLessThan(writeSeconds, 1.0, @"the re-entrant write on the owner queue flushed inline (took %.3fs)", writeSeconds);
+    XCTAssertNotNil(entryAtReturn, @"the entry was on disk when the re-entrant write returned on the owner queue");
     NSDictionary *entry = [self findEntryContainingMarker:marker atLogPath:logPath];
     XCTAssertNotNil(entry, @"re-entrant synchronous write on the owner queue must flush inline without deadlocking");
     XCTAssertEqualObjects(entry[@"event"], @"kuikly_unhandled_exception");
