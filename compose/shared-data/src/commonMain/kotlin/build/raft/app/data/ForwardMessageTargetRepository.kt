@@ -831,7 +831,7 @@ class RealForwardMessageTargetRepository(
         if (destinations.any { it.serverId != executionServerId }) {
             return DataResult.Error(ScreenError(code = "forward_cross_server_batch_unsupported", retryable = false))
         }
-        return executeForwardTargets(
+        val result = executeForwardTargets(
             source = "forward_messages_batch",
             block = {
                 networkClient.request(
@@ -897,6 +897,20 @@ class RealForwardMessageTargetRepository(
                 ForwardMessageBatchResult(deliveries = deliveries, failures = failures)
             }
         )
+        // Hands f3076a8c: what the server answered per destination, so a report tells a server-side
+        // failure (its `code`) from a delivery this client could not read back
+        // (`forward_response_invalid`: the server forwarded it, the client counted it as failed).
+        (result as? DataResult.Content)?.data?.let { batch ->
+            warningLogger(
+                "forward_messages_batch result=${if (batch.failures.isEmpty()) "ok" else "partial"} " +
+                    "destinations=${destinations.size} delivered=${batch.deliveries.size} " +
+                    "failedCount=${batch.failures.size}" +
+                    batch.failures.takeIf { it.isNotEmpty() }
+                        ?.joinToString(separator = ",", prefix = " codes=") { it.code }
+                        .orEmpty()
+            )
+        }
+        return result
     }
 
     private suspend fun currentSession(): StoredAuthSession? =

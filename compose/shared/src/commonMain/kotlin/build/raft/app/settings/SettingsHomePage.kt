@@ -1901,7 +1901,8 @@ private fun RaftAppShellReadyContent(
             setupAdmissionState = setupAdmissionHost?.state,
             serverSetupGateEnabled = serverSetupGateOn,
             readyServerId = homePreviewServerId,
-            state = homeState
+            state = homeState,
+            requireDurableCache = false
         )
     val adaptiveRoomLeaseRegistry =
         remember(sharedStores, storeScope) { sharedStores.realtimeRoomLeaseRegistry(storeScope) }
@@ -2460,6 +2461,9 @@ private fun RaftAppShellReadyContent(
     val latestAuthoritativeHomeStartAllowedState = rememberUpdatedState(authoritativeHomeStartAllowed)
     val latestAuthoritativeHomeStartAllowed by latestAuthoritativeHomeStartAllowedState
     val latestCachedRestoreUsable by rememberUpdatedState(cachedRestoreUsable)
+    // Hands 6134cf15: a Home tap made while neither gate allows opening is kept (newest wins) and
+    // opened as soon as one does, instead of being dropped without any feedback.
+    val deferredHomeOpen = rememberDeferredHomeConversationOpenSlot()
     AppShellHomeServerSwitchEffect(
         pendingHomeServerSwitchIdState = pendingHomeServerSwitchIdState,
         observedHomeServerSwitchIdState = observedHomeServerSwitchIdState,
@@ -2976,10 +2980,26 @@ private fun RaftAppShellReadyContent(
                 cachedRestoreUsable = latestCachedRestoreUsable
             )
         ) {
+            if (adaptiveDefaultLanding) {
+                bridge.logWarn(
+                    "home_open_conversation_drop reason=home_authority_pending " +
+                        "threadId=${conversation.threadId.value} source=$source"
+                )
+                return
+            }
             bridge.logWarn(
-                "home_open_conversation_drop reason=home_authority_pending " +
+                "home_open_conversation_deferred reason=home_authority_pending " +
                     "threadId=${conversation.threadId.value} source=$source"
             )
+            if (deferredHomeOpen.pending.value == null) bridge.toast(deferredHomeOpen.message)
+            deferredHomeOpen.pending.value =
+                DeferredHomeConversationOpen(
+                    conversation = conversation,
+                    source = source,
+                    anchorMessageId = anchorMessageId,
+                    originFallback = originFallback,
+                    requestedAt = TimeSource.Monotonic.markNow(),
+                )
             return
         }
         if (!latestAuthoritativeHomeStartAllowed) {
@@ -3048,6 +3068,19 @@ private fun RaftAppShellReadyContent(
         }
         foregroundBannerStore.topPageFocus.clearPending()
         pager.openStandaloneThreadLaunchPayload(launchPayload, navigationStoreScope)
+    }
+
+    DeferredHomeConversationOpenReplayEffect(
+        slot = deferredHomeOpen,
+        openAllowed = appShellHomeConversationOpenAllowed(authoritativeHomeStartAllowed, cachedRestoreUsable),
+        bridge = bridge,
+    ) { pending ->
+        openHomeConversation(
+            conversation = pending.conversation,
+            source = pending.source,
+            anchorMessageId = pending.anchorMessageId,
+            originFallback = pending.originFallback,
+        )
     }
 
     fun openHomeMessageRequest(request: HomeMessageOpenRequest, source: String, fallbackAnchorMessageId: String? = null) {
@@ -7636,6 +7669,10 @@ private fun RaftAppShellReadyContent(
                             authStore = shellAuthStore,
                             routeVisibleTick = pageVisibleTick,
                             active = listActive,
+                            // mobile #499: a conversation pushed over the tab (phone) hides the list but
+                            // the visit goes on while Activity is the selected tab, so Back finds the
+                            // rows read in Unread still listed, read (web activityVisit).
+                            visitActive = retainedAppShellSelectedTab(selectedTab) == "activity",
                             onOpenMessage = { request ->
                                 activityArtifactState.close()
                                 openHomeMessageRequest(

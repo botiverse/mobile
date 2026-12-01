@@ -453,7 +453,8 @@ import kotlinx.coroutines.withContext
                 val giveWindowBack =
                     result !is RuntimeAccountUsageRefreshLoad.Done ||
                         refreshed?.state == RuntimeAccountUsageRefreshState.Timeout ||
-                        refreshed?.state == RuntimeAccountUsageRefreshState.ComputerOffline
+                        refreshed?.state == RuntimeAccountUsageRefreshState.ComputerOffline ||
+                        refreshed?.state == RuntimeAccountUsageRefreshState.Unsupported
                 if (giveWindowBack && refreshStartedAt[key] == startedAt) {
                     refreshStartedAt.remove(key)
                 }

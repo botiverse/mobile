@@ -222,12 +222,13 @@ class MarketplaceInstallRecordApiTest {
             sees,
         )
 
-        val reads = appPrivacyReadsLines(listOf("custom_group", "computer", "server", "agent_reminder_write", "server"))
+        val reads = appPrivacyReadsLines(listOf("custom_group", "server_admins", "computer", "server", "agent_reminder_write", "server"))
         assertEquals(
             listOf(
                 AppPrivacyLine.KnownGroup("group:server", AppPrivacyGroupLineKind.Server),
                 AppPrivacyLine.KnownGroup("group:computer", AppPrivacyGroupLineKind.Computer),
                 AppPrivacyLine.KnownGroup("group:agent_reminder_write", AppPrivacyGroupLineKind.AgentReminderWrite),
+                AppPrivacyLine.KnownGroup("group:server_admins", AppPrivacyGroupLineKind.ServerAdmins),
                 AppPrivacyLine.Unknown("group:custom_group", "custom_group"),
             ),
             reads,

@@ -1,5 +1,6 @@
 package build.raft.app
 
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -579,7 +580,7 @@ internal fun ActivityToAnswerList(
             isRefreshing = pullRefreshing,
             onRefresh = onPullRefresh,
             modifier = modifier.fillMaxSize(),
-            enabled = !initialLoading,
+            enabled = !initialLoading && rememberRaftRealtimePagePullToRefreshEnabled(),
         ) {
             Box(
                 modifier =
@@ -611,7 +612,7 @@ internal fun ActivityToAnswerList(
             isRefreshing = pullRefreshing,
             onRefresh = onPullRefresh,
             modifier = modifier.fillMaxSize(),
-            enabled = !initialLoading,
+            enabled = !initialLoading && rememberRaftRealtimePagePullToRefreshEnabled(),
         ) {
             Box(
                 modifier =
@@ -644,7 +645,7 @@ internal fun ActivityToAnswerList(
             isRefreshing = pullRefreshing,
             onRefresh = onPullRefresh,
             modifier = Modifier.fillMaxSize(),
-            enabled = !initialLoading,
+            enabled = !initialLoading && rememberRaftRealtimePagePullToRefreshEnabled(),
         ) {
             LazyColumn(
                 state = listState,

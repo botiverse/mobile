@@ -3858,7 +3858,8 @@ private fun ThreadComposerContentLeafBody(
         if (key == Key.Escape && currentActiveFieldState().composition == null) {
             val activeDictation = currentVoiceDictationHost?.controller
             if (activeDictation != null && activeDictation.state.value.isActive) {
-                activeDictation.cancel(discardProvisional = true)
+                // Ends only this dictation; an earlier utterance's HTTP fallback upload keeps going.
+                activeDictation.cancel(discardProvisional = true, clearFallbacks = false)
                 return true
             }
         }

@@ -86,6 +86,44 @@ class SharedActivityStoreRetainedReadRowTest {
         }
     }
 
+    /**
+     * mobile #499 (artin): on a phone the opened conversation is a page pushed over the Activity tab,
+     * which hides the list ([SharedActivityIntent.SurfaceCovered]). That is still the visit (web
+     * `activityVisit`): Back and its return refresh find the opened row listed, read, while the
+     * counts already dropped. Leaving the tab afterwards ends the visit and the row goes.
+     */
+    @Test
+    fun aConversationPushedOverTheListKeepsTheVisitsReadRows() = runTest {
+        ReadPath.entries.forEach { path ->
+            val inbox =
+                FakeInboxRepository(
+                    initialSnapshots = listOf(snapshot(listOf(rowA, rowB, rowC)), snapshot(listOf(rowB, rowC)), snapshot(listOf(rowB, rowC)))
+                )
+            val store = unreadStore(inbox)
+
+            store.open(rowA, path, revision = 1L)
+            store.dispatch(SharedActivityIntent.SurfaceCovered)
+            runCurrent()
+            assertEquals(setOf(rowA.key), store.state.value.retainedReadRowKeys, "covered keeps A, $path")
+            assertUnreadList(store, listOf(rowA.key to 0, rowB.key to 1, rowC.key to 1), "covered, $path")
+            assertEquals(2 to 2, store.state.value.totalUnreadCount to store.state.value.totalCount, "counts drop, $path")
+
+            // Back: the tab is shown again and refreshes; A is still listed, read, in place.
+            store.dispatch(SharedActivityIntent.SurfaceActive(true))
+            store.dispatch(SharedActivityIntent.Refresh)
+            runCurrent()
+            assertUnreadList(store, listOf(rowA.key to 0, rowB.key to 1, rowC.key to 1), "after Back, $path")
+
+            // Leaving the Activity tab ends the visit: A leaves, the next entry does not bring it back.
+            store.dispatch(SharedActivityIntent.SurfaceHidden)
+            runCurrent()
+            assertUnreadList(store, listOf(rowB.key to 1, rowC.key to 1), "left the tab, $path")
+            store.dispatch(SharedActivityIntent.Refresh)
+            runCurrent()
+            assertUnreadList(store, listOf(rowB.key to 1, rowC.key to 1), "next visit, $path")
+        }
+    }
+
     @Test
     fun movingOnDropsEveryRowReadThisVisit() = runTest {
         listOf<Pair<String, suspend TestScope.(SharedActivityStore) -> Unit>>(

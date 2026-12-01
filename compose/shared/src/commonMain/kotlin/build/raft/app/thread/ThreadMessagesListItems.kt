@@ -319,7 +319,12 @@ internal fun LazyListScope.threadMessageItems(
             Column(Modifier.fillMaxWidth()) {
             // Task v2 on a phone: the head above where the conversation begins, or above the
             // older messages still to load (they come in under it: it stays the first row).
-            taskHeadRow?.let { TaskConversationHeadRowContent(it) }
+            // Its rule runs across the pane, and the notice under it starts `timeline-start` below.
+            taskHeadRow?.let {
+                TaskConversationHeadRowContent(it, ruleOutset = threadTimelineOuterInset())
+                Spacer(Modifier.height(ThreadTimelineStart))
+            }
+            val noticeInTimeline = taskHeadRow != null
             when {
                 renderPayload.canLoadMoreBefore && renderPayload.olderMessagesStatus == "error" ->
                     ThreadInlineActionRow(
@@ -330,7 +335,7 @@ internal fun LazyListScope.threadMessageItems(
                     olderBoundaryStatusSpec
                         .visibleForBoundaryLoadingSlot(visibleBoundaryLoadingSlot)
                         ?.let { spec ->
-                            ThreadHistoryStatusRow(spec, loadingRevealDelayMs = 0L)
+                            ThreadHistoryStatusRow(spec, loadingRevealDelayMs = 0L, timelineNotice = noticeInTimeline)
                         }
                 historyPaywall != null ->
                     ThreadHistoryPaywall(
@@ -344,7 +349,7 @@ internal fun LazyListScope.threadMessageItems(
                     olderBoundaryStatusSpec
                         .visibleForBoundaryLoadingSlot(visibleBoundaryLoadingSlot)
                         ?.let { spec ->
-                            ThreadHistoryStatusRow(spec, loadingRevealDelayMs = 0L)
+                            ThreadHistoryStatusRow(spec, loadingRevealDelayMs = 0L, timelineNotice = noticeInTimeline)
                         }
             }
             }

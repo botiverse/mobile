@@ -1,12 +1,18 @@
 package build.raft.app
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionContains
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import build.raft.app.data.InboxFilter
 import build.raft.app.data.InboxItem
 import build.raft.app.data.InboxTaskConversation
@@ -31,6 +37,8 @@ import build.raft.designsystem.theme.RaftPointerInput
 import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.RaftTheme
 import kotlin.test.Test
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -39,12 +47,13 @@ import org.robolectric.annotation.Config
 
 /**
  * Robolectric UI tests for `task_waiting_on_you_v0` (botiverse/slock #16759) on
- * [ActivityConversationListRow]: wide badge, phone pixel, accessible detail name, live-task
- * in-place clearing, and flag-off suppression.
+ * [ActivityConversationListRow]: wide badge, the phone's words (web at 390px) beside an ordinary
+ * task row's pixel, the pixel in a row under 320dp, accessible detail name, live-task in-place
+ * clearing, and flag-off suppression.
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w390dp-h800dp")
 class ActivityTaskWaitingUiTest {
     @get:Rule
     val activities = RobolectricComposeActivityRule()
@@ -82,6 +91,7 @@ class ActivityTaskWaitingUiTest {
         waiting: TaskWaitingOnYou?,
         liveTasksById: Map<TaskId, TaskSummary> = emptyMap(),
         taskWaitingEnabled: Boolean = true,
+        rowWidth: Dp? = null,
     ) {
         build.raft.app.data.RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
         val row = waitingRow(waiting)
@@ -110,7 +120,8 @@ class ActivityTaskWaitingUiTest {
                     captureMenuAnchor = false,
                     onOpen = {},
                     onOpenMenu = {},
-                    modifier = Modifier.fillMaxWidth().testTag("task-row"),
+                    modifier =
+                        (if (rowWidth != null) Modifier.width(rowWidth) else Modifier.fillMaxWidth()).testTag("task-row"),
                     onSwipeDone = {},
                 )
             }
@@ -133,6 +144,7 @@ class ActivityTaskWaitingUiTest {
             )
             onNodeWithTag(ActivityTaskWaitingMarkTag, useUnmergedTree = true)
                 .assertExists()
+                .assert(form(ActivityTaskWaitingForm.Words))
                 .assertContentDescriptionContains("Waiting on you", substring = true)
                 .assertContentDescriptionContains("In progress", substring = true)
                 .assertContentDescriptionContains("Alice assigned it to you", substring = true)
@@ -140,9 +152,12 @@ class ActivityTaskWaitingUiTest {
                 .assertContentDescriptionContains("Need your call on API shape…", substring = true)
         }
 
+    private fun form(expected: ActivityTaskWaitingForm) = SemanticsMatcher.expectValue(ActivityTaskWaitingFormKey, expected)
+
     @Test
-    fun phoneRowShowsCompactPixelWithFullWaitingAccessibleName() =
+    fun phoneRowShowsWaitingWordsWithFullWaitingAccessibleName() =
         runRobolectricComposeUiTest {
+            // A 390dp phone: the row's content box is 350dp, so the chip keeps "Waiting on you".
             showTaskRow(
                 scale = RaftScale.Compact,
                 waiting =
@@ -153,10 +168,56 @@ class ActivityTaskWaitingUiTest {
             )
             onNodeWithTag(ActivityTaskWaitingMarkTag, useUnmergedTree = true)
                 .assertExists()
+                .assert(form(ActivityTaskWaitingForm.Words))
                 .assertContentDescriptionContains("Waiting on you", substring = true)
                 .assertContentDescriptionContains("You took it", substring = true)
                 .assertContentDescriptionContains("5m ago", substring = true)
         }
+
+    @Test
+    fun phoneOrdinaryTaskRowKeepsOnlyTheStatusPixel() =
+        runRobolectricComposeUiTest {
+            showTaskRow(scale = RaftScale.Compact, waiting = null)
+            onNodeWithTag(ActivityTaskWaitingMarkTag, useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithContentDescription("In progress", useUnmergedTree = true)
+                .assertExists()
+                .assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Image))
+        }
+
+    @Test
+    fun phoneRowAt360dpStillShowsWaitingWords() =
+        runRobolectricComposeUiTest {
+            // Content box 360 - 2 x 8 inset - 2 x 12 padding = 320dp: not under 320, the words stay.
+            showTaskRow(
+                scale = RaftScale.Compact,
+                waiting = TaskWaitingOnYou(since = sinceIso, via = TaskWaitingVia.Claim),
+                rowWidth = 360.dp,
+            )
+            onNodeWithTag(ActivityTaskWaitingMarkTag, useUnmergedTree = true).assert(form(ActivityTaskWaitingForm.Words))
+        }
+
+    @Test
+    fun rowUnder320dpCollapsesWaitingToPixelKeepingAccessibleName() =
+        runRobolectricComposeUiTest {
+            // Content box 320 - 40 = 280dp (web `@max-[320px]/inbox-item-row`): only the pixel.
+            showTaskRow(
+                scale = RaftScale.Compact,
+                waiting = TaskWaitingOnYou(since = sinceIso, via = TaskWaitingVia.Claim),
+                rowWidth = 320.dp,
+            )
+            onNodeWithTag(ActivityTaskWaitingMarkTag, useUnmergedTree = true)
+                .assert(form(ActivityTaskWaitingForm.Pixel))
+                .assertContentDescriptionContains("Waiting on you", substring = true)
+                .assertContentDescriptionContains("You took it", substring = true)
+        }
+
+    @Test
+    fun waitingWordsThresholdMatchesWeb() {
+        assertFalse(activityTaskStatusPixelOnlyForRow(350.dp))
+        assertFalse(activityTaskStatusPixelOnlyForRow(320.dp))
+        assertTrue(activityTaskStatusPixelOnlyForRow(319.dp))
+        assertTrue(activityTaskStatusPixelOnlyForRow(280.dp))
+    }
 
     @Test
     fun liveTaskDoneClearsWaitingBadgeInPlace() =

@@ -1,9 +1,13 @@
 package build.raft.app.settings
 
+import build.raft.app.ThreadLaunchConversationIdentity
+import build.raft.app.ThreadLaunchOriginFallback
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import build.raft.app.resources.*
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.input.key.key
@@ -1041,6 +1045,64 @@ internal fun appShellHomeConversationOpenAllowed(
     cachedRestoreUsable: Boolean
 ): Boolean = authoritativeHomeStartAllowed || cachedRestoreUsable
 
+/** A Home tap held while [appShellHomeConversationOpenAllowed] is false (Hands 6134cf15). */
+internal data class DeferredHomeConversationOpen(
+    val conversation: ThreadLaunchConversationIdentity,
+    val source: String,
+    val anchorMessageId: String?,
+    val originFallback: ThreadLaunchOriginFallback?,
+    val requestedAt: kotlin.time.TimeMark,
+)
+
+/**
+ * A held Home tap is opened once opening is allowed, unless it waited so long that the conversation
+ * appearing would surprise the user (the restore deadline keeps the normal wait well under this).
+ */
+internal const val DeferredHomeConversationOpenMaxWaitMs: Long = 20_000L
+
+internal fun deferredHomeConversationOpenReplayable(waitedMs: Long): Boolean =
+    waitedMs in 0..DeferredHomeConversationOpenMaxWaitMs
+
+/** Holds the newest Home tap that could not open yet, and the toast shown when it is held. */
+internal class DeferredHomeConversationOpenSlot(val message: String) {
+    val pending = mutableStateOf<DeferredHomeConversationOpen?>(null)
+}
+
+@Composable
+internal fun rememberDeferredHomeConversationOpenSlot(): DeferredHomeConversationOpenSlot {
+    val message = stringResource(Res.string.auth_state_opening_server)
+    return remember(message) { DeferredHomeConversationOpenSlot(message) }
+}
+
+/** Opens the held Home tap once [openAllowed] turns true (kept out of the shell body for its size budget). */
+@Composable
+internal fun DeferredHomeConversationOpenReplayEffect(
+    slot: DeferredHomeConversationOpenSlot,
+    openAllowed: Boolean,
+    bridge: build.raft.app.base.BridgeModule,
+    replay: (DeferredHomeConversationOpen) -> Unit,
+) {
+    val latestReplay by rememberUpdatedState(replay)
+    LaunchedEffect(slot, openAllowed, slot.pending.value) {
+        val pending = slot.pending.value ?: return@LaunchedEffect
+        if (!openAllowed) return@LaunchedEffect
+        slot.pending.value = null
+        val waitedMs = pending.requestedAt.elapsedNow().inWholeMilliseconds
+        if (!deferredHomeConversationOpenReplayable(waitedMs)) {
+            bridge.logWarn(
+                "home_open_conversation_drop reason=deferred_expired " +
+                    "threadId=${pending.conversation.threadId.value} source=${pending.source} waitedMs=$waitedMs"
+            )
+            return@LaunchedEffect
+        }
+        bridge.log(
+            "home_open_conversation_replay threadId=${pending.conversation.threadId.value} " +
+                "source=${pending.source} waitedMs=$waitedMs"
+        )
+        latestReplay(pending)
+    }
+}
+
 internal fun appShellCanRenderCachedHomePreview(
     readySession: StoredAuthSession?,
     readyPhase: SharedAuthReadyPhase?,
@@ -1050,7 +1112,12 @@ internal fun appShellCanRenderCachedHomePreview(
     selectedTab: String = "home",
     selectedHomeDestination: String? = null,
     pageVisible: Boolean = true,
-    state: SharedHomeState
+    state: SharedHomeState,
+    // Hands 6134cf15 (artin): while auth/me is still confirming, Home may already have replaced the
+    // durable cache with a network refresh for the same account and server. That Home is no less
+    // usable than the cache it replaced, so callers deciding whether the restore is usable (taps,
+    // admission screen) pass false; the cached-preview renderer keeps requiring the cache.
+    requireDurableCache: Boolean = true
 ): Boolean {
     if (!pageVisible || retainedAppShellSelectedTab(selectedTab) != "home" || selectedHomeDestination != null) {
         return false
@@ -1072,8 +1139,7 @@ internal fun appShellCanRenderCachedHomePreview(
     }
     val serverId = readyServerId?.trim()?.takeIf { it.isNotBlank() } ?: return false
     val content = state.content as? SharedHomeContentState.Content ?: return false
-    return content.isDurableIdentityCache &&
-        content.needsNetworkRefresh &&
+    return (!requireDurableCache || (content.isDurableIdentityCache && content.needsNetworkRefresh)) &&
         content.snapshot.server.id.value == serverId &&
         content.snapshot.currentMember.id.value == session.user.id &&
         content.session.user.id == session.user.id &&

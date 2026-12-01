@@ -139,7 +139,8 @@ private fun SecondFactorRecoveryViewDto.toStatusRecoveryDomain(): SecondFactorRe
     suspend fun renamePasskey(id: String, name: String): SecondFactorManagementResult<AccountPasskeySummary> =
         SecondFactorManagementResult.Refused(SecondFactorManagementRefusal.Failed(0, serverCode = "unsupported"))
 
-    suspend fun removePasskey(id: String, answer: SecondFactorStepUpAnswer? = null): SecondFactorManagementResult<Unit> =
+    /** [signOutAll]: every other sign-in is signed out, not only the ones that used this passkey. */
+    suspend fun removePasskey(id: String, answer: SecondFactorStepUpAnswer? = null, signOutAll: Boolean = false): SecondFactorManagementResult<Unit> =
         SecondFactorManagementResult.Refused(SecondFactorManagementRefusal.Failed(0, serverCode = "unsupported"))
 
     suspend fun passkeyAssertionOptions(rp: String? = null): SecondFactorPasskeyOptionsResult =
@@ -305,14 +306,14 @@ private fun SecondFactorRecoveryViewDto.toStatusRecoveryDomain(): SecondFactorRe
             parseSharedPasskeyEnvelopeResponse(http.code, http.effectiveBody(), http.traceId)
         }
 
-    override suspend fun removePasskey(id: String, answer: SecondFactorStepUpAnswer?): SecondFactorManagementResult<Unit> =
+    override suspend fun removePasskey(id: String, answer: SecondFactorStepUpAnswer?, signOutAll: Boolean): SecondFactorManagementResult<Unit> =
         guardedMutation {
             val http =
                 networkClient.request(
                     priority = DataRequestPriority.Foreground,
                     path = "$SECOND_FACTOR_PASSKEYS_PATH/${encodeSecondFactorPathSegment(id)}",
                     method = "DELETE",
-                    bodyText = buildSharedSecondFactorOptionalStepUpBody(answer),
+                    bodyText = buildSharedRemovePasskeyBody(answer, signOutAll),
                 )
             parseSharedRemovePasskeyResponse(http.code, http.effectiveBody(), http.traceId)
         }

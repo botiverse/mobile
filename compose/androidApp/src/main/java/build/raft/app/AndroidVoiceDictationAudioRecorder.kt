@@ -13,6 +13,7 @@ import android.media.MediaRecorder
 import androidx.core.content.ContextCompat
 import build.raft.app.core.data.diagnostics.RaftAppLog
 import build.raft.app.data.RaftVoiceDictationAudioRecorder
+import build.raft.app.data.RaftVoiceDictationAudioEncoderRegistry
 import build.raft.app.data.RaftVoiceDictationAudioRecorderRegistry
 import build.raft.app.data.VOICE_DICTATION_DEFAULT_SAMPLE_RATE_HZ
 import build.raft.app.data.VOICE_DICTATION_PCM16_BYTES_PER_SAMPLE
@@ -328,6 +329,10 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
             AndroidRecordAudioPermissionBridge.install(application)
             RaftVoiceDictationAudioRecorderRegistry.register(
                 AndroidVoiceDictationAudioRecorder(application.applicationContext),
+            )
+            // Opus upload encoder (#wg-live:#39); used only when the permit's clientPolicy allows Opus.
+            RaftVoiceDictationAudioEncoderRegistry.register(
+                AndroidMediaCodecOpusEncoderFactory(logWarning = { message -> RaftAppLog.w(LOG_TAG, message) }),
             )
         }
     }

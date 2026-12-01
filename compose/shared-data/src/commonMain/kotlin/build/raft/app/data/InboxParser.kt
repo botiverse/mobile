@@ -243,6 +243,8 @@ private data class WireThreadReplyPreview(
     val updatedAt: String? = null,
     /** botiverse/slock #14921: `true` only when the server cut [preview] (asked with `threadPreviewChars`). */
     val truncated: Boolean? = null,
+    /** botiverse/slock #17700: the reply's visible attachments; absent when it has none. */
+    val attachmentCount: Int? = null,
 )
 
 @Serializable
@@ -610,6 +612,7 @@ private fun WireThreadReplyPreview.toDomain(): ReplyPreview? {
         senderDisplayName = senderDisplayName?.trim()?.takeIf { it.isNotBlank() },
         updatedAt = updatedAt?.trim()?.takeIf { it.isNotBlank() },
         truncated = truncated,
+        attachmentCount = attachmentCount?.takeIf { it > 0 },
     )
 }
 

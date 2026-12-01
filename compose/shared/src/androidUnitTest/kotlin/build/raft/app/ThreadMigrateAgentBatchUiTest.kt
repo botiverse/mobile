@@ -405,4 +405,60 @@ class ThreadMigrateAgentBatchUiTest {
         assertEquals(1, api.withdrawCalls)
         assertTrue(dismissed)
     }
+
+    @Test
+    fun pendingDialogRendersWorkersRunningWarnCheckWithoutBlockingConfirm() = runRobolectricComposeUiTest {
+        val warningLine =
+            "1 Worker is running: w1 (#eng:#7). Moving ends it and cuts off its unfinished turn; work left in its directory and messages it had not finished go with the agent to the new Computer."
+        val viewWithWarning =
+            pendingView(
+                ok = true,
+                precheck =
+                    AgentMigrationBatchPrecheck(
+                        ok = true,
+                        checkedAt = "2026-11-30T11:55:00Z",
+                        items =
+                            listOf(
+                                AgentMigrationBatchItemPrecheck(
+                                    index = 0,
+                                    agentId = "agent-alpha",
+                                    sourceMachineId = "mac-old",
+                                    targetMachineId = "mac-new",
+                                    ok = true,
+                                    checks =
+                                        listOf(
+                                            AgentMigrationBatchCheck(check = "permission", status = "pass"),
+                                            AgentMigrationBatchCheck(
+                                                check = "workers_running",
+                                                status = "warn",
+                                                message = warningLine,
+                                            ),
+                                        ),
+                                ),
+                            ),
+                    ),
+            )
+        val api = FakeBatchApi(currentView = viewWithWarning)
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light) {
+                ThreadMigrateAgentBatchActionDialogContent(
+                    batchId = "batch-1",
+                    revision = 1,
+                    api = api,
+                    isAdminOrOwner = false,
+                    resolveAgentName = { "Alpha" },
+                    resolveComputerName = { if (it == "mac-old") "Birch" else "Alder" },
+                    onDismiss = {},
+                    formatTimestamp = { "12:00" },
+                    nowMillis = { 1_764_500_000_000L },
+                )
+            }
+        }
+
+        waitForIdle()
+        onNodeWithTag("agent-migration-batch-check-0-workers_running").assertExists()
+        onNodeWithText("Running Workers · warning").assertExists()
+        onNodeWithText(warningLine).assertExists()
+        onNodeWithText("Confirm 1 move").assertIsEnabled()
+    }
 }

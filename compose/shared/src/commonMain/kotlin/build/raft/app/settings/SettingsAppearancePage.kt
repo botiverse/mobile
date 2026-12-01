@@ -118,7 +118,7 @@ internal val LocalSettingsAppearancePreviewTimeLabel = staticCompositionLocalOf<
 
 /**
  * The screenshot host's device switches: the web case's fresh browser, where nothing is saved
- * yet (Live agent activity on, Show agent model on, Show member descriptions on, Hide empty Home
+ * yet (Live agent activity on, Show agent model on, Show member descriptions on, Hide empty sidebar
  * sections off, the web's own default) and the app's own rows do not exist. Null: the saved values
  * and every row, as in the app.
  */
@@ -140,7 +140,7 @@ internal val LocalSettingsAppearanceVisualSwitches =
  * - One **Appearance** section (`Type` icon, 12dp between groups):
  *   1. Message font size row + attached Preview row inside one `RaftListRowGroup`.
  *   2. One `RaftListRowGroup` with the web's four switches (`Live agent activity`, `Show agent
- *      model`, `Show member descriptions`, `Hide empty Home sections`) followed by the app's own
+ *      model`, `Show member descriptions`, `Hide empty sidebar sections`) followed by the app's own
  *      rows when [preferences] is loaded, each named by its title alone (no per-item descriptions).
  * - **Keyboard** section (`Keyboard` icon) when a hardware keyboard is connected or plausible:
  *   "Send messages with" (`Enter` / `⌘Enter` or `Ctrl+Enter`, stored on the account) and
@@ -358,7 +358,7 @@ private fun SettingsAppearanceServerThemeLink(serverName: String, onClick: () ->
 
 /**
  * Web's display group: the four web switches in web order (Live agent activity, Show agent model,
- * Show member descriptions, Hide empty Home sections) followed by the app's own rows in the same
+ * Show member descriptions, Hide empty sidebar sections) followed by the app's own rows in the same
  * inset card, each named by its title alone (no per-item descriptions).
  */
 @Composable

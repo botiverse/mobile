@@ -110,6 +110,9 @@ import build.raft.designsystem.theme.RaftTheme
  *   its ticket ([showsFeedbackTicket], S0.3); [openFeedbackTicket] opens Settings › Feedback on
  *   that ticket (null: the list).
  */
+/** Default no-op access evaluator for previews/fixtures that do not wire [evaluateThreadActionCardAccess]. */
+internal val DefaultThreadActionCardAccessEvaluator: (ThreadActionCard) -> ThreadActionCardBlockedReason? = { null }
+
 internal data class ThreadActionCardSpecHost(
     val capabilities: List<String> = RAFT_APP_ACTION_CARD_CAPABILITIES,
     val state: StateFlow<ThreadActionCardSpecState> = MutableStateFlow(ThreadActionCardSpecState()),
@@ -130,7 +133,7 @@ internal data class ThreadActionCardSpecHost(
     /** Permission evaluation for `channel:invite_external` cards (web `actionCardCommon.tsx` `capabilities.federateChannels`). */
     val evaluateInviteExternalAccess: (ThreadActionCard) -> InviteExternalCardAccess? = { null },
     /** Unified permission/read-only gate evaluation for live action cards (web `useActionCardAccess`). */
-    val evaluateCardAccess: (ThreadActionCard) -> ThreadActionCardBlockedReason? = { null },
+    val evaluateCardAccess: (ThreadActionCard) -> ThreadActionCardBlockedReason? = DefaultThreadActionCardAccessEvaluator,
     /** Server feature flag `mcp_personal_accounts` (`#wg-mobile-sync:#228`): mounts native Connect card account choice. */
     val mcpPersonalAccountsEnabled: Boolean = false,
     /** Collaborator driving `integration:connect_mcp` native account choice when [mcpPersonalAccountsEnabled] is true. */
@@ -149,7 +152,11 @@ internal data class ThreadActionCardSpecHost(
     val resolveHandledByOpen: ((cardMessageId: String, handledBy: ThreadActionCardHandledBy) -> (() -> Unit)?)? = null,
     /** The host's diagnostics log (the bridge log in the app). */
     val log: (String) -> Unit = {},
-)
+) {
+    /** True when the host supplied a real access evaluator rather than the preview default. */
+    val hasCardAccessEvaluator: Boolean
+        get() = evaluateCardAccess !== DefaultThreadActionCardAccessEvaluator
+}
 
 /**
  * A typed card this app can't run: open its message on the web (environment web URL), and trace
@@ -387,7 +394,7 @@ internal fun ThreadActionCardSpecView(
         when {
             effectiveDone || effectiveCard.hasEnded -> null
             hostBlockedReason != null -> null
-            effectiveCard.sourceServerId != null && viewerServerId != null && effectiveCard.sourceServerId != viewerServerId ->
+            !host.hasCardAccessEvaluator && effectiveCard.sourceServerId != null && viewerServerId != null && effectiveCard.sourceServerId != viewerServerId ->
                 effectiveCard.targetServerName?.let { stringResource(Res.string.thread_action_card_blocked_target_server, it) }
                     ?: stringResource(Res.string.thread_action_card_blocked_source_workspace)
             migrateAgentAccess != null && !migrateAgentAccess.canMigrate ->
@@ -926,6 +933,8 @@ internal fun ActionCardSpecTree.withoutUpgradeAndSeatsButtons(): ActionCardSpecT
 @Composable
 internal fun ThreadActionCardBlockedReason.localizedActionCardBlockedReason(card: ThreadActionCard): String =
     when (this) {
+        is ThreadActionCardBlockedReason.SwitchToTargetServer ->
+            stringResource(Res.string.thread_action_card_blocked_switch_to_target_server, serverName)
         is ThreadActionCardBlockedReason.TargetServer ->
             stringResource(Res.string.thread_action_card_blocked_target_server, serverName)
         ThreadActionCardBlockedReason.SourceWorkspace ->

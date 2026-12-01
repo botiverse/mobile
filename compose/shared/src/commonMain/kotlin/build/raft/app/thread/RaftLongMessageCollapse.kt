@@ -440,6 +440,8 @@ private fun RaftLongMessageToggle(
                     if (expanded) Res.string.thread_long_message_show_less else Res.string.thread_long_message_show_more
                 ),
             onClick = onClick,
+            // #498: a finger just beside "Show more" toggles it instead of opening the thread.
+            modifier = Modifier.threadMessageInlineControl(role = "long_message_toggle", onNearTap = onClick),
             style = RaftTheme.typography.footnote
         )
     }

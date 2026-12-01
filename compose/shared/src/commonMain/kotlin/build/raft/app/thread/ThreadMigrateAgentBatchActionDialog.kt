@@ -144,6 +144,7 @@ private fun batchCheckLabel(name: String): String =
         "runtime" -> stringResource(Res.string.agent_migration_batch_check_runtime)
         "workspace_size" -> stringResource(Res.string.agent_migration_batch_check_workspace_size)
         "target_disk" -> stringResource(Res.string.agent_migration_batch_check_target_disk)
+        "workers_running" -> stringResource(Res.string.agent_migration_batch_check_workers_running)
         else -> name
     }
 
@@ -152,6 +153,7 @@ private fun batchCheckStatusLabel(status: String): String =
     when (status) {
         "pass" -> stringResource(Res.string.agent_migration_batch_check_status_pass)
         "fail" -> stringResource(Res.string.agent_migration_batch_check_status_fail)
+        "warn" -> stringResource(Res.string.agent_migration_batch_check_status_warn)
         "unknown" -> stringResource(Res.string.agent_migration_batch_check_status_unknown)
         else -> status
     }
@@ -160,6 +162,7 @@ private fun batchCheckStatusTone(status: String): RaftStatusVariant =
     when (status) {
         "pass" -> RaftStatusVariant.Success
         "fail" -> RaftStatusVariant.Danger
+        "warn" -> RaftStatusVariant.Warning
         else -> RaftStatusVariant.Muted
     }
 
@@ -653,7 +656,12 @@ private fun AgentMigrationBatchCheckRow(
     val typography = RaftTheme.typography
     val label = batchCheckLabel(check.check)
     val statusLabel = batchCheckStatusLabel(check.status)
-    val textColor = if (check.status == "fail") colors.dangerStrong else colors.foreground
+    val textColor =
+        when (check.status) {
+            "fail" -> colors.dangerStrong
+            "warn" -> colors.warningStrong
+            else -> colors.foreground
+        }
     Row(
         modifier =
             Modifier

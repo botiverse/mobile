@@ -13,6 +13,7 @@ import build.raft.app.data.TranslationModePreference
 import build.raft.app.data.isSilentTranslationEntry
 import build.raft.app.raftArgbHex
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
@@ -98,7 +100,10 @@ internal fun RaftThreadMessageItem.isTranslationEligible(settings: SharedMessage
         !isSystemMessage() &&
         !isOwn &&
         !hasLocalSendState() &&
-        body.isNotBlank()
+        body.isNotBlank() &&
+        // The stored attachments-only placeholder is not words: nothing to translate (web
+        // translationStore `shouldSkipClientSide`, botiverse/slock #17700).
+        !hasAttachmentsOnlyPlaceholderBody()
 
 /** The long-press menu's Translate entry (web MessageItem `showManualTranslationAction`). */
 internal enum class ThreadMessageMenuTranslateState {
@@ -265,7 +270,29 @@ internal fun ThreadMessageTranslationIndicator(
             } else {
                 1f
             }
+        val onIndicatorAction: (() -> Unit)? =
+            when (indicator.action) {
+                ThreadMessageTranslationIndicatorAction.Retry -> onRetry
+                ThreadMessageTranslationIndicatorAction.ToggleOriginal -> onToggleOriginal
+                ThreadMessageTranslationIndicatorAction.None -> null
+            }.takeIf { localizedActionLabel.isNotBlank() }
         Row(
+            // #498: the whole line (icon, words, link) is one inline control of the message row: a
+            // finger on the icon or just under the 16dp link runs the link's action instead of
+            // opening the thread. The link stays the only button for screen readers.
+            // "Translating…" has no action and stays part of the row.
+            modifier =
+                if (onIndicatorAction != null) {
+                    Modifier
+                        .threadMessageInlineControl(
+                            role = "translation_${indicator.action.name.lowercase()}",
+                            onNearTap = onIndicatorAction,
+                        )
+                        // raw-click: widens the link's target to its line; the link keeps its press look and button semantics
+                        .pointerInput(onIndicatorAction) { detectTapGestures(onTap = { onIndicatorAction() }) }
+                } else {
+                    Modifier
+                },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -281,12 +308,7 @@ internal fun ThreadMessageTranslationIndicator(
                 if (localizedMessage.isNotBlank()) {
                     RaftText(text = "·", style = typography.monoMeta, color = tint, modifier = Modifier.clearAndSetSemantics {})
                 }
-                val onAction =
-                    when (indicator.action) {
-                        ThreadMessageTranslationIndicatorAction.Retry -> onRetry
-                        ThreadMessageTranslationIndicatorAction.ToggleOriginal -> onToggleOriginal
-                        ThreadMessageTranslationIndicatorAction.None -> null
-                    }
+                val onAction = onIndicatorAction
                 if (onAction != null) {
                     // A link inside the indicator's sentence: TextLink strong (ink, semibold).
                     RaftTextLink(

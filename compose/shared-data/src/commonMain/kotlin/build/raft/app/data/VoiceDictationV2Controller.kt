@@ -10,7 +10,9 @@ import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 // Composer streaming voice dictation — thin-client protocol v2 controller, audio recorder seam,
 // and composer span helper (`#wg-mobile-sync:#334`).
@@ -63,6 +66,10 @@ const val VOICE_DICTATION_CLOSE_REASON_DRAIN_TIMEOUT: String = "drain_timeout"
 
 @RaftCoreInternalApi
 const val VOICE_DICTATION_CLOSE_REASON_PRE_READY_OVERFLOW: String = "pre_ready_overflow"
+
+/** Close reason when an Opus attempt is dropped to redial the same host with PCM16 (`#wg-live:#39`). */
+@RaftCoreInternalApi
+const val VOICE_DICTATION_CLOSE_REASON_CODEC_FALLBACK: String = "codec_fallback"
 
 @RaftCoreInternalApi
 const val VOICE_DICTATION_CLOSE_REASON_SUBMIT: String = "submit"
@@ -244,13 +251,19 @@ class VoiceDictationComposerSpan(
     baseText: String,
     insertStart: Int = baseText.length,
     insertEnd: Int = insertStart,
+    /**
+     * Which text field the span lives in: the segmented quote block id, or `null` for the plain
+     * composer. Spans only re-anchor on writes into the same field ([onOtherDictationWrote]).
+     */
+    val targetKey: String? = null,
 ) {
     val start: Int = insertStart.coerceIn(0, baseText.length)
     val end: Int = insertEnd.coerceIn(start, baseText.length)
 
-    private val initialBaseText: String = baseText
-    private val prefix: String = baseText.substring(0, start)
-    private val suffix: String = baseText.substring(end)
+    /** The selection the dictation replaces; restored by [discardProvisional] between [prefix] and [suffix]. */
+    private val selectedText: String = baseText.substring(start, end)
+    private var prefix: String = baseText.substring(0, start)
+    private var suffix: String = baseText.substring(end)
 
     var hasAppliedText: Boolean = false
         private set
@@ -300,6 +313,45 @@ class VoiceDictationComposerSpan(
         }
         ignoreSubsequentText = true
         lastProvisionalRange = null
+    }
+
+    /**
+     * Another dictation (a later session, or a pending HTTP fallback) wrote [composerText]. When that
+     * write left this span's own text untouched (it changed only text before or after it), the span is
+     * re-anchored so the write's echo is not mistaken for a user edit and a later [applyText] keeps it.
+     * A write that overlaps this span latches [ignoreSubsequentText] like a user edit.
+     */
+    fun onOtherDictationWrote(composerText: String) {
+        val old = lastComposerText
+        if (ignoreSubsequentText || composerText == old) return
+        val maxCommon = minOf(old.length, composerText.length)
+        var common = 0
+        while (common < maxCommon && old[common] == composerText[common]) common += 1
+        var commonTail = 0
+        while (
+            commonTail < maxCommon - common &&
+            old[old.length - 1 - commonTail] == composerText[composerText.length - 1 - commonTail]
+        ) {
+            commonTail += 1
+        }
+        val spanStart = prefix.length
+        val spanEnd = old.length - suffix.length
+        when {
+            // Changed region [common, old.length - commonTail) lies before the span: shift it.
+            old.length - commonTail <= spanStart -> {
+                val shift = composerText.length - old.length
+                prefix = composerText.substring(0, spanStart + shift)
+                lastProvisionalRange =
+                    lastProvisionalRange?.let { VoiceDictationTextRange(start = it.start + shift, endExclusive = it.endExclusive + shift) }
+            }
+            // ...or after it.
+            common >= spanEnd -> suffix = composerText.substring(spanEnd)
+            else -> {
+                onUserEditedComposer(composerText)
+                return
+            }
+        }
+        lastComposerText = composerText
     }
 
     /** Convenience overload applying a decoded [VoiceDictationV2ServerFrame.Text]. */
@@ -376,19 +428,22 @@ class VoiceDictationComposerSpan(
             lastText = ""
             lastStableLen = 0
             lastRefined = false
-            lastComposerText = initialBaseText
+            val restored = "$prefix$selectedText$suffix"
+            val restoredStart = prefix.length
+            val restoredEnd = restoredStart + selectedText.length
+            lastComposerText = restored
             lastProvisionalRange = null
             return VoiceDictationComposerUpdate(
-                composerText = initialBaseText,
-                spanStart = start,
-                spanEnd = end,
-                textStart = start,
-                stableEnd = start,
-                textEnd = start,
-                caretOffset = start,
+                composerText = restored,
+                spanStart = restoredStart,
+                spanEnd = restoredEnd,
+                textStart = restoredStart,
+                stableEnd = restoredStart,
+                textEnd = restoredStart,
+                caretOffset = restoredStart,
                 stableLen = 0,
                 refined = false,
-                selectionEndOffset = end,
+                selectionEndOffset = restoredEnd,
                 provisionalRange = null,
             )
         }
@@ -437,6 +492,12 @@ sealed interface VoiceDictationV2Error {
     data class ConnectionLost(val reason: String? = null) : VoiceDictationV2Error
 }
 
+/** UI state of the "Retry transcription" entry; [expiresAtEpochMs] never moves. */
+@RaftCoreInternalApi
+data class VoiceDictationFallbackRetryState(
+    val expiresAtEpochMs: Long,
+)
+
 /** Immutable UI-observable snapshot emitted by [VoiceDictationV2Controller.state]. */
 @RaftCoreInternalApi
 data class VoiceDictationV2State(
@@ -478,6 +539,13 @@ data class VoiceDictationV2State(
      * (`voice_feedback_sample_v0`, `#wg-call:#7`). Mirrors web `VoiceDictationState.recentFeedbackTarget`.
      */
     val recentFeedbackTarget: VoiceDictationFeedbackTarget? = null,
+    /** True while a whole-utterance `POST /v1/dictate` fallback upload is running (`#wg-live:#42`). */
+    val fallbackUploading: Boolean = false,
+    /**
+     * Lightweight "Retry transcription" entry after an automatic HTTP fallback upload failed; `null`
+     * once it succeeded, was dismissed, or its 3-minute retention expired.
+     */
+    val fallbackRetry: VoiceDictationFallbackRetryState? = null,
 ) {
     val isActive: Boolean
         get() = phase == VoiceDictationV2Phase.Connecting || phase == VoiceDictationV2Phase.Listening
@@ -535,9 +603,24 @@ class VoiceDictationV2Controller(
     },
     private val connectTimeoutMsOverride: Long? = null,
     private val fallbackAfterMsOverride: Long? = null,
+    private val audioEncoderFactoryProvider: () -> VoiceDictationAudioEncoderFactory? =
+        RaftVoiceDictationAudioEncoderRegistry::currentOrNull,
+    /** Reads a stream host's `GET /health`; `null` means no probe, so Opus is never used. */
+    private val codecCapabilityProbe: VoiceDictationCodecCapabilityProbe? = null,
+    private val opusCapabilityCache: VoiceDictationOpusCapabilityCache = VoiceDictationOpusCapabilityCache.Process,
+    private val codecProbeWaitMs: Long = VOICE_DICTATION_CODEC_PROBE_WAIT_MS,
+    /** Where blocking platform encoder calls run; `null` runs them inline (tests). */
+    private val encoderDispatcher: CoroutineDispatcher? = Dispatchers.Default,
+    /** Sends whole-utterance `POST /v1/dictate` fallback uploads; `null` turns the HTTP fallback off. */
+    private val httpUploader: VoiceDictationHttpUploader? = null,
+    private val httpFallbackGateCache: VoiceDictationHttpFallbackGateCache = VoiceDictationHttpFallbackGateCache.Process,
+    private val fallbackRetentionTtlMs: Long = VOICE_DICTATION_FALLBACK_RETENTION_TTL_MS,
 ) {
     private sealed interface DialAttemptOutcome {
         data object Completed : DialAttemptOutcome
+
+        /** The host refused `codec:"opus"` before `ready`: redial the same URL once with PCM16. */
+        data object RetryWithPcm : DialAttemptOutcome
 
         data class TransportFailure(val error: VoiceDictationV2Error) : DialAttemptOutcome
 
@@ -602,6 +685,12 @@ class VoiceDictationV2Controller(
             resolveVoiceDictationClientPolicy(dto = null, hasFallbackUrl = false)
         var preReadyMaxChunks: Int = VOICE_DICTATION_MAX_PRE_READY_CHUNKS
         var usedFallback: Boolean = false
+
+        /** The permit's `clientPolicy.audioCodecs` allows Opus (server switch `dictation_opus_v0`). */
+        var opusWanted: Boolean = false
+
+        /** Once an attempt fell back to PCM16 after a refusal, later attempts never go back to Opus. */
+        var codecLockedPcm: Boolean = false
         var activeAttemptId: Int = 0
         var timedOutAttemptId: Int = 0
         var drainTimeoutRescheduled: Boolean = false
@@ -623,6 +712,46 @@ class VoiceDictationV2Controller(
         var handshakeTimeoutJob: Job? = null
         var stopJob: Job? = null
         var drainTimeoutJob: Job? = null
+
+        // Weak-network HTTP fallback (`#wg-live:#42`); all protected by [stateLock].
+        /** Memory-only copy of this utterance; `null` once released or handed to its fallback upload. */
+        var retained: VoiceDictationRetainedAudio? = null
+
+        /** Feeds PCM to the retention Opus encoder (Opus retention only). */
+        var retentionQueue: VoiceDictationRetentionPcmQueue? = null
+        var retentionEncoderJob: Job? = null
+
+        /** `clientPolicy.httpFallback` for this session (permit), or the last known value when the permit failed. */
+        var httpFallbackGate: Boolean? = null
+
+        /** Set once the WebSocket path was given up for the whole-utterance upload. */
+        var fallbackReason: VoiceDictationFallbackReason? = null
+
+        /** True while the mic keeps recording locally after the WebSocket path was given up. */
+        var localRecording: Boolean = false
+        var capStopRequested: Boolean = false
+        var maxDurationMs: Long? = null
+
+        /** Set once the released utterance moved to its own fallback upload. */
+        var fallbackHandedOff: Boolean = false
+
+        /** When set, [completeSession] keeps the summary for the fallback upload to emit with its result. */
+        var deferTelemetry: Boolean = false
+        var deferredTiming: SessionTimingSnapshot = SessionTimingSnapshot()
+
+        /** Summary built at session end; the fallback upload emits it (with its result) later. */
+        var emittedSummary: VoiceDictationSessionSummary? = null
+        val localRecordingEnded: CompletableDeferred<Unit> = CompletableDeferred()
+
+        fun releaseRetentionLocked() {
+            retained?.release()
+            retained = null
+            // Cancelling zeroes the chunks still queued for the encoder.
+            retentionQueue?.cancel()
+            retentionQueue = null
+            retentionEncoderJob?.cancel()
+            retentionEncoderJob = null
+        }
 
         fun timingSnapshotLocked(): SessionTimingSnapshot =
             SessionTimingSnapshot(
@@ -657,7 +786,8 @@ class VoiceDictationV2Controller(
 
         fun attachConnection(conn: VoiceDictationV2StreamConnection): Boolean =
             synchronized(stateLock) {
-                if (aborted || connectionClosed || !isLiveLocked(this)) {
+                // After the switch to the HTTP fallback, a late WebSocket is closed at once.
+                if (aborted || connectionClosed || fallbackReason != null || !isLiveLocked(this)) {
                     false
                 } else {
                     connection = conn
@@ -726,6 +856,8 @@ class VoiceDictationV2Controller(
         suspend fun cleanupResources() {
             synchronized(stateLock) {
                 preReadyQueue.clear()
+                // A live fallback upload still needs the segment; it is released when the session ends.
+                if (aborted || fallbackReason == null) releaseRetentionLocked()
             }
             liveAudioChannel.close()
             stopRecorderOnce()
@@ -739,6 +871,7 @@ class VoiceDictationV2Controller(
     private var backgroundSession: Session? = null
     private var pendingRecorderCleanupJob: Job? = null
     private var pendingReRecordSignal: Boolean = false
+    private val codecProbeJobs: HashMap<String, Job> = HashMap()
 
     private val outcomeTracker =
         VoiceDictationOutcomeTracker(
@@ -817,6 +950,8 @@ class VoiceDictationV2Controller(
         contactHints: List<String>? = null,
         mode: VoiceDictationSessionMode = VoiceDictationSessionMode.Tap,
         deferStartMode: Boolean = false,
+        /** The segmented quote block id the dictation writes into; `null` for the plain composer. */
+        targetKey: String? = null,
         onComposerUpdate: (VoiceDictationComposerUpdate) -> Unit,
     ) {
         val cleanServerId = serverId.trim()
@@ -834,6 +969,10 @@ class VoiceDictationV2Controller(
                 threadId = cleanThreadId,
             )
 
+        // A released utterance still uploading (or offering "Retry transcription") is not superseded by
+        // a new dictation; only one for another conversation is dropped.
+        handOffReleasedFallbackSession()
+        clearFallbackEntries(VoiceDictationFallbackResult.Failed) { it.ctx.owner != owner }
         val now = nowMillis()
         val abandonedCandidate = outcomeTracker.onStartNewSession(now)
         if (abandonedCandidate?.reRecorded == true) {
@@ -907,7 +1046,13 @@ class VoiceDictationV2Controller(
                         owner = owner,
                         language = language,
                         recorder = recorder,
-                        span = VoiceDictationComposerSpan(baseText = baseText, insertStart = insertStart, insertEnd = insertEnd),
+                        span =
+                            VoiceDictationComposerSpan(
+                                baseText = baseText,
+                                insertStart = insertStart,
+                                insertEnd = insertEnd,
+                                targetKey = targetKey,
+                            ),
                         startedAtMs = now,
                         mode = mode,
                         deferStartMode = deferStartMode,
@@ -916,6 +1061,7 @@ class VoiceDictationV2Controller(
                 val prev = stateFlow.value
                 val keepExhausted = prev.owner == owner && prev.isQuotaExhaustedAt(now)
                 activeSession = created
+                setUpRetentionLocked(created, sampleRateHz)
                 stateFlow.value =
                     VoiceDictationV2State(
                         phase = VoiceDictationV2Phase.Connecting,
@@ -932,6 +1078,8 @@ class VoiceDictationV2Controller(
                         quotaExhaustedResetsAtIso = if (keepExhausted) prev.quotaExhaustedResetsAtIso else null,
                         quotaExhaustedResetsAtEpochMs = if (keepExhausted) prev.quotaExhaustedResetsAtEpochMs else null,
                     )
+                // An earlier utterance's pending upload or retry entry stays visible.
+                publishFallbackUiLocked()
                 created
             }
 
@@ -1034,6 +1182,8 @@ class VoiceDictationV2Controller(
                         when (permitOutcome) {
                             is VoiceDictationV2PermitOutcome.Issued -> permitOutcome.permit
                             is VoiceDictationV2PermitOutcome.Refused -> {
+                                // Could not reach dictation while the user talks: keep recording locally.
+                                if (enterHttpFallbackAfterPermitFailure(session, permitOutcome.failure)) return@launch
                                 failSession(session, error = VoiceDictationV2Error.PermitRefused(permitOutcome.failure))
                                 return@launch
                             }
@@ -1052,7 +1202,9 @@ class VoiceDictationV2Controller(
                                 session.streamUrlSource = permit.streamUrlSource
                                 session.metrics.streamUrlSource = permit.streamUrlSource
                                 session.resolvedPolicy = policy
+                                session.opusWanted = policy.opusAllowed
                                 session.preReadyMaxChunks = voiceDictationPreReadyMaxChunks(policy.preReadyBufferMs)
+                                applyHttpFallbackGateLocked(session, permit)
                                 if (session.stopping && stopDrainTimeoutMs == null) {
                                     val stopAt = session.metrics.stopRequestedAtMs ?: nowMillis()
                                     val elapsed = (nowMillis() - stopAt).coerceAtLeast(0L)
@@ -1089,13 +1241,13 @@ class VoiceDictationV2Controller(
                     rescheduleDrainTimeoutMs?.let { remainingMs ->
                         oldDrainTimeoutJob?.cancel()
                         if (remainingMs <= 0L) {
-                            completeSession(session, closeReason = VOICE_DICTATION_CLOSE_REASON_DRAIN_TIMEOUT)
+                            onDrainTimeout(session)
                             return@launch
                         }
                         val updatedTimeoutJob =
                             scope.launch {
                                 delay(remainingMs)
-                                completeSession(session, closeReason = VOICE_DICTATION_CLOSE_REASON_DRAIN_TIMEOUT)
+                                onDrainTimeout(session)
                             }
                         var staleTimeoutToCancel: Job? = null
                         synchronized(stateLock) {
@@ -1107,6 +1259,15 @@ class VoiceDictationV2Controller(
                             }
                         }
                         staleTimeoutToCancel?.cancel()
+                    }
+
+                    // Ask the stream host whether it takes Opus while the WebSocket dials (#wg-live:#39).
+                    if (
+                        permit.clientPolicy.opusAllowed &&
+                        audioEncoderFactoryProvider() != null &&
+                        !opusCapabilityCache.encoderFailed()
+                    ) {
+                        ensureCodecProbe(permit.url)
                     }
 
                     // Step 3-5: Connect WebSocket with pre-ready single fallback switchover (`slock#17593` / `#17604`).
@@ -1155,6 +1316,7 @@ class VoiceDictationV2Controller(
                             )
                         when (outcome) {
                             DialAttemptOutcome.Completed -> return@launch
+                            DialAttemptOutcome.RetryWithPcm -> continue
                             is DialAttemptOutcome.TerminalError -> {
                                 failSession(
                                     session,
@@ -1183,6 +1345,13 @@ class VoiceDictationV2Controller(
                                     isFallbackAttempt = true
                                     continue
                                 }
+                                val fallbackReason =
+                                    if (reachedReady) {
+                                        VoiceDictationFallbackReason.MidStreamDrop
+                                    } else {
+                                        VoiceDictationFallbackReason.ConnectFailed
+                                    }
+                                if (enterHttpFallback(session, fallbackReason)) return@launch
                                 failSession(
                                     session,
                                     error = outcome.error,
@@ -1194,6 +1363,11 @@ class VoiceDictationV2Controller(
                     }
                 } finally {
                     parallelPermitDeferred?.cancel()
+                    // Local recording after the WebSocket path was given up: the mic runs until release.
+                    // (An abort cancels this job, so the wait ends at once and cleanup follows.)
+                    if (synchronized(stateLock) { session.localRecording }) {
+                        runCatching { session.localRecordingEnded.await() }
+                    }
                     withContext(NonCancellable) {
                         session.cleanupResources()
                     }
@@ -1236,6 +1410,8 @@ class VoiceDictationV2Controller(
         var previousBgHelperJobs: List<Job> = emptyList()
         var previousBgRunJob: Job? = null
         var previousBgHasConnection = false
+        // A released utterance in its post-roll gets its own upload instead of being superseded below.
+        handOffReleasedFallbackSession()
         val stopAt = nowMillis()
 
         synchronized(stateLock) {
@@ -1247,8 +1423,10 @@ class VoiceDictationV2Controller(
                 // Defensive: abort any lingering background session before attaching this one.
                 val existingBg = backgroundSession
                 if (existingBg != null && existingBg !== session) {
+                    markFallbackAbortedLocked(existingBg, VOICE_DICTATION_CLOSE_REASON_SUPERSEDED)
                     existingBg.recordCloseReasonLocked(VOICE_DICTATION_CLOSE_REASON_SUPERSEDED)
                     existingBg.aborted = true
+                    existingBg.releaseRetentionLocked()
                     val bgReason = existingBg.metrics.stoppedBy ?: VoiceDictationStopReason.Button
                     val bgFinishingMs = existingBg.metrics.stopRequestedAtMs?.let { (stopAt - it).coerceAtLeast(0L) }
                     previousBgSummary =
@@ -1311,7 +1489,8 @@ class VoiceDictationV2Controller(
         }
 
         if (abortImmediately) {
-            cancel(discardProvisional = false, stoppedBy = stoppedBy)
+            // Only this dictation ends; an earlier utterance's pending upload keeps going.
+            cancelInternal(discardProvisional = false, stoppedBy = stoppedBy, clearFallbacks = false)
             return
         }
 
@@ -1320,7 +1499,7 @@ class VoiceDictationV2Controller(
         val timeoutJob =
             scope.launch {
                 delay(effectiveDrainTimeoutMs)
-                completeSession(session, closeReason = VOICE_DICTATION_CLOSE_REASON_DRAIN_TIMEOUT)
+                onDrainTimeout(session)
             }
         val stopJob =
             scope.launch {
@@ -1330,6 +1509,11 @@ class VoiceDictationV2Controller(
                 }
                 if (!isLive(session)) return@launch
                 session.stopRecorderOnce()
+                if (synchronized(stateLock) { session.fallbackReason != null }) {
+                    // Recorded locally after the WebSocket path was given up: upload the whole segment.
+                    handOffSessionToFallback(session)
+                    return@launch
+                }
                 val shouldSendStopNow =
                     synchronized(stateLock) {
                         if (session.aborted || backgroundSession !== session) {
@@ -1359,7 +1543,7 @@ class VoiceDictationV2Controller(
                 timeoutJob.cancel()
                 stopJob.cancel()
             } else {
-                if (session.drainTimeoutRescheduled) {
+                if (session.drainTimeoutRescheduled || session.fallbackReason != null) {
                     timeoutJob.cancel()
                 } else {
                     session.drainTimeoutJob = timeoutJob
@@ -1392,6 +1576,7 @@ class VoiceDictationV2Controller(
      * records accurate edit metrics.
      */
     fun finishForSubmit() {
+        clearFallbackEntries(VoiceDictationFallbackResult.DiscardedUserEdited)
         val sessionToCapture =
             synchronized(stateLock) {
                 activeSession?.takeIf { !it.aborted } ?: backgroundSession?.takeIf { !it.aborted }
@@ -1482,12 +1667,26 @@ class VoiceDictationV2Controller(
      * When [discardProvisional] is `true` (e.g. pressing Escape during dictation), reverts any
      * uncommitted live partial tail (or restores the initial base draft if nothing was confirmed
      * yet) while preserving already-confirmed utterances.
+     *
+     * [clearFallbacks] also drops earlier utterances' pending HTTP fallback uploads and "Retry
+     * transcription" entries (dispose, leaving the page). Esc on the live dictation passes `false`:
+     * it ends only that dictation, and an earlier utterance's upload keeps going.
      */
     fun cancel(
         discardProvisional: Boolean = false,
         stoppedBy: VoiceDictationStopReason =
             if (discardProvisional) VoiceDictationStopReason.Esc else VoiceDictationStopReason.Reset,
+        clearFallbacks: Boolean = true,
     ) {
+        cancelInternal(discardProvisional = discardProvisional, stoppedBy = stoppedBy, clearFallbacks = clearFallbacks)
+    }
+
+    private fun cancelInternal(
+        discardProvisional: Boolean,
+        stoppedBy: VoiceDictationStopReason,
+        clearFallbacks: Boolean,
+    ) {
+        if (clearFallbacks) clearFallbackEntries(VoiceDictationFallbackResult.Failed)
         outcomeTracker.clear()
         synchronized(stateLock) {
             pendingReRecordSignal = false
@@ -1504,6 +1703,8 @@ class VoiceDictationV2Controller(
                         val update = active.span.discardProvisional()
                         if (update != null) {
                             discardCallback = active.onComposerUpdate to update
+                            // Keeps a pending fallback's span anchored past this write.
+                            notifyOtherDictationSpansLocked(writer = active.span, composerText = update.composerText)
                         }
                         update
                     }
@@ -1540,6 +1741,15 @@ class VoiceDictationV2Controller(
                 }
             }
         }
+        // A real edit makes a later fallback answer unusable: drop that upload or retry entry and its audio.
+        val edited =
+            synchronized(stateLock) {
+                fallbackEntries.filter { entry ->
+                    entry.ctx.span.onUserEditedComposer(currentComposerText)
+                    entry.ctx.span.ignoreSubsequentText
+                }
+            }
+        edited.forEach { resolveFallbackEntry(it, VoiceDictationFallbackResult.DiscardedUserEdited, cancelAttempt = true) }
         if (!hasLiveSession && currentComposerText != null) {
             val candidate = outcomeTracker.onComposerTextChanged(currentComposerText)
             if (candidate != null) {
@@ -1598,6 +1808,8 @@ class VoiceDictationV2Controller(
                     false
                 }
             }
+        // Channel switch: pending fallbacks of the conversation left behind are released.
+        clearFallbackEntries(VoiceDictationFallbackResult.Failed) { it.ctx.owner != nextOwner }
         if (ownerChanged) {
             outcomeTracker.clear()
             synchronized(stateLock) {
@@ -1636,13 +1848,771 @@ class VoiceDictationV2Controller(
         }
     }
 
+
+    // ---- Weak-network whole-utterance HTTP fallback (`#wg-live:#42`) ----
+
+    /**
+     * What an upload needs once the session that recorded it is gone. Owns the retained audio, its
+     * retention queue and encoder job from the moment the session hands it over.
+     */
+    private class FallbackContext(
+        val owner: VoiceDictationV2Owner,
+        val language: String?,
+        val span: VoiceDictationComposerSpan,
+        val onComposerUpdate: (VoiceDictationComposerUpdate) -> Unit,
+        val retained: VoiceDictationRetainedAudio,
+        val retentionQueue: VoiceDictationRetentionPcmQueue?,
+        val retentionEncoderJob: Job?,
+        val originalReason: VoiceDictationFallbackReason,
+        val wsSessionId: String?,
+        val releasedAtMs: Long,
+    ) {
+        fun release() {
+            retained.release()
+            retentionQueue?.cancel()
+            retentionEncoderJob?.cancel()
+        }
+    }
+
+    private sealed interface FallbackAttemptOutcome {
+        val uploadedBytes: Long
+
+        data class Transcript(val transcript: VoiceDictationHttpTranscript, override val uploadedBytes: Long) : FallbackAttemptOutcome
+
+        /** A later "Retry transcription" may work (network, timeout, 5xx, busy, rejected permit). */
+        data class Retryable(override val uploadedBytes: Long, val serverTimeout: Boolean = false) : FallbackAttemptOutcome
+
+        /** This audio cannot be transcribed by a retry; [error] is surfaced when not `null`. */
+        data class Final(val error: VoiceDictationV2Error?, override val uploadedBytes: Long) : FallbackAttemptOutcome
+
+        data object Expired : FallbackAttemptOutcome {
+            override val uploadedBytes: Long = 0L
+        }
+    }
+
+    /**
+     * One released utterance on its way to `POST /v1/dictate`, independent of later dictations: its
+     * automatic upload, then (when that failed) its "Retry transcription" entry until it expires.
+     * Mutable fields are protected by [stateLock].
+     */
+    private class FallbackEntry(
+        val ctx: FallbackContext,
+        /** The session's summary, held back until the automatic attempt settles. */
+        val baseSummary: VoiceDictationSessionSummary?,
+        val baseTiming: SessionTimingSnapshot,
+    ) {
+        var job: Job? = null
+        var expiryJob: Job? = null
+        var uploading: Boolean = true
+        var retryOffered: Boolean = false
+        var serverTimedOut: Boolean = false
+        var autoReported: Boolean = false
+        var lastAttempt: VoiceDictationFallbackAttempt = VoiceDictationFallbackAttempt.Auto
+        var lastReason: VoiceDictationFallbackReason = ctx.originalReason
+    }
+
+    // Protected by [stateLock]; oldest first.
+    private val fallbackEntries = ArrayList<FallbackEntry>()
+
+    private fun setUpRetentionLocked(session: Session, sampleRateHz: Int) {
+        if (httpUploader == null) return
+        // Flag off (or not known recently): no copy of the audio at all, exactly as before the fallback.
+        val now = nowMillis()
+        if (!httpFallbackGateCache.lastKnown(session.owner.serverId, now)) return
+        val factory = audioEncoderFactoryProvider()
+        val useOpus =
+            factory != null &&
+                !opusCapabilityCache.encoderFailed() &&
+                httpFallbackGateCache.lastKnownOpusAllowed(session.owner.serverId, now)
+        val retained =
+            VoiceDictationRetainedAudio(
+                format = if (useOpus) VoiceDictationRetainedAudioFormat.Opus else VoiceDictationRetainedAudioFormat.Pcm16,
+                inputSampleRateHz = sampleRateHz,
+                ttlMs = fallbackRetentionTtlMs,
+            )
+        session.retained = retained
+        if (useOpus && factory != null) {
+            val queue = VoiceDictationRetentionPcmQueue()
+            session.retentionQueue = queue
+            session.retentionEncoderJob = scope.launch { runRetentionEncoder(retained, factory, sampleRateHz, queue) }
+        }
+    }
+
+    /** Encodes the retained segment to Opus as it is recorded, so a 10-minute utterance stays ~2 MB. */
+    private suspend fun runRetentionEncoder(
+        retained: VoiceDictationRetainedAudio,
+        factory: VoiceDictationAudioEncoderFactory,
+        inputSampleRateHz: Int,
+        queue: VoiceDictationRetentionPcmQueue,
+    ) {
+        val dispatcher = encoderDispatcher
+        val encoder =
+            runCatching {
+                if (dispatcher == null) {
+                    factory.createOpusEncoder(inputSampleRateHz)
+                } else {
+                    withContext(dispatcher + NonCancellable) { factory.createOpusEncoder(inputSampleRateHz) }
+                }
+            }.getOrNull()
+        if (
+            encoder == null ||
+            encoder.codec != VoiceDictationAudioCodec.Opus ||
+            encoder.wireSampleRateHz !in VOICE_DICTATION_OPUS_SAMPLE_RATES_HZ
+        ) {
+            encoder?.let { runCatching { it.release() } }
+            retained.markFailed()
+            queue.cancel()
+            return
+        }
+        try {
+            suspend fun encodeOff(block: (VoiceDictationAudioEncoder) -> List<ByteArray>): List<ByteArray>? =
+                try {
+                    if (dispatcher == null) block(encoder) else withContext(dispatcher) { block(encoder) }
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Throwable) {
+                    null
+                }
+            for (chunk in queue.chunks) {
+                val packets =
+                    try {
+                        encodeOff { it.encode(chunk) }
+                    } finally {
+                        chunk.fill(0)
+                    }
+                if (packets == null || !retained.appendOpusPackets(packets)) {
+                    retained.markFailed()
+                    queue.cancel()
+                    return
+                }
+            }
+            val tail = encodeOff { it.flush() }
+            if (tail == null || !retained.appendOpusPackets(tail)) retained.markFailed()
+        } finally {
+            queue.cancel()
+            runCatching { encoder.release() }
+        }
+    }
+
+    /**
+     * Keeps one mic chunk in the session's retained segment. Returns `true` when local recording just
+     * reached its cap and the mic should stop. While the WebSocket still streams, a segment that no
+     * longer fits is given up at once (it could not be uploaded whole).
+     */
+    private fun retainAudioChunkLocked(session: Session, chunk: ByteArray): Boolean {
+        val retained = session.retained ?: return false
+        if (retained.appendPcm(chunk)) {
+            session.retentionQueue?.let { queue ->
+                // The encoder fell too far behind: stop retaining rather than queue without bound.
+                if (!queue.offer(chunk.copyOf())) {
+                    retained.markFailed()
+                    queue.cancel()
+                    // Counts only, never audio.
+                    runCatching {
+                        onDiagnosticLog(
+                            VOICE_DICTATION_DIAGNOSTIC_LOG_TAG,
+                            "voice_dictation_fallback_retention_overflow queued_chunks=$VOICE_DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS " +
+                                "buffered_ms=${retained.bufferedMs}",
+                        )
+                    }
+                }
+            }
+            val maxMs = session.maxDurationMs
+            if (session.localRecording && !session.capStopRequested && maxMs != null && retained.bufferedMs >= maxMs) {
+                session.capStopRequested = true
+                return true
+            }
+            return false
+        }
+        if (session.localRecording) {
+            if (!session.capStopRequested) {
+                session.capStopRequested = true
+                return true
+            }
+            return false
+        }
+        if (session.fallbackReason == null) session.releaseRetentionLocked()
+        return false
+    }
+
+    /** Records this session's `clientPolicy.httpFallback` and drops the segment when it cannot be used. */
+    private fun applyHttpFallbackGateLocked(session: Session, permit: VoiceDictationV2Permit) {
+        val policy = permit.clientPolicy
+        session.httpFallbackGate = policy.httpFallback
+        session.maxDurationMs = permit.maxDurationSeconds.toLong() * 1_000L
+        httpFallbackGateCache.record(session.owner.serverId, policy.httpFallback, policy.opusAllowed, nowMillis())
+        val retained = session.retained
+        if (
+            !policy.httpFallback ||
+            (retained?.format == VoiceDictationRetainedAudioFormat.Opus && !policy.opusAllowed)
+        ) {
+            session.releaseRetentionLocked()
+        }
+    }
+
+    private fun httpFallbackAllowedLocked(session: Session): Boolean {
+        if (httpUploader == null) return false
+        val gate = session.httpFallbackGate ?: httpFallbackGateCache.lastKnown(session.owner.serverId, nowMillis())
+        if (!gate) return false
+        val retained = session.retained ?: return false
+        return !retained.released && !retained.failed && (activeSession === session || retained.uploadable)
+    }
+
+    /**
+     * Permit failures that mean "could not reach dictation" (not a refusal): the user keeps talking
+     * and the segment is uploaded on release when a recently fetched `httpFallback` was `true`.
+     */
+    private fun enterHttpFallbackAfterPermitFailure(
+        session: Session,
+        failure: VoiceDictationV2PermitFailure,
+    ): Boolean {
+        val connectFailure =
+            failure is VoiceDictationV2PermitFailure.Unavailable ||
+                failure is VoiceDictationV2PermitFailure.Failed
+        if (!connectFailure) {
+            synchronized(stateLock) { session.releaseRetentionLocked() }
+            return false
+        }
+        synchronized(stateLock) {
+            // Only a value seen in this process within the last 24 hours counts; older or unknown means off.
+            session.httpFallbackGate = httpFallbackGateCache.lastKnown(session.owner.serverId, nowMillis())
+        }
+        return enterHttpFallback(session, VoiceDictationFallbackReason.ConnectFailed)
+    }
+
+    /**
+     * Gives up the WebSocket path for the whole-utterance upload. While the user still records, the mic
+     * keeps running locally and the upload starts on release; after release it starts now. Returns
+     * `false` (caller keeps the old failure path) when the fallback is off or the segment is unusable.
+     */
+    private fun enterHttpFallback(
+        session: Session,
+        reason: VoiceDictationFallbackReason,
+    ): Boolean {
+        var connectionToClose: VoiceDictationV2StreamConnection? = null
+        var jobsToCancel: List<Job> = emptyList()
+        var uploadNow = false
+        synchronized(stateLock) {
+            if (session.aborted || !isLiveLocked(session)) return false
+            if (session.fallbackReason != null) return true
+            if (!httpFallbackAllowedLocked(session)) return false
+            session.fallbackReason = reason
+            session.metrics.transport = VoiceDictationTransport.HttpFallback
+            session.metrics.fallbackReason = reason
+            // Retire the WebSocket attempt: its collector, sender and timers stand down.
+            session.activeAttemptId += 1
+            session.preReadyQueue.clear()
+            session.recordCloseReasonLocked(VOICE_DICTATION_CLOSE_REASON_FALLBACK)
+            val connection = session.connection
+            if (connection != null && !session.connectionClosed) {
+                session.connectionClosed = true
+                connectionToClose = connection
+            }
+            val isBackground = backgroundSession === session
+            jobsToCancel =
+                listOfNotNull(
+                    session.senderJob,
+                    session.handshakeTimeoutJob,
+                    session.drainTimeoutJob,
+                    if (isBackground) session.stopJob else null,
+                )
+            session.senderJob = null
+            session.handshakeTimeoutJob = null
+            session.drainTimeoutJob = null
+            if (isBackground) {
+                session.stopJob = null
+                uploadNow = true
+            } else {
+                session.localRecording = true
+            }
+        }
+        jobsToCancel.forEach { it.cancel() }
+        connectionToClose?.let { connection ->
+            scope.launch {
+                runCatching {
+                    connection.close(code = RaftWebSocketSession.NORMAL_CLOSURE, reason = VOICE_DICTATION_CLOSE_REASON_FALLBACK)
+                }
+            }
+        }
+        runCatching {
+            onDiagnosticLog(VOICE_DICTATION_DIAGNOSTIC_LOG_TAG, "voice_dictation_http_fallback reason=${reason.wire}")
+        }
+        if (uploadNow) handOffSessionToFallback(session)
+        return true
+    }
+
+    /** Drain timeout after `stop`: upload the whole segment instead when the fallback is on. */
+    private fun onDrainTimeout(session: Session) {
+        val reason =
+            synchronized(stateLock) {
+                if (session.transportReady) VoiceDictationFallbackReason.StopTimeout else VoiceDictationFallbackReason.ConnectFailed
+            }
+        if (enterHttpFallback(session, reason)) return
+        completeSession(session, closeReason = VOICE_DICTATION_CLOSE_REASON_DRAIN_TIMEOUT)
+    }
+
+    /**
+     * Before a new dictation starts or stops: a released utterance still in its post-roll is handed to
+     * its own upload now, so the new dictation never supersedes it.
+     */
+    private fun handOffReleasedFallbackSession() {
+        val pending =
+            synchronized(stateLock) {
+                backgroundSession?.takeIf { it.fallbackReason != null && !it.aborted && it !== activeSession }
+            } ?: return
+        handOffSessionToFallback(pending)
+    }
+
+    /**
+     * Ends a released session in the HTTP fallback and moves its retained audio into a [FallbackEntry]
+     * whose upload runs on its own: a later dictation's start, stop or failure never cancels it. The
+     * session's telemetry is held back until the automatic attempt settles.
+     */
+    private fun handOffSessionToFallback(session: Session) {
+        val ctx =
+            synchronized(stateLock) {
+                if (session.aborted || !isLiveLocked(session) || session.fallbackHandedOff) return
+                val reason = session.fallbackReason ?: return
+                session.fallbackHandedOff = true
+                session.micFlushed = true
+                session.localRecording = false
+                session.stopJob = null
+                val retained = session.retained
+                if (retained == null || retained.released || retained.failed) {
+                    null
+                } else {
+                    val releasedAt = session.metrics.stopRequestedAtMs ?: nowMillis()
+                    retained.markEnded(releasedAt)
+                    // End of input; the encoder drains what is queued.
+                    session.retentionQueue?.close()
+                    session.metrics.bufferedMs = retained.bufferedMs
+                    session.metrics.fallbackAttempt = VoiceDictationFallbackAttempt.Auto
+                    session.deferTelemetry = true
+                    FallbackContext(
+                        owner = session.owner,
+                        language = session.language,
+                        span = session.span,
+                        onComposerUpdate = session.onComposerUpdate,
+                        retained = retained,
+                        retentionQueue = session.retentionQueue,
+                        retentionEncoderJob = session.retentionEncoderJob,
+                        originalReason = reason,
+                        wsSessionId = session.sessionId,
+                        releasedAtMs = releasedAt,
+                    ).also {
+                        session.retained = null
+                        session.retentionQueue = null
+                        session.retentionEncoderJob = null
+                    }
+                }
+            }
+        session.localRecordingEnded.complete(Unit)
+        if (ctx == null) {
+            synchronized(stateLock) { session.metrics.fallbackResult = VoiceDictationFallbackResult.Failed }
+            completeSession(session, closeReason = VOICE_DICTATION_CLOSE_REASON_FALLBACK)
+            synchronized(stateLock) {
+                if (activeSession == null) {
+                    stateFlow.value =
+                        applyErrorToStateLocked(
+                            base = stateFlow.value,
+                            error = VoiceDictationV2Error.ConnectionLost("fallback_unavailable"),
+                            surfaceErrorBanner = true,
+                        )
+                }
+            }
+            return
+        }
+        completeSession(session, closeReason = VOICE_DICTATION_CLOSE_REASON_FALLBACK)
+        val (summary, timing) = synchronized(stateLock) { session.emittedSummary to session.deferredTiming }
+        startFallbackEntry(FallbackEntry(ctx = ctx, baseSummary = summary, baseTiming = timing))
+    }
+
+    private fun startFallbackEntry(entry: FallbackEntry) {
+        val evicted =
+            synchronized(stateLock) {
+                val overflow = (fallbackEntries.size + 1 - VOICE_DICTATION_MAX_PENDING_FALLBACKS).coerceAtLeast(0)
+                fallbackEntries.take(overflow)
+            }
+        evicted.forEach { resolveFallbackEntry(it, VoiceDictationFallbackResult.Failed, cancelAttempt = true) }
+        val expiresAt = entry.ctx.retained.expiresAtMs ?: (nowMillis() + fallbackRetentionTtlMs)
+        synchronized(stateLock) {
+            fallbackEntries += entry
+            publishFallbackUiLocked()
+        }
+        val expiry =
+            scope.launch {
+                delay((expiresAt - nowMillis()).coerceAtLeast(0L))
+                resolveFallbackEntry(entry, VoiceDictationFallbackResult.Expired, cancelAttempt = true)
+            }
+        val job =
+            scope.launch {
+                entry.ctx.retentionEncoderJob?.join()
+                settleFallbackAttempt(entry, performHttpFallbackAttempt(entry.ctx, entry.ctx.originalReason))
+            }
+        synchronized(stateLock) {
+            if (entry in fallbackEntries) {
+                entry.expiryJob = expiry
+                entry.job = job
+                null
+            } else {
+                Unit
+            }
+        }?.let {
+            expiry.cancel()
+            job.cancel()
+        }
+    }
+
+    /** The UI fields for pending fallbacks: uploading while any upload runs, retry while one is offered. */
+    private fun publishFallbackUiLocked() {
+        val uploading = fallbackEntries.any { it.uploading }
+        val retryExpiresAt =
+            fallbackEntries
+                .filter { it.retryOffered }
+                .mapNotNull { it.ctx.retained.expiresAtMs }
+                .minOrNull()
+        val current = stateFlow.value
+        val retry = retryExpiresAt?.let { VoiceDictationFallbackRetryState(expiresAtEpochMs = it) }
+        if (current.fallbackUploading != uploading || current.fallbackRetry != retry) {
+            stateFlow.value = current.copy(fallbackUploading = uploading, fallbackRetry = retry)
+        }
+    }
+
+    /**
+     * One `POST /v1/dictate` attempt: mint a `mode: "http"` permit, upload the retained segment with
+     * the reason/supersede headers, classify the answer. Never logs the permit, audio, or text.
+     */
+    private suspend fun performHttpFallbackAttempt(
+        ctx: FallbackContext,
+        reason: VoiceDictationFallbackReason,
+    ): FallbackAttemptOutcome {
+        val uploader = httpUploader ?: return FallbackAttemptOutcome.Final(error = null, uploadedBytes = 0L)
+        if (ctx.retained.isExpired(nowMillis())) return FallbackAttemptOutcome.Expired
+        val permitOutcome =
+            try {
+                permitApi.requestHttpFallbackPermit(
+                    serverId = ctx.owner.serverId,
+                    language = ctx.language,
+                    channelId = ctx.owner.channelId,
+                )
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Throwable) {
+                return FallbackAttemptOutcome.Retryable(uploadedBytes = 0L)
+            }
+        val permit =
+            when (permitOutcome) {
+                is VoiceDictationV2PermitOutcome.Issued -> permitOutcome.permit
+                is VoiceDictationV2PermitOutcome.Refused -> return classifyHttpFallbackPermitRefusal(ctx, permitOutcome.failure)
+            }
+        if (ctx.retained.format == VoiceDictationRetainedAudioFormat.Opus && !permit.clientPolicy.opusAllowed) {
+            return FallbackAttemptOutcome.Final(VoiceDictationV2Error.ConnectionLost("fallback_codec_refused"), uploadedBytes = 0L)
+        }
+        if (ctx.retained.isExpired(nowMillis())) return FallbackAttemptOutcome.Expired
+        val supersedes = voiceDictationHttpFallbackSupersedesSession(reason, ctx.originalReason, ctx.wsSessionId)
+        val request =
+            ctx.retained.buildRequest(reason = reason, supersedesSessionId = supersedes)
+                ?: return FallbackAttemptOutcome.Final(VoiceDictationV2Error.ConnectionLost("fallback_unavailable"), uploadedBytes = 0L)
+        val bytes = request.body.size.toLong()
+        val response =
+            try {
+                uploader.upload(url = permit.url, permit = permit.permit, request = request)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Throwable) {
+                return FallbackAttemptOutcome.Retryable(uploadedBytes = bytes)
+            } finally {
+                request.wipe()
+            }
+        runCatching {
+            onDiagnosticLog(
+                VOICE_DICTATION_DIAGNOSTIC_LOG_TAG,
+                "voice_dictation_http_fallback_upload reason=${reason.wire} status=${response.statusCode} bytes=$bytes",
+            )
+        }
+        return when (val classified = classifyVoiceDictationHttpUpload(response)) {
+            is VoiceDictationHttpUploadOutcome.Ok -> FallbackAttemptOutcome.Transcript(classified.transcript, bytes)
+            is VoiceDictationHttpUploadOutcome.TooLong ->
+                FallbackAttemptOutcome.Final(VoiceDictationV2Error.ConnectionLost("fallback_too_long"), bytes)
+            VoiceDictationHttpUploadOutcome.QuotaExceeded ->
+                FallbackAttemptOutcome.Final(
+                    VoiceDictationV2Error.PermitRefused(VoiceDictationV2PermitFailure.QuotaExceeded()),
+                    bytes,
+                )
+            is VoiceDictationHttpUploadOutcome.Retryable -> FallbackAttemptOutcome.Retryable(bytes, serverTimeout = classified.serverTimeout)
+            is VoiceDictationHttpUploadOutcome.Rejected -> FallbackAttemptOutcome.Retryable(bytes)
+        }
+    }
+
+    private fun classifyHttpFallbackPermitRefusal(
+        ctx: FallbackContext,
+        failure: VoiceDictationV2PermitFailure,
+    ): FallbackAttemptOutcome =
+        when {
+            // Fallback switched off: give up the upload only; dictation stays available.
+            isVoiceDictationHttpFallbackDisabled(failure) -> {
+                httpFallbackGateCache.recordDisabled(ctx.owner.serverId, nowMillis())
+                FallbackAttemptOutcome.Final(VoiceDictationV2Error.ConnectionLost("fallback_disabled"), 0L)
+            }
+            failure is VoiceDictationV2PermitFailure.QuotaExceeded ||
+                failure is VoiceDictationV2PermitFailure.Disabled ->
+                FallbackAttemptOutcome.Final(VoiceDictationV2Error.PermitRefused(failure), 0L)
+            failure is VoiceDictationV2PermitFailure.InvalidRequest ->
+                FallbackAttemptOutcome.Final(VoiceDictationV2Error.ConnectionLost("fallback_invalid_request"), 0L)
+            else -> FallbackAttemptOutcome.Retryable(0L)
+        }
+
+    /** Applies the outcome of an automatic or manual attempt to its entry. */
+    private fun settleFallbackAttempt(
+        entry: FallbackEntry,
+        outcome: FallbackAttemptOutcome,
+    ) {
+        when (outcome) {
+            is FallbackAttemptOutcome.Transcript -> {
+                val result = applyFallbackTranscript(entry.ctx, outcome.transcript) { entry in fallbackEntries }
+                resolveFallbackEntry(
+                    entry,
+                    result,
+                    uploadedBytes = outcome.uploadedBytes,
+                    releaseToTextMs =
+                        if (result == VoiceDictationFallbackResult.Ok) (nowMillis() - entry.ctx.releasedAtMs).coerceAtLeast(0L) else null,
+                )
+            }
+            is FallbackAttemptOutcome.Final ->
+                resolveFallbackEntry(entry, VoiceDictationFallbackResult.Failed, error = outcome.error, uploadedBytes = outcome.uploadedBytes)
+            FallbackAttemptOutcome.Expired -> resolveFallbackEntry(entry, VoiceDictationFallbackResult.Expired)
+            is FallbackAttemptOutcome.Retryable -> {
+                val offered =
+                    synchronized(stateLock) {
+                        if (entry !in fallbackEntries) return
+                        // After a `504 E_TIMEOUT`, one manual retry at most.
+                        val noMoreRetries = entry.lastAttempt == VoiceDictationFallbackAttempt.Manual && entry.serverTimedOut
+                        if (outcome.serverTimeout) entry.serverTimedOut = true
+                        if (noMoreRetries || entry.ctx.retained.isExpired(nowMillis())) {
+                            false
+                        } else {
+                            entry.job = null
+                            entry.uploading = false
+                            entry.retryOffered = true
+                            publishFallbackUiLocked()
+                            true
+                        }
+                    }
+                if (offered) {
+                    emitFallbackTelemetry(entry, VoiceDictationFallbackResult.Failed, outcome.uploadedBytes, releaseToTextMs = null)
+                } else {
+                    resolveFallbackEntry(
+                        entry,
+                        VoiceDictationFallbackResult.Failed,
+                        error = VoiceDictationV2Error.ConnectionLost("fallback_failed"),
+                        uploadedBytes = outcome.uploadedBytes,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Replaces the dictated span (the half draft) with the whole-utterance text, unless the user edited
+     * or sent the composer meanwhile ([VoiceDictationFallbackResult.DiscardedUserEdited]). A blank
+     * answer keeps the half draft and counts as [VoiceDictationFallbackResult.Failed].
+     */
+    private fun applyFallbackTranscript(
+        ctx: FallbackContext,
+        transcript: VoiceDictationHttpTranscript,
+        /** Called under [stateLock]: whether the entry that owns [ctx] is still current. */
+        stillCurrent: () -> Boolean,
+    ): VoiceDictationFallbackResult {
+        val update =
+            synchronized(stateLock) {
+                if (!stillCurrent() || ctx.span.ignoreSubsequentText) return VoiceDictationFallbackResult.DiscardedUserEdited
+                // Never erase a kept half draft with an empty answer.
+                if (transcript.text.isBlank()) return VoiceDictationFallbackResult.Failed
+                val applied =
+                    ctx.span.applyText(
+                        text = transcript.text,
+                        stableLen = transcript.text.length,
+                        refined = transcript.refined,
+                    ) ?: return VoiceDictationFallbackResult.DiscardedUserEdited
+                notifyOtherDictationSpansLocked(writer = ctx.span, composerText = applied.composerText)
+                if (activeSession == null) {
+                    stateFlow.value = stateFlow.value.copy(lastUpdate = applied, provisionalRange = null)
+                }
+                applied
+            }
+        ctx.onComposerUpdate(update)
+        return VoiceDictationFallbackResult.Ok
+    }
+
+    /**
+     * Keeps every other dictation span (live session, pending fallbacks) anchored after one of them
+     * wrote the composer, so a pending fallback survives a later dictation and vice versa.
+     *
+     * Only spans in the same text field ([VoiceDictationComposerSpan.targetKey]) are told: in segmented
+     * mode each span sees only its own quote block's text, so another block's text is not comparable.
+     *
+     * Ordering: the composer applies A's and B's writes in the order their `onComposerUpdate` callbacks
+     * run. That matches the order of the snapshots seen here only because the controller's scope is the
+     * composable's `rememberCoroutineScope()`, i.e. the single Main dispatcher.
+     */
+    private fun notifyOtherDictationSpansLocked(
+        writer: VoiceDictationComposerSpan,
+        composerText: String,
+    ) {
+        if (fallbackEntries.isEmpty()) return
+        fun VoiceDictationComposerSpan.notify() {
+            if (this !== writer && targetKey == writer.targetKey) onOtherDictationWrote(composerText)
+        }
+        activeSession?.span?.notify()
+        backgroundSession?.span?.notify()
+        fallbackEntries.forEach { entry -> entry.ctx.span.notify() }
+    }
+
+    /**
+     * "Retry transcription" (重试转写): one manual upload of each offered segment. Does not extend the
+     * 3-minute retention; an expired entry just disappears.
+     */
+    fun retryFallbackTranscription() {
+        val now = nowMillis()
+        val expired = ArrayList<FallbackEntry>()
+        val toRetry = ArrayList<FallbackEntry>()
+        synchronized(stateLock) {
+            for (entry in fallbackEntries) {
+                if (!entry.retryOffered || entry.uploading) continue
+                if (entry.ctx.retained.isExpired(now)) {
+                    expired += entry
+                } else {
+                    entry.uploading = true
+                    entry.lastAttempt = VoiceDictationFallbackAttempt.Manual
+                    entry.lastReason = VoiceDictationFallbackReason.ManualRetry
+                    toRetry += entry
+                }
+            }
+            publishFallbackUiLocked()
+        }
+        expired.forEach { resolveFallbackEntry(it, VoiceDictationFallbackResult.Expired, cancelAttempt = true) }
+        for (entry in toRetry) {
+            val job =
+                scope.launch {
+                    settleFallbackAttempt(entry, performHttpFallbackAttempt(entry.ctx, VoiceDictationFallbackReason.ManualRetry))
+                }
+            synchronized(stateLock) {
+                if (entry in fallbackEntries) {
+                    entry.job = job
+                    null
+                } else {
+                    job
+                }
+            }?.cancel()
+        }
+    }
+
+    /** The ✕ on the retry entry: drop the offered segments' audio now. */
+    fun dismissFallbackRetry() {
+        val offered = synchronized(stateLock) { fallbackEntries.filter { it.retryOffered && !it.uploading } }
+        offered.forEach { resolveFallbackEntry(it, VoiceDictationFallbackResult.Failed, cancelAttempt = true) }
+    }
+
+    /** Ends a pending fallback: releases the audio, updates the UI, emits its telemetry. Idempotent. */
+    private fun resolveFallbackEntry(
+        entry: FallbackEntry,
+        result: VoiceDictationFallbackResult,
+        error: VoiceDictationV2Error? = null,
+        uploadedBytes: Long = 0L,
+        releaseToTextMs: Long? = null,
+        cancelAttempt: Boolean = false,
+    ) {
+        synchronized(stateLock) {
+            if (!fallbackEntries.remove(entry)) return
+            entry.ctx.release()
+            publishFallbackUiLocked()
+            if (error != null && activeSession == null) {
+                stateFlow.value = applyErrorToStateLocked(base = stateFlow.value, error = error, surfaceErrorBanner = true)
+            }
+        }
+        entry.expiryJob?.cancel()
+        if (cancelAttempt) entry.job?.cancel()
+        emitFallbackTelemetry(entry, result, uploadedBytes, releaseToTextMs)
+    }
+
+    /**
+     * The automatic attempt's result goes out once on the session's own summary; each later manual
+     * attempt or the entry's end adds one event on top.
+     */
+    private fun emitFallbackTelemetry(
+        entry: FallbackEntry,
+        result: VoiceDictationFallbackResult,
+        uploadedBytes: Long,
+        releaseToTextMs: Long?,
+    ) {
+        val base = entry.baseSummary ?: return
+        val (firstReport, attempt, reason) =
+            synchronized(stateLock) {
+                val first = !entry.autoReported
+                entry.autoReported = true
+                Triple(first, entry.lastAttempt, entry.lastReason)
+            }
+        if (firstReport) {
+            emitSessionTelemetrySafely(
+                entry.ctx.owner.serverId,
+                base.copy(
+                    fallbackAttempt = VoiceDictationFallbackAttempt.Auto,
+                    fallbackResult = result,
+                    releaseToTextMs = releaseToTextMs,
+                    wireAudioBytes = base.wireAudioBytes + uploadedBytes,
+                ),
+                entry.baseTiming,
+            )
+            return
+        }
+        emitSessionTelemetrySafely(
+            entry.ctx.owner.serverId,
+            base.copy(
+                transport = VoiceDictationTransport.HttpFallback,
+                fallbackReason = reason,
+                fallbackAttempt = attempt,
+                fallbackResult = result,
+                releaseToTextMs = releaseToTextMs,
+                wireAudioBytes = uploadedBytes,
+                pcmAudioBytes = 0L,
+            ),
+        )
+    }
+
+    /** Drops pending fallbacks matching [which] (send, cancel, owner switch, user edit). */
+    private fun clearFallbackEntries(
+        result: VoiceDictationFallbackResult,
+        which: (FallbackEntry) -> Boolean = { true },
+    ) {
+        val entries = synchronized(stateLock) { fallbackEntries.filter(which) }
+        entries.forEach { resolveFallbackEntry(it, result, cancelAttempt = true) }
+    }
+
+    /** The fallback result an abort gives a session that was in the HTTP fallback. */
+    private fun markFallbackAbortedLocked(session: Session, closeReason: String) {
+        if (session.fallbackReason == null || session.metrics.fallbackResult != null) return
+        session.metrics.fallbackResult =
+            if (closeReason == VOICE_DICTATION_CLOSE_REASON_SUBMIT) {
+                VoiceDictationFallbackResult.DiscardedUserEdited
+            } else {
+                VoiceDictationFallbackResult.Failed
+            }
+        if (session.metrics.fallbackAttempt == null && !session.localRecording) {
+            session.metrics.fallbackAttempt = VoiceDictationFallbackAttempt.Auto
+        }
+    }
+
     private fun handleAudioChunk(session: Session, bytes: ByteArray) {
         if (bytes.isEmpty()) return
         val copy = bytes.copyOf()
         var overflow = false
+        var stopAtCap = false
         synchronized(stateLock) {
             if (session.aborted || session.micFlushed || !isLiveLocked(session)) return
-            if (session.transportReady) {
+            stopAtCap = retainAudioChunkLocked(session, copy)
+            if (session.fallbackReason != null) {
+                // The WebSocket path was given up: the chunk lives only in the retained segment.
+            } else if (session.transportReady) {
                 session.liveAudioChannel.trySend(QueuedAudioChunk(copy, preReady = false))
             } else if (session.preReadyQueue.size >= session.preReadyMaxChunks) {
                 overflow = true
@@ -1651,6 +2621,10 @@ class VoiceDictationV2Controller(
                 session.metrics.preReadyChunksQueued += 1
             }
         }
+        if (stopAtCap) {
+            scope.launch { stop(VoiceDictationStopReason.Server) }
+        }
+        if (overflow && enterHttpFallback(session, VoiceDictationFallbackReason.ConnectFailed)) return
         if (overflow) {
             // Never drop opening words silently when server `ready` exceeds the pre-ready buffer: fail closed.
             val bufferLimitMs = synchronized(stateLock) { session.resolvedPolicy.preReadyBufferMs }
@@ -1677,6 +2651,10 @@ class VoiceDictationV2Controller(
             var attemptConnection: VoiceDictationV2StreamConnection? = null
             var attemptSenderJob: Job? = null
             var dialTimerJob: Job? = null
+            // Owned here until the sender takes it; whoever owns it last releases it.
+            var attemptEncoder: VoiceDictationAudioEncoder? = null
+            var attemptCodec = VoiceDictationAudioCodec.Pcm16
+            val attemptOrigin = voiceDictationStreamOrigin(attemptUrl)
 
             val attemptJob =
                 launch {
@@ -1739,9 +2717,26 @@ class VoiceDictationV2Controller(
                             settle(DialAttemptOutcome.Completed)
                         }
 
+                        // One codec per WebSocket, chosen before `start`; the PCM pre-ready buffer drains
+                        // through this attempt's encoder after `ready` (#wg-live:#39).
+                        val (encoder, codecFallback) = resolveAttemptCodec(session, attemptUrl, sampleRateHz)
+                        attemptEncoder = encoder
+                        attemptCodec = encoder?.codec ?: VoiceDictationAudioCodec.Pcm16
+                        if (!isLiveAttempt(session, attemptId)) {
+                            settle(DialAttemptOutcome.Completed)
+                        }
+                        val startSampleRateHz = encoder?.wireSampleRateHz ?: sampleRateHz
                         val startSent =
                             try {
-                                connection.sendStart(sampleRateHz = sampleRateHz, mode = resolvedMode)
+                                if (encoder == null) {
+                                    connection.sendStart(sampleRateHz = startSampleRateHz, mode = resolvedMode)
+                                } else {
+                                    connection.sendStart(
+                                        sampleRateHz = startSampleRateHz,
+                                        mode = resolvedMode,
+                                        codec = attemptCodec,
+                                    )
+                                }
                             } catch (cancellation: CancellationException) {
                                 currentCoroutineContext().ensureActive()
                                 settle(
@@ -1759,26 +2754,55 @@ class VoiceDictationV2Controller(
                                 DialAttemptOutcome.TransportFailure(VoiceDictationV2Error.ConnectionLost("Failed to send start frame")),
                             )
                         }
+                        synchronized(stateLock) {
+                            session.metrics.audioCodec = attemptCodec
+                            session.metrics.codecFallback = codecFallback
+                        }
 
                         if (!isLiveAttempt(session, attemptId)) {
                             settle(DialAttemptOutcome.Completed)
                         }
 
-                        // Step 4: Drain FIFO pre-ready buffer and live PCM16 frames strictly after `ready`.
+                        // Step 4: Drain FIFO pre-ready buffer and live PCM16 frames strictly after `ready`
+                        // (each chunk encoded to Opus packets first when this attempt announced Opus).
+                        val senderEncoder = encoder
                         val sender =
                             scope.launch {
                                 session.readyReceived.await()
+                                var drained = true
                                 for (chunk in session.liveAudioChannel) {
-                                    if (!isLiveAttempt(session, attemptId)) break
-                                    val ok = connection.sendAudio(chunk.bytes)
-                                    if (!ok) break
-                                    if (chunk.preReady) {
-                                        synchronized(stateLock) {
+                                    if (!isLiveAttempt(session, attemptId)) {
+                                        drained = false
+                                        break
+                                    }
+                                    val payloads =
+                                        if (senderEncoder == null) {
+                                            listOf(chunk.bytes)
+                                        } else {
+                                            runEncoder(session, senderEncoder) { it.encode(chunk.bytes) }
+                                        }
+                                    if (payloads == null || !sendAudioPayloads(session, connection, payloads)) {
+                                        drained = false
+                                        break
+                                    }
+                                    synchronized(stateLock) {
+                                        session.metrics.pcmAudioBytes += chunk.bytes.size.toLong()
+                                        if (chunk.preReady) {
                                             session.metrics.preReadyChunksSent += 1
                                         }
                                     }
                                 }
+                                if (drained && senderEncoder != null && isLiveAttempt(session, attemptId)) {
+                                    val tail = runEncoder(session, senderEncoder) { it.flush() }
+                                    if (tail != null) {
+                                        sendAudioPayloads(session, connection, tail)
+                                    }
+                                }
                             }
+                        if (senderEncoder != null) {
+                            attemptEncoder = null
+                            sender.invokeOnCompletion { runCatching { senderEncoder.release() } }
+                        }
                         val continueAfterSenderAttach =
                             synchronized(stateLock) {
                                 if (session.aborted || !isLiveLocked(session) || session.activeAttemptId != attemptId) {
@@ -1833,6 +2857,28 @@ class VoiceDictationV2Controller(
                                         is VoiceDictationV2ServerFrame.Error -> {
                                             val wasReady = synchronized(stateLock) { session.transportReady }
                                             val err = VoiceDictationV2Error.StreamError(code = frame.code, message = frame.message)
+                                            if (
+                                                attemptCodec == VoiceDictationAudioCodec.Opus &&
+                                                frame.code == VoiceDictationV2ErrorCode.ProtocolError
+                                            ) {
+                                                // Opus refused (old server rejects the `codec` key; a new one
+                                                // closes 4003 on a bad packet): this host stays PCM16 for the
+                                                // process. Before `ready` no audio went out, so redial once
+                                                // with PCM16 and the same PCM pre-ready buffer.
+                                                attemptOrigin?.let(opusCapabilityCache::recordRefused)
+                                                if (!wasReady) {
+                                                    synchronized(stateLock) {
+                                                        session.codecLockedPcm = true
+                                                    }
+                                                    runCatching {
+                                                        onDiagnosticLog(
+                                                            VOICE_DICTATION_DIAGNOSTIC_LOG_TAG,
+                                                            "voice_dictation_codec_fallback reason=start_refused",
+                                                        )
+                                                    }
+                                                    settle(DialAttemptOutcome.RetryWithPcm)
+                                                }
+                                            }
                                             if (!wasReady && frame.code == VoiceDictationV2ErrorCode.Unavailable) {
                                                 settle(DialAttemptOutcome.TransportFailure(err))
                                             }
@@ -1841,17 +2887,23 @@ class VoiceDictationV2Controller(
                                     }
                                 }
                                 is VoiceDictationV2StreamEvent.Closed -> {
+                                    var droppedWhileDraining = false
                                     val shouldFail =
                                         synchronized(stateLock) {
                                             if (session.aborted || !isLiveLocked(session) || session.activeAttemptId != attemptId) {
                                                 return@collect
                                             }
+                                            droppedWhileDraining =
+                                                backgroundSession === session && event.unexpected && session.transportReady
                                             when {
                                                 activeSession === session -> event.unexpected
                                                 backgroundSession === session -> event.unexpected && !session.transportReady
                                                 else -> false
                                             }
                                         }
+                                    if (droppedWhileDraining && enterHttpFallback(session, VoiceDictationFallbackReason.MidStreamDrop)) {
+                                        settle(DialAttemptOutcome.Completed)
+                                    }
                                     if (shouldFail) {
                                         settle(
                                             DialAttemptOutcome.TransportFailure(
@@ -1909,6 +2961,10 @@ class VoiceDictationV2Controller(
                         session.handshakeTimeoutJob = null
                     }
                 }
+                attemptEncoder?.let { unused ->
+                    attemptEncoder = null
+                    runCatching { unused.release() }
+                }
             }
 
             val didTimeOut = synchronized(stateLock) { timedOut }
@@ -1938,11 +2994,14 @@ class VoiceDictationV2Controller(
                 }
                 val conn = attemptConnection
                 val reachedReady = synchronized(stateLock) { session.transportReady }
-                if (conn != null && !reachedReady && resolvedOutcome is DialAttemptOutcome.TransportFailure) {
+                val redial =
+                    resolvedOutcome is DialAttemptOutcome.TransportFailure || resolvedOutcome is DialAttemptOutcome.RetryWithPcm
+                if (conn != null && !reachedReady && redial) {
                     val detached = synchronized(stateLock) { session.detachConnectionLocked(conn) }
                     if (detached) {
                         val silentReason =
                             when {
+                                resolvedOutcome is DialAttemptOutcome.RetryWithPcm -> VOICE_DICTATION_CLOSE_REASON_CODEC_FALLBACK
                                 canSwitchOnPreReadyFailure -> VOICE_DICTATION_CLOSE_REASON_FALLBACK
                                 didTimeOut -> VOICE_DICTATION_CLOSE_REASON_CONNECT_TIMEOUT
                                 else -> VOICE_DICTATION_CLOSE_REASON_ERROR
@@ -1961,6 +3020,132 @@ class VoiceDictationV2Controller(
 
             resolvedOutcome
         }
+
+    /**
+     * Picks this attempt's codec: Opus only when the session wanted it, nothing refused it earlier in
+     * the session, the device has an encoder, and the host's `/health` lists `"opus"` (waiting at most
+     * [codecProbeWaitMs] for an uncached answer). Returns the encoder (or `null` for PCM16) and, for
+     * PCM16 in a session that wanted Opus, why.
+     */
+    private suspend fun resolveAttemptCodec(
+        session: Session,
+        attemptUrl: String,
+        inputSampleRateHz: Int,
+    ): Pair<VoiceDictationAudioEncoder?, VoiceDictationCodecFallbackReason?> {
+        val (wanted, lockedPcm) = synchronized(stateLock) { session.opusWanted to session.codecLockedPcm }
+        if (!wanted) return null to null
+        if (lockedPcm) return null to VoiceDictationCodecFallbackReason.StartRefused
+        val factory = audioEncoderFactoryProvider()
+        if (factory == null || opusCapabilityCache.encoderFailed()) {
+            return null to VoiceDictationCodecFallbackReason.EncoderUnavailable
+        }
+        val origin = voiceDictationStreamOrigin(attemptUrl) ?: return null to VoiceDictationCodecFallbackReason.HealthUnknown
+        var status = opusCapabilityCache.status(origin)
+        if (status == VoiceDictationOpusHostStatus.Unknown) {
+            val probe = ensureCodecProbe(attemptUrl)
+            if (probe != null) {
+                withTimeoutOrNull(codecProbeWaitMs.coerceAtLeast(0L)) { probe.join() }
+            }
+            status = opusCapabilityCache.status(origin)
+        }
+        return when (status) {
+            VoiceDictationOpusHostStatus.Refused -> null to VoiceDictationCodecFallbackReason.StartRefused
+            VoiceDictationOpusHostStatus.NoOpus -> null to VoiceDictationCodecFallbackReason.HealthNoOpus
+            VoiceDictationOpusHostStatus.Unknown -> null to VoiceDictationCodecFallbackReason.HealthUnknown
+            VoiceDictationOpusHostStatus.Supported -> {
+                val encoder =
+                    runCatching {
+                        // NonCancellable: a codec created here must reach the caller, who releases it.
+                        val dispatcher = encoderDispatcher
+                        if (dispatcher == null) {
+                            factory.createOpusEncoder(inputSampleRateHz)
+                        } else {
+                            withContext(dispatcher + NonCancellable) { factory.createOpusEncoder(inputSampleRateHz) }
+                        }
+                    }.getOrNull()
+                when {
+                    encoder == null -> null to VoiceDictationCodecFallbackReason.EncoderUnavailable
+                    encoder.codec != VoiceDictationAudioCodec.Opus ||
+                        encoder.wireSampleRateHz !in VOICE_DICTATION_OPUS_SAMPLE_RATES_HZ -> {
+                        runCatching { encoder.release() }
+                        null to VoiceDictationCodecFallbackReason.EncoderUnavailable
+                    }
+                    else -> encoder to null
+                }
+            }
+        }
+    }
+
+    /** Starts (or joins) the one in-flight `/health` read for [streamUrl]'s host; `null` when none can run. */
+    private fun ensureCodecProbe(streamUrl: String): Job? {
+        val probe = codecCapabilityProbe ?: return null
+        val origin = voiceDictationStreamOrigin(streamUrl) ?: return null
+        val healthUrl = voiceDictationHealthUrlForStreamUrl(streamUrl) ?: return null
+        if (opusCapabilityCache.status(origin) != VoiceDictationOpusHostStatus.Unknown) return null
+        synchronized(stateLock) {
+            codecProbeJobs[origin]?.takeIf { it.isActive }?.let { return it }
+            val job =
+                scope.launch {
+                    try {
+                        val body = runCatching { probe.fetchHealthBody(healthUrl) }.getOrNull()
+                        opusCapabilityCache.recordHealth(origin, parseVoiceDictationHealthCodecs(body))
+                    } finally {
+                        synchronized(stateLock) {
+                            if (codecProbeJobs[origin] === coroutineContext[Job]) {
+                                codecProbeJobs.remove(origin)
+                            }
+                        }
+                    }
+                }
+            codecProbeJobs[origin] = job
+            return job
+        }
+    }
+
+    /** Runs one encoder call off the caller's thread; on failure Opus is turned off and the session fails. */
+    private suspend fun runEncoder(
+        session: Session,
+        encoder: VoiceDictationAudioEncoder,
+        block: (VoiceDictationAudioEncoder) -> List<ByteArray>,
+    ): List<ByteArray>? {
+        val result =
+            try {
+                val dispatcher = encoderDispatcher
+                if (dispatcher == null) block(encoder) else withContext(dispatcher) { block(encoder) }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Throwable) {
+                null
+            }
+        if (result == null) {
+            opusCapabilityCache.recordEncoderFailure()
+            runCatching {
+                onDiagnosticLog(VOICE_DICTATION_DIAGNOSTIC_LOG_TAG, "voice_dictation_codec_encoder_failed codec=${encoder.codec.wire}")
+            }
+            failSession(
+                session,
+                error = VoiceDictationV2Error.AudioCaptureFailed("Audio encoder failed"),
+                closeReason = VOICE_DICTATION_CLOSE_REASON_ERROR,
+            )
+        }
+        return result
+    }
+
+    /** Sends each payload as one binary message, counting wire bytes; `false` once a send fails. */
+    private suspend fun sendAudioPayloads(
+        session: Session,
+        connection: VoiceDictationV2StreamConnection,
+        payloads: List<ByteArray>,
+    ): Boolean {
+        for (payload in payloads) {
+            if (payload.isEmpty()) continue
+            if (!connection.sendAudio(payload)) return false
+            synchronized(stateLock) {
+                session.metrics.wireAudioBytes += payload.size.toLong()
+            }
+        }
+        return true
+    }
 
     private fun isLiveAttempt(session: Session, attemptId: Int): Boolean =
         synchronized(stateLock) {
@@ -2043,6 +3228,7 @@ class VoiceDictationV2Controller(
                             session.transcriptCapture = session.transcriptCapture.recordSnapshot(frame.text, frame.refined)
                             val applied = session.span.applyFrame(frame)
                             if (applied != null) {
+                                notifyOtherDictationSpansLocked(writer = session.span, composerText = applied.composerText)
                                 if (activeSession === session || (activeSession == null && backgroundSession === session)) {
                                     stateFlow.value =
                                         stateFlow.value.copy(
@@ -2166,9 +3352,15 @@ class VoiceDictationV2Controller(
                             )
                     }
                 }
+                session.emittedSummary = summary
+                session.deferredTiming = timing
+                session.releaseRetentionLocked()
                 Triple(collectHelperJobsLocked(session), session.runJob, session.connection != null)
             }
-        emitSessionTelemetrySafely(session.owner.serverId, summary, timing)
+        // A session handed to its fallback upload reports once that upload settles.
+        if (!synchronized(stateLock) { session.deferTelemetry }) {
+            emitSessionTelemetrySafely(session.owner.serverId, summary, timing)
+        }
         // Store pending outcome for submit/clear/re-record tracking without exposing the feedback
         // prompt while the user is still reviewing or editing the dictated draft.
         captureSessionOutcome(session, sentBeforeRefineDone = false)
@@ -2257,6 +3449,7 @@ class VoiceDictationV2Controller(
                             surfaceErrorBanner = surfaceBanner,
                         )
                 }
+                session.releaseRetentionLocked()
                 Triple(collectHelperJobsLocked(session), session.runJob, session.connection != null)
             }
         emitSessionTelemetrySafely(session.owner.serverId, summary, timing)
@@ -2366,6 +3559,7 @@ class VoiceDictationV2Controller(
                     if (onBeforeAbortActiveLocked != null) {
                         discardUpdate = onBeforeAbortActiveLocked(active)
                     }
+                    markFallbackAbortedLocked(active, closeReason)
                     active.metrics.freezeStop(activeStopReason, abortAt)
                     active.metrics.buildSummary(
                         stoppedBy = activeStopReason,
@@ -2378,6 +3572,7 @@ class VoiceDictationV2Controller(
                 }
                 active.recordCloseReasonLocked(closeReason)
                 active.aborted = true
+                active.releaseRetentionLocked()
                 activeSession = null
                 helperJobsToCancel += collectHelperJobsLocked(active)
                 val hasConn = active.connection != null
@@ -2389,6 +3584,7 @@ class VoiceDictationV2Controller(
             val bg = backgroundSession
             if (bg != null) {
                 if (!bg.aborted) {
+                    markFallbackAbortedLocked(bg, closeReason)
                     val bgReason = bg.metrics.stoppedBy ?: VoiceDictationStopReason.Button
                     val bgFinishingMs = bg.metrics.stopRequestedAtMs?.let { (abortAt - it).coerceAtLeast(0L) }
                     bg.metrics.buildSummary(
@@ -2402,6 +3598,7 @@ class VoiceDictationV2Controller(
                 }
                 bg.recordCloseReasonLocked(closeReason)
                 bg.aborted = true
+                bg.releaseRetentionLocked()
                 backgroundSession = null
                 helperJobsToCancel += collectHelperJobsLocked(bg)
                 val hasConn = bg.connection != null
@@ -2438,6 +3635,8 @@ class VoiceDictationV2Controller(
                         provisionalRange = null,
                     )
             }
+            // Pending fallbacks outlive the sessions aborted here (until cleared on their own).
+            publishFallbackUiLocked()
             existingRecorderCleanup = pendingRecorderCleanupJob
         }
 
@@ -2575,6 +3774,10 @@ class VoiceDictationV2Controller(
             append(" preReadySent=").append(summary.preReadyChunksSent.coerceAtLeast(0))
             append(" streamSource=").append(sanitizeVoiceStreamUrlSource(summary.streamUrlSource) ?: VOICE_STREAM_URL_SOURCE_UNKNOWN)
             append(" usedFallback=").append(summary.usedFallback)
+            append(" codec=").append(summary.audioCodec.wire)
+            append(" wireBytes=").append(summary.wireAudioBytes.coerceAtLeast(0L))
+            append(" pcmBytes=").append(summary.pcmAudioBytes.coerceAtLeast(0L))
+            append(" codecFallback=").append(summary.codecFallback?.wire ?: "none")
             append(" errorCode=").append(summary.errorCode?.wire ?: "none")
         }
 

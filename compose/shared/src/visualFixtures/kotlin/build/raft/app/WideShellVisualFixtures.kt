@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
@@ -87,6 +88,7 @@ import build.raft.app.thread.ThreadDateDivider
 import build.raft.app.thread.ThreadHeaderDisplayModel
 import build.raft.app.thread.ThreadHeaderSideCardToggles
 import build.raft.app.thread.ThreadHistoryStatusRow
+import build.raft.app.thread.ThreadTimelineStart
 import build.raft.app.thread.ThreadMessageCard
 import build.raft.app.thread.ThreadPageHeader
 import build.raft.app.thread.ThreadReplyPageTitle
@@ -97,6 +99,7 @@ import build.raft.app.thread.threadOlderMessagesStatusSpec
 import build.raft.app.thread.threadTimelineOuterInset
 import build.raft.app.thread.key
 import build.raft.app.thread.raftMessageBodyTextStyle
+import build.raft.designsystem.components.RaftKeyGlyph
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import kotlin.time.Instant
@@ -161,6 +164,8 @@ private fun WideShellFrame(selectedTab: String, content: @Composable () -> Unit)
             onServerPick = {},
             searchLabel = "Search",
             onSearchClick = {},
+            // As the shell passes it (SettingsHomePage): Ctrl+K off Apple platforms, as the web shows.
+            searchShortcut = RaftKeyGlyph.searchShortcut(apple = false),
             windowWidth = 1280.dp,
             bell = topBar,
         )
@@ -326,6 +331,15 @@ private fun WideTaskPage() {
 @Composable
 private fun WideTaskHead() {
     val scrollState = remember { TaskHeadScrollState() }
+    // In its row, as ThreadMessagesListItems draws it: the head, its rule across the pane, then
+    // `timeline-start` above the notice.
+    val row = rememberTaskConversationHeadRow(scrollState) { WideTaskHeadRoute(scrollState) }
+    TaskConversationHeadRowContent(row, ruleOutset = threadTimelineOuterInset())
+    Spacer(Modifier.height(ThreadTimelineStart))
+}
+
+@Composable
+private fun WideTaskHeadRoute(scrollState: TaskHeadScrollState) {
     val owner = VisualFixtureData.Humans.Owner
     TaskConversationHeadRoute(
         task = wideOpenTask,
@@ -412,6 +426,9 @@ private fun WideChannel(withThread: Boolean) {
                 selectedChannelId = wide.CHANNEL_ID,
                 pinnedChannelIds = fixture.PINNED_CHANNEL_IDS,
                 savedCount = fixture.SAVED_TOTAL,
+                // As the phone Home fixture: web's Drafts row counts the rows flagged `draft`, and production passes the localized labels.
+                draftsCount = channels.count { it.hasDraft },
+                labels = RaftHomeShellLabels.localized(),
                 contentRefreshEnabled = false,
                 selectedTabKey = "home",
                 showBottomBar = false,
@@ -541,7 +558,7 @@ private fun WideMessages(
         verticalArrangement = if (dateLabel != null) Arrangement.Bottom else Arrangement.Top,
     ) {
         head?.invoke()
-        if (originRows == 0) beginning?.let { ThreadHistoryStatusRow(it, loadingRevealDelayMs = 0L) }
+        if (originRows == 0) beginning?.let { ThreadHistoryStatusRow(it, loadingRevealDelayMs = 0L, timelineNotice = head != null) }
         dateLabel?.let { ThreadDateDivider(it) }
         messages.forEachIndexed { index, message ->
             if (originRows > 0 && index == originRows) {

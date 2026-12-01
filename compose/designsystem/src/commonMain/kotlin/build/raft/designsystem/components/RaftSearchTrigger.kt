@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -59,7 +61,8 @@ object RaftSearchTriggerDefaults {
  * input. Like every field it doesn't hover; a press lays the medium overlay (`fill-pressed`).
  *
  * Its width is [RaftSearchTriggerDefaults.width] of [windowWidth] (raft-ui
- * `clamp(360px, 32vw, 520px)`), never more than the room it is given.
+ * `clamp(360px, 32vw, 520px)`), never more than the room it is given. On a [RaftTopBar] it grows,
+ * up to 520, into the room the bar's side regions leave over (web AppTopBar useElasticSearch).
  */
 @Composable
 fun RaftSearchTrigger(
@@ -75,11 +78,29 @@ fun RaftSearchTrigger(
     val pressed = raftIsPressed(source)
     val focused = raftIsFocused(source)
     val shape = RoundedCornerShape(RaftRadius.Control)
+    val baseWidth = RaftSearchTriggerDefaults.width(windowWidth)
+    // On the top bar it grows into the room both side regions leave over, up to 520 (web
+    // useElasticSearch); elsewhere it keeps the clamp.
+    val topBarRoom = LocalRaftTopBarRoom.current
+    val density = LocalDensity.current
+    val growPx =
+        if (topBarRoom == null) {
+            0
+        } else {
+            with(density) {
+                topBarRoom.centerGrowPx(
+                    maxGrowPx = (RaftSearchTriggerDefaults.MaxWidth - baseWidth).coerceAtLeast(0.dp).toPx().toInt(),
+                    trailingPaddingPx = (RaftTopBarDefaults.TrailingStartPadding + RaftTopBarDefaults.TrailingEndPadding).roundToPx(),
+                )
+            }
+        }
+    if (topBarRoom != null) SideEffect { topBarRoom.appliedGrowPx = growPx }
+    val width = baseWidth + with(density) { growPx.toDp() }
     Box(
         // raft-ui's `search-trigger` slot, for the visual-testing component comparison.
         modifier
             .raftDefaultSlot("search-trigger")
-            .width(RaftSearchTriggerDefaults.width(windowWidth))
+            .width(width)
             .height(RaftTopBarDefaults.itemSize)
             .raftFocusRing(focused, RaftRadius.Control, colors)
             .background(colors.layerCard, shape)

@@ -166,6 +166,9 @@ internal object AgentMigrationSectionTestTags {
 
     /** Warning banner when a completed move's agent cannot respond on the target (slock #16567). */
     const val CannotRespondBanner = "agent-migration-cannot-respond-banner"
+
+    /** Warning banner naming running Workers in the Move dialog (slock #17536, web `agent-migration-running-workers`). */
+    const val RunningWorkersBanner = "agent-migration-running-workers"
 }
 
 /** The target option for the cloud; never a machine id (web `HOSTED_TARGET_CHOICE`). */
@@ -684,11 +687,16 @@ private fun agentMigrationNoticeCopy(notice: AgentMigrationNotice, inputs: Agent
                         } else {
                             stringResource(Res.string.agent_migration_detail_migration_uploading, source, target)
                         }
-                    // What the source waits for before it stops the agent (#14230), when it said;
+                    // Two-pass move (slock #17795): pass 1 runs while the agent works; the drain comes after it.
+                    // Otherwise, what the source waits for before it stops the agent (#14230), when it said;
                     // else how long it may still wait (`sourceDrainUntil`).
                     notice.sourceQuiescedAt == null ->
-                        notice.sourceDrain?.let { agentMigrationSourceDrainMessage(it, inputs) }
-                            ?: agentMigrationStoppingMessage(notice, source, inputs.nowMillis())
+                        if (notice.precopyCopyingAhead) {
+                            stringResource(Res.string.agent_migration_detail_migration_copying_ahead, source, target)
+                        } else {
+                            notice.sourceDrain?.let { agentMigrationSourceDrainMessage(it, inputs) }
+                                ?: agentMigrationStoppingMessage(notice, source, inputs.nowMillis())
+                        }
                     // What the source has packed so far once it reported any, else how long it has packed.
                     else -> agentMigrationPackingMessage(notice, source, inputs.nowMillis())
                 }
@@ -1141,6 +1149,11 @@ internal fun AgentMigrationStartDialog(
     LaunchedEffect(state.agentId, statusRefreshKey) {
         if (state.agentId != null) inputs.onIntent(AgentMigrationIntent.LoadTargetEligibility)
     }
+    LaunchedEffect(state.agentId, inputs.placesWithoutSource) {
+        if (state.agentId != null && !inputs.placesWithoutSource) {
+            inputs.onIntent(AgentMigrationIntent.LoadRunningWorkers)
+        }
+    }
 
     val resolvedPrefs =
         sortPreferences
@@ -1417,6 +1430,15 @@ internal fun ColumnScope.AgentMigrationStartForm(
                     color = colors.foreground
                 )
             }
+        }
+        val runningWorkersLine = state.runningWorkersLine?.takeIf { !inputs.placesWithoutSource && it.isNotBlank() }
+        if (runningWorkersLine != null) {
+            RaftBanner(
+                description = runningWorkersLine,
+                status = RaftBannerStatus.Warning,
+                size = RaftBannerSize.Sm,
+                modifier = Modifier.testTag(AgentMigrationSectionTestTags.RunningWorkersBanner),
+            )
         }
         state.startError?.let { error ->
             val targetName = targets.firstOrNull { it.id == (error.targetMachineId ?: selected) }?.name

@@ -11,6 +11,8 @@ import build.raft.app.thread.localizedLabel
 import build.raft.app.thread.shownAuthorName
 import build.raft.app.withRaftFontWeight
 import build.raft.app.markdown.markdownToPreviewText
+import build.raft.app.data.extractQuoteReplyPreviewText
+import build.raft.app.data.isAttachmentsOnlyPlaceholder
 import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.app.components.RaftSlotIcon
@@ -782,9 +784,23 @@ private fun ThreadInlineReplyRow(
                 memberId = reply.senderId,
                 jointSurface = memberAvatarResolver.jointSurface,
             )
+    // web InlineThreadReplies (botiverse/slock #17700): the reply's words, never the stored
+    // attachments-only placeholder, then "· N attachments" (or the label alone) in the viewer's
+    // language, in the content slot's own tone.
+    val attachmentCount = reply.attachmentCount?.takeIf { it > 0 } ?: 0
+    val attachmentsLabel =
+        when {
+            attachmentCount <= 0 -> null
+            attachmentCount == 1 -> stringResource(Res.string.thread_inline_reply_attachments_one)
+            else -> stringResource(Res.string.thread_inline_reply_attachments_many, attachmentCount)
+        }
     build.raft.designsystem.components.RaftMessageRepliesItem(
         sender = displayName,
-        content = threadInlineReplyPreviewText(reply.content),
+        content =
+            threadInlineReplyContentLine(
+                text = threadInlineReplyPreviewText(reply.content, attachmentCount),
+                attachmentsLabel = attachmentsLabel,
+            ),
         modifier =
             Modifier
                 .fillMaxWidth()
@@ -845,7 +861,25 @@ internal fun threadInlineReplyAvatarWireValue(
         memberAvatarWireValue
     }
 
-internal fun threadInlineReplyPreviewText(content: String): String = markdownToPreviewText(content)
+/**
+ * An inline reply row's words. With [attachmentCount] > 0, a reply whose words (its quotes taken
+ * off) are only the stored attachments-only placeholder ("[1 attachment]") has none: its row reads
+ * the attachments label instead (web `inlineThreadReplyPreviewParts`, botiverse/slock #17700).
+ */
+internal fun threadInlineReplyPreviewText(content: String, attachmentCount: Int = 0): String =
+    if (attachmentCount > 0 && isAttachmentsOnlyPlaceholder(extractQuoteReplyPreviewText(content))) {
+        ""
+    } else {
+        markdownToPreviewText(content)
+    }
+
+/** web InlineThreadReplies: "text · N attachments", the label alone without words, or the words alone. */
+internal fun threadInlineReplyContentLine(text: String, attachmentsLabel: String?): String =
+    when {
+        attachmentsLabel == null -> text
+        text.isEmpty() -> attachmentsLabel
+        else -> "$text · $attachmentsLabel"
+    }
 
 /**
  * Keeps the original 20dp row at the default scale while preserving its 4dp breathing room when
@@ -933,53 +967,68 @@ internal fun ThreadMessageFooterMeta(
                 message.taskStatus.strictTaskStatusOrNull("thread_task_chip", diagnostics = {})?.raftTaskStatusPixelStyle(RaftAppThemeState.colors)
             // Backlog's chip is outlined (`line-hairline`, no tint).
             val statusOutline = selectedStatus.status.raftTaskStatusOutline(RaftAppThemeState.colors)
-            RaftAnchoredMetaChip(
-                label = labelParts?.first ?: untitledTaskLabel,
-                secondaryLabel = labelParts?.second,
-                iconName = if (statusPixel == null) selectedStatus.icon else null,
-                leadingContent = statusPixel?.let { pixel -> { RaftTaskStatusPixel(pixel) } },
-                // `gap-1.5` between the pixel and the number.
-                contentSpacing = 6.dp,
-                iconSize = selectedStatus.iconSize,
-                color = selectedStatus.status.threadTaskChipSoftFill(),
-                iconColorArgb = raftArgbHex(selectedStatus.status.threadTaskChipStrong()),
-                borderWidth = if (statusOutline != null) 1.dp else 0.dp,
-                borderColor = statusOutline,
-                minHeight = 22.dp,
-                horizontalPadding = 7.dp,
-                labelFontSize = 12.sp,
-                labelLineHeight = 16.sp,
-                // raft-ui TaskChip `max-w-full`: no fixed cap; it truncates only when it alone is
-                // wider than the footer (the FlowRow gives it at most the footer's width).
-                clickIdentity = taskClickIdentity,
-                anchorOwnerIdentity = threadMessageMenuOwnerIdentity(message.id),
-                onClick = taskChipClick
-            )
+            // #498: inline controls of the row; a near miss on the task chip is swallowed (its
+            // status menu needs the chip as its anchor), never the thread.
+            ThreadMessageInlineControl(role = "task_chip", enabled = taskChipClick != null) {
+                RaftAnchoredMetaChip(
+                    label = labelParts?.first ?: untitledTaskLabel,
+                    secondaryLabel = labelParts?.second,
+                    iconName = if (statusPixel == null) selectedStatus.icon else null,
+                    leadingContent = statusPixel?.let { pixel -> { RaftTaskStatusPixel(pixel) } },
+                    // `gap-1.5` between the pixel and the number.
+                    contentSpacing = 6.dp,
+                    iconSize = selectedStatus.iconSize,
+                    color = selectedStatus.status.threadTaskChipSoftFill(),
+                    iconColorArgb = raftArgbHex(selectedStatus.status.threadTaskChipStrong()),
+                    borderWidth = if (statusOutline != null) 1.dp else 0.dp,
+                    borderColor = statusOutline,
+                    minHeight = 22.dp,
+                    horizontalPadding = 7.dp,
+                    labelFontSize = 12.sp,
+                    labelLineHeight = 16.sp,
+                    // raft-ui TaskChip `max-w-full`: no fixed cap; it truncates only when it alone is
+                    // wider than the footer (the FlowRow gives it at most the footer's width).
+                    clickIdentity = taskClickIdentity,
+                    anchorOwnerIdentity = threadMessageMenuOwnerIdentity(message.id),
+                    onClick = taskChipClick
+                )
+            }
         }
         if (showSavedBadge) {
             // raft-ui MessageItemSavedIndicator (gap 23): `fill-muted`, an ink bookmark, muted label.
             // A tap removes the message from Saved, as on the web.
-            build.raft.designsystem.components.RaftMessageSavedIndicator(
-                label = stringResource(Res.string.thread_label_saved),
-                onClick = onToggleSave,
-                onClickLabel = stringResource(Res.string.thread_action_remove_from_saved),
-            )
+            ThreadMessageInlineControl(role = "saved_badge", onNearTap = onToggleSave, enabled = onToggleSave != null) {
+                build.raft.designsystem.components.RaftMessageSavedIndicator(
+                    label = stringResource(Res.string.thread_label_saved),
+                    onClick = onToggleSave,
+                    onClickLabel = stringResource(Res.string.thread_action_remove_from_saved),
+                )
+            }
         }
-        repliesBadge?.let { badge -> ThreadRepliesBadge(badge, onClick = onOpenReplies) }
+        repliesBadge?.let { badge ->
+            ThreadMessageInlineControl(role = "replies_badge", onNearTap = onOpenReplies, enabled = onOpenReplies != null) {
+                ThreadRepliesBadge(badge, onClick = onOpenReplies)
+            }
+        }
         if (hasReactions) {
             visibleReactions.forEach { reaction ->
                 key("reaction:${message.id}:${reaction.emoji}") {
-                    ThreadReactionChip(
-                        reaction = reaction,
-                        interactionIdentity = "thread_reaction:${message.id}:${reaction.emoji}",
-                        onClick = onToggleReaction?.let { callback -> { callback(reaction.emoji) } },
-                        showReactors = showReactionReactors
-                    )
+                    val onReactionClick = onToggleReaction?.let { callback -> { callback(reaction.emoji) } }
+                    ThreadMessageInlineControl(role = "reaction", onNearTap = onReactionClick, enabled = onReactionClick != null) {
+                        ThreadReactionChip(
+                            reaction = reaction,
+                            interactionIdentity = "thread_reaction:${message.id}:${reaction.emoji}",
+                            onClick = onReactionClick,
+                            showReactors = showReactionReactors
+                        )
+                    }
                 }
             }
         }
         if (showReactionAddChip) {
-            ThreadReactionAddChip(messageId = message.id, onClick = onShowQuickReactions ?: onShowActions)
+            ThreadMessageInlineControl(role = "reaction_add") {
+                ThreadReactionAddChip(messageId = message.id, onClick = onShowQuickReactions ?: onShowActions)
+            }
         }
     }
 }
@@ -1280,6 +1329,15 @@ internal fun String?.threadTaskStatusOption(): SharedTaskStatusChipMeta =
 
 internal fun RaftThreadMessageItem.isSystemMessage(): Boolean =
     messageType.equals("System", ignoreCase = true) || messageType.equals("system", ignoreCase = true)
+
+/**
+ * web MessageItem `attachmentsOnlyPlaceholderBody` (botiverse/slock #17700): the message was sent with
+ * attachments and no words, so its body is only the stored placeholder ("[1 attachment]", in the
+ * sender's language). Not words: no body paragraph and nothing to translate; the attachments are the
+ * message.
+ */
+internal fun RaftThreadMessageItem.hasAttachmentsOnlyPlaceholderBody(): Boolean =
+    !isSystemMessage() && attachments.isNotEmpty() && isAttachmentsOnlyPlaceholder(body)
 
 internal data class ThreadReactionToggleTarget(
     val message: RaftThreadMessageItem,

@@ -559,4 +559,83 @@ class AgentMigrationStoreTest {
         runCurrent()
         assertNull(store.state.value.targetEligibility)
     }
+
+    @Test
+    fun runningWorkersWarningFormattingAndStoreLoadMatchSlock17536() = runTest {
+        val agentId = MemberId("3e4f5a6b-7c8d-4e9f-8a1b-2c3d4e5f6071")
+        val otherId = MemberId("4f5a6b7c-8d9e-4f0a-9b2c-3d4e5f607182")
+        fun row(worker: String, agent: MemberId = agentId, obj: String? = null, holdings: List<WorkerConversationHolding> = emptyList()) =
+            AgentWorkerRow(
+                agentId = agent,
+                worker = worker,
+                objectRef = obj,
+                since = "2026-12-01T10:00:00Z",
+                state = AgentWorkerState.Running,
+                conversations = holdings,
+            )
+
+        // Single worker with full conversation fallback + another agent's row filtered out.
+        val single =
+            agentMigrationRunningWorkers(
+                agentId = agentId.value,
+                rows =
+                    listOf(
+                        row("w1", obj = null, holdings = listOf(WorkerConversationHolding(WorkerConversationHoldingMode.Full, "#eng:#7"))),
+                        row("w9", agent = otherId, obj = "#other:#1"),
+                    ),
+                receivedAtMillis = 90_000L,
+                nowMillis = 100_000L,
+            )
+        assertEquals(listOf(AgentMigrationRunningWorker("w1", "#eng:#7")), single)
+        assertEquals(
+            "1 Worker is running: w1 (#eng:#7). Moving ends it and cuts off its unfinished turn; work left in its directory and messages it had not finished go with the agent to the new Computer.",
+            formatAgentMigrationRunningWorkersWarning(single),
+        )
+
+        // Over 5 workers names first 5 + "and N more".
+        val seven = (1..7).map { AgentMigrationRunningWorker("w$it", if (it == 2) null else "#eng:#$it") }
+        assertEquals(
+            "7 Workers are running: w1 (#eng:#1), w2, w3 (#eng:#3), w4 (#eng:#4), w5 (#eng:#5) and 2 more. Moving ends them and cuts off their unfinished turn; work left in their directories and messages they had not finished go with the agent to the new Computer.",
+            formatAgentMigrationRunningWorkersWarning(seven),
+        )
+
+        // Stale or older than 45s yields null.
+        assertEquals(
+            emptyList(),
+            agentMigrationRunningWorkers(agentId.value, listOf(row("w1", obj = "#eng:#7")), receivedAtMillis = 0L, nowMillis = AGENT_MIGRATION_RUNNING_WORKERS_FRESH_MS + 1L),
+        )
+        assertNull(
+            migrationRunningWorkersLine(
+                agentId.value,
+                AgentWorkersReadSnapshot.Known(receivedAt = "2026-12-01T10:00:00Z", ageMs = 1_000L, stale = true, digest = null, workers = listOf(row("w1"))),
+            ),
+        )
+        assertNull(migrationRunningWorkersLine(agentId.value, AgentWorkersReadSnapshot.Unknown))
+
+        // Store dispatches GET /agents/:id/workers and populates runningWorkersLine; failures clear stale state and do not error or block.
+        val network = ScriptedAgentControlsNetworkClient()
+        val workersPath = "agents/${agentId.value}/workers"
+        network.respond(
+            "GET",
+            workersPath,
+            200,
+            """{"status":"known","receivedAt":"2026-12-01T10:00:00Z","ageMs":1200,"stale":false,"workers":[{"agentId":"${agentId.value}","worker":"w1","object":"#eng:#7","since":"2026-12-01T09:59:00Z","state":"running"}]}""",
+        )
+        network.respond("GET", workersPath, 500, """{"error":"boom"}""")
+
+        val store = AgentMigrationStore(RaftAgentControlsApi(network), backgroundScope)
+        store.dispatch(AgentMigrationIntent.PrepareStart(agentId, checkPlan = false))
+        store.dispatch(AgentMigrationIntent.LoadRunningWorkers)
+        runCurrent()
+        assertEquals(
+            "1 Worker is running: w1 (#eng:#7). Moving ends it and cuts off its unfinished turn; work left in its directory and messages it had not finished go with the agent to the new Computer.",
+            store.state.value.runningWorkersLine,
+        )
+
+        // Fresh load that fails clears any prior open's warning and sets no startError.
+        store.dispatch(AgentMigrationIntent.LoadRunningWorkers)
+        runCurrent()
+        assertNull(store.state.value.runningWorkersLine)
+        assertNull(store.state.value.startError)
+    }
 }

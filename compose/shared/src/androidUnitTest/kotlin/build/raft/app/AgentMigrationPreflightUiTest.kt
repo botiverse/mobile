@@ -3,9 +3,12 @@ package build.raft.app
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -20,6 +23,9 @@ import build.raft.app.data.AgentMigrationState
 import build.raft.app.data.AgentMigrationStatusSnapshot
 import build.raft.app.data.AgentMigrationStore
 import build.raft.app.data.AgentMigrationTarget
+import build.raft.app.data.AgentWorkerRow
+import build.raft.app.data.AgentWorkerState
+import build.raft.app.data.AgentWorkersReadSnapshot
 import build.raft.app.data.AppLocale
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
@@ -86,12 +92,19 @@ class AgentMigrationPreflightUiTest {
         )
 
     private class FakeMigrationDataSource(
+        private val workersSnapshot: AgentWorkersReadSnapshot? = null,
         private val onStart: (AgentMigrationTarget, Boolean) -> DataResult<AgentMigrationStartResult>,
     ) : AgentMigrationDataSource {
         val startCalls = mutableListOf<Pair<AgentMigrationTarget, Boolean>>()
+        var runningWorkersCalls = 0
 
         override suspend fun migrationStatus(agentId: MemberId, priority: DataRequestPriority) =
             DataResult.Content(AgentMigrationStatusSnapshot(migration = null))
+
+        override suspend fun runningWorkers(agentId: MemberId): DataResult<AgentWorkersReadSnapshot?> {
+            runningWorkersCalls += 1
+            return DataResult.Content(workersSnapshot)
+        }
 
         override suspend fun startMigration(
             agentId: MemberId,
@@ -366,5 +379,81 @@ class AgentMigrationPreflightUiTest {
             }
             onNodeWithText("Moved, can't respond").assertExists()
             onNodeWithText("Succeeded").assertExists()
+        }
+
+    @Test
+    fun startDialogShowsRunningWorkersWarningWithoutBlockingMoveAndSkipsWhenPlacingWithoutSource() =
+        runRobolectricComposeUiTest {
+            val snapshot =
+                AgentWorkersReadSnapshot.Known(
+                    receivedAt = "2026-12-01T10:00:00Z",
+                    ageMs = 1_000L,
+                    stale = false,
+                    digest = null,
+                    workers =
+                        listOf(
+                            AgentWorkerRow(
+                                agentId = agentId,
+                                worker = "w1",
+                                objectRef = "#eng:#7",
+                                since = "2026-12-01T09:58:00Z",
+                                state = AgentWorkerState.Running,
+                            ),
+                        ),
+                )
+            val dataSource =
+                FakeMigrationDataSource(workersSnapshot = snapshot) { target, _ ->
+                    DataResult.Content(
+                        AgentMigrationStartResult(
+                            migrationRef = "mig_workers",
+                            targetMachineId = (target as AgentMigrationTarget.Computer).machineId,
+                            preflightKind = "usable",
+                        ),
+                    )
+                }
+            var placesWithoutSource by mutableStateOf(false)
+            setContent {
+                MigrationFixtureHost {
+                    val scope = rememberCoroutineScope()
+                    val store = remember { AgentMigrationStore(dataSource, scope).apply { dispatch(AgentMigrationIntent.PrepareStart(agentId, checkPlan = false)) } }
+                    val state by store.state.collectAsState()
+                    val inputs =
+                        AgentMigrationSectionInputs(
+                            sourceMachineId = sourceId,
+                            computers = computers,
+                            hostedAvailable = false,
+                            proGate = RaftProGateDecision.Allowed,
+                            proGateChecking = false,
+                            onIntent = store::dispatch,
+                            onOpenBilling = {},
+                            onCopy = {},
+                            formatTimestamp = { it },
+                            onAgentPlacementChanged = {},
+                            agentRuntime = "claude",
+                            placesWithoutSource = placesWithoutSource,
+                            agentName = "Atlas",
+                        )
+                    AgentMigrationStartDialog(
+                        state = state,
+                        inputs = inputs,
+                        initialTarget = targetId,
+                        onStart = { _, _, _ -> },
+                        onDismiss = {},
+                    )
+                }
+            }
+            waitForIdle()
+            assertEquals(1, dataSource.runningWorkersCalls)
+            onNodeWithTag(AgentMigrationSectionTestTags.RunningWorkersBanner).assertExists()
+            onNodeWithText(
+                "1 Worker is running: w1 (#eng:#7). Moving ends it and cuts off its unfinished turn; work left in its directory and messages it had not finished go with the agent to the new Computer.",
+            ).assertExists()
+            onNodeWithText("Move").assertIsEnabled()
+
+            // Placing without a source hides the running-Workers banner and does not re-fetch.
+            placesWithoutSource = true
+            waitForIdle()
+            assertEquals(1, dataSource.runningWorkersCalls)
+            onNodeWithTag(AgentMigrationSectionTestTags.RunningWorkersBanner).assertDoesNotExist()
         }
 }

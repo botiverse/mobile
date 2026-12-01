@@ -185,6 +185,8 @@ data class ConversationSummary(
     val jointPeerStatus: String? = null,
     /** Connected servers of a joint channel (`jointServers[]`, slock #15809) with each server's logo. */
     val jointServers: List<MemberServerRef> = emptyList(),
+    /** Server ids from `jointServers[]` whose `status == "active"` (slock #17716 peer-view card carrier check). */
+    val activeJointServerIds: Set<String> = emptySet(),
     val jointBillingLocked: Boolean? = null,
     val jointOverLimitGraceEndsAt: String? = null,
     val externalFreezeAt: String? = null,
@@ -1403,6 +1405,11 @@ data class ThreadReplyUpdated(
     val seq: Long,
     val content: String,
     val updatedAt: String,
+    /**
+     * The reply's attachments now, when the payload carried the list; null says nothing about the
+     * count (web consumeThreadReplyUpdateWithSyncCore).
+     */
+    val attachmentCount: Int? = null,
 ) : RealtimeEvent
 
 @Serializable

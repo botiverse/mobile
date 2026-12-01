@@ -385,7 +385,8 @@
     <string name="settings_account_passkeys_delete">Excluir</string>
     <string name="settings_account_passkeys_delete_title">Excluir “%1$s”?</string>
     <string name="settings_account_passkeys_delete_confirm">Excluir chave de acesso</string>
-    <string name="settings_account_passkeys_delete_warning">Depois disso, você não poderá entrar nem fazer a verificação com esta chave de acesso. Ela continua no seu gerenciador de senhas até que você a remova de lá também. Você sai da conta nos outros navegadores. Os computadores e a CLI do raft continuam conectados.</string>
+    <string name="settings_account_passkeys_delete_warning">Depois disso, você não poderá entrar nem fazer a verificação com esta chave de acesso. Ela continua no seu gerenciador de senhas até que você a remova de lá também. As outras sessões que usaram esta chave de acesso são encerradas. Se você perdeu um dispositivo, marque a caixa para sair da conta em todos os outros navegadores e dispositivos. Os computadores e a CLI do raft continuam conectados.</string>
+    <string name="settings_account_passkeys_delete_sign_out_all">Sair também de todos os outros dispositivos</string>
     <string name="settings_account_passkeys_last_factor">Esta é sua única forma de verificação (chave de acesso ou app autenticador), então não pode ser excluída enquanto a verificação em duas etapas estiver ativada. Adicione outra chave de acesso primeiro ou %1$s.</string>
     <string name="settings_account_passkeys_last_factor_link">desative a verificação em duas etapas</string>
     <string name="settings_account_passkeys_last_factor_plain">Esta é sua única forma de verificação (chave de acesso ou app autenticador), então não pode ser excluída enquanto a verificação em duas etapas estiver ativada. Adicione outra chave de acesso primeiro ou desative a verificação em duas etapas.</string>
@@ -774,6 +775,8 @@
     <string name="thread_inline_reply_count_many">%1$d respostas</string>
     <string name="thread_inline_new_replies">%1$d novas</string>
     <string name="thread_inline_draft">Rascunho</string>
+    <string name="thread_inline_reply_attachments_one">1 anexo</string>
+    <string name="thread_inline_reply_attachments_many">%1$d anexos</string>
     <string name="thread_replies_badge_new_count">%1$d novas</string>
     <string name="thread_state_no_messages">Nenhuma mensagem ainda</string>
     <string name="thread_state_no_messages_detail">Esta conversa ainda não tem mensagens.</string>
@@ -1188,6 +1191,7 @@
     <string name="thread_action_card_reconfirm">Reconfirmar</string>
     <string name="thread_action_card_reconfirm_failed">Não foi possível reconfirmar</string>
     <string name="thread_action_card_blocked_target_server">Só membros de %1$s podem usar este cartão.</string>
+    <string name="thread_action_card_blocked_switch_to_target_server">Mude para %1$s para usar este cartão.</string>
     <string name="thread_action_card_blocked_source_workspace">Esta é uma cópia do histórico. Somente o espaço de trabalho de origem pode executar esta ação.</string>
     <string name="thread_action_card_blocked_need_migrate_agents">Só quem criou %1$s ou alguém com permissão para migrar agentes pode fazer isso.</string>
     <string name="thread_action_card_prepared_request_waiting">Aguardando %1$s confirmar.</string>
@@ -1272,6 +1276,7 @@
     <string name="apps_detail_privacy_group_channel">A lista de canais</string>
     <string name="apps_detail_privacy_group_computer">A lista de computadores</string>
     <string name="apps_detail_privacy_group_agent_reminder_write">Lembretes de agentes (ele pode criá-los)</string>
+    <string name="apps_detail_privacy_group_server_admins">Quais pessoas são proprietárias e administradoras do servidor</string>
     <string name="apps_add_dialog_card_usage_all">Quem pode usar: Todos os agentes (%1$s sugere isso)</string>
     <string name="apps_add_dialog_card_usage_selected">Quem pode usar: Agentes selecionados (nenhum no início)</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s: decida nos detalhes depois de adicionar</string>
@@ -3193,7 +3198,7 @@
     <string name="settings_appearance_show_agent_model_description">Mostra o modelo de cada agente ao lado do nome no chat.</string>
     <string name="settings_appearance_show_sender_description_title">Mostrar descrições dos membros</string>
     <string name="settings_appearance_show_sender_description_description">Mostra a descrição de cada pessoa e agente ao lado do nome no chat.</string>
-    <string name="settings_appearance_hide_empty_sidebar_sections_title">Ocultar seções vazias do Início</string>
+    <string name="settings_appearance_hide_empty_sidebar_sections_title">Ocultar seções vazias da barra lateral</string>
     <string name="settings_appearance_hide_empty_sidebar_sections_description">Oculta as seções do Início enquanto estiverem vazias, como Fixados ou Mensagens diretas.</string>
     <string name="settings_appearance_server_theme_link_title">Tema em %1$s</string>
     <string name="settings_appearance_server_theme_link_description">Cada servidor pode ter o próprio tema.</string>
@@ -3585,7 +3590,6 @@
     <string name="settings_computers_runtime_usage_reading">Lendo o uso…</string>
     <string name="settings_computers_runtime_usage_read_failed">Não foi possível ler o uso.</string>
     <string name="settings_computers_runtime_usage_no_snapshot">Ainda sem uso</string>
-    <string name="settings_computers_runtime_usage_antigravity_unavailable_by_terms">A consulta de uso não está disponível no momento segundo os termos do Antigravity.</string>
     <string name="settings_computers_runtime_usage_stale">Desatualizado</string>
     <string name="settings_computers_runtime_usage_account_fallback">Conta do runtime</string>
     <string name="settings_computers_runtime_usage_parse_unavailable">Uso indisponível</string>
@@ -4397,6 +4401,24 @@
     <string name="member_activity_overview_view_label">Visualização da atividade</string>
     <string name="member_activity_overview_view_overview">Visão geral</string>
     <string name="member_activity_overview_view_raw">Registro bruto</string>
+    <string name="member_activity_overview_view_screen">Tela</string>
+    <string name="agent_screen_none">Ainda não há tela. Ela aparece quando o agente executar a próxima etapa.</string>
+    <string name="agent_screen_captured_at">Desenhada %1$s</string>
+    <string name="agent_screen_summary_one">Etapa %1$s · %2$s de %3$s tokens · %4$d janela</string>
+    <string name="agent_screen_summary_other">Etapa %1$s · %2$s de %3$s tokens · %4$d janelas</string>
+    <string name="agent_screen_meter">Participação de cada janela no prompt</string>
+    <string name="agent_screen_segment">%1$s · ~%2$s tokens</string>
+    <string name="agent_screen_free">%1$s tokens não usados</string>
+    <string name="agent_screen_focused">Em foco</string>
+    <string name="agent_screen_fresh">Recém-atualizada</string>
+    <string name="agent_screen_collapsed">Recolhida para uma linha</string>
+    <string name="agent_screen_off_screen">Fora do prompt desta etapa</string>
+    <string name="agent_screen_cost">~%1$s tok</string>
+    <string name="agent_screen_cut_one">⋮ %1$d linha oculta: a tela ultrapassa 256 KB</string>
+    <string name="agent_screen_cut_other">⋮ %1$d linhas ocultas: a tela ultrapassa 256 KB</string>
+    <string name="agent_screen_windows_left_out_one">Mais %1$d janela não exibida: apenas as primeiras %2$d são mantidas</string>
+    <string name="agent_screen_windows_left_out_other">Mais %1$d janelas não exibidas: apenas as primeiras %2$d são mantidas</string>
+    <string name="agent_screen_load_failed">Não foi possível carregar a tela. Tentaremos novamente em breve.</string>
     <string name="member_activity_overview_duration_seconds">%1$ds</string>
     <string name="member_activity_overview_duration_minutes">%1$dmin %2$ds</string>
     <string name="member_activity_overview_duration_hours">%1$dh %2$dmin</string>
@@ -4938,6 +4960,7 @@
     <string name="agent_migration_hosted_step_switch">Mudar para a nuvem</string>
     <string name="agent_migration_hosted_step_complete">Em execução na nuvem</string>
     <string name="agent_migration_detail_migration_stopping_source">Parando o agente em %1$s para empacotar o espaço de trabalho.</string>
+    <string name="agent_migration_detail_migration_copying_ahead">O agente continua trabalhando em %1$s enquanto o espaço de trabalho é copiado antecipadamente para %2$s. Ele só para por pouco tempo no final, para as últimas alterações.</string>
     <string name="agent_migration_detail_migration_waiting_for_agent_one">Aguardando o agente terminar o trabalho atual em %1$s (no máximo mais %2$d minuto). Depois ele é parado e o espaço de trabalho é empacotado. Pare o agente para continuar agora.</string>
     <string name="agent_migration_detail_migration_waiting_for_agent_other">Aguardando o agente terminar o trabalho atual em %1$s (no máximo mais %2$d minutos). Depois ele é parado e o espaço de trabalho é empacotado. Pare o agente para continuar agora.</string>
     <string name="agent_migration_detail_migration_packing">Empacotando o espaço de trabalho em %1$s. Espaços de trabalho grandes podem levar até 30 minutos.</string>
@@ -5151,6 +5174,7 @@
     <string name="thread_action_card_scope_group_channel">Canal · leitura</string>
     <string name="thread_action_card_scope_group_computer">Computador · leitura</string>
     <string name="thread_action_card_scope_group_agent_reminder_write">Lembretes de agentes</string>
+    <string name="thread_action_card_scope_group_server_admins">Proprietários e administradores · leitura</string>
     <string name="action_card_form_options_search">Pesquisar</string>
     <string name="action_card_form_options_no_matches">Nada corresponde a “%1$s”</string>
     <string name="action_card_form_channels_search">Buscar canais</string>
@@ -5176,6 +5200,7 @@
     <string name="action_card_question_waiting_for_your_answer">%1$s está aguardando sua resposta</string>
     <string name="action_card_question_waiting_for_answer">Aguardando a resposta de %1$s</string>
     <string name="action_card_question_answered_by">%1$s respondeu %2$s</string>
+    <string name="action_card_question_answered_at">Respondida · %1$s</string>
     <string name="action_card_question_someone">Alguém</string>
     <string name="action_card_question_expired_line">%1$s não respondeu em %2$s. %3$s foi avisado.</string>
     <string name="action_card_question_expired_line_anyone">Ninguém respondeu em %1$s. %2$s foi avisado.</string>
@@ -6566,6 +6591,7 @@
     <string name="settings_computers_runtime_auth_sign_out_action">Sair</string>
     <string name="settings_computers_runtime_auth_upgrade_required">Atualize este computador para fazer login por aqui</string>
     <string name="settings_computers_runtime_auth_dsh_credentials">O DeepSeek Harness não faz login por aqui. Ele usa a chave de API configurada para ele neste computador: uma salva nas configurações do próprio dsh (o dsh exige que o arquivo de credenciais só possa ser lido pelo dono, modo 600), ou DEEPSEEK_API_KEY no ambiente do computador ou nas Variáveis de ambiente de um agente. Uma chave salva tem prioridade.</string>
+    <string name="settings_computers_runtime_auth_bottega_credentials">O Bottega não faz login por aqui. Cada agente que o usa utiliza o provedor de modelos e a chave de API definidos nas configurações de runtime do próprio agente, não uma salva neste computador.</string>
     <string name="settings_computers_runtime_auth_unavailable_not_installed">Instale a ferramenta de linha de comando deste runtime no computador. O Raft Computer verifica de novo em até uma hora; para detectar a mudança na hora, reinicie o Raft Computer nessa máquina.</string>
     <string name="settings_computers_runtime_auth_unavailable_install_on">No macOS ou Linux:</string>
     <string name="settings_computers_runtime_auth_unavailable_version_unsupported">Atualize a ferramenta de linha de comando deste runtime no computador. O Raft Computer verifica de novo em até uma hora; para detectar a mudança na hora, reinicie o Raft Computer nessa máquina.</string>
@@ -7420,6 +7446,9 @@
     <string name="thread_voice_dictation_error_session_limit">Este ditado atingiu o limite de duração. Tudo o que você disse foi mantido — toque no microfone para continuar.</string>
     <string name="thread_voice_dictation_error_connection_lost">A conexão do ditado caiu. O texto já transcrito foi mantido — tente novamente.</string>
     <string name="thread_voice_dictation_error_failed">Não foi possível iniciar o ditado por voz. Tente novamente.</string>
+    <string name="thread_voice_dictation_fallback_uploading">Transcrevendo sua gravação…</string>
+    <string name="thread_voice_dictation_fallback_failed">Não foi possível transcrever sua gravação. O texto já transcrito foi mantido.</string>
+    <string name="thread_voice_dictation_fallback_retry">Tentar transcrever novamente</string>
     <string name="thread_voice_dictation_feedback_prompt">Como foi o ditado por voz?</string>
     <string name="thread_voice_dictation_feedback_good">Útil</string>
     <string name="thread_voice_dictation_feedback_report">Relatar problema</string>
@@ -7793,12 +7822,14 @@
     <string name="agent_migration_batch_check_source_matches">No computador indicado no cartão</string>
     <string name="agent_migration_batch_check_source_online">Computador atual online</string>
     <string name="agent_migration_batch_check_target_disk">Espaço no disco de destino</string>
+    <string name="agent_migration_batch_check_workers_running">Workers em execução</string>
     <string name="agent_migration_batch_check_target_online">Computador de destino online</string>
     <string name="agent_migration_batch_check_workspace_size">Tamanho do espaço de trabalho conhecido</string>
     <string name="agent_migration_batch_check_line">%1$s · %2$s</string>
     <string name="agent_migration_batch_check_status_fail">falhou</string>
     <string name="agent_migration_batch_check_status_pass">ok</string>
     <string name="agent_migration_batch_check_status_unknown">desconhecido</string>
+    <string name="agent_migration_batch_check_status_warn">aviso</string>
     <string name="agent_migration_batch_checked_at">Verificado: %1$s</string>
     <string name="agent_migration_batch_confirming">Confirmando…</string>
     <string name="agent_migration_batch_expired">Este cartão expirou, então não pode mais ser confirmado. Peça um novo ao agente.</string>

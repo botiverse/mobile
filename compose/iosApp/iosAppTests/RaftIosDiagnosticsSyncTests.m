@@ -105,15 +105,35 @@
     NSString *reason = [NSString stringWithFormat:@"IllegalArgumentException: reentrant_%@", marker];
     NSString *stack = [NSString stringWithFormat:@"at build.raft.app.OwnerQueue.boom(OwnerQueue.kt:8)\nmarker=%@", marker];
 
+    // The block is queued behind whatever is already on the owner queue (launch and auth logging,
+    // and the 600-entry burst testUnhandledExceptionSurvivesQueueCongestionPastOutstandingLimit
+    // leaves). On a loaded CI simulator that backlog took longer than 2 s to drain (release/1.33.0
+    // run 46601639511, job 142532289491: the block had not run, entry nil), the same as #6258 saw
+    // for the blocked-queue case. When the block starts is a precondition, not what is under test:
+    // wait for it generously. What is under test is timed from inside the block: once on the owner
+    // queue, the re-entrant synchronous write returns inline (no deadlock: a dispatch_sync onto its
+    // own queue would never return, and a timed wait would give up after its budget with the entry
+    // still queued behind this very block, so not on disk) with the entry on disk before it returns.
+    // The entry being on disk at return is what tells the inline path from the timed wait; the
+    // elapsed time only bounds it loosely, since the inline write includes an fsync, which took
+    // 2.3 s on a loaded CI simulator (main run 46671171551).
     XCTestExpectation *done = [self expectationWithDescription:@"re-entrant write completes on owner queue"];
+    __block CFTimeInterval writeSeconds = -1;
+    __block NSDictionary *entryAtReturn = nil;
+    NSString *logPath = RaftIosDiagnosticsActiveLogPath();
     RaftIosDiagnosticsDispatchOnOwnerQueueForTesting(^{
+        CFTimeInterval start = CACurrentMediaTime();
         RaftIosDiagnosticsRecordUnhandledException(@"owner_queue", 0, reason, stack);
+        writeSeconds = CACurrentMediaTime() - start;
+        entryAtReturn = [self findEntryContainingMarker:marker atLogPath:logPath];
         [done fulfill];
     });
 
-    [self waitForExpectations:@[done] timeout:2.0];
+    [self waitForExpectations:@[done] timeout:30.0];
 
-    NSString *logPath = RaftIosDiagnosticsActiveLogPath();
+    XCTAssertGreaterThanOrEqual(writeSeconds, 0, @"the re-entrant write ran on the owner queue");
+    XCTAssertLessThan(writeSeconds, 10.0, @"the re-entrant write on the owner queue returned (took %.3fs)", writeSeconds);
+    XCTAssertNotNil(entryAtReturn, @"the entry was on disk when the re-entrant write returned on the owner queue");
     NSDictionary *entry = [self findEntryContainingMarker:marker atLogPath:logPath];
     XCTAssertNotNil(entry, @"re-entrant synchronous write on the owner queue must flush inline without deadlocking");
     XCTAssertEqualObjects(entry[@"event"], @"kuikly_unhandled_exception");
@@ -130,11 +150,20 @@
         dispatch_semaphore_wait(releaseOwner, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)));
     });
 
-    XCTAssertEqual(
-        dispatch_semaphore_wait(ownerEntered, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC))),
-        0,
-        @"owner queue blocker did not start in time"
+    // The blocker is queued behind whatever the host app has already logged (launch, auth restore),
+    // and on a loaded CI simulator that backlog took longer than 2 s to drain (run 46579011783:
+    // the blocker had not started yet, so the case failed before the timeout under test ran). Its
+    // start is a precondition, not the bound under test: wait for it generously, and stop the case
+    // if it never starts rather than measuring a timeout against a queue it is not blocking.
+    long blockerStarted = dispatch_semaphore_wait(
+        ownerEntered,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_SEC))
     );
+    if (blockerStarted != 0) {
+        dispatch_semaphore_signal(releaseOwner);
+        XCTFail(@"owner queue blocker did not start within 30 s");
+        return;
+    }
 
     CFTimeInterval start = CACurrentMediaTime();
     BOOL flushed = RaftIosDiagnosticsRecordCriticalSynchronouslyWithTimeoutForTesting(@"TestTimeout", marker, 80);
@@ -149,8 +178,9 @@
 
     // Drain owner queue with a follow-up synchronous probe to confirm the previously queued
     // record still finishes cleanly after the blocker releases (and leaves queue state healthy).
+    // Recovery is what this checks, not speed: the budget only bounds a wedged queue.
     NSString *afterMarker = [NSString stringWithFormat:@"after_release_%@", NSUUID.UUID.UUIDString];
-    BOOL recovered = RaftIosDiagnosticsRecordCriticalSynchronouslyWithTimeoutForTesting(@"TestTimeout", afterMarker, 2000);
+    BOOL recovered = RaftIosDiagnosticsRecordCriticalSynchronouslyWithTimeoutForTesting(@"TestTimeout", afterMarker, 10000);
     XCTAssertTrue(recovered, @"subsequent synchronous write must succeed once owner queue unblocks");
     NSString *logPath = RaftIosDiagnosticsActiveLogPath();
     XCTAssertNotNil([self findEntryContainingMarker:marker atLogPath:logPath]);

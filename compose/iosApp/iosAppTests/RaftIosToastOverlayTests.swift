@@ -136,4 +136,31 @@ final class RaftIosToastOverlayTests: XCTestCase {
         XCTAssertNil(keyboardWindow.backgroundColor)
         XCTAssertEqual(textEffectsWindow.backgroundColor, .clear)
     }
+
+    func testAppearanceCanvasFollowsTheTraitItIsDrawnIn() {
+        // Under System on a light-mode iPad the window / page containers must not keep a dark
+        // canvas (resume after UIKit's background snapshot pass flipped the trait): the canvas
+        // resolves from the trait at draw time, and an explicit choice's window override wins.
+        let lightCanvas = UIColor(red: 1.0, green: 250.0 / 255.0, blue: 239.0 / 255.0, alpha: 1.0)
+        let darkCanvas = UIColor(red: 21.0 / 255.0, green: 31.0 / 255.0, blue: 39.0 / 255.0, alpha: 1.0)
+        var appDark = false
+        let canvas = RaftIosAppearanceWindowPolicy.traitResolvedCanvas(
+            light: { lightCanvas },
+            dark: { darkCanvas },
+            unspecifiedIsDark: { appDark }
+        )
+        XCTAssertEqual(canvas.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)), lightCanvas)
+        XCTAssertEqual(canvas.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)), darkCanvas)
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.windowLevel = .normal
+        // The window keeps the trait-resolved colour itself, not one mode's snapshot of it.
+        RaftIosAppearanceWindowPolicy.applyAppearance(style: .unspecified, canvas: canvas, to: [window])
+        XCTAssertEqual(window.backgroundColor?.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)), lightCanvas)
+        XCTAssertEqual(window.backgroundColor?.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)), darkCanvas)
+        XCTAssertEqual(canvas.resolvedColor(with: UITraitCollection(userInterfaceStyle: .unspecified)), lightCanvas)
+        appDark = true
+        XCTAssertEqual(canvas.resolvedColor(with: UITraitCollection(userInterfaceStyle: .unspecified)), darkCanvas)
+        XCTAssertEqual(canvas.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light)), lightCanvas)
+    }
 }

@@ -26,6 +26,12 @@ class RuntimeAccountUsageTest {
         assertNull(RuntimeAccountUsageProvider.forRuntime("builtin"))
         assertNull(RuntimeAccountUsageProvider.forRuntime("gemini"))
         assertNull(RuntimeAccountUsageProvider.forRuntime(null))
+        assertEquals(RuntimeAccountUsageProvider.Antigravity, RuntimeAccountUsageProvider.forRuntime("antigravity"))
+        assertTrue(runtimeAccountUsageRequiresManualRefresh(RuntimeAccountUsageProvider.Antigravity))
+        assertFalse(runtimeAccountUsageRequiresManualRefresh(RuntimeAccountUsageProvider.Claude))
+        assertFalse(runtimeAccountUsageRequiresManualRefresh(RuntimeAccountUsageProvider.Codex))
+        assertFalse(runtimeAccountUsageRequiresManualRefresh(RuntimeAccountUsageProvider.Kimi))
+        assertFalse(runtimeAccountUsageRequiresManualRefresh(RuntimeAccountUsageProvider.Grok))
     }
 
     @Test
@@ -207,14 +213,16 @@ class RuntimeAccountUsageTest {
 
     @Test
     fun failedTimeoutOrOfflineRefreshGivesBackTheTwoMinuteWindow() = runPortableCoroutineTest<Unit> {
-        // slock #16501 (#587 site 6): only an accepted Fresh / Requested / Cooldown answer holds the
-        // client's 2-minute window; timeout, computer_offline, HTTP error, and network error give it back.
+        // slock #16501 (#587 site 6), #17717: only an accepted Fresh / Requested / Cooldown answer
+        // holds the client's 2-minute window; timeout, computer_offline, unsupported, HTTP error,
+        // and network error give it back.
         var now = 10_000L
         val responses =
             ArrayDeque(
                 listOf(
                     { ok("""{"accepted":true,"state":"timeout"}""") },
                     { ok("""{"accepted":false,"state":"computer_offline"}""") },
+                    { ok("""{"accepted":false,"state":"unsupported"}""") },
                     { status(502) },
                     { throw RuntimeException("network dropped") },
                     { ok(FRESH_REFRESH_BODY) },
@@ -231,6 +239,10 @@ class RuntimeAccountUsageTest {
         assertEquals(RuntimeAccountUsageRefreshState.ComputerOffline, offline.refresh.state)
         assertEquals(0L, store.refreshCooldownRemainingMillis(key()))
 
+        val unsupported = assertIs<RuntimeAccountUsageRefreshLoad.Done>(store.refresh(key(), RuntimeAccountUsageRefreshReason.Manual))
+        assertEquals(RuntimeAccountUsageRefreshState.Unsupported, unsupported.refresh.state)
+        assertEquals(0L, store.refreshCooldownRemainingMillis(key()))
+
         assertIs<RuntimeAccountUsageRefreshLoad.Failed>(store.refresh(key(), RuntimeAccountUsageRefreshReason.Manual))
         assertEquals(0L, store.refreshCooldownRemainingMillis(key()))
 
@@ -240,7 +252,7 @@ class RuntimeAccountUsageTest {
         val fresh = assertIs<RuntimeAccountUsageRefreshLoad.Done>(store.refresh(key(), RuntimeAccountUsageRefreshReason.Manual))
         assertEquals(RuntimeAccountUsageRefreshState.Fresh, fresh.refresh.state)
         assertEquals(RUNTIME_ACCOUNT_USAGE_REFRESH_COOLDOWN_MILLIS, store.refreshCooldownRemainingMillis(key()))
-        assertEquals(5, api.calls.size)
+        assertEquals(6, api.calls.size)
     }
 
     @Test

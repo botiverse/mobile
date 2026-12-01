@@ -443,6 +443,9 @@ sealed interface HomeConversationRow {
     /** Connected servers of a joint channel (`jointServers[]`, slock #15809) with each server's logo. */
     val jointServers: List<MemberServerRef>
         get() = emptyList()
+    /** Server ids from `jointServers[]` whose `status == "active"` (slock #17716 peer-view card carrier check). */
+    val activeJointServerIds: Set<String>
+        get() = emptySet()
     val jointBillingLocked: Boolean?
     val jointOverLimitGraceEndsAt: String?
     val externalFreezeAt: String?
@@ -517,6 +520,7 @@ data class HomeChannelRow(
     override val jointPeerServerSlug: String? = null,
     override val jointPeerStatus: String? = null,
     override val jointServers: List<MemberServerRef> = emptyList(),
+    override val activeJointServerIds: Set<String> = emptySet(),
     override val jointBillingLocked: Boolean? = null,
     override val jointOverLimitGraceEndsAt: String? = null,
     override val externalFreezeAt: String? = null,
@@ -618,6 +622,7 @@ fun HomeConversationRow.toConversationSummary(): ConversationSummary =
         jointPeerServerSlug = jointPeerServerSlug,
         jointPeerStatus = jointPeerStatus,
         jointServers = jointServers,
+        activeJointServerIds = activeJointServerIds,
         jointBillingLocked = jointBillingLocked,
         jointOverLimitGraceEndsAt = jointOverLimitGraceEndsAt,
         externalFreezeAt = externalFreezeAt,
@@ -667,6 +672,7 @@ fun ConversationSummary.toHomeChannelRow(): HomeChannelRow =
         jointPeerServerSlug = jointPeerServerSlug,
         jointPeerStatus = jointPeerStatus,
         jointServers = jointServers,
+        activeJointServerIds = activeJointServerIds,
         jointBillingLocked = jointBillingLocked,
         jointOverLimitGraceEndsAt = jointOverLimitGraceEndsAt,
         externalFreezeAt = externalFreezeAt,

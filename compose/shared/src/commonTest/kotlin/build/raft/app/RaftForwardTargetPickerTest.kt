@@ -9,6 +9,7 @@ import build.raft.app.thread.RaftForwardPickerRequestIdentity
 import build.raft.app.thread.RaftForwardPickerSessionKey
 import build.raft.app.thread.RaftForwardPickerStep
 import build.raft.app.thread.accepts
+import build.raft.app.thread.afterForwardPicksDropped
 import build.raft.app.thread.reduce
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -17,6 +18,31 @@ import kotlin.test.assertTrue
 
 class RaftForwardTargetPickerTest {
     private val session = RaftForwardPickerSessionKey("thread-1", "server-1", 7)
+
+    @Test
+    fun droppedPicksReturnToAnInteractiveTargetListWithTheQueryKept() {
+        val opened = RaftForwardPickerFlowState().reduce(RaftForwardPickerFlowEvent.Open("thread-1", "server-1"))
+        val queried =
+            opened.reduce(RaftForwardPickerFlowEvent.LoadSucceeded(opened.requestGeneration))
+                .reduce(RaftForwardPickerFlowEvent.QueryChanged("wu"))
+        val loaded = queried.reduce(RaftForwardPickerFlowEvent.LoadSucceeded(queried.requestGeneration))
+        val note =
+            loaded.reduce(RaftForwardPickerFlowEvent.TargetSelected("target-a", loaded.requestGeneration))
+                .reduce(RaftForwardPickerFlowEvent.Continue)
+        assertEquals(RaftForwardPickerStep.Note, note.step)
+
+        val dropped = note.afterForwardPicksDropped()
+
+        assertEquals(RaftForwardPickerStep.Targets, dropped.step)
+        assertEquals(emptySet(), dropped.selectedKeys)
+        assertEquals(null, dropped.selectedKey)
+        assertEquals("wu", dropped.query)
+        assertEquals(note.sessionKey, dropped.sessionKey)
+        assertTrue(dropped.rowsInteractive)
+        val repicked =
+            dropped.reduce(RaftForwardPickerFlowEvent.TargetSelected("target-a", dropped.requestGeneration))
+        assertEquals(setOf("target-a"), repicked.selectedKeys)
+    }
 
     @Test
     fun productionFlowAdmitsRequestsSynchronouslyAndRestoresNoteSelection() {

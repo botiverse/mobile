@@ -552,6 +552,39 @@ class RealtimeEventMapperTest {
     }
 
     @Test
+    fun threadUpdatedLatestReplyCarriesItsAttachmentCount() {
+        // botiverse/slock #17700: `latestReply.attachmentCount`; an older server sends only `attachments`.
+        fun latestReply(fields: String) =
+            assertNotNull(
+                assertIs<ThreadUpdated>(
+                    RealtimeEventMapper().map(
+                        RealtimeSocketEvents.ThreadUpdated,
+                        """
+                        {
+                          "parentMessageId": "parent-1",
+                          "threadChannelId": "thread-1",
+                          "replyCount": 1,
+                          "latestReply": {
+                            "id": "reply-1",
+                            "seq": 3,
+                            "content": "[1 attachment]",
+                            "senderId": "u1",
+                            "senderType": "user",
+                            "senderName": "U",
+                            "createdAt": "2026-12-01T08:00:00Z"$fields
+                          }
+                        }
+                        """.trimIndent()
+                    )
+                ).latestReply
+            )
+        assertEquals(2, latestReply(""", "attachmentCount": 2""").attachmentCount)
+        assertEquals(1, latestReply(""", "attachments": [{"id": "a1"}]""").attachmentCount)
+        assertEquals(null, latestReply(""", "attachments": []""").attachmentCount)
+        assertEquals(null, latestReply("").attachmentCount)
+    }
+
+    @Test
     fun threadReplyUpdatedMapsTheEditedReplyAndItsParent() {
         // slock `emitExternalLinkedMessageUpdateToFrontend`: the enriched reply + `conversationContext`.
         val event =

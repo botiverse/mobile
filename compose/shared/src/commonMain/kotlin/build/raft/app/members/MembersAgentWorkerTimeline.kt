@@ -1,5 +1,6 @@
 package build.raft.app.members
 
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
 import build.raft.app.resources.*
 import build.raft.app.thread.RaftTimelineItem
 import build.raft.app.thread.icon
@@ -291,7 +292,7 @@ internal fun MembersAgentWorkerTimelineDetail(
             refreshing = timelineState.refreshing,
             onRefresh = onRefresh,
             modifier = Modifier.fillMaxWidth().weight(1f),
-            enabled = pullRefreshEnabled,
+            enabled = pullRefreshEnabled && rememberRaftRealtimePagePullToRefreshEnabled(),
         ) {
             when (timelineState.status) {
                 AgentWorkerTimelineLoadStatus.Unavailable -> {

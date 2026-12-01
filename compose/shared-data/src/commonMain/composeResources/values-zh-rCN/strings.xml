@@ -385,7 +385,8 @@
     <string name="settings_account_passkeys_delete">删除</string>
     <string name="settings_account_passkeys_delete_title">删除“%1$s”？</string>
     <string name="settings_account_passkeys_delete_confirm">删除通行密钥</string>
-    <string name="settings_account_passkeys_delete_warning">之后不能再用这个通行密钥登录或验证。它会留在你的密码管理器里，直到你在那边也删掉。你在其他浏览器上会退出登录。电脑和 raft CLI 保持连接。</string>
+    <string name="settings_account_passkeys_delete_warning">之后不能再用这个通行密钥登录或验证。它会留在你的密码管理器里，直到你在那边也删掉。用过这个通行密钥的其他登录会退出。如果设备丢了，勾选下面的选项，让其他所有浏览器和设备都退出登录。电脑和 raft CLI 保持连接。</string>
+    <string name="settings_account_passkeys_delete_sign_out_all">同时退出其他所有设备</string>
     <string name="settings_account_passkeys_last_factor">这是你唯一的通行密钥或验证器，两步验证开着时不能删。请先再加一个通行密钥，或%1$s。</string>
     <string name="settings_account_passkeys_last_factor_link">关闭两步验证</string>
     <string name="settings_account_passkeys_last_factor_plain">这是你唯一的通行密钥或验证器，两步验证开着时不能删。请先再加一个通行密钥，或关闭两步验证。</string>
@@ -774,6 +775,8 @@
     <string name="thread_inline_reply_count_many">%1$d 条回复</string>
     <string name="thread_inline_new_replies">%1$d 条新回复</string>
     <string name="thread_inline_draft">草稿</string>
+    <string name="thread_inline_reply_attachments_one">1 个附件</string>
+    <string name="thread_inline_reply_attachments_many">%1$d 个附件</string>
     <string name="thread_replies_badge_new_count">%1$d 条新回复</string>
     <string name="thread_state_no_messages">暂无消息</string>
     <string name="thread_state_no_messages_detail">当前对话还没有消息。</string>
@@ -1188,6 +1191,7 @@
     <string name="thread_action_card_reconfirm">重新确认</string>
     <string name="thread_action_card_reconfirm_failed">重新确认失败</string>
     <string name="thread_action_card_blocked_target_server">只有 %1$s 的成员可以使用这张卡片。</string>
+    <string name="thread_action_card_blocked_switch_to_target_server">切换到 %1$s 后即可使用这张卡片。</string>
     <string name="thread_action_card_blocked_source_workspace">这是历史操作卡片，只能在来源工作空间执行。</string>
     <string name="thread_action_card_blocked_need_migrate_agents">只有 %1$s 的创建者或有迁移 Agent 权限的人可以操作。</string>
     <string name="thread_action_card_prepared_request_waiting">等待 %1$s 确认。</string>
@@ -1272,6 +1276,7 @@
     <string name="apps_detail_privacy_group_channel">频道列表</string>
     <string name="apps_detail_privacy_group_computer">电脑列表</string>
     <string name="apps_detail_privacy_group_agent_reminder_write">Agent 提醒（它可以设置）</string>
+    <string name="apps_detail_privacy_group_server_admins">服务器的所有者和管理员是谁</string>
     <string name="apps_add_dialog_card_usage_all">使用范围：全部 Agent（%1$s 建议的）</string>
     <string name="apps_add_dialog_card_usage_selected">使用范围：选定的 Agent（先都不开）</string>
     <string name="apps_add_dialog_card_bot_later">@%1$s 添加后在详情里决定</string>
@@ -3196,7 +3201,7 @@
     <string name="settings_appearance_show_agent_model_description">在聊天里 Agent 名字旁显示它使用的模型。</string>
     <string name="settings_appearance_show_sender_description_title">显示成员描述</string>
     <string name="settings_appearance_show_sender_description_description">在聊天里成员和 Agent 名字旁显示他们的描述。</string>
-    <string name="settings_appearance_hide_empty_sidebar_sections_title">隐藏主页的空分区</string>
+    <string name="settings_appearance_hide_empty_sidebar_sections_title">隐藏空的侧栏分区</string>
     <string name="settings_appearance_hide_empty_sidebar_sections_description">当主页某个分区没有内容时（例如置顶、私信为空），整块隐藏不显示。</string>
     <string name="settings_appearance_server_theme_link_title">%1$s 的主题</string>
     <string name="settings_appearance_server_theme_link_description">每个服务器可以用不同的主题。</string>
@@ -3588,7 +3593,6 @@
     <string name="settings_computers_runtime_usage_reading">正在读取用量…</string>
     <string name="settings_computers_runtime_usage_read_failed">读不到用量。</string>
     <string name="settings_computers_runtime_usage_no_snapshot">暂无用量</string>
-    <string name="settings_computers_runtime_usage_antigravity_unavailable_by_terms">根据条款暂不支持查询。</string>
     <string name="settings_computers_runtime_usage_stale">已过时</string>
     <string name="settings_computers_runtime_usage_account_fallback">运行时账户</string>
     <string name="settings_computers_runtime_usage_parse_unavailable">无法显示用量</string>
@@ -3689,6 +3693,7 @@
     <string name="settings_computers_runtime_auth_sign_out_action">退出登录</string>
     <string name="settings_computers_runtime_auth_upgrade_required">升级这台 Computer 后即可在这里登录</string>
     <string name="settings_computers_runtime_auth_dsh_credentials">DeepSeek Harness 不在这里登录。它使用这台 Computer 上为它设置的 API 密钥：保存在 dsh 自己设置里的密钥（dsh 要求它的凭据文件只有所有者可读，权限 600），或这台 Computer 环境里、Agent 的「环境变量」里的 DEEPSEEK_API_KEY。已保存的密钥优先。</string>
+    <string name="settings_computers_runtime_auth_bottega_credentials">Bottega 不在这里登录。每个使用它的 Agent 都用自己运行时设置里配置的模型提供商和 API 密钥，而不是这台 Computer 上保存的。</string>
     <string name="settings_computers_runtime_auth_unavailable_not_installed">在这台 Computer 上安装这个运行时的命令行工具。Raft Computer 会在一小时内自动重新检测；想马上生效，就在那台电脑上重启 Raft Computer。</string>
     <string name="settings_computers_runtime_auth_unavailable_install_on">macOS 或 Linux：</string>
     <string name="settings_computers_runtime_auth_unavailable_version_unsupported">在这台 Computer 上更新这个运行时的命令行工具。Raft Computer 会在一小时内自动重新检测；想马上生效，就在那台电脑上重启 Raft Computer。</string>
@@ -4603,6 +4608,24 @@
     <string name="member_activity_overview_view_label">动态视图</string>
     <string name="member_activity_overview_view_overview">概览</string>
     <string name="member_activity_overview_view_raw">原始日志</string>
+    <string name="member_activity_overview_view_screen">屏幕</string>
+    <string name="agent_screen_none">还没有屏幕。智能体执行下一步后显示。</string>
+    <string name="agent_screen_captured_at">绘制于 %1$s</string>
+    <string name="agent_screen_summary_one">第 %1$s 步 · 提示 %2$s / %3$s tokens · %4$d 个窗口</string>
+    <string name="agent_screen_summary_other">第 %1$s 步 · 提示 %2$s / %3$s tokens · %4$d 个窗口</string>
+    <string name="agent_screen_meter">各窗口在提示里的占用</string>
+    <string name="agent_screen_segment">%1$s · 约 %2$s tokens</string>
+    <string name="agent_screen_free">还剩 %1$s tokens</string>
+    <string name="agent_screen_focused">焦点</string>
+    <string name="agent_screen_fresh">刚更新</string>
+    <string name="agent_screen_collapsed">收成一行</string>
+    <string name="agent_screen_off_screen">不在本步提示里</string>
+    <string name="agent_screen_cost">约 %1$s tok</string>
+    <string name="agent_screen_cut_one">⋮ 中间 %1$d 行未显示：屏幕超过 256 KB</string>
+    <string name="agent_screen_cut_other">⋮ 中间 %1$d 行未显示：屏幕超过 256 KB</string>
+    <string name="agent_screen_windows_left_out_one">另有 %1$d 个窗口未显示：只带前 %2$d 个</string>
+    <string name="agent_screen_windows_left_out_other">另有 %1$d 个窗口未显示：只带前 %2$d 个</string>
+    <string name="agent_screen_load_failed">无法加载屏幕，稍后会自动重试。</string>
     <string name="member_activity_overview_duration_seconds">%1$d 秒</string>
     <string name="member_activity_overview_duration_minutes">%1$d 分 %2$d 秒</string>
     <string name="member_activity_overview_duration_hours">%1$d 小时 %2$d 分</string>
@@ -5144,6 +5167,7 @@
     <string name="agent_migration_hosted_step_switch">切换到云端</string>
     <string name="agent_migration_hosted_step_complete">在云端运行</string>
     <string name="agent_migration_detail_migration_stopping_source">正在停止 %1$s 上的 Agent，以便打包工作区。</string>
+    <string name="agent_migration_detail_migration_copying_ahead">Agent 仍在 %1$s 上工作，工作区正在预先复制到 %2$s。之后 Agent 只需短暂停下，补传最后的变化。</string>
     <string name="agent_migration_detail_migration_waiting_for_agent_one">正在等待 %1$s 上的 Agent 完成当前工作（最多还需 %2$d 分钟），之后会停止 Agent 并打包工作区。停止 Agent 即可立即继续。</string>
     <string name="agent_migration_detail_migration_waiting_for_agent_other">正在等待 %1$s 上的 Agent 完成当前工作（最多还需 %2$d 分钟），之后会停止 Agent 并打包工作区。停止 Agent 即可立即继续。</string>
     <string name="agent_migration_detail_migration_packing">正在 %1$s 上打包工作区。工作区较大时最长可能需要 30 分钟。</string>
@@ -5380,6 +5404,7 @@
     <string name="thread_action_card_scope_group_channel">频道 · 只读</string>
     <string name="thread_action_card_scope_group_computer">计算机 · 只读</string>
     <string name="thread_action_card_scope_group_agent_reminder_write">Agent 提醒</string>
+    <string name="thread_action_card_scope_group_server_admins">所有者和管理员 · 只读</string>
     <string name="action_card_form_options_search">搜索</string>
     <string name="action_card_form_options_no_matches">没有与“%1$s”匹配的结果</string>
     <string name="action_card_form_channels_search">搜索频道</string>
@@ -5405,6 +5430,7 @@
     <string name="action_card_question_waiting_for_your_answer">%1$s 在等你回答</string>
     <string name="action_card_question_waiting_for_answer">等 %1$s 回答</string>
     <string name="action_card_question_answered_by">%1$s 回答了：%2$s</string>
+    <string name="action_card_question_answered_at">回答于 %1$s</string>
     <string name="action_card_question_someone">某人</string>
     <string name="action_card_question_expired_line">%1$s 在 %2$s 内没有回答，已告知 %3$s。</string>
     <string name="action_card_question_expired_line_anyone">%1$s 内无人回答，已告知 %2$s。</string>
@@ -7421,6 +7447,9 @@
     <string name="thread_voice_dictation_error_session_limit">这次语音输入到上限了，说过的话都在，点麦克风继续。</string>
     <string name="thread_voice_dictation_error_connection_lost">语音识别连接已断开，已识别的文字已保留，可以重试。</string>
     <string name="thread_voice_dictation_error_failed">语音输入未能启动，请重试。</string>
+    <string name="thread_voice_dictation_fallback_uploading">正在转写录音…</string>
+    <string name="thread_voice_dictation_fallback_failed">录音未能转写，已识别的文字已保留。</string>
+    <string name="thread_voice_dictation_fallback_retry">重试转写</string>
     <string name="thread_voice_dictation_feedback_prompt">刚才的语音识别准确吗？</string>
     <string name="thread_voice_dictation_feedback_good">好用</string>
     <string name="thread_voice_dictation_feedback_report">报告问题</string>
@@ -7794,12 +7823,14 @@
     <string name="agent_migration_batch_check_source_matches">在卡上写的计算机上</string>
     <string name="agent_migration_batch_check_source_online">当前计算机在线</string>
     <string name="agent_migration_batch_check_target_disk">目标磁盘空间足够</string>
+    <string name="agent_migration_batch_check_workers_running">运行中的 Worker</string>
     <string name="agent_migration_batch_check_target_online">目标计算机在线</string>
     <string name="agent_migration_batch_check_workspace_size">已知工作区大小</string>
     <string name="agent_migration_batch_check_line">%1$s · %2$s</string>
     <string name="agent_migration_batch_check_status_fail">失败</string>
     <string name="agent_migration_batch_check_status_pass">通过</string>
     <string name="agent_migration_batch_check_status_unknown">未知</string>
+    <string name="agent_migration_batch_check_status_warn">警告</string>
     <string name="agent_migration_batch_checked_at">检查于 %1$s</string>
     <string name="agent_migration_batch_confirming">正在确认…</string>
     <string name="agent_migration_batch_expired">这张卡已过期，不能再确认。请让 Agent 重新发一张。</string>
