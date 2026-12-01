@@ -7800,12 +7800,14 @@
     <string name="agent_migration_batch_check_source_matches">在卡上写的计算机上</string>
     <string name="agent_migration_batch_check_source_online">当前计算机在线</string>
     <string name="agent_migration_batch_check_target_disk">目标磁盘空间足够</string>
+    <string name="agent_migration_batch_check_workers_running">运行中的 Worker</string>
     <string name="agent_migration_batch_check_target_online">目标计算机在线</string>
     <string name="agent_migration_batch_check_workspace_size">已知工作区大小</string>
     <string name="agent_migration_batch_check_line">%1$s · %2$s</string>
     <string name="agent_migration_batch_check_status_fail">失败</string>
     <string name="agent_migration_batch_check_status_pass">通过</string>
     <string name="agent_migration_batch_check_status_unknown">未知</string>
+    <string name="agent_migration_batch_check_status_warn">警告</string>
     <string name="agent_migration_batch_checked_at">检查于 %1$s</string>
     <string name="agent_migration_batch_confirming">正在确认…</string>
     <string name="agent_migration_batch_expired">这张卡已过期，不能再确认。请让 Agent 重新发一张。</string>

@@ -166,6 +166,9 @@ internal object AgentMigrationSectionTestTags {
 
     /** Warning banner when a completed move's agent cannot respond on the target (slock #16567). */
     const val CannotRespondBanner = "agent-migration-cannot-respond-banner"
+
+    /** Warning banner naming running Workers in the Move dialog (slock #17536, web `agent-migration-running-workers`). */
+    const val RunningWorkersBanner = "agent-migration-running-workers"
 }
 
 /** The target option for the cloud; never a machine id (web `HOSTED_TARGET_CHOICE`). */
@@ -1141,6 +1144,11 @@ internal fun AgentMigrationStartDialog(
     LaunchedEffect(state.agentId, statusRefreshKey) {
         if (state.agentId != null) inputs.onIntent(AgentMigrationIntent.LoadTargetEligibility)
     }
+    LaunchedEffect(state.agentId, inputs.placesWithoutSource) {
+        if (state.agentId != null && !inputs.placesWithoutSource) {
+            inputs.onIntent(AgentMigrationIntent.LoadRunningWorkers)
+        }
+    }
 
     val resolvedPrefs =
         sortPreferences
@@ -1417,6 +1425,15 @@ internal fun ColumnScope.AgentMigrationStartForm(
                     color = colors.foreground
                 )
             }
+        }
+        val runningWorkersLine = state.runningWorkersLine?.takeIf { !inputs.placesWithoutSource && it.isNotBlank() }
+        if (runningWorkersLine != null) {
+            RaftBanner(
+                description = runningWorkersLine,
+                status = RaftBannerStatus.Warning,
+                size = RaftBannerSize.Sm,
+                modifier = Modifier.testTag(AgentMigrationSectionTestTags.RunningWorkersBanner),
+            )
         }
         state.startError?.let { error ->
             val targetName = targets.firstOrNull { it.id == (error.targetMachineId ?: selected) }?.name

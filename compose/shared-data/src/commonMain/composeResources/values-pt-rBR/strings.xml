@@ -7799,12 +7799,14 @@
     <string name="agent_migration_batch_check_source_matches">No computador indicado no cartão</string>
     <string name="agent_migration_batch_check_source_online">Computador atual online</string>
     <string name="agent_migration_batch_check_target_disk">Espaço no disco de destino</string>
+    <string name="agent_migration_batch_check_workers_running">Workers em execução</string>
     <string name="agent_migration_batch_check_target_online">Computador de destino online</string>
     <string name="agent_migration_batch_check_workspace_size">Tamanho do espaço de trabalho conhecido</string>
     <string name="agent_migration_batch_check_line">%1$s · %2$s</string>
     <string name="agent_migration_batch_check_status_fail">falhou</string>
     <string name="agent_migration_batch_check_status_pass">ok</string>
     <string name="agent_migration_batch_check_status_unknown">desconhecido</string>
+    <string name="agent_migration_batch_check_status_warn">aviso</string>
     <string name="agent_migration_batch_checked_at">Verificado: %1$s</string>
     <string name="agent_migration_batch_confirming">Confirmando…</string>
     <string name="agent_migration_batch_expired">Este cartão expirou, então não pode mais ser confirmado. Peça um novo ao agente.</string>

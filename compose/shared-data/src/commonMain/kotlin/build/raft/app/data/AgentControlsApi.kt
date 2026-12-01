@@ -459,6 +459,14 @@ private val agentControlsRequestJson = Json { explicitNulls = false }
             parse = { Unit }
         )
 
+    override suspend fun runningWorkers(agentId: MemberId): DataResult<AgentWorkersReadSnapshot?> =
+        when (val result = listWorkers(agentId, DataRequestPriority.Visible)) {
+            is DataResult.Content -> DataResult.Content(result.data)
+            is DataResult.Empty -> DataResult.Content(null)
+            is DataResult.Error -> result
+            is DataResult.NoPermission -> result
+        }
+
     /**
      * The server plan from `GET /billing/subscription` (web `serverStore.loadBilling`),
      * the Pro gate's advisory input. Owners/admins only; others get a 403 and no plan.

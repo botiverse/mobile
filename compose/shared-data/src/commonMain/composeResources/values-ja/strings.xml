@@ -7800,12 +7800,14 @@
     <string name="agent_migration_batch_check_source_matches">カードに書かれたコンピューター上にある</string>
     <string name="agent_migration_batch_check_source_online">現在のコンピューターがオンライン</string>
     <string name="agent_migration_batch_check_target_disk">移行先のディスクに空きがある</string>
+    <string name="agent_migration_batch_check_workers_running">実行中の Worker</string>
     <string name="agent_migration_batch_check_target_online">移行先のコンピューターがオンライン</string>
     <string name="agent_migration_batch_check_workspace_size">ワークスペースのサイズが判明</string>
     <string name="agent_migration_batch_check_line">%1$s · %2$s</string>
     <string name="agent_migration_batch_check_status_fail">不合格</string>
     <string name="agent_migration_batch_check_status_pass">合格</string>
     <string name="agent_migration_batch_check_status_unknown">不明</string>
+    <string name="agent_migration_batch_check_status_warn">注意</string>
     <string name="agent_migration_batch_checked_at">%1$s にチェック</string>
     <string name="agent_migration_batch_confirming">承認しています…</string>
     <string name="agent_migration_batch_expired">このカードは期限切れのため承認できません。エージェントに新しいカードを依頼してください。</string>

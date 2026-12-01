@@ -7799,12 +7799,14 @@
     <string name="agent_migration_batch_check_source_matches">在卡上寫的電腦上</string>
     <string name="agent_migration_batch_check_source_online">目前電腦在線</string>
     <string name="agent_migration_batch_check_target_disk">目標磁碟空間足夠</string>
+    <string name="agent_migration_batch_check_workers_running">執行中的 Worker</string>
     <string name="agent_migration_batch_check_target_online">目標電腦在線</string>
     <string name="agent_migration_batch_check_workspace_size">已知工作區大小</string>
     <string name="agent_migration_batch_check_line">%1$s · %2$s</string>
     <string name="agent_migration_batch_check_status_fail">未通過</string>
     <string name="agent_migration_batch_check_status_pass">通過</string>
     <string name="agent_migration_batch_check_status_unknown">未知</string>
+    <string name="agent_migration_batch_check_status_warn">警告</string>
     <string name="agent_migration_batch_checked_at">檢查於 %1$s</string>
     <string name="agent_migration_batch_confirming">正在確認…</string>
     <string name="agent_migration_batch_expired">這張卡已過期，無法再確認。請讓 Agent 重新發一張。</string>
