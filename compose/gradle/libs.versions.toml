@@ -38,7 +38,7 @@ recyclerview = "1.4.0"
 okhttpTransport = "5.5.1"
 # Ktor client for app HTTP (OkHttp on Android, Darwin on iOS). 3.6.0 is built against kotlinx-coroutines
 # 1.11.0, the app's version: Ktor 2.3.7 called coroutines internals 1.11 removed (Hands ae47bba1).
-ktor = "3.6.1"
+ktor = "3.6.2"
 gson = "2.15.0"
 # org.json for androidApp JVM unit tests (android.jar has stubs only); the version socket.io-client brought.
 orgJson = "20090211"
