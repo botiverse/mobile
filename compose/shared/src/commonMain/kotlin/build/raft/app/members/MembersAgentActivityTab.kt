@@ -23,6 +23,7 @@ import build.raft.app.data.AgentActivityEntry
 import build.raft.app.data.agentActivitySubagentRowPresence
 import build.raft.app.data.groupAgentActivitySubagents
 import build.raft.app.data.AgentActivityOverviewIntent
+import build.raft.app.data.AgentScreenIntent
 import build.raft.app.data.AgentWorkerTimelineIntent
 import build.raft.app.data.AgentWorkerTimelineState
 import build.raft.app.data.AgentWorkersIntent
@@ -110,6 +111,8 @@ internal fun MembersAgentActivityTab(
     subagentStop: MembersAgentSubagentStop? = null,
     /** Worker v1 (`worker_v1` on for a Computer agent): renames the segment to Workers and lists live Workers first. */
     workers: MembersAgentWorkersBinding? = null,
+    /** Bottega Screen view (`agent_runtime_oar_bottega` on for a Bottega agent): adds Screen view beside Raw log. */
+    screen: MembersAgentScreenBinding? = null,
     /** Bottom system/tab-bar safe area so jump pills and scroll lists clear Android 3-button nav & iOS home indicator. */
     bottomSafeArea: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
@@ -120,10 +123,14 @@ internal fun MembersAgentActivityTab(
     val fallbackTimelineState = remember { MutableStateFlow(AgentWorkerTimelineState()) }
     val workerTimelineState by (workers?.timelineState ?: fallbackTimelineState).collectAsState()
     var chosenActivityView by remember(detail?.agentId) { mutableStateOf(MembersAgentActivityView.Overview) }
-    // Without the Overview (its flag off or unresolved) the Overview choice reads as the raw log.
+    // Without the Overview (its flag off or unresolved) the Overview choice reads as the raw log;
+    // without the Screen binding, a prior Screen choice falls back to Raw too.
     val activityView =
-        if (overview == null && chosenActivityView == MembersAgentActivityView.Overview) MembersAgentActivityView.Raw
-        else chosenActivityView
+        when {
+            overview == null && chosenActivityView == MembersAgentActivityView.Overview -> MembersAgentActivityView.Raw
+            screen == null && chosenActivityView == MembersAgentActivityView.Screen -> MembersAgentActivityView.Raw
+            else -> chosenActivityView
+        }
     // The log oldest first, as the raw view shows it; the Sub-agents view folds it (web groupSubagents).
     val activityLog =
         remember(detail?.agentId, detail?.activity) {
@@ -194,6 +201,15 @@ internal fun MembersAgentActivityTab(
             workers?.onIntent(AgentWorkersIntent.SetPanelOpen(false))
         }
     }
+    val screenViewOpen = screen != null && activityView == MembersAgentActivityView.Screen
+    LaunchedEffect(screen, screenViewOpen) {
+        screen?.onIntent(AgentScreenIntent.SetViewOpen(screenViewOpen))
+    }
+    DisposableEffect(screen) {
+        onDispose {
+            screen?.onIntent(AgentScreenIntent.SetViewOpen(false))
+        }
+    }
     val changeView: (MembersAgentActivityView) -> Unit = { next ->
         chosenActivityView = next
         openSubagentKey = null
@@ -212,6 +228,7 @@ internal fun MembersAgentActivityTab(
         listOfNotNull(
             MembersAgentActivityView.Overview.takeIf { overview != null },
             MembersAgentActivityView.Raw,
+            MembersAgentActivityView.Screen.takeIf { screen != null },
             MembersAgentActivityView.Subagents.takeIf { showSubagents },
         )
     val activityViewIndex = activityViews.indexOf(activityView).coerceAtLeast(0)
@@ -229,7 +246,7 @@ internal fun MembersAgentActivityTab(
             .background(RaftTheme.colors.layerCanvas)
             .raftSafeAreaHorizontalPadding(),
         header = {
-            if (overview != null || showSubagents) {
+            if (overview != null || screen != null || showSubagents) {
                 // Web AgentActivityLog's view toolbar (stdrc 2026-11-04/05): no bar of its own, so no
                 // divider under it. By touch at least the header height with 12dp above and below
                 // (`min-h-(--header-height) py-3`); with a mouse on a desktop part of the content, the
@@ -256,6 +273,7 @@ internal fun MembersAgentActivityTab(
                             view = activityView,
                             onViewChange = changeView,
                             showOverview = overview != null,
+                            showScreen = screen != null,
                             subagentCount =
                                 if (showSubagents) {
                                     if (workersEnabled) subagents.size + workersState.workers.size else subagents.size
@@ -324,6 +342,16 @@ internal fun MembersAgentActivityTab(
                             onOpenMessage = { channelId, messageId -> onOpenMessage(channelId, messageId.value) },
                             bottomSafeArea = bottomSafeArea,
                             modifier = Modifier.fillMaxWidth().weight(1f)
+                        )
+                    }
+                MembersAgentActivityView.Screen ->
+                    if (screen != null) {
+                        MembersAgentScreenView(
+                            agentId = detail?.agentId,
+                            binding = screen,
+                            timeContext = timeContext,
+                            bottomSafeArea = bottomSafeArea,
+                            modifier = Modifier.fillMaxWidth().weight(1f),
                         )
                     }
                 MembersAgentActivityView.Subagents -> {

@@ -93,13 +93,13 @@ internal const val AppShellPhoneMaxPlaceTabs: Int = 4
 internal const val AppShellPhoneAndroidMaxPlaceTabs: Int = 5
 
 /**
- * Temporary client-side transition switch for Android's 5th place tab (`#proj-mobile:#464`, Kirby v12).
+ * Client-side transition switch for Android's 5th place tab (`#proj-mobile:#464`, Kirby v12).
  *
- * Staging and local development hosts auto-enable on Android while production stays capped at 4
- * places so Android never writes `mobileBarCount = 5` to a pre-`botiverse/slock#17482` prod server.
- * Flip to `true` (or delete this transition gate) once `#17482` ships to production.
+ * The server dependency `botiverse/slock#17482` (server keeps phone `mobileBarCount` up to 5) shipped
+ * in production 1.46.0 on 2026-12-01, so this is now `true` and Android enables the 5th place tab on
+ * every host. The gate can be deleted in a later cleanup.
  */
-internal const val APP_SHELL_ANDROID_FIVE_PLACE_TAB_BAR_PROD_ENABLED: Boolean = false
+internal const val APP_SHELL_ANDROID_FIVE_PLACE_TAB_BAR_PROD_ENABLED: Boolean = true
 
 /**
  * Whether the 5th editable place tab (6 total bottom-bar slots including Server) is enabled on this

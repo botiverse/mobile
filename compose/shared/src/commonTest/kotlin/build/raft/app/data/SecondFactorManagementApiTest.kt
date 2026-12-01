@@ -198,13 +198,15 @@ class SecondFactorManagementApiTest {
         assertIs<SecondFactorManagementResult.Success<Boolean>>(ds.confirmTotp("123456"))
         assertIs<SecondFactorManagementResult.Success<AccountPasskeySummary>>(ds.renamePasskey("pk/1", "Work Mac"))
         assertIs<SecondFactorManagementResult.Success<Unit>>(ds.removePasskey("pk/1", SecondFactorStepUpAnswer.AuthenticatorCode("654321")))
+        assertIs<SecondFactorManagementResult.Success<Unit>>(ds.removePasskey("pk-2", answer = null, signOutAll = true))
 
         assertEquals(
             listOf(
                 RecordedCall("POST", "auth/second-factor/reauth/password", """{"password":"s3cret"}"""),
                 RecordedCall("POST", "auth/second-factor/totp/confirm", """{"code":"123456"}"""),
                 RecordedCall("PATCH", "auth/second-factor/passkeys/pk%2F1", """{"name":"Work Mac"}"""),
-                RecordedCall("DELETE", "auth/second-factor/passkeys/pk%2F1", """{"code":"654321"}"""),
+                RecordedCall("DELETE", "auth/second-factor/passkeys/pk%2F1", """{"code":"654321","signOutAll":false}"""),
+                RecordedCall("DELETE", "auth/second-factor/passkeys/pk-2", """{"signOutAll":true}"""),
             ),
             calls,
         )

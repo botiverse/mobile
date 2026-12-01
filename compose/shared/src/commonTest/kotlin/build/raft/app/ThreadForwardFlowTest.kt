@@ -32,6 +32,7 @@ import build.raft.app.thread.executeThreadForwardBatch
 import build.raft.app.thread.forwardRequestIdAfterSelectionChange
 import build.raft.app.thread.forwardSuccessConversationIdentity
 import build.raft.app.thread.forwardSuccessDisplayTitle
+import build.raft.app.thread.threadForwardFailureDropsPicks
 import build.raft.app.thread.threadForwardPickerTargets
 import build.raft.app.thread.toThreadForwardDestinationReceipt
 import kotlin.test.Test
@@ -203,6 +204,35 @@ class ThreadForwardFlowTest {
         assertEquals("forward_directory_refreshed", outcome.failureCode)
         assertEquals(0, repository.resolveCalls)
         assertEquals(emptyList(), repository.batchRequests)
+    }
+
+    // Hands f3076a8c: a stale receipt failed the gate on every Send. The failure now drops the
+    // picks, so the next tap's receipt (minted at the current generation) goes out.
+    @Test
+    fun staleReceiptFailureDropsPicksAndAFreshTapForwards() = runBlocking {
+        val selected = target("selected", ForwardMessageTargetKind.RecentChannel, ChannelId("channel-selected"))
+        val repository = RecordingForwardRepository()
+        suspend fun send(receipt: ThreadForwardDestinationReceipt) =
+            executeThreadForwardBatch(
+                repository = repository,
+                liveSourceServerId = sourceServerId,
+                sourceChannelId = ChannelId("source"),
+                receipts = listOf(receipt),
+                currentDirectoryGeneration = 5,
+                messageIds = listOf("message-1"),
+                mode = ForwardMessageSendMode.Merged,
+                note = "",
+                requestId = "11111111-2222-4333-8444-555555555555"
+            )
+
+        val stale = send(selected.receiptAt(generation = 4))
+        assertEquals("forward_directory_refreshed", stale.failureCode)
+        assertEquals(true, threadForwardFailureDropsPicks(stale.failureCode))
+        assertEquals(emptyList(), repository.batchRequests)
+
+        val fresh = send(selected.receiptAt(generation = 5))
+        assertEquals(null, fresh.failureCode)
+        assertEquals(listOf(ChannelId("channel-selected")), repository.batchRequests.single().destinations.map { it.channelId })
     }
 
     @Test

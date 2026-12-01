@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.text.style.TextOverflow
 import build.raft.app.resources.*
@@ -1848,7 +1849,7 @@ internal fun ThreadMembersPageContent(
             refreshing = refreshing,
             onRefresh = onRefresh,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            enabled = !membersLoading,
+            enabled = !membersLoading && rememberRaftRealtimePagePullToRefreshEnabled(),
             pullState = rosterPullState,
         ) {
         val visibleInvites = externalInvites?.visibleInvites(rosterQuery.text).orEmpty()

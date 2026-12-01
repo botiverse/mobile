@@ -32,6 +32,7 @@ import build.raft.app.data.featureFlagClientOs
 import build.raft.app.data.isAgentMigrateAction
 import build.raft.app.data.isInviteExternalAction
 import build.raft.app.data.raftAppActionCardCapabilities
+import build.raft.app.model.ConversationKind
 import build.raft.app.model.ServerId
 import build.raft.app.settings.currentServerSummary
 import build.raft.app.settings.openRaftOwnWebPage
@@ -85,6 +86,7 @@ internal fun rememberThreadRouteActionCards(
     currentServerId: String?,
     threadServerMembersEntry: SharedServerMembersEntry,
     feedbackCardEntryEnabled: Boolean,
+    taskParentChannelId: String? = null,
 ): ThreadRouteActionCards {
     // A card execute refused for a fresh second step (two-step verification on; approver-class
     // cards: Approve Login, Install App, and their spec-card forms): "Verify it's you", then the
@@ -247,10 +249,22 @@ internal fun rememberThreadRouteActionCards(
             sid?.let { id -> currentSession?.servers?.firstOrNull { it.id == id }?.role }
                 ?: currentSession?.currentServerSummary()?.role
         }
+    val isTaskConversation = renderedThread.isTaskConversationSurface()
     val carrierChannelId =
-        renderedThread.parentChannelId?.takeIf { renderedThread.surfaceKind == RaftThreadSurfaceKind.ReplyThread && it.isNotBlank() }
-            ?: renderedThread.sourceThreadId?.takeIf { it.isNotBlank() }
-            ?: renderedThread.streamChannelId?.takeIf { it.isNotBlank() }
+        when {
+            renderedThread.surfaceKind == RaftThreadSurfaceKind.ReplyThread ->
+                renderedThread.parentChannelId?.takeIf { it.isNotBlank() }
+                    ?: renderedThread.sourceThreadId?.takeIf { it.isNotBlank() }
+                    ?: renderedThread.streamChannelId?.takeIf { it.isNotBlank() }
+            isTaskConversation ->
+                taskParentChannelId?.takeIf { it.isNotBlank() }
+                    ?: renderedThread.parentChannelId?.takeIf { it.isNotBlank() }
+                    ?: renderedThread.sourceThreadId?.takeIf { it.isNotBlank() }
+                    ?: renderedThread.streamChannelId?.takeIf { it.isNotBlank() }
+            else ->
+                renderedThread.sourceThreadId?.takeIf { it.isNotBlank() }
+                    ?: renderedThread.streamChannelId?.takeIf { it.isNotBlank() }
+        }
     val carrierIsLounge =
         remember(sharedHomeState.content, currentServerId, carrierChannelId) {
             val id = carrierChannelId ?: return@remember false
@@ -263,12 +277,27 @@ internal fun rememberThreadRouteActionCards(
             (renderedThread.surfaceKind == RaftThreadSurfaceKind.ReplyThread &&
                 (renderedThread.parentSurfaceKind == RaftThreadSurfaceKind.DirectMessage ||
                     renderedThread.parentChannelKind?.trim()?.lowercase() == "dm"))
+    val carrierChannel =
+        remember(sharedHomeState.content, carrierChannelId) {
+            val id = carrierChannelId ?: return@remember null
+            val snapshot = (sharedHomeState.content as? SharedHomeContentState.Content)?.baseSnapshot ?: return@remember null
+            snapshot.channels.firstOrNull { it.channelId.value == id || it.threadId.value == id }
+        }
+    val carrierIsJoint =
+        carrierChannel?.let {
+            it.kind == ConversationKind.Joint || it.channelType?.trim()?.equals("joint", ignoreCase = true) == true
+        } == true
+    val carrierActiveJointServerIds = carrierChannel?.activeJointServerIds.orEmpty()
+    val carrierJointPeerServerId = carrierChannel?.jointPeerServerId?.value
+    val carrierJointPeerStatus = carrierChannel?.jointPeerStatus
+    val serverRolesById =
+        remember(currentSession?.servers) {
+            currentSession?.servers.orEmpty().associate { it.id.trim() to it.role }
+        }
     val carrierChannelName =
-        remember(sharedHomeState.content, renderedThread.surfaceKind, renderedThread.title, carrierChannelId) {
-            if (renderedThread.surfaceKind == RaftThreadSurfaceKind.ReplyThread) {
-                val id = carrierChannelId ?: return@remember null
-                val snapshot = (sharedHomeState.content as? SharedHomeContentState.Content)?.baseSnapshot
-                snapshot?.channels?.firstOrNull { it.channelId.value == id || it.threadId.value == id }?.name?.takeIf { it.isNotBlank() }
+        remember(carrierChannel, renderedThread.surfaceKind, isTaskConversation, renderedThread.title) {
+            if (renderedThread.surfaceKind == RaftThreadSurfaceKind.ReplyThread || isTaskConversation) {
+                carrierChannel?.name?.takeIf { it.isNotBlank() }
             } else {
                 renderedThread.title.takeIf { it.isNotBlank() }
             }
@@ -280,7 +309,18 @@ internal fun rememberThreadRouteActionCards(
     val latestCarrierIsLounge by rememberUpdatedState(carrierIsLounge)
     val latestServerMembers by rememberUpdatedState(threadServerMembersEntry.members)
     val evaluateCardAccess: (build.raft.app.data.ThreadActionCard) -> build.raft.app.data.ThreadActionCardBlockedReason? =
-        remember(currentServerId, currentSession?.user?.id, viewerServerRole, evaluateMigrateAgentAccess, evaluateInviteExternalAccess) {
+        remember(
+            currentServerId,
+            currentSession?.user?.id,
+            viewerServerRole,
+            serverRolesById,
+            carrierIsJoint,
+            carrierActiveJointServerIds,
+            carrierJointPeerServerId,
+            carrierJointPeerStatus,
+            evaluateMigrateAgentAccess,
+            evaluateInviteExternalAccess,
+        ) {
             { card ->
                 val migrateAccess = if (card.isAgentMigrateAction()) evaluateMigrateAgentAccess(card) else null
                 val inviteAccess = if (card.isInviteExternalAction()) evaluateInviteExternalAccess(card) else null
@@ -289,6 +329,8 @@ internal fun rememberThreadRouteActionCards(
                     addresseeId?.let { id ->
                         latestServerMembers.firstOrNull { it.id.value == id }?.displayName?.trim()?.takeIf { it.isNotEmpty() }
                     } ?: card.questionAddresseeHandle?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
+                val targetServerRole =
+                    card.sourceServerId?.trim()?.takeIf { it.isNotEmpty() }?.let { sid -> serverRolesById[sid] }
                 evaluateThreadActionCardAccess(
                     card = card,
                     viewerServerId = currentServerId,
@@ -304,6 +346,11 @@ internal fun rememberThreadRouteActionCards(
                     canFederateChannels = inviteAccess?.canInvite,
                     preparedRequestAddressedToViewer = card.preparedRequestAddressedToViewer(currentSession?.user?.id),
                     preparedRequestAddresseeName = addresseeName,
+                    targetServerRole = targetServerRole,
+                    carrierIsJoint = carrierIsJoint,
+                    carrierActiveJointServerIds = carrierActiveJointServerIds,
+                    carrierJointPeerServerId = carrierJointPeerServerId,
+                    carrierJointPeerStatus = carrierJointPeerStatus,
                 )
             }
         }

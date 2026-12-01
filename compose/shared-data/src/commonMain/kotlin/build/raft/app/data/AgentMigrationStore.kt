@@ -27,6 +27,10 @@ import kotlinx.coroutines.launch
     /** `GET /api/agents/:agentId/migration-targets` (slock #17633/#17635). Content(null) = 404 or unreadable body. */
     suspend fun migrationTargets(agentId: MemberId): DataResult<Map<String, AgentMigrationTargetEligibility>?> =
         DataResult.Content(null)
+
+    /** `GET /api/agents/:agentId/workers` (slock #17536): running Workers snapshot for the Move dialog warning. */
+    suspend fun runningWorkers(agentId: MemberId): DataResult<AgentWorkersReadSnapshot?> =
+        DataResult.Content(null)
 }
 
 /** A refused migration request: the server `code` (when sent), its text, and parsed preflight/disk details. */
@@ -75,6 +79,8 @@ import kotlinx.coroutines.launch
     val targetEligibilityLoaded: Boolean = false,
     /** Server-computed per-target eligibility map, or null when unsupported (404) / unavailable. */
     val targetEligibility: Map<String, AgentMigrationTargetEligibility>? = null,
+    /** One-line preflight warning naming running Workers for the Move dialog (slock #17536); never blocks. */
+    val runningWorkersLine: String? = null,
 )
 
 @RaftCoreInternalApi sealed interface AgentMigrationIntent {
@@ -88,6 +94,8 @@ import kotlinx.coroutines.launch
     data object Refresh : AgentMigrationIntent
     /** Read `GET /agents/:id/migration-targets` for the Move dialog's target picker. */
     data object LoadTargetEligibility : AgentMigrationIntent
+    /** Read `GET /agents/:id/workers` once when opening the Move dialog to warn about running Workers (slock #17536). */
+    data object LoadRunningWorkers : AgentMigrationIntent
     data class Start(
         val target: AgentMigrationTarget,
         val preflightOverride: Boolean = false,
@@ -127,8 +135,10 @@ import kotlinx.coroutines.launch
     private var readJob: Job? = null
     private var pollJob: Job? = null
     private var eligibilityJob: Job? = null
+    private var runningWorkersJob: Job? = null
     private var readGeneration = 0L
     private var eligibilityGeneration = 0L
+    private var runningWorkersGeneration = 0L
     private var watchedActiveRef: String? = null
     private var watchedHostedSwitchRef: String? = null
     private var watching = false
@@ -143,6 +153,7 @@ import kotlinx.coroutines.launch
             is AgentMigrationIntent.SetPageVisible -> setPageVisible(intent.visible)
             AgentMigrationIntent.Refresh -> refresh(DataRequestPriority.Visible)
             AgentMigrationIntent.LoadTargetEligibility -> loadTargetEligibility()
+            AgentMigrationIntent.LoadRunningWorkers -> loadRunningWorkers()
             is AgentMigrationIntent.Start -> start(intent.target, intent.preflightOverride, intent.leaveOut)
             AgentMigrationIntent.Cancel -> cancel()
             AgentMigrationIntent.ConfirmHosted -> confirmHosted()
@@ -196,12 +207,34 @@ import kotlinx.coroutines.launch
         pollHeldWhileHidden = false
         readGeneration += 1
         eligibilityGeneration += 1
+        runningWorkersGeneration += 1
         readJob?.cancel()
         pollJob?.cancel()
         eligibilityJob?.cancel()
+        runningWorkersJob?.cancel()
         readJob = null
         pollJob = null
         eligibilityJob = null
+        runningWorkersJob = null
+    }
+
+    private fun loadRunningWorkers() {
+        val agentId = mutableState.value.agentId ?: return
+        runningWorkersJob?.cancel()
+        runningWorkersGeneration += 1
+        val generation = runningWorkersGeneration
+        // Mirror web `useMigrationRunningWorkersLine`: start fresh on each dialog open so a
+        // subsequent failed read never keeps an earlier open's warning on screen.
+        update { it.copy(runningWorkersLine = null) }
+        runningWorkersJob =
+            scope.launch {
+                val result = guarded { dataSource.runningWorkers(agentId) }
+                if (generation != runningWorkersGeneration || mutableState.value.agentId != agentId) return@launch
+                if (result is DataResult.Content) {
+                    val line = migrationRunningWorkersLine(agentId.value, result.data)
+                    update { it.copy(runningWorkersLine = line) }
+                }
+            }
     }
 
     private fun loadTargetEligibility() {

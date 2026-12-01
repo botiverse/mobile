@@ -17,6 +17,64 @@ import build.raft.app.RaftCoreInternalApi
     )
 
 /**
+ * Card types a member of the target server may operate from a peer server's view of a joint
+ * channel (slock #17716 `PEER_VIEW_OPERABLE_ACTION_TYPES`). Only types routed through
+ * `/api/actions/:id/...` that need no viewed-server capability or dialogs (`question:ask`).
+ */
+@RaftCoreInternalApi val PEER_VIEW_OPERABLE_ACTION_TYPES: Set<String> =
+    setOf(
+        QuestionAskActionCardType,
+    )
+
+/**
+ * Whether the viewer could operate another server's card from a peer server's view, regardless of
+ * card type (slock #17716 `isPeerServerCarrierEligible`): a non-guest member of the card's target
+ * server, on a carrier that is a joint channel the target server is an active side of (not a
+ * history copy or pending side).
+ */
+@RaftCoreInternalApi fun isPeerServerCarrierEligible(
+    targetServerId: String?,
+    targetServerRole: String?,
+    carrierIsJoint: Boolean,
+    carrierActiveJointServerIds: Set<String>,
+    carrierJointPeerServerId: String? = null,
+    carrierJointPeerStatus: String? = null,
+): Boolean {
+    val cleanTargetId = targetServerId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val normalizedRole = targetServerRole?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+    if (normalizedRole == "guest") return false
+    if (!carrierIsJoint) return false
+    if (carrierActiveJointServerIds.any { it.trim().equals(cleanTargetId, ignoreCase = true) }) return true
+    val cleanPeerId = carrierJointPeerServerId?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanPeerStatus = carrierJointPeerStatus?.trim()?.lowercase()
+    return cleanPeerId != null && cleanPeerId.equals(cleanTargetId, ignoreCase = true) && cleanPeerStatus == "active"
+}
+
+/**
+ * Whether another server's card may be operated from this peer server's view (slock #17716
+ * `isActionCardOperableFromPeerServer`): [isPeerServerCarrierEligible] for a type in
+ * [PEER_VIEW_OPERABLE_ACTION_TYPES].
+ */
+@RaftCoreInternalApi fun isActionCardOperableFromPeerServer(
+    actionType: String,
+    targetServerId: String?,
+    targetServerRole: String?,
+    carrierIsJoint: Boolean,
+    carrierActiveJointServerIds: Set<String>,
+    carrierJointPeerServerId: String? = null,
+    carrierJointPeerStatus: String? = null,
+): Boolean =
+    actionType.trim().lowercase() in PEER_VIEW_OPERABLE_ACTION_TYPES &&
+        isPeerServerCarrierEligible(
+            targetServerId = targetServerId,
+            targetServerRole = targetServerRole,
+            carrierIsJoint = carrierIsJoint,
+            carrierActiveJointServerIds = carrierActiveJointServerIds,
+            carrierJointPeerServerId = carrierJointPeerServerId,
+            carrierJointPeerStatus = carrierJointPeerStatus,
+        )
+
+/**
  * True when the viewer is outside an action card's carrier channel and cannot run its actions
  * (slock `packages/web/src/components/actions/actionCardCarrierAccess.ts` `isOutsideActionCardCarrier`).
  * Owners, admins, DMs, and agent lounges are never blocked as outside the carrier.
@@ -38,6 +96,9 @@ import build.raft.app.RaftCoreInternalApi
  * `useActionCardAccess`). Evaluated in exact web priority order.
  */
 @RaftCoreInternalApi sealed interface ThreadActionCardBlockedReason {
+    /** Cross-server card operable on the target server (viewer is an eligible member on an active joint carrier), not from this peer view. */
+    data class SwitchToTargetServer(val serverName: String) : ThreadActionCardBlockedReason
+
     /** Cross-server card with a known target server name. */
     data class TargetServer(val serverName: String) : ThreadActionCardBlockedReason
 
@@ -97,24 +158,42 @@ import build.raft.app.RaftCoreInternalApi
     canFederateChannels: Boolean?,
     preparedRequestAddressedToViewer: Boolean,
     preparedRequestAddresseeName: String?,
+    targetServerRole: String? = null,
+    carrierIsJoint: Boolean = false,
+    carrierActiveJointServerIds: Set<String> = emptySet(),
+    carrierJointPeerServerId: String? = null,
+    carrierJointPeerStatus: String? = null,
 ): ThreadActionCardBlockedReason? {
     val cleanViewerServerId = viewerServerId?.trim()?.takeIf { it.isNotEmpty() }
     val cleanSourceServerId = card.sourceServerId?.trim()?.takeIf { it.isNotEmpty() }
-    // 1. Cross-server history copy.
-    if (cleanSourceServerId != null && cleanViewerServerId != null && cleanSourceServerId != cleanViewerServerId) {
+    val sourceReadOnly = cleanSourceServerId != null && cleanViewerServerId != null && cleanSourceServerId != cleanViewerServerId
+    val normalizedType = card.type.trim().lowercase()
+    val peerCarrierEligible =
+        sourceReadOnly &&
+            isPeerServerCarrierEligible(
+                targetServerId = cleanSourceServerId,
+                targetServerRole = targetServerRole,
+                carrierIsJoint = carrierIsJoint,
+                carrierActiveJointServerIds = carrierActiveJointServerIds,
+                carrierJointPeerServerId = carrierJointPeerServerId,
+                carrierJointPeerStatus = carrierJointPeerStatus,
+            )
+    val peerViewOperable = peerCarrierEligible && normalizedType in PEER_VIEW_OPERABLE_ACTION_TYPES
+    // 1. Cross-server card not operable from this peer view.
+    if (sourceReadOnly && !peerViewOperable) {
         val targetName = card.targetServerName?.trim()?.takeIf { it.isNotEmpty() }
-        return if (targetName != null) {
-            ThreadActionCardBlockedReason.TargetServer(targetName)
-        } else {
-            ThreadActionCardBlockedReason.SourceWorkspace
+        return when {
+            targetName != null && peerCarrierEligible -> ThreadActionCardBlockedReason.SwitchToTargetServer(targetName)
+            targetName != null -> ThreadActionCardBlockedReason.TargetServer(targetName)
+            else -> ThreadActionCardBlockedReason.SourceWorkspace
         }
     }
     // 2. Archived carrier channel.
     if (carrierArchived) {
         return ThreadActionCardBlockedReason.Archived
     }
-    val normalizedRole = viewerServerRole?.trim()?.lowercase()
-    val normalizedType = card.type.trim().lowercase()
+    val operatingRole = if (peerViewOperable) targetServerRole else viewerServerRole
+    val normalizedRole = operatingRole?.trim()?.lowercase()
     // 3. Guest cannot run authority-requiring cards or cards outside their joined channel.
     if (normalizedRole == "guest" && (!carrierJoined || normalizedType !in ACTION_CARD_TYPES_WITHOUT_AUTHORITY)) {
         return ThreadActionCardBlockedReason.Guest
@@ -129,12 +208,18 @@ import build.raft.app.RaftCoreInternalApi
     if (normalizedType == "agent:create" && normalizedRole != null && !isOwnerOrAdmin) {
         return ThreadActionCardBlockedReason.NeedCreateAgents
     }
-    // 6. `agent:migrate` requires creator / assistant owner / Migrate Agents capability.
-    if (card.isAgentMigrateAction() && canMigrateAgent == false) {
+    // 6. `agent:migrate` requires creator / assistant owner / Migrate Agents capability (never judged across servers).
+    if (card.isAgentMigrateAction() && (sourceReadOnly || canMigrateAgent == false)) {
         return ThreadActionCardBlockedReason.NeedMigrateAgents(migrateAgentName?.trim()?.takeIf { it.isNotEmpty() })
     }
     // 7. `channel:invite_external` requires owner/admin (Federate Channels capability).
-    if (card.isInviteExternalAction() && (canFederateChannels == false || (canFederateChannels == null && normalizedRole != null && !isOwnerOrAdmin))) {
+    val lacksFederateChannels =
+        if (peerViewOperable) {
+            normalizedRole != null && !isOwnerOrAdmin
+        } else {
+            canFederateChannels == false || (canFederateChannels == null && normalizedRole != null && !isOwnerOrAdmin)
+        }
+    if (card.isInviteExternalAction() && lacksFederateChannels) {
         return ThreadActionCardBlockedReason.NeedFederateChannels
     }
     // 8. `seats:add` requires owner (manage billing).

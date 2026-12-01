@@ -2023,8 +2023,8 @@ class RaftMobileRailPlacesTest {
 
     @Test
     fun androidFivePlaceTabBarClientSwitchGatesStagingAndLocalAndNeverEnablesOnIos() {
-        // Transition switch stays OFF on production until botiverse/slock#17482 ships to prod.
-        assertFalse(APP_SHELL_ANDROID_FIVE_PLACE_TAB_BAR_PROD_ENABLED)
+        // Transition switch is ON: botiverse/slock#17482 shipped to production in server 1.46.0.
+        assertTrue(APP_SHELL_ANDROID_FIVE_PLACE_TAB_BAR_PROD_ENABLED)
         assertEquals(5, AppShellPhoneAndroidMaxPlaceTabs)
 
         // Android + staging & local dev hosts auto-enable 5th place tab (6 total slots with Server).
@@ -2087,6 +2087,10 @@ class RaftMobileRailPlacesTest {
                 "Expected iOS 5-place bar always disabled for: $url",
             )
         }
+
+        // Default (prod switch ON): Android enables on a production host, iOS stays capped.
+        assertTrue(appShellAndroidFivePlaceTabBarEnabled(serverBaseUrl = "https://app.raft.build", isAndroid = true))
+        assertFalse(appShellAndroidFivePlaceTabBarEnabled(serverBaseUrl = "https://app.raft.build", isAndroid = false))
 
         // Platform cap resolution.
         assertEquals(5, appShellPhoneMaxPlaceTabs(isAndroid = true, allowAndroidFivePlaces = true))

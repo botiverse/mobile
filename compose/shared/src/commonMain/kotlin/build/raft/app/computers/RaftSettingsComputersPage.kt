@@ -1,5 +1,6 @@
 package build.raft.app
 
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
 import build.raft.app.data.raftSelectedServerIdFlow
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.app.resources.*
@@ -604,7 +605,7 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
         RaftStorePullToRefreshBox(
             refreshing = refreshing,
             onRefresh = ::refresh,
-            enabled = model !is RaftComputersListModel.Loading,
+            enabled = model !is RaftComputersListModel.Loading && rememberRaftRealtimePagePullToRefreshEnabled(),
             modifier = Modifier.fillMaxSize(),
         ) {
         // A usage line's card (web rack `UsageCardTrigger` → RuntimeUsageHoverCard): on a mouse's
@@ -1946,7 +1947,7 @@ private fun RaftComputerRackCells(
                 val column = own.usage.firstOrNull { it.provider == fleetColumn.provider }
                 Box(Modifier.width(cellWidth)) {
                     if (column != null && !usageLoads[column.provider].unsupportedRead) {
-                        val line = raftRackUsageLine(raftRackUsageCell(column, usageLoads[column.provider]), runtimeCatalog, row.canViewRuntimeUsage, onOpenUsage, row.id, nowMillis, raftRackLoginStep(row.runtimes, row.loginSteps, column.provider))
+                        val line = raftRackUsageLine(raftRackUsageCell(column, usageLoads[column.provider], canView = row.canViewRuntimeUsage), runtimeCatalog, row.canViewRuntimeUsage, onOpenUsage, row.id, nowMillis, raftRackLoginStep(row.runtimes, row.loginSteps, column.provider))
                         val card = line.usageCard
                         if (card != null) card { click -> RaftRackUsageCellContent(line, click = click) } else RaftRackUsageCellContent(line, click = line.onClick)
                     }
@@ -2148,7 +2149,7 @@ private fun RaftComputerRackMeters(
     val leadProvider = (sortKey as? ComputersRackSortKey.Remaining)?.provider
     val usage =
         columns.usage.filter { !usageLoads[it.provider].unsupportedRead }.map { column ->
-            val line = raftRackUsageLine(raftRackUsageCell(column, usageLoads[column.provider]), runtimeCatalog, row.canViewRuntimeUsage, onOpenUsage, row.id, nowMillis, raftRackLoginStep(row.runtimes, row.loginSteps, column.provider))
+            val line = raftRackUsageLine(raftRackUsageCell(column, usageLoads[column.provider], canView = row.canViewRuntimeUsage), runtimeCatalog, row.canViewRuntimeUsage, onOpenUsage, row.id, nowMillis, raftRackLoginStep(row.runtimes, row.loginSteps, column.provider))
             if (column.provider == leadProvider) line.emphasize() else line
         }
     val lead = usage.firstOrNull { it.emphasized }
@@ -2501,6 +2502,16 @@ private fun raftRackUsageLine(
                     pending = RaftRackLinePending(twoLines = pending.twoLines(machineId, cell.column.provider), animated = pending.animated),
                 )
             } else {
+                val semantics =
+                    if (!cell.attention && cell.manualCheck) {
+                        stringResource(
+                            Res.string.settings_computers_rack_usage_meter,
+                            name,
+                            stringResource(Res.string.settings_computers_runtime_usage_no_snapshot),
+                        )
+                    } else {
+                        stringResource(Res.string.settings_computers_rack_usage_unavailable, name)
+                    }
                 RaftRackLine(
                     label = label,
                     runtimeMark = runtimeId,
@@ -2508,7 +2519,7 @@ private fun raftRackUsageLine(
                     value = "—",
                     warn = false,
                     attention = cell.attention,
-                    semantics = stringResource(Res.string.settings_computers_rack_usage_unavailable, name),
+                    semantics = semantics,
                     onClick = onClick,
                     usageCard = usageCard,
                 )
@@ -3268,7 +3279,7 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
                     settingsViewModel.dispatch(SharedSettingsIntent.ScanComputerWorkspaces(target.machineId))
                 }
             },
-            enabled = model !is RaftComputerDetailModel.Loading,
+            enabled = model !is RaftComputerDetailModel.Loading && rememberRaftRealtimePagePullToRefreshEnabled(),
             modifier = Modifier.fillMaxSize(),
         ) {
         RaftComputersTheme {

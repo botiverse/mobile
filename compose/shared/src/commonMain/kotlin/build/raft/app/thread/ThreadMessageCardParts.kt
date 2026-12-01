@@ -967,53 +967,68 @@ internal fun ThreadMessageFooterMeta(
                 message.taskStatus.strictTaskStatusOrNull("thread_task_chip", diagnostics = {})?.raftTaskStatusPixelStyle(RaftAppThemeState.colors)
             // Backlog's chip is outlined (`line-hairline`, no tint).
             val statusOutline = selectedStatus.status.raftTaskStatusOutline(RaftAppThemeState.colors)
-            RaftAnchoredMetaChip(
-                label = labelParts?.first ?: untitledTaskLabel,
-                secondaryLabel = labelParts?.second,
-                iconName = if (statusPixel == null) selectedStatus.icon else null,
-                leadingContent = statusPixel?.let { pixel -> { RaftTaskStatusPixel(pixel) } },
-                // `gap-1.5` between the pixel and the number.
-                contentSpacing = 6.dp,
-                iconSize = selectedStatus.iconSize,
-                color = selectedStatus.status.threadTaskChipSoftFill(),
-                iconColorArgb = raftArgbHex(selectedStatus.status.threadTaskChipStrong()),
-                borderWidth = if (statusOutline != null) 1.dp else 0.dp,
-                borderColor = statusOutline,
-                minHeight = 22.dp,
-                horizontalPadding = 7.dp,
-                labelFontSize = 12.sp,
-                labelLineHeight = 16.sp,
-                // raft-ui TaskChip `max-w-full`: no fixed cap; it truncates only when it alone is
-                // wider than the footer (the FlowRow gives it at most the footer's width).
-                clickIdentity = taskClickIdentity,
-                anchorOwnerIdentity = threadMessageMenuOwnerIdentity(message.id),
-                onClick = taskChipClick
-            )
+            // #498: inline controls of the row; a near miss on the task chip is swallowed (its
+            // status menu needs the chip as its anchor), never the thread.
+            ThreadMessageInlineControl(role = "task_chip", enabled = taskChipClick != null) {
+                RaftAnchoredMetaChip(
+                    label = labelParts?.first ?: untitledTaskLabel,
+                    secondaryLabel = labelParts?.second,
+                    iconName = if (statusPixel == null) selectedStatus.icon else null,
+                    leadingContent = statusPixel?.let { pixel -> { RaftTaskStatusPixel(pixel) } },
+                    // `gap-1.5` between the pixel and the number.
+                    contentSpacing = 6.dp,
+                    iconSize = selectedStatus.iconSize,
+                    color = selectedStatus.status.threadTaskChipSoftFill(),
+                    iconColorArgb = raftArgbHex(selectedStatus.status.threadTaskChipStrong()),
+                    borderWidth = if (statusOutline != null) 1.dp else 0.dp,
+                    borderColor = statusOutline,
+                    minHeight = 22.dp,
+                    horizontalPadding = 7.dp,
+                    labelFontSize = 12.sp,
+                    labelLineHeight = 16.sp,
+                    // raft-ui TaskChip `max-w-full`: no fixed cap; it truncates only when it alone is
+                    // wider than the footer (the FlowRow gives it at most the footer's width).
+                    clickIdentity = taskClickIdentity,
+                    anchorOwnerIdentity = threadMessageMenuOwnerIdentity(message.id),
+                    onClick = taskChipClick
+                )
+            }
         }
         if (showSavedBadge) {
             // raft-ui MessageItemSavedIndicator (gap 23): `fill-muted`, an ink bookmark, muted label.
             // A tap removes the message from Saved, as on the web.
-            build.raft.designsystem.components.RaftMessageSavedIndicator(
-                label = stringResource(Res.string.thread_label_saved),
-                onClick = onToggleSave,
-                onClickLabel = stringResource(Res.string.thread_action_remove_from_saved),
-            )
+            ThreadMessageInlineControl(role = "saved_badge", onNearTap = onToggleSave, enabled = onToggleSave != null) {
+                build.raft.designsystem.components.RaftMessageSavedIndicator(
+                    label = stringResource(Res.string.thread_label_saved),
+                    onClick = onToggleSave,
+                    onClickLabel = stringResource(Res.string.thread_action_remove_from_saved),
+                )
+            }
         }
-        repliesBadge?.let { badge -> ThreadRepliesBadge(badge, onClick = onOpenReplies) }
+        repliesBadge?.let { badge ->
+            ThreadMessageInlineControl(role = "replies_badge", onNearTap = onOpenReplies, enabled = onOpenReplies != null) {
+                ThreadRepliesBadge(badge, onClick = onOpenReplies)
+            }
+        }
         if (hasReactions) {
             visibleReactions.forEach { reaction ->
                 key("reaction:${message.id}:${reaction.emoji}") {
-                    ThreadReactionChip(
-                        reaction = reaction,
-                        interactionIdentity = "thread_reaction:${message.id}:${reaction.emoji}",
-                        onClick = onToggleReaction?.let { callback -> { callback(reaction.emoji) } },
-                        showReactors = showReactionReactors
-                    )
+                    val onReactionClick = onToggleReaction?.let { callback -> { callback(reaction.emoji) } }
+                    ThreadMessageInlineControl(role = "reaction", onNearTap = onReactionClick, enabled = onReactionClick != null) {
+                        ThreadReactionChip(
+                            reaction = reaction,
+                            interactionIdentity = "thread_reaction:${message.id}:${reaction.emoji}",
+                            onClick = onReactionClick,
+                            showReactors = showReactionReactors
+                        )
+                    }
                 }
             }
         }
         if (showReactionAddChip) {
-            ThreadReactionAddChip(messageId = message.id, onClick = onShowQuickReactions ?: onShowActions)
+            ThreadMessageInlineControl(role = "reaction_add") {
+                ThreadReactionAddChip(messageId = message.id, onClick = onShowQuickReactions ?: onShowActions)
+            }
         }
     }
 }

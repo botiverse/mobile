@@ -32,8 +32,8 @@ import kotlinx.serialization.json.longOrNull
  * The cursor is opaque: echo it back, never parse or compare it.
  *
  * `inbox_row` capability (botiverse/slock #15312, `SyncInboxRowChange` / `SyncInboxReset` in
- * packages/shared/src/syncChanges.ts; asked for with `capabilities=inbox_row` only while the server
- * flag `sync_inbox_rows_v0` is on, [SYNC_CAPABILITY_INBOX_ROW]): `inbox_row` changes carry each changed
+ * packages/shared/src/syncChanges.ts; the app always asks for it with `capabilities=inbox_row` since
+ * `sync_inbox_rows_v0` was retired fully on, [SYNC_CAPABILITY_INBOX_ROW]): `inbox_row` changes carry each changed
  * Activity row as `GET /api/channels/inbox?ids=` answers it ([RaftSyncChange.InboxRowUpsert]) or its
  * removal ([RaftSyncChange.InboxRowDelete]); `inboxReset` asks for the inbox snapshot again while the
  * page's changes still apply; `retryAfterMs` asks for one more pull after that delay (a row is held

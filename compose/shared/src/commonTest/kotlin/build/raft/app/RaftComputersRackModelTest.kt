@@ -81,6 +81,38 @@ class RaftComputersRackModelTest {
     }
 
     @Test
+    fun antigravityUnavailableCellCarriesManualCheckOnlyWhenViewerCanViewAndSupported() {
+        val antigravity = RaftRackUsageColumn(RuntimeAccountUsageProvider.Antigravity, "antigravity")
+        val missing = RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Missing)
+        val unsupported = RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Unsupported)
+
+        assertEquals(
+            RaftRackUsageCell.Unavailable(antigravity, attention = false, manualCheck = true),
+            raftRackUsageCell(antigravity, missing, canView = true),
+        )
+        assertEquals(
+            RaftRackUsageCell.Unavailable(antigravity, attention = false, manualCheck = true),
+            raftRackUsageCell(antigravity, loaded(account()), canView = true),
+        )
+        assertEquals(
+            RaftRackUsageCell.Unavailable(antigravity, attention = false, manualCheck = false),
+            raftRackUsageCell(antigravity, missing, canView = false),
+        )
+        assertEquals(
+            RaftRackUsageCell.Unavailable(antigravity, attention = false, manualCheck = false),
+            raftRackUsageCell(antigravity, RuntimeAccountUsageLoad.Forbidden, canView = true),
+        )
+        assertEquals(
+            RaftRackUsageCell.Unavailable(antigravity, attention = false, manualCheck = false),
+            raftRackUsageCell(antigravity, unsupported, canView = true),
+        )
+        assertEquals(
+            RaftRackUsageCell.Unavailable(claude, attention = false, manualCheck = false),
+            raftRackUsageCell(claude, missing, canView = true),
+        )
+    }
+
+    @Test
     fun usedUpCellKnowsWhenItsAccountIsBack() {
         // Web #14058 usableAgainAt: with several windows at their limit, the latest reset.
         val cell =

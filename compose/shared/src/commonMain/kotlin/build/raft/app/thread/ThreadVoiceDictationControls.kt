@@ -53,6 +53,8 @@ import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftTraceIdNote
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.currentRaftEffectiveDateTimeContext
+import build.raft.app.data.KtorVoiceDictationCodecCapabilityProbe
+import build.raft.app.data.KtorVoiceDictationHttpUploader
 import build.raft.app.data.RaftClientTraceEvents
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.RaftShellStoreScope
@@ -66,6 +68,9 @@ import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.VOICE_DICTATION_FEEDBACK_AUTO_DISMISS_MS
 import build.raft.app.data.VOICE_DICTATION_FEEDBACK_THANKS_DISMISS_MS
 import build.raft.app.data.VoiceDictationButtonGesture
+import build.raft.app.data.VoiceDictationCodecCapabilityProbe
+import build.raft.app.data.VoiceDictationFallbackRetryState
+import build.raft.app.data.VoiceDictationHttpUploader
 import build.raft.app.data.VoiceDictationFeedbackRequest
 import build.raft.app.data.VoiceDictationFeedbackThrottle
 import build.raft.app.data.VoiceDictationGestureMode
@@ -103,6 +108,8 @@ import build.raft.app.traceId
 import build.raft.designsystem.components.RaftBanner
 import build.raft.designsystem.components.RaftBannerSize
 import build.raft.designsystem.components.RaftBannerStatus
+import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
@@ -129,6 +136,8 @@ internal const val ThreadVoiceDictationHaloTestTag: String = "composer-voice-dic
 internal const val ThreadVoiceDictationHoldPillTestTag: String = "composer-voice-dictation-hold-popover"
 internal const val ThreadVoiceDictationErrorTestTag: String = "composer-voice-dictation-error"
 internal const val ThreadVoiceDictationQuotaTestTag: String = "composer-voice-dictation-quota"
+internal const val ThreadVoiceDictationFallbackTestTag: String = "composer-voice-dictation-fallback"
+internal const val ThreadVoiceDictationFallbackRetryTestTag: String = "composer-voice-dictation-fallback-retry"
 
 /** Resting outer halo scale around the 28 dp active mic circle (32 dp outer, 2 dp flat ring). */
 private const val VOICE_DICTATION_HALO_SCALE_MIN: Float = 32f / 28f
@@ -261,10 +270,24 @@ internal fun voiceDictationErrorTraceId(error: VoiceDictationV2Error): String? =
         else -> null
     }
 
+/** Lazy process-scoped HttpClient shared by the dictation WebSocket and its `/health` codec probe. */
+private val sharedVoiceDictationHttpClient by lazy { createRaftRealtimeHttpClient() }
+
+/** Process-scoped `/health` reader for the Opus upload capability check (#wg-live:#39). */
+private val SharedVoiceDictationCodecCapabilityProbe: VoiceDictationCodecCapabilityProbe =
+    KtorVoiceDictationCodecCapabilityProbe(httpClientProvider = { sharedVoiceDictationHttpClient })
+
+/** No OkHttp connection-failure retry: the `mode: "http"` permit is single-use, so a POST is never re-sent. */
+private val sharedVoiceDictationUploadHttpClient by lazy { createRaftRealtimeHttpClient(retryOnConnectionFailure = false) }
+
+/** Process-scoped whole-utterance `POST /v1/dictate` uploader for the weak-network fallback (#wg-live:#42). */
+private val SharedVoiceDictationHttpUploader: VoiceDictationHttpUploader =
+    KtorVoiceDictationHttpUploader(httpClientProvider = { sharedVoiceDictationUploadHttpClient })
+
 /** Lazy process-scoped WebSocket connector so no HttpClient is allocated until dictation starts. */
 private object SharedVoiceDictationStreamConnector : VoiceDictationV2StreamConnector {
     private val delegate: VoiceDictationV2StreamClient by lazy {
-        VoiceDictationV2StreamClient(KtorRaftWebSocketConnector(createRaftRealtimeHttpClient()))
+        VoiceDictationV2StreamClient(KtorRaftWebSocketConnector(sharedVoiceDictationHttpClient))
     }
 
     override suspend fun connect(url: String, permit: String): VoiceDictationV2StreamConnection =
@@ -385,6 +408,8 @@ internal fun rememberComposerVoiceDictationHost(
     collectContactHints: () -> List<String>? = { null },
     onSessionTelemetry: ((serverId: String, summary: VoiceDictationSessionSummary) -> Unit)? = null,
     feedbackThrottle: VoiceDictationFeedbackThrottle? = null,
+    codecCapabilityProbe: VoiceDictationCodecCapabilityProbe? = SharedVoiceDictationCodecCapabilityProbe,
+    httpUploader: VoiceDictationHttpUploader? = SharedVoiceDictationHttpUploader,
 ): ThreadVoiceDictationHost {
     val flagRevision by key(serverFeatureFlags) { serverFeatureFlags.snapshotRevision.collectAsState() }
     val effectiveServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
@@ -432,7 +457,16 @@ internal fun rememberComposerVoiceDictationHost(
                 )
         }
     val controller =
-        remember(permitApi, streamConnector, dictationScope, audioRecorderProvider, feedbackApi, resolvedFeedbackThrottle) {
+        remember(
+            permitApi,
+            streamConnector,
+            dictationScope,
+            audioRecorderProvider,
+            feedbackApi,
+            resolvedFeedbackThrottle,
+            codecCapabilityProbe,
+            httpUploader,
+        ) {
             VoiceDictationV2Controller(
                 permitApi = permitApi,
                 streamConnector = streamConnector,
@@ -455,6 +489,8 @@ internal fun rememberComposerVoiceDictationHost(
                     currentOnSessionTelemetry?.invoke(targetServerId, summary)
                 },
                 feedbackThrottle = resolvedFeedbackThrottle,
+                codecCapabilityProbe = codecCapabilityProbe,
+                httpUploader = httpUploader,
             )
         }
     val lowQuotaDismissState = remember(controller) { ThreadVoiceDictationLowQuotaDismissState() }
@@ -638,6 +674,10 @@ internal fun ThreadVoiceDictationNoticeSlot(
         onDismissError = host.controller::clearError,
         onDismissLowQuota = { host.lowQuotaDismissState.dismiss(state, serverId = host.serverId) },
         modifier = modifier,
+        fallbackUploading = state.fallbackUploading,
+        fallbackRetry = state.fallbackRetry,
+        onRetryFallback = host.controller::retryFallbackTranscription,
+        onDismissFallback = host.controller::dismissFallbackRetry,
     )
 }
 
@@ -703,6 +743,10 @@ internal fun ThreadVoiceDictationNotice(
     onDismissLowQuota: () -> Unit,
     modifier: Modifier = Modifier,
     timeContext: RaftTimeContext? = null,
+    fallbackUploading: Boolean = false,
+    fallbackRetry: VoiceDictationFallbackRetryState? = null,
+    onRetryFallback: () -> Unit = {},
+    onDismissFallback: () -> Unit = {},
 ) {
     val effectiveTimeContext = currentRaftEffectiveDateTimeContext(timeContext)
     val dismissLabel = stringResource(Res.string.thread_voice_dictation_dismiss_notice)
@@ -731,6 +775,28 @@ internal fun ThreadVoiceDictationNotice(
         return
     }
 
+    // Weak-network whole-utterance upload (#wg-live:#42): a pending banner while it runs, then a
+    // "Retry transcription" entry for as long as the recording is retained (3 minutes, never extended).
+    if (fallbackUploading) {
+        RaftBanner(
+            description = stringResource(Res.string.thread_voice_dictation_fallback_uploading),
+            status = RaftBannerStatus.Info,
+            size = RaftBannerSize.Sm,
+            pending = true,
+            modifier = modifier.testTag(ThreadVoiceDictationFallbackTestTag),
+        )
+        return
+    }
+    if (fallbackRetry != null) {
+        ThreadVoiceDictationFallbackRetryBanner(
+            onRetry = onRetryFallback,
+            onDismiss = onDismissFallback,
+            dismissLabel = dismissLabel,
+            modifier = modifier,
+        )
+        return
+    }
+
     if (showLowQuota && quota != null) {
         val message = voiceDictationLowQuotaMessage(quota = quota, timeContext = effectiveTimeContext)
         RaftBanner(
@@ -744,6 +810,34 @@ internal fun ThreadVoiceDictationNotice(
             modifier = modifier.testTag(ThreadVoiceDictationQuotaTestTag),
         )
     }
+}
+
+/** The lightweight "Retry transcription" (重试转写) entry; it removes itself when the retained audio expires. */
+@Composable
+private fun ThreadVoiceDictationFallbackRetryBanner(
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+    dismissLabel: String,
+    modifier: Modifier = Modifier,
+) {
+    RaftBanner(
+        description = stringResource(Res.string.thread_voice_dictation_fallback_failed),
+        status = RaftBannerStatus.Warning,
+        size = RaftBannerSize.Sm,
+        showIcon = true,
+        action = {
+            RaftButton(
+                text = stringResource(Res.string.thread_voice_dictation_fallback_retry),
+                onClick = onRetry,
+                size = RaftButtonSize.Md,
+                variant = RaftButtonVariant.Default,
+                modifier = Modifier.testTag(ThreadVoiceDictationFallbackRetryTestTag),
+            )
+        },
+        onDismiss = onDismiss,
+        dismissLabel = dismissLabel,
+        modifier = modifier.testTag(ThreadVoiceDictationFallbackTestTag),
+    )
 }
 
 /**

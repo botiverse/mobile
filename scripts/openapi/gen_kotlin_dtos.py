@@ -64,6 +64,8 @@ ENUM_WIRE_VALUE = re.compile(r"^[a-z][a-z0-9]*([_-][a-z0-9]+)*$")
 REF_PREFIX = "#/components/schemas/"
 
 
+LENIENT_FIELD_TYPES = ("Long", "String", "Boolean", "Double", "List<String>")
+
 class Unsupported(Exception):
     """A construct the generator refuses to guess about."""
 
@@ -91,6 +93,7 @@ class Generator:
         self.wanted: list[str] = []
         self.operations: list[tuple[str, str, str, list[tuple[str, str]]]] = []
         self.lenient_objects: set[str] = set()
+        self.lenient_list_fields = False
 
     # ---- allow-list resolution
 
@@ -336,12 +339,15 @@ class Generator:
             kotlin_name = f"`{prop}`" if prop in KOTLIN_HARD_KEYWORDS else prop
             ref = self.property_type(prop_schema, prop_where)
             if lenient:
-                if ref.kotlin not in ("Long", "String", "Boolean", "Double"):
+                if ref.kotlin not in LENIENT_FIELD_TYPES:
                     fail(
                         prop_where,
-                        f"lenientObjects only supports scalar fields (Long/String/Boolean/Double), got {ref.kotlin}",
+                        "lenientObjects only supports scalar fields (Long/String/Boolean/Double) and List<String>, "
+                        f"got {ref.kotlin}",
                     )
                 lenient_field_types.append((prop, ref.kotlin))
+                if ref.kotlin == "List<String>":
+                    self.lenient_list_fields = True
             docs = []
             if ref.note:
                 docs.append(ref.note)
@@ -390,6 +396,14 @@ class Generator:
                 keys = ", ".join(json.dumps(p) for p in props)
                 lines.append(f"                        {keys} ->")
                 lines.append(f"                            if ({check}) put(key, value)")
+        list_props = by_type.get("List<String>")
+        if list_props:
+            # Non-arrays are dropped; inside an array, non-string entries are dropped.
+            keys = ", ".join(json.dumps(p) for p in list_props)
+            lines.append(f"                        {keys} ->")
+            lines.append("                            if (value is JsonArray) {")
+            lines.append("                                put(key, JsonArray(value.filter { it is JsonPrimitive && it.isString }))")
+            lines.append("                            }")
         lines += [
             "                        // Leave unknown keys untouched so caller's ignoreUnknownKeys governs them.",
             "                        else -> put(key, value)",
@@ -440,6 +454,8 @@ class Generator:
                 "kotlinx.serialization.encoding.Decoder",
                 "kotlinx.serialization.encoding.Encoder",
             ]
+        if self.lenient_list_fields:
+            imports.append("kotlinx.serialization.json.JsonArray")
         if self.lenient_objects:
             imports += [
                 "kotlinx.serialization.ExperimentalSerializationApi",

@@ -583,10 +583,14 @@ private fun ThreadMessagesListContent(
         }
     val renderPayload = timelineSlice
     val taskHeadRow = LocalTaskConversationHeadRow.current
-    // Web VirtualMessageTimeline sparseAnchor: task conversations start at the top when shorter than
-    // the viewport so there is no blank space above the head, while still opening at the newest
-    // message once the conversation overflows the viewport.
-    val sparseTopAnchored = taskHeadRow != null || renderPayload.taskConversationSurface
+    // Web VirtualMessageTimeline sparseAnchor: task conversations and reply threads start at the
+    // top when shorter than the viewport so there is no blank space above the head or the parent
+    // message, while still opening at the newest message once they overflow the viewport. Only the
+    // channel/DM timeline rests on the composer (web ChatPanel passes sparseAnchor="bottom"; the
+    // thread panel keeps the default "top"; #proj-mobile #498: a parent and one reply sat under a
+    // screen of blank space).
+    val sparseTopAnchored =
+        taskHeadRow != null || renderPayload.taskConversationSurface || renderPayload.replyThreadSurface
     val currentSparseTopAnchoredState = rememberUpdatedState(sparseTopAnchored)
     // Free plan: where the shown history starts, the history paywall replaces "Beginning of conversation".
     val listHiddenHistory = rememberThreadHiddenHistory(renderPayload.historyChannelId)

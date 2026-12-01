@@ -1,5 +1,6 @@
 package build.raft.app
 
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.raftSlot
 import build.raft.app.resources.*
@@ -1299,7 +1300,7 @@ private fun SharedTasksLoadedBodyContent(
                 RaftStorePullToRefreshBox(
                     refreshing = state.refreshing,
                     onRefresh = { onIntent(SharedTasksRouteIntent.Refresh) },
-                    enabled = !queryInitialLoading,
+                    enabled = !queryInitialLoading && rememberRaftRealtimePagePullToRefreshEnabled(),
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     pullState = tasksPullState,
                 ) {

@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -1169,6 +1170,10 @@ internal fun ActivityConversationListRow(
         rememberRaftStateOverlay(hoverSource, RaftHoverTier.Cell, selected = selected || menuOpen || pressed, highlighted = hoverPreview)
     // A mouse or trackpad over the row (never a finger: raftPointerHoverPosition drops touch).
     var pointerHovering by remember(item.key) { mutableStateOf(false) }
+    // raft-ui `InboxItemStatus` queries the row (`@container/inbox-item-row`, its content box): under
+    // [ActivityTaskStatusWordMinRowWidth] the waiting-on-you chip keeps only its pixel. Starts false
+    // so a row at an ordinary phone width or wider never recomposes for it.
+    var narrowRow by remember { mutableStateOf(false) }
     val doneButton =
         activityRowDoneButton(
             pointerInput = RaftTheme.pointerInput,
@@ -1243,6 +1248,10 @@ internal fun ActivityConversationListRow(
                 modifier =
                     Modifier
                         .fillMaxWidth()
+                        .onSizeChanged { size ->
+                            val contentWidth = with(density) { size.width.toDp() } - layout.contentPadX * 2
+                            narrowRow = activityTaskStatusPixelOnlyForRow(contentWidth)
+                        }
                         .activityRowGestures(openGestureKey, captureMenuAnchor, onOpen, onOpenMenu, onPressedChange = { pressed = it })
                         // One focusable button per row for screen readers: title, preview and marks read
                         // together, and the accessibility click opens the row like a tap.
@@ -1387,6 +1396,7 @@ internal fun ActivityConversationListRow(
                                 model = model,
                                 marksHeight = bodyLine,
                                 taskStatusPixelOnly = layout.twoLinePreview,
+                                taskWaitingPixelOnly = narrowRow,
                                 timeContext = timeContext,
                             )
                         },
@@ -1702,6 +1712,22 @@ private fun ActivityConversationTimeFallback(item: InboxItem, timeContext: RaftT
 internal const val ActivityTaskWaitingMarkTag = "activity-task-waiting-mark"
 
 /**
+ * The narrowest row (its content box, inside the row's start and end padding) whose waiting-on-you
+ * status still shows its words: web `TaskWaitingStatus` / raft-ui `InboxItemStatus`
+ * `@max-[320px]/inbox-item-row` (Tailwind v4: `width < 320px`).
+ */
+internal val ActivityTaskStatusWordMinRowWidth: Dp = 320.dp
+
+/** Whether a row whose content box is [contentWidth] wide shows its waiting-on-you status as the pixel only. */
+internal fun activityTaskStatusPixelOnlyForRow(contentWidth: Dp): Boolean = contentWidth < ActivityTaskStatusWordMinRowWidth
+
+/** Which form a waiting-on-you status takes on screen (tests read it through [ActivityTaskWaitingFormKey]). */
+internal enum class ActivityTaskWaitingForm { Words, Pixel }
+
+internal val ActivityTaskWaitingFormKey = SemanticsPropertyKey<ActivityTaskWaitingForm>("ActivityTaskWaitingForm")
+private var SemanticsPropertyReceiver.activityTaskWaitingForm by ActivityTaskWaitingFormKey
+
+/**
  * Pure detail formatting for a waiting-on-you Activity task row (web `taskWaitingDetail.ts`,
  * slock #16759): builds the tooltip string (`"{status} · {who}"` or `"{status} · {who} · {reason}"`).
  */
@@ -1725,9 +1751,10 @@ internal inline fun formatTaskWaitingDetail(
 
 /**
  * Waiting-on-you indicator on an Activity task row (web `TaskWaitingStatus.tsx`, slock #16759):
- * keeps the task's status color/dot and replaces the badge text with "Waiting on you" (on wide) or
- * preserves the compact 10dp pixel (on phone), with a tooltip explaining status, who/when, and
- * optional assignment reason.
+ * keeps the task's status color/dot and replaces the badge text with "Waiting on you", with a
+ * tooltip explaining status, who/when, and optional assignment reason. On phones too it keeps the
+ * words (web at 390px), though an ordinary task row there shows only the pixel: only a row narrower
+ * than [ActivityTaskStatusWordMinRowWidth] ([pixelOnly]) collapses it to the 10dp pixel.
  */
 @Composable
 private fun ActivityTaskWaitingStatus(
@@ -1766,6 +1793,7 @@ private fun ActivityTaskWaitingStatus(
                         .semantics {
                             contentDescription = accessibleName
                             role = Role.Image
+                            activityTaskWaitingForm = ActivityTaskWaitingForm.Pixel
                         },
                 contentAlignment = Alignment.Center,
             ) {
@@ -1779,7 +1807,10 @@ private fun ActivityTaskWaitingStatus(
                 modifier =
                     Modifier
                         .testTag(ActivityTaskWaitingMarkTag)
-                        .clearAndSetSemantics { contentDescription = accessibleName },
+                        .clearAndSetSemantics {
+                            contentDescription = accessibleName
+                            activityTaskWaitingForm = ActivityTaskWaitingForm.Words
+                        },
             )
         }
     }
@@ -1790,7 +1821,10 @@ private fun ActivityTaskWaitingStatus(
 private fun ActivityConversationMarks(
     model: ActivityConversationRowModel,
     marksHeight: Dp,
+    /** An ordinary task status as only its pixel (the phone's two-line preview). */
     taskStatusPixelOnly: Boolean = false,
+    /** A waiting-on-you status as only its pixel (a row under [ActivityTaskStatusWordMinRowWidth]). */
+    taskWaitingPixelOnly: Boolean = false,
     timeContext: RaftTimeContext? = null,
 ) {
     val colors = RaftTheme.colors
@@ -1811,7 +1845,7 @@ private fun ActivityConversationMarks(
                 ActivityTaskWaitingStatus(
                     status = status,
                     waiting = waiting,
-                    pixelOnly = taskStatusPixelOnly,
+                    pixelOnly = taskWaitingPixelOnly,
                     timeContext = timeContext,
                 )
             } else if (taskStatusPixelOnly) {

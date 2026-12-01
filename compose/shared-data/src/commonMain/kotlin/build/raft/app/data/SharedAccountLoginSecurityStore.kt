@@ -84,7 +84,7 @@ import kotlinx.coroutines.launch
 /** What an inline step-up dialog is verifying. */
 @RaftCoreInternalApi sealed interface LoginSecurityInlineStepUpTarget {
     data object AddPasskey : LoginSecurityInlineStepUpTarget
-    data class DeletePasskey(val passkey: AccountPasskeySummary) : LoginSecurityInlineStepUpTarget
+    data class DeletePasskey(val passkey: AccountPasskeySummary, val signOutAll: Boolean = false) : LoginSecurityInlineStepUpTarget
     data class SetupTotp(val replacing: Boolean) : LoginSecurityInlineStepUpTarget
 }
 
@@ -213,9 +213,14 @@ import kotlinx.coroutines.launch
         val canSubmit: Boolean get() = !submitting && trimmed.isNotEmpty() && trimmed.length <= SECOND_FACTOR_PASSKEY_NAME_MAX_LENGTH
     }
 
-    /** Destructive delete confirmation before `DELETE /passkeys/:id`. */
+    /**
+     * Destructive delete confirmation before `DELETE /passkeys/:id`. [signOutAll] is the dialog's
+     * "Also sign out all other devices" box (unticked by default, like web PasskeysSection.tsx):
+     * unticked, only the other sign-ins that used this passkey are signed out.
+     */
     data class DeletePasskeyConfirm(
         val passkey: AccountPasskeySummary,
+        val signOutAll: Boolean = false,
         val submitting: Boolean = false,
         val banner: LoginSecurityBanner? = null,
     ) : LoginSecurityDialog
@@ -286,6 +291,8 @@ import kotlinx.coroutines.launch
     data class OpenRenamePasskey(val passkey: AccountPasskeySummary) : SharedAccountLoginSecurityIntent
     data class OpenDeletePasskey(val passkey: AccountPasskeySummary) : SharedAccountLoginSecurityIntent
     data object ConfirmDeletePasskey : SharedAccountLoginSecurityIntent
+    /** The Delete Passkey dialog's "Also sign out all other devices" box. */
+    data class SetDeletePasskeySignOutAll(val signOutAll: Boolean) : SharedAccountLoginSecurityIntent
 
     // Two-step verification actions
     data object StartTurnOnTwoStep : SharedAccountLoginSecurityIntent
@@ -354,6 +361,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
             is SharedAccountLoginSecurityIntent.OpenRenamePasskey -> openRenamePasskey(intent.passkey)
             is SharedAccountLoginSecurityIntent.OpenDeletePasskey -> openDeletePasskey(intent.passkey)
             SharedAccountLoginSecurityIntent.ConfirmDeletePasskey -> confirmDeletePasskey()
+            is SharedAccountLoginSecurityIntent.SetDeletePasskeySignOutAll -> setDeletePasskeySignOutAll(intent.signOutAll)
             SharedAccountLoginSecurityIntent.StartTurnOnTwoStep -> startTurnOnTwoStep()
             SharedAccountLoginSecurityIntent.TurnOnChooseApp -> turnOnChooseApp()
             SharedAccountLoginSecurityIntent.TurnOnChoosePasskey -> turnOnChoosePasskey()
@@ -585,13 +593,19 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
         update { it.copy(dialog = LoginSecurityDialog.DeletePasskeyConfirm(passkey = passkey)) }
     }
 
+    private fun setDeletePasskeySignOutAll(signOutAll: Boolean) {
+        val dialog = mutableState.value.dialog as? LoginSecurityDialog.DeletePasskeyConfirm ?: return
+        if (dialog.submitting) return
+        update { it.copy(dialog = dialog.copy(signOutAll = signOutAll)) }
+    }
+
     private fun confirmDeletePasskey() {
         val dialog = mutableState.value.dialog as? LoginSecurityDialog.DeletePasskeyConfirm ?: return
         if (dialog.submitting) return
         update { it.copy(dialog = dialog.copy(submitting = true, banner = null)) }
         actionJob =
             scope.launch {
-                when (val result = dataSource.removePasskey(dialog.passkey.id, answer = null)) {
+                when (val result = dataSource.removePasskey(dialog.passkey.id, answer = null, signOutAll = dialog.signOutAll)) {
                     is SecondFactorManagementResult.Success -> {
                         update { it.copy(dialog = null, toast = LoginSecurityToast.PasskeyDeleted(dialog.passkey.name)) }
                         refresh(force = true)
@@ -607,7 +621,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                                     it.copy(
                                         dialog =
                                             LoginSecurityDialog.InlineStepUp(
-                                                target = LoginSecurityInlineStepUpTarget.DeletePasskey(dialog.passkey),
+                                                target = LoginSecurityInlineStepUpTarget.DeletePasskey(dialog.passkey, signOutAll = dialog.signOutAll),
                                                 confirm = confirmStateFromWireMethods(refusal.methods),
                                             )
                                     )
@@ -1187,7 +1201,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                 }
             }
             is LoginSecurityInlineStepUpTarget.DeletePasskey -> {
-                when (val result = dataSource.removePasskey(target.passkey.id, answer = answer)) {
+                when (val result = dataSource.removePasskey(target.passkey.id, answer = answer, signOutAll = target.signOutAll)) {
                     is SecondFactorManagementResult.Success -> {
                         update { it.copy(dialog = null, toast = LoginSecurityToast.PasskeyDeleted(target.passkey.name)) }
                         refresh(force = true)
@@ -1204,6 +1218,7 @@ private const val LOGIN_SECURITY_TOTP_LENGTH = 6
                                         dialog =
                                             LoginSecurityDialog.DeletePasskeyConfirm(
                                                 passkey = target.passkey,
+                                                signOutAll = target.signOutAll,
                                                 submitting = false,
                                                 banner = LoginSecurityBanner.LastFactor(refusal.serverMessage, refusal.traceId),
                                             )

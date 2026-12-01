@@ -11,9 +11,12 @@ import build.raft.app.thread.ThreadForwardFailureCodeTargetUnavailable
 import build.raft.app.thread.ThreadForwardFailureCodeUnavailable
 import build.raft.app.thread.messageRes
 import build.raft.app.thread.threadForwardFailure
+import build.raft.app.thread.threadForwardFailureDropsPicks
 import build.raft.app.thread.threadForwardMessageSelection
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class ThreadForwardMessageSelectionTest {
     @Test
@@ -30,6 +33,17 @@ class ThreadForwardMessageSelectionTest {
         assertEquals(listOf("message-1", "task-1", "message-2"), selection.forwardableMessages.map { it.id })
         assertEquals(2, selection.skippedCount)
         assertEquals(1, selection.nestedForwardCount)
+    }
+
+    @Test
+    fun onlyDriftGateFailuresDropTheForwardPicks() {
+        assertTrue(threadForwardFailureDropsPicks("forward_directory_refreshed"))
+        assertTrue(threadForwardFailureDropsPicks("forward_destination_identity_mismatch"))
+        assertTrue(threadForwardFailureDropsPicks("forward_source_server_changed"))
+        assertFalse(threadForwardFailureDropsPicks(ThreadForwardFailureCodePartial))
+        assertFalse(threadForwardFailureDropsPicks("network_unavailable"))
+        assertFalse(threadForwardFailureDropsPicks("forward_failed"))
+        assertFalse(threadForwardFailureDropsPicks(null))
     }
 
     @Test

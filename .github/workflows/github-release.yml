@@ -69,6 +69,13 @@ jobs:
   dmg:
     name: macOS dmg
     needs: tag
+    # desktop-macos-dmg.yml declares `id-token: write` (Hands OIDC publish, #6166). A called
+    # workflow may not ask for more than its caller grants, so without this every v* tag
+    # run is a startup_failure (v1.33.0, run 46675192551). publish_hands stays false here:
+    # nothing is published to Hands from this workflow.
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/desktop-macos-dmg.yml
     with:
       source_sha: ${{ needs.tag.outputs.commit }}

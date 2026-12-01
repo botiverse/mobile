@@ -1,5 +1,6 @@
 package build.raft.app.members
 
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
 import build.raft.app.resources.*
 import build.raft.app.runtimeLabelWithStatus
 import build.raft.app.settings.settingsBillingOffersUpgrade
@@ -465,6 +466,7 @@ internal fun MembersListContent(
                 onRefresh()
             },
             modifier = Modifier.fillMaxSize(),
+            enabled = rememberRaftRealtimePagePullToRefreshEnabled(),
             contentAlignment = Alignment.TopCenter,
         ) {
             // Inside the refresh layer: the design-system theme for the sidebar rows and headers.
