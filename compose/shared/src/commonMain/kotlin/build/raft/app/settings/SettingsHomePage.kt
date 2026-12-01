@@ -7326,7 +7326,7 @@ private fun RaftAppShellReadyContent(
                         // immediately in lockstep with navRailActive and tasksDetailColumnOpen.
                         val dualPane =
                             (workspace?.pane ?: adaptivePane).layout == RaftAdaptivePaneLayout.DualPane
-                        val latestCloseActivityTaskDetail by rememberUpdatedState(::closeActivityTaskDetail)
+                        val latestCloseActivityTaskDetail by rememberUpdatedState({ closeActivityTaskDetail() })
                         val activityTaskHead =
                             remember {
                                 RaftTaskColumnHead(
