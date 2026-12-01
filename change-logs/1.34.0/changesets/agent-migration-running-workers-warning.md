@@ -3,6 +3,7 @@ type: improved
 area: agents
 platforms: [android, ios, desktop]
 rollout: full
+pull_request: 6287
 ---
 
 ## zh-CN
