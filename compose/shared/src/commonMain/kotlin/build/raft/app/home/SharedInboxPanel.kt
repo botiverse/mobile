@@ -1,5 +1,6 @@
 package build.raft.app
 
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import build.raft.app.data.ArtifactKind
@@ -2955,6 +2956,7 @@ internal fun SharedActivityList(
             isRefreshing = pullRefreshing,
             onRefresh = { onIntent(SharedActivityIntent.PullRefresh) },
             modifier = Modifier.fillMaxSize(),
+            enabled = rememberRaftRealtimePagePullToRefreshEnabled(),
             onPullIgnored = ::logActivityPullIgnored,
         ) {
             // A touch while the list still flings only stops it: neither a row's swipe nor the filter
@@ -3740,6 +3742,7 @@ private fun SharedActivityRefreshableStateBody(
         isRefreshing = pullRefreshing,
         onRefresh = onRefresh,
         modifier = Modifier.fillMaxSize(),
+        enabled = rememberRaftRealtimePagePullToRefreshEnabled(),
         onPullIgnored = ::logActivityPullIgnored,
     ) {
         LazyColumn(

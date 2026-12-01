@@ -1,5 +1,6 @@
 package build.raft.app.members
 
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
 import build.raft.app.resources.*
 import build.raft.app.shownLabel
 import build.raft.app.thread.icon
@@ -379,7 +380,7 @@ internal fun MembersAgentWorkersList(
         refreshing = state.refreshing,
         onRefresh = { workers.onIntent(AgentWorkersIntent.Refresh) },
         modifier = modifier,
-        enabled = pullRefreshEnabled,
+        enabled = pullRefreshEnabled && rememberRaftRealtimePagePullToRefreshEnabled(),
     ) {
         if (groups.isEmpty() && !workersShown) {
             RaftEmptyState(
