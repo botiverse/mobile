@@ -2,6 +2,7 @@
 type: improved
 area: diagnostics
 platforms: [android, ios]
+pull_request: 6331
 rollout: full
 ---
 
