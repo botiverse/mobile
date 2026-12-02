@@ -11,6 +11,12 @@ import build.raft.app.data.generated.VoiceDictationUnavailableErrorDto
 import build.raft.app.data.generated.VoiceDictationV2PermitIssuedDto
 import build.raft.app.model.ServerId
 import build.raft.app.network.raftValidTraceIdOrNull
+import build.raft.dictation.core.DICTATION_PROTOCOL_VERSION
+import build.raft.dictation.core.DICTATION_SUPPORTED_LANGUAGES
+import build.raft.dictation.core.isValidDictationPermitToken
+import build.raft.dictation.core.isValidDictationStreamUrl
+import build.raft.dictation.core.isValidDictationWssUrl
+import build.raft.dictation.core.normalizeDictationLanguage
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -33,7 +39,7 @@ import kotlinx.serialization.json.intOrNull
 
 /** Wire protocol version sent on `POST /api/voice/dictation/permits` and WS `start`. */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_PROTOCOL_VERSION: Int = 2
+const val VOICE_DICTATION_PROTOCOL_VERSION: Int = DICTATION_PROTOCOL_VERSION
 
 /** Relative API path for minting a single-use dictation stream permit (`POST /api/voice/dictation/permits`). */
 @RaftCoreInternalApi
@@ -44,8 +50,7 @@ const val VOICE_DICTATION_PERMITS_PATH: String = "voice/dictation/permits"
  * (mirrors `VOICE_DICTATION_LANGUAGES` in `@botiverse/raft-shared`).
  */
 @RaftCoreInternalApi
-val VOICE_DICTATION_SUPPORTED_LANGUAGES: Set<String> =
-    setOf("zh", "en", "ja", "ko", "es", "pt", "ru", "fr", "de")
+val VOICE_DICTATION_SUPPORTED_LANGUAGES: Set<String> = DICTATION_SUPPORTED_LANGUAGES
 
 private val VOICE_DICTATION_UUID_REGEX =
     Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -63,11 +68,7 @@ private val voiceDictationJson = Json {
  * client omits `language` instead of triggering `400 invalid_request`.
  */
 @RaftCoreInternalApi
-fun normalizeVoiceDictationLanguage(raw: String?): String? {
-    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val primary = trimmed.substringBefore('-').substringBefore('_').lowercase()
-    return primary.takeIf { it in VOICE_DICTATION_SUPPORTED_LANGUAGES }
-}
+fun normalizeVoiceDictationLanguage(raw: String?): String? = normalizeDictationLanguage(raw)
 
 /**
  * Validates and trims an optional conversation UUID for `channelId`, returning `null` when blank or
@@ -84,57 +85,14 @@ fun normalizeVoiceDictationChannelId(raw: String?): String? {
  * with a non-empty host and no whitespace or control characters.
  */
 @RaftCoreInternalApi
-fun isValidVoiceDictationStreamUrl(raw: String?): Boolean {
-    val url = raw ?: return false
-    if (url.isEmpty() || url.any { it <= ' ' }) return false
-    val afterScheme =
-        when {
-            url.startsWith("wss://", ignoreCase = true) -> url.substring(6)
-            url.startsWith("ws://", ignoreCase = true) -> url.substring(5)
-            else -> return false
-        }
-    if (afterScheme.isEmpty()) return false
-    val authorityEnd = afterScheme.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) afterScheme.length else it }
-    val authority = afterScheme.substring(0, authorityEnd)
-    if (authority.isEmpty()) return false
-    val host: String
-    val portText: String?
-    if (authority.startsWith("[")) {
-        val closing = authority.indexOf(']')
-        if (closing <= 1) return false
-        host = authority.substring(1, closing)
-        val remainder = authority.substring(closing + 1)
-        portText =
-            when {
-                remainder.isEmpty() -> null
-                remainder.startsWith(":") -> remainder.substring(1)
-                else -> return false
-            }
-    } else {
-        val colonIndex = authority.indexOf(':')
-        if (colonIndex < 0) {
-            host = authority
-            portText = null
-        } else {
-            host = authority.substring(0, colonIndex)
-            portText = authority.substring(colonIndex + 1)
-        }
-    }
-    if (host.isEmpty() || host.startsWith('.')) return false
-    if (portText != null) {
-        val port = portText.toIntOrNull() ?: return false
-        if (port !in 1..65_535) return false
-    }
-    return true
-}
+fun isValidVoiceDictationStreamUrl(raw: String?): Boolean = isValidDictationStreamUrl(raw)
 
 /**
  * Validates that [raw] is a strict `wss://` WebSocket URL (rejecting `ws://`, `http://`, `https://`),
  * used for server-provided `fallbackUrl` matching web `voiceDictationDirectPermit.ts` / `voiceDictationDirectTransport.ts`.
  */
 @RaftCoreInternalApi
-fun isValidVoiceDictationWssUrl(raw: String?): Boolean =
-    raw != null && raw.startsWith("wss://", ignoreCase = true) && isValidVoiceDictationStreamUrl(raw)
+fun isValidVoiceDictationWssUrl(raw: String?): Boolean = isValidDictationWssUrl(raw)
 
 /** Daily dictation quota snapshot returned by `POST /api/voice/dictation/permits` (`v: 2`). */
 @RaftCoreInternalApi
@@ -313,7 +271,7 @@ fun parseVoiceDictationV2Permit(
         runCatching { voiceDictationJson.decodeFromJsonElement(VoiceDictationV2PermitIssuedDto.serializer(), sanitizedRoot) }
             .getOrNull() ?: return null
 
-    val permit = dto.permit.takeIf { it.isNotBlank() && it.none(Char::isWhitespace) } ?: return null
+    val permit = dto.permit.takeIf(::isValidDictationPermitToken) ?: return null
     // `mode: "http"` permits point at `https://.../v1/dictate`; WebSocket permits at `wss://.../v1/stream`.
     val url =
         dto.url.takeIf { if (httpMode) isValidVoiceDictationHttpUrl(it) else isValidVoiceDictationStreamUrl(it) } ?: return null

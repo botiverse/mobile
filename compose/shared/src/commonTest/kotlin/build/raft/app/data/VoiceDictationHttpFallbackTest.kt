@@ -1149,6 +1149,88 @@ class VoiceDictationHttpFallbackTest {
     }
 
     // ---------------------------------------------------------------------
+    // Diagnostic logs
+    // ---------------------------------------------------------------------
+
+    /**
+     * Privacy contract of every dictation diagnostic log line (dictation-core refactor, Tenny's PR1
+     * condition): an event name plus `key=value` fields whose values are numbers or closed-set enum
+     * tokens. No transcript text, permit token, URL, server id or session id, on the WebSocket path, the
+     * HTTP fallback path or the session summary.
+     */
+    @Test
+    fun diagnosticLogLinesCarryOnlyEnumsAndNumbers() = runTest {
+        val secretWsPermit = "hv2.k1.SECRET_WS_PERMIT.sig"
+        val secretHttpPermit = "hv2.k1.SECRET_HTTP_PERMIT.sig"
+        val secretWsUrl = "wss://secret-live.example.test/v1/stream"
+        val secretHttpUrl = "https://secret-live.example.test/v1/dictate"
+        val secretWsSession = "secret_ws_session_123456"
+        val secretStreamText = "Secret streamed words"
+        val secretFallbackText = "Secret fallback transcript"
+        val h =
+            Harness(
+                this,
+                wsPermit = permitOutcome(secretWsUrl, httpFallback = true, sessionId = secretWsSession, permit = secretWsPermit),
+                httpPermit = permitOutcome(secretHttpUrl, httpFallback = true, sessionId = null, permit = secretHttpPermit),
+            )
+        h.controller.start(serverId = "srv-1", onComposerUpdate = { h.composer = it.composerText })
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        h.ws.pushText("""{"deck":"text","text":"$secretStreamText","stable_len":6}""")
+        runCurrent()
+        h.recorder.emitChunk(ByteArray(3_200) { 7 })
+        h.ws.closeFromServer()
+        runCurrent()
+        h.controller.stop()
+        runCurrent()
+        h.answer(200, """{"text":"$secretFallbackText","duration_ms":400,"refined":true,"session_id":"secret_http_session_1"}""")
+        runCurrent()
+        assertEquals(1, h.uploads.size)
+        assertEquals(VoiceDictationFallbackResult.Ok, h.summaries.single().fallbackResult)
+
+        val lines = h.diagLogs.map { it.second }
+        val events = lines.map { it.substringBefore(' ') }.toSet()
+        assertTrue(
+            events.containsAll(
+                setOf("voice_dictation_http_fallback", "voice_dictation_http_fallback_upload", "voice_dictation_session_timing"),
+            ),
+            "expected the fallback, upload and session lines, got $lines",
+        )
+        val enumTokens =
+            buildSet {
+                VoiceDictationSessionMode.entries.mapTo(this) { it.wire }
+                VoiceDictationStopReason.entries.mapTo(this) { it.wire }
+                VoiceDictationSessionErrorCode.entries.mapTo(this) { it.wire }
+                VoiceDictationAudioCodec.entries.mapTo(this) { it.wire }
+                VoiceDictationCodecFallbackReason.entries.mapTo(this) { it.wire }
+                VoiceDictationFallbackReason.entries.mapTo(this) { it.wire }
+                addAll(listOf("none", "true", "false", VOICE_STREAM_URL_SOURCE_UNKNOWN))
+            }
+        val field = Regex("^([A-Za-z_]+)=(.*)$")
+        for ((tag, line) in h.diagLogs) {
+            assertEquals("RaftVoiceDictation", tag)
+            val parts = line.split(' ')
+            assertTrue(Regex("^voice_dictation_[a-z_]+$").matches(parts.first()), "event name: $line")
+            for (part in parts.drop(1)) {
+                val (key, value) = assertNotNull(field.matchEntire(part), "not a key=value field: $part in $line").destructured
+                val allowed =
+                    value.toLongOrNull() != null ||
+                        value in enumTokens ||
+                        (key == "streamSource" && sanitizeVoiceStreamUrlSource(value) == value)
+                assertTrue(allowed, "field $key=$value is neither a number nor a closed-set token: $line")
+            }
+            for (secret in
+                listOf(
+                    secretWsPermit, secretHttpPermit, secretWsUrl, secretHttpUrl, "secret-live", secretWsSession,
+                    "secret_http_session_1", "Secret", "srv-1",
+                )
+            ) {
+                assertFalse(line.contains(secret), "log line leaks $secret: $line")
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
     // Fakes
     // ---------------------------------------------------------------------
 
@@ -1184,6 +1266,9 @@ class VoiceDictationHttpFallbackTest {
         val recorder = FakeRecorder()
         val uploads = mutableListOf<RecordedUpload>()
         val summaries = mutableListOf<VoiceDictationSessionSummary>()
+
+        /** Every diagnostic log line the controller wrote (tag to message). */
+        val diagLogs = mutableListOf<Pair<String, String>>()
         var composer: String? = null
         val permitApi =
             FakePermitApi(
@@ -1200,7 +1285,7 @@ class VoiceDictationHttpFallbackTest {
                 stopPostRollMs = 0L,
                 nowMillis = { scope.testScheduler.currentTime },
                 onSessionTelemetry = { _, s -> summaries += s },
-                onDiagnosticLog = { _, _ -> },
+                onDiagnosticLog = { tag, line -> diagLogs += tag to line },
                 audioEncoderFactoryProvider = { encoderFactory },
                 encoderDispatcher = null,
                 httpUploader =

@@ -46,6 +46,7 @@ kotlin {
             dependencies {
                 api(project(":core"))
                 api(project(":realtime-socket"))
+                api(project(":dictation-core"))
                 api(project(":designsystem"))
                 implementation(libs.cmp.runtime)
                 implementation(libs.cmp.ui)

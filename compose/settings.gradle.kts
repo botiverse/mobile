@@ -219,6 +219,7 @@ rootProject.name = "compose"
 include(":androidApp")
 include(":core")
 include(":realtime-socket")
+include(":dictation-core")
 include(":shared-data")
 include(":shared")
 include(":designsystem")

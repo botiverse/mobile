@@ -1,6 +1,34 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.dictation.core.DICTATION_FALLBACK_OPUS_MAX_AUDIO_MS
+import build.raft.dictation.core.DICTATION_FALLBACK_OPUS_MAX_FRAMED_BYTES
+import build.raft.dictation.core.DICTATION_FALLBACK_PCM_MAX_AUDIO_MS
+import build.raft.dictation.core.DICTATION_FALLBACK_RETENTION_TTL_MS
+import build.raft.dictation.core.DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES
+import build.raft.dictation.core.DICTATION_HTTP_CONTENT_TYPE_PCM
+import build.raft.dictation.core.DICTATION_HTTP_HEADER_FALLBACK_REASON
+import build.raft.dictation.core.DICTATION_HTTP_HEADER_SAMPLE_RATE
+import build.raft.dictation.core.DICTATION_HTTP_HEADER_SUPERSEDES_SESSION
+import build.raft.dictation.core.DICTATION_HTTP_OPUS_MAX_BODY_BYTES
+import build.raft.dictation.core.DICTATION_HTTP_OPUS_MAX_PACKET_BYTES
+import build.raft.dictation.core.DICTATION_HTTP_PCM_MAX_BODY_BYTES
+import build.raft.dictation.core.DICTATION_HTTP_UPLOAD_TIMEOUT_MS
+import build.raft.dictation.core.DictationFallbackReason
+import build.raft.dictation.core.DictationHttpFallbackRequest
+import build.raft.dictation.core.DictationHttpTranscript
+import build.raft.dictation.core.DictationHttpUploadOutcome
+import build.raft.dictation.core.DictationHttpUploadResponse
+import build.raft.dictation.core.DictationOpusPackResult
+import build.raft.dictation.core.DictationRetainedAudio
+import build.raft.dictation.core.DictationRetainedAudioFormat
+import build.raft.dictation.core.buildDictationHttpFallbackHeaders
+import build.raft.dictation.core.classifyDictationHttpUpload
+import build.raft.dictation.core.dictationHttpFallbackSupersedesSession
+import build.raft.dictation.core.isValidDictationHttpUrl
+import build.raft.dictation.core.packDictationOpusFrames
+import build.raft.dictation.core.parseDictationHttpErrorCode
+import build.raft.dictation.core.parseDictationHttpTranscript
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -15,12 +43,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.longOrNull
 
 // Weak-network whole-utterance HTTP fallback (`#wg-live:#42`, contract
 // `botiverse/slock/docs/contracts/voice-dictation-v2.md` §Weak-network HTTP whole-utterance fallback,
@@ -31,6 +53,9 @@ import kotlinx.serialization.json.longOrNull
 //
 // Privacy: retained audio lives only in process memory, is zeroed on release, and never reaches disk,
 // logs, crash reports, or telemetry. Telemetry carries closed-set enums and whole numbers only.
+//
+// The wire pieces (headers, the `200` body, answer classification, retained audio) moved to
+// :dictation-core (`DictationHttpFallback.kt`); the old names below forward to them.
 
 /** `transport` on `slock.composer.voice_dictation_session`. */
 @RaftCoreInternalApi
@@ -41,19 +66,7 @@ enum class VoiceDictationTransport(val wire: String) {
 
 /** Why a session fell back to `POST /v1/dictate` (`X-Holt-Fallback-Reason`, telemetry `fallback_reason`). */
 @RaftCoreInternalApi
-enum class VoiceDictationFallbackReason(val wire: String) {
-    /** Permit or WebSocket connect failed before `ready`; no WS session to supersede. */
-    ConnectFailed("connect_failed"),
-
-    /** The WebSocket dropped after `ready` while recording or draining. */
-    MidStreamDrop("mid_stream_drop"),
-
-    /** `done` never arrived within the stop drain window after `stop`. */
-    StopTimeout("stop_timeout"),
-
-    /** The user tapped "Retry transcription" after an automatic upload failed. */
-    ManualRetry("manual_retry"),
-}
+typealias VoiceDictationFallbackReason = DictationFallbackReason
 
 /** Which attempt produced the fallback result (telemetry `fallback_attempt`). */
 @RaftCoreInternalApi
@@ -72,50 +85,41 @@ enum class VoiceDictationFallbackResult(val wire: String) {
     DiscardedUserEdited("discarded_user_edited"),
 }
 
-/** `Content-Type` for `[u16 BE len][raw RFC 6716 packet]` frame streams. */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES: String = "application/vnd.holt.opus-frames"
-
-/** `Content-Type` for raw signed 16-bit little-endian mono PCM. */
-@RaftCoreInternalApi
-const val VOICE_DICTATION_HTTP_CONTENT_TYPE_PCM: String = "audio/pcm"
+const val VOICE_DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES: String = DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES
 
 @RaftCoreInternalApi
-const val VOICE_DICTATION_HTTP_HEADER_FALLBACK_REASON: String = "X-Holt-Fallback-Reason"
+const val VOICE_DICTATION_HTTP_CONTENT_TYPE_PCM: String = DICTATION_HTTP_CONTENT_TYPE_PCM
 
 @RaftCoreInternalApi
-const val VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION: String = "X-Holt-Supersedes-Session"
+const val VOICE_DICTATION_HTTP_HEADER_FALLBACK_REASON: String = DICTATION_HTTP_HEADER_FALLBACK_REASON
 
 @RaftCoreInternalApi
-const val VOICE_DICTATION_HTTP_HEADER_SAMPLE_RATE: String = "X-Audio-Sample-Rate"
+const val VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION: String = DICTATION_HTTP_HEADER_SUPERSEDES_SESSION
 
-/** Server body cap for `application/vnd.holt.opus-frames` (2.5 MiB); larger bodies get `413`. */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_HTTP_OPUS_MAX_BODY_BYTES: Int = 2_621_440
+const val VOICE_DICTATION_HTTP_HEADER_SAMPLE_RATE: String = DICTATION_HTTP_HEADER_SAMPLE_RATE
 
-/** Server body cap for `audio/pcm` (6 MiB); larger bodies get `413`. */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_HTTP_PCM_MAX_BODY_BYTES: Int = 6_291_456
+const val VOICE_DICTATION_HTTP_OPUS_MAX_BODY_BYTES: Int = DICTATION_HTTP_OPUS_MAX_BODY_BYTES
 
-/** Largest single Opus packet `POST /v1/dictate` accepts inside a frame stream. */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_HTTP_OPUS_MAX_PACKET_BYTES: Int = 1_500
+const val VOICE_DICTATION_HTTP_PCM_MAX_BODY_BYTES: Int = DICTATION_HTTP_PCM_MAX_BODY_BYTES
 
-/** Retention TTL after release; the retry entry disappears with it and is never extended. */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_FALLBACK_RETENTION_TTL_MS: Long = 180_000L
+const val VOICE_DICTATION_HTTP_OPUS_MAX_PACKET_BYTES: Int = DICTATION_HTTP_OPUS_MAX_PACKET_BYTES
 
-/** Opus retention cap by audio length (about 10 minutes). */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_FALLBACK_OPUS_MAX_AUDIO_MS: Long = 600_000L
+const val VOICE_DICTATION_FALLBACK_RETENTION_TTL_MS: Long = DICTATION_FALLBACK_RETENTION_TTL_MS
 
-/** Opus retention cap by framed bytes (about 2 MiB, under the 2.5 MiB wire cap). */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_FALLBACK_OPUS_MAX_FRAMED_BYTES: Int = 2_097_152
+const val VOICE_DICTATION_FALLBACK_OPUS_MAX_AUDIO_MS: Long = DICTATION_FALLBACK_OPUS_MAX_AUDIO_MS
 
-/** PCM retention cap by audio length (3 minutes; 16 kHz mono stays under the 6 MiB wire cap). */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_FALLBACK_PCM_MAX_AUDIO_MS: Long = 180_000L
+const val VOICE_DICTATION_FALLBACK_OPUS_MAX_FRAMED_BYTES: Int = DICTATION_FALLBACK_OPUS_MAX_FRAMED_BYTES
+
+@RaftCoreInternalApi
+const val VOICE_DICTATION_FALLBACK_PCM_MAX_AUDIO_MS: Long = DICTATION_FALLBACK_PCM_MAX_AUDIO_MS
 
 /**
  * How long the last `clientPolicy.httpFallback` seen in this process is trusted (24 hours), so the first
@@ -141,76 +145,27 @@ const val VOICE_DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS: Int = 64
 @RaftCoreInternalApi
 const val VOICE_DICTATION_MAX_PENDING_FALLBACKS: Int = 3
 
-/** Client-side bound on one `POST /v1/dictate` (server budget is 45 s plus upload time). */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_HTTP_UPLOAD_TIMEOUT_MS: Long = 75_000L
+const val VOICE_DICTATION_HTTP_UPLOAD_TIMEOUT_MS: Long = DICTATION_HTTP_UPLOAD_TIMEOUT_MS
 
-/**
- * `X-Holt-Supersedes-Session` value for an upload: the interrupted WebSocket session's `session_id`
- * (its permit `jti`) when one was established, never on `connect_failed`. A manual retry carries it
- * only when the original failure had a WebSocket session ([originalReason] is not `connect_failed`).
- */
 @RaftCoreInternalApi
 fun voiceDictationHttpFallbackSupersedesSession(
     reason: VoiceDictationFallbackReason,
     originalReason: VoiceDictationFallbackReason,
     wsSessionId: String?,
-): String? {
-    val id = wsSessionId?.trim()?.takeIf { it.isNotEmpty() && it.none { ch -> ch <= ' ' || ch.code == 0x7F } } ?: return null
-    val effective = if (reason == VoiceDictationFallbackReason.ManualRetry) originalReason else reason
-    return when (effective) {
-        VoiceDictationFallbackReason.MidStreamDrop,
-        VoiceDictationFallbackReason.StopTimeout,
-        -> id
-        VoiceDictationFallbackReason.ConnectFailed,
-        VoiceDictationFallbackReason.ManualRetry,
-        -> null
-    }
-}
+): String? = dictationHttpFallbackSupersedesSession(reason = reason, originalReason = originalReason, wsSessionId = wsSessionId)
 
 /**
- * Packs Opus packets into the `application/vnd.holt.opus-frames` body: each packet as
- * `[uint16 big-endian length][raw packet]`, back to back, no container. Returns `null` when a packet is
- * empty or larger than [VOICE_DICTATION_HTTP_OPUS_MAX_PACKET_BYTES], or when there is nothing to send.
+ * The `application/vnd.holt.opus-frames` body for [packets], or `null` when a packet is empty or larger
+ * than [VOICE_DICTATION_HTTP_OPUS_MAX_PACKET_BYTES], or when there is nothing to send.
  */
 @RaftCoreInternalApi
-fun packVoiceDictationOpusFrames(packets: List<ByteArray>): ByteArray? {
-    if (packets.isEmpty()) return null
-    var total = 0
-    for (packet in packets) {
-        if (packet.isEmpty() || packet.size > VOICE_DICTATION_HTTP_OPUS_MAX_PACKET_BYTES) return null
-        total += 2 + packet.size
-    }
-    val out = ByteArray(total)
-    var offset = 0
-    for (packet in packets) {
-        out[offset] = ((packet.size ushr 8) and 0xFF).toByte()
-        out[offset + 1] = (packet.size and 0xFF).toByte()
-        packet.copyInto(out, destinationOffset = offset + 2)
-        offset += 2 + packet.size
-    }
-    return out
-}
+fun packVoiceDictationOpusFrames(packets: List<ByteArray>): ByteArray? =
+    (packDictationOpusFrames(packets) as? DictationOpusPackResult.Packed)?.bytes
 
-/** One ready-to-send `POST /v1/dictate` request, minus the permit (added by the uploader as a Bearer header). */
 @RaftCoreInternalApi
-class VoiceDictationHttpFallbackRequest(
-    val contentType: String,
-    /** Extra request headers in send order (`X-Holt-*`, `X-Audio-Sample-Rate`). Never the permit. */
-    val headers: List<Pair<String, String>>,
-    val body: ByteArray,
-) {
-    /** Overwrites [body] with zeros once the upload settled. */
-    fun wipe() {
-        body.fill(0)
-    }
-}
+typealias VoiceDictationHttpFallbackRequest = DictationHttpFallbackRequest
 
-/**
- * Builds the request headers for one upload: `X-Holt-Fallback-Reason` always; `X-Holt-Supersedes-Session`
- * when [supersedesSessionId] is set; `X-Audio-Sample-Rate` only for `audio/pcm` (Opus frames carry their
- * own rate and must not send it).
- */
 @RaftCoreInternalApi
 fun buildVoiceDictationHttpFallbackHeaders(
     contentType: String,
@@ -218,20 +173,16 @@ fun buildVoiceDictationHttpFallbackHeaders(
     supersedesSessionId: String?,
     pcmSampleRateHz: Int?,
 ): List<Pair<String, String>> =
-    buildList {
-        add(VOICE_DICTATION_HTTP_HEADER_FALLBACK_REASON to reason.wire)
-        supersedesSessionId?.let { add(VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION to it) }
-        if (contentType == VOICE_DICTATION_HTTP_CONTENT_TYPE_PCM && pcmSampleRateHz != null) {
-            add(VOICE_DICTATION_HTTP_HEADER_SAMPLE_RATE to pcmSampleRateHz.toString())
-        }
-    }
+    buildDictationHttpFallbackHeaders(
+        contentType = contentType,
+        reason = reason,
+        supersedesSessionId = supersedesSessionId,
+        pcmSampleRateHz = pcmSampleRateHz,
+    )
 
 /** Raw `POST /v1/dictate` answer handed back by a [VoiceDictationHttpUploader]. */
 @RaftCoreInternalApi
-data class VoiceDictationHttpUploadResponse(
-    val statusCode: Int,
-    val bodyText: String?,
-)
+typealias VoiceDictationHttpUploadResponse = DictationHttpUploadResponse
 
 /** Sends one whole-utterance upload. Throws on transport failure; never logs the permit or the body. */
 @RaftCoreInternalApi
@@ -245,13 +196,7 @@ fun interface VoiceDictationHttpUploader {
 
 /** `200 OK` body of `POST /v1/dictate`. */
 @RaftCoreInternalApi
-data class VoiceDictationHttpTranscript(
-    val text: String,
-    val rawText: String?,
-    val durationMs: Long,
-    val refined: Boolean,
-    val sessionId: String?,
-)
+typealias VoiceDictationHttpTranscript = DictationHttpTranscript
 
 /** Classified result of one upload. */
 @RaftCoreInternalApi
@@ -274,273 +219,41 @@ sealed interface VoiceDictationHttpUploadOutcome {
     data class Rejected(val statusCode: Int) : VoiceDictationHttpUploadOutcome
 }
 
-private val voiceDictationHttpJson = Json { ignoreUnknownKeys = true }
+/** The app's name for a core [DictationHttpUploadOutcome] (same cases, same fields). */
+@RaftCoreInternalApi
+fun DictationHttpUploadOutcome.toVoiceDictationHttpUploadOutcome(): VoiceDictationHttpUploadOutcome =
+    when (this) {
+        is DictationHttpUploadOutcome.Ok -> VoiceDictationHttpUploadOutcome.Ok(transcript)
+        is DictationHttpUploadOutcome.TooLong -> VoiceDictationHttpUploadOutcome.TooLong(statusCode)
+        DictationHttpUploadOutcome.QuotaExceeded -> VoiceDictationHttpUploadOutcome.QuotaExceeded
+        is DictationHttpUploadOutcome.Retryable -> VoiceDictationHttpUploadOutcome.Retryable(statusCode, serverTimeout = serverTimeout)
+        is DictationHttpUploadOutcome.Rejected -> VoiceDictationHttpUploadOutcome.Rejected(statusCode)
+    }
 
 /** Strictly parses the `200` body `{ text, raw_text?, duration_ms, refined, session_id }`; `null` when malformed. */
 @RaftCoreInternalApi
-fun parseVoiceDictationHttpTranscript(bodyText: String?): VoiceDictationHttpTranscript? {
-    if (bodyText.isNullOrBlank()) return null
-    val root = runCatching { voiceDictationHttpJson.parseToJsonElement(bodyText) }.getOrNull() as? JsonObject ?: return null
-    val text = (root["text"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull ?: return null
-    val durationMs = (root["duration_ms"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.coerceAtLeast(0L) ?: 0L
-    val refined = (root["refined"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: false
-    val rawText = (root["raw_text"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-    val sessionId =
-        (root["session_id"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
-            ?.takeIf { it.isNotBlank() && it.length <= VOICE_FEEDBACK_SESSION_ID_MAX_CHARS }
-    return VoiceDictationHttpTranscript(
-        text = text,
-        rawText = rawText,
-        durationMs = durationMs,
-        refined = refined,
-        sessionId = sessionId,
-    )
-}
+fun parseVoiceDictationHttpTranscript(bodyText: String?): VoiceDictationHttpTranscript? = parseDictationHttpTranscript(bodyText)
 
 /** Reads holt-live's `{ "error": { "code": "E_..." } }` refusal code. */
 @RaftCoreInternalApi
-fun parseVoiceDictationHttpErrorCode(bodyText: String?): String? {
-    if (bodyText.isNullOrBlank()) return null
-    val root = runCatching { voiceDictationHttpJson.parseToJsonElement(bodyText) }.getOrNull() as? JsonObject ?: return null
-    val error = root["error"] as? JsonObject ?: return null
-    return (error["code"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { it.length <= 64 }
-}
+fun parseVoiceDictationHttpErrorCode(bodyText: String?): String? = parseDictationHttpErrorCode(bodyText)
 
 /** Maps an upload answer to a [VoiceDictationHttpUploadOutcome]. */
 @RaftCoreInternalApi
-fun classifyVoiceDictationHttpUpload(response: VoiceDictationHttpUploadResponse): VoiceDictationHttpUploadOutcome {
-    val status = response.statusCode
-    if (status == 200) {
-        val transcript = parseVoiceDictationHttpTranscript(response.bodyText) ?: return VoiceDictationHttpUploadOutcome.Retryable(status)
-        return VoiceDictationHttpUploadOutcome.Ok(transcript)
-    }
-    val code = parseVoiceDictationHttpErrorCode(response.bodyText)
-    return when {
-        status == 413 -> VoiceDictationHttpUploadOutcome.TooLong(status)
-        status == 400 && code == "E_DURATION_EXCEEDED" -> VoiceDictationHttpUploadOutcome.TooLong(status)
-        status == 429 && code == "E_QUOTA" -> VoiceDictationHttpUploadOutcome.QuotaExceeded
-        status == 504 && code == "E_TIMEOUT" -> VoiceDictationHttpUploadOutcome.Retryable(status, serverTimeout = true)
-        status == 429 || status == 408 || status >= 500 -> VoiceDictationHttpUploadOutcome.Retryable(status)
-        status in 400..499 -> VoiceDictationHttpUploadOutcome.Rejected(status)
-        else -> VoiceDictationHttpUploadOutcome.Retryable(status)
-    }
-}
+fun classifyVoiceDictationHttpUpload(response: VoiceDictationHttpUploadResponse): VoiceDictationHttpUploadOutcome =
+    classifyDictationHttpUpload(response).toVoiceDictationHttpUploadOutcome()
 
-/**
- * Validates the `https://.../v1/dictate` URL of a `mode: "http"` permit: `https://` (or `http://` for a
- * local dev server), a host, no credentials, no whitespace or control characters.
- */
+/** Validates the `https://.../v1/dictate` URL of a `mode: "http"` permit (see [isValidDictationHttpUrl]). */
 @RaftCoreInternalApi
-fun isValidVoiceDictationHttpUrl(raw: String?): Boolean {
-    val url = raw ?: return false
-    if (url.isEmpty() || url.any { it <= ' ' || it.code == 0x7F || it == '\\' }) return false
-    val afterScheme =
-        when {
-            url.startsWith("https://", ignoreCase = true) -> url.substring(8)
-            url.startsWith("http://", ignoreCase = true) -> url.substring(7)
-            else -> return false
-        }
-    val authorityEnd = afterScheme.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) afterScheme.length else it }
-    val authority = afterScheme.substring(0, authorityEnd)
-    if (authority.isEmpty() || '@' in authority) return false
-    // Same host/port rules as the WebSocket URL check.
-    return isValidVoiceDictationStreamUrl("wss://$authority")
-}
+fun isValidVoiceDictationHttpUrl(raw: String?): Boolean = isValidDictationHttpUrl(raw)
 
 /** Which body a retained segment uploads as. */
 @RaftCoreInternalApi
-enum class VoiceDictationRetainedAudioFormat {
-    Pcm16,
-    Opus,
-}
+typealias VoiceDictationRetainedAudioFormat = DictationRetainedAudioFormat
 
-/**
- * Memory-only, capped store of one dictation segment for the HTTP fallback.
- *
- * - [VoiceDictationRetainedAudioFormat.Pcm16]: keeps the recorder's PCM16 chunks, up to
- *   [VOICE_DICTATION_FALLBACK_PCM_MAX_AUDIO_MS] and [VOICE_DICTATION_HTTP_PCM_MAX_BODY_BYTES].
- * - [VoiceDictationRetainedAudioFormat.Opus]: counts the PCM input and keeps the encoded packets, up to
- *   [VOICE_DICTATION_FALLBACK_OPUS_MAX_AUDIO_MS] and [VOICE_DICTATION_FALLBACK_OPUS_MAX_FRAMED_BYTES].
- *
- * At a cap it keeps what it has and refuses more ([capped]); the caller ends the recording there or,
- * while the WebSocket still streams, gives the segment up. An encoder failure or an unusable packet
- * makes it [failed]. [release] zeroes and drops everything; nothing is kept afterwards.
- * [expiresAtMs] starts at [markEnded] (the end of recording) and is never extended.
- */
+/** Memory-only, capped store of one dictation segment for the HTTP fallback. */
 @RaftCoreInternalApi
-class VoiceDictationRetainedAudio(
-    val format: VoiceDictationRetainedAudioFormat,
-    /** Recorder rate of the PCM16 input (and of the PCM upload). */
-    val inputSampleRateHz: Int,
-    private val ttlMs: Long = VOICE_DICTATION_FALLBACK_RETENTION_TTL_MS,
-) {
-    private val lock = SynchronizedObject()
-    private val pcmChunks = ArrayList<ByteArray>()
-    private val opusPackets = ArrayList<ByteArray>()
-    private var keptBytes = 0
-    private var inputPcmBytes = 0L
-    private var cappedFlag = false
-    private var failedFlag = false
-    private var releasedFlag = false
-    private var expiresAt: Long? = null
-
-    private val bytesPerSecond: Long = inputSampleRateHz.toLong().coerceAtLeast(1L) * VOICE_DICTATION_PCM16_BYTES_PER_SAMPLE
-
-    private val maxAudioMs: Long =
-        when (format) {
-            VoiceDictationRetainedAudioFormat.Pcm16 -> VOICE_DICTATION_FALLBACK_PCM_MAX_AUDIO_MS
-            VoiceDictationRetainedAudioFormat.Opus -> VOICE_DICTATION_FALLBACK_OPUS_MAX_AUDIO_MS
-        }
-
-    /** True once a cap refused audio; what was kept is still a whole (shorter) segment. */
-    val capped: Boolean get() = synchronized(lock) { cappedFlag }
-
-    /** True once the segment became unusable (encoder failure, bad packet). */
-    val failed: Boolean get() = synchronized(lock) { failedFlag }
-
-    val released: Boolean get() = synchronized(lock) { releasedFlag }
-
-    val expiresAtMs: Long? get() = synchronized(lock) { expiresAt }
-
-    /** Length of the audio kept so far, in ms of input PCM. */
-    val bufferedMs: Long get() = synchronized(lock) { inputPcmBytes * 1_000L / bytesPerSecond }
-
-    /** Encoded bytes kept so far (PCM bytes, or framed Opus bytes). */
-    val keptByteCount: Int get() = synchronized(lock) { keptBytes }
-
-    /**
-     * Accounts one PCM16 chunk from the recorder. In PCM mode the chunk is copied in; in Opus mode
-     * only its length is counted (packets arrive via [appendOpusPackets]). Returns `false` when the
-     * chunk was not kept (capped, failed, or released).
-     */
-    fun appendPcm(chunk: ByteArray): Boolean =
-        synchronized(lock) {
-            if (releasedFlag || cappedFlag || failedFlag) return false
-            if (chunk.isEmpty()) return true
-            val nextInput = inputPcmBytes + chunk.size
-            if (nextInput * 1_000L > maxAudioMs * bytesPerSecond) {
-                cappedFlag = true
-                return false
-            }
-            if (format == VoiceDictationRetainedAudioFormat.Pcm16) {
-                if (keptBytes.toLong() + chunk.size > VOICE_DICTATION_HTTP_PCM_MAX_BODY_BYTES) {
-                    cappedFlag = true
-                    return false
-                }
-                pcmChunks += chunk.copyOf()
-                keptBytes += chunk.size
-            }
-            inputPcmBytes = nextInput
-            true
-        }
-
-    /** Keeps encoded Opus packets (Opus mode only). An unusable packet or an overflow fails the segment. */
-    fun appendOpusPackets(packets: List<ByteArray>): Boolean =
-        synchronized(lock) {
-            if (releasedFlag || failedFlag || format != VoiceDictationRetainedAudioFormat.Opus) return false
-            for (packet in packets) {
-                if (packet.isEmpty()) continue
-                if (
-                    packet.size > VOICE_DICTATION_HTTP_OPUS_MAX_PACKET_BYTES ||
-                    keptBytes + 2 + packet.size > VOICE_DICTATION_FALLBACK_OPUS_MAX_FRAMED_BYTES
-                ) {
-                    // A dropped packet would silently cut the utterance: the segment is no longer whole.
-                    failedFlag = true
-                    return false
-                }
-                opusPackets += packet.copyOf()
-                keptBytes += 2 + packet.size
-            }
-            true
-        }
-
-    /** Marks the segment unusable (Opus encoder failure). */
-    fun markFailed() {
-        synchronized(lock) { failedFlag = true }
-    }
-
-    /** Starts the retention TTL at the end of recording (first call wins). */
-    fun markEnded(nowMs: Long) {
-        synchronized(lock) {
-            if (expiresAt == null) expiresAt = nowMs + ttlMs
-        }
-    }
-
-    fun isExpired(nowMs: Long): Boolean = synchronized(lock) { expiresAt?.let { nowMs >= it } ?: false }
-
-    /** True when the kept audio is a non-empty, usable segment. */
-    val uploadable: Boolean
-        get() =
-            synchronized(lock) {
-                !releasedFlag && !failedFlag &&
-                    when (format) {
-                        VoiceDictationRetainedAudioFormat.Pcm16 -> pcmChunks.isNotEmpty()
-                        VoiceDictationRetainedAudioFormat.Opus -> opusPackets.isNotEmpty()
-                    }
-            }
-
-    /**
-     * Builds the upload body as a fresh copy (the retained audio stays for a retry), or `null` when
-     * nothing usable is kept.
-     */
-    fun buildRequest(
-        reason: VoiceDictationFallbackReason,
-        supersedesSessionId: String?,
-    ): VoiceDictationHttpFallbackRequest? =
-        synchronized(lock) {
-            if (releasedFlag || failedFlag) return null
-            when (format) {
-                VoiceDictationRetainedAudioFormat.Pcm16 -> {
-                    if (pcmChunks.isEmpty()) return null
-                    val body = ByteArray(keptBytes)
-                    var offset = 0
-                    for (chunk in pcmChunks) {
-                        chunk.copyInto(body, destinationOffset = offset)
-                        offset += chunk.size
-                    }
-                    VoiceDictationHttpFallbackRequest(
-                        contentType = VOICE_DICTATION_HTTP_CONTENT_TYPE_PCM,
-                        headers =
-                            buildVoiceDictationHttpFallbackHeaders(
-                                contentType = VOICE_DICTATION_HTTP_CONTENT_TYPE_PCM,
-                                reason = reason,
-                                supersedesSessionId = supersedesSessionId,
-                                pcmSampleRateHz = inputSampleRateHz,
-                            ),
-                        body = body,
-                    )
-                }
-                VoiceDictationRetainedAudioFormat.Opus -> {
-                    val body = packVoiceDictationOpusFrames(opusPackets) ?: return null
-                    if (body.size > VOICE_DICTATION_HTTP_OPUS_MAX_BODY_BYTES) return null
-                    VoiceDictationHttpFallbackRequest(
-                        contentType = VOICE_DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES,
-                        headers =
-                            buildVoiceDictationHttpFallbackHeaders(
-                                contentType = VOICE_DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES,
-                                reason = reason,
-                                supersedesSessionId = supersedesSessionId,
-                                pcmSampleRateHz = null,
-                            ),
-                        body = body,
-                    )
-                }
-            }
-        }
-
-    /** Zeroes and drops all kept audio. Idempotent; nothing is kept afterwards. */
-    fun release() {
-        synchronized(lock) {
-            if (releasedFlag) return
-            releasedFlag = true
-            pcmChunks.forEach { it.fill(0) }
-            pcmChunks.clear()
-            opusPackets.forEach { it.fill(0) }
-            opusPackets.clear()
-            keptBytes = 0
-        }
-    }
-}
+typealias VoiceDictationRetainedAudio = DictationRetainedAudio
 
 /**
  * Bounded hand-off of PCM chunks from the recorder to the retention Opus encoder. It never grows past

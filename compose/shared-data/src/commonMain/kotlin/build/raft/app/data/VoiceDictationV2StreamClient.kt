@@ -3,6 +3,15 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.network.newRaftTraceIds
 import build.raft.app.network.raftValidTraceIdOrNull
+import build.raft.dictation.core.DICTATION_DEFAULT_SAMPLE_RATE_HZ
+import build.raft.dictation.core.DICTATION_MAX_SAMPLE_RATE_HZ
+import build.raft.dictation.core.DICTATION_MIN_SAMPLE_RATE_HZ
+import build.raft.dictation.core.DictationV2ErrorCode
+import build.raft.dictation.core.DictationV2ServerFrame
+import build.raft.dictation.core.buildDictationV2StartFrame
+import build.raft.dictation.core.buildDictationV2StopFrame
+import build.raft.dictation.core.isValidDictationPermitToken
+import build.raft.dictation.core.parseDictationV2ServerFrame
 import build.raft.realtime.socket.RaftWebSocketConnector
 import build.raft.realtime.socket.RaftWebSocketFrame
 import build.raft.realtime.socket.RaftWebSocketSession
@@ -17,14 +26,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.put
 
 // Composer streaming voice dictation — thin-client protocol v2 WebSocket stream client (`#wg-mobile-sync:#334`).
 // Authoritative contract: `botiverse/slock/docs/contracts/voice-dictation-v2.md` §Client ↔ holt-live WebSocket.
@@ -35,19 +36,20 @@ import kotlinx.serialization.json.put
 //   when `start` carried `codec: "opus"`, strictly between `start` and `stop`), `stop`.
 // - Closed-set server frames: `ready`, `text`, `done`, `error`.
 
+// The frame codec lives in :dictation-core (`DictationV2Protocol.kt`); this file keeps the old names
+// and the WebSocket connection over :realtime-socket.
+
 /** Default PCM16 mono sample rate requested from mobile microphones. */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_DEFAULT_SAMPLE_RATE_HZ: Int = 16_000
+const val VOICE_DICTATION_DEFAULT_SAMPLE_RATE_HZ: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ
 
 /** Minimum PCM16 sample rate accepted by `holt-live` `start.sample_rate`. */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_MIN_SAMPLE_RATE_HZ: Int = 8_000
+const val VOICE_DICTATION_MIN_SAMPLE_RATE_HZ: Int = DICTATION_MIN_SAMPLE_RATE_HZ
 
 /** Maximum PCM16 sample rate accepted by `holt-live` `start.sample_rate`. */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_MAX_SAMPLE_RATE_HZ: Int = 48_000
-
-private val voiceDictationStreamJson = Json { ignoreUnknownKeys = true }
+const val VOICE_DICTATION_MAX_SAMPLE_RATE_HZ: Int = DICTATION_MAX_SAMPLE_RATE_HZ
 
 /**
  * Typed error code carried by a v2 `{ "deck": "error", "code": ... }` frame.
@@ -86,18 +88,32 @@ sealed interface VoiceDictationV2ErrorCode {
     }
 
     companion object {
-        fun fromWire(raw: String?): VoiceDictationV2ErrorCode =
-            when (raw?.trim()) {
-                InvalidPermit.wireCode -> InvalidPermit
-                SessionLimitReached.wireCode -> SessionLimitReached
-                QuotaExceeded.wireCode -> QuotaExceeded
-                Busy.wireCode -> Busy
-                Unavailable.wireCode -> Unavailable
-                ProtocolError.wireCode -> ProtocolError
-                else -> Unknown(raw.orEmpty())
-            }
+        fun fromWire(raw: String?): VoiceDictationV2ErrorCode = DictationV2ErrorCode.fromWire(raw).toVoiceDictationV2ErrorCode()
     }
 }
+
+/** The app's name for a core [DictationV2ErrorCode] (same cases, same wire codes). */
+@RaftCoreInternalApi
+fun DictationV2ErrorCode.toVoiceDictationV2ErrorCode(): VoiceDictationV2ErrorCode =
+    when (this) {
+        DictationV2ErrorCode.InvalidPermit -> VoiceDictationV2ErrorCode.InvalidPermit
+        DictationV2ErrorCode.SessionLimitReached -> VoiceDictationV2ErrorCode.SessionLimitReached
+        DictationV2ErrorCode.QuotaExceeded -> VoiceDictationV2ErrorCode.QuotaExceeded
+        DictationV2ErrorCode.Busy -> VoiceDictationV2ErrorCode.Busy
+        DictationV2ErrorCode.Unavailable -> VoiceDictationV2ErrorCode.Unavailable
+        DictationV2ErrorCode.ProtocolError -> VoiceDictationV2ErrorCode.ProtocolError
+        is DictationV2ErrorCode.Unknown -> VoiceDictationV2ErrorCode.Unknown(raw)
+    }
+
+/** The app's name for a core [DictationV2ServerFrame] (same frames, same fields). */
+@RaftCoreInternalApi
+fun DictationV2ServerFrame.toVoiceDictationV2ServerFrame(): VoiceDictationV2ServerFrame =
+    when (this) {
+        DictationV2ServerFrame.Ready -> VoiceDictationV2ServerFrame.Ready
+        is DictationV2ServerFrame.Text -> VoiceDictationV2ServerFrame.Text(text = text, stableLen = stableLen, refined = refined)
+        DictationV2ServerFrame.Done -> VoiceDictationV2ServerFrame.Done
+        is DictationV2ServerFrame.Error -> VoiceDictationV2ServerFrame.Error(code = code.toVoiceDictationV2ErrorCode(), message = message)
+    }
 
 /** Closed set of 4 server → client frames on a v2 dictation WebSocket. */
 @RaftCoreInternalApi
@@ -152,75 +168,19 @@ fun buildVoiceDictationV2StartFrame(
     sampleRateHz: Int,
     mode: VoiceDictationSessionMode = VoiceDictationSessionMode.Tap,
     codec: VoiceDictationAudioCodec = VoiceDictationAudioCodec.Pcm16,
-): String {
-    require(sampleRateHz in VOICE_DICTATION_MIN_SAMPLE_RATE_HZ..VOICE_DICTATION_MAX_SAMPLE_RATE_HZ) {
-        "Voice dictation sampleRateHz must be in $VOICE_DICTATION_MIN_SAMPLE_RATE_HZ..$VOICE_DICTATION_MAX_SAMPLE_RATE_HZ, got $sampleRateHz"
-    }
-    if (codec == VoiceDictationAudioCodec.Opus) {
-        require(sampleRateHz in VOICE_DICTATION_OPUS_SAMPLE_RATES_HZ) {
-            "Opus voice dictation sampleRateHz must be one of $VOICE_DICTATION_OPUS_SAMPLE_RATES_HZ, got $sampleRateHz"
-        }
-    }
-    return buildJsonObject {
-        put("deck", "start")
-        put("v", VOICE_DICTATION_PROTOCOL_VERSION)
-        put("sample_rate", sampleRateHz)
-        put("mode", mode.wire)
-        if (codec == VoiceDictationAudioCodec.Opus) {
-            put("codec", codec.wire)
-        }
-    }.toString()
-}
+): String = buildDictationV2StartFrame(sampleRateHz = sampleRateHz, mode = mode, codec = codec)
 
 /** Encodes the strict v2 client `stop` frame: `{ "deck": "stop" }`. */
 @RaftCoreInternalApi
-fun buildVoiceDictationV2StopFrame(): String =
-    buildJsonObject {
-        put("deck", "stop")
-    }.toString()
+fun buildVoiceDictationV2StopFrame(): String = buildDictationV2StopFrame()
 
 /**
  * Decodes one of the 4 closed-set v2 server frames (`ready`, `text`, `done`, `error`), returning
  * `null` (without throwing) for unknown, v1-only, or malformed frames.
  */
 @RaftCoreInternalApi
-fun parseVoiceDictationV2ServerFrame(rawJson: String): VoiceDictationV2ServerFrame? {
-    val root = runCatching { voiceDictationStreamJson.parseToJsonElement(rawJson) }.getOrNull() as? JsonObject ?: return null
-    val deck = (root["deck"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull ?: return null
-    return when (deck) {
-        "ready" -> VoiceDictationV2ServerFrame.Ready
-        "text" -> {
-            val textPrimitive = root["text"] as? JsonPrimitive ?: return null
-            if (!textPrimitive.isString) return null
-            val text = textPrimitive.content
-            val rawStableLen =
-                (root["stable_len"] as? JsonPrimitive)
-                    ?.takeUnless(JsonPrimitive::isString)
-                    ?.intOrNull
-            val stableLen = (rawStableLen ?: text.length).coerceIn(0, text.length)
-            val refined =
-                (root["refined"] as? JsonPrimitive)
-                    ?.takeUnless(JsonPrimitive::isString)
-                    ?.booleanOrNull == true
-            VoiceDictationV2ServerFrame.Text(
-                text = text,
-                stableLen = stableLen,
-                refined = refined,
-            )
-        }
-        "done" -> VoiceDictationV2ServerFrame.Done
-        "error" -> {
-            val codePrimitive = root["code"] as? JsonPrimitive ?: return null
-            if (!codePrimitive.isString) return null
-            val message = (root["message"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull
-            VoiceDictationV2ServerFrame.Error(
-                code = VoiceDictationV2ErrorCode.fromWire(codePrimitive.content),
-                message = message,
-            )
-        }
-        else -> null
-    }
-}
+fun parseVoiceDictationV2ServerFrame(rawJson: String): VoiceDictationV2ServerFrame? =
+    parseDictationV2ServerFrame(rawJson)?.toVoiceDictationV2ServerFrame()
 
 /** Active v2 dictation WebSocket stream enforcing closed-set v2 framing and send ordering. */
 @RaftCoreInternalApi
@@ -324,7 +284,7 @@ class VoiceDictationV2StreamClient(
         traceId: String?,
     ): VoiceDictationV2StreamConnection {
         require(isValidVoiceDictationStreamUrl(url)) { "Invalid voice dictation stream URL" }
-        require(permit.isNotBlank() && permit.none(Char::isWhitespace)) { "Invalid voice dictation permit" }
+        require(isValidDictationPermitToken(permit)) { "Invalid voice dictation permit" }
         val resolvedUrl = buildVoiceDictationV2StreamUrl(baseUrl = url, traceId = traceId)
         val session =
             webSocketConnector.connect(

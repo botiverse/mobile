@@ -634,7 +634,7 @@ enum RaftIosVoiceDictationPolicy {
 }
 
 /// Pure, deterministic stateful audio-level meter for un-AGC'd iOS microphone capture (`dm:@artin:#177`).
-/// Mirrors shared Kotlin `VoiceDictationAudioLevelMeter` in `VoiceDictationV2AudioMath.kt`.
+/// Mirrors shared Kotlin `DictationAudioLevelMeter` in :dictation-core `DictationAudioMath.kt`.
 struct RaftIosVoiceDictationAudioLevelMeter: Sendable {
     private let defaultPeakRms: Float
     private(set) var peakRms: Float

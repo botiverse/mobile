@@ -19,10 +19,7 @@ const val VoiceDictationSessionEventName: String = "slock.composer.voice_dictati
 
 /** Closed gesture mode for a voice dictation session (`mode` attribute). */
 @RaftCoreInternalApi
-enum class VoiceDictationSessionMode(val wire: String) {
-    Tap("tap"),
-    Hold("hold"),
-}
+typealias VoiceDictationSessionMode = build.raft.dictation.core.DictationSessionMode
 
 /** Closed stop reason for a voice dictation session (`stopped_by` attribute). */
 @RaftCoreInternalApi

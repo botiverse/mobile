@@ -37,11 +37,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** Default bounded wait after sending `stop` (slightly above holt-live's 10 s v2 stop timeout). */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_DEFAULT_STOP_DRAIN_TIMEOUT_MS: Long = 10_500L
+const val VOICE_DICTATION_DEFAULT_STOP_DRAIN_TIMEOUT_MS: Long = build.raft.dictation.core.DICTATION_DEFAULT_STOP_DRAIN_TIMEOUT_MS
 
 /** Default post-roll capture window after `stop()` before stopping the mic (captures release-tail / Bluetooth latency). */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_DEFAULT_STOP_POST_ROLL_MS: Long = 300L
+const val VOICE_DICTATION_DEFAULT_STOP_POST_ROLL_MS: Long = build.raft.dictation.core.DICTATION_DEFAULT_STOP_POST_ROLL_MS
 
 /** Strict fail-closed pre-ready PCM chunk cap (100 * 100 ms = 10 s; mirrors web MAX_PRE_READY_CHUNKS). */
 @RaftCoreInternalApi

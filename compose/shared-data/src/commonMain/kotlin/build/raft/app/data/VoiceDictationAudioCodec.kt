@@ -1,6 +1,14 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.dictation.core.DICTATION_OPUS_BITRATE_BPS
+import build.raft.dictation.core.DICTATION_OPUS_FRAME_DURATION_MS
+import build.raft.dictation.core.DICTATION_OPUS_MAX_PACKET_BYTES
+import build.raft.dictation.core.DICTATION_OPUS_SAMPLE_RATES_HZ
+import build.raft.dictation.core.DictationAudioCodec
+import build.raft.dictation.core.DictationPcmFrameAccumulator
+import build.raft.dictation.core.dictationOpusFrameByteSize
+import build.raft.dictation.core.isDictationOpusPacketSendable
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
@@ -32,10 +40,7 @@ import kotlinx.serialization.json.contentOrNull
 
 /** Audio payload codec announced in the v2 `start` frame (`codec`). */
 @RaftCoreInternalApi
-enum class VoiceDictationAudioCodec(val wire: String) {
-    Pcm16("pcm16"),
-    Opus("opus"),
-}
+typealias VoiceDictationAudioCodec = DictationAudioCodec
 
 /**
  * Why a session whose permit allowed Opus (`clientPolicy.audioCodecs`) uploaded PCM16 instead (telemetry `codec_fallback`).
@@ -58,19 +63,19 @@ enum class VoiceDictationCodecFallbackReason(val wire: String) {
 
 /** Opus frame duration fed to platform encoders, in ms (holt-live recommends 20 ms). */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_OPUS_FRAME_DURATION_MS: Int = 20
+const val VOICE_DICTATION_OPUS_FRAME_DURATION_MS: Int = DICTATION_OPUS_FRAME_DURATION_MS
 
 /** Opus target bitrate for voice dictation (holt-live recommends 16–24 kbps, VOIP/speech). */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_OPUS_BITRATE_BPS: Int = 24_000
+const val VOICE_DICTATION_OPUS_BITRATE_BPS: Int = DICTATION_OPUS_BITRATE_BPS
 
 /** holt-live rejects any single Opus packet larger than this with `4003 invalid opus packet`. */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_OPUS_MAX_PACKET_BYTES: Int = 4_000
+const val VOICE_DICTATION_OPUS_MAX_PACKET_BYTES: Int = DICTATION_OPUS_MAX_PACKET_BYTES
 
 /** RFC 6716 sample rates holt-live accepts in `start.sample_rate` when `codec` is `"opus"`. */
 @RaftCoreInternalApi
-val VOICE_DICTATION_OPUS_SAMPLE_RATES_HZ: Set<Int> = setOf(8_000, 12_000, 16_000, 24_000, 48_000)
+val VOICE_DICTATION_OPUS_SAMPLE_RATES_HZ: Set<Int> = DICTATION_OPUS_SAMPLE_RATES_HZ
 
 /** How long a dictation start may wait for an uncached `GET /health` before falling back to PCM16. */
 @RaftCoreInternalApi
@@ -80,92 +85,28 @@ const val VOICE_DICTATION_CODEC_PROBE_WAIT_MS: Long = 600L
 @RaftCoreInternalApi
 const val VOICE_DICTATION_CODEC_HEALTH_TTL_MS: Long = 10L * 60L * 1_000L
 
-private val OGG_MAGIC = "OggS".encodeToByteArray()
-private val OPUS_HEAD_MAGIC = "OpusHead".encodeToByteArray()
-private val OPUS_TAGS_MAGIC = "OpusTags".encodeToByteArray()
-
-private fun ByteArray.startsWith(prefix: ByteArray): Boolean {
-    if (size < prefix.size) return false
-    for (i in prefix.indices) {
-        if (this[i] != prefix[i]) return false
-    }
-    return true
-}
-
 /**
- * Whether one encoder output buffer may go on the wire as a single binary message: never a codec
- * config buffer (`MediaCodec.BUFFER_FLAG_CODEC_CONFIG`, i.e. the `OpusHead` CSD), never empty, never
- * above [VOICE_DICTATION_OPUS_MAX_PACKET_BYTES], and never a container header (`OggS`, `OpusHead`,
- * `OpusTags`) — holt-live closes the stream `4003 invalid opus packet` for any of those.
+ * Whether one encoder output buffer may go on the wire as a single binary message (see
+ * [isDictationOpusPacketSendable]).
  */
 @RaftCoreInternalApi
 fun isVoiceDictationOpusPacketSendable(
     packet: ByteArray,
     isCodecConfig: Boolean,
-): Boolean {
-    if (isCodecConfig) return false
-    if (packet.isEmpty() || packet.size > VOICE_DICTATION_OPUS_MAX_PACKET_BYTES) return false
-    if (packet.startsWith(OGG_MAGIC) || packet.startsWith(OPUS_HEAD_MAGIC) || packet.startsWith(OPUS_TAGS_MAGIC)) {
-        return false
-    }
-    return true
-}
+): Boolean = isDictationOpusPacketSendable(packet = packet, isCodecConfig = isCodecConfig)
 
 /** PCM16 mono bytes in one Opus frame of [frameDurationMs] at [sampleRateHz]. */
 @RaftCoreInternalApi
 fun voiceDictationOpusFrameByteSize(
     sampleRateHz: Int,
     frameDurationMs: Int = VOICE_DICTATION_OPUS_FRAME_DURATION_MS,
-): Int = (sampleRateHz.toLong() * frameDurationMs.toLong() / 1_000L).toInt().coerceAtLeast(1) *
-    VOICE_DICTATION_PCM16_BYTES_PER_SAMPLE
+): Int = dictationOpusFrameByteSize(sampleRateHz = sampleRateHz, frameDurationMs = frameDurationMs)
 
 /**
- * Re-slices the recorder's PCM16 chunks (100 ms) into exact Opus frames ([frameBytes], 20 ms), so a
- * platform encoder receives one whole frame per input buffer and emits one packet per output buffer.
+ * Re-slices the recorder's PCM16 chunks (100 ms) into exact Opus frames (20 ms) for platform encoders.
  */
 @RaftCoreInternalApi
-class VoiceDictationPcmFrameAccumulator(
-    val frameBytes: Int,
-) {
-    init {
-        require(frameBytes > 0 && frameBytes % VOICE_DICTATION_PCM16_BYTES_PER_SAMPLE == 0) {
-            "frameBytes must be a positive multiple of $VOICE_DICTATION_PCM16_BYTES_PER_SAMPLE"
-        }
-    }
-
-    private val pending = ByteArray(frameBytes)
-    private var filled = 0
-
-    /** Bytes buffered towards the next frame. */
-    val pendingBytes: Int get() = filled
-
-    /** Appends [pcm] and returns every completed frame, oldest first. */
-    fun push(pcm: ByteArray): List<ByteArray> {
-        if (pcm.isEmpty()) return emptyList()
-        val frames = ArrayList<ByteArray>(pcm.size / frameBytes + 1)
-        var offset = 0
-        while (offset < pcm.size) {
-            val take = minOf(frameBytes - filled, pcm.size - offset)
-            pcm.copyInto(pending, destinationOffset = filled, startIndex = offset, endIndex = offset + take)
-            filled += take
-            offset += take
-            if (filled == frameBytes) {
-                frames += pending.copyOf()
-                filled = 0
-            }
-        }
-        return frames
-    }
-
-    /** Returns the partial tail frame padded with silence, or `null` when nothing is pending. */
-    fun drainPadded(): ByteArray? {
-        if (filled == 0) return null
-        val frame = ByteArray(frameBytes)
-        pending.copyInto(frame, destinationOffset = 0, startIndex = 0, endIndex = filled)
-        filled = 0
-        return frame
-    }
-}
+typealias VoiceDictationPcmFrameAccumulator = DictationPcmFrameAccumulator
 
 /**
  * One stateful compressed-audio encoder for a single WebSocket attempt. Calls come from one sender

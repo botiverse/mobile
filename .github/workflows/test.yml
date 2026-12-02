@@ -525,6 +525,7 @@ jobs:
           allowed_robolectric_classes_file=
           run_core_tests=true
           run_realtime_socket_tests=true
+          run_dictation_core_tests=true
           run_ui_cmp_tests=true
           run_web_container_tests=true
           run_shared_tests=true
@@ -576,6 +577,7 @@ jobs:
           ALLOWED_ROBOLECTRIC_CLASSES_FILE: ${{ steps.test_selection.outputs.allowed_robolectric_classes_file }}
           RUN_CORE_TESTS: ${{ steps.test_selection.outputs.run_core_tests }}
           RUN_REALTIME_SOCKET_TESTS: ${{ steps.test_selection.outputs.run_realtime_socket_tests }}
+          RUN_DICTATION_CORE_TESTS: ${{ steps.test_selection.outputs.run_dictation_core_tests }}
           RUN_UI_CMP_TESTS: ${{ steps.test_selection.outputs.run_ui_cmp_tests }}
           RUN_WEB_CONTAINER_TESTS: ${{ steps.test_selection.outputs.run_web_container_tests }}
           RUN_SHARED_TESTS: ${{ steps.test_selection.outputs.run_shared_tests }}
@@ -611,6 +613,11 @@ jobs:
               tasks+=(:realtime-socket:compileAndroidHostTest)
               test_tasks+=(:realtime-socket:testAndroidHostTest)
             fi
+            # An older selector output has no run_dictation_core_tests: run them then.
+            if [ "${RUN_DICTATION_CORE_TESTS:-true}" != false ]; then
+              tasks+=(:dictation-core:compileAndroidHostTest)
+              test_tasks+=(:dictation-core:testAndroidHostTest)
+            fi
             if [ "$RUN_UI_CMP_TESTS" = true ]; then
               tasks+=(:ui-cmp:compileAndroidHostTest)
               test_tasks+=(:ui-cmp:testAndroidHostTest)
@@ -631,6 +638,7 @@ jobs:
             tasks+=(
               :core:compileAndroidHostTest
               :realtime-socket:compileAndroidHostTest
+              :dictation-core:compileAndroidHostTest
               :shared:compileDebugUnitTestKotlinAndroid
               :androidApp:compileDebugUnitTestKotlin
               :ui-cmp:compileAndroidHostTest
@@ -640,6 +648,7 @@ jobs:
             test_tasks+=(
               :core:testAndroidHostTest
               :realtime-socket:testAndroidHostTest
+              :dictation-core:testAndroidHostTest
               :shared:testDebugUnitTest
               :androidApp:testDebugUnitTest
               :ui-cmp:testAndroidHostTest
@@ -952,6 +961,8 @@ jobs:
             compose/core/build/test-results/testDebugUnitTest/
             compose/realtime-socket/build/reports/tests/
             compose/realtime-socket/build/test-results/
+            compose/dictation-core/build/reports/tests/
+            compose/dictation-core/build/test-results/
             ${{ runner.temp }}/socketio-interop.log
             compose/ui-cmp/build/reports/tests/testDebugUnitTest/
             compose/ui-cmp/build/test-results/testDebugUnitTest/
@@ -1346,10 +1357,11 @@ jobs:
             :designsystem:compileKotlinIosSimulatorArm64
             :ui-cmp:compileKotlinIosSimulatorArm64
             :realtime-socket:compileKotlinIosSimulatorArm64
+            :dictation-core:compileKotlinIosSimulatorArm64
             :web-container:compileKotlinIosSimulatorArm64
           )
           if [ "$IOS_TESTS" = true ]; then
-            tasks+=(:shared:compileTestKotlinIosSimulatorArm64 :realtime-socket:iosSimulatorArm64Test :web-container:iosSimulatorArm64Test)
+            tasks+=(:shared:compileTestKotlinIosSimulatorArm64 :realtime-socket:iosSimulatorArm64Test :dictation-core:iosSimulatorArm64Test :web-container:iosSimulatorArm64Test)
           fi
           if [ "$IOS_DEVICE_COMPILE" = true ]; then
             tasks+=(:shared:compileKotlinIosArm64 :web-container:compileKotlinIosArm64)
