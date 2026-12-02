@@ -114,6 +114,9 @@ class ThreadBusinessHapticsTest {
         // The mic is live under the held finger: one threshold, however many frames follow.
         hold.update(holding = true, listening = true, nowMs = 400L)
         hold.update(holding = true, listening = true, nowMs = 600L)
+        // The mic dropping and coming back under the same hold doesn't fire the start again.
+        hold.update(holding = true, listening = false, nowMs = 700L)
+        hold.update(holding = true, listening = true, nowMs = 800L)
         assertEquals(listOf("threshold"), haptics.played)
         hold.released(nowMs = 2_400L)
         assertEquals(listOf("threshold", "threshold"), haptics.played)
