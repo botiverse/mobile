@@ -68,6 +68,11 @@ import kotlinx.serialization.json.put
     Thread("thread"),
 }
 
+@RaftCoreInternalApi enum class ActivityDoneHoldKind(val wireValue: String) {
+    Marker("marker"),
+    Frontier("frontier"),
+}
+
 @RaftCoreInternalApi fun InboxItem.activityDoneTraceRowKind(): ActivityDoneTraceRowKind? =
     when (kind) {
         InboxItemKind.Channel -> ActivityDoneTraceRowKind.Channel
@@ -90,6 +95,8 @@ import kotlinx.serialization.json.put
         val seqChanged: ActivitySeqChange,
         /** `after_commit_*` / `unknown` only; absent on other causes (`slock #17518`). */
         val held: Boolean? = null,
+        /** With `held = true` only: which hold (`slock #17912`). */
+        val hold: ActivityDoneHoldKind? = null,
     ) : ActivityDoneTraceEvent {
         override val traceName: String = ActivityItemReappearedTraceName
 
@@ -101,6 +108,7 @@ import kotlinx.serialization.json.put
                 put("ms_since_click", msSinceClick.coerceAtLeast(0L))
                 put("seq_changed", seqChanged.wireValue)
                 if (held != null) put("held", held)
+                if (hold != null) put("hold", hold.wireValue)
             }
     }
 
@@ -125,9 +133,10 @@ import kotlinx.serialization.json.put
 }
 
 /**
- * Remembers conversation rows whose Done write succeeded — either with an armed hold (`held = true`)
- * or after reporting `marker_null` without a hold (`held = false`) — and reports once per Done if
- * the row enters the Activity list again (mirroring `botiverse/slock` `#17177` / `#17518`
+ * Remembers conversation rows whose Done write succeeded — either with an armed marker hold
+ * (`held = true, hold = marker`), a no-marker exact-frontier hold (`held = true, hold = frontier`),
+ * or without any hold (`held = false`) — and reports once per Done if the row enters the Activity
+ * list again (mirroring `botiverse/slock` `#17177` / `#17518` / `#17912`
  * `packages/web/src/store/inboxDoneRows.ts`).
  */
 @RaftCoreInternalApi class ActivityDoneReappearTrace(
@@ -147,7 +156,7 @@ import kotlinx.serialization.json.put
         val rowKind: ActivityDoneTraceRowKind,
         val wasUnreadAtClick: Boolean,
         val clickedAtMillis: Long,
-        val held: Boolean,
+        val hold: ActivityDoneHoldKind?,
         var otherDeviceCleared: Boolean = false,
     )
 
@@ -197,7 +206,7 @@ import kotlinx.serialization.json.put
                     rowKind = meta.rowKind,
                     wasUnreadAtClick = meta.wasUnreadAtClick,
                     clickedAtMillis = meta.clickedAtMillis,
-                    held = true,
+                    hold = ActivityDoneHoldKind.Marker,
                     otherDeviceCleared = false,
                 )
             while (committed.size > maxCommitted) {
@@ -207,7 +216,7 @@ import kotlinx.serialization.json.put
         }
     }
 
-    fun commitUnheld(key: String, item: InboxItem) {
+    fun commitUnheld(key: String, item: InboxItem, frontierHeld: Boolean = false) {
         if (item.activityDoneTraceRowKind() == null) return
         synchronized(lock) {
             val pending = unheld.remove(key) ?: return
@@ -219,7 +228,7 @@ import kotlinx.serialization.json.put
                     rowKind = pending.rowKind,
                     wasUnreadAtClick = pending.wasUnreadAtClick,
                     clickedAtMillis = pending.clickedAtMillis,
-                    held = false,
+                    hold = if (frontierHeld) ActivityDoneHoldKind.Frontier else null,
                     otherDeviceCleared = false,
                 )
             while (committed.size > maxCommitted) {
@@ -296,7 +305,8 @@ import kotlinx.serialization.json.put
                         wasUnreadAtClick = done.wasUnreadAtClick,
                         msSinceClick = (now - done.clickedAtMillis).coerceAtLeast(0L),
                         seqChanged = seqChanged,
-                        held = done.held,
+                        held = done.hold != null,
+                        hold = done.hold,
                     )
             }
             events

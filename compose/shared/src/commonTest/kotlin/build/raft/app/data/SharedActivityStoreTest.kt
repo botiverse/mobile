@@ -1326,8 +1326,8 @@ class SharedActivityStoreTest {
                     listOf(
                         snapshot(
                             listOf(
-                                activityItem("channel-1"),
-                                threadItem("thread-channel-1")
+                                activityItem("channel-1").copy(readStateLatestActivitySeq = "10"),
+                                threadItem("thread-channel-1").copy(readStateLatestActivitySeq = "10")
                             ),
                             totalCount = 2
                         )

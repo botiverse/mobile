@@ -592,6 +592,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private val ownActivityRequests = OwnActivityRequestTracker(nowMillis, mintId = activityClientRequestIdGenerator)
     private var scopedMarkReadPredictionSource: Pair<ChannelId, ActivityUnreadFlipSource>? = null
     private val doneOverlay = ActivityLocalMutationOverlay(nowMillis, localMutationHoldMillis)
+    private val doneFrontierHold = ActivityDoneFrontierHold(nowMillis)
     private var lastResetLoadStartedAtMillis: Long? = null
     /** Wall time the shown rows were last read from the server (any refresh, background too). */
     private var lastRowsReadAtEpochMillis: Long? = null
@@ -1371,6 +1372,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         synchronized(realtimeOwnerLock) {
             readOverlay.clear()
             doneOverlay.clear()
+            doneFrontierHold.clear()
             unreadFlipTrace.reset()
             doneReappearTrace.reset()
             ownActivityRequests.clear()
@@ -2004,9 +2006,11 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             // Not past a mute (the shell's allowLocalPatch): the served row stops there. In place,
             // the shown row a target names is patched instead of re-read, so nothing is caught up.
             is MessageNew -> {
+                releaseDoneFrontierHoldForLiveEvent(event, _state.value)
                 if (!isMessageEcho) acceptMessageNewFreshness(event.message)
                 if (intent.allowLocalPatch && inPlace == null) raiseRealtimeCatchUpTargetLocked(event.message)
             }
+            is ThreadUpdated -> releaseDoneFrontierHoldForLiveEvent(event, _state.value)
             is MessageUpdated -> {
                 acceptMessageUpdatedFreshness(event.message)
                 applyChannelMessageUpdatedPatch(event.message, intent)
@@ -4296,6 +4300,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             reconcileJob?.start()
             return
         }
+        if (event is MessageNew || event is ThreadUpdated) {
+            releaseDoneFrontierHoldForLiveEvent(event, _state.value)
+        }
         val ownsBadge = synchronized(realtimeOwnerLock) { listOwnsBadgeLocked() }
         // Off the primary surface the shell used to send nothing; it still does nothing here unless
         // this list owns the badge (`inbox_row_position_v1`): then every live event reaches it.
@@ -6300,13 +6307,25 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                     clickedAtMillis = clickedAtMillis,
                 )
             }
+        val hasReadStateMarker = item.readStateLatestActivitySeq?.takeIf(::isCanonicalActivitySeq) != null
         val doneGenerations =
-            overlayOwner
-                ?.let { owner -> doneOverlay.remember(owner, item, localDoneMeta = localDoneMeta) }
-                ?.let { generation -> mapOf(item.key to generation) }
-                .orEmpty()
-        val unheldDone = overlayOwner != null && doneGenerations.isEmpty() && localDoneMeta != null
-        if (unheldDone) {
+            if (overlayOwner != null && hasReadStateMarker) {
+                doneFrontierHold.forget(overlayOwner, item.key)
+                doneOverlay.remember(overlayOwner, item, localDoneMeta = localDoneMeta)
+                    ?.let { generation -> mapOf(item.key to generation) }
+                    .orEmpty()
+            } else {
+                overlayOwner?.let { owner -> doneOverlay.forget(owner, item.key) }
+                emptyMap()
+            }
+        val frontierHoldGeneration =
+            if (overlayOwner != null && !hasReadStateMarker) {
+                doneFrontierHold.hold(overlayOwner, item)
+            } else {
+                null
+            }
+        val markerNullDone = overlayOwner != null && doneGenerations.isEmpty() && localDoneMeta != null
+        if (markerNullDone) {
             activityDoneTraceSink(
                 overlayOwner.serverId,
                 ActivityDoneTraceEvent.ItemReappeared(
@@ -6324,76 +6343,96 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         if (heldItem != null) removeItemOptimistically(heldItem)
         scope.launch {
             withOverlaySettlement(doneOverlay, overlayOwner, doneGenerations) {
-                val result =
-                    if (item.kind == InboxItemKind.Thread) {
-                        conversationRepository.markThreadDone(targetChannelId, frontier)
-                    } else {
-                        inboxRepository.markDone(targetChannelId, frontier)
-                    }
-                when {
-                    result is DataResult.Content || result is DataResult.Empty -> {
-                        doneReappearTrace.forgetCommitted(item.key)
-                        val generation = doneGenerations[item.key]
-                        val confirmed =
-                            overlayOwner != null &&
-                                generation != null &&
-                                doneOverlay.confirm(overlayOwner, item.key, generation)
-                        if (confirmed && localDoneMeta != null) {
-                            doneReappearTrace.noteCommitted(item.key, item, localDoneMeta)
-                        } else if (unheldDone) {
-                            doneReappearTrace.commitUnheld(item.key, item)
-                        }
-                        recordVersionedBadgeLocalLowering(
-                            serverId = traceServerId,
-                            loweredUnreadCount = item.unreadCount,
-                            isTimeOnlyAction = true,
-                        )
-                        onUnreadCountsChanged()
-                        if (sameListServer && previous.snapshot != null) {
-                            // Web refreshes after a confirmed Done with the hold still armed.
-                            load(refresh = true, pullRefresh = false, backgroundRefresh = true, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
-                        }
-                    }
-                    result.isDoneTargetGone404() -> {
-                        // botiverse/slock #17352 (9b5c5c4f5): a deleted conversation cannot be marked
-                        // Done again; keep the row off Activity with the Done hold armed, skip
-                        // done_failed & noteCommitted, and refresh in background.
-                        doneReappearTrace.forget(item.key)
-                        doneOverlay.confirmAll(overlayOwner, doneGenerations)
-                        recordVersionedBadgeLocalLowering(
-                            serverId = traceServerId,
-                            loweredUnreadCount = item.unreadCount,
-                            isTimeOnlyAction = true,
-                        )
-                        onUnreadCountsChanged()
-                        if (sameListServer && previous.snapshot != null) {
-                            load(refresh = true, pullRefresh = false, backgroundRefresh = true, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
-                        }
-                    }
-                    else -> {
-                        // 409/412 (frontier moved / space required) land here too: like
-                        // web, drop the hold and take the refreshed row; never replay.
-                        doneReappearTrace.forget(item.key)
-                        doneOverlay.forgetAll(overlayOwner, doneGenerations)
-                        if (rowKind != null && traceServerId != null) {
-                            activityDoneTraceSink(
-                                traceServerId,
-                                ActivityDoneTraceEvent.ItemReappeared(
-                                    cause = ActivityReappearCause.DoneFailed,
-                                    rowKind = rowKind,
-                                    wasUnreadAtClick = wasUnreadAtClick,
-                                    msSinceClick = nowMillis() - clickedAtMillis,
-                                    seqChanged = ActivitySeqChange.None,
-                                ),
-                            )
-                        }
-                        if (sameListServer && previous.snapshot != null) {
-                            refreshAfterFailure(previous, "activity_mark_done_failed")
+                var frontierHoldSettled = false
+                try {
+                    val result =
+                        if (item.kind == InboxItemKind.Thread) {
+                            conversationRepository.markThreadDone(targetChannelId, frontier)
                         } else {
-                            diagnosticsLogger(
-                                "activity_mark_done_other_owner result=failed serverId=${intent.listOwnerServerId} key=${item.key}"
-                            )
+                            inboxRepository.markDone(targetChannelId, frontier)
                         }
+                    when {
+                        result is DataResult.Content || result is DataResult.Empty -> {
+                            doneReappearTrace.forgetCommitted(item.key)
+                            val generation = doneGenerations[item.key]
+                            val confirmed =
+                                overlayOwner != null &&
+                                    generation != null &&
+                                    doneOverlay.confirm(overlayOwner, item.key, generation)
+                            val frontierHeld =
+                                overlayOwner != null &&
+                                    frontierHoldGeneration != null &&
+                                    doneFrontierHold.restart(overlayOwner, item.key, frontierHoldGeneration)
+                            frontierHoldSettled = true
+                            if (confirmed && localDoneMeta != null) {
+                                doneReappearTrace.noteCommitted(item.key, item, localDoneMeta)
+                            } else if (markerNullDone) {
+                                doneReappearTrace.commitUnheld(item.key, item, frontierHeld = frontierHeld)
+                            }
+                            recordVersionedBadgeLocalLowering(
+                                serverId = traceServerId,
+                                loweredUnreadCount = item.unreadCount,
+                                isTimeOnlyAction = true,
+                            )
+                            onUnreadCountsChanged()
+                            if (sameListServer && previous.snapshot != null) {
+                                // Web refreshes after a confirmed Done with the hold still armed.
+                                load(refresh = true, pullRefresh = false, backgroundRefresh = true, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
+                            }
+                        }
+                        result.isDoneTargetGone404() -> {
+                            // botiverse/slock #17352 (9b5c5c4f5): a deleted conversation cannot be marked
+                            // Done again; keep the row off Activity with the Done hold armed, skip
+                            // done_failed & noteCommitted, and refresh in background.
+                            doneReappearTrace.forget(item.key)
+                            doneOverlay.confirmAll(overlayOwner, doneGenerations)
+                            if (overlayOwner != null && frontierHoldGeneration != null) {
+                                doneFrontierHold.restart(overlayOwner, item.key, frontierHoldGeneration)
+                            }
+                            frontierHoldSettled = true
+                            recordVersionedBadgeLocalLowering(
+                                serverId = traceServerId,
+                                loweredUnreadCount = item.unreadCount,
+                                isTimeOnlyAction = true,
+                            )
+                            onUnreadCountsChanged()
+                            if (sameListServer && previous.snapshot != null) {
+                                load(refresh = true, pullRefresh = false, backgroundRefresh = true, intent = SharedActivityIntent.Refresh, fetchReason = InboxFetchReason.Manual)
+                            }
+                        }
+                        else -> {
+                            // 409/412 (frontier moved / space required) land here too: like
+                            // web, drop the hold and take the refreshed row; never replay.
+                            doneReappearTrace.forget(item.key)
+                            doneOverlay.forgetAll(overlayOwner, doneGenerations)
+                            if (overlayOwner != null && frontierHoldGeneration != null) {
+                                doneFrontierHold.forget(overlayOwner, item.key, frontierHoldGeneration)
+                            }
+                            frontierHoldSettled = true
+                            if (rowKind != null && traceServerId != null) {
+                                activityDoneTraceSink(
+                                    traceServerId,
+                                    ActivityDoneTraceEvent.ItemReappeared(
+                                        cause = ActivityReappearCause.DoneFailed,
+                                        rowKind = rowKind,
+                                        wasUnreadAtClick = wasUnreadAtClick,
+                                        msSinceClick = nowMillis() - clickedAtMillis,
+                                        seqChanged = ActivitySeqChange.None,
+                                    ),
+                                )
+                            }
+                            if (sameListServer && previous.snapshot != null) {
+                                refreshAfterFailure(previous, "activity_mark_done_failed")
+                            } else {
+                                diagnosticsLogger(
+                                    "activity_mark_done_other_owner result=failed serverId=${intent.listOwnerServerId} key=${item.key}"
+                                )
+                            }
+                        }
+                    }
+                } finally {
+                    if (!frontierHoldSettled && overlayOwner != null && frontierHoldGeneration != null) {
+                        doneFrontierHold.forget(overlayOwner, item.key, frontierHoldGeneration)
                     }
                 }
             }
@@ -7769,7 +7808,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             val listed = snapshot.items.filter { it.key in keys }
             if (listed.isEmpty()) {
                 val alreadyLocallyDone =
-                    overlayOwner(current)?.let { owner -> keys.any { doneOverlay.contains(owner, it) } } == true
+                    overlayOwner(current)?.let { owner ->
+                        keys.any { doneOverlay.contains(owner, it) || doneFrontierHold.contains(owner, it) }
+                    } == true
                 val mayAffectUnlistedUnread =
                     !alreadyLocallyDone &&
                         if (event.rowKind == ActivityDoneRowKind.Object) {
@@ -7867,6 +7908,7 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             keys.forEach { key ->
                 if (doneOverlay.contains(owner, key)) releasedHold = true
                 doneOverlay.forget(owner, key)
+                if (doneFrontierHold.forget(owner, key)) releasedHold = true
             }
         }
         if (releasedHold && current.filterSnapshots.size > 1) {
@@ -8307,11 +8349,45 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         )
     }
 
+    private fun releaseDoneFrontierHoldForLiveEvent(event: RealtimeEvent, current: SharedActivityState) {
+        val owner = overlayOwner(current) ?: return
+        val viewerId = current.ownerUserId?.trim()?.takeIf { it.isNotBlank() }
+        val fullRule = peopleActivityRowsOn(current.ownerServerId)
+        when (event) {
+            is MessageNew -> {
+                val streamChannelId = (event.message.channelId ?: event.message.threadChannelId)?.value ?: return
+                val rowKind =
+                    when {
+                        event.message.conversationContext?.channelKind == ConversationKind.Task -> ActivityUnreadRowKind.Task
+                        event.message.conversationContext?.channelKind == ConversationKind.Thread ||
+                            event.message.conversationContext?.parentChannelId != null ||
+                            event.message.parentMessageId != null -> ActivityUnreadRowKind.Thread
+                        event.message.conversationContext?.channelKind == ConversationKind.DirectMessage -> ActivityUnreadRowKind.Dm
+                        else -> ActivityUnreadRowKind.Channel
+                    }
+                if (!quietLineLeavesRow(event.message, event.systemProvenance, viewerId, rowKind, fullRule = fullRule)) {
+                    doneFrontierHold.releaseForChannel(owner, streamChannelId)
+                }
+            }
+            is ThreadUpdated -> {
+                val reply = event.latestReply?.toActivityLiveMessage(event)
+                val rowKind =
+                    if (event.latestReplyChannelType == "task") ActivityUnreadRowKind.Task else ActivityUnreadRowKind.Thread
+                if (reply == null || !quietLineLeavesRow(reply, provenance = null, viewerId = viewerId, rowKind = rowKind, fullRule = fullRule)) {
+                    doneFrontierHold.releaseForChannel(owner, event.threadChannelId.value)
+                }
+            }
+            else -> Unit
+        }
+    }
+
     private fun ActivityUnreadReconcileResult.reconcileLocallyDoneItems(
         owner: ActivityOverlayOwner?
     ): ActivityReconcileResult {
         val resolvedMentionActions = owner?.let { resolvedMentionActionKeys[it] }.orEmpty()
-        if (owner == null || (resolvedMentionActions.isEmpty() && !doneOverlay.hasEntries(owner))) {
+        val hasDoneOverlay = owner != null && doneOverlay.hasEntries(owner)
+        val hasFrontierHold = owner != null && doneFrontierHold.hasEntries(owner)
+        if (owner == null || (resolvedMentionActions.isEmpty() && !hasDoneOverlay && !hasFrontierHold)) {
             return ActivityReconcileResult(
                 items = items,
                 suppressedUnreadCount = suppressedUnreadCount,
@@ -8328,6 +8404,18 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 suppressedDoneUnreadCount += item.unreadCount
                 removedDoneRows += 1
                 continue
+            }
+            if (!doneOverlay.contains(owner, item.key)) {
+                val frontierHeld = doneFrontierHold.keepsOut(owner, item)
+                if (frontierHeld != null) {
+                    if (frontierHeld) {
+                        suppressedDoneUnreadCount += item.unreadCount
+                        removedDoneRows += 1
+                    } else {
+                        reconciled += item
+                    }
+                    continue
+                }
             }
             when (val outcome = doneOverlay.evaluateDoneHold(owner, item)) {
                 ActivityDoneHoldOutcome.Held -> {
