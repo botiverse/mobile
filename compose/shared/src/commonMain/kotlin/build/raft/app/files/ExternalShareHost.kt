@@ -170,7 +170,8 @@ private fun ExternalShareActiveSession(
     ExternalShareSurface(
         state = state,
         onIntent = store::dispatch,
-        onOpenComposer = onOpenComposer
+        onOpenComposer = onOpenComposer,
+        targetRepository = targetRepository
     )
 }
 
@@ -178,14 +179,16 @@ private fun ExternalShareActiveSession(
 internal fun ExternalShareSurface(
     state: ExternalShareState,
     onIntent: (ExternalShareIntent) -> Unit,
-    onOpenComposer: suspend (ExternalShareComposerHandoff) -> Boolean
+    onOpenComposer: suspend (ExternalShareComposerHandoff) -> Boolean,
+    // Answers whether the picker's destination filter offers "Lounges"; null: never.
+    targetRepository: build.raft.app.data.ForwardMessageTargetRepository? = null
 ) {
     // External Share renders full-screen overlays inside the AppShell; cover the host-drawn
     // native iOS tab bar so it cannot sit on top of the picker's Continue footer.
     RaftNativeTabBarCover(active = state != ExternalShareState.Idle)
     when (state) {
         ExternalShareState.Idle -> Unit
-        is ExternalShareState.SelectingTargets -> ExternalShareTargetPickerSurface(state, onIntent)
+        is ExternalShareState.SelectingTargets -> ExternalShareTargetPickerSurface(state, onIntent, targetRepository)
         is ExternalShareState.LoadingEnvelope ->
             ExternalShareStatusSurface(
                 title = stringResource(Res.string.external_share_title),

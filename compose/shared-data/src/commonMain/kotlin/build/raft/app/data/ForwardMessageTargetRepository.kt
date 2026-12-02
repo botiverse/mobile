@@ -248,6 +248,11 @@ data class ForwardThreadParentInfo(
 
 interface ForwardMessageTargetRepository {
     suspend fun recentTargets(serverId: ServerId, limit: Int): DataResult<List<ForwardMessageTarget>>
+    /**
+     * The Agent Lounge is available to this person in [serverId] (the server's flag on, not a Guest):
+     * the picker then offers Lounge rows and its Lounge filter. Default off.
+     */
+    suspend fun agentLoungeAvailable(serverId: ServerId): Boolean = false
     suspend fun directoryTargets(
         serverId: ServerId,
         sessionId: String = serverId.value,
@@ -982,15 +987,18 @@ class RealForwardMessageTargetRepository(
         return DataResult.Content(targets)
     }
 
+    override suspend fun agentLoungeAvailable(serverId: ServerId): Boolean {
+        val role = currentSession()?.servers?.firstOrNull { it.id == serverId.value }?.role
+        return agentLoungeEnabled(agentLoungeFlagEnabled(serverId), role)
+    }
+
     /** [withAgentLoungeTargets] for [serverId]: its flag and this person's role there decide. */
     private suspend fun List<ForwardMessageTarget>.withServerAgentLounges(
         serverId: ServerId,
         directMessages: List<HomeDirectMessageRow>,
         query: String,
     ): List<ForwardMessageTarget> {
-        val role = currentSession()?.servers?.firstOrNull { it.id == serverId.value }?.role
-        val enabled = agentLoungeEnabled(agentLoungeFlagEnabled(serverId), role)
-        if (!enabled) return this
+        if (!agentLoungeAvailable(serverId)) return this
         return withAgentLoungeTargets(
             enabled = true,
             serverId = serverId,

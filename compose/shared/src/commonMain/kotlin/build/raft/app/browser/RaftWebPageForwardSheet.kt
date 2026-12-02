@@ -34,6 +34,7 @@ import build.raft.app.thread.RaftForwardPickerLoadState
 import build.raft.app.thread.RaftForwardAgentLoungeFlag
 import build.raft.app.thread.RaftForwardPickerSessionKey
 import build.raft.app.thread.RaftForwardTargetPicker
+import build.raft.app.thread.rememberForwardPickerLoungeAvailable
 import build.raft.app.thread.RaftForwardTargetPickerIntent
 import build.raft.app.thread.RaftForwardTargetPickerUiState
 import build.raft.app.thread.threadForwardSelectionKey
@@ -383,6 +384,7 @@ internal fun RaftWebPageForwardHost(
                 subtitleOverride = displaySubtitle,
                 singleTapContinues = true,
                 allowMultiSelect = false,
+                loungeFilterAvailable = rememberForwardPickerLoungeAvailable(targetRepository, selectedServerId),
                 searchInputInteractive = !sending,
                 bottomSafeArea = bottomSafeArea,
                 topContent =

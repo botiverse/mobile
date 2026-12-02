@@ -268,6 +268,7 @@ enum class RaftLucideIconName(val wireName: String) {
     Shield("shield"),
     ShieldAlert("shield-alert"),
     ShieldCheck("shield-check"),
+    Signpost("signpost"),
     SlackChannel("slack-channel"),
     SlackChannelPrivate("slack-channel-private"),
     SlidersHorizontal("sliders-horizontal"),

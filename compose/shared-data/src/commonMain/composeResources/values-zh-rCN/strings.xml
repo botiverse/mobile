@@ -1464,6 +1464,13 @@
     <string name="thread_forward_remove_destination">移除 %1$s</string>
     <string name="thread_forward_target_hint_direct_message">私聊</string>
     <string name="thread_forward_target_hint_lounge">全员可见</string>
+    <string name="thread_forward_kind_filter">去向</string>
+    <string name="thread_forward_kind_filter_value">去向：%1$s</string>
+    <string name="thread_forward_kind_private">私聊</string>
+    <string name="thread_forward_kind_channel">频道</string>
+    <string name="thread_forward_kind_lounge">会客厅</string>
+    <string name="thread_forward_kind_filter_empty">没有符合筛选的去向</string>
+    <string name="thread_forward_kind_filter_clear">清除筛选</string>
     <string name="thread_forward_target_direct_message_named">%1$s（私聊）</string>
     <string name="thread_forward_send_to">发送至 %1$s</string>
     <string name="thread_forward_add_note">添加备注</string>

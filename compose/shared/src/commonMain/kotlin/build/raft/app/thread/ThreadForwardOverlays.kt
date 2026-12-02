@@ -57,6 +57,7 @@ internal fun ThreadForwardOverlays(
                 bottomSafeArea = forwardPickerBottomSafeArea,
                 sourceLabel = payload.threadForwardSourceLabel(),
                 singleTapContinues = true,
+                loungeFilterAvailable = rememberForwardPickerLoungeAvailable(forwardTargetRepository, forwardServerId?.value),
                 state =
                     RaftForwardTargetPickerUiState(
                         sessionKey = visibleForwardPickerSession,

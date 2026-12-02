@@ -1464,6 +1464,13 @@
     <string name="thread_forward_remove_destination">Quitar %1$s</string>
     <string name="thread_forward_target_hint_direct_message">Chat privado</string>
     <string name="thread_forward_target_hint_lounge">Visible para todos</string>
+    <string name="thread_forward_kind_filter">Destinos</string>
+    <string name="thread_forward_kind_filter_value">Destinos: %1$s</string>
+    <string name="thread_forward_kind_private">Chats privados</string>
+    <string name="thread_forward_kind_channel">Canales</string>
+    <string name="thread_forward_kind_lounge">Salones</string>
+    <string name="thread_forward_kind_filter_empty">Ningún destino coincide con el filtro</string>
+    <string name="thread_forward_kind_filter_clear">Quitar filtro</string>
     <string name="thread_forward_target_direct_message_named">%1$s (chat privado)</string>
     <string name="thread_forward_send_to">Enviar a %1$s</string>
     <string name="thread_forward_add_note">Agregar nota</string>

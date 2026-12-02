@@ -1466,6 +1466,13 @@
     <!-- Pickers tell an agent's DM and Lounge apart (Jasper design 2026-12-02; web slock#17913: agent.lounge.switch.privateChat, agent.lounge.audienceHint, agent.lounge.privateChatTarget) -->
     <string name="thread_forward_target_hint_direct_message">Private chat</string>
     <string name="thread_forward_target_hint_lounge">Visible to everyone</string>
+    <string name="thread_forward_kind_filter">Destinations</string>
+    <string name="thread_forward_kind_filter_value">Destinations: %1$s</string>
+    <string name="thread_forward_kind_private">Private chats</string>
+    <string name="thread_forward_kind_channel">Channels</string>
+    <string name="thread_forward_kind_lounge">Lounges</string>
+    <string name="thread_forward_kind_filter_empty">No destinations match this filter</string>
+    <string name="thread_forward_kind_filter_clear">Clear filter</string>
     <string name="thread_forward_target_direct_message_named">%1$s (private chat)</string>
     <string name="thread_forward_send_to">Send to %1$s</string>
     <string name="thread_forward_add_note">Add a note</string>

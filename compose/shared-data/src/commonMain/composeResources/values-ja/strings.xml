@@ -1464,6 +1464,13 @@
     <string name="thread_forward_remove_destination">%1$s を削除</string>
     <string name="thread_forward_target_hint_direct_message">プライベートチャット</string>
     <string name="thread_forward_target_hint_lounge">全員に表示</string>
+    <string name="thread_forward_kind_filter">送り先</string>
+    <string name="thread_forward_kind_filter_value">送り先: %1$s</string>
+    <string name="thread_forward_kind_private">プライベートチャット</string>
+    <string name="thread_forward_kind_channel">チャンネル</string>
+    <string name="thread_forward_kind_lounge">ラウンジ</string>
+    <string name="thread_forward_kind_filter_empty">この絞り込みに合う送り先はありません</string>
+    <string name="thread_forward_kind_filter_clear">絞り込みを解除</string>
     <string name="thread_forward_target_direct_message_named">%1$s（プライベートチャット）</string>
     <string name="thread_forward_send_to">%1$s に送信</string>
     <string name="thread_forward_add_note">メモを追加</string>

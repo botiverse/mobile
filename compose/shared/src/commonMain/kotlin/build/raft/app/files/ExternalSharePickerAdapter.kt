@@ -14,6 +14,7 @@ import build.raft.app.thread.RaftForwardTargetPicker
 import build.raft.app.thread.RaftForwardTargetPickerIntent
 import build.raft.app.thread.RaftForwardTargetPickerUiState
 import build.raft.app.thread.toRaftForwardTargetPickerItem
+import build.raft.app.thread.rememberForwardPickerLoungeAvailable
 import build.raft.app.data.ExternalShareIntent
 import build.raft.app.data.ExternalShareServerOption
 import build.raft.app.data.ExternalShareState
@@ -31,7 +32,8 @@ internal data class ExternalSharePickerSurface(
 @Composable
 internal fun ExternalShareTargetPickerSurface(
     state: ExternalShareState.SelectingTargets,
-    onIntent: (ExternalShareIntent) -> Unit
+    onIntent: (ExternalShareIntent) -> Unit,
+    targetRepository: build.raft.app.data.ForwardMessageTargetRepository? = null
 ) {
     var inputQuery by remember(state.envelope.token, state.serverId) { mutableStateOf(state.query) }
     val bottomSafeArea = raftBottomSafeAreaPadding()
@@ -66,6 +68,7 @@ internal fun ExternalShareTargetPickerSurface(
         searchInputInteractive = true,
         bottomSafeArea = bottomSafeArea,
         subtitleOverride = subtitle,
+        loungeFilterAvailable = rememberForwardPickerLoungeAvailable(targetRepository, state.serverId),
         topContent = {
             RaftServerSwitcherControl(
                 servers = state.toExternalShareServerSwitcherItems(),
