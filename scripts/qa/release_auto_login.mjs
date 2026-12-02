@@ -330,6 +330,11 @@ function credentials() {
   redact.add(value.email);
   redact.add(value.password);
   secretMask = encodeSecretMask([value.email, value.password]);
+  // The evidence gate blocks this mask's key and digests too (secure_evidence.mjs secretMaskValues):
+  // save it, owner-only, where the gate step of this job reads it. Never printed.
+  if (process.env.RUNNER_TEMP) {
+    try { fs.writeFileSync(path.join(process.env.RUNNER_TEMP, "qa-secret-mask-release.json"), secretMask, { mode: 0o600 }); } catch {}
+  }
   return value;
 }
 
