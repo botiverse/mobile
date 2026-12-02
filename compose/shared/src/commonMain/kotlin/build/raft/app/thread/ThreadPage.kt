@@ -918,7 +918,8 @@ private fun ThreadPageScreen(
                 networkClient = networkClient,
                 channelRepository = channelRepository,
                 memberRepository = memberRepository,
-                warningLogger = { message -> bridge.log("thread_forward_target_repository $message") }
+                warningLogger = { message -> bridge.log("thread_forward_target_repository $message") },
+                agentLoungeFlagEnabled = RaftForwardAgentLoungeFlag
             )
         }
     val membersStore =

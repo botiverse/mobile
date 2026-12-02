@@ -104,7 +104,16 @@ data class ForwardMessageTarget(
     val taskTitle: String? = null,
     val parentMessagePreview: String? = null,
     /** The thread / task the picker was opened from (only the group's first row can carry it). */
-    val current: Boolean = false
+    val current: Boolean = false,
+    /** A DM's peer kind as the server says it (`agent` / `human`); null when unknown or not a DM. */
+    val peerKind: String? = null,
+    /**
+     * Which of an agent's two conversations this row is, set only while the Lounge is available to
+     * the viewer ([withAgentLoungeTargets]); null otherwise (the row as before).
+     */
+    val agentSide: ForwardAgentConversationSide? = null,
+    /** A Lounge row's agent id. */
+    val loungeAgentId: String? = null
 )
 
 /** A thread or a task discussion (slock web `isConversationTarget`). */
@@ -354,7 +363,13 @@ class RealForwardMessageTargetRepository(
     private val warningLogger: (String) -> Unit = {},
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
     /** Already-loaded live Home snapshot for instant Recent DMs & channels without cold-fetching. */
-    private val cachedHomeSnapshotProvider: (ServerId) -> HomeSnapshot? = { null }
+    private val cachedHomeSnapshotProvider: (ServerId) -> HomeSnapshot? = { null },
+    /** The server's Agent Lounge flag ([AGENT_LOUNGE_FEATURE_FLAG_KEY]); off keeps every row as before. */
+    private val agentLoungeFlagEnabled: (ServerId) -> Boolean = { false },
+    /** The Lounges this client knows in a server (default: [RaftAgentLounges]). */
+    private val knownLounges: (ServerId) -> Collection<RaftAgentLounge> = { serverId ->
+        RaftAgentLounges.lounges.value[serverId.value]?.values.orEmpty()
+    }
 ) : ForwardMessageTargetRepository {
     private var nextDirectorySnapshotId = 0L
     private val directorySnapshots = mutableMapOf<String, ForwardMessageTargetDirectorySnapshot>()
@@ -391,7 +406,7 @@ class RealForwardMessageTargetRepository(
                 peerProfiles = peerProfiles,
                 limit = limit,
                 nowEpochMillis = now
-            )
+            ).withServerAgentLounges(serverId, directMessages, query = "")
         return DataResult.Content(items)
     }
 
@@ -478,6 +493,8 @@ class RealForwardMessageTargetRepository(
                     val targets =
                         parseForwardMessageTargetSearchResults(response.bodyText.orEmpty(), fallbackServerId = serverId)
                             .take(limit.coerceAtLeast(1))
+                            // The server never lists a Lounge: add the matched agents' Lounges here.
+                            .withServerAgentLounges(serverId, cachedHomeSnapshotProvider(serverId)?.directMessages.orEmpty(), cleanQuery)
                     warningLogger(
                         "forward_target_search source=server q_len=${cleanQuery.length} results=${targets.size} " +
                             "durationMs=${nowMillis() - startedAt}"
@@ -505,7 +522,9 @@ class RealForwardMessageTargetRepository(
             }
         // Server failure/offline: answer with the local DM/channel matches once; the next
         // keystroke (not a retry loop) is what asks the server again.
-        val fallback = localSearchMatches(serverId, cleanQuery, limit)
+        val fallback =
+            localSearchMatches(serverId, cleanQuery, limit)
+                .withServerAgentLounges(serverId, cachedHomeSnapshotProvider(serverId)?.directMessages.orEmpty(), cleanQuery)
         warningLogger(
             "forward_target_search source=server result=error code=$failureCode status=${statusCode ?: "none"} " +
                 "q_len=${cleanQuery.length} fallback_results=${fallback.size} durationMs=${nowMillis() - startedAt}"
@@ -526,7 +545,9 @@ class RealForwardMessageTargetRepository(
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) return emptyList()
         val startedAt = nowMillis()
-        val matches = localSearchMatches(serverId, cleanQuery, limit)
+        val matches =
+            localSearchMatches(serverId, cleanQuery, limit)
+                .withServerAgentLounges(serverId, cachedHomeSnapshotProvider(serverId)?.directMessages.orEmpty(), cleanQuery)
         warningLogger(
             "forward_target_search source=local_interim q_len=${cleanQuery.length} results=${matches.size} " +
                 "durationMs=${nowMillis() - startedAt}"
@@ -957,8 +978,25 @@ class RealForwardMessageTargetRepository(
             query = "",
             limit = directMessages.size + channels.size,
             nowEpochMillis = nowMillis(),
-        )
+        ).withServerAgentLounges(serverId, directMessages, query = "")
         return DataResult.Content(targets)
+    }
+
+    /** [withAgentLoungeTargets] for [serverId]: its flag and this person's role there decide. */
+    private suspend fun List<ForwardMessageTarget>.withServerAgentLounges(
+        serverId: ServerId,
+        directMessages: List<HomeDirectMessageRow>,
+        query: String,
+    ): List<ForwardMessageTarget> {
+        val role = currentSession()?.servers?.firstOrNull { it.id == serverId.value }?.role
+        val enabled = agentLoungeEnabled(agentLoungeFlagEnabled(serverId), role)
+        if (!enabled) return this
+        return withAgentLoungeTargets(
+            enabled = true,
+            serverId = serverId,
+            candidates = forwardLoungeCandidates(directMessages, knownLounges(serverId)),
+            query = query,
+        )
     }
 
     /** Already-in-memory roster keyed by member id; never fetches. */
@@ -1117,7 +1155,8 @@ private fun HomeDirectMessageRow.toRecentForwardTarget(
         memberId = presenceMemberId,
         joined = true,
         dmExists = true,
-        canForwardNow = true
+        canForwardNow = true,
+        peerKind = directMessagePeerType?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
     )
 }
 
@@ -1238,7 +1277,8 @@ private fun HomeChannelRow.toSearchForwardTarget(
     pageSize: Int = 30
 ): ForwardMessageTargetDirectoryPage {
     val sectionSize = (pageSize.coerceAtLeast(5) / 5).coerceAtLeast(1)
-    val directMessages = filter { it.kind == ForwardMessageTargetKind.RecentDirectMessage }
+    // An agent's Lounge sits with the DMs, right after its agent's DM row (withAgentLoungeTargets).
+    val directMessages = filter { it.kind == ForwardMessageTargetKind.RecentDirectMessage || it.isAgentLoungeTarget() }
     val publicChannels = filter { it.isForwardPublicChannel() }
     val privateChannels = filter { it.isForwardPrivateChannel() }
     val jointChannels = filter { it.isForwardJointChannel() }
@@ -1308,10 +1348,13 @@ private const val ForwardSearchInlineMaxTargets = 400
 
 private fun ForwardMessageTarget.isForwardLocalSearchTarget(): Boolean =
     kind != ForwardMessageTargetKind.HumanDirectMessageCandidate &&
-        kind != ForwardMessageTargetKind.AgentDirectMessageCandidate
+        kind != ForwardMessageTargetKind.AgentDirectMessageCandidate &&
+        // Lounge rows are added after each search, next to their agent's DM row.
+        !isAgentLoungeTarget()
 
 private fun ForwardMessageTarget.isForwardJointChannel(): Boolean =
     kind in setOf(ForwardMessageTargetKind.RecentChannel, ForwardMessageTargetKind.PublicChannelUnjoined) &&
+        !isAgentLoungeTarget() &&
         (channelKind == ConversationKind.Joint || channelType?.trim()?.lowercase() == "joint")
 
 private fun ForwardMessageTarget.isForwardPrivateChannel(): Boolean =
@@ -1320,6 +1363,7 @@ private fun ForwardMessageTarget.isForwardPrivateChannel(): Boolean =
 
 private fun ForwardMessageTarget.isForwardPublicChannel(): Boolean =
     kind in setOf(ForwardMessageTargetKind.RecentChannel, ForwardMessageTargetKind.PublicChannelUnjoined) &&
+        !isAgentLoungeTarget() &&
         !isForwardJointChannel() && !isForwardPrivateChannel()
 
 private fun ForwardMessageTarget.matchesForwardQuery(query: String): Boolean {
@@ -1365,7 +1409,9 @@ private fun List<ForwardMessageTarget>.dedupeForwardTargets(): List<ForwardMessa
     val taskNumber: Int? = null,
     val taskTitle: String? = null,
     val parentMessagePreview: String? = null,
-    val current: Boolean? = null
+    val current: Boolean? = null,
+    /** `dm` / `human` / `agent` rows: `agent` or `human` (slock messageForwardService `searchForwardTargets`). */
+    val peerKind: String? = null
 )
 
 @RaftCoreInternalApi fun parseForwardTargetSearchItems(bodyText: String): List<ForwardTargetSearchItemDto> {
@@ -1475,7 +1521,10 @@ private fun ForwardTargetSearchItemDto.toForwardMessageTarget(fallbackServerId: 
         joined = joined,
         dmExists = dmExists,
         canForwardNow = canForwardNow || (cleanChannelId != null && action == ForwardMessageTargetRequiredAction.None),
-        requiredAction = action
+        requiredAction = action,
+        peerKind =
+            peerKind?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+                ?: "agent".takeIf { kind == ForwardMessageTargetKind.AgentDirectMessageCandidate }
     )
 }
 

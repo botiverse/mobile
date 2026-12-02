@@ -6,6 +6,7 @@ import build.raft.app.JointChannelKindWireValue
 import build.raft.app.RaftLucideIconName
 import build.raft.app.accepts
 import build.raft.app.data.DataResult
+import build.raft.app.data.ForwardAgentConversationSide
 import build.raft.app.data.ForwardMessageTarget
 import build.raft.app.data.ForwardMessageTargetRepository
 import build.raft.app.data.ForwardTargetSearchUpdate
@@ -43,7 +44,9 @@ enum class RaftForwardTargetVisualKind {
     /** slock #12621: a thread destination (raft-ui `ThreadIcon` in a small IconTile). */
     Thread,
     /** slock #12621: a task discussion destination (lucide `list-todo`). */
-    Task
+    Task,
+    /** An agent's Lounge: the agent's avatar with the sofa mark ([ForwardAgentConversationSide.Lounge]). */
+    AgentLounge
 }
 
 data class RaftForwardTargetPickerItem<T>(
@@ -61,6 +64,11 @@ data class RaftForwardTargetPickerItem<T>(
     val current: Boolean = false,
     /** A channel row's channel id: its glyph is the Home row's ([RaftChannelKinds], web `ChannelIcon`). */
     val channelId: String? = null,
+    /**
+     * An agent's DM (lock mark, "Direct message") or Lounge (sofa mark, "Visible to everyone"), set
+     * only while the Lounge is available to the viewer; null: the row as before.
+     */
+    val agentSide: ForwardAgentConversationSide? = null,
 ) {
     val rowKey: String
         get() = "${visualKind.name}:$stableKey"
@@ -334,6 +342,7 @@ internal fun RaftForwardTargetVisualKind.iconName(): RaftLucideIconName? =
         RaftForwardTargetVisualKind.JointChannel -> raftChannelKindGlyph(channelType()).iconName
         RaftForwardTargetVisualKind.Thread -> null
         RaftForwardTargetVisualKind.Task -> RaftLucideIconName.ListTodo
+        RaftForwardTargetVisualKind.AgentLounge -> null
     }
 
 /**

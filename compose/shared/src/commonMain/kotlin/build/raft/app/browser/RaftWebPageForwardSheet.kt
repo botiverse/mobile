@@ -31,12 +31,14 @@ import build.raft.app.model.ServerId
 import build.raft.app.resources.*
 import build.raft.app.shell.raftBottomSafeAreaPadding
 import build.raft.app.thread.RaftForwardPickerLoadState
+import build.raft.app.thread.RaftForwardAgentLoungeFlag
 import build.raft.app.thread.RaftForwardPickerSessionKey
 import build.raft.app.thread.RaftForwardTargetPicker
 import build.raft.app.thread.RaftForwardTargetPickerIntent
 import build.raft.app.thread.RaftForwardTargetPickerUiState
 import build.raft.app.thread.threadForwardSelectionKey
 import build.raft.app.thread.toRaftForwardTargetPickerItem
+import build.raft.app.thread.forwardDestinationLabel
 import build.raft.designsystem.components.RaftWindowDialog
 import build.raft.designsystem.components.RaftWindowDialogProperties
 import build.raft.designsystem.components.rememberRaftStableWindowInsets
@@ -154,6 +156,7 @@ internal fun RaftWebPageForwardHost(
                 channelRepository = channelRepository,
                 memberRepository = memberRepository,
                 warningLogger = { bridge.log("web_panel_forward_targets $it") },
+                agentLoungeFlagEnabled = RaftForwardAgentLoungeFlag
             )
         }
 
@@ -313,7 +316,7 @@ internal fun RaftWebPageForwardHost(
                         warningLogger = { bridge.log("web_panel_forward_send $it") },
                     )
                 when (val sent = conversationRepository.sendMessage(channelId = destination.channelId, body = body)) {
-                    is DataResult.Content -> onForwarded(target.title)
+                    is DataResult.Content -> onForwarded(target.forwardDestinationLabel())
                     is DataResult.Empty,
                     is DataResult.Error,
                     is DataResult.NoPermission -> {

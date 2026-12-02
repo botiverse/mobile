@@ -1,7 +1,9 @@
 package build.raft.app.thread
 
 import build.raft.app.RaftThreadSurfaceKind
+import build.raft.app.data.AGENT_LOUNGE_FEATURE_FLAG_KEY
 import build.raft.app.data.ForwardMessageTarget
+import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.ForwardMessageTargetRepository
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ServerId
@@ -59,3 +61,11 @@ internal fun List<ForwardMessageTarget>.threadForwardConversationPickerTargets(
             target.serverId != sourceServerId ||
             target.channelId != sourceChannelId
     }.mapIndexed { index, target -> if (index > 0 && target.current) target.copy(current = false) else target }
+
+/**
+ * The Agent Lounge flag for a forward / share picker's repository, read when the picker loads (an
+ * unresolved flag is off: the rows as before). The person's role is the repository's to check.
+ */
+internal val RaftForwardAgentLoungeFlag: (ServerId) -> Boolean = { serverId ->
+    RaftSharedStoreRegistry.currentOrNull()?.serverFeatureFlags?.isEnabled(serverId, AGENT_LOUNGE_FEATURE_FLAG_KEY) == true
+}

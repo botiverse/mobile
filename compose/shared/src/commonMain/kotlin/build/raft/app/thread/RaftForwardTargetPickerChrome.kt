@@ -30,6 +30,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.testTag
+import build.raft.app.AgentLoungeConversationSide
+import build.raft.app.RaftAgentConversationAvatar
+import build.raft.app.RaftLoungeAvatar
+import build.raft.app.data.ForwardAgentConversationSide
 import build.raft.app.members.RaftAppBotBadge
 import build.raft.app.RaftAppRadius
 import build.raft.app.RaftChannelKindIcon
@@ -237,7 +242,24 @@ internal fun <T> RaftForwardPickerTargetRow(
         if (showCheckbox) {
             RaftCheckbox(checked = selected, onCheckedChange = null)
         }
-        when (target.visualKind) {
+        val agentSide = target.agentSide
+        if (agentSide != null) {
+            // An agent's DM or Lounge while the Lounge is available: the agent's face with the
+            // corner mark the conversation header uses (lock for the DM, sofa for the Lounge).
+            RaftAgentConversationAvatar(
+                agentId = target.cacheMemberId,
+                avatarWireValue = target.avatarWireValue,
+                label = "",
+                cacheServerId = target.cacheServerId,
+                side =
+                    when (agentSide) {
+                        ForwardAgentConversationSide.Lounge -> AgentLoungeConversationSide.Lounge
+                        ForwardAgentConversationSide.Private -> AgentLoungeConversationSide.Private
+                    },
+                avatarSize = ForwardPickerAvatarSize,
+                modifier = Modifier.testTag(forwardPickerAgentMarkTestTag(agentSide)),
+            )
+        } else when (target.visualKind) {
             // web AvatarSlot by the peer's kind: without a face an agent wears the robot, a person
             // the placeholder ([RaftMemberAvatar] of the peer's kind), never initials. A recent DM
             // whose peer kind the row does not carry: no letters either (the empty label), the placeholder.
@@ -272,6 +294,15 @@ internal fun <T> RaftForwardPickerTargetRow(
                 RaftIconTile(size = RaftIconTileSize.Sm) {
                     RaftConversationKindIcon(RaftConversationKindGlyph.Thread, size = RaftIconTileSize.Sm.icon)
                 }
+            // A Lounge row always carries its side (above); never drawn bare.
+            RaftForwardTargetVisualKind.AgentLounge ->
+                RaftLoungeAvatar(
+                    agentId = target.cacheMemberId,
+                    avatarWireValue = target.avatarWireValue,
+                    label = "",
+                    cacheServerId = target.cacheServerId,
+                    avatarSize = ForwardPickerAvatarSize,
+                )
         }
         // web `ForwardSearchTargetTitle` / `ChannelPicker` `ChannelRowContent`: a DM with an App
         // Bot (an open one, or a new DM to it) shows the Bot badge after the name, 6dp from it.
@@ -299,6 +330,19 @@ internal fun <T> RaftForwardPickerTargetRow(
                 )
             }
         }
+        // Who will see it, at the row's end: "Direct message" or "Visible to everyone".
+        if (agentSide != null) {
+            RaftText(
+                text =
+                    when (agentSide) {
+                        ForwardAgentConversationSide.Private -> stringResource(Res.string.thread_forward_target_hint_direct_message)
+                        ForwardAgentConversationSide.Lounge -> stringResource(Res.string.thread_forward_target_hint_lounge)
+                    },
+                style = typography.caption,
+                color = colors.foregroundHint,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -306,9 +350,23 @@ internal fun <T> RaftForwardPickerTargetRow(
 internal fun <T> RaftForwardTargetPickerItem<T>.forwardAppBotLookupMemberId(): String? =
     cacheMemberId?.trim()?.takeIf { visualKind == RaftForwardTargetVisualKind.DirectMessage && it.isNotBlank() }
 
-/** web `targetPickerLabel`: a DM reads `@name`, a channel its bare name. */
+/**
+ * web `targetPickerLabel`: a DM reads `@name`, a channel its bare name. An agent's DM marked with
+ * its side reads the bare name (the lock and "Direct message" say it is the DM); a Lounge its title.
+ */
 internal fun <T> RaftForwardTargetPickerItem<T>.forwardPickerLabel(): String =
-    if (visualKind == RaftForwardTargetVisualKind.DirectMessage && !title.startsWith("@")) "@$title" else title
+    when {
+        agentSide != null -> title.removePrefix("@")
+        visualKind == RaftForwardTargetVisualKind.DirectMessage && !title.startsWith("@") -> "@$title"
+        else -> title
+    }
+
+/** Test tag of an agent row's avatar by its side. */
+internal fun forwardPickerAgentMarkTestTag(side: ForwardAgentConversationSide): String =
+    when (side) {
+        ForwardAgentConversationSide.Private -> "forward-target-agent-private"
+        ForwardAgentConversationSide.Lounge -> "forward-target-agent-lounge"
+    }
 
 @Composable
 private fun ForwardPickerGlyph(name: RaftLucideIconName, size: Dp) {
