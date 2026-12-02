@@ -4,9 +4,11 @@ import build.raft.app.RaftCoreInternalApi
 import build.raft.dictation.core.DICTATION_FALLBACK_OPUS_MAX_AUDIO_MS
 import build.raft.dictation.core.DICTATION_FALLBACK_OPUS_MAX_FRAMED_BYTES
 import build.raft.dictation.core.DICTATION_FALLBACK_PCM_MAX_AUDIO_MS
+import build.raft.dictation.core.DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS
 import build.raft.dictation.core.DICTATION_FALLBACK_RETENTION_TTL_MS
 import build.raft.dictation.core.DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES
 import build.raft.dictation.core.DICTATION_HTTP_CONTENT_TYPE_PCM
+import build.raft.dictation.core.DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS
 import build.raft.dictation.core.DICTATION_HTTP_HEADER_FALLBACK_REASON
 import build.raft.dictation.core.DICTATION_HTTP_HEADER_SAMPLE_RATE
 import build.raft.dictation.core.DICTATION_HTTP_HEADER_SUPERSEDES_SESSION
@@ -14,7 +16,11 @@ import build.raft.dictation.core.DICTATION_HTTP_OPUS_MAX_BODY_BYTES
 import build.raft.dictation.core.DICTATION_HTTP_OPUS_MAX_PACKET_BYTES
 import build.raft.dictation.core.DICTATION_HTTP_PCM_MAX_BODY_BYTES
 import build.raft.dictation.core.DICTATION_HTTP_UPLOAD_TIMEOUT_MS
+import build.raft.dictation.core.DICTATION_MAX_PENDING_FALLBACKS
+import build.raft.dictation.core.DictationFallbackAttempt
 import build.raft.dictation.core.DictationFallbackReason
+import build.raft.dictation.core.DictationFallbackResult
+import build.raft.dictation.core.DictationHttpFallbackGateCache
 import build.raft.dictation.core.DictationHttpFallbackRequest
 import build.raft.dictation.core.DictationHttpTranscript
 import build.raft.dictation.core.DictationHttpUploadOutcome
@@ -22,6 +28,8 @@ import build.raft.dictation.core.DictationHttpUploadResponse
 import build.raft.dictation.core.DictationOpusPackResult
 import build.raft.dictation.core.DictationRetainedAudio
 import build.raft.dictation.core.DictationRetainedAudioFormat
+import build.raft.dictation.core.DictationRetentionPcmQueue
+import build.raft.dictation.core.DictationTransport
 import build.raft.dictation.core.buildDictationHttpFallbackHeaders
 import build.raft.dictation.core.classifyDictationHttpUpload
 import build.raft.dictation.core.dictationHttpFallbackSupersedesSession
@@ -37,32 +45,16 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
-import kotlinx.atomicfu.locks.SynchronizedObject
-import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.withTimeoutOrNull
 
-// Weak-network whole-utterance HTTP fallback (`#wg-live:#42`, contract
-// `botiverse/slock/docs/contracts/voice-dictation-v2.md` §Weak-network HTTP whole-utterance fallback,
-// slock #17767, holt-live raft-deck #2722). When the dictation WebSocket cannot connect, drops
-// mid-recording, or never answers `done` after `stop`, and the permit's
-// `clientPolicy.httpFallback` is `true`, the client mints a `v: 2, mode: "http"` permit and uploads the
-// whole utterance it kept in memory to `POST <url>` (`/v1/dictate`) in one request.
-//
-// Privacy: retained audio lives only in process memory, is zeroed on release, and never reaches disk,
-// logs, crash reports, or telemetry. Telemetry carries closed-set enums and whole numbers only.
-//
-// The wire pieces (headers, the `200` body, answer classification, retained audio) moved to
-// :dictation-core (`DictationHttpFallback.kt`); the old names below forward to them.
+// Weak-network whole-utterance HTTP fallback (`#wg-live:#42`). The wire pieces, retained audio,
+// retention queue, and gate cache live in :dictation-core (`DictationHttpFallback.kt`); this file
+// keeps the old names and the Ktor uploader.
 
 /** `transport` on `slock.composer.voice_dictation_session`. */
 @RaftCoreInternalApi
-enum class VoiceDictationTransport(val wire: String) {
-    Ws("ws"),
-    HttpFallback("http_fallback"),
-}
+typealias VoiceDictationTransport = DictationTransport
 
 /** Why a session fell back to `POST /v1/dictate` (`X-Holt-Fallback-Reason`, telemetry `fallback_reason`). */
 @RaftCoreInternalApi
@@ -70,20 +62,11 @@ typealias VoiceDictationFallbackReason = DictationFallbackReason
 
 /** Which attempt produced the fallback result (telemetry `fallback_attempt`). */
 @RaftCoreInternalApi
-enum class VoiceDictationFallbackAttempt(val wire: String) {
-    Auto("auto"),
-    NetworkBack("network_back"),
-    Manual("manual"),
-}
+typealias VoiceDictationFallbackAttempt = DictationFallbackAttempt
 
 /** How the fallback ended (telemetry `fallback_result`). */
 @RaftCoreInternalApi
-enum class VoiceDictationFallbackResult(val wire: String) {
-    Ok("ok"),
-    Failed("failed"),
-    Expired("expired"),
-    DiscardedUserEdited("discarded_user_edited"),
-}
+typealias VoiceDictationFallbackResult = DictationFallbackResult
 
 @RaftCoreInternalApi
 const val VOICE_DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES: String = DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES
@@ -121,29 +104,14 @@ const val VOICE_DICTATION_FALLBACK_OPUS_MAX_FRAMED_BYTES: Int = DICTATION_FALLBA
 @RaftCoreInternalApi
 const val VOICE_DICTATION_FALLBACK_PCM_MAX_AUDIO_MS: Long = DICTATION_FALLBACK_PCM_MAX_AUDIO_MS
 
-/**
- * How long the last `clientPolicy.httpFallback` seen in this process is trusted (24 hours), so the first
- * dictation after a quiet spell is still covered. Older or unseen values read as off, since the contract
- * treats a missing policy or a failed fetch as `false`. Trusting it this long is safe: every upload mints
- * a fresh `mode: "http"` permit, so the server still decides at upload time, and a
- * `voice_dictation_http_fallback_disabled` answer records "off" at once.
- */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS: Long = 86_400_000L
+const val VOICE_DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS: Long = DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS
 
-/**
- * PCM chunks that may wait for the retention Opus encoder. When it falls this far behind, the segment
- * stops being retained (it is marked failed) instead of growing without bound.
- */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS: Int = 64
+const val VOICE_DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS: Int = DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS
 
-/**
- * Released utterances that may wait for their upload or retry at once (a newer one drops the oldest).
- * Each holds at most one capped segment, for at most [VOICE_DICTATION_FALLBACK_RETENTION_TTL_MS].
- */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_MAX_PENDING_FALLBACKS: Int = 3
+const val VOICE_DICTATION_MAX_PENDING_FALLBACKS: Int = DICTATION_MAX_PENDING_FALLBACKS
 
 @RaftCoreInternalApi
 const val VOICE_DICTATION_HTTP_UPLOAD_TIMEOUT_MS: Long = DICTATION_HTTP_UPLOAD_TIMEOUT_MS
@@ -258,97 +226,13 @@ typealias VoiceDictationRetainedAudioFormat = DictationRetainedAudioFormat
 @RaftCoreInternalApi
 typealias VoiceDictationRetainedAudio = DictationRetainedAudio
 
-/**
- * Bounded hand-off of PCM chunks from the recorder to the retention Opus encoder. It never grows past
- * [capacity] chunks: [offer] fails when the encoder falls that far behind (the caller then stops
- * retaining). Chunks still queued at [cancel] are zeroed.
- */
+/** Bounded hand-off of PCM chunks from the recorder to the retention Opus encoder. */
 @RaftCoreInternalApi
-class VoiceDictationRetentionPcmQueue(
-    val capacity: Int = VOICE_DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS,
-) {
-    private val channel = Channel<ByteArray>(capacity, onUndeliveredElement = { it.fill(0) })
+typealias VoiceDictationRetentionPcmQueue = DictationRetentionPcmQueue
 
-    /** The encoder's side; each received chunk is the receiver's to zero. */
-    val chunks: ReceiveChannel<ByteArray> get() = channel
-
-    /** Takes ownership of [chunk]. Returns `false` (and zeroes it) when the queue is full or closed. */
-    fun offer(chunk: ByteArray): Boolean {
-        val sent = channel.trySend(chunk).isSuccess
-        if (!sent) chunk.fill(0)
-        return sent
-    }
-
-    /** End of input: queued chunks still drain to the encoder. */
-    fun close() {
-        channel.close()
-    }
-
-    /** Drops and zeroes every queued chunk. */
-    fun cancel() {
-        channel.cancel()
-    }
-}
-
-/**
- * Process-lifetime memory of each server's last `clientPolicy.httpFallback` and Opus permission, used
- * to decide whether a new session retains audio at all and, when this session's permit failed (so it has
- * no policy), whether it may fall back. A value is trusted for [maxAgeMs] after it was fetched; unknown
- * servers and older values read `false`. Holds no user data.
- */
+/** Process-lifetime memory of each server's last `clientPolicy.httpFallback` and Opus permission. */
 @RaftCoreInternalApi
-class VoiceDictationHttpFallbackGateCache(
-    private val maxAgeMs: Long = VOICE_DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS,
-) {
-    private class Entry(val httpFallback: Boolean, val opusAllowed: Boolean, val recordedAtMs: Long)
-
-    private val lock = SynchronizedObject()
-    private val entries = LinkedHashMap<String, Entry>()
-
-    fun record(
-        serverId: String,
-        httpFallback: Boolean,
-        opusAllowed: Boolean,
-        nowMs: Long,
-    ) {
-        synchronized(lock) {
-            entries.remove(serverId)
-            while (entries.size >= MAX_ENTRIES) {
-                val oldest = entries.keys.firstOrNull() ?: break
-                entries.remove(oldest)
-            }
-            entries[serverId] = Entry(httpFallback, opusAllowed, nowMs)
-        }
-    }
-
-    /** Records a `voice_dictation_http_fallback_disabled` answer. */
-    fun recordDisabled(serverId: String, nowMs: Long) {
-        synchronized(lock) {
-            val previous = entries[serverId]
-            entries[serverId] = Entry(httpFallback = false, opusAllowed = previous?.opusAllowed ?: false, recordedAtMs = nowMs)
-        }
-    }
-
-    /** The server's `httpFallback` when fetched within [maxAgeMs] of [nowMs]; otherwise `false`. */
-    fun lastKnown(serverId: String, nowMs: Long): Boolean = synchronized(lock) { freshLocked(serverId, nowMs)?.httpFallback ?: false }
-
-    /** The server's `opusAllowed` when fetched within [maxAgeMs] of [nowMs]; otherwise `false`. */
-    fun lastKnownOpusAllowed(serverId: String, nowMs: Long): Boolean =
-        synchronized(lock) { freshLocked(serverId, nowMs)?.opusAllowed ?: false }
-
-    private fun freshLocked(serverId: String, nowMs: Long): Entry? =
-        entries[serverId]?.takeIf { nowMs >= it.recordedAtMs && nowMs - it.recordedAtMs <= maxAgeMs }
-
-    fun clear() {
-        synchronized(lock) { entries.clear() }
-    }
-
-    companion object {
-        private const val MAX_ENTRIES = 32
-
-        val Process: VoiceDictationHttpFallbackGateCache = VoiceDictationHttpFallbackGateCache()
-    }
-}
+typealias VoiceDictationHttpFallbackGateCache = DictationHttpFallbackGateCache
 
 /** [VoiceDictationHttpUploader] over a Ktor [HttpClient]: `POST` with `Authorization: Bearer` only. */
 @RaftCoreInternalApi

@@ -1,65 +1,45 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.dictation.core.DICTATION_CODEC_HEALTH_TIMEOUT_MS
+import build.raft.dictation.core.DICTATION_CODEC_HEALTH_TTL_MS
+import build.raft.dictation.core.DICTATION_CODEC_PROBE_WAIT_MS
 import build.raft.dictation.core.DICTATION_OPUS_BITRATE_BPS
 import build.raft.dictation.core.DICTATION_OPUS_FRAME_DURATION_MS
 import build.raft.dictation.core.DICTATION_OPUS_MAX_PACKET_BYTES
 import build.raft.dictation.core.DICTATION_OPUS_SAMPLE_RATES_HZ
 import build.raft.dictation.core.DictationAudioCodec
+import build.raft.dictation.core.DictationCodecFallbackReason
+import build.raft.dictation.core.DictationOpusCapabilityCache
+import build.raft.dictation.core.DictationOpusHostStatus
 import build.raft.dictation.core.DictationPcmFrameAccumulator
+import build.raft.dictation.core.dictationHealthUrlForStreamUrl
 import build.raft.dictation.core.dictationOpusFrameByteSize
+import build.raft.dictation.core.dictationStreamOrigin
 import build.raft.dictation.core.isDictationOpusPacketSendable
+import build.raft.dictation.core.parseDictationHealthCodecs
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import kotlin.concurrent.Volatile
-import kotlin.time.Clock
-import kotlinx.atomicfu.locks.SynchronizedObject
-import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 
 // Compressed dictation upload (`#wg-live:#39`, holt-live contract `botiverse/raft-deck`
-// `apps/holt-live/docs/client.md` §2.1): the v2 `start` frame may carry `"codec":"opus"`, after which
-// every WebSocket binary message is exactly one raw RFC 6716 Opus packet (mono, no Ogg/WebM/OpusHead
-// container, <= 4000 bytes). `GET /health` advertises `"codecs":["pcm16","opus"]`; a server without
-// `"opus"` (or one that refuses the `start` frame with `protocol_error`) gets plain PCM16 with no
-// `codec` key. One WebSocket never mixes codecs: the codec is chosen before `start` and the
-// pre-ready PCM buffer is encoded with that same codec when it drains after `ready`. Opus is only
-// tried when the permit's `clientPolicy.audioCodecs` lists it (server switch `dictation_opus_v0`,
-// slock #17734); `/health` and the refusal fallback are a safety net behind that switch.
-//
-// Platform encoders plug in through [RaftVoiceDictationAudioEncoderRegistry]: Android registers a
-// `MediaCodec` (`audio/opus`) factory; iOS can later register an `AVAudioConverter`
-// (`kAudioFormatOpus`) one. Without a registered factory every session stays PCM16.
+// `apps/holt-live/docs/client.md` §2.1). Core framing, packet checks, `/health` parsing and the host
+// capability cache live in :dictation-core; this file keeps the old names, the platform encoder
+// registry (removed in PR3), and the Ktor `/health` probe.
 
 /** Audio payload codec announced in the v2 `start` frame (`codec`). */
 @RaftCoreInternalApi
 typealias VoiceDictationAudioCodec = DictationAudioCodec
 
 /**
- * Why a session whose permit allowed Opus (`clientPolicy.audioCodecs`) uploaded PCM16 instead (telemetry `codec_fallback`).
- * Closed set; never carries server text.
+ * Why a session whose permit allowed Opus (`clientPolicy.audioCodecs`) uploaded PCM16 instead
+ * (telemetry `codec_fallback`). Closed set; never carries server text.
  */
 @RaftCoreInternalApi
-enum class VoiceDictationCodecFallbackReason(val wire: String) {
-    /** No platform Opus encoder (no registered factory, no `audio/opus` encoder, or it failed to configure). */
-    EncoderUnavailable("encoder_unavailable"),
-
-    /** The stream host's `GET /health` answered without `"opus"` in `codecs`. */
-    HealthNoOpus("health_no_opus"),
-
-    /** `GET /health` could not be read in time (network error, malformed body, or slower than the wait). */
-    HealthUnknown("health_unknown"),
-
-    /** The host refused `codec:"opus"` (`protocol_error` before `ready`, or an invalid-packet close) earlier. */
-    StartRefused("start_refused"),
-}
+typealias VoiceDictationCodecFallbackReason = DictationCodecFallbackReason
 
 /** Opus frame duration fed to platform encoders, in ms (holt-live recommends 20 ms). */
 @RaftCoreInternalApi
@@ -79,11 +59,11 @@ val VOICE_DICTATION_OPUS_SAMPLE_RATES_HZ: Set<Int> = DICTATION_OPUS_SAMPLE_RATES
 
 /** How long a dictation start may wait for an uncached `GET /health` before falling back to PCM16. */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_CODEC_PROBE_WAIT_MS: Long = 600L
+const val VOICE_DICTATION_CODEC_PROBE_WAIT_MS: Long = DICTATION_CODEC_PROBE_WAIT_MS
 
 /** How long a `/health` answer about a stream host is trusted before it is asked again. */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_CODEC_HEALTH_TTL_MS: Long = 10L * 60L * 1_000L
+const val VOICE_DICTATION_CODEC_HEALTH_TTL_MS: Long = DICTATION_CODEC_HEALTH_TTL_MS
 
 /**
  * Whether one encoder output buffer may go on the wire as a single binary message (see
@@ -157,40 +137,19 @@ fun interface VoiceDictationCodecCapabilityProbe {
     suspend fun fetchHealthBody(healthUrl: String): String?
 }
 
-private val voiceDictationHealthJson = Json { ignoreUnknownKeys = true }
-
 /**
  * Reads `codecs` from a holt-live `GET /health` body: the advertised set, an empty set for an older
  * server without the field (PCM16 only), or `null` when the body is not a health object at all.
  */
 @RaftCoreInternalApi
-fun parseVoiceDictationHealthCodecs(body: String?): Set<String>? {
-    if (body.isNullOrBlank()) return null
-    val root = runCatching { voiceDictationHealthJson.parseToJsonElement(body) }.getOrNull() as? JsonObject ?: return null
-    val codecs = root["codecs"] ?: return emptySet()
-    val array = codecs as? JsonArray ?: return emptySet()
-    return array.mapNotNull { (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull?.trim()?.lowercase() }
-        .filter { it.isNotEmpty() }
-        .toSet()
-}
+fun parseVoiceDictationHealthCodecs(body: String?): Set<String>? = parseDictationHealthCodecs(body)
 
 /**
  * Lower-cased `scheme://authority` of a `ws(s)://` stream URL, used as the capability cache key, or
  * `null` when [streamUrl] has no authority.
  */
 @RaftCoreInternalApi
-fun voiceDictationStreamOrigin(streamUrl: String): String? {
-    val trimmed = streamUrl.trim()
-    val schemeEnd = trimmed.indexOf("://")
-    if (schemeEnd <= 0) return null
-    val scheme = trimmed.substring(0, schemeEnd).lowercase()
-    if (scheme != "ws" && scheme != "wss") return null
-    val rest = trimmed.substring(schemeEnd + 3)
-    val authorityEnd = rest.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) rest.length else it }
-    val authority = rest.substring(0, authorityEnd).lowercase()
-    if (authority.isEmpty() || '@' in authority) return null
-    return "$scheme://$authority"
-}
+fun voiceDictationStreamOrigin(streamUrl: String): String? = dictationStreamOrigin(streamUrl)
 
 /**
  * `http(s)://<host>/health` for a `ws(s)://<host>/v1/stream` URL. A path prefix in front of
@@ -198,100 +157,19 @@ fun voiceDictationStreamOrigin(streamUrl: String): String? {
  * at the root.
  */
 @RaftCoreInternalApi
-fun voiceDictationHealthUrlForStreamUrl(streamUrl: String): String? {
-    val origin = voiceDictationStreamOrigin(streamUrl) ?: return null
-    val httpOrigin = if (origin.startsWith("wss://")) "https://" + origin.removePrefix("wss://") else "http://" + origin.removePrefix("ws://")
-    val trimmed = streamUrl.trim()
-    val afterScheme = trimmed.substring(trimmed.indexOf("://") + 3)
-    val pathStart = afterScheme.indexOf('/')
-    val rawPath =
-        if (pathStart < 0) {
-            ""
-        } else {
-            afterScheme.substring(pathStart).substringBefore('?').substringBefore('#')
-        }
-    val prefix = if (rawPath.endsWith("/v1/stream")) rawPath.removeSuffix("/v1/stream") else ""
-    return "$httpOrigin$prefix/health"
-}
+fun voiceDictationHealthUrlForStreamUrl(streamUrl: String): String? = dictationHealthUrlForStreamUrl(streamUrl)
 
 /** What a dictation session knows about a stream host's Opus support. */
 @RaftCoreInternalApi
-enum class VoiceDictationOpusHostStatus {
-    Unknown,
-    Supported,
-    NoOpus,
-    Refused,
-}
+typealias VoiceDictationOpusHostStatus = DictationOpusHostStatus
 
-/**
- * Process-wide memory of which stream hosts take Opus. `/health` answers expire after [healthTtlMs]
- * so a deploy heals without a restart; a host that refused `codec:"opus"` stays PCM16 for the rest
- * of the app process. An encoder failure turns Opus off on this device for the process.
- */
+/** Process-wide memory of which stream hosts take Opus (lives in :dictation-core). */
 @RaftCoreInternalApi
-class VoiceDictationOpusCapabilityCache(
-    private val nowMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
-    private val healthTtlMs: Long = VOICE_DICTATION_CODEC_HEALTH_TTL_MS,
-) {
-    private class Entry(val status: VoiceDictationOpusHostStatus, val expiresAtMs: Long)
-
-    private val lock = SynchronizedObject()
-    private val entries = HashMap<String, Entry>()
-    private var encoderFailed = false
-
-    fun status(origin: String): VoiceDictationOpusHostStatus =
-        synchronized(lock) {
-            val entry = entries[origin] ?: return VoiceDictationOpusHostStatus.Unknown
-            if (entry.status != VoiceDictationOpusHostStatus.Refused && nowMillis() >= entry.expiresAtMs) {
-                entries.remove(origin)
-                VoiceDictationOpusHostStatus.Unknown
-            } else {
-                entry.status
-            }
-        }
-
-    /** Records a `/health` answer; ignored once the host has refused Opus. `null` codecs = unreadable. */
-    fun recordHealth(origin: String, codecs: Set<String>?) {
-        if (codecs == null) return
-        synchronized(lock) {
-            if (entries[origin]?.status == VoiceDictationOpusHostStatus.Refused) return
-            val status =
-                if (VoiceDictationAudioCodec.Opus.wire in codecs) {
-                    VoiceDictationOpusHostStatus.Supported
-                } else {
-                    VoiceDictationOpusHostStatus.NoOpus
-                }
-            entries[origin] = Entry(status, nowMillis() + healthTtlMs)
-        }
-    }
-
-    fun recordRefused(origin: String) {
-        synchronized(lock) {
-            entries[origin] = Entry(VoiceDictationOpusHostStatus.Refused, Long.MAX_VALUE)
-        }
-    }
-
-    fun recordEncoderFailure() {
-        synchronized(lock) { encoderFailed = true }
-    }
-
-    fun encoderFailed(): Boolean = synchronized(lock) { encoderFailed }
-
-    fun clear() {
-        synchronized(lock) {
-            entries.clear()
-            encoderFailed = false
-        }
-    }
-
-    companion object {
-        val Process: VoiceDictationOpusCapabilityCache = VoiceDictationOpusCapabilityCache()
-    }
-}
+typealias VoiceDictationOpusCapabilityCache = DictationOpusCapabilityCache
 
 /** Bound on one `GET /health` read so a hung host never holds a probe job open. */
 @RaftCoreInternalApi
-const val VOICE_DICTATION_CODEC_HEALTH_TIMEOUT_MS: Long = 5_000L
+const val VOICE_DICTATION_CODEC_HEALTH_TIMEOUT_MS: Long = DICTATION_CODEC_HEALTH_TIMEOUT_MS
 
 /** [VoiceDictationCodecCapabilityProbe] over a Ktor [HttpClient]: plain unauthenticated `GET`. */
 @RaftCoreInternalApi

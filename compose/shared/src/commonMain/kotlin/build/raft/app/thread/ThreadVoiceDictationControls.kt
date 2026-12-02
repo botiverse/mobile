@@ -440,6 +440,16 @@ internal fun rememberComposerVoiceDictationHost(
         remember(serverFeatureFlags, serverIdObj, flagRevision) {
             serverFeatureFlags.isVoiceDictationEnabled(serverIdObj)
         }
+    LaunchedEffect(serverFeatureFlags, serverIdObj, signedInUserId, flagEnabled) {
+        if (!flagEnabled || signedInUserId == null || serverIdObj == null) return@LaunchedEffect
+        runCatchingPreservingCancellation {
+            serverFeatureFlags.prefetchVoiceDictationCoreLegacy(serverIdObj)
+        }
+    }
+    val useLegacyDictationController =
+        remember(serverFeatureFlags, serverIdObj, flagRevision) {
+            serverFeatureFlags.isVoiceDictationCoreLegacyEnabled(serverIdObj)
+        }
     val sampleFeedbackEnabled =
         remember(serverFeatureFlags, serverIdObj, flagRevision) {
             serverFeatureFlags.isVoiceFeedbackSampleEnabled(serverIdObj)
@@ -477,6 +487,7 @@ internal fun rememberComposerVoiceDictationHost(
             resolvedFeedbackThrottle,
             codecCapabilityProbe,
             httpUploader,
+            useLegacyDictationController,
         ) {
             VoiceDictationV2Controller(
                 permitApi = permitApi,
@@ -502,6 +513,7 @@ internal fun rememberComposerVoiceDictationHost(
                 feedbackThrottle = resolvedFeedbackThrottle,
                 codecCapabilityProbe = codecCapabilityProbe,
                 httpUploader = httpUploader,
+                useLegacyController = useLegacyDictationController,
             )
         }
     val lowQuotaDismissState = remember(controller) { ThreadVoiceDictationLowQuotaDismissState() }
