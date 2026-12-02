@@ -373,6 +373,31 @@ class ThreadMessageMutationTest {
     }
 
     @Test
+    fun anExpiredRefusalWithoutMutationWindowMsStillSaysTwoMinutes() = runTest {
+        // Staging (InNOut): the 409 carries only { code, error }, no mutationWindowMs.
+        val refusal =
+            build.raft.app.data.messageMutationRefusalOf(
+                409,
+                """{"code":"message_mutation_window_expired","error":"The time to edit or delete this message has expired."}""",
+                traceId = "t1",
+            )
+        assertEquals(MessageMutationRefusal.WindowExpired, refusal)
+        // Neither the answer nor the row says how long the window is: the server's 2 minutes.
+        val h = Harness(this, createdMillis + 1_000)
+        h.host.startEdit(own().copy(createdAtEpochMillis = null, timestampLabel = ""))
+        advanceUntilIdle()
+        h.api.edits += MessageEditResult.Refused(refusal)
+        h.host.submitEdit("late edit")
+        advanceUntilIdle()
+        assertEquals(ThreadMessageComposerNotice.EditExpired(2), h.host.composerNotice.value)
+        h.api.delete = MessageDeleteResult.Refused(refusal)
+        h.host.requestDelete(own(), canPost = true)
+        h.host.confirmDelete()
+        advanceUntilIdle()
+        assertEquals(ThreadMessageMutationToast.DeleteExpired(2), h.toasts.last())
+    }
+
+    @Test
     fun expiryWhileEditingLeavesTheOriginalAndHandsTheTextOver() = runTest {
         val h = Harness(this, createdMillis + 1_000)
         h.host.startEdit(own())
