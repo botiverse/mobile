@@ -5110,8 +5110,6 @@ internal class RaftSharedStoreProvider private constructor(
                                 build.raft.app.settings.RaftScreenshotFeedbackRuntime.notifyEligibilitySignalChanged()
                                 build.raft.app.settings.RaftScreenshotFeedbackRuntime.controller.onEligibilityLost()
                                 RaftFcmProbeHost.onSignedOut()
-                                // Learned dictation terms of the signed-out account (the store may not exist yet).
-                                VoiceDictationDictionaryCandidateStore(sharedPreferenceStore).clearAll()
                                 processServerMembersCore.invalidateAll(reason = "cleared")
                                 activityUnreadSummaryStore.invalidateAll(reason = "cleared")
                             }
@@ -5120,6 +5118,8 @@ internal class RaftSharedStoreProvider private constructor(
                     }
                 }
             }
+            // Learned dictation terms stay with the signed-in account even before the dictionary store exists.
+            CoroutineScope(SupervisorJob()).purgeVoiceDictationCandidatesOnAuth(sharedPreferenceStore, authStore.authSessionEvents) { authStore.readSession()?.user?.id }
             val serverFeatureFlags =
                 SharedServerFeatureFlags(
                     api = RaftFeatureFlagsNetworkApi(networkClient),

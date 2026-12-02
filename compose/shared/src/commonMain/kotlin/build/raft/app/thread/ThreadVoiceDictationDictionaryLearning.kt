@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -40,6 +41,7 @@ import build.raft.app.data.VoiceDictationDictionaryFailure
 import build.raft.app.data.VoiceDictationDictionaryLimits
 import build.raft.app.data.VoiceDictationDictionaryPrompt
 import build.raft.app.data.VoiceDictationDictionaryResult
+import build.raft.app.data.VoiceDictationDictionaryTarget
 import build.raft.app.data.VoiceDictationV2Controller
 import build.raft.app.resources.*
 import build.raft.app.settings.voiceDictionaryFailureMessage
@@ -68,48 +70,64 @@ internal const val ThreadVoiceDictionaryPromptAddTestTag: String = "composer-voi
 internal const val ThreadVoiceDictionaryPromptNeverTestTag: String = "composer-voice-dictionary-prompt-never"
 internal const val ThreadVoiceDictionaryPromptDismissTestTag: String = "composer-voice-dictionary-prompt-dismiss"
 
-/** The offer fades after this long unanswered (8–10 s); the term then rests for 7 days. */
-internal const val VOICE_DICTIONARY_PROMPT_AUTO_HIDE_MS: Long = 9_000L
-
 /** How long the offer's own "added" or error line stays before it closes. */
 private const val VOICE_DICTIONARY_PROMPT_RESULT_MS: Long = 3_000L
 
 /**
- * The composer text right after the last dictation ended, in memory only. One actual send diffs it
- * against the sent text once and drops it; clearing the composer (abandoning) drops it too. Never
- * persisted, never sent.
+ * The composer text right after the last dictation ended and the conversation it ended in, in
+ * memory only. One actual send to that same conversation diffs it against the sent text once and
+ * drops it; clearing the composer (abandoning) or switching it to another conversation drops it
+ * too. Never persisted, never sent. [ownerKey] names this composer instance.
  */
-internal class ThreadVoiceDictationDictionarySnapshot internal constructor() {
+internal class ThreadVoiceDictationDictionarySnapshot internal constructor(internal val ownerKey: String = "") {
     internal var dictated: String? = null
+    internal var dictatedTarget: VoiceDictationDictionaryTarget? = null
     /** A dictation is running or draining: its end has not been seen yet. */
     internal var dictating: Boolean = false
 
-    internal fun onDictationBusyChanged(busy: Boolean, composerText: String) {
+    internal fun onDictationBusyChanged(busy: Boolean, composerText: String, target: VoiceDictationDictionaryTarget?) {
         if (dictating && !busy) {
-            dictated = composerText.takeIf { it.isNotBlank() }
+            dictated = composerText.takeIf { it.isNotBlank() && target != null }
+            dictatedTarget = target.takeIf { dictated != null }
         }
         dictating = busy
     }
 
     internal fun onComposerBlank() {
-        dictated = null
+        drop()
+    }
+
+    /** The composer now writes to [target]: a snapshot from another conversation goes. */
+    internal fun onTargetChanged(target: VoiceDictationDictionaryTarget?) {
+        if (dictatedTarget != null && dictatedTarget != target) drop()
     }
 
     /**
-     * The (snapshot, sent) pair for one actual send, or null: no dictation ended since the last
-     * send, or one was still running when Send was tapped (its end, not the send, is the snapshot).
+     * The snapshot for one actual send to [target], or null: no dictation ended since the last
+     * send, it ended in another conversation, or one was still running when Send was tapped (its
+     * end, not the send, is the snapshot).
      */
-    internal fun takeForSend(): String? {
-        val snapshot = dictated.takeUnless { dictating }
-        dictated = null
+    internal fun takeForSend(target: VoiceDictationDictionaryTarget?): String? {
+        val snapshot = dictated.takeUnless { dictating || target == null || dictatedTarget != target }
+        drop()
         return snapshot
     }
+
+    private fun drop() {
+        dictated = null
+        dictatedTarget = null
+    }
 }
+
+/** The conversation [this] host's composer writes to; null without a server. */
+internal val ThreadVoiceDictationHost.dictionaryTarget: VoiceDictationDictionaryTarget?
+    get() = VoiceDictationDictionaryTarget.of(serverId, channelId, threadId)
 
 /**
  * Tracks the dictation end for this composer instance ([instanceKey]): when [host]'s controller
  * stops listening, has drained its last refined text and has no HTTP fallback upload running,
- * [readComposerText] is the snapshot.
+ * [readComposerText] is the snapshot, recorded with the conversation it ended in. A new dictation,
+ * a switch to another conversation or the composer going away drops this composer's offer.
  */
 @Composable
 internal fun rememberThreadVoiceDictationDictionarySnapshot(
@@ -117,16 +135,31 @@ internal fun rememberThreadVoiceDictationDictionarySnapshot(
     instanceKey: Any?,
     readComposerText: () -> String,
 ): ThreadVoiceDictationDictionarySnapshot {
-    val snapshot = remember(instanceKey) { ThreadVoiceDictationDictionarySnapshot() }
+    val snapshot = remember(instanceKey) { ThreadVoiceDictationDictionarySnapshot(ownerKey = instanceKey.toString()) }
     val currentRead by rememberUpdatedState(readComposerText)
+    val target = host?.dictionaryTarget
+    val currentTarget by rememberUpdatedState(target)
+    val store = remember { RaftSharedStoreRegistry.currentOrNull()?.voiceDictationDictionaryStore }
     val controller: VoiceDictationV2Controller? = host?.controller
+    LaunchedEffect(snapshot, target) {
+        snapshot.onTargetChanged(target)
+        // Another conversation; a thread this composer's send just created keeps the offer.
+        if (store?.prompt?.value?.target?.sameComposerAs(target) != true) store?.dropPrompt(snapshot.ownerKey)
+    }
+    DisposableEffect(snapshot) {
+        onDispose { store?.dropPrompt(snapshot.ownerKey) }
+    }
     LaunchedEffect(snapshot, controller) {
         controller ?: return@LaunchedEffect
         controller.state
             // A whole-utterance HTTP fallback (#6281) still has to land its text: not ended yet.
             .map { it.isActive || it.hasBackgroundDrain || it.fallbackUploading }
             .distinctUntilChanged()
-            .collect { busy -> snapshot.onDictationBusyChanged(busy, currentRead()) }
+            .collect { busy ->
+                // A dictation starting anywhere ends the open offer (web: dictation start clears it).
+                if (busy && !snapshot.dictating) store?.dropPrompt()
+                snapshot.onDictationBusyChanged(busy, currentRead(), currentTarget)
+            }
     }
     LaunchedEffect(snapshot) {
         snapshotFlow { currentRead().isBlank() }
@@ -138,16 +171,17 @@ internal fun rememberThreadVoiceDictationDictionarySnapshot(
 
 /** Call on an actual send of [sentText] from [host]'s composer: hands the pair to the dictionary once. */
 internal fun ThreadVoiceDictationDictionarySnapshot.onSent(host: ThreadVoiceDictationHost?, sentText: String) {
-    val dictatedText = takeForSend() ?: return
-    val serverId = host?.serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
-    if (sentText.isBlank()) return
-    RaftSharedStoreRegistry.currentOrNull()?.voiceDictationDictionaryStore?.learnFromSend(serverId, dictatedText, sentText)
+    val target = host?.dictionaryTarget
+    val dictatedText = takeForSend(target) ?: return
+    if (target == null || sentText.isBlank()) return
+    RaftSharedStoreRegistry.currentOrNull()?.voiceDictationDictionaryStore?.learnFromSend(target, ownerKey, dictatedText, sentText)
 }
 
 /**
- * The composer's post-dictation slot: the add-to-dictionary offer for this server when there is
- * one, otherwise the internal feedback card. Never both; the offer wins and clears the feedback
- * target without starting its cooldown (web `useComposerVoiceDictation`, slock #17802).
+ * The composer's post-dictation slot: the add-to-dictionary offer when this composer
+ * ([dictionaryOwnerKey], on the same conversation) made one, otherwise the internal feedback card.
+ * Never both; the offer wins and clears the feedback target without starting its cooldown (web
+ * `useComposerVoiceDictation`, slock #17802).
  */
 @Composable
 internal fun ThreadVoiceDictationPostDictationSlot(
@@ -155,6 +189,7 @@ internal fun ThreadVoiceDictationPostDictationSlot(
     composerEditable: Boolean,
     composerWidthPx: Int,
     stackedAbovePx: Int = 0,
+    dictionaryOwnerKey: String? = null,
 ) {
     if (host == null) return
     val state by host.controller.state.collectAsState()
@@ -164,7 +199,8 @@ internal fun ThreadVoiceDictationPostDictationSlot(
     val dictionaryState = store?.state?.collectAsState()?.value
     val offer =
         prompt?.takeIf {
-            it.serverId == host.serverId?.trim() &&
+            it.ownerKey == dictionaryOwnerKey &&
+                it.target.sameComposerAs(host.dictionaryTarget) &&
                 privacyMode == RaftPrivacyMode.Off &&
                 dictionaryState?.snapshot?.settings?.autoLearnEnabled == true &&
                 store?.flagEnabled(it.serverId) == true &&
@@ -174,7 +210,10 @@ internal fun ThreadVoiceDictationPostDictationSlot(
                 host.canShow(composerEditable)
         }
     if (store != null && offer != null) {
-        LaunchedEffect(offer.id) { host.controller.clearRecentFeedbackTarget() }
+        LaunchedEffect(offer.id) {
+            store.markPromptShown(offer)
+            host.controller.clearRecentFeedbackTarget()
+        }
         ThreadVoiceDictationDictionaryPromptOverlay(
             store = store,
             prompt = offer,
@@ -234,13 +273,10 @@ private fun ThreadVoiceDictationDictionaryPromptOverlay(
         RaftDismissOnPageCover {
             if (currentPhase == DictionaryPromptPhase.Asking) store.promptTimedOut(prompt) else store.finishPrompt(prompt)
         }
+        // Unanswered, the store fades the offer VOICE_DICTATION_DICTIONARY_PROMPT_TTL_MS after it was made.
         LaunchedEffect(phase) {
             when (phase) {
-                DictionaryPromptPhase.Asking -> {
-                    delay(VOICE_DICTIONARY_PROMPT_AUTO_HIDE_MS)
-                    store.promptTimedOut(prompt)
-                }
-                DictionaryPromptPhase.Adding -> Unit
+                DictionaryPromptPhase.Asking, DictionaryPromptPhase.Adding -> Unit
                 DictionaryPromptPhase.Added, is DictionaryPromptPhase.Failed -> {
                     delay(VOICE_DICTIONARY_PROMPT_RESULT_MS)
                     store.finishPrompt(prompt)

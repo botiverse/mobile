@@ -5,6 +5,7 @@ import build.raft.app.model.ServerId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,16 +32,49 @@ data class VoiceDictationDictionaryState(
     val hasEntries: Boolean get() = snapshot?.entries?.isNotEmpty() == true
 }
 
-/** The add-to-dictionary offer shown in the composer's post-dictation slot. */
+/** The conversation a dictation ended in and its send went to. */
+@RaftCoreInternalApi
+data class VoiceDictationDictionaryTarget(
+    val serverId: String,
+    val channelId: String?,
+    val threadId: String?,
+) {
+    /**
+     * Whether a composer now on [other] is the one this target was recorded in: the same server
+     * and channel, and the same thread, or a thread the composer created by that send.
+     */
+    fun sameComposerAs(other: VoiceDictationDictionaryTarget?): Boolean =
+        other != null && other.serverId == serverId && other.channelId == channelId && (threadId == null || threadId == other.threadId)
+
+    companion object {
+        /** Null without a server. */
+        fun of(serverId: String?, channelId: String?, threadId: String?): VoiceDictationDictionaryTarget? {
+            val server = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return VoiceDictationDictionaryTarget(server, channelId?.trim()?.takeIf { it.isNotEmpty() }, threadId?.trim()?.takeIf { it.isNotEmpty() })
+        }
+    }
+}
+
+/** An offer fades after this long unanswered (8–10 s), counted from when it was made. */
+@RaftCoreInternalApi const val VOICE_DICTATION_DICTIONARY_PROMPT_TTL_MS: Long = 9_000L
+
+/**
+ * The add-to-dictionary offer shown in the post-dictation slot of the one composer ([ownerKey], on
+ * [target]) whose send produced it.
+ */
 @RaftCoreInternalApi
 data class VoiceDictationDictionaryPrompt(
     val userId: String,
-    val serverId: String,
+    val target: VoiceDictationDictionaryTarget,
+    /** The composer instance that sent; no other composer shows the offer. */
+    val ownerKey: String,
     val normalizedTerm: String,
     val displayTerm: String,
     /** Distinguishes two offers of the same term. */
     val id: Long,
-)
+) {
+    val serverId: String get() = target.serverId
+}
 
 /**
  * The account's personal dictation dictionary and its local learning (#wg-live:#47). Settings
@@ -69,6 +103,11 @@ class SharedVoiceDictationDictionaryStore(
     private val loadMutex = Mutex()
     private var loadJob: Job? = null
     private var promptSequence = 0L
+    private var promptExpiry: Job? = null
+    /** The current offer once a composer showed it: only a shown offer rests 7 days when it fades. */
+    private var shownPromptId: Long? = null
+    /** The offer whose 加入 is in flight: it neither fades nor is replaced meanwhile. */
+    private var acceptingPromptId: Long? = null
 
     /** Whether the flag is on for [serverId]. */
     fun flagEnabled(serverId: String?): Boolean =
@@ -94,8 +133,14 @@ class SharedVoiceDictationDictionaryStore(
             if (!force && current.userId == userId && current.snapshot != null) return
             mutableState.update { if (it.userId == userId) it.copy(loading = true) else VoiceDictationDictionaryState(userId = userId, loading = true) }
             when (val result = api.load(priority)) {
-                is VoiceDictationDictionaryResult.Ok ->
+                is VoiceDictationDictionaryResult.Ok -> {
                     mutableState.update { it.copy(userId = userId, snapshot = result.value, loading = false, loadFailure = null) }
+                    // Auto-learn turned off elsewhere (web, another device): this device's candidates go too.
+                    if (!result.value.settings.autoLearnEnabled) {
+                        candidates.clearUser(userId)
+                        dismissPrompt()
+                    }
+                }
                 is VoiceDictationDictionaryResult.Err -> {
                     logger("voice_dictionary_load_failed code=${result.failure.diagnosticCode()}")
                     mutableState.update { it.copy(loading = false, loadFailure = result.failure) }
@@ -172,12 +217,14 @@ class SharedVoiceDictationDictionaryStore(
     }
 
     /**
-     * One actual send after a dictation in [serverId]'s composer: diffs [dictatedSnapshot] (the
-     * composer right after dictation ended) against [sentText] once and counts the extracted
-     * terms locally. Runs only with the flag on, auto-learn on and privacy mode off (web
-     * `useComposerVoiceDictation.reportSubmitted`, slock #17802).
+     * One actual send after a dictation in composer [ownerKey] on [target]: diffs
+     * [dictatedSnapshot] (the composer right after dictation ended) against [sentText] once and
+     * counts the extracted terms locally. Runs only with the flag on, auto-learn on and privacy
+     * mode off (web `useComposerVoiceDictation.reportSubmitted`, slock #17802). A new offer
+     * replaces an unanswered one, shown or not.
      */
-    fun learnFromSend(serverId: String, dictatedSnapshot: String, sentText: String) {
+    fun learnFromSend(target: VoiceDictationDictionaryTarget, ownerKey: String, dictatedSnapshot: String, sentText: String) {
+        val serverId = target.serverId
         if (!flagEnabled(serverId) || !privacyAllowsLearning()) return
         scope.launch {
             val userId = currentUserId()?.trim()?.takeIf { it.isNotEmpty() } ?: return@launch
@@ -193,17 +240,51 @@ class SharedVoiceDictationDictionaryStore(
                 )
             val offer = candidates.record(userId, serverId, extracted) ?: return@launch
             logger("voice_dictionary_offer extracted=${extracted.size} count=${offer.count}")
-            if (mutablePrompt.value == null) {
-                mutablePrompt.value =
-                    VoiceDictationDictionaryPrompt(
-                        userId = userId,
-                        serverId = serverId,
-                        normalizedTerm = offer.normalizedTerm,
-                        displayTerm = offer.displayTerm,
-                        id = ++promptSequence,
-                    )
+            val current = mutablePrompt.value
+            if (current != null && current.id == acceptingPromptId) return@launch
+            val next =
+                VoiceDictationDictionaryPrompt(
+                    userId = userId,
+                    target = target,
+                    ownerKey = ownerKey,
+                    normalizedTerm = offer.normalizedTerm,
+                    displayTerm = offer.displayTerm,
+                    id = ++promptSequence,
+                )
+            setPrompt(next)
+            promptExpiry = scope.launch {
+                delay(VOICE_DICTATION_DICTIONARY_PROMPT_TTL_MS)
+                expirePrompt(next)
             }
         }
+    }
+
+    /** A composer is showing [prompt]: fading unanswered from now on starts the 7-day rest. */
+    fun markPromptShown(prompt: VoiceDictationDictionaryPrompt) {
+        if (mutablePrompt.value?.id == prompt.id) shownPromptId = prompt.id
+    }
+
+    /**
+     * Composer [ownerKey] switched conversations, went away or started a new dictation: its offer
+     * goes unanswered, without a rest (null: whichever composer holds it).
+     */
+    fun dropPrompt(ownerKey: String? = null) {
+        val current = mutablePrompt.value ?: return
+        if (current.id == acceptingPromptId) return
+        if (ownerKey == null || current.ownerKey == ownerKey) closePrompt(current)
+    }
+
+    /** The offer's time ran out: a shown one rests 7 days, one never shown is just dropped. */
+    private fun expirePrompt(prompt: VoiceDictationDictionaryPrompt) {
+        if (mutablePrompt.value?.id != prompt.id || prompt.id == acceptingPromptId) return
+        if (prompt.id == shownPromptId) promptTimedOut(prompt) else closePrompt(prompt)
+    }
+
+    private fun setPrompt(prompt: VoiceDictationDictionaryPrompt?) {
+        promptExpiry?.cancel()
+        promptExpiry = null
+        shownPromptId = null
+        mutablePrompt.value = prompt
     }
 
     /**
@@ -213,9 +294,14 @@ class SharedVoiceDictationDictionaryStore(
      */
     suspend fun acceptPrompt(prompt: VoiceDictationDictionaryPrompt): VoiceDictationDictionaryResult<VoiceDictationDictionaryUpsert> =
         scope.async {
-            val result = add(term = prompt.displayTerm, source = VOICE_DICTATION_DICTIONARY_SOURCE_LEARNED, flagServerId = prompt.serverId)
-            if (result is VoiceDictationDictionaryResult.Ok) candidates.remove(prompt.userId, prompt.serverId, prompt.normalizedTerm)
-            result
+            acceptingPromptId = prompt.id
+            try {
+                val result = add(term = prompt.displayTerm, source = VOICE_DICTATION_DICTIONARY_SOURCE_LEARNED, flagServerId = prompt.serverId)
+                if (result is VoiceDictationDictionaryResult.Ok) candidates.remove(prompt.userId, prompt.serverId, prompt.normalizedTerm)
+                result
+            } finally {
+                if (acceptingPromptId == prompt.id) acceptingPromptId = null
+            }
         }.await()
 
     /** Closes the offer after its result was shown. */
@@ -236,24 +322,27 @@ class SharedVoiceDictationDictionaryStore(
     }
 
     private fun closePrompt(prompt: VoiceDictationDictionaryPrompt) {
-        mutablePrompt.update { current -> if (current?.id == prompt.id) null else current }
+        if (mutablePrompt.value?.id == prompt.id) setPrompt(null)
     }
 
     private fun dismissPrompt() {
-        mutablePrompt.value = null
+        acceptingPromptId = null
+        setPrompt(null)
     }
 
     /**
-     * A session was established: when it is another person than the one this store holds, the
-     * previous person's dictionary and learned candidates go (user switch).
+     * A session was established: every other person's learned candidates go, whether or not this
+     * store loaded anything yet; when it held another person, their dictionary and offer go too.
      */
     fun onAuthenticated(userId: String?) {
-        val previous = mutableState.value.userId ?: return
-        if (previous == userId?.trim()) return
+        val next = userId?.trim()?.takeIf { it.isNotEmpty() }
+        candidates.retainOnlyUser(next)
+        val previous = mutableState.value.userId
+        if (mutablePrompt.value?.userId?.let { it != next } == true) dismissPrompt()
+        if (previous == null || previous == next) return
         loadJob?.cancel()
         mutableState.value = VoiceDictationDictionaryState()
         dismissPrompt()
-        candidates.clearUser(previous)
     }
 
     /** Sign-out: nothing of the previous account stays in memory or on the device. */

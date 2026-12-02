@@ -4586,6 +4586,7 @@ private fun ThreadComposerContentLeafBody(
                     composerEditable = composerEnabled,
                     composerWidthPx = composerCardSize.width,
                     stackedAbovePx = stackedAbovePx,
+                    dictionaryOwnerKey = voiceDictionarySnapshot.ownerKey,
                 )
             }
         }

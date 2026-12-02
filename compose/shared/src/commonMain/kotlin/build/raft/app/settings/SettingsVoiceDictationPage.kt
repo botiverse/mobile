@@ -38,6 +38,7 @@ import build.raft.app.data.VoiceDictationDictionaryInvalidReason
 import build.raft.app.data.VoiceDictationDictionaryLimits
 import build.raft.app.data.VoiceDictationDictionaryResult
 import build.raft.app.data.VoiceDictationDictionaryTermValidation
+import build.raft.app.data.normalizeVoiceDictationDictionaryKey
 import build.raft.app.data.validateVoiceDictationDictionaryTerm
 import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftButton
@@ -127,8 +128,9 @@ internal fun SettingsVoiceDictationContent(
             val snapshot = state.snapshot?.takeIf { state.userId == userId }
             val loadFailure = state.loadFailure
             when {
-                // Flag off with nothing saved: no card (web PersonalDictionaryVoiceDictationCard).
-                snapshot != null && !canEdit && snapshot.entries.isEmpty() -> Unit
+                // Flag off with nothing saved: no card (web PersonalDictionaryVoiceDictationCard). When
+                // the server refused an edit as disabled, the card stays so that error stays readable.
+                snapshot != null && flagServerId == null && snapshot.entries.isEmpty() -> Unit
                 snapshot != null ->
                     SettingsVoiceDictionaryCard(
                         store = store,
@@ -166,6 +168,16 @@ internal fun SettingsVoiceDictationContent(
         }
         item { Spacer(Modifier.height(bottomContentPadding)) }
     }
+}
+
+/**
+ * Whether adding [term] is refused locally for a full dictionary: only a new term is; re-adding an
+ * existing one (normalized match) updates its casing on the server and does not count (slock #17788).
+ */
+internal fun voiceDictionaryAddBlockedByLimit(term: String, existingTerms: List<String>, maxEntries: Int): Boolean {
+    if (existingTerms.size < maxEntries) return false
+    val key = normalizeVoiceDictationDictionaryKey(term)
+    return existingTerms.none { normalizeVoiceDictationDictionaryKey(it) == key }
 }
 
 /** Which action failed: the same refusal reads differently for an add, a delete or a setting. */
@@ -215,7 +227,7 @@ private fun SettingsVoiceDictionaryCard(
             is VoiceDictationDictionaryTermValidation.Valid -> {
                 localInvalid = null
                 // Full: the Add button stays enabled so a tap says why (web).
-                if (entries.size >= limits.maxEntries) {
+                if (voiceDictionaryAddBlockedByLimit(validated.term, entries.map { it.second }, limits.maxEntries)) {
                     localFull = true
                     return
                 }

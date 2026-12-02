@@ -3,6 +3,11 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -43,6 +48,9 @@ data class VoiceDictationDictionaryCandidateRecord(
     val dismissedUntil: Long = 0L,
 )
 
+/** One lock for every instance: they all read and write the same preference key. */
+private val candidatesLock = SynchronizedObject()
+
 private val candidatesJson = Json { ignoreUnknownKeys = true }
 
 private val candidatesSerializer =
@@ -53,7 +61,7 @@ class VoiceDictationDictionaryCandidateStore(
     private val store: SharedPreferenceStore,
     private val nowMillis: () -> Long = ::raftNowEpochMillis,
 ) {
-    private val lock = SynchronizedObject()
+    private val lock = candidatesLock
 
     /**
      * Counts one sighting of each of [candidates] (one sent message) in the (userId, serverId)
@@ -111,6 +119,18 @@ class VoiceDictationDictionaryCandidateStore(
             val prefix = "${userId.trim()}|"
             val all = readAll()
             if (all.keys.any { it.startsWith(prefix) }) writeAll(all.filterKeys { !it.startsWith(prefix) })
+        }
+    }
+
+    /**
+     * Every scope that is not [userId]'s (a session for [userId] was established, or the process
+     * started with it); with no [userId], every scope.
+     */
+    fun retainOnlyUser(userId: String?) {
+        val prefix = userId?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it|" } ?: return clearAll()
+        synchronized(lock) {
+            val all = readAll()
+            if (all.keys.any { !it.startsWith(prefix) }) writeAll(all.filterKeys { it.startsWith(prefix) })
         }
     }
 
@@ -172,3 +192,27 @@ class VoiceDictationDictionaryCandidateStore(
 
     private fun scopeKey(userId: String, serverId: String): String = "${userId.trim()}|${serverId.trim().lowercase()}"
 }
+
+/**
+ * Keeps the device's learned candidates to the signed-in account, whether or not the dictionary
+ * store exists in this process: at start (once subscribed) and on every new session, other
+ * accounts' candidates go; on sign-out, all of them.
+ */
+@RaftCoreInternalApi
+fun CoroutineScope.purgeVoiceDictationCandidatesOnAuth(
+    preferences: SharedPreferenceStore,
+    events: SharedFlow<AuthSessionEvent>,
+    currentUserId: suspend () -> String?,
+): Job =
+    launch {
+        val candidates = VoiceDictationDictionaryCandidateStore(preferences)
+        events
+            .onSubscription { candidates.retainOnlyUser(currentUserId()) }
+            .collect { event ->
+                when (event) {
+                    is AuthSessionEvent.Authenticated -> candidates.retainOnlyUser(currentUserId())
+                    is AuthSessionEvent.Cleared -> candidates.clearAll()
+                    is AuthSessionEvent.BindingMetadataChanged, is AuthSessionEvent.TokensRotated -> Unit
+                }
+            }
+    }
