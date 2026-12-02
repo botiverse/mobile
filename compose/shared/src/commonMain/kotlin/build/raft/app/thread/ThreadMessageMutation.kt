@@ -369,6 +369,26 @@ internal fun threadMessageEditRealtimeHandOff(
     )
 }
 
+/**
+ * Kirby (Cody's edge case, web #17893): a save of B failed (say, offline) but reached the server, the
+ * person typed on to C, then B's `message:updated` (B's text with its revision) arrives. That is
+ * not "saved": the edit stays open with C in the box, and B's confirmed revision becomes the base,
+ * so saving C doesn't hit a conflict with itself. The row shows B (the realtime merge). Only an echo
+ * of this edit's own last attempt is adopted; another device's edit surfaces as a conflict on save.
+ */
+internal fun threadMessageEditAdoptOwnEcho(
+    session: ThreadMessageEditSession,
+    current: RaftThreadMessageItem?,
+): ThreadMessageEditSession? {
+    if (current == null || current.isRetracted || session.loading || session.saving) return null
+    val confirmed = current.bodyRevision ?: return null
+    val base = session.expectedRevision ?: return null
+    if (confirmed <= base) return null
+    val lastText = session.lastAttemptKey?.substringAfter('\u0000', missingDelimiterValue = "") ?: return null
+    if (lastText.isEmpty() || current.body != lastText) return null
+    return session.copy(expectedRevision = confirmed, originalBody = current.body, conflict = null, rateLimitedSeconds = null)
+}
+
 // ---- Delete (design c) ---------------------------------------------------------------------------
 
 /** One open delete confirm. */

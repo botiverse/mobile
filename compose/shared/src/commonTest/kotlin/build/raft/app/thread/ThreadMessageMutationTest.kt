@@ -450,6 +450,63 @@ class ThreadMessageMutationTest {
     }
 
     @Test
+    fun aLateEchoOfAFailedSaveKeepsTheBoxOpenAndBecomesTheBase() = runTest {
+        val h = Harness(this, createdMillis + 1_000)
+        h.host.startEdit(own())
+        advanceUntilIdle()
+        // Save B fails on the way back (it did reach the server); the person types on to C.
+        h.api.edits += MessageEditResult.Refused(MessageMutationRefusal.Failed(ScreenError(code = "network", traceId = null)))
+        h.host.submitEdit("B")
+        advanceUntilIdle()
+        h.composer.text = "C"
+        // Another device's edit is not adopted (it surfaces as a conflict on save).
+        h.host.onMessagesChanged { own(body = "someone else", bodyRevision = 2L) }
+        assertEquals(1L, h.host.editSession.value?.expectedRevision)
+        // B's own echo: still editing, C stays, B's revision is the new base.
+        h.host.onMessagesChanged { own(body = "B", bodyRevision = 2L) }
+        val session = h.host.editSession.value!!
+        assertEquals(2L, session.expectedRevision)
+        assertNull(session.conflict)
+        assertEquals("C", h.composer.text)
+        h.api.edits += MessageEditResult.Saved(3L, "t3", readByAgents = 0)
+        h.host.submitEdit("C")
+        advanceUntilIdle()
+        assertEquals(Triple("C", 2L, "req-2"), h.api.editRequests.last())
+        assertNull(h.host.editSession.value)
+    }
+
+    @Test
+    fun aReadOnlyAnswerToTheEditFetchNeverDropsTypedText() = runTest {
+        // Nothing typed while it loaded: the short toast.
+        val quiet = Harness(this, createdMillis + 1_000)
+        quiet.api.source = MessageEditSourceResult.Refused(MessageMutationRefusal.ChannelReadOnly)
+        quiet.host.startEdit(own())
+        advanceUntilIdle()
+        assertEquals(listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.Edit(ThreadMessageEditToast.ReadOnly)), quiet.toasts)
+        assertEquals("half a reply", quiet.composer.text)
+        // The composer stays typeable while GET /edit is in flight; typed text stays and can be copied.
+        val typing = Harness(this, createdMillis + 1_000)
+        typing.api.source = MessageEditSourceResult.Refused(MessageMutationRefusal.ChannelReadOnly)
+        typing.host.startEdit(own())
+        typing.composer.text = "half a reply, more"
+        advanceUntilIdle()
+        assertNull(typing.host.editSession.value)
+        assertEquals("half a reply, more", typing.composer.text)
+        assertEquals(listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.ReadOnly("half a reply, more")), typing.toasts)
+    }
+
+    @Test
+    fun textTypedWhileTheVersionLoadsComesBackWhenTheEditEnds() = runTest {
+        val h = Harness(this, createdMillis + 1_000)
+        h.host.startEdit(own())
+        h.composer.text = "half a reply, more"
+        advanceUntilIdle()
+        assertEquals("hello", h.composer.text)
+        h.host.cancelEdit()
+        assertEquals("half a reply, more", h.composer.text)
+    }
+
+    @Test
     fun aReadOnlySaveOffersToCopyTheChangedText() = runTest {
         val h = Harness(this, createdMillis + 1_000)
         h.host.startEdit(own())

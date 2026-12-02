@@ -110,14 +110,24 @@ internal class ThreadMessageMutationHost(
                             loading = false,
                             originalBody = start.source.content,
                             expectedRevision = start.source.bodyRevision,
+                            // The composer stays typeable while the version loads: what was typed
+                            // meanwhile is the draft that comes back when the edit ends, never lost.
+                            draftBeforeEdit = if (previous == null) composer.currentText() else session.draftBeforeEdit,
                         )
                     composer.replaceText(start.source.content, focus = true)
                 }
                 is ThreadMessageEditStart.Refuse -> {
                     // An earlier edit that was open (not one still loading: its answer was dropped) stays open.
+                    // The composer is not touched, so nothing typed is ever discarded.
                     _editSession.value = previous?.takeUnless { it.loading }
                     val error = ((result as? MessageEditSourceResult.Refused)?.refusal as? MessageMutationRefusal.Failed)?.error
-                    toast(ThreadMessageMutationToast.Edit(start.toast, error))
+                    val typed = composer.currentText()
+                    if (start.toast == ThreadMessageEditToast.ReadOnly && typed != draftBefore && typed.isNotBlank()) {
+                        // Kirby: text changed while the box was open → "…so your edit wasn't saved." + copy.
+                        toast(ThreadMessageMutationToast.ReadOnly(typed))
+                    } else {
+                        toast(ThreadMessageMutationToast.Edit(start.toast, error))
+                    }
                 }
             }
         }
@@ -217,10 +227,19 @@ internal class ThreadMessageMutationHost(
         _composerNotice.value = null
     }
 
-    /** The page's messages changed (realtime, refresh): the message under an open edit was deleted elsewhere. */
+    /**
+     * The page's messages changed (realtime, refresh): the message under an open edit was deleted
+     * elsewhere (the edit ends), or the late echo of this edit's own failed save arrived (the edit
+     * stays open on the box's text, from the confirmed version).
+     */
     fun onMessagesChanged(find: (String) -> RaftThreadMessageItem?) {
         val session = _editSession.value ?: return
-        val handOff = threadMessageEditRealtimeHandOff(session, find(session.messageId), composer.currentText()) ?: return
+        val current = find(session.messageId)
+        threadMessageEditAdoptOwnEcho(session, current)?.let {
+            _editSession.value = it
+            return
+        }
+        val handOff = threadMessageEditRealtimeHandOff(session, current, composer.currentText()) ?: return
         _editSession.value = null
         composer.replaceText(handOff.composerText, focus = true)
         _composerNotice.value = handOff.notice
