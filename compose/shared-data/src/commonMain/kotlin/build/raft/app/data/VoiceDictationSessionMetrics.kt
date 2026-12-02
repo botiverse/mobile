@@ -54,6 +54,7 @@ enum class VoiceDictationSessionErrorCode(val wire: String) {
     MicNone("mic_none"),
     MicUnsupported("mic_unsupported"),
     MicEnded("mic_ended"),
+    MicSilent("mic_silent"),
     ConnectionLost("connection_lost"),
     Failed("failed"),
 }
@@ -68,6 +69,7 @@ fun voiceDictationSessionErrorCode(error: VoiceDictationV2Error): VoiceDictation
     when (error) {
         VoiceDictationV2Error.PermissionDenied -> VoiceDictationSessionErrorCode.MicPermission
         VoiceDictationV2Error.DeviceUnavailable -> VoiceDictationSessionErrorCode.MicNone
+        VoiceDictationV2Error.MicrophoneSilent -> VoiceDictationSessionErrorCode.MicSilent
         is VoiceDictationV2Error.AudioCaptureFailed -> VoiceDictationSessionErrorCode.Failed
         is VoiceDictationV2Error.PermitRefused ->
             when (val failure = error.failure) {

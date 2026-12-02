@@ -51,6 +51,18 @@ const val VOICE_DICTATION_MAX_PRE_READY_CHUNKS: Int = 100
 @RaftCoreInternalApi
 const val VOICE_DICTATION_DEFAULT_SUBMIT_FINAL_WAIT_MS: Long = 0L
 
+/** Default leading all-zero audio duration (ms) before stopping with [VoiceDictationV2Error.MicrophoneSilent] (`slock#17797`). */
+@RaftCoreInternalApi
+const val VOICE_DICTATION_DEFAULT_DEAD_MIC_SILENCE_MS: Long = 3_500L
+
+/** Default minimum recording duration (ms) below which a textless tap stop is silently ignored (`slock#17797`). */
+@RaftCoreInternalApi
+const val VOICE_DICTATION_DEFAULT_MIN_RECORDING_MS: Long = 500L
+
+/** Default final-seconds countdown window before session or daily quota cap (`slock#17797`). */
+@RaftCoreInternalApi
+const val VOICE_DICTATION_DEFAULT_DURATION_WARNING_THRESHOLD_SECONDS: Int = 60
+
 /** Explicit short ASCII RFC 6455 close reasons sent with `NORMAL_CLOSURE` (1000) across the dictation lifecycle. */
 @RaftCoreInternalApi
 const val VOICE_DICTATION_CLOSE_REASON_DONE: String = "done"
@@ -480,6 +492,9 @@ sealed interface VoiceDictationV2Error {
 
     data object DeviceUnavailable : VoiceDictationV2Error
 
+    /** Microphone produced only all-zero PCM samples across the leading dead-mic window (`slock#17797`). */
+    data object MicrophoneSilent : VoiceDictationV2Error
+
     data class AudioCaptureFailed(val reason: String? = null) : VoiceDictationV2Error
 
     data class PermitRefused(val failure: VoiceDictationV2PermitFailure) : VoiceDictationV2Error
@@ -494,6 +509,21 @@ sealed interface VoiceDictationV2Error {
         val isNetworkFailure: Boolean = true,
     ) : VoiceDictationV2Error
 }
+
+/** Why a live dictation session is approaching its remaining duration cap (`slock#17797`). */
+@RaftCoreInternalApi
+enum class VoiceDictationDurationCapReason(val wire: String) {
+    Quota("quota"),
+    SessionLimit("session_limit"),
+}
+
+/** Remaining-duration countdown notice in the final 60 s before session or daily quota cap (`slock#17797`). */
+@RaftCoreInternalApi
+data class VoiceDictationDurationWarning(
+    val remainingSeconds: Int,
+    val maxDurationSeconds: Int,
+    val capReason: VoiceDictationDurationCapReason,
+)
 
 /** UI state of the "Retry transcription" entry; [expiresAtEpochMs] never moves. */
 @RaftCoreInternalApi
@@ -517,6 +547,8 @@ data class VoiceDictationV2State(
     val quotaWarning: VoiceDictationQuotaWarningLevel = VoiceDictationQuotaWarningLevel.None,
     /** Maximum duration in seconds granted for the active/last session. */
     val maxDurationSeconds: Int? = null,
+    /** Final-60s countdown before the active session hits its session or daily quota limit (`slock#17797`). */
+    val durationWarning: VoiceDictationDurationWarning? = null,
     /** Active failure (cleared on the next [VoiceDictationV2Controller.start] or [VoiceDictationV2Controller.clearError]). */
     val error: VoiceDictationV2Error? = null,
     /** Most recent composer span update applied during the current/last session. */
@@ -619,6 +651,12 @@ class VoiceDictationV2Controller(
     private val httpUploader: VoiceDictationHttpUploader? = null,
     private val httpFallbackGateCache: VoiceDictationHttpFallbackGateCache = VoiceDictationHttpFallbackGateCache.Process,
     private val fallbackRetentionTtlMs: Long = VOICE_DICTATION_FALLBACK_RETENTION_TTL_MS,
+    /** Leading all-zero PCM duration (ms) before emitting [VoiceDictationV2Error.MicrophoneSilent] (`0` disables). */
+    private val deadMicSilenceMs: Long = VOICE_DICTATION_DEFAULT_DEAD_MIC_SILENCE_MS,
+    /** Minimum recording duration (ms) below which a textless button stop is silently ignored (`0` disables). */
+    private val minRecordingMs: Long = VOICE_DICTATION_DEFAULT_MIN_RECORDING_MS,
+    /** Final-seconds countdown window before session or daily quota cap (`0` disables). */
+    private val durationWarningThresholdSeconds: Int = VOICE_DICTATION_DEFAULT_DURATION_WARNING_THRESHOLD_SECONDS,
 ) {
     private sealed interface DialAttemptOutcome {
         data object Completed : DialAttemptOutcome
@@ -716,6 +754,11 @@ class VoiceDictationV2Controller(
         var handshakeTimeoutJob: Job? = null
         var stopJob: Job? = null
         var drainTimeoutJob: Job? = null
+        var durationWarningJob: Job? = null
+
+        // Guardrails (`slock#17797`); protected by [stateLock].
+        var heardNonZeroAudio: Boolean = false
+        var leadingZeroSamples: Long = 0L
 
         // Weak-network HTTP fallback (`#wg-live:#42`); all protected by [stateLock].
         /** Memory-only copy of this utterance; `null` once released or handed to its fallback upload. */
@@ -1245,6 +1288,8 @@ class VoiceDictationV2Controller(
                         }
                     if (!updatedPermitState) return@launch
 
+                    startDurationWarningCountdown(session, permit)
+
                     rescheduleDrainTimeoutMs?.let { remainingMs ->
                         oldDrainTimeoutJob?.cancel()
                         if (remainingMs <= 0L) {
@@ -1410,6 +1455,13 @@ class VoiceDictationV2Controller(
     ) {
         var sessionToDrain: Session? = null
         var abortImmediately = false
+        var ignoredShortTap: Session? = null
+        var ignoredShortTapSummary: VoiceDictationSessionSummary? = null
+        var ignoredShortTapTiming = SessionTimingSnapshot()
+        var ignoredShortTapHelperJobs: List<Job> = emptyList()
+        var ignoredShortTapRunJob: Job? = null
+        var ignoredShortTapHasConnection = false
+        var durationWarningJobToCancel: Job? = null
         var effectivePostRollMs = 0L
         var effectiveDrainTimeoutMs = VOICE_DICTATION_DEFAULT_STOP_DRAIN_TIMEOUT_MS
         var modeToSettle: Pair<CompletableDeferred<VoiceDictationSessionMode>, VoiceDictationSessionMode>? = null
@@ -1426,8 +1478,50 @@ class VoiceDictationV2Controller(
         synchronized(stateLock) {
             val session = activeSession ?: return
             if (session.aborted || session.stopping) return
+            val recordingAnchorMs = session.metrics.micReadyAtMs ?: session.startedAtMs
+            val elapsedRecordingMs = (stopAt - recordingAnchorMs).coerceAtLeast(0L)
+            val hasTranscript =
+                session.span.hasAppliedText ||
+                    session.transcriptCapture.v2LastRawText.isNotBlank() ||
+                    !session.transcriptCapture.v2LastRefinedText.isNullOrBlank()
+            val isIgnoredShortTap =
+                stoppedBy == VoiceDictationStopReason.Button &&
+                    minRecordingMs > 0L &&
+                    !hasTranscript &&
+                    elapsedRecordingMs < minRecordingMs
             if (!session.recorderNeedsStop) {
                 abortImmediately = true
+            } else if (isIgnoredShortTap) {
+                // Accidental < 0.5 s tap with no transcript (`slock#17797`): silently discard only
+                // this active session without error, post-roll, HTTP fallback upload, or outcome
+                // capture, while preserving any earlier background drain or fallback uploads.
+                session.recordCloseReasonLocked(VOICE_DICTATION_CLOSE_REASON_USER_CANCEL)
+                session.aborted = true
+                session.releaseRetentionLocked()
+                session.metrics.freezeStop(stoppedBy = stoppedBy, stopAtMs = stopAt)
+                ignoredShortTapSummary =
+                    session.metrics.buildSummary(
+                        stoppedBy = stoppedBy,
+                        finishingMs = 0L,
+                        errorCode = null,
+                        nowMs = stopAt,
+                    )
+                ignoredShortTapTiming = session.timingSnapshotLocked()
+                modeToSettle = session.startModeDeferred to session.metrics.mode
+                activeSession = null
+                pendingReRecordSignal = false
+                ignoredShortTap = session
+                ignoredShortTapHelperJobs = collectHelperJobsLocked(session)
+                ignoredShortTapRunJob = session.runJob
+                ignoredShortTapHasConnection = session.connection != null
+                stateFlow.value =
+                    stateFlow.value.copy(
+                        phase = VoiceDictationV2Phase.Idle,
+                        audioLevel = 0f,
+                        error = null,
+                        durationWarning = null,
+                        provisionalRange = if (backgroundSession != null) stateFlow.value.provisionalRange else null,
+                    )
             } else {
                 // Defensive: abort any lingering background session before attaching this one.
                 val existingBg = backgroundSession
@@ -1462,6 +1556,8 @@ class VoiceDictationV2Controller(
                     (stopDrainTimeoutMs ?: session.resolvedPolicy.stopDrainTimeoutMs).coerceAtLeast(0L)
 
                 session.stopping = true
+                durationWarningJobToCancel = session.durationWarningJob
+                session.durationWarningJob = null
                 session.metrics.freezeStop(stoppedBy = stoppedBy, stopAtMs = stopAt)
                 session.span.markStopping()
                 // Never hang waiting for press-vs-hold settlement if stopped while pending.
@@ -1474,13 +1570,31 @@ class VoiceDictationV2Controller(
                         phase = VoiceDictationV2Phase.Idle,
                         audioLevel = 0f,
                         error = null,
+                        durationWarning = null,
                         hasBackgroundDrain = true,
                         provisionalRange = if (session.span.ignoreSubsequentText) null else session.span.lastProvisionalRange,
                     )
             }
         }
 
+        durationWarningJobToCancel?.cancel()
         modeToSettle?.let { (deferred, mode) -> deferred.complete(mode) }
+
+        ignoredShortTap?.let { discarded ->
+            emitSessionTelemetrySafely(discarded.owner.serverId, ignoredShortTapSummary, ignoredShortTapTiming)
+            discarded.liveAudioChannel.close()
+            ignoredShortTapHelperJobs.forEach { it.cancel() }
+            if (!ignoredShortTapHasConnection) {
+                ignoredShortTapRunJob?.cancel()
+            }
+            scheduleCleanup(
+                session = discarded,
+                runJob = ignoredShortTapRunJob,
+                cancelRunJobAfterClose = ignoredShortTapHasConnection,
+                trackRecorderCleanup = !discarded.recorderReleased.isCompleted,
+            )
+            return
+        }
 
         previousBg?.let { stale ->
             emitSessionTelemetrySafely(stale.owner.serverId, previousBgSummary, previousBgTiming)
@@ -1801,6 +1915,7 @@ class VoiceDictationV2Controller(
                         ownerChanged = true
                         if (
                             current.error != null ||
+                            current.durationWarning != null ||
                             current.lastUpdate != null ||
                             current.provisionalRange != null ||
                             current.quota != null ||
@@ -2674,21 +2789,51 @@ class VoiceDictationV2Controller(
     private fun handleAudioChunk(session: Session, bytes: ByteArray) {
         if (bytes.isEmpty()) return
         val copy = bytes.copyOf()
+        val sampleCount = (copy.size / VOICE_DICTATION_PCM16_BYTES_PER_SAMPLE).toLong()
+        val isAllZeroChunk = sampleCount > 0L && isVoiceDictationPcm16LeAllZero(copy)
         var overflow = false
         var stopAtCap = false
+        var deadMicTriggered = false
         synchronized(stateLock) {
             if (session.aborted || session.micFlushed || !isLiveLocked(session)) return
-            stopAtCap = retainAudioChunkLocked(session, copy)
-            if (session.fallbackReason != null) {
-                // The WebSocket path was given up: the chunk lives only in the retained segment.
-            } else if (session.transportReady) {
-                session.liveAudioChannel.trySend(QueuedAudioChunk(copy, preReady = false))
-            } else if (session.preReadyQueue.size >= session.preReadyMaxChunks) {
-                overflow = true
-            } else {
-                session.preReadyQueue.addLast(copy)
-                session.metrics.preReadyChunksQueued += 1
+            if (
+                activeSession === session &&
+                !session.stopping &&
+                deadMicSilenceMs > 0L &&
+                !session.heardNonZeroAudio &&
+                sampleCount > 0L
+            ) {
+                if (!isAllZeroChunk) {
+                    session.heardNonZeroAudio = true
+                } else {
+                    session.leadingZeroSamples += sampleCount
+                    val sampleRateHz = session.recorder.sampleRateHz.toLong().coerceAtLeast(1L)
+                    if (session.leadingZeroSamples * 1_000L >= deadMicSilenceMs * sampleRateHz) {
+                        deadMicTriggered = true
+                    }
+                }
             }
+            if (!deadMicTriggered) {
+                stopAtCap = retainAudioChunkLocked(session, copy)
+                if (session.fallbackReason != null) {
+                    // The WebSocket path was given up: the chunk lives only in the retained segment.
+                } else if (session.transportReady) {
+                    session.liveAudioChannel.trySend(QueuedAudioChunk(copy, preReady = false))
+                } else if (session.preReadyQueue.size >= session.preReadyMaxChunks) {
+                    overflow = true
+                } else {
+                    session.preReadyQueue.addLast(copy)
+                    session.metrics.preReadyChunksQueued += 1
+                }
+            }
+        }
+        if (deadMicTriggered) {
+            failSession(
+                session = session,
+                error = VoiceDictationV2Error.MicrophoneSilent,
+                closeReason = VOICE_DICTATION_CLOSE_REASON_ERROR,
+            )
+            return
         }
         if (stopAtCap) {
             scope.launch { stop(VoiceDictationStopReason.Server) }
@@ -2703,6 +2848,96 @@ class VoiceDictationV2Controller(
                 closeReason = VOICE_DICTATION_CLOSE_REASON_PRE_READY_OVERFLOW,
             )
         }
+    }
+
+    /**
+     * Schedules the final-60s duration countdown banner once the permit reveals the binding cap
+     * (`min(permit.maxDurationSeconds, permit.quota.remainingSeconds)` when quota is non-degraded).
+     */
+    private fun startDurationWarningCountdown(
+        session: Session,
+        permit: VoiceDictationV2Permit,
+    ) {
+        val thresholdSeconds = durationWarningThresholdSeconds
+        if (thresholdSeconds <= 0) return
+        val sessionMaxSec = permit.maxDurationSeconds
+        val quotaRemainingSec =
+            if (!permit.quotaDegraded && permit.quota.limitSeconds > 0 && permit.quota.remainingSeconds > 0) {
+                permit.quota.remainingSeconds
+            } else {
+                null
+            }
+        val capSeconds: Int
+        val capReason: VoiceDictationDurationCapReason
+        when {
+            sessionMaxSec <= 0 && quotaRemainingSec == null -> return
+            quotaRemainingSec != null && (sessionMaxSec <= 0 || quotaRemainingSec <= sessionMaxSec) -> {
+                capSeconds = quotaRemainingSec
+                capReason = VoiceDictationDurationCapReason.Quota
+            }
+            else -> {
+                capSeconds = sessionMaxSec
+                capReason = VoiceDictationDurationCapReason.SessionLimit
+            }
+        }
+        if (capSeconds <= 0) return
+
+        val anchorMs = synchronized(stateLock) { session.metrics.micReadyAtMs ?: session.startedAtMs }
+        val deadlineMs = anchorMs + capSeconds.toLong() * 1_000L
+        val thresholdMs = thresholdSeconds.toLong() * 1_000L
+
+        fun tickAndNextDelayMs(nowMs: Long): Long? =
+            synchronized(stateLock) {
+                if (session.aborted || session.stopping || activeSession !== session) return null
+                val remainingMs = deadlineMs - nowMs
+                if (remainingMs <= 0L) {
+                    val finalWarning =
+                        VoiceDictationDurationWarning(
+                            remainingSeconds = 1,
+                            maxDurationSeconds = capSeconds,
+                            capReason = capReason,
+                        )
+                    if (stateFlow.value.durationWarning != finalWarning) {
+                        stateFlow.value = stateFlow.value.copy(durationWarning = finalWarning)
+                    }
+                    return null
+                }
+                if (remainingMs > thresholdMs) {
+                    return (remainingMs - thresholdMs).coerceAtLeast(1L)
+                }
+                val remainingSeconds = ((remainingMs + 999L) / 1_000L).toInt().coerceIn(1, capSeconds)
+                val nextWarning =
+                    VoiceDictationDurationWarning(
+                        remainingSeconds = remainingSeconds,
+                        maxDurationSeconds = capSeconds,
+                        capReason = capReason,
+                    )
+                if (stateFlow.value.durationWarning != nextWarning) {
+                    stateFlow.value = stateFlow.value.copy(durationWarning = nextWarning)
+                }
+                val nextBoundaryRemainingMs = (remainingSeconds - 1).toLong() * 1_000L
+                (remainingMs - nextBoundaryRemainingMs).coerceIn(1L, 1_000L)
+            }
+
+        val initialDelayMs = tickAndNextDelayMs(nowMillis()) ?: return
+        val warningJob =
+            scope.launch {
+                var nextDelayMs: Long? = initialDelayMs
+                while (nextDelayMs != null) {
+                    delay(nextDelayMs)
+                    nextDelayMs = tickAndNextDelayMs(nowMillis())
+                }
+            }
+        var previousJob: Job? = null
+        synchronized(stateLock) {
+            if (session.aborted || session.stopping || activeSession !== session) {
+                warningJob.cancel()
+            } else {
+                previousJob = session.durationWarningJob
+                session.durationWarningJob = warningJob
+            }
+        }
+        previousJob?.cancel()
     }
 
     private suspend fun runDialAndCollectAttempt(
@@ -3284,8 +3519,11 @@ class VoiceDictationV2Controller(
                         if (session.aborted || !isLiveLocked(session) || session.activeAttemptId != attemptId) {
                             null
                         } else {
-                            if (frame.text.isNotBlank() && session.firstPartialAtMs == null) {
-                                session.firstPartialAtMs = textAt
+                            if (frame.text.isNotBlank()) {
+                                session.heardNonZeroAudio = true
+                                if (session.firstPartialAtMs == null) {
+                                    session.firstPartialAtMs = textAt
+                                }
                             }
                             session.metrics.recordSnapshot(
                                 text = frame.text,
@@ -3399,6 +3637,7 @@ class VoiceDictationV2Controller(
                                 phase = VoiceDictationV2Phase.Idle,
                                 audioLevel = 0f,
                                 error = null,
+                                durationWarning = null,
                                 provisionalRange = null,
                             )
                     }
@@ -3480,6 +3719,7 @@ class VoiceDictationV2Controller(
                                 stateFlow.value.copy(
                                     phase = VoiceDictationV2Phase.Idle,
                                     audioLevel = 0f,
+                                    durationWarning = null,
                                     provisionalRange = null,
                                 ),
                             error = error,
@@ -3686,6 +3926,7 @@ class VoiceDictationV2Controller(
                             phase = VoiceDictationV2Phase.Idle,
                             audioLevel = 0f,
                             error = null,
+                            durationWarning = null,
                             lastUpdate = discardUpdate ?: stateFlow.value.lastUpdate,
                             hasBackgroundDrain = false,
                             awaitingSubmitFinal = false,
@@ -3860,6 +4101,7 @@ class VoiceDictationV2Controller(
             session.stopJob,
             session.senderJob,
             session.handshakeTimeoutJob,
+            session.durationWarningJob,
         )
 
     private fun scheduleCleanup(

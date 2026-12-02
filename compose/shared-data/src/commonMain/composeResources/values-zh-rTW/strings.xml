@@ -7437,6 +7437,11 @@
     <string name="thread_voice_dictation_quota_exhausted_tooltip_no_reset">明天再試</string>
     <string name="thread_voice_dictation_error_mic_permission">Raft 無法使用你的麥克風。請在系統設定中允許 Raft 使用麥克風，然後再試一次。</string>
     <string name="thread_voice_dictation_error_mic_none">找不到麥克風。請連接一個後再試一次。</string>
+    <string name="thread_voice_dictation_error_mic_silent">沒有收到聲音，聽寫已停止。請檢查麥克風是否靜音，或改用其他輸入裝置。</string>
+    <string name="thread_voice_dictation_duration_countdown_session_one">本次聽寫還剩 %1$d 秒</string>
+    <string name="thread_voice_dictation_duration_countdown_session_other">本次聽寫還剩 %1$d 秒</string>
+    <string name="thread_voice_dictation_duration_countdown_quota_one">今日聽寫額度還剩 %1$d 秒</string>
+    <string name="thread_voice_dictation_duration_countdown_quota_other">今日聽寫額度還剩 %1$d 秒</string>
     <string name="thread_voice_dictation_error_quota_exceeded">今天的語音輸入額度已用完，%1$s 恢復。</string>
     <string name="thread_voice_dictation_error_quota_exceeded_tomorrow">今天的語音輸入額度已用完，明天 %1$s 恢復。</string>
     <string name="thread_voice_dictation_error_quota_exceeded_no_reset">今天的語音輸入額度已用完，明天再試。</string>
