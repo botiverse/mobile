@@ -552,6 +552,12 @@ const val VOICE_DICTATION_HTTP_FALLBACK_DISABLED_CODE: String = "voice_dictation
 fun isVoiceDictationHttpFallbackDisabled(failure: VoiceDictationV2PermitFailure): Boolean =
     failure is VoiceDictationV2PermitFailure.Failed && failure.code == VOICE_DICTATION_HTTP_FALLBACK_DISABLED_CODE
 
+/** True when [failure] reflects a client/transport network error rather than an HTTP server refusal. */
+@RaftCoreInternalApi
+fun VoiceDictationV2PermitFailure.isNetworkFailure(): Boolean =
+    this is VoiceDictationV2PermitFailure.Failed &&
+        (code == "voice_dictation_network_error" || statusCode == 0)
+
 /**
  * Bounded, thread-safe short-TTL negative cache remembering server scopes whose strict permit
  * schema recently returned HTTP `400` (`invalid_request`) when caller-context fields

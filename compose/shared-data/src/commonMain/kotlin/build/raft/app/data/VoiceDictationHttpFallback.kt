@@ -656,17 +656,17 @@ class KtorVoiceDictationHttpUploader(
                         contentType(ContentType.parse(request.contentType))
                         setBody(request.body)
                     }
-                VoiceDictationHttpUploadResponse(
-                    statusCode = response.status.value,
-                    bodyText =
-                        try {
-                            response.bodyAsText()
-                        } catch (cancellation: CancellationException) {
-                            throw cancellation
-                        } catch (_: Throwable) {
-                            null
-                        },
-                )
+                val statusCode = response.status.value
+                val bodyText =
+                    try {
+                        response.bodyAsText()
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (failure: Throwable) {
+                        if (statusCode == 200) throw failure
+                        null
+                    }
+                VoiceDictationHttpUploadResponse(statusCode = statusCode, bodyText = bodyText)
             }
         return result ?: throw VoiceDictationHttpUploadTimeoutException()
     }

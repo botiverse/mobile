@@ -27,6 +27,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
@@ -34,6 +35,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -51,6 +53,7 @@ import build.raft.app.data.AppLocale
 import build.raft.app.data.RaftAndroidSqlDatabaseContext
 import build.raft.app.data.RaftVoiceDictationAudioRecorder
 import build.raft.app.data.VoiceDictationAudioStartResult
+import build.raft.app.data.VoiceDictationFallbackRetryState
 import build.raft.app.data.VoiceDictationGestureMode
 import build.raft.app.data.VoiceDictationQuotaWarningLevel
 import build.raft.app.data.VOICE_DICTATION_CLOSE_REASON_SUBMIT
@@ -1219,6 +1222,7 @@ class ThreadVoiceDictationUiTest {
                 Res.string.thread_voice_dictation_error_disabled,
                 Res.string.thread_voice_dictation_error_session_limit,
                 Res.string.thread_voice_dictation_error_connection_lost,
+                Res.string.thread_voice_dictation_error_network,
                 Res.string.thread_voice_dictation_error_failed,
             )
         val timeFormattedKeys =
@@ -1284,6 +1288,10 @@ class ThreadVoiceDictationUiTest {
             Res.string.thread_voice_dictation_error_busy.desc().resolve(),
         )
         assertEquals(
+            "Network error. Try again in a moment.",
+            Res.string.thread_voice_dictation_error_network.desc().resolve(),
+        )
+        assertEquals(
             "Today's voice dictation limit is reached. Back at 08:00.",
             Res.string.thread_voice_dictation_error_quota_exceeded.format("08:00").resolve(),
         )
@@ -1313,7 +1321,94 @@ class ThreadVoiceDictationUiTest {
             "今天的语音输入还剩不到 1 分钟，08:00 恢复。",
             Res.string.thread_voice_dictation_low_quota_under_minute.format("08:00").resolve(),
         )
+        assertEquals(
+            "网络异常，请稍后重试。",
+            Res.string.thread_voice_dictation_error_network.desc().resolve(),
+        )
     }
+
+    @Test
+    fun networkFailureNoticeDistinguishesNetworkErrorsFromOtherFailuresAndRespectsFallbackUploading() =
+        runRobolectricComposeUiTest {
+            StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
+            setContent {
+                RaftDesignSystemTheme {
+                    Column(Modifier.fillMaxWidth()) {
+                        ThreadVoiceDictationNotice(
+                            error =
+                                VoiceDictationV2Error.PermitRefused(
+                                    VoiceDictationV2PermitFailure.Failed(code = "voice_dictation_network_error", statusCode = 0),
+                                ),
+                            quota = null,
+                            showLowQuota = false,
+                            onDismissError = {},
+                            onDismissLowQuota = {},
+                        )
+                        ThreadVoiceDictationNotice(
+                            error =
+                                VoiceDictationV2Error.PermitRefused(
+                                    VoiceDictationV2PermitFailure.Failed(code = "internal_error", statusCode = 500),
+                                ),
+                            quota = null,
+                            showLowQuota = false,
+                            onDismissError = {},
+                            onDismissLowQuota = {},
+                        )
+                        ThreadVoiceDictationNotice(
+                            error = VoiceDictationV2Error.ConnectionLost(reason = "socket closed", isNetworkFailure = true),
+                            quota = null,
+                            showLowQuota = false,
+                            onDismissError = {},
+                            onDismissLowQuota = {},
+                        )
+                        ThreadVoiceDictationNotice(
+                            error = VoiceDictationV2Error.ConnectionLost(reason = "fallback_failed", isNetworkFailure = false),
+                            quota = null,
+                            showLowQuota = false,
+                            onDismissError = {},
+                            onDismissLowQuota = {},
+                        )
+                        ThreadVoiceDictationNotice(
+                            error = null,
+                            quota = null,
+                            showLowQuota = false,
+                            onDismissError = {},
+                            onDismissLowQuota = {},
+                            fallbackUploading = true,
+                            fallbackRetry = VoiceDictationFallbackRetryState(expiresAtEpochMs = 1_800_000_000_000L, networkFailure = true),
+                        )
+                        ThreadVoiceDictationNotice(
+                            error = null,
+                            quota = null,
+                            showLowQuota = false,
+                            onDismissError = {},
+                            onDismissLowQuota = {},
+                            fallbackRetry = VoiceDictationFallbackRetryState(expiresAtEpochMs = 1_800_000_000_000L, networkFailure = true),
+                        )
+                        ThreadVoiceDictationNotice(
+                            error = null,
+                            quota = null,
+                            showLowQuota = false,
+                            onDismissError = {},
+                            onDismissLowQuota = {},
+                            fallbackRetry = VoiceDictationFallbackRetryState(expiresAtEpochMs = 1_800_000_000_000L, networkFailure = false),
+                        )
+                    }
+                }
+            }
+
+            waitForIdle()
+            // 3 network-failure notices: permit network error, WS ConnectionLost(isNetworkFailure=true), and fallback retry(networkFailure=true).
+            onAllNodesWithText("网络异常，请稍后重试。").assertCountEquals(3)
+            // Non-network permit 500 keeps original failed copy.
+            onNodeWithText("语音输入未能启动，请重试。").assertIsDisplayed()
+            // Non-network ConnectionLost (e.g. 504 fallback_failed) keeps connection_lost copy.
+            onNodeWithText("语音识别连接已断开，已识别的文字已保留，可以重试。").assertIsDisplayed()
+            // Uploading hides the retry/network error banner and shows transcribing state.
+            onNodeWithText("正在转写录音…").assertIsDisplayed()
+            // Non-network fallback retry keeps original fallback_failed copy.
+            onNodeWithText("录音未能转写，已识别的文字已保留。").assertIsDisplayed()
+        }
 
     @Test
     fun composingUnderlineActivatesStrictlyOnUncommittedPartialAndClearsOnFinalCancelAndUserEdit() =

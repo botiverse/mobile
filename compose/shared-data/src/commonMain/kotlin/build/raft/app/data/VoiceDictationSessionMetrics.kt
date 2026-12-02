@@ -77,7 +77,7 @@ fun voiceDictationSessionErrorCode(error: VoiceDictationV2Error): VoiceDictation
                 is VoiceDictationV2PermitFailure.RateLimited -> VoiceDictationSessionErrorCode.RateLimited
                 is VoiceDictationV2PermitFailure.Unavailable -> VoiceDictationSessionErrorCode.Unavailable
                 is VoiceDictationV2PermitFailure.Failed ->
-                    if (failure.code == "voice_dictation_network_error" || failure.statusCode == 0) {
+                    if (failure.isNetworkFailure()) {
                         VoiceDictationSessionErrorCode.ConnectionLost
                     } else {
                         VoiceDictationSessionErrorCode.Failed

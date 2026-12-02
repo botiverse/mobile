@@ -489,13 +489,17 @@ sealed interface VoiceDictationV2Error {
         val message: String? = null,
     ) : VoiceDictationV2Error
 
-    data class ConnectionLost(val reason: String? = null) : VoiceDictationV2Error
+    data class ConnectionLost(
+        val reason: String? = null,
+        val isNetworkFailure: Boolean = true,
+    ) : VoiceDictationV2Error
 }
 
 /** UI state of the "Retry transcription" entry; [expiresAtEpochMs] never moves. */
 @RaftCoreInternalApi
 data class VoiceDictationFallbackRetryState(
     val expiresAtEpochMs: Long,
+    val networkFailure: Boolean = false,
 )
 
 /** Immutable UI-observable snapshot emitted by [VoiceDictationV2Controller.state]. */
@@ -726,6 +730,9 @@ class VoiceDictationV2Controller(
 
         /** Set once the WebSocket path was given up for the whole-utterance upload. */
         var fallbackReason: VoiceDictationFallbackReason? = null
+
+        /** Whether the failure that entered HTTP fallback was a network/transport failure. */
+        var initialFailureWasNetwork: Boolean = true
 
         /** True while the mic keeps recording locally after the WebSocket path was given up. */
         var localRecording: Boolean = false
@@ -1351,7 +1358,9 @@ class VoiceDictationV2Controller(
                                     } else {
                                         VoiceDictationFallbackReason.ConnectFailed
                                     }
-                                if (enterHttpFallback(session, fallbackReason)) return@launch
+                                val isNetworkFailure =
+                                    outcome.error is VoiceDictationV2Error.ConnectionLost && outcome.error.isNetworkFailure
+                                if (enterHttpFallback(session, fallbackReason, isNetworkFailure = isNetworkFailure)) return@launch
                                 failSession(
                                     session,
                                     error = outcome.error,
@@ -1864,6 +1873,7 @@ class VoiceDictationV2Controller(
         val retentionQueue: VoiceDictationRetentionPcmQueue?,
         val retentionEncoderJob: Job?,
         val originalReason: VoiceDictationFallbackReason,
+        val initialFailureWasNetwork: Boolean,
         val wsSessionId: String?,
         val releasedAtMs: Long,
     ) {
@@ -1880,7 +1890,11 @@ class VoiceDictationV2Controller(
         data class Transcript(val transcript: VoiceDictationHttpTranscript, override val uploadedBytes: Long) : FallbackAttemptOutcome
 
         /** A later "Retry transcription" may work (network, timeout, 5xx, busy, rejected permit). */
-        data class Retryable(override val uploadedBytes: Long, val serverTimeout: Boolean = false) : FallbackAttemptOutcome
+        data class Retryable(
+            override val uploadedBytes: Long,
+            val serverTimeout: Boolean = false,
+            val networkFailure: Boolean = false,
+        ) : FallbackAttemptOutcome
 
         /** This audio cannot be transcribed by a retry; [error] is surfaced when not `null`. */
         data class Final(val error: VoiceDictationV2Error?, override val uploadedBytes: Long) : FallbackAttemptOutcome
@@ -1906,6 +1920,7 @@ class VoiceDictationV2Controller(
         var uploading: Boolean = true
         var retryOffered: Boolean = false
         var serverTimedOut: Boolean = false
+        var lastFailureWasNetwork: Boolean = false
         var autoReported: Boolean = false
         var lastAttempt: VoiceDictationFallbackAttempt = VoiceDictationFallbackAttempt.Auto
         var lastReason: VoiceDictationFallbackReason = ctx.originalReason
@@ -2077,7 +2092,11 @@ class VoiceDictationV2Controller(
             // Only a value seen in this process within the last 24 hours counts; older or unknown means off.
             session.httpFallbackGate = httpFallbackGateCache.lastKnown(session.owner.serverId, nowMillis())
         }
-        return enterHttpFallback(session, VoiceDictationFallbackReason.ConnectFailed)
+        return enterHttpFallback(
+            session = session,
+            reason = VoiceDictationFallbackReason.ConnectFailed,
+            isNetworkFailure = failure.isNetworkFailure(),
+        )
     }
 
     /**
@@ -2088,6 +2107,7 @@ class VoiceDictationV2Controller(
     private fun enterHttpFallback(
         session: Session,
         reason: VoiceDictationFallbackReason,
+        isNetworkFailure: Boolean = true,
     ): Boolean {
         var connectionToClose: VoiceDictationV2StreamConnection? = null
         var jobsToCancel: List<Job> = emptyList()
@@ -2097,6 +2117,7 @@ class VoiceDictationV2Controller(
             if (session.fallbackReason != null) return true
             if (!httpFallbackAllowedLocked(session)) return false
             session.fallbackReason = reason
+            session.initialFailureWasNetwork = isNetworkFailure
             session.metrics.transport = VoiceDictationTransport.HttpFallback
             session.metrics.fallbackReason = reason
             // Retire the WebSocket attempt: its collector, sender and timers stand down.
@@ -2197,6 +2218,7 @@ class VoiceDictationV2Controller(
                         retentionQueue = session.retentionQueue,
                         retentionEncoderJob = session.retentionEncoderJob,
                         originalReason = reason,
+                        initialFailureWasNetwork = session.initialFailureWasNetwork,
                         wsSessionId = session.sessionId,
                         releasedAtMs = releasedAt,
                     ).also {
@@ -2208,14 +2230,22 @@ class VoiceDictationV2Controller(
             }
         session.localRecordingEnded.complete(Unit)
         if (ctx == null) {
-            synchronized(stateLock) { session.metrics.fallbackResult = VoiceDictationFallbackResult.Failed }
+            val initialFailureWasNetwork =
+                synchronized(stateLock) {
+                    session.metrics.fallbackResult = VoiceDictationFallbackResult.Failed
+                    session.initialFailureWasNetwork
+                }
             completeSession(session, closeReason = VOICE_DICTATION_CLOSE_REASON_FALLBACK)
             synchronized(stateLock) {
                 if (activeSession == null) {
                     stateFlow.value =
                         applyErrorToStateLocked(
                             base = stateFlow.value,
-                            error = VoiceDictationV2Error.ConnectionLost("fallback_unavailable"),
+                            error =
+                                VoiceDictationV2Error.ConnectionLost(
+                                    reason = "fallback_unavailable",
+                                    isNetworkFailure = initialFailureWasNetwork,
+                                ),
                             surfaceErrorBanner = true,
                         )
                 }
@@ -2266,13 +2296,18 @@ class VoiceDictationV2Controller(
     /** The UI fields for pending fallbacks: uploading while any upload runs, retry while one is offered. */
     private fun publishFallbackUiLocked() {
         val uploading = fallbackEntries.any { it.uploading }
-        val retryExpiresAt =
+        val retryEntry =
             fallbackEntries
-                .filter { it.retryOffered }
-                .mapNotNull { it.ctx.retained.expiresAtMs }
-                .minOrNull()
+                .filter { it.retryOffered && it.ctx.retained.expiresAtMs != null }
+                .minByOrNull { it.ctx.retained.expiresAtMs ?: Long.MAX_VALUE }
         val current = stateFlow.value
-        val retry = retryExpiresAt?.let { VoiceDictationFallbackRetryState(expiresAtEpochMs = it) }
+        val retry =
+            retryEntry?.ctx?.retained?.expiresAtMs?.let { expiresAt ->
+                VoiceDictationFallbackRetryState(
+                    expiresAtEpochMs = expiresAt,
+                    networkFailure = retryEntry.lastFailureWasNetwork,
+                )
+            }
         if (current.fallbackUploading != uploading || current.fallbackRetry != retry) {
             stateFlow.value = current.copy(fallbackUploading = uploading, fallbackRetry = retry)
         }
@@ -2298,7 +2333,7 @@ class VoiceDictationV2Controller(
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (_: Throwable) {
-                return FallbackAttemptOutcome.Retryable(uploadedBytes = 0L)
+                return FallbackAttemptOutcome.Retryable(uploadedBytes = 0L, networkFailure = true)
             }
         val permit =
             when (permitOutcome) {
@@ -2306,13 +2341,22 @@ class VoiceDictationV2Controller(
                 is VoiceDictationV2PermitOutcome.Refused -> return classifyHttpFallbackPermitRefusal(ctx, permitOutcome.failure)
             }
         if (ctx.retained.format == VoiceDictationRetainedAudioFormat.Opus && !permit.clientPolicy.opusAllowed) {
-            return FallbackAttemptOutcome.Final(VoiceDictationV2Error.ConnectionLost("fallback_codec_refused"), uploadedBytes = 0L)
+            return FallbackAttemptOutcome.Final(
+                VoiceDictationV2Error.ConnectionLost("fallback_codec_refused", isNetworkFailure = false),
+                uploadedBytes = 0L,
+            )
         }
         if (ctx.retained.isExpired(nowMillis())) return FallbackAttemptOutcome.Expired
         val supersedes = voiceDictationHttpFallbackSupersedesSession(reason, ctx.originalReason, ctx.wsSessionId)
         val request =
             ctx.retained.buildRequest(reason = reason, supersedesSessionId = supersedes)
-                ?: return FallbackAttemptOutcome.Final(VoiceDictationV2Error.ConnectionLost("fallback_unavailable"), uploadedBytes = 0L)
+                ?: return FallbackAttemptOutcome.Final(
+                    VoiceDictationV2Error.ConnectionLost(
+                        reason = "fallback_unavailable",
+                        isNetworkFailure = ctx.initialFailureWasNetwork,
+                    ),
+                    uploadedBytes = 0L,
+                )
         val bytes = request.body.size.toLong()
         val response =
             try {
@@ -2320,7 +2364,7 @@ class VoiceDictationV2Controller(
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (_: Throwable) {
-                return FallbackAttemptOutcome.Retryable(uploadedBytes = bytes)
+                return FallbackAttemptOutcome.Retryable(uploadedBytes = bytes, networkFailure = true)
             } finally {
                 request.wipe()
             }
@@ -2333,13 +2377,21 @@ class VoiceDictationV2Controller(
         return when (val classified = classifyVoiceDictationHttpUpload(response)) {
             is VoiceDictationHttpUploadOutcome.Ok -> FallbackAttemptOutcome.Transcript(classified.transcript, bytes)
             is VoiceDictationHttpUploadOutcome.TooLong ->
-                FallbackAttemptOutcome.Final(VoiceDictationV2Error.ConnectionLost("fallback_too_long"), bytes)
+                FallbackAttemptOutcome.Final(
+                    VoiceDictationV2Error.ConnectionLost("fallback_too_long", isNetworkFailure = false),
+                    bytes,
+                )
             VoiceDictationHttpUploadOutcome.QuotaExceeded ->
                 FallbackAttemptOutcome.Final(
                     VoiceDictationV2Error.PermitRefused(VoiceDictationV2PermitFailure.QuotaExceeded()),
                     bytes,
                 )
-            is VoiceDictationHttpUploadOutcome.Retryable -> FallbackAttemptOutcome.Retryable(bytes, serverTimeout = classified.serverTimeout)
+            is VoiceDictationHttpUploadOutcome.Retryable ->
+                FallbackAttemptOutcome.Retryable(
+                    uploadedBytes = bytes,
+                    serverTimeout = classified.serverTimeout,
+                    networkFailure = classified.statusCode == null || classified.statusCode == 0,
+                )
             is VoiceDictationHttpUploadOutcome.Rejected -> FallbackAttemptOutcome.Retryable(bytes)
         }
     }
@@ -2352,14 +2404,23 @@ class VoiceDictationV2Controller(
             // Fallback switched off: give up the upload only; dictation stays available.
             isVoiceDictationHttpFallbackDisabled(failure) -> {
                 httpFallbackGateCache.recordDisabled(ctx.owner.serverId, nowMillis())
-                FallbackAttemptOutcome.Final(VoiceDictationV2Error.ConnectionLost("fallback_disabled"), 0L)
+                FallbackAttemptOutcome.Final(
+                    VoiceDictationV2Error.ConnectionLost(
+                        reason = "fallback_disabled",
+                        isNetworkFailure = ctx.initialFailureWasNetwork,
+                    ),
+                    0L,
+                )
             }
             failure is VoiceDictationV2PermitFailure.QuotaExceeded ||
                 failure is VoiceDictationV2PermitFailure.Disabled ->
                 FallbackAttemptOutcome.Final(VoiceDictationV2Error.PermitRefused(failure), 0L)
             failure is VoiceDictationV2PermitFailure.InvalidRequest ->
-                FallbackAttemptOutcome.Final(VoiceDictationV2Error.ConnectionLost("fallback_invalid_request"), 0L)
-            else -> FallbackAttemptOutcome.Retryable(0L)
+                FallbackAttemptOutcome.Final(
+                    VoiceDictationV2Error.ConnectionLost("fallback_invalid_request", isNetworkFailure = false),
+                    0L,
+                )
+            else -> FallbackAttemptOutcome.Retryable(0L, networkFailure = failure.isNetworkFailure())
         }
 
     /** Applies the outcome of an automatic or manual attempt to its entry. */
@@ -2394,6 +2455,7 @@ class VoiceDictationV2Controller(
                             entry.job = null
                             entry.uploading = false
                             entry.retryOffered = true
+                            entry.lastFailureWasNetwork = outcome.networkFailure
                             publishFallbackUiLocked()
                             true
                         }
@@ -2404,7 +2466,11 @@ class VoiceDictationV2Controller(
                     resolveFallbackEntry(
                         entry,
                         VoiceDictationFallbackResult.Failed,
-                        error = VoiceDictationV2Error.ConnectionLost("fallback_failed"),
+                        error =
+                            VoiceDictationV2Error.ConnectionLost(
+                                reason = if (outcome.networkFailure) "fallback_network_failed" else "fallback_failed",
+                                isNetworkFailure = outcome.networkFailure,
+                            ),
                         uploadedBytes = outcome.uploadedBytes,
                     )
                 }
@@ -2487,6 +2553,9 @@ class VoiceDictationV2Controller(
                     entry.lastReason = VoiceDictationFallbackReason.ManualRetry
                     toRetry += entry
                 }
+            }
+            if (toRetry.isNotEmpty() && activeSession == null && stateFlow.value.error != null) {
+                stateFlow.value = stateFlow.value.copy(error = null)
             }
             publishFallbackUiLocked()
         }

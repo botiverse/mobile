@@ -92,6 +92,7 @@ import build.raft.app.data.VoiceDictationV2StreamConnector
 import build.raft.app.data.VoiceFeedbackApi
 import build.raft.app.data.VoiceFeedbackSubmitOutcome
 import build.raft.app.data.createDefaultVoiceDictationFeedbackThrottleStore
+import build.raft.app.data.isNetworkFailure
 import build.raft.app.data.normalizeVoiceDictationLanguage
 import build.raft.app.data.offsetMinutesAt
 import build.raft.app.data.runCatchingPreservingCancellation
@@ -789,6 +790,7 @@ internal fun ThreadVoiceDictationNotice(
     }
     if (fallbackRetry != null) {
         ThreadVoiceDictationFallbackRetryBanner(
+            networkFailure = fallbackRetry.networkFailure,
             onRetry = onRetryFallback,
             onDismiss = onDismissFallback,
             dismissLabel = dismissLabel,
@@ -815,13 +817,21 @@ internal fun ThreadVoiceDictationNotice(
 /** The lightweight "Retry transcription" (重试转写) entry; it removes itself when the retained audio expires. */
 @Composable
 private fun ThreadVoiceDictationFallbackRetryBanner(
+    networkFailure: Boolean,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
     dismissLabel: String,
     modifier: Modifier = Modifier,
 ) {
     RaftBanner(
-        description = stringResource(Res.string.thread_voice_dictation_fallback_failed),
+        description =
+            stringResource(
+                if (networkFailure) {
+                    Res.string.thread_voice_dictation_error_network
+                } else {
+                    Res.string.thread_voice_dictation_fallback_failed
+                },
+            ),
         status = RaftBannerStatus.Warning,
         size = RaftBannerSize.Sm,
         showIcon = true,
@@ -1292,8 +1302,14 @@ private fun voiceDictationErrorMessage(
                 is VoiceDictationV2PermitFailure.Unavailable ->
                     stringResource(Res.string.thread_voice_dictation_error_unavailable)
 
-                is VoiceDictationV2PermitFailure.InvalidRequest,
                 is VoiceDictationV2PermitFailure.Failed ->
+                    if (failure.isNetworkFailure()) {
+                        stringResource(Res.string.thread_voice_dictation_error_network)
+                    } else {
+                        stringResource(Res.string.thread_voice_dictation_error_failed)
+                    }
+
+                is VoiceDictationV2PermitFailure.InvalidRequest ->
                     stringResource(Res.string.thread_voice_dictation_error_failed)
             }
         }
@@ -1324,7 +1340,11 @@ private fun voiceDictationErrorMessage(
         }
 
         is VoiceDictationV2Error.ConnectionLost ->
-            stringResource(Res.string.thread_voice_dictation_error_connection_lost)
+            if (error.isNetworkFailure) {
+                stringResource(Res.string.thread_voice_dictation_error_network)
+            } else {
+                stringResource(Res.string.thread_voice_dictation_error_connection_lost)
+            }
     }
 
 @Composable
