@@ -81,12 +81,14 @@ const val RAFT_PRODUCT_ENTRY_EVENTS_BASE_SLOCK_SHA: String = "3e959613eeeaa80607
 const val RAFT_PRODUCT_EVENTS_GATED_FEATURES_SLOCK_SHA: String = "a5a145f9fe3ce4da49cba8e7d2ec39293c1f1270"
 
 /**
- * botiverse/slock #14522 (merged on staging as this commit): `app_rating_prompt_requested` with one
- * required property `trigger` (`task_result_viewed` | `action_card_approved`), sources `ios` and
- * `android`. The server validates names and values strictly; a build that sends it must not ship
- * before a server with #14522 is in production.
+ * botiverse/slock #17695 (merged on staging as this commit, live in server v1.50.0 `ebd9713c`):
+ * `app_rating_prompt_requested` with required `trigger`
+ * (`task_result_viewed` | `action_card_approved` | `agent_reply_received`) and optional
+ * `distribution` (`app_store` | `google_play`), sources `ios` and `android`.
+ * The server validates names and values strictly; builds sending `agent_reply_received` or
+ * `distribution` require server v1.50.0+ in production.
  */
-const val RAFT_PRODUCT_EVENTS_APP_RATING_SLOCK_SHA: String = "9da0de7879d8c8290363e6ab3719d73f2d7bb483"
+const val RAFT_PRODUCT_EVENTS_APP_RATING_SLOCK_SHA: String = "fce0dd4ae7ff5fe6ac8a0fb3a25c09c8c0180a5a"
 
 /**
  * botiverse/slock #14904 merged on staging as this commit (native app settings, approved by Nova 2026-11-14):
@@ -485,6 +487,24 @@ enum class RaftAppRatingPromptTrigger(val wire: String) {
     @SerialName("task_result_viewed") TaskResultViewed("task_result_viewed"),
     /** The person approved / confirmed an agent's action card and it ran. */
     @SerialName("action_card_approved") ActionCardApproved("action_card_approved"),
+    /** A live agent reply arrived in the active conversation while the person was not typing (#proj-seo:#1). */
+    @SerialName("agent_reply_received") AgentReplyReceived("agent_reply_received"),
+}
+
+/** `app_rating_prompt_requested.distribution`: the store distribution channel that served this install. */
+@Serializable
+enum class RaftAppRatingPromptDistribution(val wire: String) {
+    @SerialName("app_store") AppStore("app_store"),
+    @SerialName("google_play") GooglePlay("google_play");
+
+    companion object {
+        fun fromWireOrNull(wire: String?): RaftAppRatingPromptDistribution? =
+            when (wire?.trim()?.lowercase()) {
+                AppStore.wire -> AppStore
+                GooglePlay.wire -> GooglePlay
+                else -> null
+            }
+    }
 }
 
 /** `APP_SETTINGS`: the Settings > Mobile cards, by the key both settings events use. */
@@ -589,6 +609,7 @@ data class RaftAppSettingChangedProperties(
 @Serializable
 data class RaftAppRatingPromptRequestedProperties(
     val trigger: RaftAppRatingPromptTrigger,
+    val distribution: RaftAppRatingPromptDistribution? = null,
 )
 
 @Serializable

@@ -382,8 +382,15 @@ class RaftProductEventsRecorder(
     }
 
     /** The app called the platform's store rating prompt after [trigger] (at most once per device). */
-    fun appRatingPromptRequested(trigger: RaftAppRatingPromptTrigger) {
-        client.track(RaftProductEvent.AppRatingPromptRequested(RaftAppRatingPromptRequestedProperties(trigger)))
+    fun appRatingPromptRequested(
+        trigger: RaftAppRatingPromptTrigger,
+        distribution: RaftAppRatingPromptDistribution? = null,
+    ) {
+        client.track(
+            RaftProductEvent.AppRatingPromptRequested(
+                RaftAppRatingPromptRequestedProperties(trigger = trigger, distribution = distribution)
+            )
+        )
     }
 
     /** A Settings > Mobile setting was saved with a new value; nothing when [value] equals [previous]. */

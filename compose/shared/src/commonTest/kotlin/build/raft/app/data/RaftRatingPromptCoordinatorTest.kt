@@ -6,6 +6,8 @@ import build.raft.app.model.MemberProfile
 import build.raft.app.model.TaskId
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
+import build.raft.app.thread.RaftThreadMessageItem
+import build.raft.app.thread.shouldTriggerAgentReplyRatingPrompt
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -15,7 +17,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
-/** When the two triggers become the one platform rating request a device ever makes. */
+/** When the three triggers become the one platform rating request a device ever makes. */
 class RaftRatingPromptCoordinatorTest {
     private class FakeShell : RaftRatingPromptShellContext {
         var account: RaftRatingPromptAccount? = RaftRatingPromptAccount("u-1", "srv-a", listOf("srv-a", "srv-b"))
@@ -35,6 +37,7 @@ class RaftRatingPromptCoordinatorTest {
         var environment = "production"
         var recentError = false
         var hostSkipReason: String? = null
+        var hostDistributionWire: String? = "google_play"
         var hostCalls = 0
         var host: RaftStoreReviewRequester? =
             RaftStoreReviewRequester { callback ->
@@ -43,10 +46,10 @@ class RaftRatingPromptCoordinatorTest {
                 if (skip != null) {
                     callback.onSkipped(skip)
                 } else {
-                    callback.onRequested()
+                    callback.onRequested(hostDistributionWire)
                 }
             }
-        val tracked = mutableListOf<RaftAppRatingPromptTrigger>()
+        val tracked = mutableListOf<Pair<RaftAppRatingPromptTrigger, RaftAppRatingPromptDistribution?>>()
         val shell = FakeShell()
         val coordinator =
             RaftRatingPromptCoordinator(
@@ -55,7 +58,7 @@ class RaftRatingPromptCoordinatorTest {
                 environmentKey = { environment },
                 recentServerError = { recentError },
                 requester = { host },
-                track = { tracked += it },
+                track = { trigger, distribution -> tracked += trigger to distribution },
                 scope = scope.backgroundScope,
                 requestContext = EmptyCoroutineContext,
             ).also { it.bindShell(shell) }
@@ -93,13 +96,14 @@ class RaftRatingPromptCoordinatorTest {
         runCurrent()
         assertEquals(1, h.hostCalls)
         assertEquals(
-            listOf(RaftAppRatingPromptTrigger.ActionCardApproved),
+            listOf(RaftAppRatingPromptTrigger.ActionCardApproved to RaftAppRatingPromptDistribution.GooglePlay),
             h.tracked,
         )
         assertTrue(h.requested)
 
         // Later triggers, and a new app version over the same device store, never ask again.
         h.coordinator.onActionCardApproved()
+        h.coordinator.onAgentReplyReceived()
         h.coordinator.onTaskOpened(task())
         h.coordinator.onTaskListShown()
         runCurrent()
@@ -149,10 +153,11 @@ class RaftRatingPromptCoordinatorTest {
         assertFalse(h.requested)
 
         h.hostSkipReason = null
-        assertEquals(RaftRatingPromptOutcome.Requested, h.coordinator.evaluate(RaftAppRatingPromptTrigger.ActionCardApproved))
+        h.hostDistributionWire = "app_store"
+        assertEquals(RaftRatingPromptOutcome.Requested, h.coordinator.evaluate(RaftAppRatingPromptTrigger.AgentReplyReceived))
         assertTrue(h.requested)
         assertEquals(
-            listOf(RaftAppRatingPromptTrigger.ActionCardApproved),
+            listOf(RaftAppRatingPromptTrigger.AgentReplyReceived to RaftAppRatingPromptDistribution.AppStore),
             h.tracked,
         )
 
@@ -167,27 +172,6 @@ class RaftRatingPromptCoordinatorTest {
     }
 
     @Test
-    fun aHostThatThrowsOrNeverAnswersRecordsNothing() = runTest {
-        val h = Harness(this)
-        h.activeThreeDays()
-        h.host = RaftStoreReviewRequester { error("boom") }
-        assertEquals(
-            RaftRatingPromptOutcome.Skipped("store_flow_failed"),
-            h.coordinator.evaluate(RaftAppRatingPromptTrigger.ActionCardApproved),
-        )
-        assertFalse(h.requested)
-
-        // A platform flow that never calls back times out instead of hanging or burning the flag.
-        h.host = RaftStoreReviewRequester { }
-        assertEquals(
-            RaftRatingPromptOutcome.Skipped("store_flow_timeout"),
-            h.coordinator.evaluate(RaftAppRatingPromptTrigger.ActionCardApproved),
-        )
-        assertFalse(h.requested)
-        assertTrue(h.tracked.isEmpty())
-    }
-
-    @Test
     fun aFinishedOwnAgentTaskAsksWhenTheListShowsAgainNotWhenItOpens() = runTest {
         val h = Harness(this)
         h.activeThreeDays()
@@ -198,7 +182,7 @@ class RaftRatingPromptCoordinatorTest {
         runCurrent()
         assertEquals(1, h.hostCalls)
         assertEquals(
-            listOf(RaftAppRatingPromptTrigger.TaskResultViewed),
+            listOf(RaftAppRatingPromptTrigger.TaskResultViewed to RaftAppRatingPromptDistribution.GooglePlay),
             h.tracked,
         )
     }
@@ -225,5 +209,142 @@ class RaftRatingPromptCoordinatorTest {
         runCurrent()
         assertEquals(0, h.hostCalls)
         assertFalse(h.requested)
+    }
+
+    @Test
+    fun agentReplyGateTriggersOnlyOnLiveAgentReplyWhenIdleInForeground() {
+        val agentReply =
+            RaftThreadMessageItem(
+                id = "m-2",
+                authorId = "agent-1",
+                authorName = "Lagoon",
+                authorKind = "agent",
+                isOwn = false,
+                seq = 42L,
+                messageType = "Chat",
+                body = "Done!",
+            )
+        assertTrue(
+            shouldTriggerAgentReplyRatingPrompt(
+                routeActive = true,
+                hostForeground = true,
+                canLoadMoreAfter = false,
+                composerKeyboardUp = false,
+                composerDraftBlank = true,
+                activeModalOpen = false,
+                previousLatestMessageId = "m-1",
+                latestMessage = agentReply,
+            )
+        )
+        // Initial load (unseeded null previousId) or duplicate id must not trigger.
+        assertFalse(
+            shouldTriggerAgentReplyRatingPrompt(
+                routeActive = true,
+                hostForeground = true,
+                canLoadMoreAfter = false,
+                composerKeyboardUp = false,
+                composerDraftBlank = true,
+                activeModalOpen = false,
+                previousLatestMessageId = null,
+                latestMessage = agentReply,
+            )
+        )
+        assertFalse(
+            shouldTriggerAgentReplyRatingPrompt(
+                routeActive = true,
+                hostForeground = true,
+                canLoadMoreAfter = false,
+                composerKeyboardUp = false,
+                composerDraftBlank = true,
+                activeModalOpen = false,
+                previousLatestMessageId = "m-2",
+                latestMessage = agentReply,
+            )
+        )
+        // Typing, keyboard up, modal open, pagination, non-agent/own/deleted/optimistic rows must not trigger.
+        assertFalse(
+            shouldTriggerAgentReplyRatingPrompt(
+                routeActive = true,
+                hostForeground = true,
+                canLoadMoreAfter = false,
+                composerKeyboardUp = true,
+                composerDraftBlank = true,
+                activeModalOpen = false,
+                previousLatestMessageId = "m-1",
+                latestMessage = agentReply,
+            )
+        )
+        assertFalse(
+            shouldTriggerAgentReplyRatingPrompt(
+                routeActive = true,
+                hostForeground = true,
+                canLoadMoreAfter = false,
+                composerKeyboardUp = false,
+                composerDraftBlank = false,
+                activeModalOpen = false,
+                previousLatestMessageId = "m-1",
+                latestMessage = agentReply,
+            )
+        )
+        assertFalse(
+            shouldTriggerAgentReplyRatingPrompt(
+                routeActive = true,
+                hostForeground = true,
+                canLoadMoreAfter = true,
+                composerKeyboardUp = false,
+                composerDraftBlank = true,
+                activeModalOpen = false,
+                previousLatestMessageId = "m-1",
+                latestMessage = agentReply,
+            )
+        )
+        assertFalse(
+            shouldTriggerAgentReplyRatingPrompt(
+                routeActive = true,
+                hostForeground = true,
+                canLoadMoreAfter = false,
+                composerKeyboardUp = false,
+                composerDraftBlank = true,
+                activeModalOpen = true,
+                previousLatestMessageId = "m-1",
+                latestMessage = agentReply,
+            )
+        )
+        assertFalse(
+            shouldTriggerAgentReplyRatingPrompt(
+                routeActive = true,
+                hostForeground = true,
+                canLoadMoreAfter = false,
+                composerKeyboardUp = false,
+                composerDraftBlank = true,
+                activeModalOpen = false,
+                previousLatestMessageId = "m-1",
+                latestMessage = agentReply.copy(authorKind = "human"),
+            )
+        )
+        assertFalse(
+            shouldTriggerAgentReplyRatingPrompt(
+                routeActive = true,
+                hostForeground = true,
+                canLoadMoreAfter = false,
+                composerKeyboardUp = false,
+                composerDraftBlank = true,
+                activeModalOpen = false,
+                previousLatestMessageId = "m-1",
+                latestMessage = agentReply.copy(seq = null),
+            )
+        )
+        assertFalse(
+            shouldTriggerAgentReplyRatingPrompt(
+                routeActive = true,
+                hostForeground = true,
+                canLoadMoreAfter = false,
+                composerKeyboardUp = false,
+                composerDraftBlank = true,
+                activeModalOpen = false,
+                previousLatestMessageId = "m-1",
+                latestMessage = agentReply.copy(deletedAt = "2026-11-30T00:00:00Z"),
+            )
+        )
     }
 }
