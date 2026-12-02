@@ -66,7 +66,7 @@ import build.raft.designsystem.components.RaftBadgeAppearance
 import build.raft.designsystem.components.RaftBadgeVariant
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftDrawer
-import build.raft.designsystem.components.RaftDrawerSnapPoint
+import build.raft.designsystem.components.RaftDrawerDetent
 import build.raft.designsystem.components.raftDrawerDragArea
 import build.raft.designsystem.components.rememberRaftDrawerState
 import build.raft.app.RaftBackHandler
@@ -273,7 +273,7 @@ internal fun ColumnScope.ThreadAssistantPanelConversationMissing(name: String) {
  *   `PHONE_MEDIA_QUERY` is under its `md`):
  *   the `Drawer`, `--drawer-content-height: 82vh`, a [RaftDrawer] holding [ThreadAssistantPanel]
  *   with [conversation] as its body, on the canvas from its grab handle down (one opaque layer,
- *   #proj-mobile:#134). It has snap points: it opens at 82% ([initialSnapPoint]), the grab handle
+ *   #proj-mobile:#134). It has snap points: it opens at 82% ([initialDetent]), the grab handle
  *   and the panel's head drag it, up to the whole window, back down to 82%, and further down
  *   closes it. Back from the whole window goes back to 82%; Back there, a tap on the scrim and
  *   collapse close it; it slides up as it opens and back down as it closes (the drawer stays
@@ -293,7 +293,7 @@ internal fun ThreadAssistantPanelSheet(
     otter: ThreadAssistantOtter,
     windowOverlay: @Composable BoxScope.() -> Unit = {},
     onCoversPageChange: (Boolean) -> Unit = {},
-    initialSnapPoint: RaftDrawerSnapPoint = RaftDrawerSnapPoint.Default,
+    initialDetent: RaftDrawerDetent = RaftDrawerDetent.Default,
     conversation: @Composable ColumnScope.() -> Unit,
 ) {
     val wide = threadAssistantPanelWide()
@@ -331,7 +331,7 @@ internal fun ThreadAssistantPanelSheet(
         ThreadAssistantPanelPopover(rest = otter.rest.bounds, onDismissRequest = { close() }) { panel() }
     } else {
         // One per opening: the drawer leaves composition once it has slid down.
-        val drawerState = rememberRaftDrawerState(initialSnapPoint)
+        val drawerState = rememberRaftDrawerState(initialDetent = initialDetent)
         val scope = rememberCoroutineScope()
         RaftDrawer(
             onDismissRequest = { close() },
@@ -357,10 +357,10 @@ internal fun ThreadAssistantPanelSheet(
             // Composed in the drawer's window, after its own Back (which closes it): pulled up to
             // the whole window, Back first brings it back down to 82%.
             RaftBackHandler(
-                enabled = otter.panelShown && drawerState.snapPoint == RaftDrawerSnapPoint.Full,
+                enabled = otter.panelShown && drawerState.detent == RaftDrawerDetent.Full,
                 label = "assistant-panel-full",
             ) {
-                scope.launch { drawerState.animateTo(RaftDrawerSnapPoint.Default) }
+                scope.launch { drawerState.animateTo(RaftDrawerDetent.Default) }
             }
             panel()
         }

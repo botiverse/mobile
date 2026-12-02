@@ -1,51 +1,24 @@
 package build.raft.app.thread
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationEndReason
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.DraggableState
-import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,24 +30,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import build.raft.app.RaftBackHandler
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftNativeSelectableText
 import build.raft.app.RaftNativeTextSelection
@@ -90,48 +56,39 @@ import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftCloseButton
-import build.raft.designsystem.components.RaftDrawerDefaults
+import build.raft.designsystem.components.RaftDrawer
+import build.raft.designsystem.components.RaftDrawerDetent
+import build.raft.designsystem.components.RaftDrawerState
 import build.raft.designsystem.components.RaftMenuItem
 import build.raft.designsystem.components.RaftMenuSeparator
 import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
-import build.raft.designsystem.components.RaftWindowDialog
-import build.raft.designsystem.components.RaftWindowDialogProperties
-import build.raft.designsystem.motion.rememberRaftReducedMotion
+import build.raft.designsystem.components.raftDrawerDragArea
+import build.raft.designsystem.components.raftDrawerNestedScroll
 import build.raft.designsystem.text.RaftText
-import build.raft.designsystem.theme.LocalRaftContentColor
-import build.raft.designsystem.theme.LocalRaftSurfaceColor
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftMenuMetrics
 import build.raft.designsystem.tokens.RaftRadius
-import build.raft.designsystem.tokens.RaftStroke
 import kotlinx.coroutines.launch
-import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.roundToInt
 
 /*
- * #proj-mobile:#425 / #proj-mobile:#462: Multi-detent resizable bottom sheet for touch message actions,
- * aligned with Material Design 3 (M3) Motion & State guidelines:
+ * #proj-mobile:#425 / #proj-mobile:#462 / #28: the touch message action sheet, web
+ * MessageActionSheet (botiverse/slock #17495) on the design system's [RaftDrawer]:
  *
- * - Built in :shared on top of public [RaftWindowDialog] (zero edits to compose/designsystem).
- * - Opens at [ThreadMessageSheetDetent.Compact] sized to the menu's natural content height
- *   (up to ~66% viewport, so typical 9–10 item menus show cleanly without half-clipped rows while
- *   short menus stay snug), drags seamlessly to [ThreadMessageSheetDetent.Expanded] (~80%) and
- *   [ThreadMessageSheetDetent.Full] (~94%), or dismisses downward with synced scrim fade and
- *   NestedScroll handoff.
- * - Sheet motion follows M3 standard spatial physics: critically damped fast spatial spring
- *   (`dampingRatio = 1.0`, `stiffness = 1400`) on enter and drag-release settle (preserving release
- *   velocity, bound-clamped at 0 so downward flings dismiss on the exact frame the sheet exits),
- *   and M3 `EmphasizedAccelerate` (`150ms`) on tap-scrim / back exit.
- * - Action rows follow M3 State Layer / Apple HIG interaction rules: immediate frame-0 background
- *   highlight on touch-down (no 100ms scroll delay, no row scaling), light tactile haptic, and
- *   0ms immediate action dispatch on tap (never delaying `onClick` after finger lift).
- * - Morphs in-place between [ThreadMessageSheetMode.Actions], [ThreadMessageSheetMode.SelectText]
- *   (native TextView/UITextView handles with reactive selection buttons), and
- *   [ThreadMessageSheetMode.EmojiPicker] without stacking a second sheet.
- * - Uses exclusively standard design-system icons ([threadMessageMenuActions] + [RaftSlotIcon])
- *   and the existing quote-reply insertion pipeline ([LocalThreadInPlaceTextSelectionHost]).
+ * - Three detents as the web's raft-ui Drawer `snapPoints` (messageActionSheetModel.ts): 48% of
+ *   the window ([ThreadMessageSheetDetent.Compact], where it opens), 72%
+ *   ([ThreadMessageSheetDetent.Expanded]) and 82% ([ThreadMessageSheetDetent.Full], the drawer's
+ *   own height). The grab handle, the quick reactions row and a sub-page's head drag it; the
+ *   actions list hands a drag to it ([raftDrawerNestedScroll]); it settles, closes and moves as
+ *   every [RaftDrawer] (240ms `ease-slide`, no haptics on a detent change).
+ * - Morphs in place between [ThreadMessageSheetMode.Actions], [ThreadMessageSheetMode.SelectText]
+ *   (native TextView/UITextView handles with reactive selection buttons) and
+ *   [ThreadMessageSheetMode.EmojiPicker] without stacking a second sheet. As on the web, a sub-page
+ *   keeps the sheet at its full height (its only detent, so its Copy / Quote footer never slips
+ *   under the window's edge), and going back returns to the detent the actions were at. System
+ *   Back steps back from a sub-page (and out of the inline delete confirmation) before it closes.
+ * - Action rows show their press on touch-down (no 100ms scroll delay), tick a light haptic and
+ *   run on release with no delay.
  */
 
 internal const val ThreadMessageActionSheetSurfaceTag = "thread_message_action_sheet_surface"
@@ -149,18 +106,18 @@ internal fun threadMessageUsesBottomSheet(
     fromLongPress: Boolean,
 ): Boolean = !wide || coarsePointer || fromLongPress
 
-internal enum class ThreadMessageSheetDetent {
-    Compact,
-    Expanded,
-    Full,
+/** The sheet's heights: the web's `MESSAGE_ACTION_SHEET_*_SNAP` (fractions of the window, the top one the drawer's 82%). */
+internal enum class ThreadMessageSheetDetent(val detent: RaftDrawerDetent) {
+    Compact(RaftDrawerDetent.Fraction(0.48f)),
+    Expanded(RaftDrawerDetent.Fraction(0.72f)),
+    Full(RaftDrawerDetent.Default),
 }
 
-internal enum class ThreadMessageSheetSettle {
-    Dismiss,
-    Compact,
-    Expanded,
-    Full,
-}
+/** The actions' detents (web `MESSAGE_ACTION_SHEET_SNAP_POINTS`). */
+internal val ThreadMessageSheetActionsDetents: List<RaftDrawerDetent> = ThreadMessageSheetDetent.entries.map { it.detent }
+
+/** A sub-page's one detent (web `MESSAGE_ACTION_SHEET_SUBVIEW_SNAP_POINTS`). */
+internal val ThreadMessageSheetSubPageDetents: List<RaftDrawerDetent> = listOf(ThreadMessageSheetDetent.Full.detent)
 
 internal enum class ThreadMessageSheetMode {
     Actions,
@@ -168,522 +125,10 @@ internal enum class ThreadMessageSheetMode {
     EmojiPicker,
 }
 
-internal data class ThreadMessageSheetDetentHeights(
-    val compactPx: Float,
-    val expandedPx: Float,
-    val fullPx: Float,
-)
-
-internal const val SheetCompactMaxFraction = 0.66f
-internal const val SheetExpandedFraction = 0.80f
-internal const val SheetFullFraction = 0.94f
-
-/**
- * Material Design 3 standard fast-spatial spring (`MotionScheme.standard().fastSpatialSpec()`,
- * critically damped at `dampingRatio = 1.0`, `stiffness = 1400`): crisp ~160ms settle with zero
- * overshoot, used for sheet enter, detent snap, and height transitions.
- */
-internal const val SheetSpatialSpringStiffness = 1400f
-internal const val SheetSpatialSpringDampingRatio = Spring.DampingRatioNoBouncy
-
-/** Material Design 3 `short3` (150ms) + `EmphasizedAccelerate` (`0.3, 0, 0.8, 0.15`) for crisp exit. */
-internal const val SheetExitMillis = 150
-internal val SheetExitEasing = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
-
-private val SheetFlingVelocity = 400.dp
-private const val SheetProgressVisibilityThreshold = 0.001f
-private const val SheetExtentVisibilityThresholdPx = 0.5f
 private val SheetReactionRowHeight = 44.dp
 private val SheetReactionRowVerticalPadding = 4.dp
 private val SheetListVerticalPadding = 4.dp
 private val SheetListBottomSpacer = 12.dp
-private val SheetInlineDeleteConfirmHeight = 120.dp
-private const val SheetDescriptionExtraHeightDp = 18f
-
-/**
- * Pure 3-detent anchor heights for [ThreadMessageMultiDetentDrawer].
- *
- * When [preferredCompactPx] is provided (the natural Actions-mode content height + bottom nav inset),
- * [ThreadMessageSheetDetentHeights.compactPx] wraps the menu cleanly up to [SheetCompactMaxFraction]
- * of [maxHeightPx] without leaving half-sliced rows or oversized blank voids.
- */
-internal fun threadMessageSheetDetentHeights(
-    maxHeightPx: Float,
-    preferredCompactPx: Float? = null,
-): ThreadMessageSheetDetentHeights {
-    val safeMax = maxHeightPx.coerceAtLeast(1f)
-    val full = (safeMax * SheetFullFraction).coerceAtLeast(1f)
-    val expanded = (safeMax * SheetExpandedFraction).coerceIn(1f, full)
-    val maxCompact = (safeMax * SheetCompactMaxFraction).coerceIn(1f, expanded)
-    val compact =
-        if (preferredCompactPx != null && preferredCompactPx > 0f) {
-            preferredCompactPx.coerceIn(1f, maxCompact)
-        } else {
-            maxCompact
-        }
-    return ThreadMessageSheetDetentHeights(
-        compactPx = compact,
-        expandedPx = expanded,
-        fullPx = full,
-    )
-}
-
-/**
- * Pure dp estimate of [ThreadMessageActionSheet]'s natural Actions-mode content height (excluding
- * the system bottom navigation bar inset, which [ThreadMessageMultiDetentDrawer] adds in px from
- * `WindowInsets.safeDrawing`). Computing this up front guarantees zero first-frame height jump on
- * Android, iOS, and Robolectric tests.
- */
-internal fun threadMessageActionSheetNaturalContentHeightDp(
-    actionGroups: List<String>,
-    showReactionActions: Boolean,
-    linkActionCount: Int = 0,
-    twoLineActionCount: Int = 0,
-    showInlineDeleteConfirm: Boolean = false,
-    rowHeightDp: Float = RaftMenuMetrics.OptionHeight.value,
-    descriptionExtraHeightDp: Float = SheetDescriptionExtraHeightDp,
-    grabHandleHeightDp: Float = RaftDrawerDefaults.GrabHandleHeight.value,
-    separatorHeightDp: Float = RaftStroke.Hairline.value + RaftMenuMetrics.SeparatorInset.value * 2f,
-    linkUrlRowHeightDp: Float = ThreadMessageLinkMenuUrlRowHeight.value,
-): Float {
-    val reactionHeight =
-        if (showReactionActions) {
-            SheetReactionRowHeight.value + SheetReactionRowVerticalPadding.value * 2f + separatorHeightDp
-        } else {
-            0f
-        }
-    val inlineDeleteHeight =
-        if (showInlineDeleteConfirm) {
-            SheetInlineDeleteConfirmHeight.value + separatorHeightDp
-        } else {
-            0f
-        }
-    val linkHeight =
-        if (linkActionCount > 0) {
-            linkUrlRowHeightDp +
-                linkActionCount * rowHeightDp +
-                if (actionGroups.isNotEmpty()) separatorHeightDp else 0f
-        } else {
-            0f
-        }
-    val groupDividerCount = actionGroups.zipWithNext().count { (previous, next) -> previous != next }
-    val actionsHeight =
-        actionGroups.size * rowHeightDp +
-            twoLineActionCount.coerceAtLeast(0) * descriptionExtraHeightDp +
-            groupDividerCount * separatorHeightDp
-    return grabHandleHeightDp +
-        reactionHeight +
-        inlineDeleteHeight +
-        SheetListVerticalPadding.value * 2f +
-        linkHeight +
-        actionsHeight +
-        SheetListBottomSpacer.value
-}
-
-/**
- * Converts pointer vertical fling velocity (`velocityDown > 0` means dragging downward) into
- * sheet-extent velocity (`d(extent)/dt`): dragging downward shrinks `extent`, so extent velocity
- * has the opposite sign (normalizing `0f` to `+0.0f` to avoid IEEE-754 `-0.0f`).
- */
-internal fun threadMessageSheetExtentVelocity(velocityDown: Float): Float =
-    if (velocityDown == 0f) 0f else -velocityDown
-
-/**
- * Pure 3-detent settle math for [ThreadMessageMultiDetentDrawer]:
- * - Fling down (`velocityDown > flingPx`) steps to the next lower stop (Full -> Expanded -> Compact -> Dismiss).
- * - Fling up (`velocityDown < -flingPx`) steps to the next higher stop (Compact -> Expanded -> Full).
- * - Slower release snaps to the nearest of Dismiss (0), Compact, Expanded, and Full.
- */
-internal fun threadMessageSheetSettle(
-    extent: Float,
-    velocityDown: Float,
-    compactPx: Float,
-    expandedPx: Float,
-    fullPx: Float,
-    flingPx: Float,
-): ThreadMessageSheetSettle {
-    val stops =
-        listOf(
-            ThreadMessageSheetSettle.Dismiss to 0f,
-            ThreadMessageSheetSettle.Compact to compactPx,
-            ThreadMessageSheetSettle.Expanded to expandedPx,
-            ThreadMessageSheetSettle.Full to fullPx,
-        )
-    return when {
-        velocityDown > flingPx -> stops.lastOrNull { it.second < extent - 1f }?.first ?: ThreadMessageSheetSettle.Dismiss
-        velocityDown < -flingPx -> stops.firstOrNull { it.second > extent + 1f }?.first ?: ThreadMessageSheetSettle.Full
-        else -> stops.minBy { abs(it.second - extent) }.first
-    }
-}
-
-@Stable
-internal class ThreadMessageMultiDetentDrawerState(
-    initialDetent: ThreadMessageSheetDetent = ThreadMessageSheetDetent.Compact,
-) {
-    var detent: ThreadMessageSheetDetent by mutableStateOf(initialDetent)
-        private set
-
-    private var heldExtent: Float? by mutableStateOf(null)
-
-    internal var compactPx: Float = 0f
-    internal var expandedPx: Float = 0f
-    internal var fullPx: Float = 0f
-
-    internal fun anchorPx(target: ThreadMessageSheetDetent): Float =
-        when (target) {
-            ThreadMessageSheetDetent.Compact -> compactPx
-            ThreadMessageSheetDetent.Expanded -> expandedPx
-            ThreadMessageSheetDetent.Full -> fullPx
-        }
-
-    internal val extent: Float
-        get() = heldExtent ?: anchorPx(detent)
-
-    internal val dismissProgress: Float
-        get() = if (compactPx <= 0f) 1f else (extent / compactPx).coerceIn(0f, 1f)
-
-    internal var dismissedByDrag: Boolean by mutableStateOf(false)
-        private set
-
-    internal val draggable = DraggableState { deltaDown -> moveBy(deltaDown) }
-
-    internal fun moveBy(deltaDown: Float) {
-        dismissedByDrag = false
-        val maxHeight = max(fullPx, compactPx)
-        heldExtent = (extent - deltaDown).coerceIn(0f, maxHeight)
-    }
-
-    internal suspend fun animateTo(
-        target: ThreadMessageSheetDetent,
-        velocityDown: Float = 0f,
-        reducedMotion: Boolean = false,
-    ) {
-        dismissedByDrag = false
-        if (fullPx > 0f) {
-            animateExtentTo(
-                px = anchorPx(target),
-                velocityDown = velocityDown,
-                reducedMotion = reducedMotion,
-            )
-        }
-        detent = target
-        heldExtent = null
-    }
-
-    internal suspend fun animateExtentTo(
-        px: Float,
-        velocityDown: Float = 0f,
-        reducedMotion: Boolean = false,
-    ) {
-        val maxHeight = max(fullPx, compactPx).coerceAtLeast(1f)
-        val clampedTarget = px.coerceIn(0f, maxHeight)
-        if (reducedMotion) {
-            heldExtent = clampedTarget
-            return
-        }
-        draggable.drag(MutatePriority.Default) {
-            var previous = extent.coerceIn(0f, maxHeight)
-            val anim = Animatable(previous)
-            anim.updateBounds(lowerBound = 0f, upperBound = maxHeight)
-            val spec =
-                spring<Float>(
-                    dampingRatio = SheetSpatialSpringDampingRatio,
-                    stiffness = SheetSpatialSpringStiffness,
-                    visibilityThreshold = SheetExtentVisibilityThresholdPx,
-                )
-            val result =
-                anim.animateTo(
-                    targetValue = clampedTarget,
-                    animationSpec = spec,
-                    initialVelocity = threadMessageSheetExtentVelocity(velocityDown),
-                ) {
-                    dragBy(previous - value)
-                    previous = value
-                }
-            // Fast flings aimed at an interior detent (e.g. Expanded/Compact) can touch 0 or maxHeight;
-            // finish smoothly from the bound instead of snapping on detent assignment, while Dismiss (0)
-            // and Full (maxHeight) already match the bound and exit immediately on that frame.
-            if (result.endReason == AnimationEndReason.BoundReached &&
-                abs(anim.value - clampedTarget) > SheetExtentVisibilityThresholdPx
-            ) {
-                anim.animateTo(
-                    targetValue = clampedTarget,
-                    animationSpec = spec,
-                ) {
-                    dragBy(previous - value)
-                    previous = value
-                }
-            }
-        }
-    }
-
-    internal suspend fun settle(
-        velocityDown: Float,
-        flingPx: Float,
-        reducedMotion: Boolean = false,
-    ): Boolean =
-        when (threadMessageSheetSettle(extent, velocityDown, compactPx, expandedPx, fullPx, flingPx)) {
-            ThreadMessageSheetSettle.Dismiss -> {
-                animateExtentTo(0f, velocityDown = velocityDown, reducedMotion = reducedMotion)
-                dismissedByDrag = true
-                true
-            }
-            ThreadMessageSheetSettle.Compact -> {
-                animateTo(ThreadMessageSheetDetent.Compact, velocityDown = velocityDown, reducedMotion = reducedMotion)
-                false
-            }
-            ThreadMessageSheetSettle.Expanded -> {
-                animateTo(ThreadMessageSheetDetent.Expanded, velocityDown = velocityDown, reducedMotion = reducedMotion)
-                false
-            }
-            ThreadMessageSheetSettle.Full -> {
-                animateTo(ThreadMessageSheetDetent.Full, velocityDown = velocityDown, reducedMotion = reducedMotion)
-                false
-            }
-        }
-}
-
-@Composable
-internal fun ThreadMessageMultiDetentDrawer(
-    state: ThreadMessageMultiDetentDrawerState,
-    keepsHostKeyboard: Boolean,
-    onDismissRequest: () -> Unit,
-    /**
-     * Optional interceptor for system Back / Escape presses (Hands `2f6f6b46`): returns `true`
-     * when handled internally (such as stepping from `EmojiPicker` or `SelectText` back to
-     * `Actions`), or `false` to run the animated sheet dismissal. Scrim taps, swipe-down dismiss,
-     * and page-cover dismissal always close the sheet directly.
-     */
-    onBackRequest: (() -> Boolean)? = null,
-    preferredCompactHeightDp: () -> Dp? = { null },
-    reducedMotionOverride: Boolean? = null,
-    content: @Composable ColumnScope.(dragModifier: Modifier, nestedScrollConnection: NestedScrollConnection) -> Unit,
-) {
-    val systemReducedMotion = rememberRaftReducedMotion()
-    val reducedMotion = reducedMotionOverride ?: systemReducedMotion
-    val scope = rememberCoroutineScope()
-    val dismiss by rememberUpdatedState(onDismissRequest)
-    val backRequest by rememberUpdatedState(onBackRequest)
-    val flingPx = with(LocalDensity.current) { SheetFlingVelocity.toPx() }
-    val slideProgress = remember { Animatable(if (reducedMotion) 1f else 0f) }
-    var closing by remember { mutableStateOf(false) }
-
-    LaunchedEffect(reducedMotion) {
-        if (closing) return@LaunchedEffect
-        if (reducedMotion) {
-            if (slideProgress.value < 1f) slideProgress.snapTo(1f)
-        } else if (slideProgress.value < 1f) {
-            slideProgress.animateTo(
-                targetValue = 1f,
-                animationSpec =
-                    spring(
-                        dampingRatio = SheetSpatialSpringDampingRatio,
-                        stiffness = SheetSpatialSpringStiffness,
-                        visibilityThreshold = SheetProgressVisibilityThreshold,
-                    ),
-            )
-        }
-    }
-
-    fun requestAnimatedDismiss() {
-        if (closing) return
-        closing = true
-        if (reducedMotion || state.dismissedByDrag) {
-            dismiss()
-            return
-        }
-        scope.launch {
-            slideProgress.animateTo(0f, tween(SheetExitMillis, easing = SheetExitEasing))
-            dismiss()
-        }
-    }
-
-    fun requestBackOrDismiss() {
-        if (closing) return
-        if (backRequest?.invoke() == true) return
-        requestAnimatedDismiss()
-    }
-
-    val dragModifier =
-        Modifier.draggable(
-            state = state.draggable,
-            orientation = Orientation.Vertical,
-            onDragStopped = { velocity ->
-                if (state.settle(velocity, flingPx, reducedMotion = reducedMotion)) {
-                    dismiss()
-                }
-            },
-        )
-
-    val nestedScrollConnection =
-        remember(state, flingPx, reducedMotion) {
-            object : NestedScrollConnection {
-                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                    // Dragging upward while sheet is shorter than Full grows the sheet before scrolling content.
-                    if (source == NestedScrollSource.UserInput && available.y < 0f && state.extent < state.fullPx - 0.5f) {
-                        val before = state.extent
-                        state.moveBy(available.y)
-                        val consumedUp = state.extent - before
-                        return Offset(0f, -consumedUp)
-                    }
-                    return Offset.Zero
-                }
-
-                override fun onPostScroll(
-                    consumed: Offset,
-                    available: Offset,
-                    source: NestedScrollSource,
-                ): Offset {
-                    // Dragging downward once inner content hits top (scroll == 0) shrinks/dismisses the sheet.
-                    if (source == NestedScrollSource.UserInput && available.y > 0f) {
-                        val before = state.extent
-                        state.moveBy(available.y)
-                        val consumedDown = before - state.extent
-                        return Offset(0f, consumedDown)
-                    }
-                    return Offset.Zero
-                }
-
-                override suspend fun onPreFling(available: Velocity): Velocity {
-                    // If user is mid-resize drag (between detents or below Compact), settle the sheet on release.
-                    val atFull = abs(state.extent - state.fullPx) <= 1f
-                    if (!atFull && available.y < -flingPx) {
-                        state.settle(available.y, flingPx, reducedMotion = reducedMotion)
-                        return available
-                    }
-                    return Velocity.Zero
-                }
-
-                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                    val atRestDetent =
-                        abs(state.extent - state.anchorPx(state.detent)) <= 1f
-                    // Only settle if the user actually dragged the sheet off its resting detent;
-                    // residual velocity from flinging inner scroll back to top must not collapse the sheet.
-                    if (!atRestDetent) {
-                        if (state.settle(available.y, flingPx, reducedMotion = reducedMotion)) {
-                            dismiss()
-                        }
-                        return available
-                    }
-                    return Velocity.Zero
-                }
-            }
-        }
-
-    RaftWindowDialog(
-        onDismissRequest = ::requestBackOrDismiss,
-        onPageCover = ::requestAnimatedDismiss,
-        properties =
-            RaftWindowDialogProperties(
-                drawScrim = false,
-                platformTransition = false,
-                keepsHostKeyboard = keepsHostKeyboard,
-            ),
-    ) {
-        ThreadSheetWindowImePolicy(keepsHostKeyboard = keepsHostKeyboard)
-        val colors = RaftTheme.colors
-        val scrimColor = RaftTheme.scrim
-        val topShape = RoundedCornerShape(topStart = RaftRadius.Dialog, topEnd = RaftRadius.Dialog)
-        val navInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
-        val topInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top)
-
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            Box(
-                modifier =
-                    Modifier
-                        .fillMaxSize()
-                        .drawBehind {
-                            val alpha = (slideProgress.value * state.dismissProgress).coerceIn(0f, 1f)
-                            drawRect(scrimColor.copy(alpha = scrimColor.alpha * alpha))
-                        }
-                        // raw-click: scrim backdrop dismiss
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = ::requestAnimatedDismiss,
-                        ),
-            )
-            CompositionLocalProvider(
-                LocalRaftContentColor provides colors.foreground,
-                LocalRaftSurfaceColor provides colors.layerPopover,
-            ) {
-                Column(
-                    modifier =
-                        Modifier
-                            .windowInsetsPadding(topInsets)
-                            .threadMessageSheetSnapLayout(
-                                state = state,
-                                slideProgress = slideProgress::value,
-                                preferredCompactHeightDp = preferredCompactHeightDp,
-                                bottomNavInsets = navInsets,
-                            )
-                            .testTag(ThreadMessageActionSheetSurfaceTag)
-                            .widthIn(max = RaftDrawerDefaults.MaxWidth)
-                            .fillMaxWidth()
-                            .fillMaxHeight()
-                            .clip(topShape)
-                            .background(colors.layerPopover, topShape)
-                            .border(RaftStroke.Hairline, colors.lineSeam, topShape)
-                            // raw-click: tap sink keeps sheet surface taps off scrim without merging child semantics
-                            .pointerInput(Unit) { detectTapGestures {} }
-                            .windowInsetsPadding(navInsets),
-                ) {
-                    // Standard 16dp grab handle strip (`RaftDrawer` chrome).
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .height(RaftDrawerDefaults.GrabHandleHeight)
-                                .then(dragModifier),
-                        contentAlignment = Alignment.TopCenter,
-                    ) {
-                        Box(
-                            Modifier
-                                .padding(top = 6.dp)
-                                .size(width = 36.dp, height = 4.dp)
-                                .background(colors.lineSeam, CircleShape),
-                        )
-                    }
-                    content(dragModifier, nestedScrollConnection)
-                }
-            }
-        }
-    }
-}
-
-private fun Modifier.threadMessageSheetSnapLayout(
-    state: ThreadMessageMultiDetentDrawerState,
-    slideProgress: () -> Float,
-    preferredCompactHeightDp: () -> Dp?,
-    bottomNavInsets: WindowInsets,
-): Modifier =
-    layout { measurable, constraints ->
-        if (!constraints.hasBoundedHeight) {
-            val placeable = measurable.measure(constraints)
-            return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
-        }
-        val maxH = constraints.maxHeight.toFloat()
-        val preferredCompactPx =
-            preferredCompactHeightDp()?.let { contentHeightDp ->
-                contentHeightDp.toPx() + bottomNavInsets.getBottom(this).toFloat()
-            }
-        val detents = threadMessageSheetDetentHeights(maxH, preferredCompactPx)
-        state.fullPx = detents.fullPx
-        state.expandedPx = detents.expandedPx
-        state.compactPx = detents.compactPx
-
-        val extent = state.extent
-        val height = max(extent, detents.compactPx).coerceAtMost(detents.fullPx).roundToInt().coerceAtLeast(1)
-        val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
-        val dragOffsetY = (detents.compactPx - extent).coerceAtLeast(0f)
-        val enterOffsetY = (1f - slideProgress().coerceIn(0f, 1f)) * height
-        layout(placeable.width, height) {
-            placeable.place(0, (dragOffsetY + enterOffsetY).roundToInt())
-        }
-    }
 
 /**
  * Tracks touch-down immediately on [PointerEventPass.Initial] without consuming pointer events,
@@ -859,7 +304,8 @@ internal fun ThreadMessageActionSheet(
     onViewContext: () -> Unit = {},
     onRetryViewContext: () -> Unit = {},
     followTarget: ThreadMessageMenuFollowTarget? = null,
-    reducedMotionOverride: Boolean? = null,
+    initialMode: ThreadMessageSheetMode = ThreadMessageSheetMode.Actions,
+    initialDetent: ThreadMessageSheetDetent = ThreadMessageSheetDetent.Compact,
 ) {
     val reactionAtlasImage = LocalThreadReactionAtlasImage.current
     val selectionHost = LocalThreadInPlaceTextSelectionHost.current
@@ -873,31 +319,48 @@ internal fun ThreadMessageActionSheet(
             null
         }
     val emojiPickerPreferences = rememberRaftEmojiPickerPreferences()
-    val sheetState = remember(message.id) { ThreadMessageMultiDetentDrawerState(ThreadMessageSheetDetent.Compact) }
+    val sheetState =
+        remember(message.id) {
+            if (initialMode == ThreadMessageSheetMode.Actions) {
+                RaftDrawerState(ThreadMessageSheetActionsDetents, initialDetent.detent)
+            } else {
+                RaftDrawerState(ThreadMessageSheetSubPageDetents, ThreadMessageSheetDetent.Full.detent)
+            }
+        }
+    // The detent the actions were at, to go back to from a sub-page (web `actionsSnapPoint`).
+    var actionsDetent by remember(message.id) { mutableStateOf(initialDetent.detent) }
+    // Back, a scrim tap and a drag down slide the sheet away first; it is gone ([onDismiss]) after.
+    var visible by remember(message.id) { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
-    val systemReducedMotion = rememberRaftReducedMotion()
-    val reducedMotion = reducedMotionOverride ?: systemReducedMotion
-    var mode by remember(message.id) { mutableStateOf(ThreadMessageSheetMode.Actions) }
+    var mode by remember(message.id) { mutableStateOf(initialMode) }
     var confirmDeleteLocal by remember(message.id) { mutableStateOf(false) }
     var dismissActionDispatched by remember(message.id) { mutableStateOf(false) }
 
     val currentOnSelectTextOpened by rememberUpdatedState(onSelectTextOpened)
     val currentOnEmojiPickerOpened by rememberUpdatedState(onEmojiPickerOpened)
 
+    // A sub-page keeps the sheet at its full height, its one detent (web `MESSAGE_ACTION_SHEET_SUBVIEW_SNAP_POINTS`).
+    val openSubPage: (ThreadMessageSheetMode) -> Unit =
+        remember(message.id, sheetState, scope) {
+            { subPage ->
+                if (mode == ThreadMessageSheetMode.Actions) actionsDetent = sheetState.detent
+                mode = subPage
+                sheetState.updateDetents(ThreadMessageSheetSubPageDetents)
+                scope.launch { sheetState.animateTo(ThreadMessageSheetDetent.Full.detent) }
+            }
+        }
     val openSelectText: () -> Unit =
-        remember(message.id, sheetState, scope, reducedMotion) {
+        remember(openSubPage) {
             {
                 currentOnSelectTextOpened()
-                mode = ThreadMessageSheetMode.SelectText
-                scope.launch { sheetState.animateTo(ThreadMessageSheetDetent.Expanded, reducedMotion = reducedMotion) }
+                openSubPage(ThreadMessageSheetMode.SelectText)
             }
         }
     val openEmojiPicker: () -> Unit =
-        remember(message.id, sheetState, scope, reducedMotion) {
+        remember(openSubPage) {
             {
                 currentOnEmojiPickerOpened()
-                mode = ThreadMessageSheetMode.EmojiPicker
-                scope.launch { sheetState.animateTo(ThreadMessageSheetDetent.Full, reducedMotion = reducedMotion) }
+                openSubPage(ThreadMessageSheetMode.EmojiPicker)
             }
         }
     val openInlineDeleteConfirm: () -> Unit =
@@ -905,10 +368,11 @@ internal fun ThreadMessageActionSheet(
             { confirmDeleteLocal = true }
         }
     val returnToActions: () -> Unit =
-        remember(message.id, sheetState, scope, reducedMotion) {
+        remember(message.id, sheetState, scope) {
             {
                 mode = ThreadMessageSheetMode.Actions
-                scope.launch { sheetState.animateTo(ThreadMessageSheetDetent.Compact, reducedMotion = reducedMotion) }
+                sheetState.updateDetents(ThreadMessageSheetActionsDetents)
+                scope.launch { sheetState.animateTo(actionsDetent) }
             }
         }
 
@@ -1023,51 +487,6 @@ internal fun ThreadMessageActionSheet(
 
     RaftDesignSystemTheme {
         val haptic = LocalHapticFeedback.current
-        val density = LocalDensity.current
-        val singleLineRowHeightDp =
-            with(density) {
-                maxOf(
-                    RaftTheme.sizes.optionHeight.value,
-                    RaftTheme.typography.callout.lineHeight.toDp().value + 12f,
-                )
-            }
-        val descriptionExtraHeightDp =
-            with(density) {
-                RaftTheme.typography.footnote.lineHeight.toDp().value.coerceAtLeast(SheetDescriptionExtraHeightDp)
-            }
-        val targetCompactContentHeightDp =
-            remember(
-                actions,
-                showReactionActions,
-                link,
-                confirmDeleteLocal,
-                singleLineRowHeightDp,
-                descriptionExtraHeightDp,
-            ) {
-                threadMessageActionSheetNaturalContentHeightDp(
-                    actionGroups = actions.map { it.group },
-                    showReactionActions = showReactionActions,
-                    linkActionCount = link?.items?.size ?: 0,
-                    twoLineActionCount = actions.count { it.description != null },
-                    showInlineDeleteConfirm = confirmDeleteLocal,
-                    rowHeightDp = singleLineRowHeightDp,
-                    descriptionExtraHeightDp = descriptionExtraHeightDp,
-                ).dp
-            }
-        val animatedCompactContentHeightDp by animateDpAsState(
-            targetValue = targetCompactContentHeightDp,
-            animationSpec =
-                if (reducedMotion) {
-                    snap()
-                } else {
-                    spring(
-                        dampingRatio = SheetSpatialSpringDampingRatio,
-                        stiffness = SheetSpatialSpringStiffness,
-                    )
-                },
-            label = "thread_message_sheet_compact_height",
-        )
-
         fun performTapHaptic() {
             runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
         }
@@ -1093,26 +512,24 @@ internal fun ThreadMessageActionSheet(
             }
         }
 
-        ThreadMessageMultiDetentDrawer(
+        val currentOnDismiss by rememberUpdatedState(onDismiss)
+        RaftDrawer(
+            onDismissRequest = { visible = false },
+            modifier = Modifier.testTag(ThreadMessageActionSheetSurfaceTag),
+            visible = visible,
+            onHidden = { currentOnDismiss() },
             state = sheetState,
             keepsHostKeyboard = mode == ThreadMessageSheetMode.Actions,
-            onDismissRequest = onDismiss,
-            onBackRequest = {
-                when {
-                    mode != ThreadMessageSheetMode.Actions -> {
-                        returnToActions()
-                        true
-                    }
-                    confirmDeleteLocal -> {
-                        confirmDeleteLocal = false
-                        true
-                    }
-                    else -> false
-                }
-            },
-            preferredCompactHeightDp = { animatedCompactContentHeightDp },
-            reducedMotionOverride = reducedMotion,
-        ) { dragModifier, nestedScrollConnection ->
+        ) {
+            ThreadSheetWindowImePolicy(keepsHostKeyboard = mode == ThreadMessageSheetMode.Actions)
+            // Composed in the drawer's window, before its own Back (which closes it): a sub-page
+            // steps back to the actions, the inline delete confirmation is cancelled (Hands 2f6f6b46).
+            RaftBackHandler(
+                enabled = visible && (mode != ThreadMessageSheetMode.Actions || confirmDeleteLocal),
+                label = "thread-message-action-sheet",
+            ) {
+                if (mode != ThreadMessageSheetMode.Actions) returnToActions() else confirmDeleteLocal = false
+            }
             when (mode) {
                 ThreadMessageSheetMode.Actions -> {
                     Column(
@@ -1126,7 +543,7 @@ internal fun ThreadMessageActionSheet(
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()
-                                        .then(dragModifier)
+                                        .raftDrawerDragArea()
                                         .padding(horizontal = 8.dp, vertical = SheetReactionRowVerticalPadding),
                             ) {
                                 ThreadMessageReactionRow(
@@ -1177,7 +594,7 @@ internal fun ThreadMessageActionSheet(
                                 Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
-                                    .nestedScroll(nestedScrollConnection)
+                                    .raftDrawerNestedScroll()
                                     .verticalScroll(scrollState)
                                     .padding(horizontal = 8.dp, vertical = SheetListVerticalPadding),
                         ) {
@@ -1259,7 +676,6 @@ internal fun ThreadMessageActionSheet(
                             title = stringResource(Res.string.thread_action_select_text),
                             onBack = returnToActions,
                             onClose = onDismiss,
-                            dragModifier = dragModifier,
                         )
                         RaftText(
                             text =
@@ -1277,7 +693,7 @@ internal fun ThreadMessageActionSheet(
                                 Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
-                                    .nestedScroll(nestedScrollConnection)
+                                    .raftDrawerNestedScroll()
                                     .verticalScroll(scrollState)
                                     .padding(horizontal = 16.dp, vertical = 8.dp),
                         ) {
@@ -1378,7 +794,6 @@ internal fun ThreadMessageActionSheet(
                             title = stringResource(Res.string.thread_action_add_reaction),
                             onBack = returnToActions,
                             onClose = onDismiss,
-                            dragModifier = dragModifier,
                         )
                         RaftEmojiPickerPanel(
                             preferences = emojiPickerPreferences,
@@ -1402,13 +817,12 @@ private fun ThreadMessageSheetSubHeader(
     title: String,
     onBack: () -> Unit,
     onClose: () -> Unit,
-    dragModifier: Modifier,
 ) {
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .then(dragModifier)
+                .raftDrawerDragArea()
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),

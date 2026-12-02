@@ -494,7 +494,8 @@ internal val RaftSheetWindowDialogProperties =
  * [overlay] is drawn over the scrim and the surface, across the whole window (not padded for the
  * status bar). [capHeight] false hands the surface the window's whole height under the status bar
  * (a drawer with snap points sizes itself); [scrimAlpha] fades the scrim with a drag toward
- * dismiss (raft-ui `--drawer-swipe-progress`).
+ * dismiss (raft-ui `--drawer-swipe-progress`). [keepsHostKeyboard] is
+ * [RaftWindowDialogProperties.keepsHostKeyboard].
  */
 @Composable
 internal fun RaftSheetWindow(
@@ -507,6 +508,7 @@ internal fun RaftSheetWindow(
     overlay: @Composable BoxScope.() -> Unit = {},
     capHeight: Boolean = true,
     scrimAlpha: () -> Float = { 1f },
+    keepsHostKeyboard: Boolean = false,
     surface: @Composable (Modifier) -> Unit,
 ) {
     val dismiss by rememberUpdatedState(onDismissRequest)
@@ -519,7 +521,8 @@ internal fun RaftSheetWindow(
     RaftWindowDialog(
         onDismissRequest = onDismissRequest,
         // Every sheet/drawer slides itself: no platform window transition stacked on the slide (iOS).
-        properties = RaftSheetWindowDialogProperties,
+        properties =
+            if (keepsHostKeyboard) RaftSheetWindowDialogProperties.copy(keepsHostKeyboard = true) else RaftSheetWindowDialogProperties,
     ) {
         val slide = remember { Animatable(if (reducedMotion) 0f else 1f) }
         if (slideMotion) {
