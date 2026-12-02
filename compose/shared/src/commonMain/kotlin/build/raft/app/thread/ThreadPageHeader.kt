@@ -531,8 +531,10 @@ internal fun ThreadPageHeader(
             ?: headerDisplay.dmPeerIdentity?.sourceServerId?.value
             ?: lounge?.cacheServerId
     // The Tasks page's task column (RaftTasksTaskColumn.kt; web TaskConversationBar beside the
-    // list): its Expand and Close end the head, also while the page is still loading.
-    val taskColumnHead = LocalRaftTaskColumnHead.current
+    // list) and wide Activity's opened task pane (#proj-mobile:#494; web InboxContentRoute /
+    // TaskContentSlot): Close (and Expand in Tasks) end the head, also while the page is loading.
+    val taskColumnHead =
+        LocalRaftTaskColumnHead.current?.takeIf { !it.taskConversationOnly || taskConversation }
     // The reply thread's column on the wide layout (a side pane, LocalRaftSidePanePage; web ThreadPanelHeader
     // presentation "side"): Close ends the head and closes the column only, the channel staying; no Back, the
     // column holds no page under the thread (raftSidePaneHeadButtons).

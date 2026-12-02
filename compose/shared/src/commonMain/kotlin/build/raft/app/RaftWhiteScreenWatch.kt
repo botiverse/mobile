@@ -8,6 +8,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import build.raft.app.data.SharedAuthGateState
 import build.raft.app.settings.retainedAppShellSelectedTab
 import kotlin.time.TimeSource
 import kotlinx.coroutines.delay
@@ -86,43 +87,89 @@ internal fun String.raftWhiteScreenToken(): String =
 internal fun RaftFirstContentWatch(
     page: String,
     stage: RaftWhiteScreenStage?,
+    active: Boolean = true,
     suspectAfterMs: Long = RAFT_WHITE_SCREEN_SUSPECT_MS,
     log: (warn: Boolean, message: String) -> Unit = ::raftWhiteScreenLog,
 ) {
     val opened = remember(page) { TimeSource.Monotonic.markNow() }
     var contentShown by remember(page) { mutableStateOf(false) }
+    var suspectReported by remember(page) { mutableStateOf(false) }
     val latestStage by rememberUpdatedState(stage)
     val latestLog by rememberUpdatedState(log)
-    LaunchedEffect(page, stage == null) {
-        if (stage != null || contentShown) return@LaunchedEffect
+    LaunchedEffect(page, active, stage == null) {
+        if (!active || stage != null || contentShown) return@LaunchedEffect
         withFrameNanos {}
         contentShown = true
         latestLog(false, raftFirstFrameLine("first_content", page, opened.elapsedNow().inWholeMilliseconds, scope = "page"))
     }
-    LaunchedEffect(page) {
-        delay(suspectAfterMs)
+    LaunchedEffect(page, active) {
+        if (!active || contentShown || suspectReported) return@LaunchedEffect
+        val remainingMs = (suspectAfterMs - opened.elapsedNow().inWholeMilliseconds).coerceAtLeast(0L)
+        delay(remainingMs)
         val waiting = latestStage
-        if (!contentShown && waiting != null) {
+        if (!contentShown && !suspectReported && waiting != null) {
+            suspectReported = true
             latestLog(true, raftWhiteScreenSuspectLine(page, opened.elapsedNow().inWholeMilliseconds, waiting, scope = "page"))
         }
     }
 }
 
 /**
- * The app shell's stage: restoring the session with nothing cached to show is [RaftWhiteScreenStage.Session];
- * Home still without its first snapshot is [RaftWhiteScreenStage.Data]; other tabs own their loading
- * state and count as shown once the shell is.
+ * `AuthRequired` and `ProfileSetupRequired` replace the app shell with Login / Profile Setup.
+ * Once the shell is hidden (`!pageVisible`), the handoff succeeded and watching must stop so the
+ * covered shell does not log a stale `white_screen_suspect` while Login / Profile Setup is visible.
+ */
+internal fun appShellWhiteScreenWatchActive(
+    authGateState: SharedAuthGateState,
+    pageVisible: Boolean,
+): Boolean =
+    when (authGateState) {
+        SharedAuthGateState.AuthRequired,
+        is SharedAuthGateState.ProfileSetupRequired -> pageVisible
+        else -> true
+    }
+
+/**
+ * The app shell's stage:
+ * - Restoring without cached preview, QA bootstrap recovery, or redirecting to Login / Profile Setup
+ *   is [RaftWhiteScreenStage.Session] (never [RaftWhiteScreenStage.Data]).
+ * - Interactive auth-gate screens (`ServerRequired`, `EmailVerificationRequired`, `Error`) and
+ *   interactive server-setup admission screens (`Blocked` / `Failed`) already show real content.
+ * - On `Ready`, Home still without its first snapshot (or pending setup admission check) is
+ *   [RaftWhiteScreenStage.Data]; other tabs own their loading state and count as shown once Ready.
  */
 internal fun appShellWhiteScreenStage(
-    restoring: Boolean,
+    authGateState: SharedAuthGateState,
     cachedHomePreview: Boolean,
     selectedTab: String,
     homeContentReady: Boolean,
+    setupAdmissionBlocking: Boolean = false,
+    setupAdmissionShowingUi: Boolean = false,
 ): RaftWhiteScreenStage? =
-    raftWhiteScreenStage(
-        sessionReady = !restoring || cachedHomePreview,
-        dataReady = retainedAppShellSelectedTab(selectedTab) != "home" || homeContentReady,
-    )
+    when (authGateState) {
+        SharedAuthGateState.Restoring ->
+            raftWhiteScreenStage(
+                sessionReady = cachedHomePreview,
+                dataReady = retainedAppShellSelectedTab(selectedTab) != "home" || homeContentReady,
+            )
+        SharedAuthGateState.AuthRequired,
+        is SharedAuthGateState.BootstrapRecoveryRequired,
+        is SharedAuthGateState.ProfileSetupRequired ->
+            RaftWhiteScreenStage.Session
+        is SharedAuthGateState.ServerRequired,
+        is SharedAuthGateState.EmailVerificationRequired,
+        is SharedAuthGateState.Error ->
+            null
+        is SharedAuthGateState.Ready ->
+            if (setupAdmissionBlocking) {
+                if (setupAdmissionShowingUi) null else RaftWhiteScreenStage.Data
+            } else {
+                raftWhiteScreenStage(
+                    sessionReady = true,
+                    dataReady = retainedAppShellSelectedTab(selectedTab) != "home" || homeContentReady,
+                )
+            }
+    }
 
 private fun raftWhiteScreenLog(warn: Boolean, message: String) {
     if (warn) raftLogWarn(RAFT_WHITE_SCREEN_TAG, message) else raftLogInfo(RAFT_WHITE_SCREEN_TAG, message)

@@ -143,6 +143,14 @@ import kotlinx.serialization.json.JsonObject
 
     private suspend fun accept(eventData: JsonObject) {
         val action = eventData.optString(RaftRealtimeNotifyContract.KeyAction)
+        // Host control actions share the normal realtime topic with raw frames on iOS
+        // (and with transport signals on Android and desktop); shell listeners consume them, not server-frame ingress.
+        if (
+            action == RaftRealtimeNotifyContract.ActionAppLifecycle ||
+            action == RaftRealtimeNotifyContract.ActionAuthRefreshRequired
+        ) {
+            return
+        }
         val channelJoinAck =
             when (action) {
                 RaftRealtimeNotifyContract.ActionRealtimeChannelJoined -> true
@@ -258,6 +266,7 @@ import kotlinx.serialization.json.JsonObject
             reportRealtimeEventDropped(
                 eventName = eventName,
                 reason = if (eventName.isEmpty()) "envelope_no_event_name" else "envelope_no_payload",
+                keys = eventData.keys,
                 diagnostics = diagnostics,
             )
             return null

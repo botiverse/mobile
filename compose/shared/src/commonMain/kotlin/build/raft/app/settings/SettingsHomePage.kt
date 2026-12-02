@@ -467,6 +467,7 @@ import build.raft.app.RaftContentLucideIcon
 import build.raft.app.shell.RaftDocumentationUrl
 import build.raft.app.RaftDraftsSource
 import build.raft.app.RaftFirstContentWatch
+import build.raft.app.appShellWhiteScreenWatchActive
 import build.raft.app.RaftFloatingVerticalPlacement
 import build.raft.app.shell.RaftForegroundBannerHost
 import build.raft.app.shell.RaftForegroundMessageBanner
@@ -500,6 +501,8 @@ import build.raft.app.shell.RaftShellNavigationIntake
 import build.raft.app.shell.RaftShellOverlayContentEntry
 import build.raft.app.shell.RaftShellOverlayContentRegistry
 import build.raft.app.shell.RaftSidePanePage
+import build.raft.app.LocalRaftTaskColumnHead
+import build.raft.app.RaftTaskColumnHead
 import build.raft.app.RaftTasksColumnTaskIds
 import build.raft.app.RaftTasksTaskColumnLayout
 import build.raft.app.RaftThreadSurfaceKind
@@ -535,6 +538,7 @@ import build.raft.app.TaskOpenSurfaceFlow
 import build.raft.app.TaskOpenSurfaceIncomingNavigationEffect
 import build.raft.app.TaskPageEditing
 import build.raft.app.TaskPendingSurfaceContent
+import build.raft.app.resolveTaskDmPeerName
 import build.raft.app.TasksTabPendingColumnEffects
 import build.raft.app.rememberWritableTaskCreateChannels
 import build.raft.app.ThreadLaunchConversationIdentity
@@ -662,7 +666,7 @@ internal const val SettingsDestinationHandsFeedback = "hands-feedback"
 internal const val SettingsDestinationDocumentation = "documentation"
 
 internal const val AppShellInitialTabKey = "slockInitialTab"
-private const val AppShellRealtimeAuthRefreshAction = "authRefreshRequired"
+private const val AppShellRealtimeAuthRefreshAction = RaftRealtimeNotifyContract.ActionAuthRefreshRequired
 /** WindowNavigationIntent.source of an external message link (#proj-mobile #25/#26). */
 internal const val MessageLinkNavigationSource = "message_link"
 private const val MessageLinkServerNamePlaceholder = "__raft_message_link_server__"
@@ -1305,6 +1309,7 @@ private fun RaftAppShellReadyContent(
             } else {
                 appShellContentStage
             },
+        active = appShellWhiteScreenWatchActive(authGateState, pageVisible),
     )
     if (authGateState == SharedAuthGateState.Restoring && cachedRestoreSession == null) {
         if (suppressRestoreLanding) {
@@ -2887,6 +2892,8 @@ private fun RaftAppShellReadyContent(
         appShellContentStageState = appShellContentStageState,
         homeState = homeState,
         cachedHomePreview = cachedHomePreview,
+        setupAdmissionHost = setupAdmissionHost,
+        cachedRestoreUsable = cachedRestoreUsable,
     )
     AppShellAuthGateContent(
         authGateStateState = authGateStateState,
@@ -3456,6 +3463,19 @@ private fun RaftAppShellReadyContent(
         tasksDetailColumnActive = false
         tasksDetailColumnExpanded = false
         RaftRatingPrompt.onTaskListShown()
+        if (selection == null) return
+        adaptiveWorkspaceStore.update { it.closeDetailCompletely() }
+        releaseAdaptiveHandoffLease(selection.generation)
+        homeShellStore.dispatch(SharedHomeShellIntent.SetSelectedConversation(null))
+    }
+
+    /**
+     * #proj-mobile:#494 (web InboxContentRoute / TaskContentSlot): Close (×) on a task opened in
+     * wide Activity's detail pane clears the detail selection and returns to Activity's empty pane.
+     */
+    fun closeActivityTaskDetail() {
+        val selection = adaptiveWorkspaceStore.snapshot().workspace?.selection
+        bridge.log("activity_detail_task_close selection=${selection?.identity?.key.orEmpty()}")
         if (selection == null) return
         adaptiveWorkspaceStore.update { it.closeDetailCompletely() }
         releaseAdaptiveHandoffLease(selection.generation)
@@ -7073,7 +7093,17 @@ private fun RaftAppShellReadyContent(
                             }
                         }
                         (tasksOpenSurfaceFlow.surface as? TaskOpenSurface.Legacy)?.let { legacy ->
-                            TaskLegacyPanelSheet(task = legacy.task, onDismiss = { tasksOpenSurfaceFlow.dismiss() })
+                            TaskLegacyPanelSheet(
+                                task = legacy.task,
+                                onDismiss = { tasksOpenSurfaceFlow.dismiss() },
+                                dmPeerName =
+                                    resolveTaskDmPeerName(
+                                        task = legacy.task,
+                                        serverId = readyServerId,
+                                        directory = appShellConversationDirectory,
+                                        members = tasksServerMembersEntry.members,
+                                    ),
+                            )
                         }
                         // The open pending page follows the board's copy of its task; when its conversation
                         // appears (someone wrote first) the conversation page opens instead.
@@ -7120,6 +7150,13 @@ private fun RaftAppShellReadyContent(
                                         detailsRepository = tasksDetailsRepository,
                                         serverId = readyServerId,
                                         viewerUserId = readySession?.user?.id,
+                                        dmPeerName =
+                                            resolveTaskDmPeerName(
+                                                task = tasksPendingSurface.task,
+                                                serverId = readyServerId,
+                                                directory = appShellConversationDirectory,
+                                                members = tasksServerMembersEntry.members,
+                                            ),
                                         timeContext = threadTimeContext,
                                         membersStore = appShellServerMembersStore,
                                         editing = tasksPendingEditing,
@@ -7266,6 +7303,8 @@ private fun RaftAppShellReadyContent(
                             identityOptions = tasksServerMembersEntry.members,
                             timeContext = threadTimeContext,
                             onOpenTask = openTasksTabTask,
+                            serverId = readyServerId,
+                            conversationDirectory = appShellConversationDirectory,
                         )
                         TaskCreateMessageDialogHost(
                             flow = taskCreateMessageFlow,
@@ -7306,21 +7345,42 @@ private fun RaftAppShellReadyContent(
                                 detailAccepted = detailAccepted,
                             )
                         val hasSelection = overrideDetailPane != null || selection != null
+                        // task #243: fall back to adaptivePane when workspace is still null
+                        // (Frame 1 / CachedRestorePending) so wide layouts render split panes
+                        // immediately in lockstep with navRailActive and tasksDetailColumnOpen.
+                        val dualPane =
+                            (workspace?.pane ?: adaptivePane).layout == RaftAdaptivePaneLayout.DualPane
+                        val latestCloseActivityTaskDetail by rememberUpdatedState({ closeActivityTaskDetail() })
+                        val activityTaskHead =
+                            remember {
+                                RaftTaskColumnHead(
+                                    expanded = false,
+                                    onToggleExpand = null,
+                                    onClose = { latestCloseActivityTaskDetail() },
+                                    taskConversationOnly = true,
+                                )
+                            }
                         val detailPane: @Composable (Modifier) -> Unit = { modifier ->
                             if (overrideDetailPane != null) {
                                 overrideDetailPane(modifier)
                             } else {
-                                adaptiveDetailPane(modifier, active, detailAccepted, true, defaultLandingEligible)
+                                // Keep adaptiveDetailPane in a single Compose slot across wide ↔
+                                // compact transitions so RaftChildPage keeps scroll/draft state;
+                                // #proj-mobile:#494 provides Close (×) for wide Activity tasks only.
+                                val providedTaskHead =
+                                    if (enabled && dualPane && collapseColumn == RaftCollapsibleColumn.ActivityList) {
+                                        activityTaskHead
+                                    } else {
+                                        LocalRaftTaskColumnHead.current
+                                    }
+                                CompositionLocalProvider(LocalRaftTaskColumnHead provides providedTaskHead) {
+                                    adaptiveDetailPane(modifier, active, detailAccepted, true, defaultLandingEligible)
+                                }
                             }
                         }
                         if (enabled) {
                             // task #37 / artin task #20: per-kind list width and the split live in
                             // RaftAdaptiveListDetailSplit.kt.
-                            // task #243: fall back to adaptivePane when workspace is still null
-                            // (Frame 1 / CachedRestorePending) so wide layouts render split panes
-                            // immediately in lockstep with navRailActive and tasksDetailColumnOpen.
-                            val dualPane =
-                                (workspace?.pane ?: adaptivePane).layout == RaftAdaptivePaneLayout.DualPane
                             RaftAdaptiveListDetailSplit(
                                 kind = listKind,
                                 widths = adaptiveListPaneWidths,

@@ -31,6 +31,8 @@ import build.raft.app.RaftLogLevel
 import build.raft.app.RaftPlatformLogHint
 import build.raft.app.shell.RaftShellNavigationIntake
 import build.raft.app.RaftWhiteScreenStage
+import build.raft.app.ServerSetupAdmissionHost
+import build.raft.app.ServerSetupAdmissionState
 import build.raft.app.shell.RaftWideNavEntry
 import build.raft.app.shell.RaftWideNavHistories
 import build.raft.app.shell.RaftWideNavHistory
@@ -1384,17 +1386,25 @@ internal fun AppShellContentStageEffect(
     appShellContentStageState: MutableState<RaftWhiteScreenStage?>,
     homeState: SharedHomeState,
     cachedHomePreview: Boolean,
+    setupAdmissionHost: ServerSetupAdmissionHost? = null,
+    cachedRestoreUsable: Boolean = false,
 ) {
     var selectedTab by selectedTabState
     var authGateState by authGateStateState
     var appShellContentStage by appShellContentStageState
+    val setupAdmissionBlocking = setupAdmissionHost != null && !setupAdmissionHost.allowsHome && !cachedRestoreUsable
+    val setupAdmissionShowingUi =
+        setupAdmissionHost?.state is ServerSetupAdmissionState.Blocked ||
+            setupAdmissionHost?.state is ServerSetupAdmissionState.Failed
     SideEffect {
         appShellContentStage =
             appShellWhiteScreenStage(
-                restoring = authGateState == SharedAuthGateState.Restoring,
+                authGateState = authGateState,
                 cachedHomePreview = cachedHomePreview,
                 selectedTab = selectedTab,
-                homeContentReady = homeState.content is SharedHomeContentState.Content,
+                homeContentReady = homeState.content !is SharedHomeContentState.Loading,
+                setupAdmissionBlocking = setupAdmissionBlocking,
+                setupAdmissionShowingUi = setupAdmissionShowingUi,
             )
     }
 }

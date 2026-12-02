@@ -40,6 +40,7 @@ import build.raft.app.data.TasksContent
 import build.raft.app.data.TasksPresentationState
 import build.raft.app.data.TasksUiState
 import build.raft.app.data.TasksViewMode
+import build.raft.app.data.TaskAmendResult
 import build.raft.app.data.TaskConversationDetailsState
 import build.raft.app.data.TaskConversationHeaderState
 import build.raft.app.data.parseSharedServerTasksPayload
@@ -78,7 +79,10 @@ import build.raft.app.shell.RaftBottomTabItemPayload
 import build.raft.app.shell.RaftListPaneWidths
 import build.raft.app.shell.RaftNavigationRailTabBar
 import build.raft.app.shell.RaftPaneGridStore
+import build.raft.app.shell.RaftRailSidebarToggle
 import build.raft.app.shell.RaftSidePanePage
+import build.raft.app.shell.appShellCollapsibleColumn
+import build.raft.app.shell.raftSidebarToggleShortcutLabel
 import build.raft.app.thread.ConversationSideCardsState
 import build.raft.app.thread.LocalThreadHeaderMenuEventBus
 import build.raft.app.thread.RaftThreadMessageItem
@@ -181,6 +185,21 @@ private fun WideShellFrame(selectedTab: String, content: @Composable () -> Unit)
                 onSelect = {},
                 modifier = Modifier.fillMaxHeight(),
                 bottomItems = listOf(RaftBottomTabItemPayload("settings", "Settings", RaftLucideIconName.Settings, selected = selectedTab == "settings")),
+                // Match SettingsHomePage: show Collapse Sidebar on screens with a collapsible list
+                // column (Home, Activity, Settings) and omit it on Tasks / Members (#proj-mobile:#495).
+                sidebarToggle =
+                    appShellCollapsibleColumn(
+                        navRailActive = true,
+                        selectedTab = selectedTab,
+                        selectedHomeDestination = null,
+                        railInlineSecondaryDestination = null,
+                    )?.let {
+                        RaftRailSidebarToggle(
+                            hidden = false,
+                            onHiddenChange = {},
+                            shortcutLabel = raftSidebarToggleShortcutLabel(apple = false),
+                        )
+                    },
             )
             Box(Modifier.weight(1f).fillMaxHeight()) { content() }
         }
@@ -199,6 +218,15 @@ private val wideActivity = homeActivityVisualSnapshot
 
 @Composable
 private fun WideActivityTask() {
+    val activityTaskHead =
+        remember {
+            RaftTaskColumnHead(
+                expanded = false,
+                onToggleExpand = null,
+                onClose = {},
+                taskConversationOnly = true,
+            )
+        }
     RaftAdaptiveListDetailSplit(
         kind = RaftListPaneKind.List,
         widths = remember { RaftListPaneWidths(store = null) },
@@ -207,7 +235,13 @@ private fun WideActivityTask() {
         hasSelection = true,
         detailBottomInset = 0.dp,
         listPane = { WideActivityList() },
-        detailPane = { modifier -> Box(modifier) { WideTaskPage() } },
+        detailPane = { modifier ->
+            Box(modifier) {
+                CompositionLocalProvider(LocalRaftTaskColumnHead provides activityTaskHead) {
+                    WideTaskPage()
+                }
+            }
+        },
     )
 }
 
@@ -362,6 +396,7 @@ private fun WideTaskHeadRoute(scrollState: TaskHeadScrollState) {
         onAssign = {},
         onOpenSource = null,
         onOpenEarlierDiscussion = null,
+        onAmend = { _, _ -> TaskAmendResult.Saved(wideOpenTask) },
         scrollState = scrollState,
         placement = TaskHeadPlacement.FirstRow,
         viewerUserId = owner.ID,

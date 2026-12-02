@@ -340,6 +340,8 @@
     <string name="settings_archived_agents_view_workspace">View workspace</string>
     <string name="settings_archived_agents_view_workspace_label">View the workspace of %1$s</string>
     <string name="settings_keyboard_shortcuts_title">Keyboard shortcuts</string>
+    <string name="settings_keyboard_shortcuts_none_changed">None changed</string>
+    <string name="settings_keyboard_shortcuts_customize">Customize</string>
     <string name="settings_keyboard_shortcuts_group_global">Global</string>
     <string name="settings_keyboard_shortcuts_group_message_box">Message box</string>
     <string name="settings_keyboard_shortcuts_format_text_where">Around the selected text, or at the cursor</string>
@@ -2505,7 +2507,7 @@
     <string name="tasks_chip_creator">Creator</string>
     <string name="tasks_chip_assignee">Assignee</string>
     <string name="tasks_filter_creator">Filter by creator</string>
-    <string name="tasks_filter_channel">Filter by channel</string>
+    <string name="tasks_filter_channel">Channels &amp; DMs</string>
     <string name="tasks_filter_assignee">Filter by assignee</string>
     <string name="tasks_search_channels">Search channels</string>
     <string name="tasks_search_creators">Search creators</string>

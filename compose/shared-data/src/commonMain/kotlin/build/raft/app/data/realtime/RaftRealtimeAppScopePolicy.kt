@@ -64,6 +64,7 @@ object RaftRealtimeNotifyContract {
     const val ActionRealtimeChannelJoinDenied = "realtimeChannelJoinDenied"
     const val KeyPresenceTransportEpoch = "presenceTransportEpoch"
     const val ActionAppLifecycle = "appLifecycle"
+    const val ActionAuthRefreshRequired = "authRefreshRequired"
     const val LifecycleVisibleResume = "resume"
     const val LifecycleVisibleShow = "show"
     const val LifecycleHiddenPause = "pause"

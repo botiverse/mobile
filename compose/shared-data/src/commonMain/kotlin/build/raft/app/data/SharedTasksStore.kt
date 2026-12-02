@@ -2623,8 +2623,26 @@ fun List<TasksBoardColumn>.inConversationSectionOrder(): List<TasksBoardColumn> 
     return rest.take(at) + backlog + rest.drop(at)
 }
 
-fun TaskSummary.tasksSourceLabel(): String? =
-    channelName?.takeIf { it.isNotBlank() }?.let { "#$it" }
+/** A DM peer as task lists and filters name it (`@martin`, web `dmPeerLabel` slock #17709). */
+@RaftCoreInternalApi fun dmPeerLabel(peerName: String): String =
+    "@${peerName.trim().removePrefix("@")}"
+
+/**
+ * Where a task lives (`#channel`, or `@peer` for a DM task; web `taskConversationLabel` slock #17709).
+ * For a DM task, prefers [dmPeerName] resolved from the viewer's local DM list, falling back to
+ * `channelName` as `@<name>` when the local DM list does not hold it yet.
+ */
+fun TaskSummary.tasksSourceLabel(dmPeerName: String? = null): String? {
+    if (channelType.equals("dm", ignoreCase = true)) {
+        val peer =
+            dmPeerName?.trim()?.removePrefix("@")?.takeIf { it.isNotBlank() }
+                ?: channelName?.trim()?.removePrefix("@")?.removePrefix("#")?.takeIf { it.isNotBlank() }
+                ?: return null
+        return "@$peer"
+    }
+    val clean = channelName?.trim()?.removePrefix("#")?.takeIf { it.isNotBlank() } ?: return null
+    return "#$clean"
+}
 
 fun TaskSummary.tasksDisplayTitle(): String {
     val numberLabel = taskNumber?.let { "#$it" }
