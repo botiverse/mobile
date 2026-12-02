@@ -142,25 +142,25 @@ class ThreadMessageMutationTest {
     }
 
     @Test
-    fun anUpdateWithoutARevisionAfterAnEditKeepsTheTextButAppliesItsOtherFields() {
-        // A reaction's message:updated (no bodyRevision) emitted before the edit, arriving after it.
-        val edited = own(body = "hello (edited)", bodyRevision = 2L).copy(editedAt = "t2")
+    fun revisionsAreComparedOnlyWhenBothSidesHaveOne() {
+        // Web #17893: a list row has no bodyRevision; the edit echo has one → the echo applies.
+        val fromList = own(body = "hello")
+        val echo = own(body = "hello (edited)", bodyRevision = 2L).copy(editedAt = "t2")
+        val applied = fromList.mergeRealtimeUpdate(echo)
+        assertEquals("hello (edited)", applied.body)
+        assertEquals(2L, applied.bodyRevision)
+        assertEquals("t2", applied.editedAt)
+        // Both known, the incoming one older → ignored for the text; its other fields still apply.
         val reaction = RaftThreadReactionItem(emoji = "👍", count = 1, reactorIds = listOf("u-other"))
-        val lateReaction = own(body = "hello").copy(reactions = listOf(reaction), replyCount = 1)
-        val merged = edited.mergeRealtimeUpdate(lateReaction)
-        assertEquals("hello (edited)", merged.body)
-        assertEquals(2L, merged.bodyRevision)
-        assertEquals("t2", merged.editedAt)
-        assertEquals(listOf(reaction), merged.reactions)
-        assertEquals(1, merged.replyCount)
-        // With no edit known, a row without a revision is taken as it is (absent is not revision 1).
-        val unedited = own(body = "hello")
-        assertEquals("hello (synced)", unedited.mergeRealtimeUpdate(own(body = "hello (synced)")).body)
-        assertNull(unedited.mergeRealtimeUpdate(own(body = "hello (synced)")).bodyRevision)
-        // The next author edit's echo carries a revision and wins.
-        val next = edited.mergeRealtimeUpdate(own(body = "hello (again)", bodyRevision = 3L).copy(editedAt = "t3"))
-        assertEquals("hello (again)", next.body)
-        assertEquals(3L, next.bodyRevision)
+        val late = own(body = "hello (first)", bodyRevision = 1L).copy(reactions = listOf(reaction))
+        val kept = applied.mergeRealtimeUpdate(late)
+        assertEquals("hello (edited)", kept.body)
+        assertEquals(2L, kept.bodyRevision)
+        assertEquals(listOf(reaction), kept.reactions)
+        // The held copy has one, the incoming row (reaction, sync) has none → its text applies as usual.
+        val sync = applied.mergeRealtimeUpdate(own(body = "hello (synced)").copy(replyCount = 1))
+        assertEquals("hello (synced)", sync.body)
+        assertEquals(1, sync.replyCount)
     }
 
     @Test

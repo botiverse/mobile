@@ -132,14 +132,13 @@ internal fun threadMessageShowsEditedMarker(message: RaftThreadMessageItem, enab
  * Realtime / refresh merge of the edit fields (Architecture §6). [this] is the merged row, [held]
  * the copy before, [update] the incoming one.
  *
- * Only the `message:updated` echo of an author edit or delete carries `bodyRevision` (Tenny,
- * 12-02); other sources (reactions, Slack sync, action cards) and list rows don't. So revisions are
- * compared only when the incoming row has one, and a missing one is never read as 1:
- * - incoming revision older than the held one → the held text stays;
- * - incoming row without a revision while the held text came from an edit (held revision known)
- *   → the held text stays too (that row has no say about the body), but every other field of the
- *   row still applies;
- * - otherwise the incoming text wins. A delete always wins.
+ * Only the `message:updated` echo of an author edit or delete carries `bodyRevision` (a decimal
+ * string); other sources (reactions, Slack sync, action cards) and list rows don't. As on the web
+ * (Kirby, slock #17893), revisions are compared only when BOTH the held copy and the incoming row
+ * carry one, and a missing one is never read as 1:
+ * - both known and the incoming one older → the held text stays (the row's other fields apply);
+ * - either side without a revision → the incoming text applies as usual.
+ * A delete always wins.
  */
 internal fun RaftThreadMessageItem.withMessageMutationFieldsMerged(
     held: RaftThreadMessageItem,
@@ -148,11 +147,11 @@ internal fun RaftThreadMessageItem.withMessageMutationFieldsMerged(
     val heldRevision = held.bodyRevision
     val incomingRevision = update.bodyRevision
     val keepHeldBody =
-        !update.isRetracted && heldRevision != null && (incomingRevision == null || incomingRevision < heldRevision)
+        !update.isRetracted && heldRevision != null && incomingRevision != null && incomingRevision < heldRevision
     if (keepHeldBody) {
         return copy(
             body = held.body,
-            editedAt = held.editedAt ?: update.editedAt,
+            editedAt = held.editedAt,
             bodyRevision = heldRevision,
             mentions = held.mentions,
             externalMentionSpans = held.externalMentionSpans,
