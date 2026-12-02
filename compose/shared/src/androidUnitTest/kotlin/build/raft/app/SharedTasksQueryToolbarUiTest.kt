@@ -11,10 +11,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -175,6 +180,66 @@ class SharedTasksQueryToolbarUiTest {
 
         harness.press()
         assertEquals(1, harness.pageBacks(), "then Back is the page's again")
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h900dp")
+    fun channelFilterNamesChannelsAndDmsAndGroupsListUnderHeadings() = runRobolectricComposeUiTest {
+        var openFilterId by mutableStateOf<String?>(null)
+        var searchText by mutableStateOf("")
+        val options =
+            listOf(
+                RaftFilterOption(id = "ch-design", label = "design", icon = RaftLucideIconName.Hash, group = "Channels"),
+                RaftFilterOption(id = "dm-martin", label = "@martin", icon = RaftLucideIconName.CircleUserRound, group = "Direct messages"),
+            )
+        setContent {
+            val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
+            CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
+                RaftDesignSystemTheme {
+                    SharedTasksQueryToolbar(
+                        state = TasksQueryState(query = TasksPageQuery(scope = TasksPageScope.All), started = true),
+                        scopeCounts = mapOf(TasksPageScope.Mine to 0, TasksPageScope.All to 2),
+                        onIntent = {},
+                        selectedMode = TasksViewMode.List,
+                        onModeSelected = {},
+                        openFilterId = openFilterId,
+                        onFilterClick = { id -> openFilterId = if (openFilterId == id) null else id },
+                        filterPicker = { id ->
+                            if (openFilterId == "channel" && id == "channel") {
+                                RaftFilterPicker(
+                                    title = "Channels & DMs",
+                                    searchPlaceholder = "Search channels",
+                                    searchText = searchText,
+                                    onSearchChange = { searchText = it },
+                                    options = options,
+                                    selectedIds = emptySet(),
+                                    onToggle = {},
+                                    onClear = {},
+                                    onDismiss = { openFilterId = null },
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        // Trigger shows the filter's full name matching the picker title (slock#17823).
+        onNodeWithTag(SharedTasksToolbarTags.Channel).assertTextContains("Channels & DMs").performClick()
+        waitForIdle()
+
+        onNodeWithText("Channels").assertIsDisplayed()
+        onNodeWithText("design").assertIsDisplayed()
+        onNodeWithText("Direct messages").assertIsDisplayed()
+        onNodeWithText("@martin").assertIsDisplayed()
+
+        // Filtering away all channels drops the Channels group heading while keeping Direct messages.
+        searchText = "martin"
+        waitForIdle()
+        onAllNodesWithText("Channels").assertCountEquals(0)
+        onNodeWithText("Direct messages").assertIsDisplayed()
+        onNodeWithText("@martin").assertIsDisplayed()
     }
 }
 

@@ -95,7 +95,8 @@ internal fun SharedTasksQueryToolbar(
             TasksPageScope.All to stringResource(Res.string.tasks_scope_all),
         )
     val searchLabel = stringResource(Res.string.tasks_search_label)
-    val channelLabel = stringResource(Res.string.tasks_chip_channel)
+    // Trigger carries the filter's full name matching the picker title (web `ChannelFilterChip`, slock#17823).
+    val channelLabel = stringResource(Res.string.tasks_filter_channel)
     val creatorLabel = stringResource(Res.string.tasks_chip_creator)
     val assigneeLabel = stringResource(Res.string.tasks_chip_assignee)
     // A filter that opens its searchable picker: its name, and how many it has chosen once applied (web "Assignee 1").

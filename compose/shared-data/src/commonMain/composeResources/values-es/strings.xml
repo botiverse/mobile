@@ -2504,6 +2504,8 @@
     <string name="tasks_chip_assignee">Responsable</string>
     <string name="tasks_filter_creator">Filtrar por creador</string>
     <string name="tasks_filter_channel">Canales y mensajes directos</string>
+    <string name="tasks_filter_channel_group_channels">Canales</string>
+    <string name="tasks_filter_channel_group_dms">Mensajes directos</string>
     <string name="tasks_filter_assignee">Filtrar por responsable</string>
     <string name="tasks_search_channels">Buscar canales</string>
     <string name="tasks_search_creators">Buscar creadores</string>

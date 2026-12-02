@@ -843,17 +843,30 @@ private fun SharedTasksLoadedBodyContent(
         remember(dmPeerNamesByChannelId) {
             { channelId -> channelId?.let { dmPeerNamesByChannelId[it] } }
         }
-    // The channel filter's choices on the page (web `ChannelFilterChip`, slock #17709):
-    // channels first (`#name`), then the viewer's own DMs (`@peer`), plus any additional
-    // channel/DM ids carried on loaded tasks.
+    // The channel filter's choices on the page (web `ChannelFilterChip`, slock #17709 / #17823):
+    // channels first (`#name`) under "Channels", then the viewer's own DMs (`@peer`) under
+    // "Direct messages", plus any additional channel/DM ids carried on loaded tasks.
+    val channelsGroupLabel = stringResource(Res.string.tasks_filter_channel_group_channels)
+    val dmsGroupLabel = stringResource(Res.string.tasks_filter_channel_group_dms)
     val queryChannelOptions =
-        remember(conversationDirectory, serverId, identityOptions, dmPeerNamesByChannelId, content.tasks, queryState?.tasks) {
+        remember(
+            conversationDirectory,
+            serverId,
+            identityOptions,
+            dmPeerNamesByChannelId,
+            content.tasks,
+            queryState?.tasks,
+            channelsGroupLabel,
+            dmsGroupLabel,
+        ) {
             tasksQueryChannelFilterOptions(
                 directory = conversationDirectory,
                 serverId = serverId,
                 members = identityOptions,
                 dmPeerNamesByChannelId = dmPeerNamesByChannelId,
                 tasks = content.tasks.asSequence() + queryState?.tasks?.values.orEmpty().asSequence(),
+                channelsGroupLabel = channelsGroupLabel,
+                dmsGroupLabel = dmsGroupLabel,
             )
         }
 
@@ -1011,7 +1024,7 @@ private fun SharedTasksLoadedBodyContent(
         createSubmitted = false
     }
     val channelFilterOptions =
-        remember(visibleContent.channelOptions, content.tasks, dmPeerNamesByChannelId, conversationDirectory, serverId) {
+        remember(visibleContent.channelOptions, content.tasks, dmPeerNamesByChannelId, conversationDirectory, serverId, channelsGroupLabel, dmsGroupLabel) {
             val dmTaskByChannelName =
                 content.tasks
                     .filter { parseConversationKindOrNull(it.channelType) == ConversationKind.DirectMessage && !it.channelName.isNullOrBlank() }
@@ -1036,9 +1049,10 @@ private fun SharedTasksLoadedBodyContent(
                             id = name,
                             label = dmPeerLabel(peer),
                             icon = if (peerKind == MemberKind.Agent) RaftLucideIconName.Bot else RaftLucideIconName.CircleUserRound,
+                            group = dmsGroupLabel,
                         )
                 } else {
-                    channels += RaftFilterOption(id = name, label = name, icon = RaftLucideIconName.Hash)
+                    channels += RaftFilterOption(id = name, label = name, icon = RaftLucideIconName.Hash, group = channelsGroupLabel)
                 }
             }
             channels + dms
@@ -1862,7 +1876,8 @@ private fun SharedTasksToolbar(
     filterPicker: @Composable (String) -> Unit = {}
 ) {
     val anyFilterActive = selectedChannels.isNotEmpty() || selectedCreatorIds.isNotEmpty() || selectedAssigneeIds.isNotEmpty()
-    val channelLabel = stringResource(Res.string.tasks_chip_channel)
+    // Trigger carries the filter's full name matching the picker title (web `ChannelFilterChip`, slock#17823).
+    val channelLabel = stringResource(Res.string.tasks_filter_channel)
     val creatorLabel = stringResource(Res.string.tasks_chip_creator)
     val assigneeLabel = stringResource(Res.string.tasks_chip_assignee)
     val boardLabel = stringResource(Res.string.tasks_view_board)
@@ -2989,6 +3004,8 @@ internal fun tasksQueryChannelFilterOptions(
     members: List<MemberProfile>,
     dmPeerNamesByChannelId: Map<ChannelId, String>,
     tasks: Sequence<TaskSummary>,
+    channelsGroupLabel: String? = null,
+    dmsGroupLabel: String? = null,
 ): List<RaftFilterOption> {
     val membersById = members.associateBy { it.id }
     val seenIds = linkedSetOf<String>()
@@ -3008,6 +3025,7 @@ internal fun tasksQueryChannelFilterOptions(
                         id = projection.canonicalChannelId,
                         label = cleanName,
                         icon = RaftLucideIconName.Hash,
+                        group = channelsGroupLabel,
                     )
                 }
             }
@@ -3021,6 +3039,7 @@ internal fun tasksQueryChannelFilterOptions(
                         id = projection.canonicalChannelId,
                         label = dmPeerLabel(peerName),
                         icon = if (peerKind == MemberKind.Agent) RaftLucideIconName.Bot else RaftLucideIconName.CircleUserRound,
+                        group = dmsGroupLabel,
                     )
                 }
             }
@@ -3040,6 +3059,7 @@ internal fun tasksQueryChannelFilterOptions(
                 id = id,
                 label = dmPeerLabel(peer),
                 icon = RaftLucideIconName.CircleUserRound,
+                group = dmsGroupLabel,
             )
         } else {
             val cleanName = task.channelName?.trim()?.removePrefix("#")?.takeIf { it.isNotBlank() } ?: id
@@ -3047,6 +3067,7 @@ internal fun tasksQueryChannelFilterOptions(
                 id = id,
                 label = cleanName,
                 icon = RaftLucideIconName.Hash,
+                group = channelsGroupLabel,
             )
         }
     }
