@@ -314,7 +314,6 @@ LUCIDE_ICONS = [
     "shield",
     "shield-alert",
     "shield-check",
-    "signpost",
     "slack-channel",
     "slack-channel-private",
     "sliders-horizontal",

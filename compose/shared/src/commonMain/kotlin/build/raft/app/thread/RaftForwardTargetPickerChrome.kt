@@ -43,6 +43,7 @@ import build.raft.app.RaftChannelKindIcon
 import build.raft.app.RaftColor
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
+import build.raft.app.RaftContentLucideIcon
 import build.raft.app.members.RaftMemberAvatar
 import build.raft.app.members.RaftMemberAvatarIdentity
 import build.raft.app.members.iconName
@@ -418,7 +419,7 @@ internal fun RaftForwardDestinationFilterLabel.text(): String {
 
 /**
  * web `ForwardKindFilter` (slock #17925, raft-design #1577): one "Destinations" picker trigger
- * (signpost) under the search field, the applied look once a type is chosen. It opens one dropdown
+ * (the filter mark Activity's Filter wears) under the search field, the applied look once a type is chosen. It opens one dropdown
  * list, on a phone as on the wide layout (filters use a list on a phone too): the filter's name
  * with Clear while something is chosen, then the types, each with its check. Picking toggles and
  * leaves the list open; a tap outside closes it.
@@ -449,7 +450,8 @@ internal fun RaftForwardDestinationFilterButton(
                 onClick = { open = !open },
                 hasValue = active || open,
                 enabled = enabled,
-                leadingIcon = { ForwardPickerGlyph(RaftLucideIconName.Signpost, 14.dp) },
+                // The same filter mark as the other filter buttons (Activity's Filter).
+                leadingIcon = { RaftContentLucideIcon(RaftLucideIconName.ListFilter, size = 14.dp) },
                 modifier = Modifier.testTag("forward-kind-filter").semantics { contentDescription = description },
             )
             RaftDropdownMenu(
