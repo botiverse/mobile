@@ -3,7 +3,7 @@ type: added
 area: ui
 platforms: [android, ios]
 rollout: full
-pull_request: 0
+pull_request: 6313
 ---
 
 ## zh-CN
