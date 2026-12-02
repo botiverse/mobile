@@ -998,6 +998,8 @@
     <string name="thread_members_no_matches">Ningún miembro coincide con “%1$s”</string>
     <string name="thread_members_remove_name">Quitar %1$s</string>
     <string name="thread_members_external">Participantes de Slack</string>
+    <string name="thread_members_external_feishu">Participantes de Feishu</string>
+    <string name="thread_members_external_neutral">Participantes externos</string>
     <string name="thread_add_member_name_placeholder">Nombre</string>
     <string name="thread_add_member_try_different_search">Prueba con otra búsqueda.</string>
     <string name="thread_add_member_no_permission">No tienes permiso para agregar miembros.</string>
@@ -1087,6 +1089,8 @@
     <string name="channel_settings_members_agents_one">%1$d agente</string>
     <string name="channel_settings_members_agents_other">%1$d agentes</string>
     <string name="channel_settings_members_slack">%1$d de Slack</string>
+    <string name="channel_settings_members_feishu">%1$d de Feishu</string>
+    <string name="channel_settings_members_external">%1$d externos</string>
     <string name="channel_settings_make_public">Hacer público</string>
     <string name="channel_settings_make_public_title">Hacer público el canal</string>
     <string name="channel_settings_make_public_confirm">Todos los miembros del servidor volverán a tener acceso de lectura a “%1$s”. Las personas y los agentes que ya se unieron siguen siendo miembros.</string>

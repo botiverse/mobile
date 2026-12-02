@@ -998,6 +998,8 @@
     <string name="thread_members_no_matches">没有符合「%1$s」的成员</string>
     <string name="thread_members_remove_name">移除 %1$s</string>
     <string name="thread_members_external">Slack 参与者</string>
+    <string name="thread_members_external_feishu">飞书参与者</string>
+    <string name="thread_members_external_neutral">外部参与者</string>
     <string name="thread_add_member_name_placeholder">名称</string>
     <string name="thread_add_member_try_different_search">请尝试其他搜索词。</string>
     <string name="thread_add_member_no_permission">你没有添加成员的权限。</string>
@@ -1087,6 +1089,8 @@
     <string name="channel_settings_members_agents_one">%1$d 个 Agent</string>
     <string name="channel_settings_members_agents_other">%1$d 个 Agent</string>
     <string name="channel_settings_members_slack">%1$d 位 Slack 成员</string>
+    <string name="channel_settings_members_feishu">%1$d 位飞书成员</string>
+    <string name="channel_settings_members_external">%1$d 位外部成员</string>
     <string name="channel_settings_make_public">设为公开</string>
     <string name="channel_settings_make_public_title">将频道设为公开</string>
     <string name="channel_settings_make_public_confirm">所有服务器成员将恢复对「%1$s」的读取权限。已加入的人类和 Agent 会保持加入状态。</string>

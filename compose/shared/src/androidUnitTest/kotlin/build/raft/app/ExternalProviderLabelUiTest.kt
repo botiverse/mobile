@@ -9,6 +9,9 @@ import build.raft.app.model.ExternalMessageAuthor
 import build.raft.app.model.MemberKind
 import build.raft.app.model.ThreadId
 import build.raft.app.resources.StringDesc
+import build.raft.app.resources.desc
+import build.raft.app.resources.format
+import build.raft.app.resources.resolve
 import build.raft.app.thread.RaftExternalIdentityPreviewCardContent
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -127,5 +130,30 @@ class ExternalProviderLabelUiTest {
         }
         waitForIdle()
         onNodeWithText("Feishu", substring = true, useUnmergedTree = true).assertExists()
+    }
+
+    @Test
+    fun externalMembersGroupIsNamedByItsChatAppInEveryAppLanguage() {
+        // slock #17896: section header and members-summary part; Slack keeps today's strings.
+        val expected =
+            mapOf(
+                "en" to listOf("Slack participants", "Feishu participants", "External participants", "1 Slack", "1 Feishu", "2 external"),
+                "zh-CN" to listOf("Slack 参与者", "飞书参与者", "外部参与者", "1 位 Slack 成员", "1 位飞书成员", "2 位外部成员"),
+                "zh-TW" to listOf("Slack 參與者", "飛書參與者", "外部參與者", "1 位 Slack 成員", "1 位飛書成員", "2 位外部成員"),
+                "ja" to listOf("Slack 参加者", "Feishu 参加者", "外部の参加者", "Slack メンバー 1 人", "Feishu メンバー 1 人", "外部メンバー 2 人"),
+            )
+        expected.forEach { (tag, strings) ->
+            StringDesc.localeType = StringDesc.LocaleType.Custom(tag)
+            val actual =
+                listOf(
+                    externalMembersWording(listOf("slack")).participantsTitleResource().desc().resolve(),
+                    externalMembersWording(listOf("feishu")).participantsTitleResource().desc().resolve(),
+                    externalMembersWording(listOf("slack", "feishu")).participantsTitleResource().desc().resolve(),
+                    externalMembersWording(listOf("slack")).membersCountResource().format(1).resolve(),
+                    externalMembersWording(listOf("feishu")).membersCountResource().format(1).resolve(),
+                    externalMembersWording(listOf("slack", "feishu")).membersCountResource().format(2).resolve(),
+                )
+            assertEquals(strings, actual, "locale $tag")
+        }
     }
 }

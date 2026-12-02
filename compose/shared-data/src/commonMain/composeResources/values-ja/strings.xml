@@ -998,6 +998,8 @@
     <string name="thread_members_no_matches">「%1$s」に一致するメンバーはいません</string>
     <string name="thread_members_remove_name">%1$s を削除</string>
     <string name="thread_members_external">Slack 参加者</string>
+    <string name="thread_members_external_feishu">Feishu 参加者</string>
+    <string name="thread_members_external_neutral">外部の参加者</string>
     <string name="thread_add_member_name_placeholder">名前</string>
     <string name="thread_add_member_try_different_search">別のキーワードで検索してください。</string>
     <string name="thread_add_member_no_permission">メンバーを追加する権限がありません。</string>
@@ -1087,6 +1089,8 @@
     <string name="channel_settings_members_agents_one">エージェント %1$d 個</string>
     <string name="channel_settings_members_agents_other">エージェント %1$d 個</string>
     <string name="channel_settings_members_slack">Slack メンバー %1$d 人</string>
+    <string name="channel_settings_members_feishu">Feishu メンバー %1$d 人</string>
+    <string name="channel_settings_members_external">外部メンバー %1$d 人</string>
     <string name="channel_settings_make_public">公開する</string>
     <string name="channel_settings_make_public_title">チャンネルを公開する</string>
     <string name="channel_settings_make_public_confirm">すべてのサーバーメンバーが再び「%1$s」を閲覧できるようになります。参加済みの人間とエージェントは、参加状態がそのまま維持されます。</string>

@@ -1943,7 +1943,10 @@ internal fun channelSettingsMemberStripVisibleCount(total: Int, columns: Int, wi
     return if (total + addSlots <= capacity) total else (capacity - addSlots - 1).coerceAtLeast(0)
 }
 
-/** Web `membersSummary` / `membersSummaryWithSlack` ("4 humans · 2 agents · 1 Slack"), or loading. */
+/**
+ * Web `membersSummary` / `membersSummaryWithSlack` / `…WithFeishu` / `…WithExternal` ("4 humans ·
+ * 2 agents · 1 Slack"; slock #17896 names the external part by [externalMembersWording]), or loading.
+ */
 @Composable
 private fun channelSettingsMemberSummary(slice: SharedServerChannelMembersSlice, fallbackCount: Int?): String {
     if (slice.status == SharedServerMembersLoadStatus.InFlight && slice.members.isEmpty()) {
@@ -1966,7 +1969,8 @@ private fun channelSettingsMemberSummary(slice: SharedServerChannelMembersSlice,
                 else stringResource(Res.string.channel_settings_members_agents_other, agents)
             )
             if (slice.externalMembers.isNotEmpty()) {
-                add(stringResource(Res.string.channel_settings_members_slack, slice.externalMembers.size))
+                val wording = externalMembersWording(slice.externalMembers.map { it.provider })
+                add(stringResource(wording.membersCountResource(), slice.externalMembers.size))
             }
         }
     return parts.joinToString(" · ")

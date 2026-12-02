@@ -23,6 +23,9 @@ import build.raft.app.components.RaftStorePullToRefreshBox
 import build.raft.app.components.rememberRaftStorePullRefreshState
 import build.raft.app.currentRaftTimeContextProvider
 import build.raft.app.rememberExternalProviderLabel
+import build.raft.app.ExternalMembersWording
+import build.raft.app.externalMembersWording
+import build.raft.app.participantsTitleResource
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.memberOrigin
 import build.raft.app.data.memberRemovableFromChannel
@@ -1208,6 +1211,7 @@ private fun ThreadMembersPageScreen() {
         ThreadMembersPageContent(
             members = members, filteredMembers = filteredMembers, filteredExternal = filteredExternal,
             externalMemberCount = channelMembersSlice.externalMembers.size, candidates = candidates,
+            externalWording = externalMembersWording(channelMembersSlice.externalMembers.map { it.provider }),
             rosterQuery = rosterQuery, onQueryChange = { rosterQuery = it },
             agentsExpanded = agentsExpanded, humansExpanded = humansExpanded, externalExpanded = externalExpanded,
             onAgentsExpandedChange = { agentsExpanded = it }, onHumansExpandedChange = { humansExpanded = it },
@@ -1713,6 +1717,8 @@ internal fun ThreadMembersPageContent(
     filteredMembers: List<RaftThreadMemberItem>,
     filteredExternal: List<build.raft.app.model.ChannelExternalMemberProfile>,
     externalMemberCount: Int,
+    /** The whole channel's external wording (web words the section from all `channelExternalMembers`). */
+    externalWording: ExternalMembersWording = externalMembersWording(filteredExternal.map { it.provider }),
     candidates: List<RaftThreadMemberItem>,
     rosterQuery: TextFieldValue,
     onQueryChange: (TextFieldValue) -> Unit,
@@ -1920,7 +1926,7 @@ internal fun ThreadMembersPageContent(
                 // lists "Members of {server}" and "Other servers" in place of Humans and Agents
                 // (ThreadMembersJointGroups.kt, web jointMemberGroups #12853).
                 val groupedByViewerServer = threadMembersGroupsByViewerServer(channelKind, members)
-                threadMembersRosterSections(channelKind, members, filteredMembers, filteredExternal).forEach { section ->
+                threadMembersRosterSections(channelKind, members, filteredMembers, filteredExternal, externalWording).forEach { section ->
                     when (section) {
                         is ThreadMembersRosterSection.Members -> {
                             val rows = section.members
@@ -1961,11 +1967,11 @@ internal fun ThreadMembersPageContent(
                                 )
                             }
                         }
-                        is ThreadMembersRosterSection.SlackParticipants -> {
+                        is ThreadMembersRosterSection.ExternalParticipants -> {
                             val participants = section.participants
                             item(key = section.key) {
                                 RaftSidebarSectionHeader(
-                                    title = stringResource(Res.string.thread_members_external), count = participants.size,
+                                    title = stringResource(section.wording.participantsTitleResource()), count = participants.size,
                                     expanded = externalExpanded, onExpandedChange = onExternalExpandedChange,
                                     countSeparator = " · ",
                                 )
