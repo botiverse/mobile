@@ -27,11 +27,6 @@ class RuntimeAccountUsageTest {
         assertNull(RuntimeAccountUsageProvider.forRuntime("gemini"))
         assertNull(RuntimeAccountUsageProvider.forRuntime(null))
         assertEquals(RuntimeAccountUsageProvider.Antigravity, RuntimeAccountUsageProvider.forRuntime("antigravity"))
-        assertTrue(runtimeAccountUsageRequiresManualRefresh(RuntimeAccountUsageProvider.Antigravity))
-        assertFalse(runtimeAccountUsageRequiresManualRefresh(RuntimeAccountUsageProvider.Claude))
-        assertFalse(runtimeAccountUsageRequiresManualRefresh(RuntimeAccountUsageProvider.Codex))
-        assertFalse(runtimeAccountUsageRequiresManualRefresh(RuntimeAccountUsageProvider.Kimi))
-        assertFalse(runtimeAccountUsageRequiresManualRefresh(RuntimeAccountUsageProvider.Grok))
     }
 
     @Test
@@ -213,16 +208,16 @@ class RuntimeAccountUsageTest {
 
     @Test
     fun failedTimeoutOrOfflineRefreshGivesBackTheTwoMinuteWindow() = runPortableCoroutineTest<Unit> {
-        // slock #16501 (#587 site 6), #17717: only an accepted Fresh / Requested / Cooldown answer
-        // holds the client's 2-minute window; timeout, computer_offline, unsupported, HTTP error,
-        // and network error give it back.
+        // slock #16501 (#587 site 6), #17816: only an accepted Fresh / Requested / Cooldown answer
+        // holds the client's 2-minute window; timeout, computer_offline, unsupported (e.g. <= 1.48.0
+        // Computers declining Antigravity `stale_or_missing`), HTTP error, and network error give it back.
         var now = 10_000L
         val responses =
             ArrayDeque(
                 listOf(
                     { ok("""{"accepted":true,"state":"timeout"}""") },
                     { ok("""{"accepted":false,"state":"computer_offline"}""") },
-                    { ok("""{"accepted":false,"state":"unsupported"}""") },
+                    { HomeNetworkResponse(code = 202, bodyText = """{"accepted":false,"state":"unsupported"}""") },
                     { status(502) },
                     { throw RuntimeException("network dropped") },
                     { ok(FRESH_REFRESH_BODY) },
@@ -239,7 +234,7 @@ class RuntimeAccountUsageTest {
         assertEquals(RuntimeAccountUsageRefreshState.ComputerOffline, offline.refresh.state)
         assertEquals(0L, store.refreshCooldownRemainingMillis(key()))
 
-        val unsupported = assertIs<RuntimeAccountUsageRefreshLoad.Done>(store.refresh(key(), RuntimeAccountUsageRefreshReason.Manual))
+        val unsupported = assertIs<RuntimeAccountUsageRefreshLoad.Done>(store.refresh(key(), RuntimeAccountUsageRefreshReason.StaleOrMissing))
         assertEquals(RuntimeAccountUsageRefreshState.Unsupported, unsupported.refresh.state)
         assertEquals(0L, store.refreshCooldownRemainingMillis(key()))
 

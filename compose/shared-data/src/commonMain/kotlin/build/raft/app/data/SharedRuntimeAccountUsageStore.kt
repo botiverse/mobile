@@ -450,6 +450,9 @@ import kotlinx.coroutines.withContext
                         }
                     }
                 }
+                // slock #16501 / #17816: give the 2-minute client window back when no refresh ran
+                // (including `Unsupported`, e.g. <= 1.48.0 Computers declining background
+                // `stale_or_missing` Antigravity refreshes, so manual Check still runs immediately).
                 val giveWindowBack =
                     result !is RuntimeAccountUsageRefreshLoad.Done ||
                         refreshed?.state == RuntimeAccountUsageRefreshState.Timeout ||
