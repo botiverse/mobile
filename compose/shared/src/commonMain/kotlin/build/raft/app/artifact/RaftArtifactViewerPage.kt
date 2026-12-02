@@ -1088,7 +1088,7 @@ private fun RaftArtifactViewerScreen() {
                             hostHead = hostHead,
                             langTag = langTag,
                             useMultiSlot = useMultiSlot,
-                            initialSession = initialSession,
+                            initialSession = raftArtifactViewerInitialSessionForRetry(initialSession, webRetry),
                             pageUrl = embeddedPageUrl,
                             controller = controller,
                             desktopMode = desktopMode,
@@ -1454,9 +1454,12 @@ private fun RaftArtifactViewerWebBody(
             }
             // Off the web origin never loads here: the origin lock blocks it (onNavigationBlocked).
             RaftArtifactViewerNavigation.Ignore, is RaftArtifactViewerNavigation.SystemBrowser -> Unit
-            else ->
-                if (armed) {
+            else -> {
+                val sessionLossEvident =
+                    pageTokens.sessionLossEvident(currentToken = currentAppToken, nowMs = build.raft.app.data.defaultNowMillis())
+                if (raftArtifactViewerShouldHandleLeaveAddress(armed, navigation, url, sessionLossEvident)) {
                     if (
+                        armed &&
                         navigation == RaftArtifactViewerNavigation.Close &&
                         raftArtifactViewerIsHostCloseOnArtifact(url, scope.webOrigin, shownTarget.id)
                     ) {
@@ -1479,8 +1482,7 @@ private fun RaftArtifactViewerWebBody(
                                 reusedKept = kept != null,
                                 sinceShownMs = attachedAt.elapsedNow().inWholeMilliseconds,
                                 reloadAvailable = currentFreshReloadAvailable,
-                                sessionLossEvident =
-                                    pageTokens.sessionLossEvident(currentToken = currentAppToken, nowMs = build.raft.app.data.defaultNowMillis()),
+                                sessionLossEvident = sessionLossEvident,
                                 sessionRecoveryAvailable = currentSessionRecoveryAvailable(),
                             )
                         when (action) {
@@ -1491,6 +1493,7 @@ private fun RaftArtifactViewerWebBody(
                         }
                     }
                 }
+            }
         }
     }
     LaunchedEffect(Unit) { kept?.currentUrl?.let { onAddress(raftArtifactViewerStripCloseFragment(it), fromPlatform = false) } }
@@ -1846,6 +1849,28 @@ private fun RaftArtifactViewerWebBody(
             // A Raft link the page opened in place (Android: `window.open` loads in this one window): routed
             // as the blocked navigation above, the viewer staying, as on the web and iOS.
             routesMainFrameNavigation = { url -> raftArtifactViewerRoutesDocumentAsLink(url, scope.webOrigin, shownTarget.id) },
+            onContentProcessGone = { reason ->
+                documentReady = false
+                if (
+                    !left &&
+                    !closingForHostBack &&
+                    raftArtifactViewerShouldRecoverOnContentProcessGone(
+                        sessionLossEvident =
+                            pageTokens.sessionLossEvident(
+                                currentToken = currentAppToken,
+                                nowMs = build.raft.app.data.defaultNowMillis(),
+                            ),
+                        sessionRecoveryAvailable = currentSessionRecoveryAvailable(),
+                    )
+                ) {
+                    left = true
+                    raftLogWarn(
+                        RAFT_ARTIFACT_VIEWER_DIAGNOSTICS_TAG,
+                        "artifact_viewer_process_gone_recover reason=${reason.take(48)}",
+                    )
+                    currentOnSessionLost("content_process_gone", true, pageTokens.pageToken)
+                }
+            },
         )
         SettingsWebViewAccessTokenSyncEffect(
             snapshot = snapshot,
@@ -1858,6 +1883,10 @@ private fun RaftArtifactViewerWebBody(
             visible = rememberRaftPagerAppeared(host.pager),
             onAccessTokenDispatched = { token -> pageTokens.onPushed(token, build.raft.app.data.defaultNowMillis()) },
             webOrigin = scope.webOrigin,
+            currentUrl = address.ifBlank { src },
+            allowsUrl = { url -> raftArtifactViewerAllowsAccessTokenSyncUrl(url, scope.webOrigin) },
+            allowedPathnameGuardJs = RAFT_ARTIFACT_VIEWER_ACCESS_TOKEN_PATH_GUARD_JS,
+            reloadIfSignedOut = true,
         )
         if (loadError) {
             SettingsWebViewErrorContent(

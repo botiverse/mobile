@@ -4,6 +4,8 @@ import build.raft.app.data.AuthSessionEvent
 import build.raft.app.data.StoredAuthServer
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.data.StoredAuthUser
+import build.raft.app.settings.RAFT_WEBVIEW_SIGNED_OUT_RELOAD_GUARD_KEY
+import build.raft.app.settings.RAFT_WEBVIEW_SIGNED_OUT_RELOAD_WINDOW_MS
 import build.raft.app.settings.SettingsWebViewAccessTokenFence
 import build.raft.app.settings.SettingsWebViewAuthSnapshot
 import build.raft.app.settings.SettingsWebViewAuthSnapshotReducer
@@ -243,6 +245,84 @@ class SettingsWebViewAccessTokenSyncTest {
             listOf("onboarding", "computers", "billing", "marketplace", "administration", "im-bridges", "app-authorizations", "release-notes", "account-deletion", "data-privacy", "artifact-viewer", "web-page"),
             SettingsWebViewSurface.entries.map(SettingsWebViewSurface::diagnosticsName),
         )
+    }
+
+    @Test
+    fun artifactRuntimeScriptGuardsOriginPathnameAndSignedOutReload() {
+        val script =
+            settingsWebViewRuntimeAccessTokenJavaScript(
+                accessToken = "access-next",
+                accountId = "user-1",
+                serverId = "server-1",
+                sessionGeneration = 42,
+                webViewGeneration = 7,
+                sequence = 5,
+                webOrigin = "https://app.raft.build",
+                allowedPathnameGuardJs = RAFT_ARTIFACT_VIEWER_ACCESS_TOKEN_PATH_GUARD_JS,
+                reloadIfSignedOut = true,
+                onlyIfMissingOrChanged = true,
+            )
+        val originGuard = "if (window.top !== window || window.location.origin !== \"https://app.raft.build\") return;"
+        val originIndex = script.indexOf(originGuard)
+        val pathIndex = script.indexOf(RAFT_ARTIFACT_VIEWER_ACCESS_TOKEN_PATH_GUARD_JS)
+        val skipIndex = script.indexOf("if (previous === next) return;")
+        val writeIndex = script.indexOf("localStorage.setItem")
+        val eventIndex = script.indexOf("raft:host-access-token-updated")
+        val reloadIndex = script.indexOf("window.location.reload()")
+        assertTrue(originIndex >= 0, script)
+        assertTrue(pathIndex > originIndex, script)
+        assertTrue(skipIndex > pathIndex, script)
+        assertTrue(writeIndex > skipIndex, script)
+        assertTrue(eventIndex > writeIndex, script)
+        assertTrue(reloadIndex > eventIndex, script)
+        assertContains(script, RAFT_WEBVIEW_SIGNED_OUT_RELOAD_GUARD_KEY)
+        assertContains(script, RAFT_WEBVIEW_SIGNED_OUT_RELOAD_WINDOW_MS.toString())
+        assertContains(script, "raft-app-warm")
+        assertFalse(script.contains("slock_refresh_token"))
+
+        // Fail closed when a pathname guard is requested without a valid origin.
+        assertEquals(
+            "",
+            settingsWebViewRuntimeAccessTokenJavaScript(
+                accessToken = "access-next",
+                accountId = "user-1",
+                serverId = "server-1",
+                sessionGeneration = 42,
+                webViewGeneration = 7,
+                sequence = 5,
+                webOrigin = null,
+                allowedPathnameGuardJs = RAFT_ARTIFACT_VIEWER_ACCESS_TOKEN_PATH_GUARD_JS,
+                reloadIfSignedOut = true,
+            ),
+        )
+    }
+
+    @Test
+    fun foregroundResumeAdvancesSequenceOnlyWhileActiveReadyAndSameBinding() {
+        val initial = session(accessToken = "access-1")
+        val fence = fence(initial)
+
+        // Not ready yet: no resume push.
+        assertNull(fence.onForegroundResume(initial))
+
+        // Ready + same binding: advances monotonic sequence.
+        assertNull(fence.onDocumentReady(initial))
+        val first = fence.onForegroundResume(initial)
+        assertEquals(1L, first?.sequence)
+        assertEquals("access-1", first?.accessToken)
+
+        // Next rotation continues monotonically after resume sequence.
+        val rotated = fence.onAuthEvent(AuthSessionEvent.TokensRotated(10), initial.copy(accessToken = "access-2"))
+        assertEquals(2L, rotated?.sequence)
+        assertEquals("access-2", rotated?.accessToken)
+
+        // Loading or different binding or detached: fail closed.
+        fence.onDocumentLoading()
+        assertNull(fence.onForegroundResume(initial.copy(accessToken = "access-2")))
+        assertNull(fence.onDocumentReady(initial.copy(accessToken = "access-2")))
+        assertNull(fence.onForegroundResume(session(userId = "user-2", accessToken = "other")))
+        fence.detach()
+        assertNull(fence.onForegroundResume(initial.copy(accessToken = "access-2")))
     }
 
     private fun session(

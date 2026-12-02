@@ -89,6 +89,9 @@ internal fun settingsWebViewGuardedAuthJavaScript(
     """.trimIndent()
 }
 
+internal const val RAFT_WEBVIEW_SIGNED_OUT_RELOAD_GUARD_KEY = "raft_webview_signed_out_reload_at"
+internal const val RAFT_WEBVIEW_SIGNED_OUT_RELOAD_WINDOW_MS = 60_000L
+
 internal fun settingsWebViewRuntimeAccessTokenJavaScript(
     accessToken: String,
     accountId: String,
@@ -97,35 +100,75 @@ internal fun settingsWebViewRuntimeAccessTokenJavaScript(
     webViewGeneration: Long,
     sequence: Long,
     webOrigin: String? = null,
+    allowedPathnameGuardJs: String? = null,
+    reloadIfSignedOut: Boolean = false,
+    onlyIfMissingOrChanged: Boolean = false,
 ): String {
     val normalizedOrigin =
         if (webOrigin != null) {
             raftWebOriginOf(webOrigin) ?: return ""
         } else {
+            if (allowedPathnameGuardJs != null) return ""
             null
         }
     val encodedAccessToken = settingsWebViewAuthJson.encodeToString(accessToken)
     val encodedAccountId = settingsWebViewAuthJson.encodeToString(accountId)
     val encodedServerId = settingsWebViewAuthJson.encodeToString(serverId)
-    val body =
-        """
-            var key = "slock_access_token";
-            var previous = window.localStorage.getItem(key);
-            var next = $encodedAccessToken;
-            var changed = previous !== next;
-            if (changed) window.localStorage.setItem(key, next);
-            try {
-              window.dispatchEvent(new CustomEvent("raft:host-access-token-updated", {
-                detail: {
-                  accountId: $encodedAccountId,
-                  serverId: $encodedServerId,
-                  sessionGeneration: $sessionGeneration,
-                  webViewGeneration: $webViewGeneration,
-                  sequence: $sequence
+    val pathGuardPrefix =
+        allowedPathnameGuardJs?.trim()?.takeIf { it.isNotEmpty() }?.let { "$it\n" }.orEmpty()
+    val skipIfSameClause =
+        if (onlyIfMissingOrChanged) {
+            "if (previous === next) return;\n"
+        } else {
+            ""
+        }
+    val reloadIfSignedOutClause =
+        if (reloadIfSignedOut) {
+            val encodedGuardKey = settingsWebViewAuthJson.encodeToString(RAFT_WEBVIEW_SIGNED_OUT_RELOAD_GUARD_KEY)
+            """
+            if (!previous) {
+              try {
+                var guardKey = $encodedGuardKey;
+                var nowMs = Date.now();
+                var lastMs = Number(window.sessionStorage.getItem(guardKey) || "0");
+                if (!isFinite(lastMs) || lastMs <= 0 || nowMs < lastMs || nowMs - lastMs >= $RAFT_WEBVIEW_SIGNED_OUT_RELOAD_WINDOW_MS) {
+                  window.sessionStorage.setItem(guardKey, String(nowMs));
+                  window.location.reload();
                 }
-              }));
-            } catch (_) {}
-        """.trimIndent()
+              } catch (_) {}
+            }
+            """.trimIndent()
+        } else {
+            ""
+        }
+    val body =
+        buildString {
+            append(pathGuardPrefix)
+            append(
+                """
+                    var key = "slock_access_token";
+                    var previous = window.localStorage.getItem(key);
+                    var next = $encodedAccessToken;
+                    ${skipIfSameClause}var changed = previous !== next;
+                    if (changed) window.localStorage.setItem(key, next);
+                    try {
+                      window.dispatchEvent(new CustomEvent("raft:host-access-token-updated", {
+                        detail: {
+                          accountId: $encodedAccountId,
+                          serverId: $encodedServerId,
+                          sessionGeneration: $sessionGeneration,
+                          webViewGeneration: $webViewGeneration,
+                          sequence: $sequence
+                        }
+                      }));
+                    } catch (_) {}
+                """.trimIndent(),
+            )
+            if (reloadIfSignedOutClause.isNotEmpty()) {
+                append('\n')
+                append(reloadIfSignedOutClause)
+            }
+        }
     if (normalizedOrigin != null) {
         return settingsWebViewGuardedAuthJavaScript(
             webOrigin = normalizedOrigin,

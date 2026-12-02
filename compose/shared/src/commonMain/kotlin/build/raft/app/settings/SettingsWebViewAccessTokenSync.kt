@@ -195,6 +195,21 @@ internal class SettingsWebViewAccessTokenFence(
         return if (documentReady) takePendingUpdate() else null
     }
 
+    fun onForegroundResume(session: StoredAuthSession?): SettingsWebViewAccessTokenUpdate? {
+        val activeSession = session ?: return null
+        if (!active || !documentReady || !activeSession.matchesBinding()) return null
+        val nextAccessToken = activeSession.accessToken.takeIf { it.isNotBlank() } ?: return null
+        return SettingsWebViewAccessTokenUpdate(
+            authMutationGeneration = lastGeneration.coerceAtLeast(0L),
+            accountId = accountId,
+            serverId = serverId,
+            sessionGeneration = sessionGeneration,
+            webViewGeneration = webViewGeneration,
+            sequence = ++nextSequence,
+            accessToken = nextAccessToken,
+        )
+    }
+
     fun onDispatchFailed(update: SettingsWebViewAccessTokenUpdate) {
         if (!active) return
         val pending = pendingUpdate
@@ -271,31 +286,44 @@ internal fun SettingsWebViewAccessTokenSyncEffect(
     onAccessTokenDispatched: (String) -> Unit = {},
     /** Origin the WebView is trusted to write `slock_access_token` into (null keeps legacy unguarded JS for callers already locked at the host). */
     webOrigin: String? = null,
+    /** Current top-level document URL for optional host-side route allowlist ([allowsUrl]). */
+    currentUrl: String? = null,
+    /** Optional host-side URL allowlist (Tenny rule 3); null keeps existing origin-only behavior. */
+    allowsUrl: ((String?) -> Boolean)? = null,
+    /** Optional in-JS pathname guard executed after top-level + origin checks before touching storage. */
+    allowedPathnameGuardJs: String? = null,
+    /** When true, if `slock_access_token` was cleared (inline sign-out), reloads once per 60 s after writing the new token. */
+    reloadIfSignedOut: Boolean = false,
 ) {
     val session = snapshot.session ?: return
     val activeBinding = binding ?: return
     val fence = activeBinding.fence
 
-    if (refresher != null) {
-        val currentLogger by rememberUpdatedState(logger)
-        SettingsWebViewWhileShown(visible, refresher, fence) {
-            runSettingsWebViewAccessTokenRefreshAhead(
-                surface = surface.diagnosticsName,
-                readAccessToken = refresher::currentAccessToken,
-                nowMillis = { build.raft.app.data.defaultNowMillis() },
-                refresh = { reason, expiring -> refresher.refresh(reason, expiring) },
-                logger = { currentLogger(it) },
-            )
-        }
-    }
-
-    DisposableEffect(fence) {
-        onDispose { fence.detach() }
-    }
-
+    val currentSession by rememberUpdatedState(session)
+    val currentLogger by rememberUpdatedState(logger)
     val currentWebOrigin by rememberUpdatedState(webOrigin)
+    val currentDocumentUrl by rememberUpdatedState(currentUrl)
+    val currentAllowsUrl by rememberUpdatedState(allowsUrl)
+    val currentPathnameGuardJs by rememberUpdatedState(allowedPathnameGuardJs)
+    val currentReloadIfSignedOut by rememberUpdatedState(reloadIfSignedOut)
+    val currentOnAccessTokenDispatched by rememberUpdatedState(onAccessTokenDispatched)
+    val routeAllowed = allowsUrl == null || allowsUrl(currentUrl)
+    var hasEnteredForeground by remember(fence) { mutableStateOf(false) }
 
-    fun dispatch(update: SettingsWebViewAccessTokenUpdate) {
+    fun dispatch(
+        update: SettingsWebViewAccessTokenUpdate,
+        onlyIfMissingOrChanged: Boolean = false,
+        retainOnFailure: Boolean = true,
+    ) {
+        val routeCheck = currentAllowsUrl
+        if (routeCheck != null && !routeCheck(currentDocumentUrl)) {
+            if (retainOnFailure) fence.onDispatchFailed(update)
+            currentLogger(
+                "settings_webview_access_token_sync surface=${surface.diagnosticsName} " +
+                    "generation=${update.authMutationGeneration} result=blocked_route"
+            )
+            return
+        }
         val script =
             settingsWebViewRuntimeAccessTokenJavaScript(
                 accessToken = update.accessToken,
@@ -305,28 +333,65 @@ internal fun SettingsWebViewAccessTokenSyncEffect(
                 webViewGeneration = update.webViewGeneration,
                 sequence = update.sequence,
                 webOrigin = currentWebOrigin,
+                allowedPathnameGuardJs = currentPathnameGuardJs,
+                reloadIfSignedOut = currentReloadIfSignedOut,
+                onlyIfMissingOrChanged = onlyIfMissingOrChanged,
             )
         if (script.isEmpty()) {
-            fence.onDispatchFailed(update)
-            logger(
+            if (retainOnFailure) fence.onDispatchFailed(update)
+            currentLogger(
                 "settings_webview_access_token_sync surface=${surface.diagnosticsName} " +
                     "generation=${update.authMutationGeneration} result=blocked_origin"
             )
             return
         }
         val dispatched = controller.evaluateJavaScript(script)
-        if (!dispatched) fence.onDispatchFailed(update) else onAccessTokenDispatched(update.accessToken)
-        logger(
+        if (!dispatched) {
+            if (retainOnFailure) fence.onDispatchFailed(update)
+        } else if (!onlyIfMissingOrChanged) {
+            currentOnAccessTokenDispatched(update.accessToken)
+        }
+        currentLogger(
             "settings_webview_access_token_sync surface=${surface.diagnosticsName} " +
                 "generation=${update.authMutationGeneration} result=${if (dispatched) "dispatched" else "detached"}"
         )
     }
 
-    LaunchedEffect(fence, documentReady, session.accessToken) {
+    if (refresher != null || reloadIfSignedOut) {
+        SettingsWebViewWhileShown(visible, refresher, fence) {
+            if (hasEnteredForeground && currentReloadIfSignedOut) {
+                val activeSession = currentSession
+                val nowMs = build.raft.app.data.defaultNowMillis()
+                val remainingMs = ProcessSettingsWebViewTokenClock.remainingMillis(activeSession.accessToken, nowMs)
+                if (remainingMs == null || remainingMs > SETTINGS_WEBVIEW_REFRESH_LEAD_MS) {
+                    fence.onForegroundResume(activeSession)?.let { resumeUpdate ->
+                        dispatch(resumeUpdate, onlyIfMissingOrChanged = true, retainOnFailure = false)
+                    }
+                }
+            }
+            hasEnteredForeground = true
+            if (refresher != null) {
+                runSettingsWebViewAccessTokenRefreshAhead(
+                    surface = surface.diagnosticsName,
+                    readAccessToken = refresher::currentAccessToken,
+                    nowMillis = { build.raft.app.data.defaultNowMillis() },
+                    refresh = { reason, expiring -> refresher.refresh(reason, expiring) },
+                    logger = { currentLogger(it) },
+                )
+            }
+        }
+    }
+
+    DisposableEffect(fence) {
+        onDispose { fence.detach() }
+    }
+
+    LaunchedEffect(fence, documentReady, routeAllowed, session.accessToken) {
         if (!documentReady) {
             fence.onDocumentLoading()
             return@LaunchedEffect
         }
+        if (!routeAllowed) return@LaunchedEffect
         fence.onDocumentReady(session)?.let(::dispatch)
     }
     LaunchedEffect(fence, snapshot.event, session.accessToken) {

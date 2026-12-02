@@ -69,6 +69,7 @@ import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.markdown.lucideIcon
 import build.raft.app.resources.*
+import build.raft.app.settings.ProcessSettingsWebViewTokenClock
 import build.raft.app.settings.RaftWebPageLoadingBar
 import build.raft.app.settings.SettingsBillingOpenTarget
 import build.raft.app.settings.SettingsWebViewAccessTokenRefresher
@@ -1431,11 +1432,10 @@ private fun RaftMiniWindowArtifactWebBody(
                 null
             }
         }
-    val snapshot = rememberSettingsWebViewAuthSnapshot(authStore, authEvents, initialSession = initialSession)
-    val controller = remember(entry.windowKey, entry.keepAliveKey) { RaftWebViewController() }
-    val binding = rememberSettingsWebViewHostAuthBinding(snapshot, controller)
-    val session = snapshot.session?.takeIf { it.user.id.trim() == entry.scope.accountId }
-
+    var retryGeneration by remember(entry.windowKey, entry.keepAliveKey) { mutableStateOf(0) }
+    var recoveringPageToken by remember(entry.windowKey, entry.keepAliveKey) { mutableStateOf<String?>(null) }
+    val sessionRecovery = remember(entry.windowKey, entry.keepAliveKey) { RaftArtifactViewerSessionRecoveryGuard() }
+    val sessionRecoveryClock = remember(entry.windowKey, entry.keepAliveKey) { kotlin.time.TimeSource.Monotonic.markNow() }
     val accessTokenRefresher =
         remember(sharedStores, authStore, storeScope) {
             SettingsWebViewAccessTokenRefresher(
@@ -1443,25 +1443,20 @@ private fun RaftMiniWindowArtifactWebBody(
                 sharedStores.createAuthDataSourceForCurrentEnvironment(storeScope ?: RaftShellStoreScope.Legacy),
             )
         }
-    val coroutineScope = rememberCoroutineScope()
-    val copiedMessage = stringResource(Res.string.common_copied)
     val latestOnClose by rememberUpdatedState(onClose)
-    val currentToken by rememberUpdatedState(session?.accessToken)
+    var latestSessionToken by remember(entry.windowKey, entry.keepAliveKey) { mutableStateOf(initialSession?.accessToken) }
 
-    var webViewAttachReady by remember(entry.windowKey, entry.keepAliveKey) { mutableStateOf(false) }
-    var loadError by remember(entry.windowKey, entry.keepAliveKey) { mutableStateOf<String?>(null) }
-    var documentReady by remember(entry.windowKey, entry.keepAliveKey) {
-        mutableStateOf(raftWebViewKeptDocument(entry.keepAliveKey)?.loaded == true)
+    LaunchedEffect(recoveringPageToken) {
+        val expiredToken = recoveringPageToken ?: return@LaunchedEffect
+        val refreshed = accessTokenRefresher.refresh("artifact_mini_window_session_lost", expiringAccessToken = expiredToken)
+        RaftArtifactViewerMemory.cache.forgetKeptDocument(entry.scope, entry.keepAliveKey)
+        raftWebViewKeepAliveDrop(entry.keepAliveKey)
+        bridge.logWarn("artifact_mini_window_session_recover outcome=reloaded refresh=${if (refreshed) "ok" else "failed"}")
+        retryGeneration += 1
+        recoveringPageToken = null
     }
-    var pendingHostAction by remember(entry.windowKey, entry.keepAliveKey) {
-        mutableStateOf<Pair<RaftArtifactViewerHostAction, String>?>(null)
-    }
-    var pendingOpenMessage by remember(entry.windowKey, entry.keepAliveKey) {
-        mutableStateOf<Pair<String?, String>?>(null)
-    }
-    var hashBeforeHostRequest by remember(entry.windowKey, entry.keepAliveKey) { mutableStateOf("") }
 
-    // Declared before RaftSandboxWebView so onDispose runs AFTER child onRelease:
+    // Declared before the WebView body so onDispose runs AFTER child onRelease:
     // - If explicitly closed (removed from coordinator), evict its keep-alive slot cleanly.
     // - Otherwise (collapsing to Edge Pill or expanding to Full-Screen), record warm metadata so
     //   full-screen re-attaches with Frame-1 warm bar readiness and zero reload.
@@ -1472,7 +1467,7 @@ private fun RaftMiniWindowArtifactWebBody(
                 RaftArtifactViewerMemory.cache.forgetKeptDocument(entry.scope, entry.keepAliveKey)
                 raftWebViewKeepAliveDrop(entry.keepAliveKey)
             } else {
-                val token = currentToken
+                val token = latestSessionToken
                 val parked = raftWebViewKeptDocument(entry.keepAliveKey)
                 if (!token.isNullOrBlank() && parked != null) {
                     val keepableUrl =
@@ -1499,14 +1494,94 @@ private fun RaftMiniWindowArtifactWebBody(
         }
     }
 
-    // Defer attach by 1 frame so a popping full-screen Artifact viewer parks its warm WebView first.
-    LaunchedEffect(entry.windowKey, entry.keepAliveKey) {
-        withFrameNanos { }
-        if (raftWebViewKeptDocument(entry.keepAliveKey)?.loaded == true) {
-            documentReady = true
+    if (recoveringPageToken != null) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(RaftColor.Canvas),
+            contentAlignment = Alignment.Center,
+        ) {
+            RaftSpinner(size = RaftSpinnerSize.Md, color = RaftTheme.colors.foregroundMuted)
         }
-        webViewAttachReady = true
+        return
     }
+
+    key(entry.windowKey, entry.keepAliveKey, retryGeneration) {
+        RaftFloatingArtifactWebBody(
+            entry = entry,
+            pager = pager,
+            bridge = bridge,
+            sharedStores = sharedStores,
+            storeScope = storeScope,
+            authStore = authStore,
+            authEvents = authEvents,
+            initialSession = raftArtifactViewerInitialSessionForRetry(initialSession, retryGeneration),
+            accessTokenRefresher = accessTokenRefresher,
+            retry = retryGeneration,
+            onSessionTokenObserved = { latestSessionToken = it },
+            onClose = { latestOnClose() },
+            onRetry = {
+                RaftArtifactViewerMemory.cache.forgetKeptDocument(entry.scope, entry.keepAliveKey)
+                raftWebViewKeepAliveDrop(entry.keepAliveKey)
+                retryGeneration += 1
+            },
+            sessionRecoveryAvailable = { sessionRecovery.available(sessionRecoveryClock.elapsedNow().inWholeMilliseconds) },
+            onRecoverSession = { reason, pageToken ->
+                if (recoveringPageToken != null) {
+                    true
+                } else {
+                    val elapsedMs = sessionRecoveryClock.elapsedNow().inWholeMilliseconds
+                    if (sessionRecovery.admit(elapsedMs)) {
+                        bridge.logWarn("artifact_mini_window_session_lost reason=${reason.take(48)} action=recover")
+                        recoveringPageToken = pageToken
+                        true
+                    } else {
+                        bridge.logWarn("artifact_mini_window_session_recover outcome=gave_up reason=${reason.take(48)}")
+                        false
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun RaftFloatingArtifactWebBody(
+    entry: RaftFloatingArtifactWindow,
+    pager: Pager,
+    bridge: BridgeModule,
+    sharedStores: build.raft.app.data.RaftSharedStoreProvider,
+    storeScope: RaftShellStoreScope?,
+    authStore: build.raft.app.data.RaftAuthSessionStore,
+    authEvents: build.raft.app.data.RaftAuthSessionEventSource,
+    initialSession: build.raft.app.data.StoredAuthSession?,
+    accessTokenRefresher: SettingsWebViewAccessTokenRefresher,
+    retry: Int,
+    onSessionTokenObserved: (String?) -> Unit,
+    onClose: () -> Unit,
+    onRetry: () -> Unit,
+    sessionRecoveryAvailable: () -> Boolean,
+    onRecoverSession: (reason: String, pageToken: String) -> Boolean,
+) {
+    val snapshot = rememberSettingsWebViewAuthSnapshot(authStore, authEvents, initialSession = initialSession)
+    val controller = remember { RaftWebViewController() }
+    val binding = rememberSettingsWebViewHostAuthBinding(snapshot, controller)
+    val session = snapshot.session?.takeIf { it.user.id.trim() == entry.scope.accountId }
+    val coroutineScope = rememberCoroutineScope()
+    val copiedMessage = stringResource(Res.string.common_copied)
+    val latestOnClose by rememberUpdatedState(onClose)
+    val latestOnRetry by rememberUpdatedState(onRetry)
+    val latestSessionRecoveryAvailable by rememberUpdatedState(sessionRecoveryAvailable)
+    val latestOnRecoverSession by rememberUpdatedState(onRecoverSession)
+    val currentToken by rememberUpdatedState(session?.accessToken)
+    LaunchedEffect(session?.accessToken) { onSessionTokenObserved(session?.accessToken) }
+
+    var webViewAttachReady by remember { mutableStateOf(false) }
+    var keptForAttach by remember { mutableStateOf<RaftWebViewKeptDocument?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var documentReady by remember { mutableStateOf(false) }
+    var currentUrl by remember { mutableStateOf(entry.embeddedPageUrl) }
+    var pendingHostAction by remember { mutableStateOf<Pair<RaftArtifactViewerHostAction, String>?>(null) }
+    var pendingOpenMessage by remember { mutableStateOf<Pair<String?, String>?>(null) }
+    var hashBeforeHostRequest by remember { mutableStateOf("") }
 
     LaunchedEffect(pendingHostAction) {
         val (action, url) = pendingHostAction ?: return@LaunchedEffect
@@ -1556,8 +1631,49 @@ private fun RaftMiniWindowArtifactWebBody(
         return
     }
 
-    val kept = remember(entry.keepAliveKey, webViewAttachReady) { raftWebViewKeptDocument(entry.keepAliveKey) }
-    val src = kept?.src ?: entry.embeddedPageUrl
+    // Defer first-mount attach by 1 frame so a popping full-screen Artifact viewer parks its warm
+    // WebView first, then validate its session before deriving documentReady/currentUrl.
+    LaunchedEffect(Unit) {
+        if (retry == 0) {
+            withFrameNanos { }
+            val candidate = raftWebViewKeptDocument(entry.keepAliveKey)
+            val validKept =
+                if (
+                    candidate != null &&
+                    !RaftArtifactViewerMemory.cache.keptDocumentSessionMatches(entry.scope, currentToken.orEmpty(), entry.keepAliveKey)
+                ) {
+                    RaftArtifactViewerMemory.cache.forgetKeptDocument(entry.scope, entry.keepAliveKey)
+                    raftWebViewKeepAliveDrop(entry.keepAliveKey)
+                    null
+                } else {
+                    candidate
+                }
+            keptForAttach = validKept
+            documentReady = validKept?.loaded == true
+            currentUrl = validKept?.currentUrl?.takeIf { it.isNotBlank() } ?: entry.embeddedPageUrl
+        } else {
+            keptForAttach = null
+            documentReady = false
+            currentUrl = entry.embeddedPageUrl
+        }
+        webViewAttachReady = true
+    }
+
+    // Update cached session mark only after attach validation has run, never before eviction checks.
+    LaunchedEffect(webViewAttachReady, session.accessToken, entry.keepAliveKey) {
+        if (!webViewAttachReady) return@LaunchedEffect
+        RaftArtifactViewerMemory.cache.noteKeptSession(entry.scope, session.accessToken, entry.keepAliveKey)
+    }
+
+    val pageTokens =
+        remember {
+            RaftArtifactViewerPageTokenTracker(
+                session.accessToken,
+                ProcessSettingsWebViewTokenClock,
+                build.raft.app.data.defaultNowMillis(),
+            )
+        }
+    val src = keptForAttach?.src ?: entry.embeddedPageUrl
     val injected =
         remember(entry.scope, session.accessToken, binding?.webViewGeneration, entry.desktopMode) {
             raftArtifactViewerInjectedScript(
@@ -1566,17 +1682,37 @@ private fun RaftMiniWindowArtifactWebBody(
                 entry.desktopMode,
             )
         }
-    val loadWatchdog = remember(entry.windowKey, src) { RaftWebViewLoadWatchdog(page = "artifact_mini_window", url = src, retry = 0) }
+    val loadWatchdog = remember(src, retry) { RaftWebViewLoadWatchdog(page = "artifact_mini_window", url = src, retry = retry) }
     val hasError = raftArtifactViewerHasLoadError(platformLoadError = loadError, watchdogShowsError = loadWatchdog.showsError)
+    LaunchedEffect(hasError) {
+        if (!hasError) return@LaunchedEffect
+        RaftArtifactViewerMemory.cache.forgetKeptDocument(entry.scope, entry.keepAliveKey)
+        raftWebViewKeepAliveDrop(entry.keepAliveKey)
+    }
 
     fun handleAddress(url: String) {
         val clean = url.trim()
         if (clean.isEmpty()) return
+        currentUrl = clean
         if (raftArtifactViewerAsksHostClose(clean)) {
             if (raftArtifactViewerIsHostCloseOnArtifact(clean, entry.scope.webOrigin, entry.artifactId)) {
                 controller.evaluateJavaScript(raftArtifactViewerHostCloseTakenScript(entry.scope.webOrigin, hashBeforeHostRequest))
             }
             latestOnClose()
+            return
+        }
+        val activeToken = currentToken.orEmpty()
+        val navigation = raftArtifactViewerNavigation(clean, entry.scope.webOrigin, entry.artifactId)
+        if (
+            navigation == RaftArtifactViewerNavigation.Close &&
+            raftArtifactViewerIsSessionLoss(clean) &&
+            pageTokens.sessionLossEvident(currentToken = activeToken, nowMs = build.raft.app.data.defaultNowMillis())
+        ) {
+            val recovered = latestOnRecoverSession(raftArtifactViewerLogDestination(clean), pageTokens.pageToken)
+            if (!recovered) {
+                documentReady = false
+                loadError = "session_lost"
+            }
             return
         }
         val hostAction = raftArtifactViewerHostAction(clean)
@@ -1619,12 +1755,18 @@ private fun RaftMiniWindowArtifactWebBody(
                 androidInsetMode = WebContainerAndroidInsetMode.HostHandled,
                 audioCaptureAllowedOrigin = entry.scope.webOrigin,
                 loadWatchdog = loadWatchdog,
-                onLoadCommit = { loadError = null },
+                onLoadCommit = {
+                    loadError = null
+                    currentToken?.takeIf { it.isNotBlank() }?.let { token ->
+                        pageTokens.onDocumentLoaded(token, build.raft.app.data.defaultNowMillis())
+                    }
+                },
                 onLoadSuccess = {
                     loadError = null
                     documentReady = true
                 },
                 onLoadFailure = { reason ->
+                    documentReady = false
                     loadError = reason.trim().ifBlank { "webview_load_failed" }
                 },
                 onUrlChange = ::handleAddress,
@@ -1663,6 +1805,22 @@ private fun RaftMiniWindowArtifactWebBody(
                 routesMainFrameNavigation = { url ->
                     raftArtifactViewerRoutesDocumentAsLink(url, entry.scope.webOrigin, entry.artifactId)
                 },
+                onContentProcessGone = { reason ->
+                    documentReady = false
+                    val activeToken = currentToken.orEmpty()
+                    if (
+                        raftArtifactViewerShouldRecoverOnContentProcessGone(
+                            sessionLossEvident =
+                                pageTokens.sessionLossEvident(
+                                    currentToken = activeToken,
+                                    nowMs = build.raft.app.data.defaultNowMillis(),
+                                ),
+                            sessionRecoveryAvailable = latestSessionRecoveryAvailable(),
+                        )
+                    ) {
+                        latestOnRecoverSession("content_process_gone:$reason", pageTokens.pageToken)
+                    }
+                },
             )
             SettingsWebViewAccessTokenSyncEffect(
                 snapshot = snapshot,
@@ -1673,7 +1831,12 @@ private fun RaftMiniWindowArtifactWebBody(
                 logger = bridge::log,
                 refresher = accessTokenRefresher,
                 visible = true,
+                onAccessTokenDispatched = { token -> pageTokens.onPushed(token, build.raft.app.data.defaultNowMillis()) },
                 webOrigin = entry.scope.webOrigin,
+                currentUrl = currentUrl.ifBlank { src },
+                allowsUrl = { url -> raftArtifactViewerAllowsAccessTokenSyncUrl(url, entry.scope.webOrigin) },
+                allowedPathnameGuardJs = RAFT_ARTIFACT_VIEWER_ACCESS_TOKEN_PATH_GUARD_JS,
+                reloadIfSignedOut = true,
             )
         }
         if (hasError) {
@@ -1683,7 +1846,8 @@ private fun RaftMiniWindowArtifactWebBody(
                 body = settingsWebViewErrorBody(loadWatchdog.state.phase),
                 onAction = {
                     loadError = null
-                    controller.loadUrl(entry.embeddedPageUrl)
+                    documentReady = false
+                    latestOnRetry()
                 },
             )
         }

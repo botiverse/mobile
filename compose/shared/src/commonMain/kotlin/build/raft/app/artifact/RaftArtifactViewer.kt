@@ -424,6 +424,60 @@ internal fun raftArtifactViewerIsWarmUrl(
     return artifact.size == 2 && artifact[0] == "artifacts" && artifact[1] == RAFT_ARTIFACT_VIEWER_WARM_SEGMENT
 }
 
+private val RAFT_ARTIFACT_VIEWER_SYNC_VERSION_REGEX = Regex("^[1-9][0-9]{0,8}$")
+
+/**
+ * Host-side allowlist for pushing runtime `slock_access_token` updates into an Artifact viewer
+ * WebView (Tenny's 3 rules in #triage:862a7273, aligned with web `hostAccessTokenSurfaceForPathname`
+ * surface `"artifact"`):
+ * - Top-level URL MUST be on [webOrigin] (never content domain `*.w.raftusercontent.com`, embed
+ *   origin, or any third-party host).
+ * - Pathname MUST strictly match `/artifacts/:id(?:/v/:n)?` or `/s/:slug/artifacts/:id(?:/v/:n)?`
+ *   where `:id` is a valid Artifact ID ([artifactIdOrNull], automatically excluding list pages and
+ *   `/artifacts/raft-app-warm`) and `:n` is a positive decimal version.
+ */
+internal fun raftArtifactViewerAllowsAccessTokenSyncUrl(
+    url: String?,
+    webOrigin: String,
+): Boolean {
+    val clean = url?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val expectedOrigin = raftWebOriginOf(webOrigin) ?: return false
+    val actualOrigin = raftWebOriginOf(clean) ?: return false
+    if (actualOrigin != expectedOrigin) return false
+    val host = actualOrigin.substringAfter("://").substringBefore(':')
+    if (isArtifactContentHost(host)) return false
+    val rest = clean.substringAfter("://", "")
+    val start = rest.indexOfFirst { it == '/' || it == '?' || it == '#' }
+    val rawPath = if (start < 0) "/" else rest.substring(start).substringBefore('#').substringBefore('?')
+    if (!rawPath.startsWith("/")) return false
+    val normalizedPath = rawPath.trimEnd('/').ifEmpty { "/" }
+    if (normalizedPath == "/") return false
+    val segments = normalizedPath.removePrefix("/").split('/')
+    if (segments.any { it.isEmpty() }) return false
+    val artifactSegments =
+        when {
+            segments.firstOrNull() == "artifacts" -> segments
+            segments.size >= 4 && segments[0] == "s" && segments[2] == "artifacts" -> segments.drop(2)
+            else -> return false
+        }
+    val id = artifactSegments.getOrNull(1) ?: return false
+    if (id == RAFT_ARTIFACT_VIEWER_WARM_SEGMENT || artifactIdOrNull(id) == null) return false
+    return when (artifactSegments.size) {
+        2 -> true
+        4 -> artifactSegments[2] == "v" && RAFT_ARTIFACT_VIEWER_SYNC_VERSION_REGEX.matches(artifactSegments[3])
+        else -> false
+    }
+}
+
+/**
+ * In-document JS counterpart to [raftArtifactViewerAllowsAccessTokenSyncUrl], executed inside the
+ * top-level + origin guard BEFORE writing `slock_access_token` or dispatching
+ * `raft:host-access-token-updated` (eliminating TOCTOU races if the WebView navigated between host
+ * check and JS execution).
+ */
+internal const val RAFT_ARTIFACT_VIEWER_ACCESS_TOKEN_PATH_GUARD_JS: String =
+    """var __raftPath = (window.location.pathname || '').replace(/\/+$/, '') || '/'; var __raftMatch = /^(?:\/s\/[^/]+)?\/artifacts\/([^/]+)(?:\/v\/([1-9][0-9]{0,8}))?$/.exec(__raftPath); if (!__raftMatch) return; var __raftId = __raftMatch[1]; if (__raftId === 'raft-app-warm' || !(/^pt_[A-Za-z0-9-]{1,64}$/.test(__raftId) || /^[1-9A-HJ-NP-Za-km-z]{22}$/.test(__raftId))) return;"""
+
 /**
  * Whether a parked document currently at [url] already shows [target] (exact canonical Artifact ID
  * and pinned-vs-latest version), so reattaching it needs zero navigation or reload.
@@ -1545,6 +1599,46 @@ internal fun raftArtifactViewerLeaveAction(
     } else {
         RaftArtifactViewerLeaveAction.Leave
     }
+
+/**
+ * Whether a renderer / web content process termination (`onRenderProcessGone` /
+ * `webViewWebContentProcessDidTerminate`) should route through session recovery (refreshing the
+ * access token BEFORE mounting a fresh WebView) instead of letting the platform immediately rebuild
+ * with the old injected session token (#proj-mobile:#526 / #triage:#755).
+ *
+ * Returns false once the 60 s recovery guard is exhausted so a memory-pressure renderer kill still
+ * falls back to normal platform rebuild rather than forcing the Unavailable screen.
+ */
+internal fun raftArtifactViewerShouldRecoverOnContentProcessGone(
+    sessionLossEvident: Boolean,
+    sessionRecoveryAvailable: Boolean,
+): Boolean = sessionLossEvident && sessionRecoveryAvailable
+
+/**
+ * Whether an address callback should evaluate [raftArtifactViewerLeaveAction] before the viewer
+ * has been armed by a [RaftArtifactViewerNavigation.Stay] on this Artifact: true only when the
+ * page landed on a sign-in path (`/`, `/login`) with evidence of session loss (e.g. a freshly
+ * booted, rebuilt, or stale prewarm document redirecting straight to `/` before committing the
+ * Artifact route).
+ */
+internal fun raftArtifactViewerShouldHandleLeaveAddress(
+    armed: Boolean,
+    navigation: RaftArtifactViewerNavigation,
+    url: String,
+    sessionLossEvident: Boolean,
+): Boolean =
+    armed || (navigation == RaftArtifactViewerNavigation.Close && sessionLossEvident && raftArtifactViewerIsSessionLoss(url))
+
+/**
+ * Only the first mount (`retry == 0`) uses the lock-free Frame-1 [initialSession] snapshot; any
+ * retry or session-recovery remount (`retry > 0`) passes `null` so the new WebView waits for the
+ * canonical refreshed session from `authStore.readSession()` instead of booting with a frozen
+ * expired token (#proj-mobile:#526 / #triage:#755).
+ */
+internal fun raftArtifactViewerInitialSessionForRetry(
+    initialSession: build.raft.app.data.StoredAuthSession?,
+    retry: Int,
+): build.raft.app.data.StoredAuthSession? = if (retry == 0) initialSession else null
 
 /**
  * Where an address goes, for the viewer's logs: its path only (no query, no fragment: nothing
