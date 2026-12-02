@@ -5383,7 +5383,8 @@
     <string name="message_edit_conflict">This message was just edited on another device.</string>
     <string name="message_edit_conflict_view_current">See current version</string>
     <string name="message_edit_conflict_overwrite">Replace with mine</string>
-    <string name="message_edit_read_only_toast">You can’t post here now, so your edit wasn’t saved.</string>
+    <string name="message_edit_read_only_toast">You can't post here now, so your edit wasn't saved.</string>
+    <string name="message_edit_read_only">You can't post here now.</string>
     <string name="message_edit_copy_text">Copy edited text</string>
     <string name="message_edit_unavailable">This message can’t be edited.</string>
     <string name="message_edit_failed">Your edit wasn’t saved. Try again.</string>

@@ -5175,7 +5175,8 @@
     <string name="message_edit_conflict">이 메시지는 방금 다른 기기에서 편집되었습니다.</string>
     <string name="message_edit_conflict_view_current">현재 버전 보기</string>
     <string name="message_edit_conflict_overwrite">내 것으로 덮어쓰기</string>
-    <string name="message_edit_read_only_toast">지금 여기에 글을 쓸 수 없어 수정 내용이 저장되지 않았습니다.</string>
+    <string name="message_edit_read_only_toast">지금은 여기에 글을 쓸 수 없어서 수정 내용이 저장되지 않았어요.</string>
+    <string name="message_edit_read_only">지금은 여기에 글을 쓸 수 없어요.</string>
     <string name="message_edit_copy_text">수정한 내용 복사</string>
     <string name="message_edit_unavailable">이 메시지는 편집할 수 없습니다.</string>
     <string name="message_edit_failed">수정 내용을 저장하지 못했습니다. 다시 시도하세요.</string>

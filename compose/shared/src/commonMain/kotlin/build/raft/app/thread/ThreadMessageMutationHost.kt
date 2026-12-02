@@ -39,7 +39,7 @@ internal sealed interface ThreadMessageMutationToast {
 
     data class Edit(val toast: ThreadMessageEditToast, val error: ScreenError? = null) : ThreadMessageMutationToast
 
-    /** 403 `channel_read_only` while saving (design b): offers to copy [editedText]. */
+    /** 403 `channel_read_only` while saving changed text (design b, web #17893 `readOnlyUnsaved`): offers to copy [editedText]. */
     data class ReadOnly(val editedText: String) : ThreadMessageMutationToast
 
     data class DeleteExpired(val minutes: Int) : ThreadMessageMutationToast
@@ -175,7 +175,12 @@ internal class ThreadMessageMutationHost(
                         _editSession.value = null
                         composer.replaceText(outcome.draftBeforeEdit, focus = false)
                     }
-                    toast(ThreadMessageMutationToast.ReadOnly(outcome.editedText))
+                    // Like web #17893: the copy action only when the text was changed.
+                    if (outcome.editedText == saving.originalBody) {
+                        toast(ThreadMessageMutationToast.Edit(ThreadMessageEditToast.ReadOnly))
+                    } else {
+                        toast(ThreadMessageMutationToast.ReadOnly(outcome.editedText))
+                    }
                 }
                 is ThreadMessageEditOutcome.Unavailable -> {
                     if (stillOpen) {

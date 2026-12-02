@@ -5176,6 +5176,7 @@
     <string name="message_edit_conflict_view_current">Ver la versión actual</string>
     <string name="message_edit_conflict_overwrite">Reemplazar con la mía</string>
     <string name="message_edit_read_only_toast">Ahora no puedes publicar aquí, así que tu edición no se guardó.</string>
+    <string name="message_edit_read_only">Ahora no puedes publicar aquí.</string>
     <string name="message_edit_copy_text">Copiar texto editado</string>
     <string name="message_edit_unavailable">Este mensaje no se puede editar.</string>
     <string name="message_edit_failed">No se guardó tu edición. Inténtalo de nuevo.</string>

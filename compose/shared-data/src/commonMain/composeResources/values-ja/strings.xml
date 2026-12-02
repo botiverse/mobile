@@ -5382,7 +5382,8 @@
     <string name="message_edit_conflict">このメッセージは別のデバイスで編集されたところです。</string>
     <string name="message_edit_conflict_view_current">現在の版を見る</string>
     <string name="message_edit_conflict_overwrite">自分の版で上書き</string>
-    <string name="message_edit_read_only_toast">現在ここでは発言できないため、編集は保存されませんでした。</string>
+    <string name="message_edit_read_only_toast">現在ここでは投稿できないため、編集は保存されませんでした。</string>
+    <string name="message_edit_read_only">現在ここでは投稿できません。</string>
     <string name="message_edit_copy_text">編集した文章をコピー</string>
     <string name="message_edit_unavailable">このメッセージは編集できません。</string>
     <string name="message_edit_failed">編集を保存できませんでした。もう一度お試しください。</string>

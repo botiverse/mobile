@@ -5175,7 +5175,8 @@
     <string name="message_edit_conflict">Это сообщение только что изменили на другом устройстве.</string>
     <string name="message_edit_conflict_view_current">Показать текущую версию</string>
     <string name="message_edit_conflict_overwrite">Заменить моей</string>
-    <string name="message_edit_read_only_toast">Сейчас вы не можете писать здесь, изменения не сохранены.</string>
+    <string name="message_edit_read_only_toast">Сейчас вы не можете писать здесь, поэтому изменение не сохранено.</string>
+    <string name="message_edit_read_only">Сейчас вы не можете писать здесь.</string>
     <string name="message_edit_copy_text">Скопировать изменённый текст</string>
     <string name="message_edit_unavailable">Это сообщение нельзя изменить.</string>
     <string name="message_edit_failed">Не удалось сохранить изменения. Попробуйте ещё раз.</string>

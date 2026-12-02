@@ -5176,6 +5176,7 @@
     <string name="message_edit_conflict_view_current">看看現在的版本</string>
     <string name="message_edit_conflict_overwrite">用我的覆蓋</string>
     <string name="message_edit_read_only_toast">你現在不能在這裡發言，修改沒有儲存。</string>
+    <string name="message_edit_read_only">你現在不能在這裡發言。</string>
     <string name="message_edit_copy_text">複製改好的文字</string>
     <string name="message_edit_unavailable">這則訊息不能編輯。</string>
     <string name="message_edit_failed">修改沒有儲存，請重試。</string>

@@ -5383,6 +5383,7 @@
     <string name="message_edit_conflict_view_current">看看现在的版本</string>
     <string name="message_edit_conflict_overwrite">用我的覆盖</string>
     <string name="message_edit_read_only_toast">你现在不能在这里发言，修改没有保存。</string>
+    <string name="message_edit_read_only">你现在不能在这里发言。</string>
     <string name="message_edit_copy_text">复制改好的文字</string>
     <string name="message_edit_unavailable">这条消息不能编辑。</string>
     <string name="message_edit_failed">修改没有保存，请重试。</string>

@@ -93,8 +93,8 @@ class ThreadMessageMutationTest {
         assertFalse(ability(own().copy(messageType = "System")).delete)
         assertFalse(ability(own().copy(deletedAt = created)).delete)
         assertFalse(ability(own().copy(deliveryState = ThreadMessageDeliveryFailed)).delete)
-        // Delete is unaffected by the edit limits.
-        assertTrue(ability(own().copy(delegatedBy = MessageDelegatedBy(id = "a", name = "Friday"))).deleteForEveryone)
+        // An assistant-sent message keeps only its Retract (no time limit), never a Delete for everyone.
+        assertEquals(ThreadMessageMutationAbility.None, ability(own().copy(delegatedBy = MessageDelegatedBy(id = "a", name = "Friday"))))
     }
 
     @Test
@@ -136,6 +136,28 @@ class ThreadMessageMutationTest {
         assertEquals(3L, kept.bodyRevision)
         assertEquals("t3", kept.editedAt)
         assertEquals(until, kept.mutableUntil)
+    }
+
+    @Test
+    fun anUpdateWithoutARevisionAfterAnEditKeepsTheTextButAppliesItsOtherFields() {
+        // A reaction's message:updated (no bodyRevision) emitted before the edit, arriving after it.
+        val edited = own(body = "hello (edited)", bodyRevision = 2L).copy(editedAt = "t2")
+        val reaction = RaftThreadReactionItem(emoji = "👍", count = 1, reactorIds = listOf("u-other"))
+        val lateReaction = own(body = "hello").copy(reactions = listOf(reaction), replyCount = 1)
+        val merged = edited.mergeRealtimeUpdate(lateReaction)
+        assertEquals("hello (edited)", merged.body)
+        assertEquals(2L, merged.bodyRevision)
+        assertEquals("t2", merged.editedAt)
+        assertEquals(listOf(reaction), merged.reactions)
+        assertEquals(1, merged.replyCount)
+        // With no edit known, a row without a revision is taken as it is (absent is not revision 1).
+        val unedited = own(body = "hello")
+        assertEquals("hello (synced)", unedited.mergeRealtimeUpdate(own(body = "hello (synced)")).body)
+        assertNull(unedited.mergeRealtimeUpdate(own(body = "hello (synced)")).bodyRevision)
+        // The next author edit's echo carries a revision and wins.
+        val next = edited.mergeRealtimeUpdate(own(body = "hello (again)", bodyRevision = 3L).copy(editedAt = "t3"))
+        assertEquals("hello (again)", next.body)
+        assertEquals(3L, next.bodyRevision)
     }
 
     @Test
@@ -234,6 +256,11 @@ class ThreadMessageMutationTest {
         assertEquals(
             ThreadMessageEditStart.Refuse(ThreadMessageEditToast.Unavailable),
             threadMessageEditStart(MessageEditSourceResult.Refused(MessageMutationRefusal.EditUnavailable), 2),
+        )
+        // Kirby (web #17893 `message.edit.readOnly`): nothing typed yet, so a plain "can't post" toast.
+        assertEquals(
+            ThreadMessageEditStart.Refuse(ThreadMessageEditToast.ReadOnly),
+            threadMessageEditStart(MessageEditSourceResult.Refused(MessageMutationRefusal.ChannelReadOnly), 2),
         )
         assertEquals(
             ThreadMessageEditStart.Refuse(ThreadMessageEditToast.Expired(2)),
@@ -373,6 +400,19 @@ class ThreadMessageMutationTest {
         assertNull(h.host.editSession.value)
         assertTrue(h.composer.replaced.isEmpty())
         assertEquals(listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.Edit(ThreadMessageEditToast.Unavailable)), h.toasts)
+    }
+
+    @Test
+    fun aReadOnlySaveOffersToCopyTheChangedText() = runTest {
+        val h = Harness(this, createdMillis + 1_000)
+        h.host.startEdit(own())
+        advanceUntilIdle()
+        h.api.edits += MessageEditResult.Refused(MessageMutationRefusal.ChannelReadOnly)
+        h.host.submitEdit("hello, changed")
+        advanceUntilIdle()
+        assertNull(h.host.editSession.value)
+        assertEquals("half a reply", h.composer.text)
+        assertEquals(listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.ReadOnly("hello, changed")), h.toasts)
     }
 
     @Test

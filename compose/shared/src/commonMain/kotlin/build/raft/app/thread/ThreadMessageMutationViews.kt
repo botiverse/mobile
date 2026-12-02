@@ -146,6 +146,7 @@ internal fun showThreadMessageMutationToast(bridge: BridgeModule, toast: ThreadM
                 is ThreadMessageEditToast.Expired -> bridge.toast(Res.string.message_edit_expired_toast.format(edit.minutes).resolve())
                 ThreadMessageEditToast.LimitReached -> bridge.toast(Res.string.message_edit_limit_toast.format(MESSAGE_EDIT_MAX_EDITS).resolve())
                 ThreadMessageEditToast.Unavailable -> bridge.toast(Res.string.message_edit_unavailable.desc().resolve())
+                ThreadMessageEditToast.ReadOnly -> bridge.toast(Res.string.message_edit_read_only.desc().resolve())
                 ThreadMessageEditToast.StartFailed ->
                     bridge.errorToast(Res.string.message_edit_start_failed.desc().resolve(), traceId = toast.error?.traceId)
                 ThreadMessageEditToast.SaveFailed ->

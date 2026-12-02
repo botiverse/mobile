@@ -5,7 +5,10 @@ import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.THREAD_MESSAGE_MENU_DELETE_MESSAGE_TAG
 import build.raft.app.thread.THREAD_MESSAGE_MENU_EDIT_TAG
 import build.raft.app.thread.ThreadMessageMenuAction
+import build.raft.app.model.MessageDelegatedBy
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.thread.threadMessageMenuActions
+import build.raft.app.thread.threadMessageMutationAbility
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -43,6 +46,20 @@ class ThreadMessageMenuEditDeleteTest {
         val onlyDelete = actions(onEdit = null, onDeleteMessage = {})
         assertEquals(before.size + 1, onlyDelete.size)
         assertEquals(before.map { it.label }, onlyDelete.dropLast(1).map { it.label })
+    }
+
+    @Test
+    fun anAssistantSentMessageGetsNoEditOrDeleteEntry() {
+        // Design v18 §a: its Retract (the assistant DM receipt card) stays the only way to take it back.
+        val delegated = message.copy(delegatedBy = MessageDelegatedBy(id = "a1", name = "Friday"), mutableUntil = "2026-12-02T08:02:00.000Z")
+        val now = parseRaftTimestampEpochMillisOrNull("2026-12-02T08:00:30.000Z")!!
+        val ability = threadMessageMutationAbility(delegated, now, canPost = true, hideForMeAvailable = false)
+        // The menu overlay passes a callback only for what the ability allows.
+        val menu = actions(onEdit = { }.takeIf { ability.edit }, onDeleteMessage = { }.takeIf { ability.delete })
+        assertNull(menu.firstOrNull { it.group == "mutate" })
+        // The same message without the assistant label does get both.
+        val own = threadMessageMutationAbility(delegated.copy(delegatedBy = null), now, canPost = true, hideForMeAvailable = false)
+        assertEquals(true, own.edit && own.deleteForEveryone)
     }
 
     private fun actions(onEdit: (() -> Unit)?, onDeleteMessage: (() -> Unit)?): List<ThreadMessageMenuAction> =

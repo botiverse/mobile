@@ -71,7 +71,10 @@ internal fun RaftThreadMessageItem.isViewerOwnHumanMessage(): Boolean =
  *   post here ([canPost]). The edit limit and pilot encrypted servers are not visible here (lists
  *   don't carry `bodyRevision`): `GET /api/messages/:id/edit` answers those when Edit is tapped.
  * - Delete for everyone: own human chat message before `mutableUntil`, not a card (the server's
- *   `authorize` refuses cards and non-chat rows for delete too); posting is not required.
+ *   `authorize` refuses cards and non-chat rows for delete too); posting is not required. Not on a
+ *   message an assistant sent for its owner (RFC 077): that one keeps its own Retract (the assistant
+ *   DM receipt card, no time limit), never a second delete entry (design v18 §a, web #17893).
+ *   Encrypted / pilot-server messages are deletable as usual.
  * - Delete just for me: every visible message once the server has the route ([hideForMeAvailable]).
  */
 internal fun threadMessageMutationAbility(
@@ -93,7 +96,7 @@ internal fun threadMessageMutationAbility(
             message.forwardBundle == null
     return ThreadMessageMutationAbility(
         edit = edit,
-        deleteForEveryone = ownChatInWindow,
+        deleteForEveryone = ownChatInWindow && message.delegatedBy == null,
         hideForMe = hideForMeAvailable,
     )
 }
@@ -126,9 +129,17 @@ internal fun threadMessageShowsEditedMarker(message: RaftThreadMessageItem, enab
     enabled && !message.editedAt.isNullOrBlank() && !message.isRetracted && !message.hasLocalSendState()
 
 /**
- * Realtime / refresh merge of the edit fields (Architecture §6): `bodyRevision` only grows, so an
- * older frame arriving late never puts an earlier text back. [this] is the merged row, [held] the
- * copy before, [update] the incoming one.
+ * Realtime / refresh merge of the edit fields (Architecture §6). [this] is the merged row, [held]
+ * the copy before, [update] the incoming one.
+ *
+ * Only the `message:updated` echo of an author edit or delete carries `bodyRevision` (Tenny,
+ * 12-02); other sources (reactions, Slack sync, action cards) and list rows don't. So revisions are
+ * compared only when the incoming row has one, and a missing one is never read as 1:
+ * - incoming revision older than the held one → the held text stays;
+ * - incoming row without a revision while the held text came from an edit (held revision known)
+ *   → the held text stays too (that row has no say about the body), but every other field of the
+ *   row still applies;
+ * - otherwise the incoming text wins. A delete always wins.
  */
 internal fun RaftThreadMessageItem.withMessageMutationFieldsMerged(
     held: RaftThreadMessageItem,
@@ -136,11 +147,12 @@ internal fun RaftThreadMessageItem.withMessageMutationFieldsMerged(
 ): RaftThreadMessageItem {
     val heldRevision = held.bodyRevision
     val incomingRevision = update.bodyRevision
-    val stale = heldRevision != null && incomingRevision != null && incomingRevision < heldRevision && !update.isRetracted
-    if (stale) {
+    val keepHeldBody =
+        !update.isRetracted && heldRevision != null && (incomingRevision == null || incomingRevision < heldRevision)
+    if (keepHeldBody) {
         return copy(
             body = held.body,
-            editedAt = held.editedAt,
+            editedAt = held.editedAt ?: update.editedAt,
             bodyRevision = heldRevision,
             mentions = held.mentions,
             externalMentionSpans = held.externalMentionSpans,
@@ -152,7 +164,7 @@ internal fun RaftThreadMessageItem.withMessageMutationFieldsMerged(
     return copy(
         deletedBy = update.deletedBy ?: held.deletedBy,
         editedAt = update.editedAt ?: held.editedAt,
-        bodyRevision = listOfNotNull(heldRevision, incomingRevision).maxOrNull(),
+        bodyRevision = incomingRevision ?: heldRevision,
         mutableUntil = update.mutableUntil ?: held.mutableUntil,
     )
 }
@@ -235,6 +247,9 @@ internal sealed interface ThreadMessageEditToast {
     data class Expired(val minutes: Int) : ThreadMessageEditToast
     data object LimitReached : ThreadMessageEditToast
     data object Unavailable : ThreadMessageEditToast
+
+    /** 403 `channel_read_only` with nothing changed (edit start): "You can't post here now.", no copy action. */
+    data object ReadOnly : ThreadMessageEditToast
     data object StartFailed : ThreadMessageEditToast
     data object SaveFailed : ThreadMessageEditToast
 }
@@ -252,10 +267,10 @@ internal fun threadMessageEditStart(result: MessageEditSourceResult, windowMinut
                 when (result.refusal) {
                     MessageMutationRefusal.WindowExpired -> ThreadMessageEditToast.Expired(windowMinutes)
                     MessageMutationRefusal.EditLimitReached -> ThreadMessageEditToast.LimitReached
+                    MessageMutationRefusal.ChannelReadOnly -> ThreadMessageEditToast.ReadOnly
                     MessageMutationRefusal.EditUnavailable,
                     MessageMutationRefusal.AlreadyDeleted,
-                    MessageMutationRefusal.NotFound,
-                    MessageMutationRefusal.ChannelReadOnly -> ThreadMessageEditToast.Unavailable
+                    MessageMutationRefusal.NotFound -> ThreadMessageEditToast.Unavailable
                     else -> ThreadMessageEditToast.StartFailed
                 }
             )

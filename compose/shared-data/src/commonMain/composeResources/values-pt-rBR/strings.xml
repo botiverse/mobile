@@ -5175,7 +5175,8 @@
     <string name="message_edit_conflict">Esta mensagem acabou de ser editada em outro dispositivo.</string>
     <string name="message_edit_conflict_view_current">Ver a versão atual</string>
     <string name="message_edit_conflict_overwrite">Substituir pela minha</string>
-    <string name="message_edit_read_only_toast">Você não pode publicar aqui agora, então a edição não foi salva.</string>
+    <string name="message_edit_read_only_toast">Você não pode publicar aqui agora, então sua edição não foi salva.</string>
+    <string name="message_edit_read_only">Você não pode publicar aqui agora.</string>
     <string name="message_edit_copy_text">Copiar texto editado</string>
     <string name="message_edit_unavailable">Esta mensagem não pode ser editada.</string>
     <string name="message_edit_failed">A edição não foi salva. Tente de novo.</string>
