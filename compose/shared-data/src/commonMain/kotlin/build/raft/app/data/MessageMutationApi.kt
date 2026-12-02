@@ -17,8 +17,9 @@ import kotlinx.serialization.json.longOrNull
  * route, a field name or a refusal code lives in this file, so aligning with the merged server is a
  * small diff here.
  *
- * Contract source: botiverse/slock PR #17863 (head 9a53f1907ae1, approved), stacked on #17879 (head
- * 7e563b6228ef, migration 0870: the `message_mutation_states` / `message_revisions` tables) —
+ * Contract source: botiverse/slock staging at 9b413f531a06 (the merge of #17863, final head
+ * 522a566eb6eb; #17879 merged as 1f53e89c3b52, migration 0870: the `message_mutation_states` /
+ * `message_revisions` tables) —
  * `packages/server/src/routes/messageMutations.ts` + `services/messageMutationService.ts`:
  *
  * - `GET /api/messages/:id/edit` → 200 `{ content, bodyRevision, mutableUntil }` (`beginMessageEdit`,

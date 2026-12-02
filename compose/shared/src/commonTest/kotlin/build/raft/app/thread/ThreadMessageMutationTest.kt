@@ -165,7 +165,7 @@ class ThreadMessageMutationTest {
 
     @Test
     fun anEditsRealtimeEchoReadsTheRevisionAsADecimalStringAndComparesItAsANumber() {
-        // slock #17863 @ 9a53f190 (messageRealtimeProducerRegistry.ts): an author edit's
+        // slock staging 9b413f53 (#17863 merged; messageRealtimeProducerRegistry.ts): an author edit's
         // message:updated carries `bodyRevision` as a decimal string; other sources omit it.
         fun echo(content: String, revision: String?) =
             assertIs<MessageUpdated>(

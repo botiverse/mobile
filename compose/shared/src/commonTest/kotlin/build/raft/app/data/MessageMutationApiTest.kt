@@ -12,8 +12,9 @@ import kotlin.test.assertNull
 
 /**
  * #proj-mobile:#523: the edit & delete adapter against the server contract of botiverse/slock
- * #17863 (head 9a53f1907ae15ede5637c3641ce5526712ec746b, stacked on #17879 head
- * 7e563b6228ef0136bb7ea45c42f5c61109d3a8ed; the route and service are unchanged from d1e76fe3): `GET /api/messages/:id/edit`, `PATCH` and `DELETE
+ * #17863, merged to staging as 9b413f531a06c8b1f3d08db64e3c8e28beb9cd17 (final head
+ * 522a566eb6ebe1668793806fab6e6f8fc19c710e; #17879 merged as 1f53e89c3b52; the route and service
+ * are unchanged from d1e76fe3): `GET /api/messages/:id/edit`, `PATCH` and `DELETE
  * /api/messages/:id`, the `{code, error}` refusals, and `bodyRevision` sent as bigint text. The
  * payloads below follow `routes/messageMutations.ts`, `services/messageMutationService.ts` and
  * `routes/messageMutations.api.test.ts` at that head.
