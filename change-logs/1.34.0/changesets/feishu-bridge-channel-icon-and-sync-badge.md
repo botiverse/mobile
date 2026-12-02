@@ -2,6 +2,7 @@
 type: added
 area: channels
 platforms: [android, ios, desktop]
+pull_request: 6353
 rollout: flag:feishu_bridge_v0
 ---
 

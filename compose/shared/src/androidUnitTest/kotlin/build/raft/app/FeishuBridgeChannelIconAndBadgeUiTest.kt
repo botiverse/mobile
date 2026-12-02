@@ -22,6 +22,7 @@ import build.raft.app.resources.channel_feishu_connected
 import build.raft.app.resources.channel_feishu_connected_private
 import build.raft.app.resources.desc
 import build.raft.app.resources.resolve
+import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.ThreadHeaderDisplayModel
 import build.raft.app.thread.ThreadPageHeader
 import kotlin.test.AfterTest
