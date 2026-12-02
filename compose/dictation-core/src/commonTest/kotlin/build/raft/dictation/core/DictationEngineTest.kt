@@ -973,7 +973,7 @@ class DictationEngineTest {
         runCurrent()
 
         // First upload: got captive-portal HTML 200 -> audio retained for retry, traceparent + supersedes sent.
-        assertEquals(listOf(readySessionId), httpPermitSupersedes)
+        assertEquals(listOf<String?>(readySessionId), httpPermitSupersedes)
         assertEquals(readySessionId, uploadedHeaders[0]["x-holt-supersedes-session"])
         assertTrue(
             Regex("^00-0123456789abcdef0123456789abcdef-[0-9a-f]{16}-01$").matches(uploadedHeaders[0]["traceparent"].orEmpty()),
@@ -1059,7 +1059,7 @@ class DictationEngineTest {
         engine.stop(DictationStopReason.Button)
         runCurrent()
 
-        assertEquals(listOf(null), httpPermitSupersedes)
+        assertEquals(listOf<String?>(null), httpPermitSupersedes)
         engine.dispose()
     }
 

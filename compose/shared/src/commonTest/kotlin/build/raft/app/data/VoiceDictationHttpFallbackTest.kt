@@ -306,9 +306,9 @@ class VoiceDictationHttpFallbackTest {
         runCurrent()
         h1.controller.stop()
         runCurrent()
-        assertEquals(listOf(null), h1.permitApi.wsLanguages)
-        assertEquals(listOf(null), h1.permitApi.httpLanguages)
-        assertEquals(listOf("ws-session-jti-0001"), h1.permitApi.httpSupersedesSessionIds)
+        assertEquals(listOf<String?>(null), h1.permitApi.wsLanguages)
+        assertEquals(listOf<String?>(null), h1.permitApi.httpLanguages)
+        assertEquals(listOf<String?>("ws-session-jti-0001"), h1.permitApi.httpSupersedesSessionIds)
 
         // Case 2: Connect failure with supported language ("en-US") -> language preserved and
         // supersedesSessionId omitted on HTTP permit mint (no established WS session).
@@ -324,9 +324,9 @@ class VoiceDictationHttpFallbackTest {
         h2.recorder.emitChunk(ByteArray(3_200) { 2 })
         h2.controller.stop()
         runCurrent()
-        assertEquals(listOf("en-US"), h2.permitApi.wsLanguages)
-        assertEquals(listOf("en-US"), h2.permitApi.httpLanguages)
-        assertEquals(listOf(null), h2.permitApi.httpSupersedesSessionIds)
+        assertEquals(listOf<String?>("en-US"), h2.permitApi.wsLanguages)
+        assertEquals(listOf<String?>("en-US"), h2.permitApi.httpLanguages)
+        assertEquals(listOf<String?>(null), h2.permitApi.httpSupersedesSessionIds)
     }
 
     @Test
