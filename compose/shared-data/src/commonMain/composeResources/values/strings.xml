@@ -1471,8 +1471,6 @@
     <string name="thread_forward_target_hint_direct_message">Private chat</string>
     <string name="thread_forward_target_hint_lounge">Visible to everyone</string>
     <string name="thread_forward_kind_filter">Destinations</string>
-    <string name="thread_forward_kind_filter_value">Destinations: %1$s</string>
-    <string name="thread_forward_kind_filter_two">%1$s, %2$s</string>
     <string name="thread_forward_kind_private">Private chats</string>
     <string name="thread_forward_kind_channel">Channels</string>
     <string name="thread_forward_kind_lounge">Lounges</string>

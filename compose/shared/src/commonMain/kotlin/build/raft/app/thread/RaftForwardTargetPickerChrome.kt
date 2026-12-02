@@ -6,7 +6,6 @@ import build.raft.app.settings.iconName
 import build.raft.app.thread.iconName
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,8 +19,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,16 +67,11 @@ import build.raft.designsystem.components.RaftIconButton
 import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftIconTile
 import build.raft.designsystem.components.RaftIconTileSize
+import build.raft.designsystem.components.RaftComboboxOption
+import build.raft.designsystem.components.RaftComboboxTagFilter
 import build.raft.designsystem.components.RaftSectionEyebrow
 import build.raft.designsystem.components.RaftTextField
-import build.raft.designsystem.components.RaftDropdownMenu
-import build.raft.designsystem.components.RaftMenuItem
-import build.raft.designsystem.components.RaftMenuLabel
-import build.raft.designsystem.components.RaftMenuSeparator
 import build.raft.designsystem.components.RaftTextLink
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import build.raft.designsystem.components.RaftPickerTriggerButton
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.RaftTheme
@@ -419,89 +411,47 @@ private fun RaftForwardDestinationType.ForwardFilterIcon() {
     }
 }
 
-/** The filter button's text by [RaftForwardDestinationFilter.label]. */
-@Composable
-internal fun RaftForwardDestinationFilterLabel.text(): String {
-    val filterName = stringResource(Res.string.thread_forward_kind_filter)
-    val names = RaftForwardDestinationType.entries.associateWith { it.forwardFilterName() }
-    val twoPattern = stringResource(Res.string.thread_forward_kind_filter_two)
-    return render(
-        filterName = filterName,
-        name = { names.getValue(it) },
-        two = { a, b -> twoPattern.replace("%1\$s", a).replace("%2\$s", b) },
-    )
-}
-
 /**
- * web `ForwardKindFilter` (slock #17925, raft-design #1577): one "Destinations" picker trigger
- * (the filter mark Activity's Filter wears) under the search field; it names up to two types, the applied look once a type is chosen. It opens one dropdown
- * list, on a phone as on the wide layout (filters use a list on a phone too): the filter's name
- * with Clear while something is chosen, then the types, each with its check. Picking toggles and
- * leaves the list open; a tap outside closes it.
+ * The "Destinations" multi-select tag filter under the forward / share picker's search field
+ * ([RaftComboboxTagFilter], raft-ui TagFilter, raft-design #1579): unset it is a picker trigger
+ * with Activity's ListFilter mark; once types are chosen, they render as removable tags in chosen
+ * order, folding overflow into `+N` (`Responsive`) with a clear ×. Opens a bottom sheet on phone
+ * and a popover under the filter on wide screens; picking toggles and keeps the list open.
  */
 @Composable
 internal fun RaftForwardDestinationFilterButton(
     filter: RaftForwardDestinationFilter,
     loungeAvailable: Boolean,
-    enabled: Boolean,
     onFilterChange: (RaftForwardDestinationFilter) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var open by remember { mutableStateOf(false) }
     val name = stringResource(Res.string.thread_forward_kind_filter)
-    val label = filter.label(loungeAvailable)
-    val labelText = label.text()
-    // web aria-label "Destinations: Private chats, Lounges" when the button names the types.
-    val description =
-        if (label is RaftForwardDestinationFilterLabel.Named) stringResource(Res.string.thread_forward_kind_filter_value, labelText) else labelText
-    val active = filter.isActive(loungeAvailable)
+    val noMatches = stringResource(Res.string.common_no_matches)
+    val options =
+        forwardDestinationFilterOptions(loungeAvailable).map { type ->
+            RaftComboboxOption(
+                value = type,
+                label = type.forwardFilterName(),
+            )
+        }
     Row(
         modifier = modifier.fillMaxWidth().padding(start = ForwardPickerBodyPadding, top = 8.dp, end = ForwardPickerBodyPadding),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box {
-            RaftPickerTriggerButton(
-                text = labelText,
-                onClick = { open = !open },
-                hasValue = active || open,
-                enabled = enabled,
-                // The same filter mark as the other filter buttons (Activity's Filter).
-                leadingIcon = { RaftContentLucideIcon(RaftLucideIconName.ListFilter, size = 14.dp) },
-                modifier = Modifier.testTag("forward-kind-filter").semantics { contentDescription = description },
-            )
-            RaftDropdownMenu(
-                expanded = open,
-                onDismissRequest = { open = false },
-                header = {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        RaftMenuLabel(name, modifier = Modifier.weight(1f))
-                        if (active) {
-                            RaftTextLink(
-                                text = stringResource(Res.string.common_clear),
-                                onClick = { onFilterChange(filter.cleared()) },
-                                style = RaftTheme.typography.footnote,
-                                modifier = Modifier.testTag("forward-kind-filter-clear"),
-                            )
-                        }
-                    }
-                },
-            ) {
-                RaftMenuSeparator()
-                forwardDestinationFilterOptions(loungeAvailable).forEach { type ->
-                    RaftMenuItem(
-                        text = type.forwardFilterName(),
-                        onClick = { onFilterChange(filter.toggle(type)) },
-                        checked = type in filter.effectiveTypes(loungeAvailable),
-                        leadingIcon = { type.ForwardFilterIcon() },
-                        modifier = Modifier.testTag("forward-kind-${type.name}"),
-                    )
-                }
-            }
-        }
+        RaftComboboxTagFilter(
+            name = name,
+            options = options,
+            values = filter.selectedTypes(loungeAvailable),
+            onValuesChange = { next -> onFilterChange(filter.withTypes(next)) },
+            emptyText = { noMatches },
+            modifier = Modifier.testTag("forward-kind-filter"),
+            // The same filter mark as the other filter buttons (Activity's Filter).
+            leadingIcon = { RaftContentLucideIcon(RaftLucideIconName.ListFilter, size = 14.dp) },
+            searchPlaceholder = stringResource(Res.string.search_filter_search),
+            doneLabel = stringResource(Res.string.common_done),
+            clearLabel = stringResource(Res.string.common_clear),
+            optionLeading = { option -> option.value.ForwardFilterIcon() },
+        )
     }
 }
 
