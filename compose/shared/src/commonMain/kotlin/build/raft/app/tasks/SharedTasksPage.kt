@@ -56,6 +56,7 @@ import build.raft.app.markdown.raftTaskStatusOutline
 import build.raft.app.markdown.raftTaskStatusPixelStyle
 import build.raft.app.data.KeyValueTasksViewPreferenceRepository
 import build.raft.app.data.ScreenLoadState
+import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.SharedTasksRouteIntent
 import build.raft.app.data.taskStatusChoices
 import build.raft.app.data.taskStatusPickAsksBacklogReason
@@ -97,9 +98,11 @@ import build.raft.app.data.tasksAssigneeDisplayName
 import build.raft.app.data.tasksAvailableAssigneeFilterIds
 import build.raft.app.data.tasksDisplayTitle
 import build.raft.app.data.tasksIdentityFilterId
+import build.raft.app.data.dmPeerLabel
 import build.raft.app.data.tasksSourceLabel
 import build.raft.app.data.visibleContent
 import build.raft.app.model.ChannelId
+import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.RaftTimeContext
@@ -211,6 +214,9 @@ internal fun SharedTasksScreen(
     selectionHostActive: Boolean = true,
     /** Opens the global Tasks page "New task" dialog (web `TasksPage.onNewTask`); null hides the button. */
     onGlobalNewTask: (() -> Unit)? = null,
+    /** Active server id + conversation directory for resolving DM peer names and Channels & DMs filter options (slock #17709). */
+    serverId: String? = null,
+    conversationDirectory: SharedConversationDirectoryState = SharedConversationDirectoryState(),
 ) {
     CompositionLocalProvider(
         LocalSharedTasksOpenTaskId provides openTaskId,
@@ -232,12 +238,14 @@ internal fun SharedTasksScreen(
         identityOptions = identityOptions,
         timeContext = timeContext,
         folds = folds,
+        serverId = serverId,
         viewerUserId = viewerUserId,
         serverRole = serverRole,
         onBatchAction = onBatchAction,
         selectionBarBottomSafeArea = selectionBarBottomSafeArea,
         selectionHostActive = selectionHostActive,
         onGlobalNewTask = onGlobalNewTask,
+        conversationDirectory = conversationDirectory,
     )
     }
 }
@@ -293,6 +301,7 @@ internal fun SharedTasksPanel(
     selectionBarBottomSafeArea: Dp? = null,
     selectionHostActive: Boolean = true,
     onGlobalNewTask: (() -> Unit)? = null,
+    conversationDirectory: SharedConversationDirectoryState = SharedConversationDirectoryState(),
 ) {
     val resolvedServerId = serverId ?: folds?.serverId
     var lastContent by remember { mutableStateOf<TasksContent?>(null) }
@@ -339,6 +348,7 @@ internal fun SharedTasksPanel(
                 selectionBarBottomSafeArea = selectionBarBottomSafeArea,
                 selectionHostActive = selectionHostActive,
                 onGlobalNewTask = onGlobalNewTask,
+                conversationDirectory = conversationDirectory,
             )
         } else when (val loadState = displayState) {
             ScreenLoadState.Loading -> {
@@ -376,6 +386,7 @@ internal fun SharedTasksPanel(
                     selectionBarBottomSafeArea = selectionBarBottomSafeArea,
                     selectionHostActive = selectionHostActive,
                     onGlobalNewTask = onGlobalNewTask,
+                    conversationDirectory = conversationDirectory,
                 )
             is ScreenLoadState.Empty -> {
                 val showEmptyToolbar = sharedTasksEmptyToolbarVisible(createTasksChannelId) || (onGlobalNewTask != null && !state.standIn)
@@ -409,6 +420,7 @@ internal fun SharedTasksPanel(
                         selectionBarBottomSafeArea = selectionBarBottomSafeArea,
                         selectionHostActive = selectionHostActive,
                         onGlobalNewTask = onGlobalNewTask,
+                        conversationDirectory = conversationDirectory,
                     )
                 } else {
                     if (showHeader) {
@@ -559,6 +571,7 @@ private fun SharedTasksLoadedBody(
     selectionBarBottomSafeArea: Dp? = null,
     selectionHostActive: Boolean = true,
     onGlobalNewTask: (() -> Unit)? = null,
+    conversationDirectory: SharedConversationDirectoryState = SharedConversationDirectoryState(),
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         SharedTasksLoadedBodyContent(
@@ -588,6 +601,7 @@ private fun SharedTasksLoadedBody(
             selectionBarBottomSafeArea = selectionBarBottomSafeArea,
             selectionHostActive = selectionHostActive,
             onGlobalNewTask = onGlobalNewTask,
+            conversationDirectory = conversationDirectory,
         )
     }
 }
@@ -642,6 +656,7 @@ private fun SharedTasksLoadedBodyContent(
     selectionBarBottomSafeArea: Dp?,
     selectionHostActive: Boolean,
     onGlobalNewTask: (() -> Unit)?,
+    conversationDirectory: SharedConversationDirectoryState,
 ) {
     val narrowContainer = availableWidth < SharedTasksCompactNarrowBreakpoint
     val surfaceInset = sharedTasksSurfaceInset(availableWidth)
@@ -814,15 +829,32 @@ private fun SharedTasksLoadedBodyContent(
                 }
             }
     }
-    // The channel filter's choices on the page: every channel a task the app holds is in, by id.
+    // DM peer lookup by DM channel id (web `useDmPeerNameLookup`, slock #17709): prefers the
+    // peer's handle from the server roster, falling back to the local DM directory title.
+    val dmPeerNamesByChannelId =
+        remember(conversationDirectory, serverId, identityOptions) {
+            tasksDmPeerNamesByChannelId(
+                directory = conversationDirectory,
+                serverId = serverId,
+                members = identityOptions,
+            )
+        }
+    val dmPeerNameOf: (ChannelId?) -> String? =
+        remember(dmPeerNamesByChannelId) {
+            { channelId -> channelId?.let { dmPeerNamesByChannelId[it] } }
+        }
+    // The channel filter's choices on the page (web `ChannelFilterChip`, slock #17709):
+    // channels first (`#name`), then the viewer's own DMs (`@peer`), plus any additional
+    // channel/DM ids carried on loaded tasks.
     val queryChannelOptions =
-        remember(content.tasks, queryState?.tasks) {
-            (content.tasks.asSequence() + queryState?.tasks?.values.orEmpty().asSequence())
-                .mapNotNull { task -> task.channelId?.value?.let { id -> id to (task.channelName ?: id) } }
-                .distinctBy { it.first }
-                .sortedBy { it.second.lowercase() }
-                .map { (id, name) -> RaftFilterOption(id = id, label = name, icon = RaftLucideIconName.Hash) }
-                .toList()
+        remember(conversationDirectory, serverId, identityOptions, dmPeerNamesByChannelId, content.tasks, queryState?.tasks) {
+            tasksQueryChannelFilterOptions(
+                directory = conversationDirectory,
+                serverId = serverId,
+                members = identityOptions,
+                dmPeerNamesByChannelId = dmPeerNamesByChannelId,
+                tasks = content.tasks.asSequence() + queryState?.tasks?.values.orEmpty().asSequence(),
+            )
         }
 
     // Tasks v2 bulk selection (web `useTaskSelection` / `TasksSelectionBar`, slock #13852).
@@ -978,9 +1010,39 @@ private fun SharedTasksLoadedBodyContent(
         }
         createSubmitted = false
     }
-    val channelFilterOptions = remember(visibleContent.channelOptions) {
-        visibleContent.channelOptions.map { name -> RaftFilterOption(id = name, label = name, icon = RaftLucideIconName.Hash) }
-    }
+    val channelFilterOptions =
+        remember(visibleContent.channelOptions, content.tasks, dmPeerNamesByChannelId, conversationDirectory, serverId) {
+            val dmTaskByChannelName =
+                content.tasks
+                    .filter { parseConversationKindOrNull(it.channelType) == ConversationKind.DirectMessage && !it.channelName.isNullOrBlank() }
+                    .associateBy { it.channelName!! }
+            val channels = mutableListOf<RaftFilterOption>()
+            val dms = mutableListOf<RaftFilterOption>()
+            visibleContent.channelOptions.forEach { name ->
+                val dmTask = dmTaskByChannelName[name]
+                if (dmTask != null) {
+                    val peer =
+                        dmTask.channelId?.let { dmPeerNamesByChannelId[it] }
+                            ?: name.trim().removePrefix("@").removePrefix("#").takeIf { it.isNotBlank() }
+                            ?: dmTask.channelId?.value
+                            ?: name
+                    val projection =
+                        dmTask.channelId?.value
+                            ?.let { conversationDirectory.resolve(it) }
+                            ?.takeIf { serverId == null || it.serverId == serverId }
+                    val peerKind = projection?.peerIdentity?.kind
+                    dms +=
+                        RaftFilterOption(
+                            id = name,
+                            label = dmPeerLabel(peer),
+                            icon = if (peerKind == MemberKind.Agent) RaftLucideIconName.Bot else RaftLucideIconName.CircleUserRound,
+                        )
+                } else {
+                    channels += RaftFilterOption(id = name, label = name, icon = RaftLucideIconName.Hash)
+                }
+            }
+            channels + dms
+        }
     val creatorFilterOptions = remember(visibleContent.creatorOptions) {
         visibleContent.creatorOptions.map { RaftFilterOption(id = it.tasksIdentityFilterId(), label = it.displayName, icon = RaftLucideIconName.CircleUserRound) }
     }
@@ -1391,6 +1453,7 @@ private fun SharedTasksLoadedBodyContent(
                                     scrollToTopRequest = scrollToTopRequest,
                                     selecting = selecting,
                                     selectedTaskIds = state.selectedTaskIds,
+                                    dmPeerNameOf = dmPeerNameOf,
                                 )
                             }
                         }
@@ -1424,6 +1487,7 @@ private fun SharedTasksLoadedBodyContent(
                             onRetry = { query.onIntent(TasksQueryIntent.Refresh) },
                             selecting = selecting,
                             selectedTaskIds = state.selectedTaskIds,
+                            dmPeerNameOf = dmPeerNameOf,
                         )
                     } else {
                         if (visibleContent.filteredTasks.isEmpty()) {
@@ -1488,6 +1552,7 @@ private fun SharedTasksLoadedBodyContent(
                                                 timeContext = timeContext,
                                                 serverId = serverId,
                                                 captureLongPressAnchor = !listModeListState.isScrollInProgress,
+                                                dmPeerName = dmPeerNameOf(task.channelId),
                                                 onClick = {
                                                     if (selecting) {
                                                         toggleTaskSelection(task)
@@ -1544,6 +1609,7 @@ private fun SharedTasksLoadedBodyContent(
                                                 timeContext = timeContext,
                                                 serverId = serverId,
                                                 captureLongPressAnchor = !listModeListState.isScrollInProgress,
+                                                dmPeerName = dmPeerNameOf(task.channelId),
                                                 onClick = { onOpenTask?.invoke(task) },
                                                 onLongPress = { anchor ->
                                                     statusMenuTask = task
@@ -1917,6 +1983,7 @@ private fun SharedTasksBoardColumn(
     assigneePicker: @Composable (TaskSummary) -> Unit = {},
     selecting: Boolean = false,
     selectedTaskIds: Set<String> = emptySet(),
+    dmPeerNameOf: (ChannelId?) -> String? = { null },
 ) {
     val columnListState = rememberLazyListState()
     val scrollToTopRequestFence = remember { AppShellScrollToTopRequestFence(scrollToTopRequest) }
@@ -1990,6 +2057,7 @@ private fun SharedTasksBoardColumn(
                             onLongPress = { anchor -> onLongPressTask(task, anchor) },
                             selecting = selecting,
                             selected = task.id.value in selectedTaskIds,
+                            dmPeerName = dmPeerNameOf(task.channelId),
                         )
                     }
                 }
@@ -2100,6 +2168,7 @@ private fun SharedTaskCard(
     onLongPress: (RaftPopoverAnchor) -> Unit,
     selecting: Boolean = false,
     selected: Boolean = false,
+    dmPeerName: String? = null,
 ) {
     // Keep a live card coordinate so long-press conversion remains correct after scrolling.
     val rootAnchor =
@@ -2177,7 +2246,7 @@ private fun SharedTaskCard(
                         modifier = Modifier.testTag(SharedTasksBulkTags.RowCheckbox),
                     )
                 }
-                task.tasksSourceLabel()?.takeIf { it.isNotBlank() }?.let { source ->
+                task.tasksSourceLabel(dmPeerName = dmPeerName)?.takeIf { it.isNotBlank() }?.let { source ->
                     Text(
                         text = source,
                         style = SharedTaskMonoMetaStyle,
@@ -2723,6 +2792,7 @@ private fun SharedTasksQueryList(
     onRetry: () -> Unit,
     selecting: Boolean = false,
     selectedTaskIds: Set<String> = emptySet(),
+    dmPeerNameOf: (ChannelId?) -> String? = { null },
 ) {
     val anyRows = sections.any { it.rows.isNotEmpty() }
     val allLoaded = sections.all { it.loaded }
@@ -2804,6 +2874,7 @@ private fun SharedTasksQueryList(
                             onLongPress = { anchor -> onStatusMenu(task, anchor) },
                             selecting = selecting,
                             selected = task.id.value in selectedTaskIds,
+                            dmPeerName = dmPeerNameOf(task.channelId),
                         )
                     }
                 }
@@ -2850,4 +2921,137 @@ private fun SharedTasksQuerySectionHeader(section: TasksQuerySectionRows, modifi
             )
         }
     }
+}
+
+/**
+ * Resolves each DM channel in [directory] on [serverId] to its peer's name (`@peer` without the
+ * leading `@`), preferring the server roster handle (`MemberProfile.handle`, matching web
+ * `dm.peerName` in `slock#17709`) and falling back to the local DM row title.
+ */
+internal fun resolveTaskDmPeerName(
+    task: TaskSummary,
+    serverId: String?,
+    directory: SharedConversationDirectoryState,
+    members: List<MemberProfile> = emptyList(),
+): String? {
+    if (parseConversationKindOrNull(task.channelType) != ConversationKind.DirectMessage) return null
+    val channelId = task.channelId ?: return null
+    val projection =
+        directory.resolve(channelId.value)
+            ?.takeIf { (serverId == null || it.serverId == serverId) && it.conversationKind == ConversationKind.DirectMessage }
+            ?: return null
+    val peerHandle =
+        projection.peerIdentity
+            ?.memberId
+            ?.let { memberId -> members.firstOrNull { it.id == memberId }?.handle?.trim()?.removePrefix("@")?.takeIf(String::isNotEmpty) }
+    val peerTitle =
+        projection.title
+            .trim()
+            .removePrefix("@")
+            .takeIf { it.isNotEmpty() && it != projection.canonicalChannelId }
+    return peerHandle ?: peerTitle
+}
+
+internal fun tasksDmPeerNamesByChannelId(
+    directory: SharedConversationDirectoryState,
+    serverId: String?,
+    members: List<MemberProfile>,
+): Map<ChannelId, String> {
+    val membersById = members.associateBy { it.id }
+    val resolved = linkedMapOf<ChannelId, String>()
+    directory.projectionsByCanonicalId.values.forEach { projection ->
+        if (serverId != null && projection.serverId != serverId) return@forEach
+        if (projection.conversationKind != ConversationKind.DirectMessage) return@forEach
+        val peerHandle =
+            projection.peerIdentity
+                ?.memberId
+                ?.let { membersById[it]?.handle?.trim()?.removePrefix("@")?.takeIf(String::isNotEmpty) }
+        val peerTitle =
+            projection.title
+                .trim()
+                .removePrefix("@")
+                .takeIf { it.isNotEmpty() && it != projection.canonicalChannelId }
+        val peerName = peerHandle ?: peerTitle ?: return@forEach
+        resolved[ChannelId(projection.canonicalChannelId)] = peerName
+    }
+    return resolved
+}
+
+/**
+ * Builds the Tasks page "Channels & DMs" filter options (web `ChannelFilterChip`, `slock#17709`):
+ * regular/private/joint channels sorted alphabetically first (`#`), then the viewer's own DMs
+ * sorted alphabetically by peer (`@peer`), plus any additional channel/DM ids carried by loaded
+ * [tasks] not yet in [directory].
+ */
+internal fun tasksQueryChannelFilterOptions(
+    directory: SharedConversationDirectoryState,
+    serverId: String?,
+    members: List<MemberProfile>,
+    dmPeerNamesByChannelId: Map<ChannelId, String>,
+    tasks: Sequence<TaskSummary>,
+): List<RaftFilterOption> {
+    val membersById = members.associateBy { it.id }
+    val seenIds = linkedSetOf<String>()
+    val channels = mutableListOf<RaftFilterOption>()
+    val dms = mutableListOf<RaftFilterOption>()
+
+    directory.projectionsByCanonicalId.values.forEach { projection ->
+        if (serverId != null && projection.serverId != serverId) return@forEach
+        when (projection.conversationKind) {
+            ConversationKind.Channel,
+            ConversationKind.Joint -> {
+                if (!projection.loungeAgentId.isNullOrBlank() || projection.archived) return@forEach
+                val cleanName =
+                    projection.title.trim().removePrefix("#").ifBlank { projection.canonicalChannelId }
+                if (seenIds.add(projection.canonicalChannelId)) {
+                    channels += RaftFilterOption(
+                        id = projection.canonicalChannelId,
+                        label = cleanName,
+                        icon = RaftLucideIconName.Hash,
+                    )
+                }
+            }
+            ConversationKind.DirectMessage -> {
+                val peerName = dmPeerNamesByChannelId[ChannelId(projection.canonicalChannelId)] ?: return@forEach
+                val peerKind =
+                    projection.peerIdentity?.kind
+                        ?: projection.peerIdentity?.memberId?.let { membersById[it]?.kind }
+                if (seenIds.add(projection.canonicalChannelId)) {
+                    dms += RaftFilterOption(
+                        id = projection.canonicalChannelId,
+                        label = dmPeerLabel(peerName),
+                        icon = if (peerKind == MemberKind.Agent) RaftLucideIconName.Bot else RaftLucideIconName.CircleUserRound,
+                    )
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    tasks.forEach { task ->
+        val id = task.channelId?.value?.takeIf { it.isNotBlank() } ?: return@forEach
+        if (!seenIds.add(id)) return@forEach
+        if (parseConversationKindOrNull(task.channelType) == ConversationKind.DirectMessage) {
+            val peer =
+                dmPeerNamesByChannelId[ChannelId(id)]
+                    ?: task.channelName?.trim()?.removePrefix("@")?.removePrefix("#")?.takeIf { it.isNotBlank() }
+                    ?: id
+            dms += RaftFilterOption(
+                id = id,
+                label = dmPeerLabel(peer),
+                icon = RaftLucideIconName.CircleUserRound,
+            )
+        } else {
+            val cleanName = task.channelName?.trim()?.removePrefix("#")?.takeIf { it.isNotBlank() } ?: id
+            channels += RaftFilterOption(
+                id = id,
+                label = cleanName,
+                icon = RaftLucideIconName.Hash,
+            )
+        }
+    }
+
+    channels.sortWith(compareBy<RaftFilterOption> { it.label.lowercase() }.thenBy { it.id })
+    dms.sortWith(compareBy<RaftFilterOption> { it.label.removePrefix("@").lowercase() }.thenBy { it.id })
+    return channels + dms
 }

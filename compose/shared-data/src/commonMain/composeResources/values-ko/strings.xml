@@ -340,6 +340,8 @@
     <string name="settings_archived_agents_view_workspace">워크스페이스 보기</string>
     <string name="settings_archived_agents_view_workspace_label">%1$s의 워크스페이스 보기</string>
     <string name="settings_keyboard_shortcuts_title">키보드 단축키</string>
+    <string name="settings_keyboard_shortcuts_none_changed">변경 없음</string>
+    <string name="settings_keyboard_shortcuts_customize">사용자 지정</string>
     <string name="settings_keyboard_shortcuts_group_global">전체</string>
     <string name="settings_keyboard_shortcuts_group_message_box">메시지 입력창</string>
     <string name="settings_keyboard_shortcuts_format_text_where">선택한 텍스트를 감싸거나 커서 위치에 삽입</string>
@@ -2501,7 +2503,7 @@
     <string name="tasks_chip_creator">만든 사람</string>
     <string name="tasks_chip_assignee">담당자</string>
     <string name="tasks_filter_creator">만든 사람별 필터</string>
-    <string name="tasks_filter_channel">채널별 필터</string>
+    <string name="tasks_filter_channel">채널 및 DM</string>
     <string name="tasks_filter_assignee">담당자별 필터</string>
     <string name="tasks_search_channels">채널 검색</string>
     <string name="tasks_search_creators">만든 사람 검색</string>

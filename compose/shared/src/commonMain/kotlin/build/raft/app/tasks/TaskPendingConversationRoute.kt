@@ -983,10 +983,15 @@ private fun TaskPendingConversationRoute(pageVisible: Boolean) {
                 raftScopedAgentStatusResolver(serverMembersStore, resolvedServerId)
             }
 
+        val pendingMembers = rememberTaskChannelMembers(serverMembersStore, resolvedServerId, liveTask.channelId)
+        val pendingDmPeerName =
+            remember(liveTask, resolvedServerId, directory, pendingMembers) {
+                resolveTaskDmPeerName(liveTask, resolvedServerId, directory, pendingMembers)
+            }
         TaskPendingConversationPage(
             task = liveTask,
             details = rememberTaskConversationDetails(liveTask, detailsRepository, resolvedServerId),
-            members = rememberTaskChannelMembers(serverMembersStore, resolvedServerId, liveTask.channelId),
+            members = pendingMembers,
             timeContext = timeContext,
             editable = edits != null && channelTasksState?.standIn != true,
             canWriteChannel = access.canWriteChannel,
@@ -997,6 +1002,7 @@ private fun TaskPendingConversationRoute(pageVisible: Boolean) {
             joined = access.joined,
             viewerUserId = session?.user?.id,
             agentStatusResolver = agentStatusResolver,
+            dmPeerName = pendingDmPeerName,
             draft = controller.draft(resolvedServerId, liveTask.id.value),
             onDraftChange = { controller.onDraftChange(resolvedServerId, liveTask.id.value, it) },
             onBack = { if (!controller.sending && !controller.handingOff) routerModule.closePage() },

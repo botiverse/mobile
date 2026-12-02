@@ -315,6 +315,8 @@ import build.raft.app.TaskOpenGate
 import build.raft.app.TaskOpenSurface
 import build.raft.app.TaskOpenSurfaceFlow
 import build.raft.app.TaskOpenSurfaceHost
+import build.raft.app.data.SharedConversationDirectoryState
+import build.raft.app.resolveTaskDmPeerName
 import build.raft.app.TaskOpenSurfaceIncomingNavigationEffect
 import build.raft.app.TaskOpenTarget
 import build.raft.app.TaskPageEditing
@@ -4251,12 +4253,28 @@ private fun SharedThreadRouteContentContent(
 
     @Composable
     fun ThreadTaskOpenSurfaceSection() {
+        val taskOpenDirectory by remember(conversationIdentityProvider, currentServerId) {
+            val provider = conversationIdentityProvider
+            val server = currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)
+            if (provider == null || server == null) {
+                MutableStateFlow(SharedConversationDirectoryState())
+            } else {
+                provider.observeServer(server)
+            }
+        }.collectAsState(SharedConversationDirectoryState())
         TaskOpenSurfaceHost(
             flow = taskOpenSurfaceFlow,
             detailsRepository = taskConversation.detailsRepository,
             membersStore = serverMembersStore,
             serverId = currentServerId,
             viewerUserId = currentSession?.user?.id,
+            dmPeerNameFor = { task ->
+                val members =
+                    currentServerId?.takeIf { it.isNotBlank() }?.let { server ->
+                        task.channelId?.let { serverMembersStore?.currentChannelMembers(ServerId(server), it) }
+                    }.orEmpty()
+                resolveTaskDmPeerName(task, currentServerId, taskOpenDirectory, members)
+            },
             // The conversation page's head writes: the same task channel store, gates and failure toasts.
             editing =
                 TaskPageEditing(

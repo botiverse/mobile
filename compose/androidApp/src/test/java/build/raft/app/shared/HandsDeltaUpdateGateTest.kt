@@ -1626,6 +1626,122 @@ class HandsDeltaUpdateGateTest {
         assertFalse(handsUpdateEventShouldRefresh("check_started"))
     }
 
+    @Test
+    fun detachedDeltaInstallSurvivesCallerCancellationWithoutAbortingInstall() = runTest {
+        val owner = HandsDeltaUpdateCallOwner()
+        val installStarted = CompletableDeferred<Unit>()
+        val releaseInstall = CompletableDeferred<Unit>()
+        val installFinished = CompletableDeferred<String>()
+        val detachedErrors = mutableListOf<Throwable>()
+
+        val callerJob =
+            launch {
+                runDetachedHandsDeltaInstall(
+                    installScope = backgroundScope,
+                    owner = owner,
+                    install = {
+                        installStarted.complete(Unit)
+                        releaseInstall.await()
+                        "installer_opened".also { installFinished.complete(it) }
+                    },
+                    onBusy = { "busy" },
+                    onDetachedError = { detachedErrors += it },
+                )
+            }
+
+        installStarted.await()
+        assertTrue(owner.isRunning())
+        // Simulates leaving compose_app_update (cancelling activity.lifecycleScope) mid-patch.
+        callerJob.cancelAndJoin()
+        assertTrue(owner.isRunning())
+
+        // The detached install still finishes cleanly and releases the owner lock.
+        releaseInstall.complete(Unit)
+        assertEquals("installer_opened", installFinished.await())
+        assertTrue(detachedErrors.isEmpty())
+        assertFalse(owner.isRunning())
+    }
+
+    @Test
+    fun detachedDeltaInstallReportsRealFailureOnceAfterCallerCancels() = runTest {
+        val owner = HandsDeltaUpdateCallOwner()
+        val installStarted = CompletableDeferred<Unit>()
+        val releaseFailure = CompletableDeferred<Unit>()
+        val detachedError = CompletableDeferred<Throwable>()
+        val errorCount = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val callerJob =
+            launch {
+                runDetachedHandsDeltaInstall(
+                    installScope = backgroundScope,
+                    owner = owner,
+                    install = {
+                        installStarted.complete(Unit)
+                        releaseFailure.await()
+                        throw IllegalStateException("patch_io_error")
+                    },
+                    onBusy = { "busy" },
+                    onDetachedError = {
+                        errorCount.incrementAndGet()
+                        detachedError.complete(it)
+                    },
+                )
+            }
+
+        installStarted.await()
+        callerJob.cancelAndJoin()
+        releaseFailure.complete(Unit)
+        assertEquals("patch_io_error", detachedError.await().message)
+        assertEquals(1, errorCount.get())
+        assertFalse(owner.isRunning())
+    }
+
+    @Test
+    fun detachedDeltaInstallPropagatesFailureToLiveCallerAndFallsBackWhenBusy() = runTest {
+        val owner = HandsDeltaUpdateCallOwner()
+        val detachedErrors = mutableListOf<Throwable>()
+        val caught =
+            runCatching {
+                runDetachedHandsDeltaInstall(
+                    installScope = backgroundScope,
+                    owner = owner,
+                    install = { throw IllegalStateException("network_down") },
+                    onBusy = { "busy" },
+                    onDetachedError = { detachedErrors += it },
+                )
+            }.exceptionOrNull()
+        assertEquals("network_down", caught?.message)
+        assertTrue(detachedErrors.isEmpty())
+        assertFalse(owner.isRunning())
+
+        val busyStarted = CompletableDeferred<Unit>()
+        val releaseBusy = CompletableDeferred<Unit>()
+        val first =
+            async {
+                runDetachedHandsDeltaInstall(
+                    installScope = backgroundScope,
+                    owner = owner,
+                    install = {
+                        busyStarted.complete(Unit)
+                        releaseBusy.await()
+                        "installed"
+                    },
+                    onBusy = { "busy" },
+                )
+            }
+        busyStarted.await()
+        val second =
+            runDetachedHandsDeltaInstall(
+                installScope = backgroundScope,
+                owner = owner,
+                install = { "should_not_run" },
+                onBusy = { "busy_snapshot" },
+            )
+        assertEquals("busy_snapshot", second)
+        releaseBusy.complete(Unit)
+        assertEquals("installed", first.await())
+    }
+
     private fun updateTarget(
         versionCode: Long?,
         buildId: String? = versionCode?.let { "build-$it" },

@@ -237,6 +237,87 @@ class ProcessRealtimeIngressCoordinatorTest {
         scope.cancel()
     }
 
+    @Test
+    fun shellControlActionsDoNotTriggerDroppedEventDiagnosticsWhileMalformedEnvelopesStillReportKeys() = runBlocking {
+        val auth = FakeAuthStore()
+        val registry =
+            RealtimeAuthorityRegistry(
+                KeyValueRealtimeAuthRevisionStore(InMemoryRaftKeyValueStore()),
+                processInstanceId = "process-ingress-test",
+            )
+        val provider = RealtimeAuthorityProvider(registry, auth, auth, { "env-test" })
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        provider.start(scope)
+        provider.registerScope("process-realtime-host", "process-owner")
+        auth.replace(session(), AuthSessionEvent.Authenticated(generation = 1))
+        val bus = FakeEventBus()
+        val diagnostics = mutableListOf<String>()
+        ProcessRealtimeIngressCoordinator(
+            events = RaftRealtimeEvents(bus),
+            authorityProvider = provider,
+            authorityFlow = provider.authorityFlow("process-realtime-host"),
+            domainOwner =
+                SharedRealtimeDomainEventOwner(
+                    cursorStore = RealtimeAppliedSeqCursorStore(InMemoryRaftKeyValueStore()),
+                    runIfCurrentGrant = provider::runIfCurrentGrant,
+                    runWithCurrentMessageGrant = provider::runWithCurrentMessageGrant,
+                ),
+            authStore = auth,
+            environmentStore = SharedApiEnvironmentStore(InMemoryRaftKeyValueStore()),
+            mapper = RealtimeEventMapper(),
+            nativeHost = FakeNativeHost(),
+            scope = scope,
+            diagnostics = diagnostics::add,
+        ).start()
+        yield()
+
+        // Host control actions published on the normal realtime topic (iOS/Android visibility & iOS auth refresh)
+        // are handled by shell listeners and must not log StrictProjection blank-envelope drops.
+        bus.post(
+            RaftRealtimeNotifyContract.EventName,
+            buildJsonObject {
+                put(RaftRealtimeNotifyContract.KeyAction, RaftRealtimeNotifyContract.ActionAppLifecycle)
+                put(RaftRealtimeNotifyContract.KeyLifecycleEvent, RaftRealtimeNotifyContract.LifecycleVisibleShow)
+                put(RaftRealtimeNotifyContract.KeyForegroundEpoch, 2L)
+                put(RaftRealtimeNotifyContract.KeyPageName, "compose_slock_app_shell")
+            },
+        )
+        bus.post(
+            RaftRealtimeNotifyContract.EventName,
+            buildJsonObject {
+                put(RaftRealtimeNotifyContract.KeyAction, RaftRealtimeNotifyContract.ActionAuthRefreshRequired)
+                put("reason", "connect_error")
+                put(RaftRealtimeNotifyContract.KeyServerId, "server-a")
+            },
+        )
+        yield()
+        assertEquals(emptyList(), diagnostics, "known host control actions must not report dropped realtime events")
+
+        // Unknown actions or genuinely malformed envelopes still fail visibly with top-level keys only.
+        bus.post(
+            RaftRealtimeNotifyContract.EventName,
+            buildJsonObject {
+                put(RaftRealtimeNotifyContract.KeyAction, "unknownControl")
+            },
+        )
+        bus.post(
+            RaftRealtimeNotifyContract.EventName,
+            buildJsonObject {
+                put(RaftRealtimeNotifyContract.KeyEventName, "message:new")
+                put(RaftRealtimeNotifyContract.KeyRawPayload, "   ")
+            },
+        )
+        yield()
+        assertEquals(
+            listOf(
+                "realtime_event_dropped eventName=blank reason=envelope_no_event_name keys=action",
+                "realtime_event_dropped eventName=message:new reason=envelope_no_payload keys=eventname,rawpayload",
+            ),
+            diagnostics,
+        )
+        scope.cancel()
+    }
+
     /**
      * Reconnect jitter (Tenny 10-27, web #11453), wired as the provider wires it: the roster refetch of a
      * presence transport RE-connect waits the client's 0–20 s delay, while the same socket's message

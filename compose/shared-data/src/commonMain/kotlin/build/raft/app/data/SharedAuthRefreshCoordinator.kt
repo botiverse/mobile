@@ -68,8 +68,13 @@ import kotlin.random.Random
                 val recentUnauthorized =
                     recentUnauthorizedByRefreshToken[refreshToken]
                         ?.takeIf { it.matches(current, clockMillis()) }
+                val recentTransient =
+                    recentTransientFailureByRefreshToken[refreshToken]
+                        ?.takeIf { it.matches(current, clockMillis(), sessionStore) }
                 if (recentUnauthorized != null) {
                     FlightSelection.Completed(recentUnauthorized.exchange)
+                } else if (recentTransient != null) {
+                    FlightSelection.CompletedTransient(recentTransient.exchange)
                 } else {
                     val existing = inFlightByRefreshToken[refreshToken]
                     if (existing != null) {
@@ -104,6 +109,14 @@ import kotlin.random.Random
                     criticalLogger(
                         "refresh_skip reason=recent_unauthorized_session_preserved " +
                             "caller=$safeCaller requestReason=$safeReason"
+                    )
+                    selection.exchange
+                }
+                is FlightSelection.CompletedTransient -> {
+                    logger(
+                        "refresh_skip reason=recent_transient_failure status=${selection.exchange.response.code} " +
+                            "caller=$safeCaller requestReason=$safeReason " +
+                            "ageMs=${(clockMillis() - selection.exchange.failedAtMillis).coerceAtLeast(0L)}"
                     )
                     selection.exchange
                 }
@@ -294,11 +307,19 @@ import kotlin.random.Random
             when (exchange) {
                 is RefreshExchange.Success -> {
                     recentUnauthorizedByRefreshToken.remove(exchange.originalSession.refreshToken)
+                    recentTransientFailureByRefreshToken.remove(exchange.originalSession.refreshToken)
                 }
                 is RefreshExchange.Failure -> {
                     if (exchange.response.code == 401) {
                         recentUnauthorizedByRefreshToken[exchange.originalSession.refreshToken] =
                             RecentUnauthorizedRefresh(exchange)
+                    } else if (exchange.response.code == 0) {
+                        // #proj-mobile:#507: a refresh that never reached the server (offline, timeout)
+                        // is shared with every caller for a short window. Without it each queued request
+                        // starts its own attempt as soon as the previous one fails: 7 refreshes in
+                        // 200 ms on 11-30 22:10, and a chain of 8 s timeouts at 23:29.
+                        recentTransientFailureByRefreshToken[exchange.originalSession.refreshToken] =
+                            RecentTransientRefreshFailure(exchange, sessionStore)
                     }
                 }
                 else -> Unit
@@ -544,11 +565,25 @@ import kotlin.random.Random
         )
     }
 
-    private companion object {
-        val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val coordinationMutex = Mutex()
-        val inFlightByRefreshToken = mutableMapOf<String, InFlightRefresh>()
-        val recentUnauthorizedByRefreshToken = mutableMapOf<String, RecentUnauthorizedRefresh>()
+    companion object {
+        private val coordinatorScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        private val coordinationMutex = Mutex()
+        private val inFlightByRefreshToken = mutableMapOf<String, InFlightRefresh>()
+        private val recentUnauthorizedByRefreshToken = mutableMapOf<String, RecentUnauthorizedRefresh>()
+        private val recentTransientFailureByRefreshToken = mutableMapOf<String, RecentTransientRefreshFailure>()
+
+        /**
+         * The platform says the network is back: a refresh that failed in transport a moment ago
+         * says nothing about now, so the next 401 refreshes at once instead of replaying it.
+         */
+        fun onNetworkAvailable() {
+            coordinatorScope.launch { forgetTransientFailures() }
+        }
+
+        /** [onNetworkAvailable]'s work, awaitable (tests). */
+        suspend fun forgetTransientFailures() {
+            coordinationMutex.withLock { recentTransientFailureByRefreshToken.clear() }
+        }
     }
 }
 
@@ -618,6 +653,7 @@ private sealed interface FlightSelection {
     data class Owner(val flight: InFlightRefresh) : FlightSelection
     data class Join(val flight: InFlightRefresh) : FlightSelection
     data class Completed(val exchange: RefreshExchange.Failure) : FlightSelection
+    data class CompletedTransient(val exchange: RefreshExchange.Failure) : FlightSelection
 }
 
 private sealed interface RefreshExchange {
@@ -647,6 +683,17 @@ private data class RecentUnauthorizedRefresh(
             nowMillis - exchange.failedAtMillis in 0..PRESERVED_UNAUTHORIZED_BACKOFF_MILLIS
 }
 
+private class RecentTransientRefreshFailure(
+    val exchange: RefreshExchange.Failure,
+    /** Only callers reading the same session holder share it (the app's one auth store in production). */
+    private val sessionStore: RaftAuthSessionStore,
+) {
+    fun matches(session: StoredAuthSession, nowMillis: Long, store: RaftAuthSessionStore): Boolean =
+        store === sessionStore &&
+            exchange.originalSession.sameTokensAs(session) &&
+            nowMillis - exchange.failedAtMillis in 0..AUTH_REFRESH_TRANSIENT_FAILURE_REUSE_MILLIS
+}
+
 private fun StoredAuthSession.isNewerThan(
     failedAccessToken: String?,
     failedRefreshToken: String?
@@ -658,6 +705,13 @@ private fun StoredAuthSession.sameTokensAs(other: StoredAuthSession): Boolean =
     accessToken == other.accessToken && refreshToken == other.refreshToken
 
 private const val PRESERVED_UNAUTHORIZED_BACKOFF_MILLIS = 30_000L
+
+/**
+ * #proj-mobile:#507: how long a refresh that failed in transport (status 0: offline, timeout) answers
+ * later callers with the same tokens instead of a new attempt. Short, so a recovered network is
+ * retried promptly; long enough to cover a queued burst.
+ */
+@RaftCoreInternalApi const val AUTH_REFRESH_TRANSIENT_FAILURE_REUSE_MILLIS = 5_000L
 // task #788: internal so the streaming-upload scheduler backstop can be
 // checked-derived from the authoritative refresh budget instead of a magic
 // number. Value unchanged.
