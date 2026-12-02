@@ -15,6 +15,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.unit.IntRect
+import build.raft.designsystem.components.RaftMessageItemToolbarDefaults
+import androidx.compose.ui.unit.Dp
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.State
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import build.raft.app.compat.json.JSONObject
@@ -82,6 +86,33 @@ class ThreadMessageHoverRowHeightUiTest {
             assertEquals(1, toolbar.forwards, "a click on Forward runs it")
         }
 
+    @Test
+    fun aContinuationRowsToolbarSitsWhollyAboveItUnlessThatIsPastTheTop() =
+        runRobolectricComposeUiTest {
+            // raft-ui 0.109.3 (raft-design #1552/#1553): a continuation row's toolbar sits wholly above
+            // the row (its bottom on the row's top edge), so it never covers the first line; with no
+            // room above (the first row shown) it rides the top edge, half above, like a full row's.
+            val toolbar = ToolbarState()
+            val roomAbove = mutableStateOf(48.dp)
+            showRow(toolbar, continuation = true, roomAbove = roomAbove)
+            val lifted = forwardTopBelowRowTop(roomAbove.value)
+            roomAbove.value = 24.dp
+            waitForIdle()
+            val straddling = forwardTopBelowRowTop(roomAbove.value)
+            val half = with(density) { (RaftMessageItemToolbarDefaults.Height / 2).toPx() }
+            assertEquals(half, straddling - lifted, 1f, "no room above: the toolbar drops by half its height")
+        }
+
+    /** Where the Forward button's top is while the mouse is over the row, from the message row's top (px). */
+    private fun ComposeUiTest.forwardTopBelowRowTop(roomAbove: Dp): Float {
+        onNodeWithTag(ROW).performMouseInput { moveTo(center) }
+        waitForIdle()
+        val top = onNodeWithContentDescription("Forward").fetchSemanticsNode().positionInRoot.y
+        onNodeWithTag(ROW).performMouseInput { exit() }
+        waitForIdle()
+        return top - with(density) { roomAbove.toPx() }
+    }
+
     private fun ComposeUiTest.assertRowKeepsItsHeightUnderTheMouse(toolbar: ToolbarState) {
         val rest = rowBounds()
         assertFalse(toolbar.shown, "no toolbar before the mouse comes")
@@ -103,7 +134,11 @@ class ThreadMessageHoverRowHeightUiTest {
         return IntRect(node.positionInRoot.round(), node.size)
     }
 
-    private fun ComposeUiTest.showRow(toolbar: ToolbarState, continuation: Boolean) {
+    private fun ComposeUiTest.showRow(
+        toolbar: ToolbarState,
+        continuation: Boolean,
+        roomAbove: State<Dp> = mutableStateOf(24.dp),
+    ) {
         // Compose string resources read the app context through the shared SQLDelight holder.
         build.raft.app.data.RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
         setContent {
@@ -114,7 +149,7 @@ class ThreadMessageHoverRowHeightUiTest {
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
                 RaftTheme(appearance = RaftAppearance.Light, pointerInput = RaftPointerInput.Fine) {
                     // Room above for the toolbar's upper half, as the list leaves it.
-                    Box(Modifier.fillMaxWidth().padding(top = 24.dp).testTag(ROW)) {
+                    Box(Modifier.fillMaxWidth().padding(top = roomAbove.value).testTag(ROW)) {
                         ThreadMessageCard(
                             message =
                                 RaftThreadMessageItem(

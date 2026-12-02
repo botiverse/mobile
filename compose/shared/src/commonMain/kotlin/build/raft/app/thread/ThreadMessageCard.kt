@@ -2402,6 +2402,7 @@ private fun ThreadMessageCardContent(
                         )
                     },
                     onShownChange = { hoverToolbarShown = it },
+                    continuation = !showAuthorChrome,
                     modifier =
                         Modifier
                             .align(Alignment.TopEnd)
