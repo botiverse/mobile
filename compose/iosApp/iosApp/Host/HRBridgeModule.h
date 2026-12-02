@@ -47,27 +47,52 @@ FOUNDATION_EXTERN void RaftIosDiagnosticsRecordUnhandledException(
 );
 /**
  * Active launch session's `raft-diagnostics.jsonl` file path on disk (does not touch the serial
- * diagnostics owner queue, so tests can verify synchronous durability without draining it).
+ * diagnostics owner queue).
  */
 FOUNDATION_EXTERN NSString *RaftIosDiagnosticsActiveLogPath(void);
 /**
- * Test seam for synchronous critical diagnostics: writes `message` synchronously via the same
- * owner-queue flush path as `RaftIosDiagnosticsRecordCriticalSynchronously` /
- * `RaftIosDiagnosticsRecordUnhandledException` with an explicit wait budget in milliseconds
- * (<= 0 uses the production default of 2000 ms). Returns YES if the record finished writing and
- * `synchronizeFile` before returning, NO if rejected, write failed, or the wait budget expired.
+ * Wait seam invoked by synchronous critical diagnostics writes after enqueuing onto the serial
+ * owner queue. Production leaves it unset and waits via `dispatch_semaphore_wait` with
+ * `timeoutMillis`. Tests can observe `timeoutMillis`, inspect `completion`, release a queue
+ * blocker, or deterministically simulate a timeout without sleeping on wall-clock time.
  */
-FOUNDATION_EXTERN BOOL RaftIosDiagnosticsRecordCriticalSynchronouslyWithTimeoutForTesting(
-    NSString *tag,
-    NSString *message,
-    int64_t timeoutMillis
-);
+typedef BOOL (^RaftIosDiagnosticsSyncWaitHandler)(dispatch_semaphore_t completion, int64_t timeoutMillis);
 /**
- * Test seam: dispatches `block` asynchronously onto the serial diagnostics owner queue so tests
- * can verify re-entrant synchronous writes and bounded timeout behavior when the owner queue is
- * blocked.
+ * Isolated diagnostics owner queue, admission state, counters, and log path for deterministic unit
+ * testing (`#proj-mobile:#517`). Exercises the exact same admission, serialization, re-entrancy,
+ * disk append, and `synchronizeFile` paths as production `RaftIosDiagnosticsRecord*` without
+ * sharing the live host app's serial owner queue, backlog, or log directory.
  */
-FOUNDATION_EXTERN void RaftIosDiagnosticsDispatchOnOwnerQueueForTesting(dispatch_block_t block);
+@interface RaftIosDiagnosticsTestRuntime : NSObject
+
+@property (nonatomic, copy, readonly) NSString *activeLogPath;
+@property (atomic, copy, nullable) RaftIosDiagnosticsSyncWaitHandler syncWaitHandler;
+@property (nonatomic, readonly) NSUInteger outstandingCount;
+@property (nonatomic, readonly) uint64_t acceptedCriticalCount;
+@property (nonatomic, readonly) uint64_t droppedOrdinaryCount;
+@property (nonatomic, readonly) uint64_t droppedCriticalCount;
+
+- (instancetype)init NS_UNAVAILABLE;
+- (instancetype)initWithLogDirectoryPath:(NSString *)directoryPath
+                ordinaryOutstandingLimit:(NSUInteger)ordinaryOutstandingLimit
+                        outstandingLimit:(NSUInteger)outstandingLimit;
+
+- (uint64_t)recordWithLevel:(NSString *)level
+                        tag:(NSString *)tag
+                    message:(NSString *)message
+              forceCritical:(BOOL)forceCritical;
+- (BOOL)recordCriticalSynchronouslyWithTag:(NSString *)tag
+                                   message:(NSString *)message
+                             timeoutMillis:(int64_t)timeoutMillis;
+- (BOOL)recordUnhandledExceptionWithPage:(NSString *)pageName
+                                    mode:(NSInteger)mode
+                                  reason:(NSString *)reason
+                                   stack:(NSString *)stack
+                           timeoutMillis:(int64_t)timeoutMillis;
+- (void)dispatchOnOwnerQueue:(dispatch_block_t)block;
+- (void)drainOwnerQueue;
+
+@end
 FOUNDATION_EXTERN void RaftIosInstallHandsReporting(void);
 /// Hands' deferred launch work (pending crash uploads + device ping); called by
 /// RaftIosHandsLaunchUploads only once every signed-in server answered privacy mode off.
