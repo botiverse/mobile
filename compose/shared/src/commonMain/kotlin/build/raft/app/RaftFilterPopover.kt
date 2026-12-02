@@ -55,7 +55,8 @@ private const val RaftFilterPopoverVerticalOffsetValue = 8f
 internal data class RaftFilterOption(
     val id: String,
     val label: String,
-    val icon: RaftLucideIconName? = null
+    val icon: RaftLucideIconName? = null,
+    val group: String? = null,
 )
 
 /**
@@ -332,7 +333,7 @@ internal fun RaftFilterPicker(
     showClear: Boolean = multiSelect,
     status: String? = null
 ) {
-    val comboboxOptions = remember(options) { options.map { RaftComboboxOption(it.id, it.label) } }
+    val comboboxOptions = remember(options) { options.map { RaftComboboxOption(it.id, it.label, group = it.group) } }
     val leading = rememberRaftFilterOptionLeading(options)
     val emptyFor = raftFilterEmptyText(status)
     val clearLabel = stringResource(Res.string.common_clear)
@@ -396,7 +397,7 @@ internal fun RaftFilterComboboxPopover(
     showClear: Boolean = multiSelect,
     status: String? = null
 ) {
-    val comboboxOptions = remember(options) { options.map { RaftComboboxOption(it.id, it.label) } }
+    val comboboxOptions = remember(options) { options.map { RaftComboboxOption(it.id, it.label, group = it.group) } }
     val leading = rememberRaftFilterOptionLeading(options)
     val emptyFor = raftFilterEmptyText(status)
     val clearLabel = stringResource(Res.string.common_clear)

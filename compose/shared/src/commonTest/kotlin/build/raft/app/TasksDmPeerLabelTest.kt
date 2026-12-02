@@ -250,16 +250,19 @@ class TasksDmPeerLabelTest {
                 members = members,
                 dmPeerNamesByChannelId = peerNames,
                 tasks = sequenceOf(unloadedDmTask, blankNameDmTask),
+                channelsGroupLabel = "Channels",
+                dmsGroupLabel = "Direct messages",
             )
-        // Channels first alphabetically (excluding lounge, archived, and other servers), then DMs alphabetically by peer.
+        // Channels first alphabetically under "Channels" (excluding lounge, archived, and other servers),
+        // then DMs alphabetically by peer under "Direct messages" (slock#17823).
         assertEquals(
             listOf(
-                RaftFilterOption(id = "ch-design", label = "design", icon = RaftLucideIconName.Hash),
-                RaftFilterOption(id = "ch-general", label = "general", icon = RaftLucideIconName.Hash),
-                RaftFilterOption(id = "dm-blank", label = "@dm-blank", icon = RaftLucideIconName.CircleUserRound),
-                RaftFilterOption(id = "dm-human", label = "@martin", icon = RaftLucideIconName.CircleUserRound),
-                RaftFilterOption(id = "dm-agent", label = "@Reef", icon = RaftLucideIconName.Bot),
-                RaftFilterOption(id = "dm-unloaded", label = "@scout", icon = RaftLucideIconName.CircleUserRound),
+                RaftFilterOption(id = "ch-design", label = "design", icon = RaftLucideIconName.Hash, group = "Channels"),
+                RaftFilterOption(id = "ch-general", label = "general", icon = RaftLucideIconName.Hash, group = "Channels"),
+                RaftFilterOption(id = "dm-blank", label = "@dm-blank", icon = RaftLucideIconName.CircleUserRound, group = "Direct messages"),
+                RaftFilterOption(id = "dm-human", label = "@martin", icon = RaftLucideIconName.CircleUserRound, group = "Direct messages"),
+                RaftFilterOption(id = "dm-agent", label = "@Reef", icon = RaftLucideIconName.Bot, group = "Direct messages"),
+                RaftFilterOption(id = "dm-unloaded", label = "@scout", icon = RaftLucideIconName.CircleUserRound, group = "Direct messages"),
             ),
             options,
         )
