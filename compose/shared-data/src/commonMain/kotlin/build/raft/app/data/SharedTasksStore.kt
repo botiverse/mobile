@@ -1131,7 +1131,7 @@ sealed interface TasksPresentationIntent {
         freshnessObservers.values.any { it.visible }
 
     private fun silentPull() {
-        val serverId = activeFreshnessServerId() ?: useCase.currentServerId()?.value
+        val serverId = activeFreshnessServerId()
         if (freshnessGate.tryStartSilentPull(serverId)) {
             startFreshnessCatchUp()
         }
