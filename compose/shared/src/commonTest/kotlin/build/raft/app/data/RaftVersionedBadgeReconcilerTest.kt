@@ -568,5 +568,12 @@ class RaftVersionedBadgeReconcilerTest {
         assertEquals(1, diag.readSeqBehindServers)
         assertEquals(1, diag.holdsReleasedBySnapshot)
         assertEquals(1, diag.readSeqHeadersSeen)
+
+        val wire = diag.withReconcilingSnapshot(applied.snapshot, activeServerId = "s1")
+        assertEquals(6L, wire.snapshotReadSeqMax)
+        assertEquals(true, wire.activeInSnapshot)
+        assertEquals(false, diag.withReconcilingSnapshot(applied.snapshot, activeServerId = "other").activeInSnapshot)
+        assertNull(diag.withReconcilingSnapshot(applied.snapshot, activeServerId = null).activeInSnapshot)
+        assertNull(diag.withReconcilingSnapshot(null, activeServerId = "s1").snapshotReadSeqMax)
     }
 }

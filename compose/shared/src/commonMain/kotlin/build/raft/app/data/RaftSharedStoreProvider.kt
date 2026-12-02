@@ -1832,6 +1832,9 @@ internal class RaftSharedStoreProvider private constructor(
                             pre = settlement.preSnapshot,
                             activeServerId = activeServerId,
                             holdsReleasedBySnapshot = settlement.holdsReleasedBySnapshot,
+                        ).withReconcilingSnapshot(
+                            snapshot = settlement.snapshot,
+                            activeServerId = activeServerId,
                         )
                     RaftBadgeTelemetry.onForegroundSyncCompleted(
                         serverId = activeServerId,

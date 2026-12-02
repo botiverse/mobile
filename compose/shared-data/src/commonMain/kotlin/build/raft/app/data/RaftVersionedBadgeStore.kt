@@ -205,7 +205,27 @@ data class VersionedBadgeDiagnosticsSnapshot(
     val readSeqHeadersSeen: Int = 0,
     /** Holds the reconciling full snapshot released; `null` when no snapshot applied (e.g. transient failure). */
     val holdsReleasedBySnapshot: Int? = null,
+    /** Highest `byServer[].readSeq` on the wire of the reconciling snapshot; `null` when no snapshot applied. */
+    val snapshotReadSeqMax: Long? = null,
+    /** Whether the active server appears in the reconciling snapshot's `byServer`; `null` when unknown. */
+    val activeInSnapshot: Boolean? = null,
 ) {
+    /**
+     * Records what the reconciling snapshot carried on the wire, independent of how the store merged it:
+     * [snapshotReadSeqMax] across its `byServer` terms and whether [activeServerId] is one of them.
+     */
+    fun withReconcilingSnapshot(
+        snapshot: RaftVersionedBadgeSnapshot?,
+        activeServerId: String?,
+    ): VersionedBadgeDiagnosticsSnapshot {
+        if (snapshot == null) return this
+        val active = activeServerId?.trim()?.takeIf { it.isNotEmpty() }
+        return copy(
+            snapshotReadSeqMax = snapshot.byServer.maxOfOrNull { it.readSeq }?.coerceAtLeast(0L) ?: 0L,
+            activeInSnapshot = active?.let { id -> snapshot.byServer.any { it.serverId.trim() == id } },
+        )
+    }
+
     /**
      * Replaces [heldServers], [readSeqBehindServers], [localReadSeq], and [snapshotReadSeq] with the values
      * captured before the reconciling snapshot applied ([pre]) for [activeServerId], and records

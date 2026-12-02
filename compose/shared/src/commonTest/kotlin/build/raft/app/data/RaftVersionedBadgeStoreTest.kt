@@ -912,6 +912,31 @@ class RaftVersionedBadgeStoreTest {
         assertEquals(2, overlaid.holdsReleasedBySnapshot)
         assertEquals(0L, post.withPreSnapshot(pre, activeServerId = "missing", holdsReleasedBySnapshot = 0).localReadSeq)
         assertNull(post.holdsReleasedBySnapshot)
+        assertNull(post.snapshotReadSeqMax)
+        assertNull(post.activeInSnapshot)
+    }
+
+    @Test
+    fun reconcilingSnapshotReportsWireReadSeqMaxAndActiveMembership() {
+        val engine = newEngine(nowProvider = { 100_000L })
+        val diag = engine.diagnosticsSnapshot("s1", nowMs = 100_000L)
+        val snapshot =
+            RaftVersionedBadgeSnapshot(
+                computedAt = 1_000L,
+                total = 1,
+                byServer =
+                    listOf(
+                        RaftServerBadgeTerm("s2", count = 1, readSeq = 17L),
+                        RaftServerBadgeTerm("s3", count = 0, readSeq = 0L),
+                    ),
+            )
+        val absent = diag.withReconcilingSnapshot(snapshot, activeServerId = " s1 ")
+        assertEquals(17L, absent.snapshotReadSeqMax)
+        assertEquals(false, absent.activeInSnapshot)
+        assertEquals(true, diag.withReconcilingSnapshot(snapshot, activeServerId = "s3").activeInSnapshot)
+        val empty = diag.withReconcilingSnapshot(snapshot.copy(total = 0, byServer = emptyList()), activeServerId = "s1")
+        assertEquals(0L, empty.snapshotReadSeqMax)
+        assertEquals(false, empty.activeInSnapshot)
     }
 
     @Test

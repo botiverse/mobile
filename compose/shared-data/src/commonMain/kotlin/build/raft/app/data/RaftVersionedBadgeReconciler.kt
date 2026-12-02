@@ -207,6 +207,8 @@ sealed interface VersionedBadgeReconcileSettlement {
         val preSnapshot: VersionedBadgePreSnapshotDiagnostics? = null,
         /** Holds this snapshot released (`holds_released_by_snapshot`). */
         val holdsReleasedBySnapshot: Int = 0,
+        /** The snapshot as received (`snapshot_read_seq_max` / `active_in_snapshot`). */
+        val snapshot: RaftVersionedBadgeSnapshot? = null,
     ) : VersionedBadgeReconcileSettlement
 
     /** Server returned 404/405/501 — fall back to legacy Activity badge reconciliation for this session. */
@@ -530,6 +532,7 @@ sealed interface VersionedBadgeReconcileSettlement {
                             appliedComputedAtBefore = appliedComputedAtBefore,
                             preSnapshot = applied.preSnapshot,
                             holdsReleasedBySnapshot = applied.holdsReleased,
+                            snapshot = result.snapshot,
                         )
                     }
                     VersionedBadgeFetchResult.Unsupported -> {
