@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -1990,8 +1991,13 @@ internal fun ActivityExcerptBesideMarks(
                 lineHeight.roundToPx(),
                 if (resolvedStyle.lineHeight.isSp) resolvedStyle.lineHeight.roundToPx() else 0,
             )
-        var marksPlaceables = subcompose("marks", marks).map { it.measure(Constraints()) }
+        var marksPlaceables: List<Placeable>? = null
         if (marksWithStatusPixel != null) {
+            // The words' marks are measured in a copy no one reads (never placed, no semantics); the
+            // marks drawn are the words' or the pixel's, composed below.
+            val wordMarksWidth =
+                subcompose("marks-measure") { Box(Modifier.clearAndSetSemantics {}) { marks() } }
+                    .sumOf { it.measure(Constraints()).width }
             val prefix = text.subSequence(0, prefixLength.coerceIn(0, text.length))
             val prefixWidth =
                 if (prefix.isEmpty()) {
@@ -2008,7 +2014,7 @@ internal fun ActivityExcerptBesideMarks(
             val need =
                 activityStatusWordsNeed(
                     lineGap = gap,
-                    marksWidth = marksPlaceables.sumOf { it.width },
+                    marksWidth = wordMarksWidth,
                     prefixWidth = prefixWidth,
                     messageFontSize = if (resolvedStyle.fontSize.isSp) resolvedStyle.fontSize.toPx() else 0f,
                     minRoom = ActivityStatusMessageMinRoom.roundToPx(),
@@ -2017,7 +2023,8 @@ internal fun ActivityExcerptBesideMarks(
                 marksPlaceables = subcompose("marks-pixel", marksWithStatusPixel).map { it.measure(Constraints()) }
             }
         }
-        val marksWidth = marksPlaceables.sumOf { it.width }
+        val shownMarks = marksPlaceables ?: subcompose("marks", marks).map { it.measure(Constraints()) }
+        val marksWidth = shownMarks.sumOf { it.width }
         val plan =
             planActivityExcerptLayout(
                 measurer = measurer,
@@ -2087,7 +2094,7 @@ internal fun ActivityExcerptBesideMarks(
                 placeable.place(x, y)
             }
             var xFromEnd = width
-            marksPlaceables.forEach { marksPlaceable ->
+            shownMarks.forEach { marksPlaceable ->
                 xFromEnd -= marksPlaceable.width
                 marksPlaceable.placeRelative(xFromEnd, (slotHeight - marksPlaceable.height) / 2)
             }
