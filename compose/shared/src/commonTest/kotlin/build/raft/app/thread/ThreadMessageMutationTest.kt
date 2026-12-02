@@ -505,6 +505,35 @@ class ThreadMessageMutationTest {
     }
 
     @Test
+    fun receiptsShowTheServersAgentCountAsIsAndNothingForZero() = runTest {
+        // Kirby / web: N is the server's readBefore.agents, never computed here; 0 → no receipt.
+        val h = Harness(this, createdMillis + 1_000)
+        h.host.startEdit(own())
+        advanceUntilIdle()
+        h.api.edits += MessageEditResult.Saved(2L, "t2", readByAgents = 0)
+        h.host.submitEdit("hello, changed")
+        advanceUntilIdle()
+        h.host.startEdit(own(id = "m2"))
+        advanceUntilIdle()
+        h.api.edits += MessageEditResult.Saved(2L, "t2", readByAgents = 3)
+        h.host.submitEdit("hello, again")
+        advanceUntilIdle()
+        h.api.delete = MessageDeleteResult.Deleted("2026-12-02T08:01:00.000Z", "author", 0)
+        h.host.requestDelete(own(id = "m3"), canPost = true)
+        h.host.confirmDelete()
+        advanceUntilIdle()
+        h.api.delete = MessageDeleteResult.Deleted("2026-12-02T08:01:00.000Z", "author", 5)
+        h.host.requestDelete(own(id = "m4"), canPost = true)
+        h.host.confirmDelete()
+        advanceUntilIdle()
+        assertEquals(
+            listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.EditReceipt(3), ThreadMessageMutationToast.DeleteReceipt(5)),
+            h.toasts,
+        )
+        assertEquals(4, h.applied.size)
+    }
+
+    @Test
     fun deleteAfterTheWindowSaysSoAndAFailureKeepsTheDialog() = runTest {
         val late = Harness(this, untilMillis + 1)
         late.host.requestDelete(own(), canPost = true)
