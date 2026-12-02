@@ -688,7 +688,7 @@ class SharedActivityStoreWebAlignTest {
         // Contended pull emits mutex_holder_trigger and mutex_holder_bg as top-level string attributes and in outcomeDetail.
         val contendedOutcome =
             RaftSyncPullOutcome(
-                result = RaftSyncPullResult.Synced(pages = 1, changes = 0, firstSync = false, truncated = false),
+                result = RaftSyncPullResult.Synced(pages = 1, changes = 0, firstSync = false, resetReason = null, truncated = false),
                 timing =
                     RaftSyncPullTiming(
                         mutexWaitMillis = 2_400L,
@@ -716,7 +716,7 @@ class SharedActivityStoreWebAlignTest {
         // Uncontended pull (mutexWaitMillis == 0) omits both mutex_holder_trigger and mutex_holder_bg.
         val uncontendedOutcome =
             RaftSyncPullOutcome(
-                result = RaftSyncPullResult.Synced(pages = 1, changes = 0, firstSync = false, truncated = false),
+                result = RaftSyncPullResult.Synced(pages = 1, changes = 0, firstSync = false, resetReason = null, truncated = false),
                 timing =
                     RaftSyncPullTiming(
                         mutexWaitMillis = 0L,
@@ -767,7 +767,7 @@ class SharedActivityStoreWebAlignTest {
                 durationMillis = 400L,
                 outcome =
                     RaftSyncPullOutcome(
-                        result = RaftSyncPullResult.Synced(pages = 1, changes = 0, firstSync = false, truncated = false),
+                        result = RaftSyncPullResult.Synced(pages = 1, changes = 0, firstSync = false, resetReason = null, truncated = false),
                         timing =
                             RaftSyncPullTiming(
                                 mutexWaitMillis = 300L,
