@@ -509,6 +509,8 @@ internal class RaftSharedStoreProvider private constructor(
     val authRuntimeCapabilityStore: SharedAuthRuntimeCapabilityStore,
     override val networkClient: RaftNetworkClient,
     private val networkReachabilityGates: RaftHostReachabilityGates,
+    /** The app's shared request scheduler: capped for a moment after a reconnect (#proj-mobile:#504). */
+    private val networkRequestScheduler: RaftRequestScheduler,
     private val scopedNetworkClientFactory: (RaftAuthSessionStore) -> RaftNetworkClient,
     private val ownerScopedNetworkClientFactory: (RaftAuthSessionStore, String) -> RaftNetworkClient,
     override val serverFeatureFlags: SharedServerFeatureFlags,
@@ -1311,12 +1313,15 @@ internal class RaftSharedStoreProvider private constructor(
             realtimeDomainEventOwner.noteTransportEpoch(grant, transportEpoch)
             // A new socket has no agent activity subscriptions: ask for the open screens' agents again.
             agentActivitySubscriptions.onConnected(grant.serverId)
+            val afterDrop = RaftRealtimeConnectionCauses.connectedAfterDrop(grant.serverId)
+            // #proj-mobile:#504: a reconnect after a drop sets off every page's catch-up at once.
+            if (afterDrop) networkRequestScheduler.limitBackgroundFor()
             // #198: the socket is back (servers without `rooms:joined` send nothing later); pages of
             // this server re-check what they show. Its `rooms:joined` carries the same epoch: one catch-up.
             RaftFreshnessSignal.onReconnected(
                 grant.serverId,
                 transportEpoch,
-                afterDrop = RaftRealtimeConnectionCauses.connectedAfterDrop(grant.serverId),
+                afterDrop = afterDrop,
             )
         }
         var rebaselineResult: ProcessPresenceTransportRebaselineResult? = null
@@ -3023,6 +3028,9 @@ internal class RaftSharedStoreProvider private constructor(
             networkReachabilityGates.onNetworkAvailable()
             // #proj-mobile:#507: a refresh that failed offline is not replayed once the network is back.
             SharedAuthRefreshCoordinator.onNetworkAvailable()
+            // #proj-mobile:#504: every page re-checks at once now; keep Background reads from
+            // crowding out the ones that gate what shows.
+            networkRequestScheduler.limitBackgroundFor()
             // #198: reads that failed while offline may succeed now; pages re-check what they show.
             RaftFreshnessSignal.onNetworkRestored()
             threadSendScope.launch {
@@ -5520,6 +5528,7 @@ internal class RaftSharedStoreProvider private constructor(
                 authRuntimeCapabilityStore = SharedAuthRuntimeCapabilityStore(),
                 networkClient = networkClient,
                 networkReachabilityGates = networkReachabilityGates,
+                networkRequestScheduler = networkRequestScheduler,
                 scopedNetworkClientFactory = scopedNetworkClientFactory,
                 ownerScopedNetworkClientFactory = ownerScopedNetworkClientFactory,
                 serverFeatureFlags = serverFeatureFlags,
