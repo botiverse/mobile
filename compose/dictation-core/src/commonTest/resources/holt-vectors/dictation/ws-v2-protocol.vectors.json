@@ -1,0 +1,746 @@
+{
+  "schemaVersion": 1,
+  "suite": "ws-v2-protocol",
+  "description": "Language-agnostic test vectors for Holt Live Voice Dictation WebSocket v2 control/transcript frames, error classification, fallbackUrl switching, and pre-ready Opus 4003/protocol_error PCM16 fallback.",
+  "constants": {
+    "protocolVersion": 2,
+    "wsCloseProtocolError": 4003,
+    "opusUnsupportedOriginTtlMs": 600000,
+    "sessionIdPattern": "^[A-Za-z0-9_-]{16,32}$",
+    "traceIdPattern": "^[0-9a-fA-F]{32}$",
+    "v2ServerErrorCodes": [
+      "invalid_permit",
+      "session_limit_reached",
+      "quota_exceeded",
+      "busy",
+      "unavailable",
+      "protocol_error"
+    ],
+    "recoverableWsErrorsForHttpFallback": [
+      "connection_lost",
+      "unavailable",
+      "timeout"
+    ]
+  },
+  "clientStartFrameCases": [
+    {
+      "id": "v2-tap-pcm16-omits-codec",
+      "why": "PCM16 is the default codec on v2 start frames so the client omits the optional codec field.",
+      "input": {
+        "isV2": true,
+        "sampleRate": 16000,
+        "codec": "pcm16",
+        "mode": "tap"
+      },
+      "expectedFrame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "mode": "tap"
+      },
+      "expectedServerParsed": {
+        "kind": "start",
+        "sampleRate": 16000,
+        "mode": "tap",
+        "codec": "pcm16"
+      }
+    },
+    {
+      "id": "v2-hold-opus-16k",
+      "why": "Opus hold-to-talk start frame includes codec='opus' and mode='hold'.",
+      "input": {
+        "isV2": true,
+        "sampleRate": 16000,
+        "codec": "opus",
+        "mode": "hold"
+      },
+      "expectedFrame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "mode": "hold",
+        "codec": "opus"
+      },
+      "expectedServerParsed": {
+        "kind": "start",
+        "sampleRate": 16000,
+        "mode": "hold",
+        "codec": "opus"
+      }
+    },
+    {
+      "id": "v2-tap-opus-48k",
+      "why": "Clients whose native Opus encoder requires 48 kHz send sample_rate=48000 with codec='opus'.",
+      "input": {
+        "isV2": true,
+        "sampleRate": 48000,
+        "codec": "opus",
+        "mode": "tap"
+      },
+      "expectedFrame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 48000,
+        "mode": "tap",
+        "codec": "opus"
+      },
+      "expectedServerParsed": {
+        "kind": "start",
+        "sampleRate": 48000,
+        "mode": "tap",
+        "codec": "opus"
+      }
+    },
+    {
+      "id": "v2-omitted-mode-defaults-to-tap",
+      "why": "When gesture mode is omitted on the client builder, v2 start defaults mode to 'tap'.",
+      "input": {
+        "isV2": true,
+        "sampleRate": 16000,
+        "codec": "pcm16",
+        "mode": null
+      },
+      "expectedFrame": {
+        "deck": "start",
+        "v": 2,
+        "sample_rate": 16000,
+        "mode": "tap"
+      },
+      "expectedServerParsed": {
+        "kind": "start",
+        "sampleRate": 16000,
+        "mode": "tap",
+        "codec": "pcm16"
+      }
+    }
+  ],
+  "clientFrameServerParseCases": [
+    {
+      "id": "v2-start-minimal-defaults",
+      "why": "Minimal v2 start frame without mode or codec defaults to tap + pcm16.",
+      "raw": "{\"deck\":\"start\",\"v\":2,\"sample_rate\":16000}",
+      "expected": {
+        "kind": "start",
+        "sampleRate": 16000,
+        "mode": "tap",
+        "codec": "pcm16"
+      }
+    },
+    {
+      "id": "v2-start-explicit-pcm16",
+      "why": "Explicit codec='pcm16' is accepted by the v2 server parser.",
+      "raw": "{\"deck\":\"start\",\"v\":2,\"sample_rate\":16000,\"mode\":\"hold\",\"codec\":\"pcm16\"}",
+      "expected": {
+        "kind": "start",
+        "sampleRate": 16000,
+        "mode": "hold",
+        "codec": "pcm16"
+      }
+    },
+    {
+      "id": "v2-stop-exact",
+      "why": "Exact { deck: 'stop' } ends the v2 audio stream cleanly.",
+      "raw": "{\"deck\":\"stop\"}",
+      "expected": {
+        "kind": "stop"
+      }
+    },
+    {
+      "id": "v2-stop-extra-field-rejected",
+      "why": "Extra fields on v2 stop violate the strict closed set and trigger 4003 protocol_error.",
+      "raw": "{\"deck\":\"stop\",\"extra\":true}",
+      "expected": null
+    },
+    {
+      "id": "v2-start-v1-rejected",
+      "why": "v:1 start frame is rejected on a v2 stream.",
+      "raw": "{\"deck\":\"start\",\"v\":1,\"sample_rate\":16000}",
+      "expected": null
+    },
+    {
+      "id": "v2-start-extra-language-field-rejected",
+      "why": "v2 start forbids client-supplied language/context/refine overrides (they live in the signed permit).",
+      "raw": "{\"deck\":\"start\",\"v\":2,\"sample_rate\":16000,\"language\":\"en\"}",
+      "expected": null
+    },
+    {
+      "id": "v2-start-invalid-mode-rejected",
+      "why": "Unknown gesture mode is rejected.",
+      "raw": "{\"deck\":\"start\",\"v\":2,\"sample_rate\":16000,\"mode\":\"push\"}",
+      "expected": null
+    },
+    {
+      "id": "v2-start-invalid-codec-rejected",
+      "why": "Unknown audio codec is rejected.",
+      "raw": "{\"deck\":\"start\",\"v\":2,\"sample_rate\":16000,\"codec\":\"aac\"}",
+      "expected": null
+    },
+    {
+      "id": "v2-start-opus-non-rfc6716-rate-rejected",
+      "why": "44100 Hz is valid for PCM16 but is NOT a valid RFC 6716 Opus sample rate.",
+      "raw": "{\"deck\":\"start\",\"v\":2,\"sample_rate\":44100,\"codec\":\"opus\"}",
+      "expected": null
+    },
+    {
+      "id": "v2-start-pcm16-44100-accepted",
+      "why": "44100 Hz integer sample rate is within [8000, 48000] and valid for PCM16.",
+      "raw": "{\"deck\":\"start\",\"v\":2,\"sample_rate\":44100,\"codec\":\"pcm16\"}",
+      "expected": {
+        "kind": "start",
+        "sampleRate": 44100,
+        "mode": "tap",
+        "codec": "pcm16"
+      }
+    },
+    {
+      "id": "v2-start-rate-below-min-rejected",
+      "why": "Sample rate below 8000 Hz is rejected.",
+      "raw": "{\"deck\":\"start\",\"v\":2,\"sample_rate\":7999}",
+      "expected": null
+    },
+    {
+      "id": "v2-start-rate-above-max-rejected",
+      "why": "Sample rate above 48000 Hz is rejected.",
+      "raw": "{\"deck\":\"start\",\"v\":2,\"sample_rate\":48001}",
+      "expected": null
+    },
+    {
+      "id": "v2-start-float-rate-rejected",
+      "why": "Non-integer sample_rate is rejected.",
+      "raw": "{\"deck\":\"start\",\"v\":2,\"sample_rate\":16000.5}",
+      "expected": null
+    },
+    {
+      "id": "v2-legacy-finish-rejected",
+      "why": "Legacy v1 { deck: 'finish' } is rejected on a v2 stream.",
+      "raw": "{\"deck\":\"finish\"}",
+      "expected": null
+    },
+    {
+      "id": "v2-legacy-permit-renewal-rejected",
+      "why": "Legacy v1 { deck: 'permit' } renewal is rejected on a v2 stream.",
+      "raw": "{\"deck\":\"permit\",\"permit\":\"hv1.token\"}",
+      "expected": null
+    },
+    {
+      "id": "v2-malformed-json-rejected",
+      "why": "Invalid JSON returns null.",
+      "raw": "{not-json",
+      "expected": null
+    }
+  ],
+  "serverFrameParseCases": [
+    {
+      "id": "ready-with-valid-meta-normalizes-trace-id",
+      "why": "ready frame extracts valid session_id and normalizes 32-hex trace_id to lowercase.",
+      "isV2": true,
+      "raw": "{\"deck\":\"ready\",\"session_id\":\"ready_jti_123456789012\",\"trace_id\":\"0123456789ABCDEF0123456789ABCDEF\"}",
+      "expected": {
+        "kind": "ready",
+        "sessionId": "ready_jti_123456789012",
+        "traceId": "0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "id": "ready-minimal",
+      "why": "ready frame without session_id or trace_id is still valid.",
+      "isV2": true,
+      "raw": "{\"deck\":\"ready\"}",
+      "expected": {
+        "kind": "ready"
+      }
+    },
+    {
+      "id": "ready-drops-invalid-session-and-trace-ids",
+      "why": "Malformed session_id (<16 chars) or non-32-hex trace_id are silently dropped without rejecting ready.",
+      "isV2": true,
+      "raw": "{\"deck\":\"ready\",\"session_id\":\"short\",\"trace_id\":\"not-a-trace-id\"}",
+      "expected": {
+        "kind": "ready"
+      }
+    },
+    {
+      "id": "text-snapshot-stable-prefix-and-partial-tail",
+      "why": "v2 text frame encodes both confirmed stable prefix [0, stable_len) and live partial tail [stable_len, len).",
+      "isV2": true,
+      "raw": "{\"deck\":\"text\",\"text\":\"hello world\",\"stable_len\":6}",
+      "expected": {
+        "kind": "snapshot",
+        "text": "hello world",
+        "stableLen": 6
+      }
+    },
+    {
+      "id": "text-snapshot-refined-true",
+      "why": "Refined whole-session snapshot preserves refined=true.",
+      "isV2": true,
+      "raw": "{\"deck\":\"text\",\"text\":\"Hello, world.\",\"stable_len\":13,\"refined\":true}",
+      "expected": {
+        "kind": "snapshot",
+        "text": "Hello, world.",
+        "stableLen": 13,
+        "refined": true
+      }
+    },
+    {
+      "id": "text-snapshot-refined-non-true-omitted",
+      "why": "Only strict boolean refined===true sets refined; false or string values omit it.",
+      "isV2": true,
+      "raw": "{\"deck\":\"text\",\"text\":\"draft\",\"stable_len\":0,\"refined\":false}",
+      "expected": {
+        "kind": "snapshot",
+        "text": "draft",
+        "stableLen": 0
+      }
+    },
+    {
+      "id": "text-snapshot-omitted-stable-len-defaults-to-full-length",
+      "why": "When stable_len is omitted, the entire text is treated as stable.",
+      "isV2": true,
+      "raw": "{\"deck\":\"text\",\"text\":\"settled text\"}",
+      "expected": {
+        "kind": "snapshot",
+        "text": "settled text",
+        "stableLen": 12
+      }
+    },
+    {
+      "id": "text-snapshot-stable-len-clamped-above-length",
+      "why": "stable_len above text.length clamps to text.length.",
+      "isV2": true,
+      "raw": "{\"deck\":\"text\",\"text\":\"abc\",\"stable_len\":99}",
+      "expected": {
+        "kind": "snapshot",
+        "text": "abc",
+        "stableLen": 3
+      }
+    },
+    {
+      "id": "text-snapshot-stable-len-clamped-below-zero",
+      "why": "Negative stable_len clamps to 0.",
+      "isV2": true,
+      "raw": "{\"deck\":\"text\",\"text\":\"abc\",\"stable_len\":-5}",
+      "expected": {
+        "kind": "snapshot",
+        "text": "abc",
+        "stableLen": 0
+      }
+    },
+    {
+      "id": "text-snapshot-float-stable-len-defaults-to-full-length",
+      "why": "Non-integer stable_len is ignored and defaults to text.length.",
+      "isV2": true,
+      "raw": "{\"deck\":\"text\",\"text\":\"hello\",\"stable_len\":2.5}",
+      "expected": {
+        "kind": "snapshot",
+        "text": "hello",
+        "stableLen": 5
+      }
+    },
+    {
+      "id": "text-snapshot-utf16-surrogate-pair-stable-len",
+      "why": "stable_len is counted in UTF-16 code units: '你好👋世界' has 6 UTF-16 code units (emoji = 2).",
+      "isV2": true,
+      "raw": "{\"deck\":\"text\",\"text\":\"你好👋世界\",\"stable_len\":4}",
+      "expected": {
+        "kind": "snapshot",
+        "text": "你好👋世界",
+        "stableLen": 4
+      }
+    },
+    {
+      "id": "text-snapshot-empty-text",
+      "why": "Empty text snapshot is valid with stableLen=0.",
+      "isV2": true,
+      "raw": "{\"deck\":\"text\",\"text\":\"\",\"stable_len\":0}",
+      "expected": {
+        "kind": "snapshot",
+        "text": "",
+        "stableLen": 0
+      }
+    },
+    {
+      "id": "text-snapshot-non-string-text-ignored",
+      "why": "text frame with non-string text is ignored (returns null).",
+      "isV2": true,
+      "raw": "{\"deck\":\"text\",\"text\":123}",
+      "expected": null
+    },
+    {
+      "id": "done-frame",
+      "why": "v2 done frame signals clean end-of-session.",
+      "isV2": true,
+      "raw": "{\"deck\":\"done\"}",
+      "expected": {
+        "kind": "done"
+      }
+    },
+    {
+      "id": "error-frame-quota-exceeded",
+      "why": "v2 error frame carries raw server code for classification.",
+      "isV2": true,
+      "raw": "{\"deck\":\"error\",\"code\":\"quota_exceeded\",\"message\":\"Daily quota reached.\"}",
+      "expected": {
+        "kind": "error",
+        "codeRaw": "quota_exceeded"
+      }
+    },
+    {
+      "id": "error-frame-protocol-error",
+      "why": "v2 error frame with protocol_error is surfaced for Opus fallback or fail-closed handling.",
+      "isV2": true,
+      "raw": "{\"deck\":\"error\",\"code\":\"protocol_error\",\"message\":\"unsupported codec\"}",
+      "expected": {
+        "kind": "error",
+        "codeRaw": "protocol_error"
+      }
+    },
+    {
+      "id": "v2-ignores-legacy-v1-partial",
+      "why": "On a v2 stream, legacy v1 partial frames are ignored (returns null).",
+      "isV2": true,
+      "raw": "{\"deck\":\"partial\",\"text\":\"legacy\"}",
+      "expected": null
+    },
+    {
+      "id": "v2-ignores-legacy-v1-final",
+      "why": "On a v2 stream, legacy v1 final frames are ignored (returns null).",
+      "isV2": true,
+      "raw": "{\"deck\":\"final\",\"id\":1,\"text\":\"legacy\"}",
+      "expected": null
+    },
+    {
+      "id": "v2-ignores-legacy-v1-finished",
+      "why": "On a v2 stream, legacy v1 finished frames are ignored (returns null).",
+      "isV2": true,
+      "raw": "{\"deck\":\"finished\"}",
+      "expected": null
+    },
+    {
+      "id": "v2-ignores-legacy-v1-failed",
+      "why": "On a v2 stream, legacy v1 failed frames are ignored (returns null).",
+      "isV2": true,
+      "raw": "{\"deck\":\"failed\",\"code\":\"upstream_failed\"}",
+      "expected": null
+    },
+    {
+      "id": "malformed-json-ignored",
+      "why": "Malformed JSON frame returns null without throwing.",
+      "isV2": true,
+      "raw": "{broken",
+      "expected": null
+    },
+    {
+      "id": "json-array-ignored",
+      "why": "Non-object JSON payload returns null.",
+      "isV2": true,
+      "raw": "[\"ready\"]",
+      "expected": null
+    }
+  ],
+  "upstreamErrorClassificationCases": [
+    {
+      "id": "v2-invalid-permit",
+      "codeRaw": "invalid_permit",
+      "expectedErrorCode": "failed",
+      "recoverableForHttpFallback": false,
+      "preReadyCanSwitchFallbackUrl": false,
+      "finishingBehavior": "fail_stream"
+    },
+    {
+      "id": "v2-protocol-error",
+      "codeRaw": "protocol_error",
+      "expectedErrorCode": "failed",
+      "recoverableForHttpFallback": false,
+      "preReadyCanSwitchFallbackUrl": false,
+      "finishingBehavior": "fail_stream"
+    },
+    {
+      "id": "v2-session-limit-reached",
+      "codeRaw": "session_limit_reached",
+      "expectedErrorCode": "session_limit_reached",
+      "recoverableForHttpFallback": false,
+      "preReadyCanSwitchFallbackUrl": false,
+      "finishingBehavior": "fail_stream"
+    },
+    {
+      "id": "v2-quota-exceeded",
+      "codeRaw": "quota_exceeded",
+      "expectedErrorCode": "quota_exceeded",
+      "recoverableForHttpFallback": false,
+      "preReadyCanSwitchFallbackUrl": false,
+      "finishingBehavior": "fail_stream"
+    },
+    {
+      "id": "v2-quota-case-insensitive",
+      "codeRaw": "DICTATION_QUOTA_EXCEEDED",
+      "expectedErrorCode": "quota_exceeded",
+      "recoverableForHttpFallback": false,
+      "preReadyCanSwitchFallbackUrl": false,
+      "finishingBehavior": "fail_stream"
+    },
+    {
+      "id": "v2-busy",
+      "codeRaw": "busy",
+      "expectedErrorCode": "busy",
+      "recoverableForHttpFallback": false,
+      "preReadyCanSwitchFallbackUrl": false,
+      "finishingBehavior": "fail_stream"
+    },
+    {
+      "id": "rate-limited",
+      "codeRaw": "rate_limited",
+      "expectedErrorCode": "rate_limited",
+      "recoverableForHttpFallback": false,
+      "preReadyCanSwitchFallbackUrl": false,
+      "finishingBehavior": "fail_stream"
+    },
+    {
+      "id": "v2-unavailable",
+      "codeRaw": "unavailable",
+      "expectedErrorCode": "unavailable",
+      "recoverableForHttpFallback": true,
+      "preReadyCanSwitchFallbackUrl": true,
+      "finishingBehavior": "stop_disconnected"
+    },
+    {
+      "id": "upstream-failed",
+      "codeRaw": "upstream_failed",
+      "expectedErrorCode": "unavailable",
+      "recoverableForHttpFallback": true,
+      "preReadyCanSwitchFallbackUrl": true,
+      "finishingBehavior": "stop_disconnected"
+    },
+    {
+      "id": "unknown-code-maps-to-connection-lost",
+      "codeRaw": "unknown_transient",
+      "expectedErrorCode": "connection_lost",
+      "recoverableForHttpFallback": true,
+      "preReadyCanSwitchFallbackUrl": true,
+      "finishingBehavior": "stop_disconnected"
+    },
+    {
+      "id": "null-code-maps-to-connection-lost",
+      "codeRaw": null,
+      "expectedErrorCode": "connection_lost",
+      "recoverableForHttpFallback": true,
+      "preReadyCanSwitchFallbackUrl": true,
+      "finishingBehavior": "stop_disconnected"
+    }
+  ],
+  "fallbackUrlSwitchCases": [
+    {
+      "id": "before-ready-timeout-before-open-reuses-permit",
+      "why": "Primary connect timer expires before HTTP 101 upgrade: switch once to fallbackUrl reusing the unspent v2 permit.",
+      "hasFallbackUrl": true,
+      "reachedReady": false,
+      "alreadySwitched": false,
+      "wsOpened": false,
+      "trigger": "fallback_timer_expired",
+      "expectedAction": "switch_to_fallback",
+      "expectedUsedFallback": true,
+      "requiresFreshV2Permit": false
+    },
+    {
+      "id": "before-ready-error-before-open-reuses-permit",
+      "why": "Primary socket errors before HTTP 101 upgrade: switch immediately to fallbackUrl reusing the unspent v2 permit.",
+      "hasFallbackUrl": true,
+      "reachedReady": false,
+      "alreadySwitched": false,
+      "wsOpened": false,
+      "trigger": "primary_error",
+      "expectedAction": "switch_to_fallback",
+      "expectedUsedFallback": true,
+      "requiresFreshV2Permit": false
+    },
+    {
+      "id": "before-ready-close-after-open-mints-fresh-v2-permit",
+      "why": "Primary completed HTTP 101 upgrade (spending single-use jti) then closed before ready: switch to fallbackUrl AFTER minting a fresh v2 permit.",
+      "hasFallbackUrl": true,
+      "reachedReady": false,
+      "alreadySwitched": false,
+      "wsOpened": true,
+      "trigger": "primary_close_after_open",
+      "expectedAction": "switch_to_fallback",
+      "expectedUsedFallback": true,
+      "requiresFreshV2Permit": true
+    },
+    {
+      "id": "fallback-failure-never-loops",
+      "why": "Failure on fallbackUrl after already switching never loops back.",
+      "hasFallbackUrl": true,
+      "reachedReady": false,
+      "alreadySwitched": true,
+      "wsOpened": false,
+      "trigger": "fallback_error_or_timeout",
+      "expectedAction": "fail_connection_lost",
+      "expectedUsedFallback": true,
+      "requiresFreshV2Permit": false
+    },
+    {
+      "id": "after-ready-disconnect-never-switches",
+      "why": "Mid-stream drop after ready never switches to fallbackUrl (hands off to HTTP fallback if enabled).",
+      "hasFallbackUrl": true,
+      "reachedReady": true,
+      "alreadySwitched": false,
+      "wsOpened": true,
+      "trigger": "primary_close",
+      "expectedAction": "fail_connection_lost",
+      "expectedUsedFallback": false,
+      "requiresFreshV2Permit": false
+    },
+    {
+      "id": "after-ready-on-fallback-keeps-used-fallback",
+      "why": "Mid-stream drop after ready on fallbackUrl fails with connection_lost and preserves usedFallback=true.",
+      "hasFallbackUrl": true,
+      "reachedReady": true,
+      "alreadySwitched": true,
+      "wsOpened": true,
+      "trigger": "fallback_close",
+      "expectedAction": "fail_connection_lost",
+      "expectedUsedFallback": true,
+      "requiresFreshV2Permit": false
+    },
+    {
+      "id": "no-fallback-url-fails-directly",
+      "why": "Without fallbackUrl, pre-ready failure fails directly with connection_lost.",
+      "hasFallbackUrl": false,
+      "reachedReady": false,
+      "alreadySwitched": false,
+      "wsOpened": false,
+      "trigger": "primary_timeout_or_error",
+      "expectedAction": "fail_connection_lost",
+      "expectedUsedFallback": false,
+      "requiresFreshV2Permit": false
+    }
+  ],
+  "opus4003FallbackCases": [
+    {
+      "id": "pre-ready-4003-with-opus-falls-back-to-pcm16",
+      "why": "Pre-ready WS close 4003 after sending codec='opus' caches origin Opus-unsupported (10 min), mints fresh permit, and reconnects with PCM16.",
+      "state": {
+        "finishing": false,
+        "ready": false,
+        "startSent": true,
+        "activeCodec": "opus",
+        "opusFallbackAttempted": false
+      },
+      "event": {
+        "kind": "close",
+        "closeCode": 4003
+      },
+      "expectedAction": "fallback_opus_to_pcm16_with_fresh_permit",
+      "expectedMarkOriginUnsupported": true,
+      "expectedReconnectCodec": "pcm16"
+    },
+    {
+      "id": "pre-ready-protocol-error-frame-with-opus-falls-back-to-pcm16",
+      "why": "Pre-ready { deck: 'error', code: 'protocol_error' } after sending codec='opus' triggers the same PCM16 fallback with fresh permit.",
+      "state": {
+        "finishing": false,
+        "ready": false,
+        "startSent": true,
+        "activeCodec": "opus",
+        "opusFallbackAttempted": false
+      },
+      "event": {
+        "kind": "error_frame",
+        "code": "protocol_error"
+      },
+      "expectedAction": "fallback_opus_to_pcm16_with_fresh_permit",
+      "expectedMarkOriginUnsupported": true,
+      "expectedReconnectCodec": "pcm16"
+    },
+    {
+      "id": "post-ready-4003-does-not-fallback-to-pcm16",
+      "why": "WS close 4003 AFTER ready (e.g. revocation or origin removal) must fail with connection_lost instead of retrying PCM16.",
+      "state": {
+        "finishing": false,
+        "ready": true,
+        "startSent": true,
+        "activeCodec": "opus",
+        "opusFallbackAttempted": false
+      },
+      "event": {
+        "kind": "close",
+        "closeCode": 4003
+      },
+      "expectedAction": "fail_connection_lost",
+      "expectedMarkOriginUnsupported": false,
+      "expectedReconnectCodec": null
+    },
+    {
+      "id": "post-ready-protocol-error-fails-closed",
+      "why": "Post-ready { deck: 'error', code: 'protocol_error' } fails closed with code='failed' (no PCM16 retry, no HTTP fallback).",
+      "state": {
+        "finishing": false,
+        "ready": true,
+        "startSent": true,
+        "activeCodec": "opus",
+        "opusFallbackAttempted": false
+      },
+      "event": {
+        "kind": "error_frame",
+        "code": "protocol_error"
+      },
+      "expectedAction": "fail_closed",
+      "expectedErrorCode": "failed",
+      "expectedMarkOriginUnsupported": false,
+      "expectedReconnectCodec": null
+    },
+    {
+      "id": "pre-ready-4003-on-pcm16-does-not-loop",
+      "why": "Pre-ready WS close 4003 when already using PCM16 does not trigger Opus fallback.",
+      "state": {
+        "finishing": false,
+        "ready": false,
+        "startSent": true,
+        "activeCodec": "pcm16",
+        "opusFallbackAttempted": false
+      },
+      "event": {
+        "kind": "close",
+        "closeCode": 4003
+      },
+      "expectedAction": "fail_connection_lost",
+      "expectedMarkOriginUnsupported": false,
+      "expectedReconnectCodec": null
+    },
+    {
+      "id": "pre-ready-1006-with-opus-is-transport-failure",
+      "why": "Abnormal close 1006 before ready is a network failure, not an Opus capability rejection.",
+      "state": {
+        "finishing": false,
+        "ready": false,
+        "startSent": true,
+        "activeCodec": "opus",
+        "opusFallbackAttempted": false
+      },
+      "event": {
+        "kind": "close",
+        "closeCode": 1006
+      },
+      "expectedAction": "fail_connection_lost",
+      "expectedMarkOriginUnsupported": false,
+      "expectedReconnectCodec": null
+    },
+    {
+      "id": "pre-ready-4009-busy-close-is-transport-failure",
+      "why": "Non-4003 close code 4009 before ready does not mark the origin Opus-unsupported.",
+      "state": {
+        "finishing": false,
+        "ready": false,
+        "startSent": true,
+        "activeCodec": "opus",
+        "opusFallbackAttempted": false
+      },
+      "event": {
+        "kind": "close",
+        "closeCode": 4009
+      },
+      "expectedAction": "fail_connection_lost",
+      "expectedMarkOriginUnsupported": false,
+      "expectedReconnectCodec": null
+    }
+  ]
+}

@@ -1,0 +1,614 @@
+{
+  "schemaVersion": 1,
+  "suite": "retention-buffer",
+  "description": "Language-agnostic event-sequence vectors for the memory-only dictation audio retention buffer: strict non-extendable 180,000 ms (3-minute) TTL boundary, Opus/PCM16 wire size & duration caps, odd-byte alignment, abnormal container/oversize overflow rejection, reset/clear, and codec isolation. Distinguishes recording-time cap handling from abnormal overflow.",
+  "capSemantics": {
+    "wireInvariants": "All platforms enforce the same wire caps (Opus <= 2,621,440 bytes including 2-byte length prefix per packet and <= 600,000 ms; PCM16 <= 6,291,456 bytes with 2-byte sample alignment) and MUST reject container headers (OggS/OpusHead/OpusTags) and single Opus packets > 1,500 bytes.",
+    "recordingCap": "category='recording_cap' tests exact-cap acceptance and what happens when one more chunk exceeds the wire/duration cap. Low-level buffer implementations may wipe on push overflow (tested by post-cap steps tagged capPolicy='buffer_overflow_wipe'); host recorders may alternatively stop microphone capture gracefully at the cap and retain/upload the already-captured valid prefix within wire limits.",
+    "abnormalOverflow": "category='abnormal_overflow' (container headers or single Opus packet > 1,500 bytes) indicates corrupt/invalid input and MUST always reject and invalidate retained audio across all platforms."
+  },
+  "constants": {
+    "maxOpusBodyBytes": 2621440,
+    "maxOpusDurationMs": 600000,
+    "maxPcmBodyBytes": 6291456,
+    "retentionTtlMs": 180000,
+    "pcmSampleRate": 16000,
+    "pcmBytesPerMs": 32,
+    "pcmContentType": "audio/pcm",
+    "opusContentType": "application/vnd.holt.opus-frames"
+  },
+  "sequenceCases": [
+    {
+      "id": "ttl-strict-180s-boundary-and-non-extendable",
+      "category": "ttl",
+      "why": "Retention TTL expires at now >= expiresAtMs (180,000 ms), is never extended by re-arming, fires onExpire exactly once, and refuses subsequent pushes.",
+      "config": {
+        "codec": "pcm16",
+        "retentionTtlMs": 180000,
+        "initialClockMs": 1000000
+      },
+      "steps": [
+        {
+          "op": "pushPcm16",
+          "bytesBase64": "WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWg==",
+          "expectedReturn": true
+        },
+        {
+          "op": "armRetentionTtl",
+          "expectedDeadlineMs": 1180000
+        },
+        {
+          "op": "setClock",
+          "nowMs": 1100000
+        },
+        {
+          "op": "armRetentionTtl",
+          "expectedDeadlineMs": 1180000
+        },
+        {
+          "op": "setClock",
+          "nowMs": 1179999
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "expired": false,
+            "overflowed": false,
+            "hasAudio": true,
+            "wireBytes": 64,
+            "bufferedMs": 2,
+            "chunkCount": 1,
+            "expiresAtMs": 1180000,
+            "expireCallbacks": 0
+          }
+        },
+        {
+          "op": "buildPayload",
+          "expectedOk": true,
+          "expectedContentType": "audio/pcm",
+          "expectedSampleRate": 16000,
+          "expectedWireBytes": 64,
+          "expectedBufferedMs": 2,
+          "expectedBodyBase64": "WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWg=="
+        },
+        {
+          "op": "setClock",
+          "nowMs": 1180000
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "expired": true,
+            "overflowed": false,
+            "hasAudio": false,
+            "wireBytes": 0,
+            "chunkCount": 0,
+            "expiresAtMs": 1180000,
+            "expireCallbacks": 1
+          }
+        },
+        {
+          "op": "buildPayload",
+          "expectedOk": false
+        },
+        {
+          "op": "setClock",
+          "nowMs": 1180001
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "expired": true,
+            "expireCallbacks": 1
+          }
+        },
+        {
+          "op": "pushPcm16",
+          "bytesBase64": "WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWg==",
+          "expectedReturn": false
+        }
+      ]
+    },
+    {
+      "id": "ttl-zero-expires-immediately",
+      "category": "ttl",
+      "why": "retentionTtlMs=0 expires synchronously inside armRetentionTtl and fires onExpire once.",
+      "config": {
+        "codec": "pcm16",
+        "retentionTtlMs": 0,
+        "initialClockMs": 5000
+      },
+      "steps": [
+        {
+          "op": "pushPcm16",
+          "bytesBase64": "WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWg==",
+          "expectedReturn": true
+        },
+        {
+          "op": "armRetentionTtl",
+          "expectedDeadlineMs": 5000
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "expired": true,
+            "hasAudio": false,
+            "wireBytes": 0,
+            "chunkCount": 0,
+            "expiresAtMs": 5000,
+            "expireCallbacks": 1
+          }
+        },
+        {
+          "op": "buildPayload",
+          "expectedOk": false
+        }
+      ]
+    },
+    {
+      "id": "opus-wire-cap-exact-boundary-and-overflow",
+      "category": "recording_cap",
+      "capPolicy": "buffer_overflow_wipe",
+      "why": "Opus retention accounts for 2-byte uint16 BE length prefix per packet and accepts exact wire cap. Post-cap steps verify buffer-level overflow wipe; host recorders may instead stop capture at the exact cap and upload the captured prefix.",
+      "config": {
+        "codec": "opus",
+        "maxOpusBodyBytes": 12,
+        "initialClockMs": 0
+      },
+      "steps": [
+        {
+          "op": "pushOpusPacket",
+          "bytesBase64": "eBEiMw==",
+          "durationMs": 20,
+          "expectedReturn": true
+        },
+        {
+          "op": "pushOpusPacket",
+          "bytesBase64": "eERVZg==",
+          "durationMs": 20,
+          "expectedReturn": true
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": false,
+            "hasAudio": true,
+            "wireBytes": 12,
+            "bufferedMs": 40,
+            "chunkCount": 2
+          }
+        },
+        {
+          "op": "buildPayload",
+          "expectedOk": true,
+          "expectedContentType": "application/vnd.holt.opus-frames",
+          "expectedWireBytes": 12,
+          "expectedBufferedMs": 40,
+          "expectedBodyBase64": "AAR4ESIzAAR4RFVm"
+        },
+        {
+          "op": "pushOpusPacket",
+          "bytesBase64": "eA==",
+          "durationMs": 20,
+          "expectedReturn": false
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": true,
+            "hasAudio": false,
+            "wireBytes": 0,
+            "chunkCount": 0
+          }
+        },
+        {
+          "op": "buildPayload",
+          "expectedOk": false
+        },
+        {
+          "op": "pushOpusPacket",
+          "bytesBase64": "eA==",
+          "durationMs": 20,
+          "expectedReturn": false
+        }
+      ]
+    },
+    {
+      "id": "opus-duration-cap-10min-boundary-and-overflow",
+      "category": "recording_cap",
+      "capPolicy": "buffer_overflow_wipe",
+      "why": "recordOpusDurationMs accepts exact 600,000 ms (10 min). Post-cap steps verify buffer-level overflow wipe at 600,001 ms; host recorders may instead stop capture gracefully at the cap and upload the captured prefix.",
+      "config": {
+        "codec": "opus",
+        "maxOpusDurationMs": 600000,
+        "initialClockMs": 0
+      },
+      "steps": [
+        {
+          "op": "pushOpusPacket",
+          "bytesBase64": "eBEiMw==",
+          "durationMs": 0,
+          "expectedReturn": true
+        },
+        {
+          "op": "recordOpusDurationMs",
+          "totalInputMs": 600000,
+          "expectedReturn": true
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": false,
+            "hasAudio": true,
+            "wireBytes": 6,
+            "bufferedMs": 600000,
+            "chunkCount": 1
+          }
+        },
+        {
+          "op": "recordOpusDurationMs",
+          "totalInputMs": 600001,
+          "expectedReturn": false
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": true,
+            "hasAudio": false,
+            "wireBytes": 0,
+            "chunkCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "opus-packet-duration-accumulation-overflow",
+      "category": "recording_cap",
+      "capPolicy": "buffer_overflow_wipe",
+      "why": "Accumulated pushOpusPacket durations accept exact maxOpusDurationMs. Post-cap steps verify buffer-level overflow wipe; host recorders may instead stop capture gracefully at the cap and upload the captured prefix.",
+      "config": {
+        "codec": "opus",
+        "maxOpusDurationMs": 40,
+        "initialClockMs": 0
+      },
+      "steps": [
+        {
+          "op": "pushOpusPacket",
+          "bytesBase64": "eBEiMw==",
+          "durationMs": 20,
+          "expectedReturn": true
+        },
+        {
+          "op": "pushOpusPacket",
+          "bytesBase64": "eERVZg==",
+          "durationMs": 20,
+          "expectedReturn": true
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": false,
+            "hasAudio": true,
+            "bufferedMs": 40
+          }
+        },
+        {
+          "op": "pushOpusPacket",
+          "bytesBase64": "eA==",
+          "durationMs": 20,
+          "expectedReturn": false
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": true,
+            "hasAudio": false,
+            "wireBytes": 0,
+            "chunkCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "opus-empty-packet-noop-and-container-header-overflow",
+      "category": "abnormal_overflow",
+      "why": "Empty Opus packet is ignored (returns true); OggS container header is abnormal/corrupt input and MUST reject and release prior audio on all platforms.",
+      "config": {
+        "codec": "opus",
+        "initialClockMs": 0
+      },
+      "steps": [
+        {
+          "op": "pushOpusPacket",
+          "bytesBase64": "",
+          "durationMs": 20,
+          "expectedReturn": true
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": false,
+            "hasAudio": false,
+            "wireBytes": 0,
+            "chunkCount": 0
+          }
+        },
+        {
+          "op": "pushOpusPacket",
+          "bytesBase64": "eBEiMw==",
+          "durationMs": 20,
+          "expectedReturn": true
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": false,
+            "hasAudio": true,
+            "wireBytes": 6,
+            "chunkCount": 1
+          }
+        },
+        {
+          "op": "pushOpusPacket",
+          "bytesBase64": "T2dnUwACAAA=",
+          "durationMs": 20,
+          "expectedReturn": false
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": true,
+            "hasAudio": false,
+            "wireBytes": 0,
+            "chunkCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "opus-single-packet-oversize-1501-overflow",
+      "category": "abnormal_overflow",
+      "why": "Single Opus packet exceeding MAX_OPUS_FRAME_PACKET_BYTES (1500) is abnormal/corrupt input and MUST reject and invalidate retained audio on all platforms.",
+      "config": {
+        "codec": "opus",
+        "initialClockMs": 0
+      },
+      "steps": [
+        {
+          "op": "pushOpusPacket",
+          "bytesBase64": "eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eA==",
+          "durationMs": 20,
+          "expectedReturn": false
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": true,
+            "hasAudio": false,
+            "wireBytes": 0,
+            "chunkCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "pcm16-exact-cap-odd-byte-truncation-and-overflow",
+      "category": "recording_cap",
+      "capPolicy": "buffer_overflow_wipe",
+      "why": "PCM16 trims odd trailing byte to 2-byte sample alignment, concatenates chunks verbatim, and accepts exact wire cap. Post-cap steps verify buffer-level overflow wipe; host recorders may instead stop capture gracefully at the cap and upload the captured prefix.",
+      "config": {
+        "codec": "pcm16",
+        "maxPcmBodyBytes": 128,
+        "initialClockMs": 0
+      },
+      "steps": [
+        {
+          "op": "pushPcm16",
+          "bytesBase64": "Wg==",
+          "expectedReturn": true
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": false,
+            "hasAudio": false,
+            "wireBytes": 0,
+            "chunkCount": 0
+          }
+        },
+        {
+          "op": "pushPcm16",
+          "bytesBase64": "WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWg==",
+          "expectedReturn": true
+        },
+        {
+          "op": "pushPcm16",
+          "bytesBase64": "PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw=",
+          "expectedReturn": true
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": false,
+            "hasAudio": true,
+            "wireBytes": 128,
+            "bufferedMs": 4,
+            "chunkCount": 2
+          }
+        },
+        {
+          "op": "buildPayload",
+          "expectedOk": true,
+          "expectedContentType": "audio/pcm",
+          "expectedSampleRate": 16000,
+          "expectedWireBytes": 128,
+          "expectedBufferedMs": 4,
+          "expectedBodyBase64": "WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWjw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw8PDw="
+        },
+        {
+          "op": "pushPcm16",
+          "bytesBase64": "AQI=",
+          "expectedReturn": false
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": true,
+            "hasAudio": false,
+            "wireBytes": 0,
+            "chunkCount": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "clear-resets-state-and-cancels-ttl",
+      "category": "lifecycle",
+      "why": "clear() zeroes/drops retained bytes, resets bufferedMs and expiresAtMs to null, cancels pending expiry, and leaves buffer clean.",
+      "config": {
+        "codec": "pcm16",
+        "retentionTtlMs": 180000,
+        "initialClockMs": 10000
+      },
+      "steps": [
+        {
+          "op": "pushPcm16",
+          "bytesBase64": "WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWg==",
+          "expectedReturn": true
+        },
+        {
+          "op": "armRetentionTtl",
+          "expectedDeadlineMs": 190000
+        },
+        {
+          "op": "clear"
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "expired": false,
+            "overflowed": false,
+            "hasAudio": false,
+            "wireBytes": 0,
+            "bufferedMs": 0,
+            "chunkCount": 0,
+            "expiresAtMs": null,
+            "expireCallbacks": 0
+          }
+        },
+        {
+          "op": "setClock",
+          "nowMs": 200000
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "expired": false,
+            "expireCallbacks": 0
+          }
+        },
+        {
+          "op": "pushPcm16",
+          "bytesBase64": "ERERERERERERERERERERERERERERERERERERERERERE=",
+          "expectedReturn": true
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "hasAudio": true,
+            "wireBytes": 32,
+            "bufferedMs": 1,
+            "chunkCount": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "codec-mismatch-rejected-without-overflow",
+      "category": "codec_isolation",
+      "why": "Calling pushPcm16 on an opus buffer returns false without corrupting or overflowing state.",
+      "config": {
+        "codec": "opus",
+        "initialClockMs": 0
+      },
+      "steps": [
+        {
+          "op": "pushPcm16",
+          "bytesBase64": "WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWg==",
+          "expectedReturn": false
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": false,
+            "hasAudio": false,
+            "wireBytes": 0,
+            "chunkCount": 0
+          }
+        },
+        {
+          "op": "pushOpusPacket",
+          "bytesBase64": "eBEiMw==",
+          "durationMs": 20,
+          "expectedReturn": true
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": false,
+            "hasAudio": true,
+            "wireBytes": 6,
+            "bufferedMs": 20,
+            "chunkCount": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "pcm16-rejects-opus-methods-without-overflow",
+      "category": "codec_isolation",
+      "why": "Calling pushOpusPacket or recordOpusDurationMs on a pcm16 buffer returns false without corrupting state.",
+      "config": {
+        "codec": "pcm16",
+        "initialClockMs": 0
+      },
+      "steps": [
+        {
+          "op": "pushOpusPacket",
+          "bytesBase64": "eBEiMw==",
+          "durationMs": 20,
+          "expectedReturn": false
+        },
+        {
+          "op": "recordOpusDurationMs",
+          "totalInputMs": 1000,
+          "expectedReturn": false
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": false,
+            "hasAudio": false,
+            "wireBytes": 0,
+            "chunkCount": 0
+          }
+        },
+        {
+          "op": "pushPcm16",
+          "bytesBase64": "ERERERERERERERERERERERERERERERERERERERERERE=",
+          "expectedReturn": true
+        },
+        {
+          "op": "assertState",
+          "expected": {
+            "overflowed": false,
+            "hasAudio": true,
+            "wireBytes": 32,
+            "bufferedMs": 1,
+            "chunkCount": 1
+          }
+        }
+      ]
+    }
+  ]
+}

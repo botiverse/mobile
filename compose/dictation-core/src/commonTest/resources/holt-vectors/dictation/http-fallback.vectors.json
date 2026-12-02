@@ -1,0 +1,594 @@
+{
+  "schemaVersion": 1,
+  "suite": "http-fallback",
+  "description": "Language-agnostic test vectors for POST /v1/dictate weak-network whole-utterance HTTP fallback: request headers, response parsing, HTTP status/error code classification, and single-retry fallbackUrl rules.",
+  "constants": {
+    "timeoutMs": 45000,
+    "serverBudgetMs": 45000,
+    "timeoutNote": "45,000 ms is the server processing budget (ASR <= 30 s + refine <= 15 s). Clients on high-latency networks may configure a larger end-to-end upload timeout (e.g. 75,000 ms) to allow request body upload headroom.",
+    "opusContentType": "application/vnd.holt.opus-frames",
+    "pcmContentType": "audio/pcm",
+    "pcmSampleRate": 16000,
+    "fallbackReasons": [
+      "connect_failed",
+      "mid_stream_drop",
+      "stop_timeout",
+      "manual_retry"
+    ],
+    "sessionIdPattern": "^[A-Za-z0-9_-]{16,32}$",
+    "permanentHttpFallbackErrorCodes": [
+      "http_fallback_disabled",
+      "disabled",
+      "duration_exceeded",
+      "too_large",
+      "invalid_request"
+    ]
+  },
+  "requestHeaderCases": [
+    {
+      "id": "opus-mid-stream-drop-with-supersede-and-trace",
+      "why": "Opus upload sends Authorization Bearer, application/vnd.holt.opus-frames, NO X-Audio-Sample-Rate, fallback reason, supersede session ID, and W3C traceparent.",
+      "input": {
+        "permit": "hv2.k1.opus_payload.sig",
+        "url": "https://live.example.com/v1/dictate",
+        "traceId": "ABCDEF0123456789abcdef0123456789",
+        "codec": "opus",
+        "bodyBase64": "AAQ4AQID",
+        "bufferedMs": 120,
+        "reason": "mid_stream_drop",
+        "attempt": "auto",
+        "supersedesSessionId": "orig_session_jti_123456"
+      },
+      "expectedHeaders": {
+        "Authorization": "Bearer hv2.k1.opus_payload.sig",
+        "Content-Type": "application/vnd.holt.opus-frames",
+        "X-Holt-Fallback-Reason": "mid_stream_drop",
+        "X-Holt-Supersedes-Session": "orig_session_jti_123456"
+      },
+      "expectedAbsentHeaders": [
+        "X-Audio-Sample-Rate"
+      ],
+      "expectedTraceparentPattern": "^00-abcdef0123456789abcdef0123456789-[0-9a-f]{16}-01$"
+    },
+    {
+      "id": "pcm16-connect-failed-without-supersede-or-trace",
+      "why": "PCM16 connect_failed sends audio/pcm + X-Audio-Sample-Rate=16000 and omits X-Holt-Supersedes-Session and traceparent.",
+      "input": {
+        "permit": "hv2.k1.pcm_payload.sig",
+        "url": "https://live.example.com/v1/dictate",
+        "traceId": null,
+        "codec": "pcm16",
+        "sampleRate": 16000,
+        "bodyBase64": "AQACAAMABA==",
+        "bufferedMs": 100,
+        "reason": "connect_failed",
+        "attempt": "auto",
+        "supersedesSessionId": null
+      },
+      "expectedHeaders": {
+        "Authorization": "Bearer hv2.k1.pcm_payload.sig",
+        "Content-Type": "audio/pcm",
+        "X-Audio-Sample-Rate": "16000",
+        "X-Holt-Fallback-Reason": "connect_failed"
+      },
+      "expectedAbsentHeaders": [
+        "X-Holt-Supersedes-Session",
+        "traceparent"
+      ],
+      "expectedTraceparentPattern": null
+    },
+    {
+      "id": "stop-timeout-omits-malformed-supersede-and-invalid-trace",
+      "why": "Malformed supersedesSessionId (<16 chars or non-JTI chars) and non-32-hex traceId are omitted cleanly.",
+      "input": {
+        "permit": "hv2.k1.stop_payload.sig",
+        "url": "https://live.example.com/v1/dictate",
+        "traceId": "not-32-hex",
+        "codec": "opus",
+        "bodyBase64": "AAN4AQI=",
+        "bufferedMs": 40,
+        "reason": "stop_timeout",
+        "attempt": "auto",
+        "supersedesSessionId": "short_id"
+      },
+      "expectedHeaders": {
+        "Authorization": "Bearer hv2.k1.stop_payload.sig",
+        "Content-Type": "application/vnd.holt.opus-frames",
+        "X-Holt-Fallback-Reason": "stop_timeout"
+      },
+      "expectedAbsentHeaders": [
+        "X-Audio-Sample-Rate",
+        "X-Holt-Supersedes-Session",
+        "traceparent"
+      ],
+      "expectedTraceparentPattern": null
+    },
+    {
+      "id": "manual-retry-trims-valid-supersede",
+      "why": "Surrounding whitespace around a valid 16..32 char session ID is trimmed before sending X-Holt-Supersedes-Session.",
+      "input": {
+        "permit": "hv2.k1.manual_retry.sig",
+        "url": "https://live.example.com/v1/dictate",
+        "traceId": null,
+        "codec": "pcm16",
+        "sampleRate": 16000,
+        "bodyBase64": "AQACAA==",
+        "bufferedMs": 20,
+        "reason": "manual_retry",
+        "attempt": "manual",
+        "supersedesSessionId": "  manual_retry_jti_12345  "
+      },
+      "expectedHeaders": {
+        "Authorization": "Bearer hv2.k1.manual_retry.sig",
+        "Content-Type": "audio/pcm",
+        "X-Audio-Sample-Rate": "16000",
+        "X-Holt-Fallback-Reason": "manual_retry",
+        "X-Holt-Supersedes-Session": "manual_retry_jti_12345"
+      },
+      "expectedAbsentHeaders": [
+        "traceparent"
+      ],
+      "expectedTraceparentPattern": null
+    }
+  ],
+  "responseParseCases": [
+    {
+      "id": "valid-refined-response",
+      "why": "Refined 200 JSON response preserves text, rawText, durationMs, refined=true, and sessionId.",
+      "responseKind": "valid_json",
+      "bodyText": "{\"text\":\"Hello, world.\",\"raw_text\":\"hello world\",\"duration_ms\":1420,\"refined\":true,\"session_id\":\"http_session_jti_123456\"}",
+      "expectedOk": true,
+      "expectedResult": {
+        "text": "Hello, world.",
+        "rawText": "hello world",
+        "durationMs": 1420,
+        "refined": true,
+        "sessionId": "http_session_jti_123456"
+      },
+      "expectedErrorCode": null,
+      "expectedRetainAudio": false
+    },
+    {
+      "id": "valid-unrefined-response-without-raw-text",
+      "why": "Unrefined 200 JSON response without raw_text parses cleanly with rawText omitted.",
+      "responseKind": "valid_json",
+      "bodyText": "{\"text\":\"hello world\",\"duration_ms\":500,\"refined\":false,\"session_id\":\"http_session_jti_654321\"}",
+      "expectedOk": true,
+      "expectedResult": {
+        "text": "hello world",
+        "durationMs": 500,
+        "refined": false,
+        "sessionId": "http_session_jti_654321"
+      },
+      "expectedErrorCode": null,
+      "expectedRetainAudio": false
+    },
+    {
+      "id": "valid-empty-transcript-response",
+      "why": "Silent utterance returning empty text string and duration_ms=0 is a valid 200 response.",
+      "responseKind": "valid_json",
+      "bodyText": "{\"text\":\"\",\"duration_ms\":0,\"refined\":false,\"session_id\":\"http_session_empty_1234\"}",
+      "expectedOk": true,
+      "expectedResult": {
+        "text": "",
+        "durationMs": 0,
+        "refined": false,
+        "sessionId": "http_session_empty_1234"
+      },
+      "expectedErrorCode": null,
+      "expectedRetainAudio": false
+    },
+    {
+      "id": "missing-session-id-rejected",
+      "why": "Empty session_id makes JSON response malformed -> error code 'failed'.",
+      "responseKind": "malformed_json_schema",
+      "bodyText": "{\"text\":\"hello\",\"duration_ms\":100,\"refined\":false,\"session_id\":\"\"}",
+      "expectedOk": false,
+      "expectedResult": null,
+      "expectedErrorCode": "failed",
+      "expectedRetainAudio": true
+    },
+    {
+      "id": "non-string-text-rejected",
+      "why": "Non-string text field fails strict JSON schema validation with 'failed'.",
+      "responseKind": "malformed_json_schema",
+      "bodyText": "{\"text\":123,\"duration_ms\":100,\"refined\":false,\"session_id\":\"http_session_bad_123456\"}",
+      "expectedOk": false,
+      "expectedResult": null,
+      "expectedErrorCode": "failed",
+      "expectedRetainAudio": true
+    },
+    {
+      "id": "non-boolean-refined-rejected",
+      "why": "Non-boolean refined field fails strict JSON schema validation with 'failed'.",
+      "responseKind": "malformed_json_schema",
+      "bodyText": "{\"text\":\"hello\",\"duration_ms\":100,\"refined\":\"false\",\"session_id\":\"http_session_bad_123456\"}",
+      "expectedOk": false,
+      "expectedResult": null,
+      "expectedErrorCode": "failed",
+      "expectedRetainAudio": true
+    },
+    {
+      "id": "non-number-duration-ms-rejected",
+      "why": "String duration_ms fails strict JSON schema validation with 'failed'.",
+      "responseKind": "malformed_json_schema",
+      "bodyText": "{\"text\":\"hello\",\"duration_ms\":\"100\",\"refined\":false,\"session_id\":\"http_session_bad_123456\"}",
+      "expectedOk": false,
+      "expectedResult": null,
+      "expectedErrorCode": "failed",
+      "expectedRetainAudio": true
+    },
+    {
+      "id": "non-json-body-rejected",
+      "why": "HTTP 200 with non-JSON body fails with 'failed' and MUST retain audio as retryable (never permanent).",
+      "responseKind": "non_json_body",
+      "bodyText": "not-json",
+      "expectedOk": false,
+      "expectedResult": null,
+      "expectedErrorCode": "failed",
+      "expectedRetainAudio": true
+    },
+    {
+      "id": "captive-portal-html-200-retains-audio-retryable",
+      "why": "HTTP 200 HTML body (e.g. Wi-Fi captive portal interception on weak networks) is rejected as non-JSON ('failed') and MUST retain audio so the user can retry once online.",
+      "responseKind": "non_json_body",
+      "bodyText": "<!doctype html><html><body>Sign in to Wi-Fi</body></html>",
+      "expectedOk": false,
+      "expectedResult": null,
+      "expectedErrorCode": "failed",
+      "expectedRetainAudio": true
+    },
+    {
+      "id": "json-array-body-rejected",
+      "why": "JSON array 200 body fails strict JSON schema validation with 'failed'.",
+      "responseKind": "malformed_json_schema",
+      "bodyText": "[]",
+      "expectedOk": false,
+      "expectedResult": null,
+      "expectedErrorCode": "failed",
+      "expectedRetainAudio": true
+    }
+  ],
+  "httpErrorClassificationCases": [
+    {
+      "id": "http-fallback-disabled-refusal-distinct-from-disabled",
+      "why": "voice_dictation_http_fallback_disabled MUST map to 'http_fallback_disabled' (never 'disabled') so hosts do not hide live dictation.",
+      "context": "http_fallback",
+      "status": 404,
+      "headers": {},
+      "body": { "code": "voice_dictation_http_fallback_disabled" },
+      "expectedError": { "code": "http_fallback_disabled" },
+      "expectedPermanentForHttpFallback": true
+    },
+    {
+      "id": "ws-dictation-disabled-refusal",
+      "context": "ws",
+      "status": 404,
+      "headers": {},
+      "body": { "code": "voice_dictation_disabled" },
+      "expectedError": { "code": "disabled" },
+      "expectedPermanentForHttpFallback": true
+    },
+    {
+      "id": "status-404-in-http-fallback-context",
+      "why": "404 without explicit refusal code maps to http_fallback_disabled in http_fallback context.",
+      "context": "http_fallback",
+      "status": 404,
+      "headers": {},
+      "body": { "error": { "code": "E_NOT_FOUND", "message": "no such route" } },
+      "expectedError": { "code": "http_fallback_disabled" },
+      "expectedPermanentForHttpFallback": true
+    },
+    {
+      "id": "status-404-in-ws-context",
+      "why": "404 without explicit refusal code maps to disabled in ws context.",
+      "context": "ws",
+      "status": 404,
+      "headers": {},
+      "body": { "error": { "code": "E_NOT_FOUND", "message": "no such route" } },
+      "expectedError": { "code": "disabled" },
+      "expectedPermanentForHttpFallback": true
+    },
+    {
+      "id": "e-duration-exceeded-400",
+      "context": "http_fallback",
+      "status": 400,
+      "headers": {},
+      "body": { "error": { "code": "E_DURATION_EXCEEDED", "message": "decoded audio exceeds permit limit" } },
+      "expectedError": { "code": "duration_exceeded" },
+      "expectedPermanentForHttpFallback": true
+    },
+    {
+      "id": "e-too-large-413",
+      "context": "http_fallback",
+      "status": 413,
+      "headers": {},
+      "body": { "error": { "code": "E_TOO_LARGE", "message": "audio body exceeds byte limit" } },
+      "expectedError": { "code": "too_large" },
+      "expectedPermanentForHttpFallback": true
+    },
+    {
+      "id": "status-413-without-body-code",
+      "context": "http_fallback",
+      "status": 413,
+      "headers": {},
+      "body": {},
+      "expectedError": { "code": "too_large" },
+      "expectedPermanentForHttpFallback": true
+    },
+    {
+      "id": "e-unsupported-media-type-415",
+      "context": "http_fallback",
+      "status": 415,
+      "headers": {},
+      "body": { "error": { "code": "E_UNSUPPORTED_MEDIA_TYPE", "message": "unsupported Content-Type" } },
+      "expectedError": { "code": "invalid_request" },
+      "expectedPermanentForHttpFallback": true
+    },
+    {
+      "id": "e-invalid-400",
+      "context": "http_fallback",
+      "status": 400,
+      "headers": {},
+      "body": { "error": { "code": "E_INVALID", "message": "audio body must not be empty" } },
+      "expectedError": { "code": "invalid_request" },
+      "expectedPermanentForHttpFallback": true
+    },
+    {
+      "id": "e-quota-429",
+      "why": "429 E_QUOTA maps to quota_exceeded; whether retained audio is kept for later retry or cleared immediately with a quota banner is a host-defined UX policy.",
+      "context": "http_fallback",
+      "status": 429,
+      "headers": {},
+      "body": { "error": { "code": "E_QUOTA", "message": "Daily dictation quota reached." } },
+      "expectedError": { "code": "quota_exceeded" },
+      "expectedPermanentForHttpFallback": false,
+      "retentionPolicy": "host_defined"
+    },
+    {
+      "id": "dictation-quota-exceeded-with-v2-details-and-retry-after",
+      "why": "429 dictation_quota_exceeded maps to quota_exceeded with parsed quota details and retryAfterSeconds; retained audio handling is host-defined.",
+      "context": "ws",
+      "status": 429,
+      "headers": {},
+      "body": {
+        "code": "dictation_quota_exceeded",
+        "retryAfterSeconds": 120,
+        "details": {
+          "usedSeconds": 3600,
+          "limitSeconds": 3600,
+          "resetsAt": "2030-01-02T00:00:00.000Z"
+        }
+      },
+      "expectedError": {
+        "code": "quota_exceeded",
+        "retryAfterSeconds": 120,
+        "quota": {
+          "used": 3600,
+          "limit": 3600,
+          "resetsAt": "2030-01-02T00:00:00.000Z",
+          "unit": "seconds"
+        }
+      },
+      "expectedPermanentForHttpFallback": false,
+      "retentionPolicy": "host_defined"
+    },
+    {
+      "id": "e-busy-429-with-retry-after-header",
+      "context": "http_fallback",
+      "status": 429,
+      "headers": { "Retry-After": "5" },
+      "body": { "error": { "code": "E_BUSY", "message": "project concurrency limit reached" } },
+      "expectedError": { "code": "busy", "retryAfterSeconds": 5 },
+      "expectedPermanentForHttpFallback": false
+    },
+    {
+      "id": "dictation-rate-limited-with-retry-after-header",
+      "context": "http_fallback",
+      "status": 429,
+      "headers": { "retry-after": "10" },
+      "body": { "code": "dictation_rate_limited" },
+      "expectedError": { "code": "rate_limited", "retryAfterSeconds": 10 },
+      "expectedPermanentForHttpFallback": false
+    },
+    {
+      "id": "status-429-without-code-maps-to-rate-limited",
+      "context": "http_fallback",
+      "status": 429,
+      "headers": {},
+      "body": {},
+      "expectedError": { "code": "rate_limited" },
+      "expectedPermanentForHttpFallback": false
+    },
+    {
+      "id": "e-permit-401-maps-to-unavailable",
+      "context": "http_fallback",
+      "status": 401,
+      "headers": {},
+      "body": { "error": { "code": "E_PERMIT", "message": "permit expired" } },
+      "expectedError": { "code": "unavailable" },
+      "expectedPermanentForHttpFallback": false
+    },
+    {
+      "id": "e-origin-403-maps-to-unavailable",
+      "context": "http_fallback",
+      "status": 403,
+      "headers": {},
+      "body": { "error": { "code": "E_ORIGIN", "message": "origin refused" } },
+      "expectedError": { "code": "unavailable" },
+      "expectedPermanentForHttpFallback": false
+    },
+    {
+      "id": "e-upstream-502-maps-to-unavailable",
+      "context": "http_fallback",
+      "status": 502,
+      "headers": {},
+      "body": { "error": { "code": "E_UPSTREAM", "message": "all upstreams failed" } },
+      "expectedError": { "code": "unavailable" },
+      "expectedPermanentForHttpFallback": false
+    },
+    {
+      "id": "e-not-configured-503-maps-to-unavailable",
+      "context": "http_fallback",
+      "status": 503,
+      "headers": {},
+      "body": { "error": { "code": "E_NOT_CONFIGURED", "message": "no upstream configured" } },
+      "expectedError": { "code": "unavailable" },
+      "expectedPermanentForHttpFallback": false
+    },
+    {
+      "id": "e-timeout-504-maps-to-timeout",
+      "context": "http_fallback",
+      "status": 504,
+      "headers": {},
+      "body": { "error": { "code": "E_TIMEOUT", "message": "speech recognition timed out" } },
+      "expectedError": { "code": "timeout" },
+      "expectedPermanentForHttpFallback": false
+    },
+    {
+      "id": "status-504-without-code-maps-to-timeout",
+      "context": "http_fallback",
+      "status": 504,
+      "headers": {},
+      "body": {},
+      "expectedError": { "code": "timeout" },
+      "expectedPermanentForHttpFallback": false
+    },
+    {
+      "id": "status-500-maps-to-failed",
+      "context": "http_fallback",
+      "status": 500,
+      "headers": {},
+      "body": {},
+      "expectedError": { "code": "failed" },
+      "expectedPermanentForHttpFallback": false
+    },
+    {
+      "id": "network-error-without-response-maps-to-connection-lost",
+      "context": "http_fallback",
+      "status": null,
+      "headers": {},
+      "body": null,
+      "expectedError": { "code": "connection_lost" },
+      "expectedPermanentForHttpFallback": false
+    }
+  ],
+  "fallbackUrlRetryCases": [
+    {
+      "id": "primary-network-failure-retries-once-on-distinct-valid-fallback",
+      "why": "Network failure before HTTP headers means the single-use permit jti was not spent; retry once on fallbackUrl.",
+      "url": "https://accel.example.com/v1/dictate",
+      "fallbackUrl": "https://live.example.com/v1/dictate",
+      "primaryOutcome": { "kind": "network_error" },
+      "fallbackOutcome": {
+        "kind": "http_response",
+        "status": 200,
+        "bodyText": "{\"text\":\"recovered\",\"duration_ms\":100,\"refined\":false,\"session_id\":\"fb_session_1234567890\"}"
+      },
+      "expectedFetchUrls": [
+        "https://accel.example.com/v1/dictate",
+        "https://live.example.com/v1/dictate"
+      ],
+      "expectedSuccess": true,
+      "expectedUsedFallbackUrl": true,
+      "expectedErrorCode": null,
+      "expectedRetainAudioForManualRetry": false
+    },
+    {
+      "id": "primary-network-drop-fallback-401-permit-used-retains-audio",
+      "why": "If primary dropped after reaching the server and the fallbackUrl retry returns 401 E_PERMIT (permit already used), classify as non-permanent 'unavailable' and retain audio so manual retry can mint a fresh permit.",
+      "url": "https://accel.example.com/v1/dictate",
+      "fallbackUrl": "https://live.example.com/v1/dictate",
+      "primaryOutcome": { "kind": "network_error" },
+      "fallbackOutcome": {
+        "kind": "http_response",
+        "status": 401,
+        "bodyText": "{\"error\":{\"code\":\"E_PERMIT\",\"message\":\"this permit has already been used\"}}"
+      },
+      "expectedFetchUrls": [
+        "https://accel.example.com/v1/dictate",
+        "https://live.example.com/v1/dictate"
+      ],
+      "expectedSuccess": false,
+      "expectedUsedFallbackUrl": true,
+      "expectedErrorCode": "unavailable",
+      "expectedRetainAudioForManualRetry": true
+    },
+    {
+      "id": "primary-http-400-never-retries-fallback",
+      "why": "Once HTTP headers are received from primary, never retry fallbackUrl.",
+      "url": "https://accel.example.com/v1/dictate",
+      "fallbackUrl": "https://live.example.com/v1/dictate",
+      "primaryOutcome": {
+        "kind": "http_response",
+        "status": 400,
+        "bodyText": "{\"error\":{\"code\":\"E_DURATION_EXCEEDED\",\"message\":\"too long\"}}"
+      },
+      "fallbackOutcome": null,
+      "expectedFetchUrls": [
+        "https://accel.example.com/v1/dictate"
+      ],
+      "expectedSuccess": false,
+      "expectedUsedFallbackUrl": false,
+      "expectedErrorCode": "duration_exceeded"
+    },
+    {
+      "id": "primary-http-502-never-retries-fallback",
+      "why": "HTTP 502 already reached the server and consumed the single-use permit jti; must not replay on fallbackUrl.",
+      "url": "https://accel.example.com/v1/dictate",
+      "fallbackUrl": "https://live.example.com/v1/dictate",
+      "primaryOutcome": {
+        "kind": "http_response",
+        "status": 502,
+        "bodyText": "{\"error\":{\"code\":\"E_UPSTREAM\",\"message\":\"upstream failed\"}}"
+      },
+      "fallbackOutcome": null,
+      "expectedFetchUrls": [
+        "https://accel.example.com/v1/dictate"
+      ],
+      "expectedSuccess": false,
+      "expectedUsedFallbackUrl": false,
+      "expectedErrorCode": "unavailable"
+    },
+    {
+      "id": "primary-network-failure-same-fallback-url-not-retried",
+      "why": "fallbackUrl identical to primary url is not retried.",
+      "url": "https://live.example.com/v1/dictate",
+      "fallbackUrl": "https://live.example.com/v1/dictate",
+      "primaryOutcome": { "kind": "network_error" },
+      "fallbackOutcome": null,
+      "expectedFetchUrls": [
+        "https://live.example.com/v1/dictate"
+      ],
+      "expectedSuccess": false,
+      "expectedUsedFallbackUrl": false,
+      "expectedErrorCode": "connection_lost"
+    },
+    {
+      "id": "primary-network-failure-invalid-fallback-url-not-retried",
+      "why": "Invalid fallbackUrl (wrong path /v1/stream) is skipped without sending Bearer permit.",
+      "url": "https://accel.example.com/v1/dictate",
+      "fallbackUrl": "https://live.example.com/v1/stream",
+      "primaryOutcome": { "kind": "network_error" },
+      "fallbackOutcome": null,
+      "expectedFetchUrls": [
+        "https://accel.example.com/v1/dictate"
+      ],
+      "expectedSuccess": false,
+      "expectedUsedFallbackUrl": false,
+      "expectedErrorCode": "connection_lost"
+    },
+    {
+      "id": "preflight-invalid-url-makes-zero-fetch-calls",
+      "why": "Invalid primary URL fails before issuing any fetch request.",
+      "url": "https://live.example.com/v1/dictate?permit=leak",
+      "fallbackUrl": "https://direct.example.com/v1/dictate",
+      "primaryOutcome": null,
+      "fallbackOutcome": null,
+      "expectedFetchUrls": [],
+      "expectedSuccess": false,
+      "expectedUsedFallbackUrl": false,
+      "expectedErrorCode": "invalid_request"
+    }
+  ]
+}

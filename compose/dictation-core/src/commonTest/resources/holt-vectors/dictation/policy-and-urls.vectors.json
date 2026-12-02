@@ -1,0 +1,865 @@
+{
+  "schemaVersion": 1,
+  "suite": "policy-and-urls",
+  "description": "Language-agnostic test vectors for clientPolicy parsing/clamping/invariants, WebSocket and HTTP /v1/dictate URL validation (including HTTPS vs HTTP localhost rules), permit token/language normalization, and v2 permit parsing.",
+  "constants": {
+    "policyDefaults": {
+      "connectTimeoutMs": 10000,
+      "fallbackAfterMs": 4000,
+      "stopDrainTimeoutMs": 10500,
+      "stopPostRollMs": 300,
+      "preReadyBufferMs": 10000,
+      "quotaWarning": "none",
+      "audioCodecs": ["pcm16"],
+      "httpFallback": false
+    },
+    "policyBounds": {
+      "connectTimeoutMs": { "min": 2000, "max": 30000 },
+      "fallbackAfterMs": { "min": 1000, "max": 15000 },
+      "stopDrainTimeoutMs": { "min": 2000, "max": 30000 },
+      "stopPostRollMs": { "min": 0, "max": 1000 },
+      "preReadyBufferMs": { "min": 2000, "max": 30000 }
+    }
+  },
+  "policyCases": [
+    {
+      "id": "omitted-no-fallback",
+      "why": "Missing clientPolicy and no fallbackUrl: apply local defaults verbatim (audioCodecs=['pcm16'], httpFallback=false).",
+      "hasFallbackUrl": false,
+      "input": null,
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false
+    },
+    {
+      "id": "omitted-with-fallback-grows-buffer",
+      "why": "Missing clientPolicy with fallbackUrl: preReadyBufferMs expands to fallbackAfterMs + connectTimeoutMs (14000 <= 30000).",
+      "hasFallbackUrl": true,
+      "input": null,
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 14000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false
+    },
+    {
+      "id": "accel-route-policy-intact",
+      "why": "Standard accelerated route policy (4000 + 10000 <= 15000) passes through unchanged.",
+      "hasFallbackUrl": true,
+      "input": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 15000,
+        "quotaWarning": "low"
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 15000,
+        "quotaWarning": "low",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false
+    },
+    {
+      "id": "non-integers-and-unknown-quota-fall-back-to-defaults",
+      "why": "Strings, floats, booleans, null, objects, and unknown quotaWarning never reject the permit.",
+      "hasFallbackUrl": false,
+      "input": {
+        "connectTimeoutMs": "5000",
+        "fallbackAfterMs": 3500.5,
+        "stopDrainTimeoutMs": true,
+        "stopPostRollMs": null,
+        "preReadyBufferMs": {},
+        "quotaWarning": "future_level"
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false
+    },
+    {
+      "id": "clamp-below-min-no-fallback",
+      "why": "Integers below hard minimums clamp up to local floors (stopPostRollMs allows 0).",
+      "hasFallbackUrl": false,
+      "input": {
+        "connectTimeoutMs": 100,
+        "fallbackAfterMs": -50,
+        "stopDrainTimeoutMs": 0,
+        "stopPostRollMs": -10,
+        "preReadyBufferMs": 500,
+        "quotaWarning": "critical"
+      },
+      "expected": {
+        "connectTimeoutMs": 2000,
+        "fallbackAfterMs": 1000,
+        "stopDrainTimeoutMs": 2000,
+        "stopPostRollMs": 0,
+        "preReadyBufferMs": 2000,
+        "quotaWarning": "critical",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false
+    },
+    {
+      "id": "clamp-above-max-with-fallback-enforces-sum",
+      "why": "Values above hard ceilings clamp to max and trim connectTimeoutMs so fallbackAfterMs + connectTimeoutMs <= 30000.",
+      "hasFallbackUrl": true,
+      "input": {
+        "connectTimeoutMs": 999999,
+        "fallbackAfterMs": 999999,
+        "stopDrainTimeoutMs": 999999,
+        "stopPostRollMs": 999999,
+        "preReadyBufferMs": 999999,
+        "quotaWarning": "none"
+      },
+      "expected": {
+        "connectTimeoutMs": 15000,
+        "fallbackAfterMs": 15000,
+        "stopDrainTimeoutMs": 30000,
+        "stopPostRollMs": 1000,
+        "preReadyBufferMs": 30000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false
+    },
+    {
+      "id": "single-dial-connect-grows-buffer",
+      "why": "Without fallbackUrl, connectTimeoutMs > preReadyBufferMs raises preReadyBufferMs to match connectTimeoutMs.",
+      "hasFallbackUrl": false,
+      "input": {
+        "connectTimeoutMs": 18000,
+        "preReadyBufferMs": 10000
+      },
+      "expected": {
+        "connectTimeoutMs": 18000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 18000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false
+    },
+    {
+      "id": "fallback-after-capped-by-connect-timeout-and-grows-buffer",
+      "why": "With fallbackUrl, fallbackAfterMs cannot exceed connectTimeoutMs, and preReadyBufferMs >= fallbackAfterMs + connectTimeoutMs.",
+      "hasFallbackUrl": true,
+      "input": {
+        "connectTimeoutMs": 500,
+        "fallbackAfterMs": 99000,
+        "preReadyBufferMs": 2000
+      },
+      "expected": {
+        "connectTimeoutMs": 2000,
+        "fallbackAfterMs": 2000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 4000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false
+    },
+    {
+      "id": "explicit-zero-post-roll-preserved",
+      "why": "Explicit stopPostRollMs=0 is valid and preserved.",
+      "hasFallbackUrl": false,
+      "input": {
+        "stopPostRollMs": 0
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 0,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false
+    },
+    {
+      "id": "audio-codecs-opus-and-pcm16",
+      "why": "Server advertising ['opus', 'pcm16'] permits Opus streaming alongside PCM16.",
+      "hasFallbackUrl": false,
+      "input": {
+        "audioCodecs": ["opus", "pcm16"]
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["opus", "pcm16"],
+        "httpFallback": false
+      },
+      "expectedOpusAllowed": true,
+      "expectedHttpFallbackAllowed": false
+    },
+    {
+      "id": "audio-codecs-unknown-and-uppercase-degrade-to-pcm16",
+      "why": "Unknown tokens, non-strings, and uppercase tokens are dropped without rejecting the permit.",
+      "hasFallbackUrl": false,
+      "input": {
+        "audioCodecs": ["future_codec", 123, "OPUS"]
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false
+    },
+    {
+      "id": "audio-codecs-opus-only-appends-pcm16-and-deduplicates",
+      "why": "Duplicates and unknown tokens are removed while always retaining 'pcm16' as safe fallback.",
+      "hasFallbackUrl": false,
+      "input": {
+        "audioCodecs": ["opus", "future_codec", "opus"]
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["opus", "pcm16"],
+        "httpFallback": false
+      },
+      "expectedOpusAllowed": true,
+      "expectedHttpFallbackAllowed": false
+    },
+    {
+      "id": "audio-codecs-non-array-ignored",
+      "why": "Non-array audioCodecs degrades fail-closed to ['pcm16'].",
+      "hasFallbackUrl": false,
+      "input": {
+        "audioCodecs": "opus"
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false
+    },
+    {
+      "id": "http-fallback-enabled",
+      "why": "Explicit httpFallback=true enables weak-network HTTP whole-utterance fallback.",
+      "hasFallbackUrl": false,
+      "input": {
+        "httpFallback": true
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": true
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": true
+    },
+    {
+      "id": "http-fallback-explicit-false",
+      "why": "Explicit httpFallback=false keeps HTTP fallback disabled (kill-switch).",
+      "hasFallbackUrl": false,
+      "input": {
+        "httpFallback": false
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false
+    },
+    {
+      "id": "http-fallback-non-boolean-degrades-to-false",
+      "why": "Non-boolean httpFallback (string, number) never rejects the permit and degrades fail-closed to false.",
+      "hasFallbackUrl": false,
+      "input": {
+        "httpFallback": "true"
+      },
+      "expected": {
+        "connectTimeoutMs": 10000,
+        "fallbackAfterMs": 4000,
+        "stopDrainTimeoutMs": 10500,
+        "stopPostRollMs": 300,
+        "preReadyBufferMs": 10000,
+        "quotaWarning": "none",
+        "audioCodecs": ["pcm16"],
+        "httpFallback": false
+      },
+      "expectedOpusAllowed": false,
+      "expectedHttpFallbackAllowed": false
+    }
+  ],
+  "wsUrlCases": [
+    {
+      "id": "wss-valid-default",
+      "url": "wss://live.example.com/v1/stream",
+      "allowInsecureLocalhost": false,
+      "expectedValid": true
+    },
+    {
+      "id": "wss-valid-port-and-prefix",
+      "url": "wss://edge.example.com:8443/region/v1/stream",
+      "allowInsecureLocalhost": false,
+      "expectedValid": true
+    },
+    {
+      "id": "wss-valid-uppercase-scheme",
+      "url": "WSS://live.example.com/v1/stream",
+      "allowInsecureLocalhost": false,
+      "expectedValid": true
+    },
+    {
+      "id": "ws-localhost-rejected-when-https-origin",
+      "why": "Production / HTTPS page origin (allowInsecureLocalhost=false) rejects plaintext ws://localhost.",
+      "url": "ws://localhost:8787/v1/stream",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "ws-localhost-allowed-when-http-dev-origin",
+      "why": "Local HTTP dev origin (allowInsecureLocalhost=true) permits ws://localhost.",
+      "url": "ws://localhost:8787/v1/stream",
+      "allowInsecureLocalhost": true,
+      "expectedValid": true
+    },
+    {
+      "id": "ws-127-rejected-when-https-origin",
+      "url": "ws://127.0.0.1:8787/v1/stream",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "ws-127-allowed-when-http-dev-origin",
+      "url": "ws://127.0.0.1:8787/v1/stream",
+      "allowInsecureLocalhost": true,
+      "expectedValid": true
+    },
+    {
+      "id": "ws-remote-host-always-rejected",
+      "why": "Even with allowInsecureLocalhost=true, non-localhost ws:// is rejected.",
+      "url": "ws://live.example.com/v1/stream",
+      "allowInsecureLocalhost": true,
+      "expectedValid": false
+    },
+    {
+      "id": "https-scheme-rejected-for-ws",
+      "url": "https://live.example.com/v1/stream",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "wss-credentials-rejected",
+      "url": "wss://user:pass@live.example.com/v1/stream",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "wss-empty-at-authority-rejected",
+      "url": "wss://@live.example.com/v1/stream",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "wss-missing-slashes-rejected",
+      "url": "wss:@live.example.com/v1/stream",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "wss-triple-slash-rejected",
+      "url": "wss:///@live.example.com/v1/stream",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "wss-fragment-rejected",
+      "url": "wss://live.example.com/v1/stream#frag",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "wss-backslash-rejected",
+      "url": "wss://live.example.com\\v1/stream",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "wss-crlf-rejected",
+      "url": "wss://live.example.com/v1/stream\r\nX-Inject: 1",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "wss-trailing-space-rejected",
+      "url": "wss://live.example.com/v1/stream ",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "wss-empty-rejected",
+      "url": "",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    }
+  ],
+  "httpDictateUrlCases": [
+    {
+      "id": "https-dictate-valid",
+      "url": "https://live.example.com/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": true
+    },
+    {
+      "id": "https-prefixed-dictate-valid",
+      "url": "https://accel.example.com/edge/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": true
+    },
+    {
+      "id": "https-uppercase-scheme-valid",
+      "url": "HTTPS://live.example.com/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": true
+    },
+    {
+      "id": "http-localhost-rejected-when-https-origin",
+      "why": "Production / HTTPS page origin (allowInsecureLocalhost=false) rejects plaintext http://localhost.",
+      "url": "http://localhost:8787/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "http-localhost-allowed-when-http-dev-origin",
+      "why": "Local HTTP dev origin (allowInsecureLocalhost=true) permits http://localhost/v1/dictate.",
+      "url": "http://localhost:8787/v1/dictate",
+      "allowInsecureLocalhost": true,
+      "expectedValid": true
+    },
+    {
+      "id": "http-127-rejected-when-https-origin",
+      "url": "http://127.0.0.1:8787/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "http-127-allowed-when-http-dev-origin",
+      "url": "http://127.0.0.1:8787/v1/dictate",
+      "allowInsecureLocalhost": true,
+      "expectedValid": true
+    },
+    {
+      "id": "http-remote-host-always-rejected",
+      "url": "http://evil.example.com/v1/dictate",
+      "allowInsecureLocalhost": true,
+      "expectedValid": false
+    },
+    {
+      "id": "http-localhost-wrong-path-rejected",
+      "url": "http://localhost:8787/v1/stream",
+      "allowInsecureLocalhost": true,
+      "expectedValid": false
+    },
+    {
+      "id": "wss-scheme-rejected-for-http",
+      "url": "wss://live.example.com/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "javascript-scheme-rejected",
+      "url": "javascript:alert(1)/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "data-scheme-rejected",
+      "url": "data:text/plain,/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "file-scheme-rejected",
+      "url": "file:///v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "wrong-path-stream-rejected",
+      "url": "https://live.example.com/v1/stream",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "trailing-slash-rejected",
+      "url": "https://live.example.com/v1/dictate/",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "extra-path-segment-rejected",
+      "url": "https://live.example.com/v1/dictate/extra",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "suffix-mismatch-dictate2-rejected",
+      "url": "https://live.example.com/v1/dictate2",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "glued-prefix-without-slash-rejected",
+      "url": "https://live.example.com/prefixv1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "root-path-rejected",
+      "url": "https://live.example.com/",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "query-permit-leak-rejected",
+      "why": "Bearer permit must never be placed in query string; any ? query is rejected.",
+      "url": "https://live.example.com/v1/dictate?permit=secret",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "empty-query-rejected",
+      "url": "https://live.example.com/v1/dictate?",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "fragment-rejected",
+      "url": "https://live.example.com/v1/dictate#frag",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "empty-fragment-rejected",
+      "url": "https://live.example.com/v1/dictate#",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "userinfo-credentials-rejected",
+      "url": "https://user:pass@live.example.com/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "userinfo-username-only-rejected",
+      "url": "https://user@live.example.com/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "empty-at-authority-rejected",
+      "url": "https://@live.example.com/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "missing-slashes-authority-rejected",
+      "url": "https:@live.example.com/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "triple-slash-authority-rejected",
+      "url": "https:///@live.example.com/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "backslash-in-path-rejected",
+      "url": "https://live.example.com\\v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "backslash-authority-confusion-rejected",
+      "url": "https://evil.example.com\\@live.example.com/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "dot-dot-traversal-rejected",
+      "url": "https://live.example.com/other/../v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "encoded-dot-dot-traversal-rejected",
+      "url": "https://live.example.com/evil/%2e%2e/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "mixed-encoded-dot-traversal-rejected",
+      "url": "https://live.example.com/a/.%2e/v1/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "encoded-single-dot-rejected",
+      "url": "https://live.example.com/v1/%2e/dictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "encoded-slash-rejected",
+      "url": "https://live.example.com/v1/%2fdictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "encoded-backslash-rejected",
+      "url": "https://live.example.com/v1/%5cdictate",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "crlf-header-injection-rejected",
+      "url": "https://live.example.com/v1/dictate\r\nX-Test: 1",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "nul-byte-rejected",
+      "url": "https://live.example.com/v1/dictate\u0000",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "trailing-whitespace-rejected",
+      "url": "https://live.example.com/v1/dictate ",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    },
+    {
+      "id": "empty-url-rejected",
+      "url": "",
+      "allowInsecureLocalhost": false,
+      "expectedValid": false
+    }
+  ],
+  "permitTokenCases": [
+    {
+      "id": "valid-hv2-token",
+      "token": "hv2.k1.payload_abc-123.sig_xyz",
+      "expectedValid": true
+    },
+    {
+      "id": "empty-token-rejected",
+      "token": "",
+      "expectedValid": false
+    },
+    {
+      "id": "crlf-in-token-rejected",
+      "token": "hv2.bad\r\nX-Hdr: 1",
+      "expectedValid": false
+    },
+    {
+      "id": "space-in-token-rejected",
+      "token": "hv2.bad token",
+      "expectedValid": false
+    },
+    {
+      "id": "nul-in-token-rejected",
+      "token": "hv2.bad\u0000tok",
+      "expectedValid": false
+    }
+  ],
+  "languageNormalizationCases": [
+    {
+      "id": "zh-cn-underscore",
+      "input": "zh_CN",
+      "expected": "zh"
+    },
+    {
+      "id": "zh-hans-cn-bcp47",
+      "input": "zh-Hans-CN",
+      "expected": "zh"
+    },
+    {
+      "id": "en-us-trimmed",
+      "input": "  en-US  ",
+      "expected": "en"
+    },
+    {
+      "id": "three-letter-iso639",
+      "input": "yue-HK",
+      "expected": "yue"
+    },
+    {
+      "id": "invalid-characters-dropped",
+      "input": "invalid tag!",
+      "expected": null
+    },
+    {
+      "id": "empty-string-dropped",
+      "input": "",
+      "expected": null
+    }
+  ],
+  "permitParseCases": [
+    {
+      "id": "v2-ws-permit-valid-with-tracking-meta",
+      "mode": "ws",
+      "allowInsecureLocalhost": false,
+      "input": {
+        "permit": "hv2.k1.body.sig",
+        "url": "wss://accel.example.com/v1/stream",
+        "fallbackUrl": "wss://direct.example.com/v1/stream",
+        "expiresAt": "2030-01-01T00:01:00.000Z",
+        "maxDurationSeconds": 600,
+        "sessionId": "session_jti_1234567890",
+        "traceId": "0123456789ABCDEF0123456789ABCDEF",
+        "streamUrlSource": "accel_edge",
+        "clientPolicy": {
+          "audioCodecs": ["opus", "pcm16"],
+          "httpFallback": true
+        }
+      },
+      "expectedValid": true,
+      "expectedFallbackUrl": "wss://direct.example.com/v1/stream",
+      "expectedTraceId": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "id": "v2-ws-permit-drops-invalid-fallback-url",
+      "why": "Invalid fallbackUrl is silently dropped rather than rejecting a valid primary permit.",
+      "mode": "ws",
+      "allowInsecureLocalhost": false,
+      "input": {
+        "permit": "hv2.k1.body.sig",
+        "url": "wss://live.example.com/v1/stream",
+        "fallbackUrl": "ws://evil.example.com/v1/stream",
+        "expiresAt": "2030-01-01T00:01:00.000Z",
+        "maxDurationSeconds": 600
+      },
+      "expectedValid": true,
+      "expectedFallbackUrl": null,
+      "expectedTraceId": null
+    },
+    {
+      "id": "v2-http-permit-valid",
+      "mode": "http",
+      "allowInsecureLocalhost": false,
+      "input": {
+        "permit": "hv2.k1.http.sig",
+        "url": "https://accel.example.com/v1/dictate",
+        "fallbackUrl": "https://direct.example.com/v1/dictate",
+        "expiresAt": "2030-01-01T00:01:00.000Z",
+        "maxDurationSeconds": 600
+      },
+      "expectedValid": true,
+      "expectedFallbackUrl": "https://direct.example.com/v1/dictate",
+      "expectedTraceId": null
+    },
+    {
+      "id": "v2-http-permit-rejects-query-in-primary-url",
+      "mode": "http",
+      "allowInsecureLocalhost": false,
+      "input": {
+        "permit": "hv2.k1.http.sig",
+        "url": "https://live.example.com/v1/dictate?permit=leak",
+        "expiresAt": "2030-01-01T00:01:00.000Z",
+        "maxDurationSeconds": 600
+      },
+      "expectedValid": false,
+      "expectedFallbackUrl": null,
+      "expectedTraceId": null
+    },
+    {
+      "id": "v2-http-permit-rejects-zero-max-duration",
+      "mode": "http",
+      "allowInsecureLocalhost": false,
+      "input": {
+        "permit": "hv2.k1.http.sig",
+        "url": "https://live.example.com/v1/dictate",
+        "expiresAt": "2030-01-01T00:01:00.000Z",
+        "maxDurationSeconds": 0
+      },
+      "expectedValid": false,
+      "expectedFallbackUrl": null,
+      "expectedTraceId": null
+    }
+  ]
+}
