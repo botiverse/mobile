@@ -1131,7 +1131,7 @@ internal fun <T> RaftForwardTargetPicker(
     loungeFilterAvailable: Boolean = false,
 ) {
     var multiSelect by remember(state.sessionKey) { mutableStateOf(!singleTapContinues) }
-    // Design v4 option A: the destination type filter lasts one picker session (a new open is "All").
+    // The destination type filter lasts one picker session (a new open starts unfiltered).
     var destinationFilter by remember(state.sessionKey) { mutableStateOf(RaftForwardDestinationFilter()) }
     // Rows carry an agent side only while the Lounge is available: they show it too.
     val loungeOffered =
@@ -1230,12 +1230,13 @@ internal fun <T> RaftForwardTargetPicker(
                 focusKey = state.sessionKey,
                 onQueryChange = { onIntent(RaftForwardTargetPickerIntent.QueryChanged(it)) }
             )
-            RaftForwardDestinationFilterButton(
-                filter = destinationFilter,
-                loungeAvailable = loungeOffered,
-                enabled = searchInputInteractive,
-                onFilterChange = { destinationFilter = it },
-            )
+            key(state.sessionKey) {
+                RaftForwardDestinationFilterButton(
+                    filter = destinationFilter,
+                    loungeAvailable = loungeOffered,
+                    onFilterChange = { destinationFilter = it },
+                )
+            }
             val conversationItems = shown.visibleConversationItems
             if (shown.forwardPickerTopEyebrowVisible(multiSelect && singleTapContinues)) {
                 RaftForwardPickerEyebrow(

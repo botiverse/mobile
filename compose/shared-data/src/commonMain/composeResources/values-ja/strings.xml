@@ -1469,8 +1469,6 @@
     <string name="thread_forward_target_hint_direct_message">プライベートチャット</string>
     <string name="thread_forward_target_hint_lounge">全員に表示</string>
     <string name="thread_forward_kind_filter">送り先</string>
-    <string name="thread_forward_kind_filter_value">送り先: %1$s</string>
-    <string name="thread_forward_kind_filter_two">%1$s、%2$s</string>
     <string name="thread_forward_kind_private">プライベートチャット</string>
     <string name="thread_forward_kind_channel">チャンネル</string>
     <string name="thread_forward_kind_lounge">ラウンジ</string>

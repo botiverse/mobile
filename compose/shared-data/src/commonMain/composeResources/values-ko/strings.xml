@@ -1469,8 +1469,6 @@
     <string name="thread_forward_target_hint_direct_message">비공개 채팅</string>
     <string name="thread_forward_target_hint_lounge">모두에게 공개</string>
     <string name="thread_forward_kind_filter">보낼 곳</string>
-    <string name="thread_forward_kind_filter_value">보낼 곳: %1$s</string>
-    <string name="thread_forward_kind_filter_two">%1$s, %2$s</string>
     <string name="thread_forward_kind_private">비공개 채팅</string>
     <string name="thread_forward_kind_channel">채널</string>
     <string name="thread_forward_kind_lounge">라운지</string>

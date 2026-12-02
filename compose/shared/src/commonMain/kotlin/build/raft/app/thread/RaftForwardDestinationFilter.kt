@@ -3,9 +3,9 @@ package build.raft.app.thread
 import build.raft.app.data.ForwardMessageTarget
 
 /**
- * The destination types the forward / share picker's filter offers (Jasper's design, option A,
- * chosen 2026-12-02; web `forwardKinds.ts`, slock #17925): one "Destinations" filter button under
- * the search field. In the menu's order.
+ * The destination types the forward / share picker's filter offers (web `forwardKinds.ts`,
+ * slock #17925; rendered via `RaftComboboxTagFilter`, raft-design #1579): one "Destinations"
+ * multi-select tag filter under the search field. In the list's order.
  */
 enum class RaftForwardDestinationType {
     /** A DM: with a person or with an agent (an agent's private DM row counts here too). */
@@ -63,6 +63,9 @@ data class RaftForwardDestinationFilter(
     fun toggle(type: RaftForwardDestinationType): RaftForwardDestinationFilter =
         copy(types = if (type in types) types - type else types + type)
 
+    fun withTypes(next: List<RaftForwardDestinationType>): RaftForwardDestinationFilter =
+        copy(types = next.toSet())
+
     fun cleared(): RaftForwardDestinationFilter = RaftForwardDestinationFilter()
 
     fun matches(type: RaftForwardDestinationType, loungeAvailable: Boolean): Boolean {
@@ -70,11 +73,9 @@ data class RaftForwardDestinationFilter(
         return effective.isEmpty() || type in effective
     }
 
-    /** The chosen types in the menu's order. */
-    fun orderedTypes(loungeAvailable: Boolean): List<RaftForwardDestinationType> {
-        val effective = effectiveTypes(loungeAvailable)
-        return forwardDestinationFilterOptions(loungeAvailable).filter { it in effective }
-    }
+    /** The chosen types in the order they were picked (for `RaftComboboxTagFilter` tags). */
+    fun selectedTypes(loungeAvailable: Boolean): List<RaftForwardDestinationType> =
+        effectiveTypes(loungeAvailable).toList()
 }
 
 /**
@@ -91,46 +92,6 @@ internal fun <T> RaftForwardTargetPickerUiState<T>.filteredByDestination(
         conversationItems = conversationItems.filter { filter.matches(it.forwardDestinationType(), loungeAvailable) },
     )
 }
-
-/**
- * What the filter button says (web `ForwardKindFilter`, slock #17932, raft-design #1578): nothing
- * chosen, the filter's name ("Destinations"); one or two, their names in the menu's order joined
- * with the list separator ("Private chats, Lounges"; never "and": "Threads & tasks" holds one);
- * three or more, the filter's name and how many ("Destinations 3").
- */
-sealed interface RaftForwardDestinationFilterLabel {
-    data object All : RaftForwardDestinationFilterLabel
-
-    data class Named(val types: List<RaftForwardDestinationType>) : RaftForwardDestinationFilterLabel
-
-    data class Count(val count: Int) : RaftForwardDestinationFilterLabel
-}
-
-/** Up to this many chosen types are named on the button; more show the count. */
-internal const val RaftForwardDestinationFilterNamedMax = 2
-
-internal fun RaftForwardDestinationFilter.label(loungeAvailable: Boolean): RaftForwardDestinationFilterLabel {
-    val chosen = orderedTypes(loungeAvailable)
-    return when {
-        chosen.isEmpty() -> RaftForwardDestinationFilterLabel.All
-        chosen.size <= RaftForwardDestinationFilterNamedMax -> RaftForwardDestinationFilterLabel.Named(chosen)
-        else -> RaftForwardDestinationFilterLabel.Count(chosen.size)
-    }
-}
-
-/** [RaftForwardDestinationFilterLabel] as text, given each type's [name] and the strings it needs. */
-internal fun RaftForwardDestinationFilterLabel.render(
-    filterName: String,
-    name: (RaftForwardDestinationType) -> String,
-    two: (String, String) -> String,
-): String =
-    when (this) {
-        RaftForwardDestinationFilterLabel.All -> filterName
-        is RaftForwardDestinationFilterLabel.Named ->
-            if (types.size == 1) name(types[0]) else two(name(types[0]), name(types[1]))
-        // As the Tasks filters (web `ComboboxTriggerCount`): the filter's name and how many.
-        is RaftForwardDestinationFilterLabel.Count -> "$filterName $count"
-    }
 
 /**
  * The filter hides every row the load returned while more pages are there: the picker asks for the
