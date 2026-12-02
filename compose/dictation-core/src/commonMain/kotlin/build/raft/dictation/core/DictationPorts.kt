@@ -241,6 +241,8 @@ sealed interface DictationEvent {
     data class Ready(
         override val key: DictationSessionKey,
         val connectedAtMs: Long,
+        val sessionId: String? = null,
+        val traceId: String? = null,
     ) : DictationEvent
 
     data class Stopped(

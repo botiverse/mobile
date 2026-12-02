@@ -3,22 +3,17 @@ package build.raft.dictation.core
 // Trust-boundary checks for server-provided dictation URLs and the client language hint, following the
 // holt-live dictation vectors (`policy-and-urls`: wsUrlCases, httpDictateUrlCases).
 
-/**
- * ISO-639-1 language hints accepted by the Raft permit request (mirrors `VOICE_DICTATION_LANGUAGES`
- * in `@botiverse/raft-shared`).
- */
-val DICTATION_SUPPORTED_LANGUAGES: Set<String> =
-    setOf("zh", "en", "ja", "ko", "es", "pt", "ru", "fr", "de")
+private val DICTATION_LANGUAGE_TAG_PATTERN = Regex("^[a-z]{2,3}(?:[-_][a-z0-9]{1,8})*$")
 
 /**
- * Normalizes a BCP-47 or ISO-639-1 tag (e.g. `"zh-Hans-CN"`, `"en_US"`, `"JA"`) to the server's
- * strict [DICTATION_SUPPORTED_LANGUAGES] allowlist, returning `null` when unsupported so the client
- * omits `language` instead of triggering `400 invalid_request`.
+ * Normalizes a BCP-47 language tag (e.g. `"zh-Hans-CN"`, `"en_US"`, `"yue-HK"`) to its lowercase
+ * 2- or 3-letter ISO-639 primary language subtag, returning `null` when empty or malformed.
+ * Host-specific allowlist filtering belongs in the host's [DictationPermitProvider].
  */
 fun normalizeDictationLanguage(raw: String?): String? {
-    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val primary = trimmed.substringBefore('-').substringBefore('_').lowercase()
-    return primary.takeIf { it in DICTATION_SUPPORTED_LANGUAGES }
+    val trimmed = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+    if (!DICTATION_LANGUAGE_TAG_PATTERN.matches(trimmed)) return null
+    return trimmed.substringBefore('-').substringBefore('_')
 }
 
 /**

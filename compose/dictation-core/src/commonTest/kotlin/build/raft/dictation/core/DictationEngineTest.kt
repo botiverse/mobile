@@ -816,4 +816,319 @@ class DictationEngineTest {
         assertNull(engine.state.value.fallbackRetry)
         engine.dispose()
     }
+
+    @Test
+    fun d4AndD5PostReadyProtocolErrorDoesNotPoisonOriginAndPreReadyRefusalExpiresAfter10Min() = runTest {
+        val streamUrl = "wss://opus-ttl.example.test/v1/stream"
+        val origin = dictationStreamOrigin(streamUrl)!!
+        val opusCache = DictationOpusCapabilityCache(nowMillis = { testScheduler.currentTime })
+        opusCache.recordHealth(origin, setOf("pcm16", "opus"))
+        val opusPolicy =
+            resolveDictationClientPolicy(DictationClientPolicyInput(audioCodecs = listOf("opus", "pcm16"), httpFallback = false))
+        val opusEncoder =
+            object : DictationOpusEncoder {
+                override val wireSampleRateHz: Int = 16_000
+                override fun encode(pcm16LeMono: ByteArray): List<ByteArray> = listOf(byteArrayOf(0x78, 0x01, 0x02))
+                override fun flush(): List<ByteArray> = emptyList()
+                override fun release() = Unit
+            }
+        val sockets = mutableListOf<FakeSocket>()
+        val audio = FakeAudioSource()
+        val engine =
+            DictationEngine(
+                deps =
+                    DictationDeps(
+                        permitProvider = {
+                            DictationPermitResult.Issued(
+                                DictationPermit(
+                                    token = "hv2.k1.opus_d4.sig",
+                                    url = streamUrl,
+                                    expiresAtMs = 10_000_000L,
+                                    maxDurationSeconds = 600,
+                                    policy = opusPolicy,
+                                ),
+                            )
+                        },
+                        streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
+                        audioSourceProvider = { audio },
+                        opusEncoderFactoryProvider = { DictationOpusEncoderFactory { opusEncoder } },
+                        opusCapabilityCache = opusCache,
+                        clock = { testScheduler.currentTime },
+                        encoderDispatcher = null,
+                    ),
+                config = DictationConfig(enableHttpFallback = false, enableCodecProbe = false, minRecordingMs = 0L, stopPostRollMs = 0L),
+                scope = backgroundScope,
+            )
+
+        // D4: post-ready protocol_error fails closed without marking origin Refused.
+        engine.start(DictationStartRequest(scopeKey = "srv-1"), DictationTranscriptSink { DictationApplyResult.Applied })
+        runCurrent()
+        sockets.last().pushText("""{"deck":"ready"}""")
+        runCurrent()
+        sockets.last().pushText("""{"deck":"error","code":"protocol_error","message":"bad frame"}""")
+        runCurrent()
+        assertEquals(1, sockets.size)
+        assertEquals(DictationOpusHostStatus.Supported, opusCache.status(origin))
+        assertEquals(DictationErrorCode.Failed, engine.state.value.error?.code)
+
+        // D5: pre-ready refusal caches origin as Refused for 10 min (600,000 ms), then expires back to Unknown.
+        opusCache.recordRefused(origin)
+        assertEquals(DictationOpusHostStatus.Refused, opusCache.status(origin))
+        opusCache.recordHealth(origin, setOf("pcm16", "opus"))
+        assertEquals(DictationOpusHostStatus.Refused, opusCache.status(origin))
+        advanceTimeBy(DICTATION_OPUS_UNSUPPORTED_ORIGIN_TTL_MS - 1L)
+        assertEquals(DictationOpusHostStatus.Refused, opusCache.status(origin))
+        advanceTimeBy(1L)
+        assertEquals(DictationOpusHostStatus.Unknown, opusCache.status(origin))
+        opusCache.recordHealth(origin, setOf("pcm16", "opus"))
+        assertEquals(DictationOpusHostStatus.Supported, opusCache.status(origin))
+        engine.dispose()
+    }
+
+    @Test
+    fun d7AndD19LanguageNormalizationAndOpusFramePackingFollowVectors() {
+        // D7: core normalizes any valid 2- or 3-letter BCP-47 primary language subtag.
+        assertEquals("yue", normalizeDictationLanguage("yue-HK"))
+        assertEquals("zh", normalizeDictationLanguage("zh-Hans-CN"))
+        assertEquals("en", normalizeDictationLanguage("  en_US  "))
+        assertNull(normalizeDictationLanguage("invalid tag!"))
+        assertNull(normalizeDictationLanguage(""))
+
+        // D19: empty list packs to empty ByteArray; container headers are rejected with -4.
+        val emptyPacked = packDictationOpusFrames(emptyList())
+        assertTrue(emptyPacked is DictationOpusPackResult.Packed && emptyPacked.bytes.isEmpty())
+        for (header in listOf("OggS\u0000\u0002", "OpusHead\u0001", "OpusTags\u0004")) {
+            val res = packDictationOpusFrames(listOf(header.encodeToByteArray()))
+            assertEquals(DictationOpusPackResult.Rejected(DictationOpusFramingError.InvalidPacket), res)
+        }
+    }
+
+    @Test
+    fun d12D14D15D22HttpUploadSendsTraceparentHandlesCaptivePortalAndPermanentErrorsAndAppliesReadyMeta() = runTest {
+        val wsTraceId = "0123456789ABCDEF0123456789ABCDEF"
+        val readySessionId = "ready_jti_123456789012"
+        val uploadedHeaders = mutableListOf<Map<String, String>>()
+        val httpPermitSupersedes = mutableListOf<String?>()
+        val responses =
+            ArrayDeque(
+                listOf(
+                    // D14: 200 HTML captive portal -> keeps audio retryable.
+                    DictationHttpResponse(200, bodyText = "<!doctype html><html><body>Sign in</body></html>"),
+                    // D14: 200 malformed JSON schema (missing session_id) -> keeps audio retryable.
+                    DictationHttpResponse(200, bodyText = """{"text":"hi","duration_ms":100,"refined":false,"session_id":""}"""),
+                    // D15: 404 http_fallback_disabled -> permanent failure, no retry offered, disables gate.
+                    DictationHttpResponse(404, bodyText = """{"code":"voice_dictation_http_fallback_disabled"}"""),
+                ),
+            )
+        val sockets = mutableListOf<FakeSocket>()
+        val audio = FakeAudioSource()
+        val gate = DictationHttpFallbackGateCache().apply { record("srv-1", httpFallback = true, opusAllowed = false, nowMs = 0L) }
+        val httpTransport =
+            object : DictationHttpTransport {
+                override suspend fun post(url: String, headers: List<Pair<String, String>>, body: ByteArray, timeoutMs: Long): DictationHttpResponse {
+                    uploadedHeaders += headers.associate { (k, v) -> k.lowercase() to v }
+                    return responses.removeFirst()
+                }
+                override suspend fun get(url: String, timeoutMs: Long): DictationHttpResponse? = null
+            }
+        val engine =
+            DictationEngine(
+                deps =
+                    DictationDeps(
+                        permitProvider = { req ->
+                            if (req.mode == DictationPermitMode.Http) {
+                                httpPermitSupersedes += req.supersedesSessionId
+                                DictationPermitResult.Issued(
+                                    DictationPermit(
+                                        token = "hv2.k1.http.sig",
+                                        url = "https://live.example.test/v1/dictate",
+                                        expiresAtMs = 1_000_000L,
+                                        maxDurationSeconds = 600,
+                                    ),
+                                )
+                            } else {
+                                DictationPermitResult.Issued(wsPermit(httpFallback = true, sessionId = "ws_permit_jti_00000001"))
+                            }
+                        },
+                        streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
+                        audioSourceProvider = { audio },
+                        httpTransport = httpTransport,
+                        httpFallbackGateCache = gate,
+                        clock = { testScheduler.currentTime },
+                        encoderDispatcher = null,
+                    ),
+                config = DictationConfig(stopPostRollMs = 0L, minRecordingMs = 0L, deadMicSilenceMs = 0L, enableCodecProbe = false),
+                scope = backgroundScope,
+            )
+
+        engine.start(DictationStartRequest(scopeKey = "srv-1"), DictationTranscriptSink { DictationApplyResult.Applied })
+        runCurrent()
+        // D22: ready frame overrides session_id & normalized lowercase trace_id.
+        sockets.single().pushText("""{"deck":"ready","session_id":"$readySessionId","trace_id":"$wsTraceId"}""")
+        runCurrent()
+        audio.emit(ByteArray(3_200) { 4 })
+        sockets.single().closeFromServer()
+        runCurrent()
+        engine.stop(DictationStopReason.Button)
+        runCurrent()
+
+        // First upload: got captive-portal HTML 200 -> audio retained for retry, traceparent + supersedes sent.
+        assertEquals(listOf<String?>(readySessionId), httpPermitSupersedes)
+        assertEquals(readySessionId, uploadedHeaders[0]["x-holt-supersedes-session"])
+        assertTrue(
+            Regex("^00-0123456789abcdef0123456789abcdef-[0-9a-f]{16}-01$").matches(uploadedHeaders[0]["traceparent"].orEmpty()),
+            "expected W3C traceparent header, got ${uploadedHeaders[0]}",
+        )
+        assertNotNull(engine.state.value.fallbackRetry, "captive portal 200 must keep audio retryable")
+
+        // Second upload (manual retry): malformed 200 JSON schema -> still retryable.
+        engine.retryFallback()
+        runCurrent()
+        assertNotNull(engine.state.value.fallbackRetry, "malformed 200 JSON must keep audio retryable")
+
+        // Third upload (manual retry): 404 http_fallback_disabled -> permanent failure, no retry offered, gate disabled.
+        engine.retryFallback()
+        runCurrent()
+        assertNull(engine.state.value.fallbackRetry)
+        assertEquals(DictationErrorCode.HttpFallbackDisabled, engine.state.value.error?.code)
+        assertFalse(gate.lastKnown("srv-1", testScheduler.currentTime))
+
+        // D15: Retry-After header parsing on 429 E_BUSY & dictation_rate_limited.
+        val busy =
+            classifyDictationHttpUpload(
+                DictationHttpUploadResponse(429, """{"error":{"code":"E_BUSY"}}""", mapOf("Retry-After" to "5")),
+            ) as DictationHttpUploadOutcome.Retryable
+        assertEquals(DictationErrorCode.Busy, busy.errorCode)
+        assertEquals(5, busy.retryAfterSeconds)
+        val rateLimited =
+            classifyDictationHttpUpload(
+                DictationHttpUploadResponse(429, """{"code":"dictation_rate_limited"}""", mapOf("retry-after" to "10")),
+            ) as DictationHttpUploadOutcome.Retryable
+        assertEquals(DictationErrorCode.RateLimited, rateLimited.errorCode)
+        assertEquals(10, rateLimited.retryAfterSeconds)
+        engine.dispose()
+    }
+
+    @Test
+    fun httpPermitMintOmitsSupersedesSessionIdOnConnectFailedAndMalformedSessionId() = runTest {
+        val httpPermitSupersedes = mutableListOf<String?>()
+        val audio = FakeAudioSource()
+        val gate = DictationHttpFallbackGateCache().apply { record("srv-1", httpFallback = true, opusAllowed = false, nowMs = 0L) }
+        val httpTransport =
+            object : DictationHttpTransport {
+                override suspend fun post(url: String, headers: List<Pair<String, String>>, body: ByteArray, timeoutMs: Long): DictationHttpResponse =
+                    DictationHttpResponse(200, bodyText = """{"text":"offline ok","duration_ms":100,"refined":true,"session_id":"http_sess_offline_001"}""")
+                override suspend fun get(url: String, timeoutMs: Long): DictationHttpResponse? = null
+            }
+        val engine =
+            DictationEngine(
+                deps =
+                    DictationDeps(
+                        permitProvider = { req ->
+                            if (req.mode == DictationPermitMode.Ws) {
+                                DictationPermitResult.Refused(
+                                    error = DictationError(DictationErrorCode.Failed, isNetworkFailure = true, fromPermit = true),
+                                    networkFailure = true,
+                                )
+                            } else {
+                                httpPermitSupersedes += req.supersedesSessionId
+                                DictationPermitResult.Issued(
+                                    DictationPermit(
+                                        token = "hv2.k1.http.sig",
+                                        url = "https://live.example.test/v1/dictate",
+                                        expiresAtMs = 1_000_000L,
+                                        maxDurationSeconds = 600,
+                                    ),
+                                )
+                            }
+                        },
+                        streamTransport = { _, _ -> throw RuntimeException("ws unused") },
+                        audioSourceProvider = { audio },
+                        httpTransport = httpTransport,
+                        httpFallbackGateCache = gate,
+                        clock = { testScheduler.currentTime },
+                        encoderDispatcher = null,
+                    ),
+                config = DictationConfig(stopPostRollMs = 0L, minRecordingMs = 0L, deadMicSilenceMs = 0L, enableCodecProbe = false),
+                scope = backgroundScope,
+            )
+
+        engine.start(DictationStartRequest(scopeKey = "srv-1"), DictationTranscriptSink { DictationApplyResult.Applied })
+        runCurrent()
+        audio.emit(ByteArray(3_200) { 2 })
+        engine.stop(DictationStopReason.Button)
+        runCurrent()
+
+        assertEquals(listOf<String?>(null), httpPermitSupersedes)
+        engine.dispose()
+    }
+
+    @Test
+    fun d18RecordingCapPreservesPartialPrefixWhileAbnormalOverflowWipesRetainedAudio() {
+        // Recording cap with wipeOnCapOverflow=false (default mobile policy): keeps valid prefix uploadable.
+        val pcmCap =
+            DictationRetainedAudio(
+                format = DictationRetainedAudioFormat.Pcm16,
+                inputSampleRateHz = 16_000,
+                maxPcmBodyBytes = 8,
+                wipeOnCapOverflow = false,
+            )
+        // Odd byte (5 bytes) truncates to 4 bytes (2-byte PCM16 alignment).
+        assertTrue(pcmCap.pushPcm16(byteArrayOf(1, 2, 3, 4, 5)))
+        assertEquals(4, pcmCap.keptByteCount)
+        assertTrue(pcmCap.pushPcm16(byteArrayOf(6, 7, 8, 9)))
+        assertEquals(8, pcmCap.keptByteCount)
+        assertFalse(pcmCap.pushPcm16(byteArrayOf(10, 11)))
+        assertTrue(pcmCap.capped)
+        assertFalse(pcmCap.failed)
+        assertTrue(pcmCap.uploadable)
+        val req = assertNotNull(pcmCap.buildRequest(DictationFallbackReason.ConnectFailed, null))
+        assertEquals(8, req.body.size)
+
+        // Abnormal overflow (OggS container header or >1500B packet) ALWAYS wipes even when wipeOnCapOverflow=false.
+        val opusAbnormal =
+            DictationRetainedAudio(
+                format = DictationRetainedAudioFormat.Opus,
+                inputSampleRateHz = 16_000,
+                wipeOnCapOverflow = false,
+            )
+        assertTrue(opusAbnormal.pushOpusPacket(byteArrayOf(0x78, 0x01, 0x02), durationMs = 20L))
+        assertEquals(5, opusAbnormal.keptByteCount)
+        assertFalse(opusAbnormal.pushOpusPacket("OggS\u0000\u0002".encodeToByteArray(), durationMs = 20L))
+        assertTrue(opusAbnormal.failed)
+        assertFalse(opusAbnormal.uploadable)
+        assertEquals(0, opusAbnormal.keptByteCount)
+        assertEquals(0, opusAbnormal.chunkCount)
+        assertNull(opusAbnormal.buildRequest(DictationFallbackReason.MidStreamDrop, null))
+    }
+
+    @Test
+    fun d20PositiveRmsLevelDisablesDeadMicDetection() = runTest {
+        val sockets = mutableListOf<FakeSocket>()
+        val audio = FakeAudioSource(sampleRateHz = 16_000)
+        val engine =
+            DictationEngine(
+                deps =
+                    DictationDeps(
+                        permitProvider = { DictationPermitResult.Issued(wsPermit()) },
+                        streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
+                        audioSourceProvider = { audio },
+                        clock = { testScheduler.currentTime },
+                        encoderDispatcher = null,
+                    ),
+                config = DictationConfig(enableHttpFallback = false, enableCodecProbe = false, deadMicSilenceMs = 3_500L),
+                scope = backgroundScope,
+            )
+
+        engine.start(DictationStartRequest(scopeKey = "srv-1"), DictationTranscriptSink { DictationApplyResult.Applied })
+        runCurrent()
+        // All-zero PCM with positive finite level disables dead-mic detection for subsequent silence.
+        audio.emit(ByteArray(3_200), level = 0.01f)
+        repeat(50) { audio.emit(ByteArray(3_200), level = 0f) }
+        runCurrent()
+
+        assertEquals(DictationPhase.Listening, engine.state.value.phase)
+        assertNull(engine.state.value.error)
+        engine.dispose()
+    }
 }

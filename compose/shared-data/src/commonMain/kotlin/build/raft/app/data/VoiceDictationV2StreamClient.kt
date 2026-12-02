@@ -109,7 +109,7 @@ fun DictationV2ErrorCode.toVoiceDictationV2ErrorCode(): VoiceDictationV2ErrorCod
 @RaftCoreInternalApi
 fun DictationV2ServerFrame.toVoiceDictationV2ServerFrame(): VoiceDictationV2ServerFrame =
     when (this) {
-        DictationV2ServerFrame.Ready -> VoiceDictationV2ServerFrame.Ready
+        is DictationV2ServerFrame.Ready -> VoiceDictationV2ServerFrame.Ready
         is DictationV2ServerFrame.Text -> VoiceDictationV2ServerFrame.Text(text = text, stableLen = stableLen, refined = refined)
         DictationV2ServerFrame.Done -> VoiceDictationV2ServerFrame.Done
         is DictationV2ServerFrame.Error -> VoiceDictationV2ServerFrame.Error(code = code.toVoiceDictationV2ErrorCode(), message = message)

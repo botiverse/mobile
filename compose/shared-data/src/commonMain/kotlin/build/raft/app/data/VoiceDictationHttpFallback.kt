@@ -12,11 +12,13 @@ import build.raft.dictation.core.DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS
 import build.raft.dictation.core.DICTATION_HTTP_HEADER_FALLBACK_REASON
 import build.raft.dictation.core.DICTATION_HTTP_HEADER_SAMPLE_RATE
 import build.raft.dictation.core.DICTATION_HTTP_HEADER_SUPERSEDES_SESSION
+import build.raft.dictation.core.DICTATION_HTTP_HEADER_TRACEPARENT
 import build.raft.dictation.core.DICTATION_HTTP_OPUS_MAX_BODY_BYTES
 import build.raft.dictation.core.DICTATION_HTTP_OPUS_MAX_PACKET_BYTES
 import build.raft.dictation.core.DICTATION_HTTP_PCM_MAX_BODY_BYTES
 import build.raft.dictation.core.DICTATION_HTTP_UPLOAD_TIMEOUT_MS
 import build.raft.dictation.core.DICTATION_MAX_PENDING_FALLBACKS
+import build.raft.dictation.core.DictationErrorCode
 import build.raft.dictation.core.DictationFallbackAttempt
 import build.raft.dictation.core.DictationFallbackReason
 import build.raft.dictation.core.DictationFallbackResult
@@ -84,6 +86,9 @@ const val VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION: String = DICTATION_HTT
 const val VOICE_DICTATION_HTTP_HEADER_SAMPLE_RATE: String = DICTATION_HTTP_HEADER_SAMPLE_RATE
 
 @RaftCoreInternalApi
+const val VOICE_DICTATION_HTTP_HEADER_TRACEPARENT: String = DICTATION_HTTP_HEADER_TRACEPARENT
+
+@RaftCoreInternalApi
 const val VOICE_DICTATION_HTTP_OPUS_MAX_BODY_BYTES: Int = DICTATION_HTTP_OPUS_MAX_BODY_BYTES
 
 @RaftCoreInternalApi
@@ -124,12 +129,17 @@ fun voiceDictationHttpFallbackSupersedesSession(
 ): String? = dictationHttpFallbackSupersedesSession(reason = reason, originalReason = originalReason, wsSessionId = wsSessionId)
 
 /**
- * The `application/vnd.holt.opus-frames` body for [packets], or `null` when a packet is empty or larger
- * than [VOICE_DICTATION_HTTP_OPUS_MAX_PACKET_BYTES], or when there is nothing to send.
+ * The `application/vnd.holt.opus-frames` body for [packets], or `null` when a packet is empty,
+ * larger than [VOICE_DICTATION_HTTP_OPUS_MAX_PACKET_BYTES], starts with a container header, or
+ * when there is nothing to send.
  */
 @RaftCoreInternalApi
 fun packVoiceDictationOpusFrames(packets: List<ByteArray>): ByteArray? =
-    (packDictationOpusFrames(packets) as? DictationOpusPackResult.Packed)?.bytes
+    if (packets.isEmpty()) {
+        null
+    } else {
+        (packDictationOpusFrames(packets) as? DictationOpusPackResult.Packed)?.bytes
+    }
 
 @RaftCoreInternalApi
 typealias VoiceDictationHttpFallbackRequest = DictationHttpFallbackRequest
@@ -140,12 +150,14 @@ fun buildVoiceDictationHttpFallbackHeaders(
     reason: VoiceDictationFallbackReason,
     supersedesSessionId: String?,
     pcmSampleRateHz: Int?,
+    traceId: String? = null,
 ): List<Pair<String, String>> =
     buildDictationHttpFallbackHeaders(
         contentType = contentType,
         reason = reason,
         supersedesSessionId = supersedesSessionId,
         pcmSampleRateHz = pcmSampleRateHz,
+        traceId = traceId,
     )
 
 /** Raw `POST /v1/dictate` answer handed back by a [VoiceDictationHttpUploader]. */
@@ -179,12 +191,21 @@ sealed interface VoiceDictationHttpUploadOutcome {
 
     /**
      * Network error, timeout, `5xx`, `429 E_BUSY`, or an unreadable answer: a later retry may work.
-     * [serverTimeout] marks `504 E_TIMEOUT` (transcription outlived its budget): one manual retry at most.
+     * [serverTimeout] marks `504` (transcription outlived its budget): one manual retry at most.
      */
-    data class Retryable(val statusCode: Int?, val serverTimeout: Boolean = false) : VoiceDictationHttpUploadOutcome
+    data class Retryable(
+        val statusCode: Int?,
+        val serverTimeout: Boolean = false,
+        val errorCode: DictationErrorCode = DictationErrorCode.Unavailable,
+        val retryAfterSeconds: Int? = null,
+    ) : VoiceDictationHttpUploadOutcome
 
-    /** Any other `4xx` (bad permit, bad request): this upload is rejected, a new permit may work. */
-    data class Rejected(val statusCode: Int) : VoiceDictationHttpUploadOutcome
+    /** Other `4xx` responses: permanent (`404`, `415`, `400 E_INVALID`) vs non-permanent (`401`, `403`). */
+    data class Rejected(
+        val statusCode: Int,
+        val errorCode: DictationErrorCode = DictationErrorCode.Unavailable,
+        val permanent: Boolean = false,
+    ) : VoiceDictationHttpUploadOutcome
 }
 
 /** The app's name for a core [DictationHttpUploadOutcome] (same cases, same fields). */
@@ -194,8 +215,19 @@ fun DictationHttpUploadOutcome.toVoiceDictationHttpUploadOutcome(): VoiceDictati
         is DictationHttpUploadOutcome.Ok -> VoiceDictationHttpUploadOutcome.Ok(transcript)
         is DictationHttpUploadOutcome.TooLong -> VoiceDictationHttpUploadOutcome.TooLong(statusCode)
         DictationHttpUploadOutcome.QuotaExceeded -> VoiceDictationHttpUploadOutcome.QuotaExceeded
-        is DictationHttpUploadOutcome.Retryable -> VoiceDictationHttpUploadOutcome.Retryable(statusCode, serverTimeout = serverTimeout)
-        is DictationHttpUploadOutcome.Rejected -> VoiceDictationHttpUploadOutcome.Rejected(statusCode)
+        is DictationHttpUploadOutcome.Retryable ->
+            VoiceDictationHttpUploadOutcome.Retryable(
+                statusCode = statusCode,
+                serverTimeout = serverTimeout,
+                errorCode = errorCode,
+                retryAfterSeconds = retryAfterSeconds,
+            )
+        is DictationHttpUploadOutcome.Rejected ->
+            VoiceDictationHttpUploadOutcome.Rejected(
+                statusCode = statusCode,
+                errorCode = errorCode,
+                permanent = permanent,
+            )
     }
 
 /** Strictly parses the `200` body `{ text, raw_text?, duration_ms, refined, session_id }`; `null` when malformed. */
@@ -266,7 +298,10 @@ class KtorVoiceDictationHttpUploader(
                         if (statusCode == 200) throw failure
                         null
                     }
-                VoiceDictationHttpUploadResponse(statusCode = statusCode, bodyText = bodyText)
+                val retryAfterHeader = response.headers[HttpHeaders.RetryAfter]
+                val responseHeaders =
+                    if (retryAfterHeader != null) mapOf(HttpHeaders.RetryAfter to retryAfterHeader) else emptyMap()
+                VoiceDictationHttpUploadResponse(statusCode = statusCode, bodyText = bodyText, headers = responseHeaders)
             }
         return result ?: throw VoiceDictationHttpUploadTimeoutException()
     }

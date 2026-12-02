@@ -90,8 +90,11 @@ sealed interface DictationV2ErrorCode {
 
 /** Closed set of 4 server -> client frames on a v2 dictation WebSocket. */
 sealed interface DictationV2ServerFrame {
-    /** `{ "deck": "ready" }`: the stream accepted `start`; audio may flow. */
-    data object Ready : DictationV2ServerFrame
+    /** `{ "deck": "ready", "session_id"?: string, "trace_id"?: string }`: the stream accepted `start`; audio may flow. */
+    data class Ready(
+        val sessionId: String? = null,
+        val traceId: String? = null,
+    ) : DictationV2ServerFrame
 
     /**
      * `{ "deck": "text", "text": string, "stable_len"?: int, "refined"?: true }`: the complete session
@@ -160,7 +163,17 @@ fun parseDictationV2ServerFrame(rawJson: String): DictationV2ServerFrame? {
     val root = runCatching { dictationStreamJson.parseToJsonElement(rawJson) }.getOrNull() as? JsonObject ?: return null
     val deck = (root["deck"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull ?: return null
     return when (deck) {
-        "ready" -> DictationV2ServerFrame.Ready
+        "ready" ->
+            DictationV2ServerFrame.Ready(
+                sessionId =
+                    normalizeDictationSessionId(
+                        (root["session_id"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull,
+                    ),
+                traceId =
+                    normalizeDictationTraceId(
+                        (root["trace_id"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull,
+                    ),
+            )
         "text" -> {
             val textPrimitive = root["text"] as? JsonPrimitive ?: return null
             if (!textPrimitive.isString) return null
