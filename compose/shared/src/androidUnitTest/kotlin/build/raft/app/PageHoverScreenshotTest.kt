@@ -61,6 +61,8 @@ import org.robolectric.annotation.GraphicsMode
  *  - a message row: `fill-subtle` across the row (MessageItem `hover:[--mi-row-fill:var(--fill-subtle)]`);
  *  - a message row with a mouse in use: its hover toolbar over the top right corner (web
  *    MessageHoverToolbar: Add Reaction, Reply in Thread, Forward, Save, More Actions);
+ *  - a continuation row under a mouse: its toolbar wholly above the row, clear of its first line
+ *    (raft-ui 0.109.3 `--mi-toolbar-lift: 1`);
  *  - an Activity row: the list cell's `fill-cell-hover` (steps up in dark);
  *  - the rail's server tile: `sticker-ink-medium` over the ink tile;
  *  - a markdown link: the text deepens toward the ink and its underline takes the full colour.
@@ -77,6 +79,12 @@ class PageHoverScreenshotTest {
     @Test
     fun messageRowToolbarLight() =
         capture("hover.message-row-toolbar", RaftAppAppearance.Light) { HoverMessageRowWithToolbar(it, RaftAppAppearance.Light) }
+
+    @Test
+    fun continuationRowToolbarLight() =
+        capture("hover.message-row-toolbar.continuation", RaftAppAppearance.Light) {
+            HoverContinuationRowWithToolbar(it, RaftAppAppearance.Light)
+        }
 
     private fun capture(name: String, appearance: RaftAppAppearance, content: @Composable (HoverTarget) -> Unit) {
         val target = HoverTarget()
@@ -229,6 +237,71 @@ private fun HoverMessageRowWithToolbar(target: HoverTarget, appearance: RaftAppA
                             onForward = {},
                             onToggleSave = {},
                         ),
+                )
+            }
+        }
+    }
+}
+
+/** A sender's row, then a continuation row (no sender line) under the mouse with its hover toolbar. */
+@Composable
+private fun HoverContinuationRowWithToolbar(target: HoverTarget, appearance: RaftAppAppearance) {
+    RaftTheme(
+        appearance = if (appearance == RaftAppAppearance.Dark) RaftAppearance.Dark else RaftAppearance.Light,
+        pointerInput = RaftPointerInput.Fine,
+    ) {
+        Caption("Hover (mouse) on the second, continuation row")
+        listOf(false, true).forEach { continuation ->
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (continuation) {
+                            Modifier.onGloballyPositioned { coordinates ->
+                                val box = coordinates.boundsInRoot()
+                                target.point = Offset(box.left + box.width * 0.5f, box.top + box.height * 0.5f)
+                            }
+                        } else {
+                            Modifier.padding(top = 8.dp)
+                        }
+                    )
+            ) {
+                ThreadMessageCard(
+                    message =
+                        if (continuation) {
+                            hoverMessage.copy(id = "hover-2", body = "Notes are in https://example.com/launch-checklist")
+                        } else {
+                            hoverMessage
+                        },
+                    messageBodyTextStyle = raftMessageBodyTextStyle("md"),
+                    compactConsecutiveMessages = continuation,
+                    suppressRepeatedAuthor = continuation,
+                    timestampLabel = "4:40 PM",
+                    onShowActions = {},
+                    onOpenMember = {},
+                    onOpenThread = {},
+                    onOpenTask = {},
+                    onOpenTaskStatusMenu = {},
+                    onToggleReaction = {},
+                    onOpenAttachment = {},
+                    onOpenMarkdownTag = { _, _ -> },
+                    onOpenMarkdownUrl = {},
+                    hoverToolbar =
+                        if (continuation) {
+                            ThreadMessageHoverToolbarActions(
+                                reaction = true,
+                                reply = true,
+                                forward = true,
+                                save = true,
+                                saved = false,
+                                more = true,
+                                onShowReactions = {},
+                                onForward = {},
+                                onToggleSave = {},
+                            )
+                        } else {
+                            null
+                        },
                 )
             }
         }
