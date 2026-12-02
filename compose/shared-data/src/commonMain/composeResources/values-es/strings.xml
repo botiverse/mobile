@@ -7437,6 +7437,11 @@
     <string name="thread_voice_dictation_quota_exhausted_tooltip_no_reset">Inténtalo mañana.</string>
     <string name="thread_voice_dictation_error_mic_permission">Raft no puede usar tu micrófono. Permite el acceso al micrófono en los ajustes de tu dispositivo e inténtalo de nuevo.</string>
     <string name="thread_voice_dictation_error_mic_none">No se encontró ningún micrófono. Conecta uno e inténtalo de nuevo.</string>
+    <string name="thread_voice_dictation_error_mic_silent">No se detectó sonido en tu micrófono, por lo que se detuvo el dictado. Comprueba que no esté silenciado o prueba con otro dispositivo de entrada.</string>
+    <string name="thread_voice_dictation_duration_countdown_session_one">Queda %1$d segundo en esta grabación</string>
+    <string name="thread_voice_dictation_duration_countdown_session_other">Quedan %1$d segundos en esta grabación</string>
+    <string name="thread_voice_dictation_duration_countdown_quota_one">Queda %1$d segundo de dictado hoy</string>
+    <string name="thread_voice_dictation_duration_countdown_quota_other">Quedan %1$d segundos de dictado hoy</string>
     <string name="thread_voice_dictation_error_quota_exceeded">Se alcanzó el límite de dictado por voz de hoy. Vuelve a las %1$s.</string>
     <string name="thread_voice_dictation_error_quota_exceeded_tomorrow">Se alcanzó el límite de dictado por voz de hoy. Vuelve mañana a las %1$s.</string>
     <string name="thread_voice_dictation_error_quota_exceeded_no_reset">Se alcanzó el límite de dictado por voz de hoy. Inténtalo mañana.</string>

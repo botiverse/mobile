@@ -1170,6 +1170,8 @@ class VoiceDictationHttpFallbackTest {
         httpPermit: VoiceDictationV2PermitOutcome? = null,
         wsPermitDelayMs: Long = 0L,
         encoderFactory: VoiceDictationAudioEncoderFactory? = null,
+        minRecordingMs: Long = 0L,
+        deadMicSilenceMs: Long = 0L,
     ) {
         val gateCache: VoiceDictationHttpFallbackGateCache =
             gateCache ?: VoiceDictationHttpFallbackGateCache().apply {
@@ -1216,6 +1218,8 @@ class VoiceDictationHttpFallbackTest {
                         answer.await()
                     },
                 httpFallbackGateCache = this.gateCache,
+                minRecordingMs = minRecordingMs,
+                deadMicSilenceMs = deadMicSilenceMs,
             )
 
         fun answer(status: Int, body: String) {

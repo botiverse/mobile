@@ -7439,6 +7439,11 @@
     <string name="thread_voice_dictation_quota_exhausted_tooltip_no_reset">Try again tomorrow.</string>
     <string name="thread_voice_dictation_error_mic_permission">Raft can't use your microphone. Allow microphone access in your device settings, then try again.</string>
     <string name="thread_voice_dictation_error_mic_none">No microphone found. Connect one, then try again.</string>
+    <string name="thread_voice_dictation_error_mic_silent">No sound from your microphone, so dictation stopped. Check that it isn't muted, or try another input device.</string>
+    <string name="thread_voice_dictation_duration_countdown_session_one">%1$d second left in this recording</string>
+    <string name="thread_voice_dictation_duration_countdown_session_other">%1$d seconds left in this recording</string>
+    <string name="thread_voice_dictation_duration_countdown_quota_one">%1$d second of dictation left today</string>
+    <string name="thread_voice_dictation_duration_countdown_quota_other">%1$d seconds of dictation left today</string>
     <string name="thread_voice_dictation_error_quota_exceeded">Today's voice dictation limit is reached. Back at %1$s.</string>
     <string name="thread_voice_dictation_error_quota_exceeded_tomorrow">Today's voice dictation limit is reached. Back tomorrow at %1$s.</string>
     <string name="thread_voice_dictation_error_quota_exceeded_no_reset">Today's voice dictation limit is reached. Try again tomorrow.</string>

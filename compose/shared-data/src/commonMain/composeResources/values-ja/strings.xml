@@ -7438,6 +7438,11 @@
     <string name="thread_voice_dictation_quota_exhausted_tooltip_no_reset">明日もう一度お試しください</string>
     <string name="thread_voice_dictation_error_mic_permission">Raft はマイクを使用できません。端末の設定でマイクへのアクセスを許可してから、もう一度お試しください。</string>
     <string name="thread_voice_dictation_error_mic_none">マイクが見つかりません。接続してからもう一度お試しください。</string>
+    <string name="thread_voice_dictation_error_mic_silent">マイクから音声が検出されなかったため、音声入力を停止しました。ミュートになっていないか確認するか、別の入力デバイスをお試しください。</string>
+    <string name="thread_voice_dictation_duration_countdown_session_one">今回の音声入力は残り %1$d 秒です</string>
+    <string name="thread_voice_dictation_duration_countdown_session_other">今回の音声入力は残り %1$d 秒です</string>
+    <string name="thread_voice_dictation_duration_countdown_quota_one">本日の音声入力は残り %1$d 秒です</string>
+    <string name="thread_voice_dictation_duration_countdown_quota_other">本日の音声入力は残り %1$d 秒です</string>
     <string name="thread_voice_dictation_error_quota_exceeded">本日の音声入力の上限に達しました。%1$s に回復します。</string>
     <string name="thread_voice_dictation_error_quota_exceeded_tomorrow">本日の音声入力の上限に達しました。明日 %1$s に回復します。</string>
     <string name="thread_voice_dictation_error_quota_exceeded_no_reset">本日の音声入力の上限に達しました。明日もう一度お試しください。</string>

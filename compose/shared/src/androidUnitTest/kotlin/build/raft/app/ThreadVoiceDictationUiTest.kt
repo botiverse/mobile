@@ -53,6 +53,8 @@ import build.raft.app.data.AppLocale
 import build.raft.app.data.RaftAndroidSqlDatabaseContext
 import build.raft.app.data.RaftVoiceDictationAudioRecorder
 import build.raft.app.data.VoiceDictationAudioStartResult
+import build.raft.app.data.VoiceDictationDurationCapReason
+import build.raft.app.data.VoiceDictationDurationWarning
 import build.raft.app.data.VoiceDictationFallbackRetryState
 import build.raft.app.data.VoiceDictationGestureMode
 import build.raft.app.data.VoiceDictationQuotaWarningLevel
@@ -85,6 +87,8 @@ import build.raft.app.thread.LocalThreadVoiceDictationHost
 import build.raft.app.thread.ThreadQuoteReplyHost
 import build.raft.app.thread.ThreadVoiceDictationButton
 import build.raft.app.thread.ThreadVoiceDictationButtonTestTag
+import build.raft.app.thread.ThreadVoiceDictationDurationAnnouncementTestTag
+import build.raft.app.thread.ThreadVoiceDictationDurationWarningTestTag
 import build.raft.app.thread.ThreadVoiceDictationErrorTestTag
 import build.raft.app.thread.ThreadVoiceDictationHaloTestTag
 import build.raft.app.thread.ThreadVoiceDictationHoldPillTestTag
@@ -93,6 +97,7 @@ import build.raft.app.thread.ThreadVoiceDictationLowQuotaDismissState
 import build.raft.app.thread.ThreadVoiceDictationNotice
 import build.raft.app.thread.ThreadVoiceDictationNoticeSlot
 import build.raft.app.thread.ThreadVoiceDictationToolbarButton
+import build.raft.app.thread.VoiceDictationDurationAnnouncementTracker
 import build.raft.app.thread.VoiceDictationProvisionalRangeSemanticsKey
 import build.raft.app.thread.canShowComposerVoiceDictation
 import build.raft.app.thread.formatVoiceDictationClock
@@ -1215,6 +1220,7 @@ class ThreadVoiceDictationUiTest {
                 Res.string.thread_voice_dictation_quota_exhausted_tooltip_no_reset,
                 Res.string.thread_voice_dictation_error_mic_permission,
                 Res.string.thread_voice_dictation_error_mic_none,
+                Res.string.thread_voice_dictation_error_mic_silent,
                 Res.string.thread_voice_dictation_error_quota_exceeded_no_reset,
                 Res.string.thread_voice_dictation_error_rate_limited_no_seconds,
                 Res.string.thread_voice_dictation_error_busy,
@@ -1273,6 +1279,16 @@ class ThreadVoiceDictationUiTest {
             val rateLimited = Res.string.thread_voice_dictation_error_rate_limited.format(30).resolve()
             assertTrue("30" in rateLimited, "missing seconds arg in ${locale.languageTag}: $rateLimited")
             assertFalse('%' in rateLimited, "unsubstituted placeholder in ${locale.languageTag}: $rateLimited")
+            for ((res, secs) in listOf(
+                Res.string.thread_voice_dictation_duration_countdown_session_one to 1,
+                Res.string.thread_voice_dictation_duration_countdown_session_other to 45,
+                Res.string.thread_voice_dictation_duration_countdown_quota_one to 1,
+                Res.string.thread_voice_dictation_duration_countdown_quota_other to 10,
+            )) {
+                val resolved = res.format(secs).resolve()
+                assertTrue(secs.toString() in resolved, "missing seconds arg in ${locale.languageTag}: $resolved")
+                assertFalse('%' in resolved, "unsubstituted placeholder in ${locale.languageTag}: $resolved")
+            }
         }
 
         // Spot-check exact Kirby English & zh-CN copy parity.
@@ -1294,6 +1310,26 @@ class ThreadVoiceDictationUiTest {
         assertEquals(
             "Today's voice dictation limit is reached. Back at 08:00.",
             Res.string.thread_voice_dictation_error_quota_exceeded.format("08:00").resolve(),
+        )
+        assertEquals(
+            "No sound from your microphone, so dictation stopped. Check that it isn't muted, or try another input device.",
+            Res.string.thread_voice_dictation_error_mic_silent.desc().resolve(),
+        )
+        assertEquals(
+            "60 seconds left in this recording",
+            Res.string.thread_voice_dictation_duration_countdown_session_other.format(60).resolve(),
+        )
+        assertEquals(
+            "1 second left in this recording",
+            Res.string.thread_voice_dictation_duration_countdown_session_one.format(1).resolve(),
+        )
+        assertEquals(
+            "10 seconds of dictation left today",
+            Res.string.thread_voice_dictation_duration_countdown_quota_other.format(10).resolve(),
+        )
+        assertEquals(
+            "1 second of dictation left today",
+            Res.string.thread_voice_dictation_duration_countdown_quota_one.format(1).resolve(),
         )
 
         StringDesc.localeType = AppLocale.SimplifiedChinese.stringDescLocaleType
@@ -1324,6 +1360,18 @@ class ThreadVoiceDictationUiTest {
         assertEquals(
             "网络异常，请稍后重试。",
             Res.string.thread_voice_dictation_error_network.desc().resolve(),
+        )
+        assertEquals(
+            "没有收到声音，听写已停止。请检查麦克风是否静音，或换一个输入设备。",
+            Res.string.thread_voice_dictation_error_mic_silent.desc().resolve(),
+        )
+        assertEquals(
+            "本次听写还剩 60 秒",
+            Res.string.thread_voice_dictation_duration_countdown_session_other.format(60).resolve(),
+        )
+        assertEquals(
+            "今日听写额度还剩 10 秒",
+            Res.string.thread_voice_dictation_duration_countdown_quota_other.format(10).resolve(),
         )
     }
 
@@ -1408,6 +1456,122 @@ class ThreadVoiceDictationUiTest {
             onNodeWithText("正在转写录音…").assertIsDisplayed()
             // Non-network fallback retry keeps original fallback_failed copy.
             onNodeWithText("录音未能转写，已识别的文字已保留。").assertIsDisplayed()
+        }
+
+    @Test
+    fun durationAnnouncementTrackerAnnouncesOnlyAtAppearanceAndTenSeconds() {
+        val tracker = VoiceDictationDurationAnnouncementTracker()
+        assertEquals(
+            "60 seconds left in this recording",
+            tracker.update(
+                VoiceDictationDurationWarning(60, 600, VoiceDictationDurationCapReason.SessionLimit),
+                "60 seconds left in this recording",
+            ),
+        )
+        // Intermediate ticks stay silent (unchanged announcement string).
+        assertEquals(
+            "60 seconds left in this recording",
+            tracker.update(
+                VoiceDictationDurationWarning(59, 600, VoiceDictationDurationCapReason.SessionLimit),
+                "59 seconds left in this recording",
+            ),
+        )
+        assertEquals(
+            "60 seconds left in this recording",
+            tracker.update(
+                VoiceDictationDurationWarning(11, 600, VoiceDictationDurationCapReason.SessionLimit),
+                "11 seconds left in this recording",
+            ),
+        )
+        // Announces once more at 10 s, then stays silent through 1 s.
+        assertEquals(
+            "10 seconds left in this recording",
+            tracker.update(
+                VoiceDictationDurationWarning(10, 600, VoiceDictationDurationCapReason.SessionLimit),
+                "10 seconds left in this recording",
+            ),
+        )
+        assertEquals(
+            "10 seconds left in this recording",
+            tracker.update(
+                VoiceDictationDurationWarning(1, 600, VoiceDictationDurationCapReason.SessionLimit),
+                "1 second left in this recording",
+            ),
+        )
+        // Clearing resets tracker for next session.
+        assertEquals("", tracker.update(null, null))
+        assertEquals(
+            "45 seconds of dictation left today",
+            tracker.update(
+                VoiceDictationDurationWarning(45, 45, VoiceDictationDurationCapReason.Quota),
+                "45 seconds of dictation left today",
+            ),
+        )
+    }
+
+    @Test
+    fun deadMicAndFinal60sDurationCountdownRenderWithExpectedPrecedenceAndDismissibility() =
+        runRobolectricComposeUiTest {
+            var currentError by mutableStateOf<VoiceDictationV2Error?>(null)
+            var currentDurationWarning by mutableStateOf<VoiceDictationDurationWarning?>(
+                VoiceDictationDurationWarning(
+                    remainingSeconds = 60,
+                    maxDurationSeconds = 600,
+                    capReason = VoiceDictationDurationCapReason.SessionLimit,
+                ),
+            )
+            var dismissClicks = 0
+
+            setContent {
+                RaftDesignSystemTheme {
+                    ThreadVoiceDictationNotice(
+                        error = currentError,
+                        quota = VoiceDictationV2Quota(7_100, 7_200, 100, "2026-11-27T00:00:00Z"),
+                        showLowQuota = true,
+                        durationWarning = currentDurationWarning,
+                        onDismissError = {
+                            dismissClicks += 1
+                            currentError = null
+                        },
+                        onDismissLowQuota = {},
+                    )
+                }
+            }
+
+            waitForIdle()
+            // Countdown takes precedence over lowQuota, is non-dismissible (no close button), and shows polite milestone node.
+            onNodeWithTag(ThreadVoiceDictationDurationWarningTestTag).assertIsDisplayed()
+            onNodeWithText("60 seconds left in this recording").assertIsDisplayed()
+            onNodeWithContentDescription("Dismiss dictation notice").assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationDurationAnnouncementTestTag, useUnmergedTree = true).assertExists()
+
+            // Singular 1 second formatting + quota cap copy.
+            runOnIdle {
+                currentDurationWarning =
+                    VoiceDictationDurationWarning(
+                        remainingSeconds = 1,
+                        maxDurationSeconds = 45,
+                        capReason = VoiceDictationDurationCapReason.Quota,
+                    )
+            }
+            waitForIdle()
+            onNodeWithText("1 second of dictation left today").assertIsDisplayed()
+
+            // Dead-mic error overrides countdown and renders dismissible Warning banner.
+            runOnIdle {
+                currentError = VoiceDictationV2Error.MicrophoneSilent
+            }
+            waitForIdle()
+            assertEquals(RaftBannerStatus.Warning, voiceDictationErrorBannerStatus(VoiceDictationV2Error.MicrophoneSilent))
+            onNodeWithTag(ThreadVoiceDictationErrorTestTag).assertIsDisplayed()
+            onNodeWithTag(ThreadVoiceDictationDurationWarningTestTag).assertDoesNotExist()
+            onNodeWithText("No sound from your microphone, so dictation stopped. Check that it isn't muted, or try another input device.")
+                .assertIsDisplayed()
+            onNodeWithContentDescription("Dismiss dictation notice").performClick()
+            waitForIdle()
+            assertEquals(1, dismissClicks)
+            onNodeWithTag(ThreadVoiceDictationErrorTestTag).assertDoesNotExist()
+            onNodeWithTag(ThreadVoiceDictationDurationWarningTestTag).assertIsDisplayed()
         }
 
     @Test

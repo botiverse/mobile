@@ -37,9 +37,13 @@ import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -69,6 +73,8 @@ import build.raft.app.data.VOICE_DICTATION_FEEDBACK_AUTO_DISMISS_MS
 import build.raft.app.data.VOICE_DICTATION_FEEDBACK_THANKS_DISMISS_MS
 import build.raft.app.data.VoiceDictationButtonGesture
 import build.raft.app.data.VoiceDictationCodecCapabilityProbe
+import build.raft.app.data.VoiceDictationDurationCapReason
+import build.raft.app.data.VoiceDictationDurationWarning
 import build.raft.app.data.VoiceDictationFallbackRetryState
 import build.raft.app.data.VoiceDictationHttpUploader
 import build.raft.app.data.VoiceDictationFeedbackRequest
@@ -137,6 +143,8 @@ internal const val ThreadVoiceDictationHaloTestTag: String = "composer-voice-dic
 internal const val ThreadVoiceDictationHoldPillTestTag: String = "composer-voice-dictation-hold-popover"
 internal const val ThreadVoiceDictationErrorTestTag: String = "composer-voice-dictation-error"
 internal const val ThreadVoiceDictationQuotaTestTag: String = "composer-voice-dictation-quota"
+internal const val ThreadVoiceDictationDurationWarningTestTag: String = "composer-voice-dictation-duration-warning"
+internal const val ThreadVoiceDictationDurationAnnouncementTestTag: String = "composer-voice-dictation-duration-announcement"
 internal const val ThreadVoiceDictationFallbackTestTag: String = "composer-voice-dictation-fallback"
 internal const val ThreadVoiceDictationFallbackRetryTestTag: String = "composer-voice-dictation-fallback-retry"
 
@@ -667,7 +675,9 @@ internal fun ThreadVoiceDictationNoticeSlot(
     val canShowSurface = host.canShow(composerEditable)
     if (error == null && !canShowSurface) return
 
-    val showLowQuota = host.lowQuotaDismissState.shouldShowLowQuota(state, serverId = host.serverId)
+    val showLowQuota =
+        state.durationWarning == null &&
+            host.lowQuotaDismissState.shouldShowLowQuota(state, serverId = host.serverId)
     ThreadVoiceDictationNotice(
         error = error,
         quota = quota,
@@ -675,6 +685,7 @@ internal fun ThreadVoiceDictationNoticeSlot(
         onDismissError = host.controller::clearError,
         onDismissLowQuota = { host.lowQuotaDismissState.dismiss(state, serverId = host.serverId) },
         modifier = modifier,
+        durationWarning = state.durationWarning,
         fallbackUploading = state.fallbackUploading,
         fallbackRetry = state.fallbackRetry,
         onRetryFallback = host.controller::retryFallbackTranscription,
@@ -733,6 +744,42 @@ internal fun ThreadVoiceDictationFeedbackOverlaySlot(
 }
 
 /**
+ * Screen-reader milestone tracker for the ticking final-60s countdown (`slock#17797`): keeps the
+ * visible banner non-live (`live = false`) and announces ONLY when the countdown first appears
+ * (e.g. 60 s) and once more at `<= 10 s`, staying silent on all other per-second ticks.
+ */
+internal class VoiceDictationDurationAnnouncementTracker {
+    private var sessionKey: String? = null
+    private var announcedTen: Boolean = false
+    private var lastAnnouncement: String = ""
+
+    fun update(
+        warning: VoiceDictationDurationWarning?,
+        message: String?,
+    ): String {
+        if (warning == null || message.isNullOrBlank()) {
+            sessionKey = null
+            announcedTen = false
+            lastAnnouncement = ""
+            return ""
+        }
+        val nextKey = "${warning.capReason.wire}:${warning.maxDurationSeconds}"
+        if (sessionKey != nextKey) {
+            sessionKey = nextKey
+            announcedTen = warning.remainingSeconds <= 10
+            lastAnnouncement = message
+            return message
+        }
+        if (warning.remainingSeconds <= 10 && !announcedTen) {
+            announcedTen = true
+            lastAnnouncement = message
+            return message
+        }
+        return lastAnnouncement
+    }
+}
+
+/**
  * Pure presentation composable for the composer voice dictation warning/info banner.
  */
 @Composable
@@ -744,6 +791,7 @@ internal fun ThreadVoiceDictationNotice(
     onDismissLowQuota: () -> Unit,
     modifier: Modifier = Modifier,
     timeContext: RaftTimeContext? = null,
+    durationWarning: VoiceDictationDurationWarning? = null,
     fallbackUploading: Boolean = false,
     fallbackRetry: VoiceDictationFallbackRetryState? = null,
     onRetryFallback: () -> Unit = {},
@@ -751,6 +799,14 @@ internal fun ThreadVoiceDictationNotice(
 ) {
     val effectiveTimeContext = currentRaftEffectiveDateTimeContext(timeContext)
     val dismissLabel = stringResource(Res.string.thread_voice_dictation_dismiss_notice)
+    val visibleDurationWarning =
+        if (error == null && !fallbackUploading && fallbackRetry == null) durationWarning else null
+    val durationMessage = visibleDurationWarning?.let { voiceDictationDurationWarningMessage(it) }
+    val announcementTracker = remember { VoiceDictationDurationAnnouncementTracker() }
+    val durationAnnouncement =
+        remember(visibleDurationWarning, durationMessage) {
+            announcementTracker.update(visibleDurationWarning, durationMessage)
+        }
 
     if (error != null) {
         val message = voiceDictationErrorMessage(error = error, quota = quota, timeContext = effectiveTimeContext)
@@ -796,6 +852,37 @@ internal fun ThreadVoiceDictationNotice(
             dismissLabel = dismissLabel,
             modifier = modifier,
         )
+        return
+    }
+
+    if (visibleDurationWarning != null && durationMessage != null) {
+        Box(modifier = modifier) {
+            if (durationAnnouncement.isNotEmpty()) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(0.dp)
+                            .testTag(ThreadVoiceDictationDurationAnnouncementTestTag)
+                            .semantics {
+                                liveRegion = LiveRegionMode.Polite
+                                contentDescription = durationAnnouncement
+                            },
+                )
+            }
+            RaftBanner(
+                description =
+                    AnnotatedString(
+                        text = durationMessage,
+                        spanStyle = SpanStyle(fontFeatureSettings = "tnum"),
+                    ),
+                status = RaftBannerStatus.Info,
+                size = RaftBannerSize.Sm,
+                showIcon = true,
+                live = false,
+                onDismiss = null,
+                modifier = Modifier.testTag(ThreadVoiceDictationDurationWarningTestTag),
+            )
+        }
         return
     }
 
@@ -1275,6 +1362,9 @@ private fun voiceDictationErrorMessage(
         VoiceDictationV2Error.DeviceUnavailable ->
             stringResource(Res.string.thread_voice_dictation_error_mic_none)
 
+        VoiceDictationV2Error.MicrophoneSilent ->
+            stringResource(Res.string.thread_voice_dictation_error_mic_silent)
+
         is VoiceDictationV2Error.AudioCaptureFailed ->
             stringResource(Res.string.thread_voice_dictation_error_failed)
 
@@ -1346,6 +1436,27 @@ private fun voiceDictationErrorMessage(
                 stringResource(Res.string.thread_voice_dictation_error_connection_lost)
             }
     }
+
+@Composable
+private fun voiceDictationDurationWarningMessage(
+    warning: VoiceDictationDurationWarning,
+): String {
+    val seconds = warning.remainingSeconds.coerceAtLeast(1)
+    return when (warning.capReason) {
+        VoiceDictationDurationCapReason.Quota ->
+            if (seconds == 1) {
+                stringResource(Res.string.thread_voice_dictation_duration_countdown_quota_one, seconds)
+            } else {
+                stringResource(Res.string.thread_voice_dictation_duration_countdown_quota_other, seconds)
+            }
+        VoiceDictationDurationCapReason.SessionLimit ->
+            if (seconds == 1) {
+                stringResource(Res.string.thread_voice_dictation_duration_countdown_session_one, seconds)
+            } else {
+                stringResource(Res.string.thread_voice_dictation_duration_countdown_session_other, seconds)
+            }
+    }
+}
 
 @Composable
 private fun voiceDictationQuotaExceededMessage(

@@ -7437,6 +7437,11 @@
     <string name="thread_voice_dictation_quota_exhausted_tooltip_no_reset">Tente novamente amanhã.</string>
     <string name="thread_voice_dictation_error_mic_permission">O Raft não pode usar seu microfone. Permita o acesso ao microfone nas configurações do dispositivo e tente novamente.</string>
     <string name="thread_voice_dictation_error_mic_none">Nenhum microfone encontrado. Conecte um e tente novamente.</string>
+    <string name="thread_voice_dictation_error_mic_silent">Nenhum som foi detectado no seu microfone, então o ditado parou. Verifique se ele não está no mudo ou tente outro dispositivo de entrada.</string>
+    <string name="thread_voice_dictation_duration_countdown_session_one">Resta %1$d segundo nesta gravação</string>
+    <string name="thread_voice_dictation_duration_countdown_session_other">Restam %1$d segundos nesta gravação</string>
+    <string name="thread_voice_dictation_duration_countdown_quota_one">Resta %1$d segundo de ditado hoje</string>
+    <string name="thread_voice_dictation_duration_countdown_quota_other">Restam %1$d segundos de ditado hoje</string>
     <string name="thread_voice_dictation_error_quota_exceeded">O limite de ditado por voz de hoje foi atingido. Volta às %1$s.</string>
     <string name="thread_voice_dictation_error_quota_exceeded_tomorrow">O limite de ditado por voz de hoje foi atingido. Volta amanhã às %1$s.</string>
     <string name="thread_voice_dictation_error_quota_exceeded_no_reset">O limite de ditado por voz de hoje foi atingido. Tente novamente amanhã.</string>

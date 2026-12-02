@@ -981,6 +981,7 @@ class VoiceDictationV2Test {
         val updates1 = mutableListOf<VoiceDictationComposerUpdate>()
         val controller =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome(), gate = permitGate),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> ws1 },
                 scope = backgroundScope,
@@ -1030,6 +1031,7 @@ class VoiceDictationV2Test {
         val updatesB = mutableListOf<VoiceDictationComposerUpdate>()
         val controller2 =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> if (connectIndex++ == 0) wsA else wsB },
                 scope = backgroundScope,
@@ -1937,6 +1939,7 @@ class VoiceDictationV2Test {
         val wsDone = FakeDictationWebSocketSession()
         val cDone =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsDone },
                 scope = backgroundScope,
@@ -1956,6 +1959,7 @@ class VoiceDictationV2Test {
         val wsCancel = FakeDictationWebSocketSession()
         val cCancel =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsCancel },
                 scope = backgroundScope,
@@ -1973,6 +1977,7 @@ class VoiceDictationV2Test {
         val wsOwner = FakeDictationWebSocketSession()
         val cOwner =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsOwner },
                 scope = backgroundScope,
@@ -1990,6 +1995,7 @@ class VoiceDictationV2Test {
         val wsSubmit = FakeDictationWebSocketSession()
         val cSubmit =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsSubmit },
                 scope = backgroundScope,
@@ -2009,6 +2015,7 @@ class VoiceDictationV2Test {
         val wsDrain = FakeDictationWebSocketSession()
         val cDrain =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsDrain },
                 scope = backgroundScope,
@@ -2029,6 +2036,7 @@ class VoiceDictationV2Test {
         val recOverflow = FakeDictationAudioRecorder()
         val cOverflow =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsOverflow },
                 scope = backgroundScope,
@@ -2048,6 +2056,7 @@ class VoiceDictationV2Test {
         var idx = 0
         val cSuperseded =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> if (idx++ == 0) wsFirst else wsSecond },
                 scope = backgroundScope,
@@ -2497,6 +2506,7 @@ class VoiceDictationV2Test {
         val earlyEmissions = mutableListOf<VoiceDictationSessionSummary>()
         val cEarlyStop =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> FakeDictationWebSocketSession() },
                 scope = backgroundScope,
@@ -2521,6 +2531,7 @@ class VoiceDictationV2Test {
         val blurEmissions = mutableListOf<VoiceDictationSessionSummary>()
         val cBlur =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome(streamUrlSource = "direct")),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsBlur },
                 scope = backgroundScope,
@@ -2548,6 +2559,7 @@ class VoiceDictationV2Test {
         val escEmissions = mutableListOf<VoiceDictationSessionSummary>()
         val cEsc =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsEsc },
                 scope = backgroundScope,
@@ -2571,6 +2583,7 @@ class VoiceDictationV2Test {
         val serverEmissions = mutableListOf<VoiceDictationSessionSummary>()
         val cServer =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsServer },
                 scope = backgroundScope,
@@ -2594,6 +2607,7 @@ class VoiceDictationV2Test {
         val submitActiveEmissions = mutableListOf<VoiceDictationSessionSummary>()
         val cSubmitActive =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsSubmitActive },
                 scope = backgroundScope,
@@ -2616,6 +2630,7 @@ class VoiceDictationV2Test {
         val submitBgEmissions = mutableListOf<VoiceDictationSessionSummary>()
         val cSubmitBg =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsSubmitBg },
                 scope = backgroundScope,
@@ -2641,6 +2656,7 @@ class VoiceDictationV2Test {
         val resetEmissions = mutableListOf<VoiceDictationSessionSummary>()
         val cReset =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsReset },
                 scope = backgroundScope,
@@ -2663,6 +2679,7 @@ class VoiceDictationV2Test {
         val errorEmissions = mutableListOf<VoiceDictationSessionSummary>()
         val cNoMic =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> FakeDictationWebSocketSession() },
                 scope = backgroundScope,
@@ -2676,6 +2693,7 @@ class VoiceDictationV2Test {
 
         val cBadRate =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> FakeDictationWebSocketSession() },
                 scope = backgroundScope,
@@ -2689,6 +2707,7 @@ class VoiceDictationV2Test {
 
         val cPermDenied =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> FakeDictationWebSocketSession() },
                 scope = backgroundScope,
@@ -2708,6 +2727,7 @@ class VoiceDictationV2Test {
         val overflowPermitGate = CompletableDeferred<VoiceDictationV2PermitOutcome>()
         val cOverflow =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome(), gate = overflowPermitGate),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> FakeDictationWebSocketSession() },
                 scope = backgroundScope,
@@ -2730,6 +2750,7 @@ class VoiceDictationV2Test {
         val bgFailGate = CompletableDeferred<VoiceDictationV2PermitOutcome>()
         val cBgFail =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome(), gate = bgFailGate),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> FakeDictationWebSocketSession() },
                 scope = backgroundScope,
@@ -2751,6 +2772,7 @@ class VoiceDictationV2Test {
         val wsStreamErr = FakeDictationWebSocketSession()
         val cStreamErr =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsStreamErr },
                 scope = backgroundScope,
@@ -2771,6 +2793,7 @@ class VoiceDictationV2Test {
         var throwingCalls = 0
         val cThrowing =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsThrowing },
                 scope = backgroundScope,
@@ -2810,6 +2833,7 @@ class VoiceDictationV2Test {
         val recorder = FakeDictationAudioRecorder(onStopTailChunks = listOf(nativeStopTailChunk))
         val controller =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> ws },
                 scope = backgroundScope,
@@ -2892,6 +2916,7 @@ class VoiceDictationV2Test {
         val recorder = FakeDictationAudioRecorder(onStopTailChunks = listOf(stopTailChunk))
         val controller =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome(), gate = permitGate),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> ws },
                 scope = backgroundScope,
@@ -2941,6 +2966,7 @@ class VoiceDictationV2Test {
         val recCancel = FakeDictationAudioRecorder(onStopTailChunks = listOf(byteArrayOf(42, 43)))
         val cCancel =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsCancel },
                 scope = backgroundScope,
@@ -2995,6 +3021,7 @@ class VoiceDictationV2Test {
             }
         val cRestart =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> if (wsIdx++ == 0) wsFirst else wsSecond },
                 scope = backgroundScope,
@@ -3025,6 +3052,7 @@ class VoiceDictationV2Test {
         val recSubmit = FakeDictationAudioRecorder()
         val cSubmit =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsSubmit },
                 scope = backgroundScope,
@@ -3046,6 +3074,7 @@ class VoiceDictationV2Test {
         val recOwner = FakeDictationAudioRecorder()
         val cOwner =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsOwner },
                 scope = backgroundScope,
@@ -3067,6 +3096,7 @@ class VoiceDictationV2Test {
         val recDone = FakeDictationAudioRecorder()
         val cDone =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsDone },
                 scope = backgroundScope,
@@ -3091,6 +3121,7 @@ class VoiceDictationV2Test {
         val recZero = FakeDictationAudioRecorder(onStopTailChunks = listOf(tailZero))
         val cZero =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsZero },
                 scope = backgroundScope,
@@ -3270,6 +3301,7 @@ class VoiceDictationV2Test {
         var holdConnectCalls = 0
         val cHold =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = permitApiHold,
                 streamConnector =
                     VoiceDictationV2StreamClient { _, _ ->
@@ -3316,6 +3348,7 @@ class VoiceDictationV2Test {
         val wsTapEarly = FakeDictationWebSocketSession()
         val cTapEarly =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsGate.await() },
                 scope = backgroundScope,
@@ -3338,6 +3371,7 @@ class VoiceDictationV2Test {
         val recStopPending = FakeDictationAudioRecorder()
         val cStopPending =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsStopPending },
                 scope = backgroundScope,
@@ -3375,6 +3409,7 @@ class VoiceDictationV2Test {
         val recCancelPending = FakeDictationAudioRecorder()
         val cCancelPending =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsCancelPending },
                 scope = backgroundScope,
@@ -3396,6 +3431,7 @@ class VoiceDictationV2Test {
         val recOwnerPending = FakeDictationAudioRecorder()
         val cOwnerPending =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector = VoiceDictationV2StreamClient { _, _ -> wsOwnerPending },
                 scope = backgroundScope,
@@ -3422,6 +3458,7 @@ class VoiceDictationV2Test {
         val recorder = FakeDictationAudioRecorder()
         val controller =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
                 streamConnector =
                     VoiceDictationV2StreamClient { _, _ ->
@@ -4411,6 +4448,7 @@ class VoiceDictationV2Test {
             )
         val controller =
             VoiceDictationV2Controller(
+                minRecordingMs = 0L,
                 permitApi = FakeDictationPermitApi(defaultPermitOutcome(url = primaryUrl, fallbackUrl = fallbackUrl, clientPolicy = policy)),
                 streamConnector =
                     VoiceDictationV2StreamClient { url, _ ->
@@ -4464,6 +4502,7 @@ class VoiceDictationV2Test {
             val recorder = FakeDictationAudioRecorder()
             val controller =
                 VoiceDictationV2Controller(
+                    minRecordingMs = 0L,
                     permitApi =
                         FakeDictationPermitApi(
                             defaultPermitOutcome(
@@ -4513,6 +4552,7 @@ class VoiceDictationV2Test {
             val ws = FakeDictationWebSocketSession()
             val degradedController =
                 VoiceDictationV2Controller(
+                    minRecordingMs = 0L,
                     permitApi =
                         FakeDictationPermitApi(
                             defaultPermitOutcome(
@@ -4533,6 +4573,7 @@ class VoiceDictationV2Test {
             val ws2 = FakeDictationWebSocketSession()
             val exceededController =
                 VoiceDictationV2Controller(
+                    minRecordingMs = 0L,
                     permitApi =
                         FakeDictationPermitApi(
                             defaultPermitOutcome(

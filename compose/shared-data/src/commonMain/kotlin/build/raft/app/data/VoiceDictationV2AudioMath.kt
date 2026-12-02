@@ -90,6 +90,26 @@ fun computeVoiceDictationPcm16LeRawRms(
 }
 
 /**
+ * Returns `true` when every complete signed 16-bit PCM sample in `pcmBytes[0 until byteCount]`
+ * is `0` (all-zero dead/muted microphone stream). Returns `false` when fewer than 2 bytes exist.
+ */
+@RaftCoreInternalApi
+fun isVoiceDictationPcm16LeAllZero(
+    pcmBytes: ByteArray,
+    byteCount: Int = pcmBytes.size,
+): Boolean {
+    val usableBytes = byteCount.coerceIn(0, pcmBytes.size)
+    val limit = usableBytes - (usableBytes % VOICE_DICTATION_PCM16_BYTES_PER_SAMPLE)
+    if (limit <= 0) return false
+    var index = 0
+    while (index < limit) {
+        if (pcmBytes[index] != 0.toByte()) return false
+        index += 1
+    }
+    return true
+}
+
+/**
  * Maps raw PCM RMS (`0f..1f`) into perceptual visual audio level (`0f..1f`) against
  * `[VOICE_DICTATION_RMS_NOISE_FLOOR, ceiling]`, suppressing quiet room noise at or below
  * [VOICE_DICTATION_RMS_NOISE_FLOOR] to `0f`.

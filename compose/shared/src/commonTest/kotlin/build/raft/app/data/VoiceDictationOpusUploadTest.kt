@@ -389,6 +389,7 @@ class VoiceDictationOpusUploadTest {
                     scope = scope,
                     audioRecorderProvider = { recorder },
                     stopPostRollMs = 0L,
+                    minRecordingMs = 0L,
                     onSessionTelemetry = { _, summary -> summaries += summary },
                     audioEncoderFactoryProvider = { if (registerEncoder) factory else null },
                     codecCapabilityProbe = probe,
