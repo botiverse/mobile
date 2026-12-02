@@ -32,6 +32,71 @@ class AndroidSystemKillReportTest {
     }
 
     @Test
+    fun aBackgroundLowMemoryKillIsCountedAndLoggedButNotTicketed() {
+        // Owner decision 12-02: memory-pressure kills in the background get no Hands ticket.
+        val at = 400_000L
+        val lowMemory = exit(pid = 21, at = at, reason = ApplicationExitInfo.REASON_LOW_MEMORY, importance = cached)
+        val lmkSignal =
+            exit(
+                pid = 22,
+                at = at + 1L,
+                reason = ApplicationExitInfo.REASON_SIGNALED,
+                importance = Importance.IMPORTANCE_SERVICE,
+                status = 9,
+                description = "Kill one process due to LowMemoryKiller",
+            )
+        val planned = plan(listOf(lowMemory, lmkSignal), snapshots = listOf(backgrounded(21, at), backgrounded(22, at + 1L)))
+
+        for (item in planned) {
+            assertEquals(SystemKillDecision.CountBackgroundLowMemory, item.decision)
+            assertEquals(SystemKillAction.Skip, item.action)
+        }
+        val attrs = backgroundKillTelemetryAttrs(planned[1], deviceModel = "SM-S918B", androidSdk = 35)!!
+        assertEquals("background_low_memory", attrs["decision"])
+        assertEquals(false, attrs["ticketed"])
+        assertEquals(ApplicationExitInfo.REASON_SIGNALED, attrs["exit_reason_code"])
+        assertEquals(Importance.IMPORTANCE_SERVICE, attrs["importance"])
+        assertEquals("Kill one process due to LowMemoryKiller", attrs["exit_description"])
+        assertEquals("SM-S918B", attrs["device_model"])
+        assertEquals(35, attrs["android_sdk"])
+        assertEquals(12200001L, attrs["version_code"])
+        assertEquals(300_000L, attrs["background_ms"])
+
+        // The same low-memory kill while the user saw the app is still a ticket.
+        assertEquals(SystemKillDecision.Report, classify(ApplicationExitInfo.REASON_LOW_MEMORY, foreground, false))
+        assertNull(backgroundKillTelemetryAttrs(plan(listOf(lowMemory.copy(importance = foreground))).single(), "x", 35))
+    }
+
+    @Test
+    fun backgroundKillsNotExplainedByLowMemoryKeepTheirTicket() {
+        val at = 400_000L
+        val kills =
+            listOf(
+                // Hands 5ad20355: CPU over its limit at importance 400.
+                exit(pid = 31, at = at, reason = ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE, importance = cached, description = "excessive cpu"),
+                // Hands 2f4c30d3: importance 125, no OEM description.
+                exit(pid = 32, at = at + 1L, reason = ApplicationExitInfo.REASON_OTHER, importance = Importance.IMPORTANCE_FOREGROUND_SERVICE),
+                // A SIGKILL that does not say why.
+                exit(pid = 33, at = at + 2L, reason = ApplicationExitInfo.REASON_SIGNALED, importance = cached, status = 9),
+            )
+        val planned = plan(kills, snapshots = kills.map { backgrounded(it.pid, it.timestampMillis) })
+
+        for (item in planned) {
+            assertEquals("pid ${item.exit.pid}", SystemKillDecision.ReportBackground, item.decision)
+            assertEquals("pid ${item.exit.pid}", SystemKillAction.Submit, item.action)
+            assertEquals("pid ${item.exit.pid}", true, backgroundKillTelemetryAttrs(item, "x", 35)!!["ticketed"])
+        }
+    }
+
+    /** The app moved to the background 300 s before [at], last sampled and touched before that. */
+    private fun backgrounded(pid: Int, at: Long) =
+        snapshot(pid = pid, start = 1_000L, foreground = false).copy(
+            foregroundChangedAtMillis = at - 300_000L,
+            sampledAtMillis = at - 301_000L,
+            lastInteractionAtMillis = at - 302_000L,
+        )
+
+    @Test
     fun userInitiatedPackageAndCrashExitsAreNeverReportedEvenInForeground() {
         for (reason in listOf(
             ApplicationExitInfo.REASON_EXIT_SELF,

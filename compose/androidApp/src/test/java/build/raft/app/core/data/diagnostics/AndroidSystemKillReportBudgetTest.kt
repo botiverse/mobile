@@ -31,7 +31,7 @@ class AndroidSystemKillReportBudgetTest {
         val old = old(pid = 1, at = at)
         val recent = old.copy(lastInteractionAtMillis = at - 1_000L)
         val unknown = old.copy(lastInteractionAtMillis = -1L)
-        fun budget(importance: Int, telemetry: MemoryTelemetrySnapshot?, reason: Int = ApplicationExitInfo.REASON_LOW_MEMORY) =
+        fun budget(importance: Int, telemetry: MemoryTelemetrySnapshot?, reason: Int = ApplicationExitInfo.REASON_OTHER) =
             systemKillBudget(exit(pid = 1, at = at, importance = importance, reason = reason), telemetry)
 
         for (importance in listOf(IMPORTANCE_FOREGROUND_SERVICE, IMPORTANCE_PERCEPTIBLE, IMPORTANCE_SERVICE, IMPORTANCE_CACHED)) {
@@ -160,7 +160,7 @@ class AndroidSystemKillReportBudgetTest {
         handledAboveWatermark = handled,
     )
 
-    private fun exit(pid: Int, at: Long, importance: Int, reason: Int = ApplicationExitInfo.REASON_LOW_MEMORY) =
+    private fun exit(pid: Int, at: Long, importance: Int, reason: Int = ApplicationExitInfo.REASON_OTHER) =
         SystemKillExit(
             pid = pid,
             timestampMillis = at,

@@ -34,7 +34,7 @@ class AndroidSystemKillReportSampleAgeTest {
         assertEquals(SystemKillAction.Submit, item.action)
 
         assertEquals(
-            "System kill: low_memory (reasonCode=3 status=0 importance=300)\n" +
+            "System kill: other (reasonCode=13 status=0 importance=300)\n" +
                 "last seen in foreground 570s before exit (in foreground since 600s before exit; " +
                 "system: background, importance 300; no sample or interaction in the last 60s, not trusted)\n" +
                 "1900s after launch, last RSS 373 MB (570s before exit), last PSS 360 MB (580s before exit), " +
@@ -166,7 +166,7 @@ class AndroidSystemKillReportSampleAgeTest {
         SystemKillExit(
             pid = 4321,
             timestampMillis = exitAt,
-            reasonCode = ApplicationExitInfo.REASON_LOW_MEMORY,
+            reasonCode = ApplicationExitInfo.REASON_OTHER,
             status = 0,
             importance = importance,
             pssKb = 0L,

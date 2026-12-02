@@ -226,7 +226,7 @@ class AndroidSystemKillReportPersistenceTest {
             lastInteractionAtMillis = at - 600_000L,
         )
 
-    private fun exit(pid: Int, at: Long, importance: Int, reason: Int = ApplicationExitInfo.REASON_LOW_MEMORY) =
+    private fun exit(pid: Int, at: Long, importance: Int, reason: Int = ApplicationExitInfo.REASON_OTHER) =
         SystemKillExit(
             pid = pid,
             timestampMillis = at,
