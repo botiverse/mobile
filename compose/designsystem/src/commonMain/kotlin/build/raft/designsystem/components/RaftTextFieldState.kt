@@ -72,6 +72,10 @@ object RaftTextInputTracing {
  *   while the user keeps typing) answers with values the field reported earlier. Such a late echo
  *   is the owner catching up, not a new value: it is never pushed mid-composition either (task
  *   #proj-mobile:#519, Korean 2-set: pushing "ㅍ" while the IME composes "프" splits the syllable).
+ * - An owner that answers an edit with a rewrite of it (a slug lowercasing and replacing what it
+ *   does not allow, a length cap) gets it once the composition ends, not mid-syllable: the IME
+ *   finishes the syllable, then the owner's rule applies to the committed text. A value the owner
+ *   sets on its own (not an answer to an edit still pending) is still pushed at once.
  * - A composition-only difference is never pushed: the IME owns the composing region.
  *
  * [compareSelection] is false for `String` owners: they only see and decide the text.
@@ -138,6 +142,11 @@ internal class RaftTextFieldSync(
                 unchangedChecks = 0
                 ownerMoved = false
             }
+        }
+        if (ownerMoved && pendingBaseline != null && current.composition != null) {
+            // The owner rewrote the edit it was answering: apply its rule once the syllable is done.
+            trace?.invoke("hold rewrite composing=${current.composition} owner=${owner.describe()}")
+            return Outcome.Deferred
         }
         if (!ownerMoved) {
             if (current.composition != null) {
