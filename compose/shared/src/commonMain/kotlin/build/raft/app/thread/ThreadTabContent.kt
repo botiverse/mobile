@@ -360,7 +360,7 @@ internal fun ThreadTabContent(
                     filesViewModel = filesViewModel,
                     serverId = forwardServerId?.value,
                     active = tab == selectedTab || tab.conversationSideCard()?.let { sideCardShowing(sideCards, sideCardsBeside, it) } == true,
-                    pageActive = data.active,
+                    pageActive = routeActive,
                     attachmentOpenStates = attachmentOpenStates,
                     onAuthRequired = onFilesAuthRequired,
                     onOpenAttachment = onOpenFilesAttachment,
