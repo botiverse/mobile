@@ -121,4 +121,55 @@ class RaftTextFieldSyncTest {
         assertEquals(Outcome.Pushed, h.reconcile(inserted))
         assertEquals(inserted, h.editor)
     }
+    @Test
+    fun anOwnerSeveralEditsBehindNeverResetsAKoreanSyllable() {
+        // Task #proj-mobile:#519: Korean 2-set ㅍ ㅡ ㄹ ㅗ into a store-backed answer. The store's value
+        // comes back two edits late; each late echo used to be pushed as a new value, ending the
+        // composition and splitting the syllable ("프롬ㅗ").
+        val h = Harness(committed(""), compareSelection = false)
+        val marked = listOf(composing("ㅍ"), composing("프"), composing("플"), composing("프로", start = 1))
+        var owner = committed("")
+        marked.forEachIndexed { i, value ->
+            h.editor = value
+            assertEquals(Outcome.Reported, h.reconcile(owner))
+            if (i >= 2) owner = committed(marked[i - 2].text)
+            assertEquals(Outcome.Deferred, h.reconcile(owner), "echo of ${owner.text} while composing ${value.text}")
+        }
+        owner = committed("플")
+        assertEquals(Outcome.Deferred, h.reconcile(owner))
+        owner = committed("프로")
+        assertEquals(Outcome.Idle, h.reconcile(owner))
+
+        assertEquals(emptyList(), h.writes)
+        assertEquals(listOf("ㅍ", "프", "플", "프로"), h.reports.map { it.text })
+        assertEquals(TextRange(1, 2), h.editor.composition)
+    }
+
+    @Test
+    fun anEditUndoneBeforeTheOwnerAnsweredIsStillReported() {
+        val h = Harness(committed(""), compareSelection = false)
+        h.editor = committed("a")
+        assertEquals(Outcome.Reported, h.reconcile(committed("")))
+        // Deleted again while the owner still shows "": reported, or the late "a" would win.
+        h.editor = committed("")
+        assertEquals(Outcome.Reported, h.reconcile(committed("")))
+        assertEquals(Outcome.Recheck, h.reconcile(committed("a")))
+        assertEquals(Outcome.Idle, h.reconcile(committed("")))
+        assertEquals(listOf("a", ""), h.reports.map { it.text })
+        assertEquals(emptyList(), h.writes)
+    }
+
+    @Test
+    fun anOwnerThatStopsAtAnEarlierEditIsAnsweredOnceItHadTime() {
+        // A two-character cap behind a slow store: "a", "ab", "abc" go out, "ab" is where it stays.
+        val h = Harness(committed(""), compareSelection = false)
+        listOf("a", "ab", "abc").forEach {
+            h.editor = committed(it)
+            assertEquals(Outcome.Reported, h.reconcile(committed("")))
+        }
+        assertEquals(Outcome.Recheck, h.reconcile(committed("a")))
+        assertEquals(Outcome.Recheck, h.reconcile(committed("ab")))
+        assertEquals(Outcome.Pushed, h.reconcile(committed("ab")))
+        assertEquals("ab", h.editor.text)
+    }
 }

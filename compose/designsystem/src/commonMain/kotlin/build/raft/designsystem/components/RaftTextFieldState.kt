@@ -68,6 +68,10 @@ object RaftTextInputTracing {
  *   owner is lagging, or rejected a composing edit) is held back until the composition ends:
  *   pushing it would reset the IME's marked text, which is the bug this replaces. A genuinely new
  *   owner value (Send clearing the composer) is pushed even mid-composition.
+ * - An owner that lags more than one edit behind (a store whose value comes back through a flow
+ *   while the user keeps typing) answers with values the field reported earlier. Such a late echo
+ *   is the owner catching up, not a new value: it is never pushed mid-composition either (task
+ *   #proj-mobile:#519, Korean 2-set: pushing "ㅍ" while the IME composes "프" splits the syllable).
  * - A composition-only difference is never pushed: the IME owns the composing region.
  *
  * [compareSelection] is false for `String` owners: they only see and decide the text.
@@ -89,6 +93,9 @@ internal class RaftTextFieldSync(
     /** Rechecks spent on an owner value that did not move after a report. */
     private var unchangedChecks = 0
 
+    /** What the field reported since the owner last agreed, oldest first: the owner's late echoes. */
+    private val reported = ArrayDeque<TextFieldValue>()
+
     /**
      * Reconciles once, after the host composed with [owner]. Returns [Outcome.Reported] or
      * [Outcome.Recheck] when the host should reconcile again next frame (to see the owner's answer).
@@ -100,22 +107,38 @@ internal class RaftTextFieldSync(
     ): Outcome {
         val current = read()
         if (userEdited(current)) {
+            // An owner still catching up may show this very value by chance (type "a", delete it,
+            // before "a" comes back): report it anyway, or its late "a" would be taken as the answer.
+            val ownerBehind = reported.isNotEmpty()
             agreed = current
             ownerAtReport = owner
             unchangedChecks = 0
+            reported.addLast(current)
+            if (reported.size > MaxPendingReports) reported.removeFirst()
             trace?.invoke("report ${current.describe()} owner=${owner.describe()}")
-            if (differs(current, owner, withComposition = compareSelection)) onUserEdit(current)
+            if (ownerBehind || differs(current, owner, withComposition = compareSelection)) onUserEdit(current)
             return Outcome.Reported
         }
         // Changes the owner does not track (a String owner's selection) are absorbed silently.
         agreed = current
         if (!differs(owner, current, withComposition = false)) {
-            ownerAtReport = null
-            unchangedChecks = 0
+            settle()
             return Outcome.Idle
         }
         val pendingBaseline = ownerAtReport
-        val ownerMoved = pendingBaseline == null || differs(owner, pendingBaseline, withComposition = false)
+        var ownerMoved = pendingBaseline == null || differs(owner, pendingBaseline, withComposition = false)
+        if (ownerMoved && pendingBaseline != null) {
+            val echo = reported.indexOfFirst { !differs(owner, it, withComposition = false) }
+            if (echo >= 0) {
+                // A late echo of an earlier report: the owner is catching up. Its newer reports are
+                // still on their way; give it the usual time from here before reading a rejection.
+                trace?.invoke("echo ${owner.describe()} behind=${reported.size - echo - 1}")
+                repeat(echo + 1) { reported.removeFirst() }
+                ownerAtReport = owner
+                unchangedChecks = 0
+                ownerMoved = false
+            }
+        }
         if (!ownerMoved) {
             if (current.composition != null) {
                 trace?.invoke("defer composing=${current.composition} owner=${owner.describe()}")
@@ -132,9 +155,14 @@ internal class RaftTextFieldSync(
         trace?.invoke("push ${next.describe()} from=${current.describe()} moved=$ownerMoved")
         write(next)
         agreed = read()
+        settle()
+        return Outcome.Pushed
+    }
+
+    private fun settle() {
         ownerAtReport = null
         unchangedChecks = 0
-        return Outcome.Pushed
+        reported.clear()
     }
 
     private fun userEdited(current: TextFieldValue): Boolean =
@@ -151,6 +179,9 @@ internal class RaftTextFieldSync(
 
     private companion object {
         const val UnchangedOwnerRechecks = 1
+
+        /** Reports kept for echo matching; an owner further behind than this is pushed as before. */
+        const val MaxPendingReports = 32
     }
 }
 
