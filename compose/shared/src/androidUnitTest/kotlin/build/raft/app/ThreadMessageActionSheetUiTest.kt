@@ -2,9 +2,6 @@ package build.raft.app
 
 import androidx.activity.ComponentDialog
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedback
@@ -22,21 +19,16 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextStyle
-import build.raft.app.data.AgentContextViewMenuEntryState
 import build.raft.app.data.AppLocale
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.resources.StringDesc
 import build.raft.app.thread.RaftThreadMessageItem
-import build.raft.app.thread.SheetCompactMaxFraction
 import build.raft.app.thread.ThreadMessageActionSheet
 import build.raft.app.thread.ThreadMessageActionSheetEmojiPickerTag
 import build.raft.app.thread.ThreadMessageActionSheetSelectTextTag
 import build.raft.app.thread.ThreadMessageActionSheetSurfaceTag
 import build.raft.app.thread.ThreadMessageActionSheetTag
-import build.raft.app.thread.ThreadMessageLinkMenuItem
-import build.raft.app.thread.ThreadMessageLinkMenuSection
 import build.raft.app.thread.ThreadMessageSheetRowPressedKey
-import build.raft.app.thread.threadMessageLinkMenuActions
 import build.raft.app.thread.toThreadReplyMetadata
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -54,9 +46,8 @@ import org.robolectric.shadows.ShadowDialog
 
 /**
  * Robolectric Compose UI tests for `#proj-mobile:#462` ([ThreadMessageActionSheet]):
- * - Compact detent scales to content up to 66% of the viewport (showing typical 9–10 item phone
- *   menus above the legacy 48% cutoff without clipping, keeping tiny menus compact, and capping
- *   oversized menus at 66%).
+ * - It opens at 48% of the window, a sub-page takes 82%, and Back returns to the actions' detent
+ *   (web MessageActionSheet's snap points on RaftDrawer).
  * - Action rows show immediate touch-down press feedback on frame 0 (no 100ms scroll delay) and
  *   clear immediately when dragged past touchSlop so scrolling never sticks a highlight.
  * - Quick taps follow Material Design 3 / Apple HIG rules: fire tactile haptic feedback and
@@ -115,43 +106,32 @@ class ThreadMessageActionSheetUiTest {
     }
 
     @Test
-    fun compactSheetHeightScalesAboveLegacy48PercentWrapsShortMenusAndCapsAt66Percent() =
+    fun opensAtTheCompactDetentAndASubPageTakesTheFullHeightThenBackReturns() =
         runRobolectricComposeUiTest {
-            var scenario by mutableStateOf("typical")
             var densityPxPerDp = 1f
+            var windowHeightDp = 0f
+            mainClock.autoAdvance = false
 
             setContent {
                 densityPxPerDp = LocalDensity.current.density
-                val link =
-                    if (scenario == "huge") {
-                        ThreadMessageLinkMenuSection(
-                            url = "https://example.com/docs/mobile-action-sheet",
-                            items = threadMessageLinkMenuActions(isRaftLink = false).map { ThreadMessageLinkMenuItem(it) {} },
-                        )
-                    } else {
-                        null
-                    }
-                val isShort = scenario == "short"
-                val isHuge = scenario == "huge"
-                val message = sampleMessage(id = "msg-$scenario")
+                val message = sampleMessage()
                 ThreadMessageActionSheet(
                     message = message,
                     replyMetadata = message.toThreadReplyMetadata(),
                     messageBodyTextStyle = TextStyle.Default,
-                    showReplyAction = !isShort,
-                    showSaveAction = !isShort,
+                    showReplyAction = false,
+                    showSaveAction = true,
                     showFollowAction = false,
                     showTaskStatusAction = false,
-                    showConvertToTaskAction = !isShort,
+                    showConvertToTaskAction = false,
                     createTaskFromMessage = true,
-                    showReactionActions = !isShort,
-                    showCopyLinkAction = !isShort,
-                    showShareMessagesAction = !isShort,
+                    showReactionActions = true,
+                    showCopyLinkAction = true,
+                    showShareMessagesAction = true,
                     showCancelAction = false,
                     showDeleteAction = false,
-                    showTranslateAction = !isShort,
-                    showForwardAction = !isShort,
-                    showMarkThreadUnreadAction = isHuge,
+                    showTranslateAction = true,
+                    showForwardAction = true,
                     onDismiss = {},
                     onCopyLink = {},
                     onReply = {},
@@ -166,60 +146,37 @@ class ThreadMessageActionSheetUiTest {
                     onConvertToTask = {},
                     onCancel = {},
                     onDelete = {},
-                    onTranslate = {},
-                    onForward = {},
-                    onDownloadVideo = if (isHuge) ({}) else null,
-                    link = link,
-                    viewContextState =
-                        if (isShort) {
-                            AgentContextViewMenuEntryState.Hidden
-                        } else {
-                            AgentContextViewMenuEntryState.ShowOpen
-                        },
-                    reducedMotionOverride = true,
                 )
             }
-            waitForIdle()
+            advance(400)
 
-            val typicalHeightDp =
-                onNodeWithTag(ThreadMessageActionSheetSurfaceTag).fetchSemanticsNode().size.height / densityPxPerDp
+            fun sheetHeightDp() = onNodeWithTag(ThreadMessageActionSheetSurfaceTag).fetchSemanticsNode().size.height / densityPxPerDp
+            runOnIdle {
+                val window = assertNotNull(ShadowDialog.getLatestDialog()?.window?.decorView, "the sheet's dialog window")
+                windowHeightDp = window.height / densityPxPerDp
+            }
+
+            // Opens at 48% of the window (web MESSAGE_ACTION_SHEET_COMPACT_SNAP), never under the status bar.
+            val compact = sheetHeightDp()
             assertTrue(
-                typicalHeightDp > 844f * 0.48f,
-                "typical 10-action menu must open taller than legacy 48% (${844f * 0.48f}dp), got ${typicalHeightDp}dp",
+                compact in windowHeightDp * 0.42f..windowHeightDp * 0.48f + 1f,
+                "the sheet opens at 48% of the ${windowHeightDp}dp window, got ${compact}dp",
             )
+
+            // Select text takes the full 82% (its only detent).
+            rowNode("Select text").performClick()
+            advance(400)
+            onNodeWithTag(ThreadMessageActionSheetSelectTextTag).assertIsDisplayed()
+            val full = sheetHeightDp()
             assertTrue(
-                typicalHeightDp <= 844f * SheetCompactMaxFraction + 2f,
-                "typical menu must stay within 66% ceiling, got ${typicalHeightDp}dp",
+                full in windowHeightDp * 0.76f..windowHeightDp * 0.82f + 1f,
+                "a sub-page takes 82% of the ${windowHeightDp}dp window, got ${full}dp",
             )
+
+            // Back returns to the actions at the detent they were at.
+            pressDialogBack()
             onNodeWithTag(ThreadMessageActionSheetTag).assertIsDisplayed()
-            rowNode("Save").assertIsDisplayed()
-            rowNode("Translate").assertIsDisplayed()
-
-            runOnIdle { scenario = "short" }
-            waitForIdle()
-            val shortHeightDp =
-                onNodeWithTag(ThreadMessageActionSheetSurfaceTag).fetchSemanticsNode().size.height / densityPxPerDp
-            assertTrue(
-                shortHeightDp < 844f * 0.35f,
-                "short 2-action menu should wrap snugly instead of filling half the screen, got ${shortHeightDp}dp",
-            )
-            assertTrue(
-                shortHeightDp < typicalHeightDp - 150f,
-                "short menu (${shortHeightDp}dp) should be substantially shorter than typical (${typicalHeightDp}dp)",
-            )
-
-            runOnIdle { scenario = "huge" }
-            waitForIdle()
-            val hugeHeightDp =
-                onNodeWithTag(ThreadMessageActionSheetSurfaceTag).fetchSemanticsNode().size.height / densityPxPerDp
-            assertTrue(
-                hugeHeightDp <= 844f * SheetCompactMaxFraction + 2f,
-                "oversized menu must cap at 66% ceiling (${844f * SheetCompactMaxFraction}dp), got ${hugeHeightDp}dp",
-            )
-            assertTrue(
-                hugeHeightDp >= typicalHeightDp - 1f,
-                "oversized menu (${hugeHeightDp}dp) should be at least as tall as typical (${typicalHeightDp}dp)",
-            )
+            assertEquals(compact, sheetHeightDp(), 1f)
         }
 
     @Test
@@ -261,7 +218,6 @@ class ThreadMessageActionSheetUiTest {
                     onConvertToTask = {},
                     onCancel = {},
                     onDelete = {},
-                    reducedMotionOverride = false,
                 )
             }
             // Let slide-in finish.
@@ -331,8 +287,7 @@ class ThreadMessageActionSheetUiTest {
                         onCancel = {},
                         onDelete = {},
                         onForward = { forwardClicks++ },
-                        reducedMotionOverride = false,
-                    )
+                        )
                 }
             }
             advance(300)
@@ -391,7 +346,6 @@ class ThreadMessageActionSheetUiTest {
                     onCancel = {},
                     onDelete = {},
                     onSelectTextOpened = { selectTextOpened++ },
-                    reducedMotionOverride = false,
                 )
             }
             advance(300)
@@ -449,7 +403,6 @@ class ThreadMessageActionSheetUiTest {
                     onCancel = {},
                     onDelete = {},
                     onEmojiPickerOpened = { emojiPickerOpened++ },
-                    reducedMotionOverride = false,
                 )
             }
             advance(300)
@@ -506,7 +459,6 @@ class ThreadMessageActionSheetUiTest {
                     onConvertToTask = {},
                     onCancel = {},
                     onDelete = {},
-                    reducedMotionOverride = false,
                 )
             }
             advance(300)
@@ -563,7 +515,6 @@ class ThreadMessageActionSheetUiTest {
                     onConvertToTask = {},
                     onCancel = {},
                     onDelete = {},
-                    reducedMotionOverride = false,
                 )
             }
             advance(300)

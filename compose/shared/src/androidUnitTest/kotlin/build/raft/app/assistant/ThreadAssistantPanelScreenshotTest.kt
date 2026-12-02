@@ -38,7 +38,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import build.raft.app.thread.LocalThreadReactionAtlasImage
 import build.raft.app.resources.RaftBundledFiles
 import build.raft.app.resources.Res
-import build.raft.designsystem.components.RaftDrawerSnapPoint
+import build.raft.designsystem.components.RaftDrawerDetent
 import kotlinx.coroutines.runBlocking
 import build.raft.app.data.InMemoryRaftKeyValueStore
 import build.raft.app.data.RAFT_ACTIVITY_UNREAD_MMKV_NAMESPACE
@@ -139,7 +139,7 @@ class ThreadAssistantPanelScreenshotTest {
         name: String,
         appearance: RaftAppAppearance,
         paused: Boolean,
-        snapPoint: RaftDrawerSnapPoint = RaftDrawerSnapPoint.Default,
+        detent: RaftDrawerDetent = RaftDrawerDetent.Default,
         context: AssistantContextRef? = null,
     ) =
         RaftRobolectricScreenshot.capture(
@@ -203,7 +203,7 @@ class ThreadAssistantPanelScreenshotTest {
                 }
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager), LocalRaftHost provides host) {
                 RaftDesignSystemTheme {
-                    ThreadAssistantPanelSheet(otter, initialSnapPoint = snapPoint) {
+                    ThreadAssistantPanelSheet(otter, initialDetent = detent) {
                         // As RaftChildPage mounts THREAD_PAGE in production: the page in its own pager.
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             // The reaction atlas decoded here, synchronously (as

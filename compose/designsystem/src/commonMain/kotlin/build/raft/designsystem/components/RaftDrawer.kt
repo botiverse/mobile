@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,11 +38,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import build.raft.designsystem.motion.RaftMotion
+import build.raft.designsystem.motion.rememberRaftReducedMotion
 import build.raft.designsystem.theme.LocalRaftContentColor
 import build.raft.designsystem.theme.LocalRaftSurfaceColor
 import build.raft.designsystem.theme.RaftTheme
@@ -66,13 +75,21 @@ import kotlinx.coroutines.launch
  *
  * Without a [state] the surface is always 82% of the window tall (web `--drawer-content-height:
  * 82vh`) and does not follow a drag. With a [state] it has raft-ui's snap points (Base UI Drawer
- * `snapPoints`, `swipeDirection="down"`): it opens at [RaftDrawerSnapPoint.Default] (the same 82%),
- * a drag on the grab handle (or on anything the content marks with [raftDrawerDragArea], such as
- * its head) moves it, and on release it settles at the nearest snap point, or the next one in the
- * direction of a fling: up to [RaftDrawerSnapPoint.Full] (the whole window under the status bar),
- * down to the default height, further down closes it ([onDismissRequest]). The scrim fades as it
- * is dragged below the default height (`--drawer-swipe-progress`). The sheet still keeps a close
- * control, Back or a button, never only the gesture (Drawer Accessibility).
+ * `snapPoints`, `swipeDirection="down"`), its [RaftDrawerState.detents]: by default 82%
+ * ([RaftDrawerDetent.Default], where it opens) and the whole window under the status bar
+ * ([RaftDrawerDetent.Full]); a caller may give any heights ([RaftDrawerDetent.Fraction] of the
+ * window, [RaftDrawerDetent.Height]), such as the message sheet's 48%, 72% and 82%. A drag on the
+ * grab handle (or on anything the content marks with [raftDrawerDragArea], such as its head) moves
+ * it, and on release it settles at the nearest detent, or the next one in the direction of a
+ * fling; below the lowest one it closes ([onDismissRequest]). A list in the content marked with
+ * [raftDrawerNestedScroll] hands a drag to the drawer too (raft-ui: below the tallest detent a drag
+ * up on the body raises the sheet; at the list's top a drag down lowers or closes it). The surface
+ * is as tall as it shows, from the lowest detent up; dragged below the lowest it keeps that height
+ * and moves down. The scrim fades as it is dragged below the lowest detent
+ * (`--drawer-swipe-progress`). Settling takes the drawer's slide (240ms, `ease-slide`; at once with
+ * reduced motion), and no detent change vibrates. The sheet still keeps a close control, Back or a
+ * button, never only the gesture (Drawer Accessibility); Back that steps back inside the content
+ * (a sub-page) is the content's own back handler, composed in the drawer.
  *
  * It is at most [RaftDrawerDefaults.MaxWidth] wide, and [content] fills it under the grab handle
  * ([RaftSheetGrabHandle]): it draws its own head. [fill] is the surface's layer: raft-ui's
@@ -82,12 +99,13 @@ import kotlinx.coroutines.launch
  * [clearNavigationBar] false leaves the home indicator and the keyboard to [content] (a
  * conversation whose composer already pads for both); true pads the surface for them.
  * [overlay] is drawn over the whole window, above the scrim and the surface (a notification
- * banner that must stay on top while the drawer is open).
+ * banner that must stay on top while the drawer is open). [keepsHostKeyboard] leaves the page's
+ * keyboard up under a drawer with no text field of its own ([RaftWindowDialogProperties]).
  *
  * When accepting a drag-to-dismiss in [onDismissRequest], flip [visible] to `false` synchronously
  * inside the callback so the drawer finishes closing immediately without waiting for the 180ms exit
  * transition; leaving [visible] `true` treats the dismiss as rejected and slides the sheet back to
- * its snap point.
+ * its detent.
  */
 @Composable
 fun RaftDrawer(
@@ -99,8 +117,11 @@ fun RaftDrawer(
     overlay: @Composable BoxScope.() -> Unit = {},
     state: RaftDrawerState? = null,
     fill: RaftDrawerFill = RaftDrawerFill.Popover,
+    keepsHostKeyboard: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val reducedMotion = rememberRaftReducedMotion()
+    state?.reducedMotion = reducedMotion
     // Launch recovery on a scope independent of the LaunchedEffect key: animateTo clears
     // dismissedByDrag on its first line, which changes the LaunchedEffect key and would cancel an
     // animation launched directly inside the effect.
@@ -118,7 +139,7 @@ fun RaftDrawer(
             recoverJobHolder[0] = null
         } else if (state?.dismissedByDrag == true) {
             recoverJobHolder[0]?.cancel()
-            recoverJobHolder[0] = recoverScope.launch { state.animateTo(state.snapPoint) }
+            recoverJobHolder[0] = recoverScope.launch { state.animateTo(state.restingDetent()) }
         }
     }
     RaftSheetWindow(
@@ -131,6 +152,7 @@ fun RaftDrawer(
         overlay = overlay,
         capHeight = state == null,
         scrimAlpha = { state?.dismissProgress ?: 1f },
+        keepsHostKeyboard = keepsHostKeyboard,
     ) { surfaceModifier ->
         RaftDrawerSurfaceImpl(surfaceModifier, clearNavigationBar, fill, state, onDismissRequest, content)
     }
@@ -145,43 +167,110 @@ enum class RaftDrawerFill {
     Canvas,
 }
 
-/** The heights a [RaftDrawer] with a [RaftDrawerState] rests at. */
-enum class RaftDrawerSnapPoint {
-    /** 82% of the window (web `--drawer-content-height: 82vh`), where it opens. */
-    Default,
+/**
+ * A height a [RaftDrawer] with a [RaftDrawerState] rests at: raft-ui Drawer's snap point (Base UI
+ * Drawer `snapPoints`). Heights are of the drawer's window under the status bar (web: of the
+ * viewport) and never more than all of it.
+ */
+@Immutable
+sealed interface RaftDrawerDetent {
+    /** [fraction] of the window's height (a web snap point from 0 to 1, such as `0.48`). */
+    @Immutable
+    data class Fraction(val fraction: Float) : RaftDrawerDetent {
+        init {
+            require(fraction > 0f && fraction <= 1f) { "A detent is more than 0 and at most 1 of the window: $fraction" }
+        }
+    }
 
-    /** The whole window under the status bar. */
-    Full,
+    /** A fixed height (a web snap point in `px` or `rem`, such as `'20rem'`). */
+    @Immutable
+    data class Height(val height: Dp) : RaftDrawerDetent {
+        init {
+            require(height > 0.dp) { "A detent is taller than 0: $height" }
+        }
+    }
+
+    companion object {
+        /** 82% of the window (web `--drawer-content-height: 82vh`): a drawer's own height, where it opens. */
+        val Default: RaftDrawerDetent = Fraction(RaftDrawerDefaultFraction)
+
+        /** The whole window under the status bar. */
+        val Full: RaftDrawerDetent = Fraction(1f)
+    }
 }
 
+/** raft-ui's bottom sheet: 82% of the window (raftSheetConstraints). */
+private const val RaftDrawerDefaultFraction = 0.82f
+
 /**
- * Where a [RaftDrawer] with snap points rests ([snapPoint]) and how far it is dragged. Remember
- * one per opening ([rememberRaftDrawerState]); [animateTo] moves it from code (Back from
- * [RaftDrawerSnapPoint.Full] going back to the default height).
+ * [detent]'s height in px in a window [windowPx] tall. A fraction is floored to a whole px, as
+ * [raftSheetConstraints] floors the 82% of a drawer without detents, so the two match.
+ */
+internal fun raftDrawerDetentPx(detent: RaftDrawerDetent, windowPx: Float, density: Density): Float =
+    when (detent) {
+        is RaftDrawerDetent.Fraction -> (windowPx * detent.fraction).toInt().toFloat()
+        is RaftDrawerDetent.Height -> with(density) { detent.height.toPx() }
+    }.coerceIn(0f, windowPx)
+
+/**
+ * Where a [RaftDrawer] with detents rests ([detent]) and how far it is dragged: raft-ui Drawer's
+ * `snapPoints` ([detents]), `snapPoint` ([detent]) and `onSnapPointChange` (read [detent], which
+ * is snapshot state). Remember one per opening ([rememberRaftDrawerState]).
+ *
+ * The default detents are [RaftDrawerDetent.Default] and [RaftDrawerDetent.Full] (82% and the whole
+ * window), opening at the first. [detents] may change while open (a sub-page that keeps the
+ * drawer at one height, as the web message sheet's Select Text): set them, then [animateTo] one of
+ * them. Moving between detents never vibrates (raft-design haptics: drawer detents are silent).
  */
 @Stable
-class RaftDrawerState(initialSnapPoint: RaftDrawerSnapPoint = RaftDrawerSnapPoint.Default) {
-    /** The snap point it rests at (or last rested at, while a drag or a settle is under way). */
-    var snapPoint: RaftDrawerSnapPoint by mutableStateOf(initialSnapPoint)
+class RaftDrawerState(
+    detents: List<RaftDrawerDetent> = listOf(RaftDrawerDetent.Default, RaftDrawerDetent.Full),
+    initialDetent: RaftDrawerDetent = detents.first(),
+) {
+    /** The heights it rests at, in any order (the drawer sorts them by height). */
+    var detents: List<RaftDrawerDetent> by mutableStateOf(checkedDetents(detents))
         private set
+
+    /** The detent it rests at (or last rested at, while a drag or a settle is under way). */
+    var detent: RaftDrawerDetent by mutableStateOf(initialDetent)
+        private set
+
+    init {
+        require(initialDetent in detents) { "initialDetent $initialDetent is not one of $detents" }
+    }
 
     /** The visible height in px while a drag or a settle holds it; null at rest. */
     private var heldExtent: Float? by mutableStateOf(null)
 
-    // The window's heights, written by the surface's layout (not snapshot state: nothing reads
-    // them to recompose, and the layout that writes them reads [extent] in the same pass).
-    internal var defaultPx: Float = 0f
-    internal var fullPx: Float = 0f
+    // The window's height and density, written by the surface's layout (not snapshot state:
+    // nothing reads them to recompose, and the layout that writes them reads [extent] in the same
+    // pass), and whether the reader asked for less motion, written by the drawer.
+    internal var windowPx: Float = 0f
+    internal var density: Density = Density(1f)
+    internal var reducedMotion: Boolean = false
 
-    internal fun anchorPx(point: RaftDrawerSnapPoint): Float =
-        if (point == RaftDrawerSnapPoint.Full) fullPx else defaultPx
+    /** Replaces the heights it rests at; [animateTo] one of them next if [detent] is not among them. */
+    fun updateDetents(detents: List<RaftDrawerDetent>) {
+        this.detents = checkedDetents(detents)
+    }
 
-    /** How much of the sheet shows, in px: 0 dismissed, [defaultPx], up to [fullPx]. */
-    internal val extent: Float get() = heldExtent ?: anchorPx(snapPoint)
+    internal fun anchorPx(target: RaftDrawerDetent): Float = raftDrawerDetentPx(target, windowPx, density)
 
-    /** 1 at the default height or above, falling to 0 as it is dragged down to dismissed. */
+    /** The detents' heights in px, lowest first. */
+    internal fun stopsPx(): List<Float> = detents.map(::anchorPx).sorted()
+
+    /** The lowest detent's height: the surface is never shorter, and a drag below it moves it down. */
+    internal val lowestPx: Float get() = stopsPx().first()
+
+    /** The highest detent's height: it is never dragged taller. */
+    internal val highestPx: Float get() = stopsPx().last()
+
+    /** How much of the sheet shows, in px: 0 dismissed, up to [highestPx]. */
+    internal val extent: Float get() = heldExtent ?: anchorPx(detent)
+
+    /** 1 at the lowest detent or above, falling to 0 as it is dragged down to dismissed. */
     internal val dismissProgress: Float
-        get() = if (defaultPx <= 0f) 1f else (extent / defaultPx).coerceIn(0f, 1f)
+        get() = lowestPx.let { lowest -> if (lowest <= 0f) 1f else (extent / lowest).coerceIn(0f, 1f) }
 
     /** True once [settle] finished animating the sheet completely off-screen to 0px. */
     internal var dismissedByDrag: Boolean by mutableStateOf(false)
@@ -189,23 +278,33 @@ class RaftDrawerState(initialSnapPoint: RaftDrawerSnapPoint = RaftDrawerSnapPoin
 
     internal val draggable = DraggableState { deltaDown -> moveBy(deltaDown) }
 
-    private fun moveBy(deltaDown: Float) {
+    /** Moves it [deltaDown] px down (negative: up), within closed and the highest detent. */
+    internal fun moveBy(deltaDown: Float) {
         dismissedByDrag = false
-        heldExtent = (extent - deltaDown).coerceIn(0f, max(fullPx, defaultPx))
+        heldExtent = (extent - deltaDown).coerceIn(0f, max(highestPx, 0f))
     }
 
-    /** Moves to [target] with the drawer's slide (240ms, `ease-slide`), cancelling a settle. */
-    suspend fun animateTo(target: RaftDrawerSnapPoint) {
+    /** [detent] if it is still one of [detents], else the lowest of them (where a rejected drag-to-dismiss returns). */
+    internal fun restingDetent(): RaftDrawerDetent =
+        if (detent in detents) detent else detents.minBy(::anchorPx)
+
+    /** Moves to [target], one of [detents], with the drawer's slide (240ms, `ease-slide`), cancelling a settle. */
+    suspend fun animateTo(target: RaftDrawerDetent) {
+        require(target in detents) { "$target is not one of $detents" }
         dismissedByDrag = false
-        if (fullPx > 0f) animateExtentTo(anchorPx(target))
-        snapPoint = target
+        if (windowPx > 0f) animateExtentTo(anchorPx(target))
+        detent = target
         heldExtent = null
     }
 
-    /** Slides to [px] visible; a drag (user input) takes over from it. */
+    /** Slides to [px] visible (at once with reduced motion); a drag (user input) takes over from it. */
     internal suspend fun animateExtentTo(px: Float) {
         draggable.drag(MutatePriority.Default) {
             var previous = extent
+            if (reducedMotion) {
+                dragBy(previous - px)
+                return@drag
+            }
             animate(previous, px, animationSpec = tween(RaftSheetSlideInMillis, easing = RaftMotion.EaseSlide)) { value, _ ->
                 dragBy(previous - value)
                 previous = value
@@ -214,61 +313,122 @@ class RaftDrawerState(initialSnapPoint: RaftDrawerSnapPoint = RaftDrawerSnapPoin
     }
 
     /** Settles after a drag released at [velocityDown] px/s (positive down); true when it closes. */
-    internal suspend fun settle(velocityDown: Float, flingPx: Float): Boolean =
-        when (raftDrawerSettle(extent, velocityDown, defaultPx, fullPx, flingPx)) {
-            RaftDrawerSettle.Dismiss -> {
-                animateExtentTo(0f)
-                dismissedByDrag = true
-                true
-            }
-            RaftDrawerSettle.Default -> {
-                animateTo(RaftDrawerSnapPoint.Default)
-                false
-            }
-            RaftDrawerSettle.Full -> {
-                animateTo(RaftDrawerSnapPoint.Full)
-                false
-            }
+    internal suspend fun settle(velocityDown: Float, flingPx: Float): Boolean {
+        val byHeight = detents.sortedBy(::anchorPx)
+        val stop = raftDrawerSettle(extent, velocityDown, byHeight.map(::anchorPx), flingPx)
+        if (stop < 0) {
+            animateExtentTo(0f)
+            dismissedByDrag = true
+            return true
         }
+        animateTo(byHeight[stop])
+        return false
+    }
+
+    private companion object {
+        fun checkedDetents(detents: List<RaftDrawerDetent>): List<RaftDrawerDetent> {
+            require(detents.isNotEmpty()) { "A drawer with a state has at least one detent" }
+            return detents.toList()
+        }
+    }
 }
 
 /** A [RaftDrawerState] for one opening of the drawer. */
 @Composable
-fun rememberRaftDrawerState(initialSnapPoint: RaftDrawerSnapPoint = RaftDrawerSnapPoint.Default): RaftDrawerState =
-    remember { RaftDrawerState(initialSnapPoint) }
-
-/** Where a released drawer goes. */
-internal enum class RaftDrawerSettle { Dismiss, Default, Full }
+fun rememberRaftDrawerState(
+    detents: List<RaftDrawerDetent> = listOf(RaftDrawerDetent.Default, RaftDrawerDetent.Full),
+    initialDetent: RaftDrawerDetent = detents.first(),
+): RaftDrawerState = remember { RaftDrawerState(detents, initialDetent) }
 
 /**
- * Where a drawer released with [extent] px showing goes: a fling faster than [flingPx] px/s goes
- * to the next stop in its direction (down from full: the default height; down from the default
- * height: closed); a slower release to the nearest of closed, [defaultPx] and [fullPx] (so it
- * closes once dragged more than half of the default height down).
+ * Where a drawer released with [extent] px showing goes, as an index into [stops] (the detents'
+ * heights, lowest first), or -1 to close: a fling faster than [flingPx] px/s goes to the next stop
+ * in its direction (down from the lowest detent: closed); a slower release to the nearest of
+ * closed and the stops (so it closes once dragged more than half of the lowest detent down).
  */
 internal fun raftDrawerSettle(
     extent: Float,
     velocityDown: Float,
-    defaultPx: Float,
-    fullPx: Float,
+    stops: List<Float>,
     flingPx: Float,
-): RaftDrawerSettle {
-    val stops = listOf(RaftDrawerSettle.Dismiss to 0f, RaftDrawerSettle.Default to defaultPx, RaftDrawerSettle.Full to fullPx)
-    return when {
-        velocityDown > flingPx -> stops.lastOrNull { it.second < extent - 1f }?.first ?: RaftDrawerSettle.Dismiss
-        velocityDown < -flingPx -> stops.firstOrNull { it.second > extent + 1f }?.first ?: RaftDrawerSettle.Full
-        else -> stops.minBy { abs(it.second - extent) }.first
-    }
+): Int {
+    // Closed is the stop at 0, before the detents.
+    val all = listOf(0f) + stops
+    val index =
+        when {
+            velocityDown > flingPx -> all.indexOfLast { it < extent - 1f }.coerceAtLeast(0)
+            velocityDown < -flingPx -> all.indexOfFirst { it > extent + 1f }.let { if (it < 0) all.lastIndex else it }
+            else -> all.indices.minBy { abs(all[it] - extent) }
+        }
+    return index - 1
 }
 
 /**
  * Marks a part of a [RaftDrawer]'s content as a place to drag the sheet from (its head; the grab
- * handle always is). Nothing inside a drawer without snap points, or outside a drawer.
+ * handle always is). Nothing inside a drawer without detents, or outside a drawer.
  */
 @Composable
 fun Modifier.raftDrawerDragArea(): Modifier = this.then(LocalRaftDrawerDragArea.current)
 
 private val LocalRaftDrawerDragArea = staticCompositionLocalOf<Modifier> { Modifier }
+
+/**
+ * Marks a scrolling list in a [RaftDrawer]'s content (put it before the `verticalScroll`) as
+ * raft-ui's sheet body: below the drawer's tallest detent a drag up raises the drawer before the
+ * list scrolls, and once the list is at its top a drag down lowers the drawer or closes it; on
+ * release the drawer settles as after a drag on its handle. Nothing inside a drawer without
+ * detents, or outside a drawer.
+ */
+@Composable
+fun Modifier.raftDrawerNestedScroll(): Modifier = this.then(LocalRaftDrawerNestedScroll.current)
+
+private val LocalRaftDrawerNestedScroll = staticCompositionLocalOf<Modifier> { Modifier }
+
+/** [RaftDrawerState]'s hand-off with a list in the drawer ([raftDrawerNestedScroll]). */
+private class RaftDrawerNestedScrollConnection(
+    private val state: RaftDrawerState,
+    private val flingPx: Float,
+    private val dismiss: () -> Unit,
+) : NestedScrollConnection {
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        // A drag up below the tallest detent raises the drawer before the list scrolls.
+        if (source == NestedScrollSource.UserInput && available.y < 0f && state.extent < state.highestPx - 0.5f) {
+            val before = state.extent
+            state.moveBy(available.y)
+            return Offset(0f, -(state.extent - before))
+        }
+        return Offset.Zero
+    }
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        // A drag down that the list can no longer take (it is at its top) lowers the drawer.
+        if (source == NestedScrollSource.UserInput && available.y > 0f) {
+            val before = state.extent
+            state.moveBy(available.y)
+            return Offset(0f, before - state.extent)
+        }
+        return Offset.Zero
+    }
+
+    override suspend fun onPreFling(available: Velocity): Velocity {
+        // A fling up while the drawer is being raised settles it rather than flinging the list.
+        if (state.extent < state.highestPx - 1f && available.y < -flingPx) {
+            if (state.settle(available.y, flingPx)) dismiss()
+            return available
+        }
+        return Velocity.Zero
+    }
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+        // Settle only when the drag moved the drawer off its detent: what is left of a fling that
+        // scrolled the list back to its top must not lower it.
+        if (abs(state.extent - state.anchorPx(state.detent)) > 1f) {
+            if (state.settle(available.y, flingPx)) dismiss()
+            return available
+        }
+        return Velocity.Zero
+    }
+}
 
 /**
  * [RaftDrawer]'s surface without its window, for fixtures: [fill] (`layer-popover` by default),
@@ -282,7 +442,7 @@ fun RaftDrawerSurface(
     content: @Composable ColumnScope.() -> Unit,
 ) = RaftDrawerSurfaceImpl(modifier, clearNavigationBar = false, fill = fill, state = null, onDismissRequest = {}, content = content)
 
-/** The fling speed past which a released drawer goes on to the next snap point. */
+/** The fling speed past which a released drawer goes on to the next detent. */
 private val RaftDrawerFlingVelocity = 400.dp
 
 @Composable
@@ -309,17 +469,25 @@ internal fun RaftDrawerSurfaceImpl(
                 onDragStopped = { velocity -> if (state.settle(velocity, flingPx)) dismiss() },
             )
         }
+    val nestedScroll =
+        if (state == null) {
+            Modifier
+        } else {
+            val connection = remember(state, flingPx) { RaftDrawerNestedScrollConnection(state, flingPx) { dismiss() } }
+            Modifier.nestedScroll(connection)
+        }
     CompositionLocalProvider(
         LocalRaftContentColor provides colors.foreground,
         LocalRaftSurfaceColor provides fillColor,
         LocalRaftDrawerDragArea provides dragArea,
+        LocalRaftDrawerNestedScroll provides nestedScroll,
     ) {
         Column(
             modifier
                 .then(if (state == null) Modifier else Modifier.raftDrawerSnapLayout(state))
                 .widthIn(max = RaftDrawerDefaults.MaxWidth)
                 .fillMaxWidth()
-                // After the window's 82% cap (or the snap layout's height): the surface takes all of it.
+                // After the window's 82% cap (or the detent layout's height): the surface takes all of it.
                 .fillMaxHeight()
                 .raftOverlaySurface(fillColor, colors.lineSeam, RaftTheme.isDark, RaftRadius.Dialog, 0.dp)
                 .then(if (clearNavigationBar) Modifier.windowInsetsPadding(navigationBarInsets) else Modifier),
@@ -331,11 +499,11 @@ internal fun RaftDrawerSurfaceImpl(
 }
 
 /**
- * The snap layout: given the whole height under the status bar, the surface is as tall as it
- * shows ([RaftDrawerState.extent]) from the default height up to all of it; dragged below the
- * default height it keeps that height and moves down instead, so the content's bottom (a composer)
- * goes down with it rather than being cut. Reads the extent in layout only: a drag relayouts,
- * nothing recomposes.
+ * The detent layout: given the whole height under the status bar, the surface is as tall as it
+ * shows ([RaftDrawerState.extent]) from the lowest detent up to the highest; dragged below the
+ * lowest it keeps that height and moves down instead, so the content's bottom (a composer) goes
+ * down with it rather than being cut. Reads the extent in layout only: a drag relayouts, nothing
+ * recomposes.
  */
 private fun Modifier.raftDrawerSnapLayout(state: RaftDrawerState): Modifier =
     layout { measurable, constraints ->
@@ -343,15 +511,14 @@ private fun Modifier.raftDrawerSnapLayout(state: RaftDrawerState): Modifier =
             val placeable = measurable.measure(constraints)
             return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
         }
-        val full = constraints.maxHeight.toFloat()
-        val default = raftSheetConstraints(constraints).maxHeight.toFloat()
-        state.fullPx = full
-        state.defaultPx = default
+        state.windowPx = constraints.maxHeight.toFloat()
+        state.density = Density(density, fontScale)
+        val lowest = state.lowestPx
         val extent = state.extent
-        val height = max(extent, default).coerceAtMost(full).roundToInt()
+        val height = max(extent, lowest).coerceAtMost(state.highestPx).roundToInt()
         val placeable = measurable.measure(constraints.copy(minHeight = height, maxHeight = height))
         layout(placeable.width, height) {
-            placeable.place(0, (default - extent).coerceAtLeast(0f).roundToInt())
+            placeable.place(0, (lowest - extent).coerceAtLeast(0f).roundToInt())
         }
     }
 
@@ -360,7 +527,7 @@ private fun Modifier.raftDrawerSnapLayout(state: RaftDrawerState): Modifier =
  * its top edge (Drawer Rules: "Give every bottom sheet a grab handle"; Shape: round ends, as the
  * iOS grabber and Material's drag handle). A 16dp strip (`h-4`) holding a 36 x 4dp bar in
  * `line-seam` with round ends, 6dp from the top (`before:top-1.5 before:h-1 before:w-9`),
- * centred. It is drawn only, with no semantics (`aria-hidden`). On a [RaftDrawer] with snap points
+ * centred. It is drawn only, with no semantics (`aria-hidden`). On a [RaftDrawer] with detents
  * the strip drags the sheet; elsewhere (a [RaftSheet]) swipe to dismiss is not ported: the sheet
  * keeps its ×, Back or a button.
  */

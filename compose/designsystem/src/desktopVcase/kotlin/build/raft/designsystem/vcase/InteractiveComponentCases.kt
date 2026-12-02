@@ -1,6 +1,7 @@
 package build.raft.designsystem.vcase
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import build.raft.designsystem.components.RaftDialogSheetLink
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.horizontalScroll
@@ -59,6 +60,7 @@ import build.raft.designsystem.components.RaftDialogSheetCenteredSurface
 import build.raft.designsystem.components.RaftDialogSheetSurface
 import build.raft.designsystem.components.RaftDialogSize
 import build.raft.designsystem.components.RaftDialogSurface
+import build.raft.designsystem.components.RaftDrawerDetent
 import build.raft.designsystem.components.RaftDrawerFill
 import build.raft.designsystem.components.RaftDrawerSurface
 import build.raft.designsystem.components.RaftDropdownMenu
@@ -1202,6 +1204,44 @@ fun DrawerCanvasGallery() {
             Box(Modifier.fillMaxWidth().height(RaftStroke.Hairline).background(RaftTheme.colors.lineSeam))
             Column(Modifier.weight(1f).fillMaxWidth().padding(16.dp)) {
                 RaftText("The body fills the rest of the drawer.", style = RaftTheme.typography.body)
+            }
+        }
+    }
+}
+
+/**
+ * A [build.raft.designsystem.components.RaftDrawer] with detents (raft-ui Drawer `snapPoints`): the
+ * web message sheet's three heights, 48%, 72% and 82% ([RaftDrawerDetent.Default]) of a window, each drawn as
+ * [RaftDrawerSurface] at the bottom of a 300dp window over the canvas. A drag moves it between
+ * them and it settles at the nearest, or the next one in a fling's direction.
+ */
+@VCase("ds.drawer-detents.gallery")
+@Composable
+fun DrawerDetentsGallery() {
+    val windowHeight = 300.dp
+    Column(Modifier.width(358.dp)) {
+        Caption("Drawer detents: 48%, 72%, 82% of the window", Modifier.padding(bottom = 12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(RaftDrawerDetent.Fraction(0.48f), RaftDrawerDetent.Fraction(0.72f), RaftDrawerDetent.Fraction(0.82f)).forEach { detent ->
+                Column(Modifier.weight(1f)) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(windowHeight)
+                            .background(RaftTheme.colors.layerCanvas)
+                            .border(RaftStroke.Hairline, RaftTheme.colors.lineSeam),
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        RaftDrawerSurface(Modifier.height(windowHeight * detent.fraction)) {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                                RaftText("Reply in thread", style = RaftTheme.typography.callout)
+                                RaftText("Copy text", style = RaftTheme.typography.callout)
+                                RaftText("Select text", style = RaftTheme.typography.callout)
+                            }
+                        }
+                    }
+                    Caption("${(detent.fraction * 100).toInt()}%", Modifier.padding(top = 6.dp))
+                }
             }
         }
     }

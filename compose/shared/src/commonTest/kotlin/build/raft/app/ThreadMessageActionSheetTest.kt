@@ -1,17 +1,10 @@
 package build.raft.app
 
-import build.raft.app.thread.SheetCompactMaxFraction
-import build.raft.app.thread.SheetExitMillis
-import build.raft.app.thread.SheetExpandedFraction
-import build.raft.app.thread.SheetFullFraction
-import build.raft.app.thread.SheetSpatialSpringDampingRatio
-import build.raft.app.thread.SheetSpatialSpringStiffness
-import build.raft.app.thread.ThreadMessageSheetSettle
-import build.raft.app.thread.threadMessageActionSheetNaturalContentHeightDp
-import build.raft.app.thread.threadMessageSheetDetentHeights
-import build.raft.app.thread.threadMessageSheetExtentVelocity
-import build.raft.app.thread.threadMessageSheetSettle
+import build.raft.app.thread.ThreadMessageSheetActionsDetents
+import build.raft.app.thread.ThreadMessageSheetDetent
+import build.raft.app.thread.ThreadMessageSheetSubPageDetents
 import build.raft.app.thread.threadMessageUsesBottomSheet
+import build.raft.designsystem.components.RaftDrawerDetent
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -20,205 +13,17 @@ import kotlin.test.assertTrue
 class ThreadMessageActionSheetTest {
 
     @Test
-    fun settleStepsAcrossThreeDetentsAndDismiss() {
-        val detents = threadMessageSheetDetentHeights(maxHeightPx = 1000f)
-        val compact = detents.compactPx
-        val expanded = detents.expandedPx
-        val full = detents.fullPx
-        val fling = 400f
-
-        assertEquals(660f, compact)
-        assertEquals(800f, expanded)
-        assertEquals(940f, full)
-
-        // Fling up from Compact -> Expanded, from Expanded -> Full, at Full -> stays Full.
+    fun detentsAreTheWebSheetSnapPoints() {
+        // web messageActionSheetModel.ts: MESSAGE_ACTION_SHEET_SNAP_POINTS = [0.48, 0.72, 1] in an 82dvh drawer.
+        assertEquals(RaftDrawerDetent.Fraction(0.48f), ThreadMessageSheetDetent.Compact.detent)
+        assertEquals(RaftDrawerDetent.Fraction(0.72f), ThreadMessageSheetDetent.Expanded.detent)
+        assertEquals(RaftDrawerDetent.Default, ThreadMessageSheetDetent.Full.detent)
         assertEquals(
-            ThreadMessageSheetSettle.Expanded,
-            threadMessageSheetSettle(compact, velocityDown = -600f, compact, expanded, full, fling),
+            listOf(RaftDrawerDetent.Fraction(0.48f), RaftDrawerDetent.Fraction(0.72f), RaftDrawerDetent.Fraction(0.82f)),
+            ThreadMessageSheetActionsDetents,
         )
-        assertEquals(
-            ThreadMessageSheetSettle.Full,
-            threadMessageSheetSettle(expanded, velocityDown = -600f, compact, expanded, full, fling),
-        )
-        assertEquals(
-            ThreadMessageSheetSettle.Full,
-            threadMessageSheetSettle(full, velocityDown = -600f, compact, expanded, full, fling),
-        )
-
-        // Fling down steps down one stop at a time: Full -> Expanded -> Compact -> Dismiss.
-        assertEquals(
-            ThreadMessageSheetSettle.Expanded,
-            threadMessageSheetSettle(full, velocityDown = 600f, compact, expanded, full, fling),
-        )
-        assertEquals(
-            ThreadMessageSheetSettle.Compact,
-            threadMessageSheetSettle(expanded, velocityDown = 600f, compact, expanded, full, fling),
-        )
-        assertEquals(
-            ThreadMessageSheetSettle.Dismiss,
-            threadMessageSheetSettle(compact, velocityDown = 600f, compact, expanded, full, fling),
-        )
-
-        // Slow release snaps to nearest stop.
-        assertEquals(
-            ThreadMessageSheetSettle.Dismiss,
-            threadMessageSheetSettle(250f, velocityDown = 0f, compact, expanded, full, fling),
-        )
-        assertEquals(
-            ThreadMessageSheetSettle.Compact,
-            threadMessageSheetSettle(550f, velocityDown = 0f, compact, expanded, full, fling),
-        )
-        assertEquals(
-            ThreadMessageSheetSettle.Expanded,
-            threadMessageSheetSettle(770f, velocityDown = 0f, compact, expanded, full, fling),
-        )
-        assertEquals(
-            ThreadMessageSheetSettle.Full,
-            threadMessageSheetSettle(890f, velocityDown = 0f, compact, expanded, full, fling),
-        )
-    }
-
-    @Test
-    fun compactDetentScalesToNaturalContentHeightUpToSixtySixPercentCeiling() {
-        val viewportDp = 840f
-        val navInsetDp = 24f
-
-        // Typical 10-action phone menu (4 groups -> 3 group dividers + quick reaction bar):
-        // opens comfortably taller than legacy 48% so all common rows fit without bottom slicing.
-        val typicalGroups = listOf("thread", "task", "copy", "copy", "copy", "copy", "copy", "copy", "personal", "personal")
-        val typicalHeight =
-            threadMessageActionSheetNaturalContentHeightDp(
-                actionGroups = typicalGroups,
-                showReactionActions = true,
-            ) + navInsetDp
-        val typicalDetents = threadMessageSheetDetentHeights(viewportDp, preferredCompactPx = typicalHeight)
-        assertTrue(
-            typicalDetents.compactPx > viewportDp * 0.48f,
-            "typical 10-action menu should open taller than legacy 48%: compact=${typicalDetents.compactPx}",
-        )
-        assertTrue(
-            typicalDetents.compactPx <= viewportDp * SheetCompactMaxFraction,
-            "compact must not exceed 66% ceiling: compact=${typicalDetents.compactPx}",
-        )
-        assertEquals(typicalHeight, typicalDetents.compactPx)
-        assertEquals(viewportDp * SheetExpandedFraction, typicalDetents.expandedPx)
-        assertEquals(viewportDp * SheetFullFraction, typicalDetents.fullPx)
-
-        // Very short 2-action local menu wraps snugly instead of leaving blank space below.
-        val shortHeight =
-            threadMessageActionSheetNaturalContentHeightDp(
-                actionGroups = listOf("copy", "destructive"),
-                showReactionActions = false,
-            ) + navInsetDp
-        val shortDetents = threadMessageSheetDetentHeights(viewportDp, preferredCompactPx = shortHeight)
-        assertEquals(shortHeight, shortDetents.compactPx)
-        assertTrue(shortDetents.compactPx < viewportDp * 0.35f, "short menu stays compact: ${shortDetents.compactPx}")
-
-        // Huge menu with link section + 14 actions caps cleanly at 66% and preserves 3-detent ordering.
-        val hugeGroups =
-            listOf("thread", "thread", "thread", "task", "copy", "copy", "copy", "copy", "copy", "copy", "copy", "personal", "personal", "context")
-        val hugeHeight =
-            threadMessageActionSheetNaturalContentHeightDp(
-                actionGroups = hugeGroups,
-                showReactionActions = true,
-                linkActionCount = 4,
-                twoLineActionCount = 1,
-            ) + navInsetDp
-        assertTrue(hugeHeight > viewportDp * SheetCompactMaxFraction)
-        val hugeDetents = threadMessageSheetDetentHeights(viewportDp, preferredCompactPx = hugeHeight)
-        assertEquals(viewportDp * SheetCompactMaxFraction, hugeDetents.compactPx)
-        assertTrue(hugeDetents.compactPx < hugeDetents.expandedPx)
-        assertTrue(hugeDetents.expandedPx < hugeDetents.fullPx)
-    }
-
-    @Test
-    fun naturalContentHeightAccountsForOptionalSectionsAndTwoLineDescriptions() {
-        val base =
-            threadMessageActionSheetNaturalContentHeightDp(
-                actionGroups = listOf("copy", "copy"),
-                showReactionActions = false,
-                rowHeightDp = 36f,
-                descriptionExtraHeightDp = 18f,
-                grabHandleHeightDp = 16f,
-                separatorHeightDp = 9f,
-                linkUrlRowHeightDp = 28f,
-            )
-        val withDivider =
-            threadMessageActionSheetNaturalContentHeightDp(
-                actionGroups = listOf("copy", "personal"),
-                showReactionActions = false,
-                rowHeightDp = 36f,
-                descriptionExtraHeightDp = 18f,
-                grabHandleHeightDp = 16f,
-                separatorHeightDp = 9f,
-                linkUrlRowHeightDp = 28f,
-            )
-        assertEquals(9f, withDivider - base)
-
-        val withReactions =
-            threadMessageActionSheetNaturalContentHeightDp(
-                actionGroups = listOf("copy", "copy"),
-                showReactionActions = true,
-                rowHeightDp = 36f,
-                descriptionExtraHeightDp = 18f,
-                grabHandleHeightDp = 16f,
-                separatorHeightDp = 9f,
-                linkUrlRowHeightDp = 28f,
-            )
-        assertEquals(61f, withReactions - base)
-
-        val withDescription =
-            threadMessageActionSheetNaturalContentHeightDp(
-                actionGroups = listOf("copy", "copy"),
-                showReactionActions = false,
-                twoLineActionCount = 1,
-                rowHeightDp = 36f,
-                descriptionExtraHeightDp = 18f,
-                grabHandleHeightDp = 16f,
-                separatorHeightDp = 9f,
-                linkUrlRowHeightDp = 28f,
-            )
-        assertEquals(18f, withDescription - base)
-
-        val withLink =
-            threadMessageActionSheetNaturalContentHeightDp(
-                actionGroups = listOf("copy", "copy"),
-                showReactionActions = false,
-                linkActionCount = 3,
-                rowHeightDp = 36f,
-                descriptionExtraHeightDp = 18f,
-                grabHandleHeightDp = 16f,
-                separatorHeightDp = 9f,
-                linkUrlRowHeightDp = 28f,
-            )
-        // URL row (28) + 3 link rows (3 * 36 = 108) + trailing separator (9) = 145dp.
-        assertEquals(145f, withLink - base)
-
-        val withInlineDelete =
-            threadMessageActionSheetNaturalContentHeightDp(
-                actionGroups = listOf("copy", "copy"),
-                showReactionActions = false,
-                showInlineDeleteConfirm = true,
-                rowHeightDp = 36f,
-                descriptionExtraHeightDp = 18f,
-                grabHandleHeightDp = 16f,
-                separatorHeightDp = 9f,
-                linkUrlRowHeightDp = 28f,
-            )
-        assertTrue(withInlineDelete > base + 100f)
-    }
-
-    @Test
-    fun motionSpecsMatchMaterialDesign3CriticallyDampedSpringAndFastExit() {
-        // M3 standard fast-spatial spring: critically damped (no overshoot) and snappy stiffness.
-        assertEquals(1.0f, SheetSpatialSpringDampingRatio)
-        assertEquals(1400f, SheetSpatialSpringStiffness)
-        // M3 short3 accelerated exit (150ms) is brisk and never drags.
-        assertEquals(150, SheetExitMillis)
-        // Downward pointer velocity (> 0) shrinks extent (< 0); upward fling (< 0) expands extent (> 0).
-        assertEquals(-1200f, threadMessageSheetExtentVelocity(velocityDown = 1200f))
-        assertEquals(1200f, threadMessageSheetExtentVelocity(velocityDown = -1200f))
-        assertEquals(0f, threadMessageSheetExtentVelocity(velocityDown = 0f))
+        // MESSAGE_ACTION_SHEET_SUBVIEW_SNAP_POINTS: a sub-page stays at the full height.
+        assertEquals(listOf(RaftDrawerDetent.Default), ThreadMessageSheetSubPageDetents)
     }
 
     @Test
