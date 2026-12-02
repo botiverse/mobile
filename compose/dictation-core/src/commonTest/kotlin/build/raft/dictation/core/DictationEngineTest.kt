@@ -432,7 +432,7 @@ class DictationEngineTest {
         // Case A: primary completes 101 open, then closes before ready -> mints FreshAfterOpen permit with new token.
         run {
             val permitRequests = mutableListOf<DictationPermitPurpose>()
-            val dialedHeaders = mutableListOf<Pair<String, String?>>()
+            val dialedHeaders = mutableListOf<Pair<String, String>>()
             val sockets = mutableListOf<FakeSocket>()
             val audio = FakeAudioSource()
             val engine =
@@ -455,7 +455,7 @@ class DictationEngineTest {
                                 )
                             },
                             streamTransport = { url, headers ->
-                                dialedHeaders += url to headers["Authorization"]
+                                dialedHeaders += url to (headers["Authorization"] ?: "<missing>")
                                 FakeSocket().also { sockets += it }
                             },
                             audioSourceProvider = { audio },
@@ -488,7 +488,7 @@ class DictationEngineTest {
         // Case B: primary fails BEFORE 101 open -> reuses the unspent initial permit on fallbackUrl.
         run {
             val permitRequests = mutableListOf<DictationPermitPurpose>()
-            val dialedHeaders = mutableListOf<Pair<String, String?>>()
+            val dialedHeaders = mutableListOf<Pair<String, String>>()
             val sockets = mutableListOf<FakeSocket>()
             val audio = FakeAudioSource()
             val engine =
@@ -509,7 +509,7 @@ class DictationEngineTest {
                                 )
                             },
                             streamTransport = { url, headers ->
-                                dialedHeaders += url to headers["Authorization"]
+                                dialedHeaders += url to (headers["Authorization"] ?: "<missing>")
                                 if (dialedHeaders.size == 1) throw RuntimeException("tcp connect refused")
                                 FakeSocket().also { sockets += it }
                             },
@@ -557,7 +557,7 @@ class DictationEngineTest {
             val opusCache = DictationOpusCapabilityCache(nowMillis = { testScheduler.currentTime })
             opusCache.recordHealth(origin, setOf("pcm16", "opus"))
             val permitPurposes = mutableListOf<DictationPermitPurpose>()
-            val authHeaders = mutableListOf<String?>()
+            val authHeaders = mutableListOf<String>()
             val sockets = mutableListOf<FakeSocket>()
             val audio = FakeAudioSource()
             val engine =
@@ -577,7 +577,7 @@ class DictationEngineTest {
                                 )
                             },
                             streamTransport = { _, headers ->
-                                authHeaders += headers["Authorization"]
+                                authHeaders += headers["Authorization"] ?: "<missing>"
                                 FakeSocket().also { sockets += it }
                             },
                             audioSourceProvider = { audio },
@@ -731,7 +731,7 @@ class DictationEngineTest {
     fun d11FallbackUrl401PermitUsedRetainsAudioAndManualRetryMintsFreshPermit() = runTest {
         val primaryHttpUrl = "https://accel.example.test/v1/dictate"
         val fallbackHttpUrl = "https://direct.example.test/v1/dictate"
-        val fetched = mutableListOf<Pair<String, String?>>()
+        val fetched = mutableListOf<Pair<String, String>>()
         val httpPermits = mutableListOf<DictationPermitPurpose>()
         val transcripts = mutableListOf<String>()
         val audio = FakeAudioSource()
@@ -739,7 +739,7 @@ class DictationEngineTest {
         val httpTransport =
             object : DictationHttpTransport {
                 override suspend fun post(url: String, headers: List<Pair<String, String>>, body: ByteArray, timeoutMs: Long): DictationHttpResponse {
-                    val auth = headers.firstOrNull { it.first == "Authorization" }?.second
+                    val auth = headers.firstOrNull { it.first == "Authorization" }?.second ?: "<missing>"
                     fetched += url to auth
                     return when (fetched.size) {
                         1 -> throw RuntimeException("primary network drop after request reached origin")

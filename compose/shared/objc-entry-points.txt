@@ -388,6 +388,9 @@ callable build.raft.realtime.socket.RaftWebSocketFrame.Companion.*
 function build.raft.realtime.socket.RaftWebSocketSession.close
 function build.raft.realtime.socket.RaftWebSocketSession.send
 function build.raft.realtime.socket.RaftWebSocketSession.sendBinary
+property build.raft.realtime.socket.RaftWebSocketSession.closeCode
+function build.raft.realtime.socket.RaftWebSocketSession.<get-closeCode>
+function build.raft.realtime.socket.RaftWebSocketSession.<set-closeCode>
 property build.raft.realtime.socket.RaftWebSocketSession.incoming
 function build.raft.realtime.socket.RaftWebSocketSession.<get-incoming>
 function build.raft.realtime.socket.RaftWebSocketSession.<set-incoming>
