@@ -1026,10 +1026,12 @@ class VoiceDictationV2Controller(
                 threadId = cleanThreadId,
             )
 
-        // A released utterance still uploading (or offering "Retry transcription") is not superseded by
-        // a new dictation; only one for another conversation is dropped.
-        handOffReleasedFallbackSession()
-        clearFallbackEntries(VoiceDictationFallbackResult.Failed) { it.ctx.owner != owner }
+        // Tapping the voice button while the composer is still composing ends that state at once (web
+        // `start` -> `abortBackground("restarted")`, artin 12-02): the stopped session is aborted below
+        // with the text it already wrote kept as plain text, and its whole-utterance HTTP upload is
+        // dropped (or, still in its post-roll, never started) so no late answer lands. Only a failed
+        // upload's idle "Retry transcription" entry outlives a new dictation in the same conversation.
+        clearFallbackEntries(VoiceDictationFallbackResult.Failed) { it.uploading || it.ctx.owner != owner }
         val now = nowMillis()
         val abandonedCandidate = outcomeTracker.onStartNewSession(now)
         if (abandonedCandidate?.reRecorded == true) {
@@ -2297,8 +2299,8 @@ class VoiceDictationV2Controller(
     }
 
     /**
-     * Before a new dictation starts or stops: a released utterance still in its post-roll is handed to
-     * its own upload now, so the new dictation never supersedes it.
+     * Before a new dictation stops: a released utterance still in its post-roll is handed to its own
+     * upload now, so the stop never supersedes it. (A new start drops it instead, see [start].)
      */
     private fun handOffReleasedFallbackSession() {
         val pending =
@@ -2310,7 +2312,8 @@ class VoiceDictationV2Controller(
 
     /**
      * Ends a released session in the HTTP fallback and moves its retained audio into a [FallbackEntry]
-     * whose upload runs on its own: a later dictation's start, stop or failure never cancels it. The
+     * whose upload runs on its own: a later dictation's stop or failure never cancels it (its start
+     * does: tapping the voice button ends composing, see [start]). The
      * session's telemetry is held back until the automatic attempt settles.
      */
     private fun handOffSessionToFallback(session: Session) {

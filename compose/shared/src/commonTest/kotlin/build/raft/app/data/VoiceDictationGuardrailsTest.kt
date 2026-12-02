@@ -204,7 +204,7 @@ class VoiceDictationGuardrailsTest {
     }
 
     @Test
-    fun accidentalShortTapPreservesEarlierPendingHttpFallbackUpload() = runTest {
+    fun shortTapDuringPendingHttpFallbackUploadEndsComposingAndKeepsTheText() = runTest {
         val uploadGate = CompletableDeferred<VoiceDictationHttpUploadResponse>()
         val h = Harness(this, uploadAnswer = uploadGate)
         var composerText = ""
@@ -224,18 +224,22 @@ class VoiceDictationGuardrailsTest {
         assertTrue(h.controller.state.value.fallbackUploading)
         assertEquals(1, h.uploads.size)
 
-        // Utterance 2 is a 100 ms accidental tap with no text -> must NOT cancel utterance 1's in-flight fallback upload.
+        // Tapping the voice button while utterance 1 is still composing ends composing at once and
+        // cancels its upload (artin 12-02, web `start` -> `abortBackground("restarted")`); the 100 ms
+        // accidental tap itself is still ignored without an error.
         h.controller.start(serverId = "srv-1", baseText = composerText, onComposerUpdate = { composerText = it.composerText })
+        assertFalse(h.controller.state.value.fallbackUploading)
         runCurrent()
         advanceTimeBy(100L)
         h.controller.stop(VoiceDictationStopReason.Button)
         runCurrent()
         assertEquals(VoiceDictationV2Phase.Idle, h.controller.state.value.phase)
         assertNull(h.controller.state.value.error)
-        assertTrue(h.controller.state.value.fallbackUploading)
+        assertFalse(h.controller.state.value.fallbackUploading)
+        assertNull(h.controller.state.value.fallbackRetry)
         assertEquals(1, h.uploads.size)
 
-        // Utterance 1's fallback upload still finishes and updates the composer cleanly.
+        // Utterance 1's late answer never overwrites the composer: the half draft stays as typed text.
         uploadGate.complete(
             VoiceDictationHttpUploadResponse(
                 200,
@@ -244,7 +248,7 @@ class VoiceDictationGuardrailsTest {
         )
         runCurrent()
         assertFalse(h.controller.state.value.fallbackUploading)
-        assertEquals("first complete", composerText)
+        assertEquals("first", composerText)
     }
 
     @Test

@@ -778,46 +778,115 @@ class VoiceDictationHttpFallbackTest {
         assertEquals((VOICE_DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS + 8) * 5, upload.bodySize)
     }
 
-    // Item 2: a later dictation neither cancels a running fallback upload nor hides it.
+    // artin 12-02: tapping the voice button while the composer is still composing (here: the
+    // whole-utterance upload is running) ends composing at once and cancels the upload. The half
+    // draft stays as plain text and the late answer never lands. Web: `start` -> `abortBackground("restarted")`.
     @Test
-    fun aLaterDictationNeverSupersedesAPendingFallbackUpload() = runTest {
+    fun tapWhileUploadingEndsComposingAndDropsTheLateAnswer() = runTest {
+        val h = Harness(this)
+        startUploadingA(h, baseText = "Note: ") { h.composer = it.composerText }
+        assertEquals("Note: half", h.composer)
+        assertTrue(h.controller.state.value.fallbackUploading)
+
+        // The tap starts dictation B (web behaviour); A's upload is gone on the same frame.
+        h.controller.start(serverId = "srv-1", baseText = "Note: half", onComposerUpdate = { h.composer = it.composerText })
+        assertFalse(h.controller.state.value.fallbackUploading)
+        assertNull(h.controller.state.value.fallbackRetry)
+        assertNull(h.controller.state.value.provisionalRange)
+        assertFalse(h.controller.state.value.hasBackgroundDrain)
+        assertEquals(VoiceDictationV2Phase.Connecting, h.controller.state.value.phase)
+        val aSummary = h.summaries.single { it.transport == VoiceDictationTransport.HttpFallback }
+        assertEquals(VoiceDictationFallbackResult.Failed, aSummary.fallbackResult)
+        runCurrent()
+
+        // A's answer arrives late: ignored, the composer keeps A's half draft.
+        h.uploads.first().answer.complete(
+            VoiceDictationHttpUploadResponse(200, """{"text":"whole utterance","duration_ms":900,"refined":true,"session_id":"http-1"}"""),
+        )
+        runCurrent()
+        assertEquals("Note: half", h.composer)
+        assertFalse(h.controller.state.value.fallbackUploading)
+        assertEquals(1, h.uploads.size)
+        assertEquals(1, h.summaries.count { it.transport == VoiceDictationTransport.HttpFallback })
+
+        // B works normally on top of the kept text.
+        h.ws.pushText("""{"deck":"ready"}""")
+        h.ws.pushText("""{"deck":"text","text":"more","stable_len":4}""")
+        runCurrent()
+        assertEquals("Note: half more", h.composer)
+    }
+
+    // A tap right after release, while the dropped WebSocket's utterance is still in its post-roll:
+    // the upload never starts and the recorded audio is released.
+    @Test
+    fun tapRightAfterReleaseNeverStartsTheUpload() = runTest {
         val h = Harness(this)
         h.controller.start(serverId = "srv-1", baseText = "Note: ", onComposerUpdate = { h.composer = it.composerText })
         runCurrent()
         h.ws.pushText("""{"deck":"ready"}""")
-        h.ws.pushText("""{"deck":"text","text":"half","stable_len":4}""")
+        h.ws.pushText("""{"deck":"text","text":"half","stable_len":2}""")
         runCurrent()
         h.ws.closeFromServer()
         runCurrent()
         h.recorder.emitChunk(ByteArray(1_600))
         h.controller.stop()
-        runCurrent()
-        assertEquals(1, h.uploads.size)
-        assertEquals("Note: half", h.composer)
+        // Composing: stopped, provisional tail still underlined, upload not handed off yet.
+        assertTrue(h.controller.state.value.hasBackgroundDrain)
+        assertNotNull(h.controller.state.value.provisionalRange)
 
-        // Dictation B starts and ends while A's upload is still running.
         h.controller.start(serverId = "srv-1", baseText = "Note: half", onComposerUpdate = { h.composer = it.composerText })
+        assertFalse(h.controller.state.value.hasBackgroundDrain)
+        assertNull(h.controller.state.value.provisionalRange)
         runCurrent()
-        assertTrue(h.controller.state.value.fallbackUploading)
+        // Dictation B (the latest socket) is live, so nothing of its own times out below.
         h.ws.pushText("""{"deck":"ready"}""")
-        h.ws.pushText("""{"deck":"text","text":"more","stable_len":4}""")
+        advanceTimeBy(VOICE_DICTATION_DEFAULT_STOP_DRAIN_TIMEOUT_MS + 1L)
         runCurrent()
-        assertEquals("Note: half more", h.composer)
-        // The composer echoes B's write: not a user edit for A.
-        h.controller.onUserEditedComposer("Note: half more")
+        assertTrue(h.uploads.isEmpty())
+        assertEquals(0, h.permitApi.httpPermitCalls)
+        assertFalse(h.controller.state.value.fallbackUploading)
+        assertNull(h.controller.state.value.fallbackRetry)
+        // The provisional tail is kept as plain text.
+        assertEquals("Note: half", h.composer)
+        assertEquals(1, h.recorder.stopCalls)
+        val aSummary = h.summaries.single { it.transport == VoiceDictationTransport.HttpFallback }
+        assertEquals(VoiceDictationFallbackResult.Failed, aSummary.fallbackResult)
+    }
+
+    // A tap while the stopped WebSocket session still waits for its final / refine: composing ends at
+    // once, the socket closes as superseded, a late final is dropped and no fallback upload follows.
+    @Test
+    fun tapWhileWaitingForTheFinalEndsComposingWithoutAnUpload() = runTest {
+        val h = Harness(this)
+        h.controller.start(serverId = "srv-1", baseText = "", onComposerUpdate = { h.composer = it.composerText })
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        h.recorder.emitChunk(ByteArray(1_600))
+        h.ws.pushText("""{"deck":"text","text":"hello wor","stable_len":6}""")
+        runCurrent()
+        assertEquals("hello wor", h.composer)
         h.controller.stop()
         runCurrent()
-        assertTrue(h.controller.state.value.fallbackUploading)
-        assertEquals(1, h.uploads.size)
+        assertTrue(h.controller.state.value.hasBackgroundDrain)
+        assertNotNull(h.controller.state.value.provisionalRange)
+        val wsA = h.ws
 
-        // A's answer replaces only A's half draft.
-        h.answer(200, """{"text":"whole utterance","duration_ms":900,"refined":true,"session_id":"http-1"}""")
+        h.controller.start(serverId = "srv-1", baseText = "hello wor", onComposerUpdate = { h.composer = it.composerText })
+        assertFalse(h.controller.state.value.hasBackgroundDrain)
+        assertNull(h.controller.state.value.provisionalRange)
+        // The final for the old session arrives before its socket closed: ignored.
+        wsA.pushText("""{"deck":"text","text":"Hello world.","stable_len":12,"refined":true}""")
         runCurrent()
-        assertEquals("Note: whole utterance more", h.composer)
+        assertEquals("hello wor", h.composer)
+        assertEquals(VOICE_DICTATION_CLOSE_REASON_SUPERSEDED, wsA.lastCloseReason)
+
+        // Dictation B (the latest socket) is live, so nothing of its own times out below.
+        h.ws.pushText("""{"deck":"ready"}""")
+        advanceTimeBy(VOICE_DICTATION_DEFAULT_STOP_DRAIN_TIMEOUT_MS + 1L)
+        runCurrent()
+        assertTrue(h.uploads.isEmpty())
         assertFalse(h.controller.state.value.fallbackUploading)
-        val fallbackSummary = h.summaries.single { it.transport == VoiceDictationTransport.HttpFallback }
-        assertEquals(VoiceDictationFallbackResult.Ok, fallbackSummary.fallbackResult)
-        assertEquals(VoiceDictationFallbackAttempt.Auto, fallbackSummary.fallbackAttempt)
+        assertEquals("hello wor", h.composer)
     }
 
     @Test
@@ -869,11 +938,24 @@ class VoiceDictationHttpFallbackTest {
         assertEquals(1, h.uploads.size)
     }
 
-    // Re-review item 1: Esc on dictation B ends only B; A's upload keeps going and still lands.
+    /** Dictation A in [h] lost its WebSocket after the half draft "half"; its upload failed and offers a retry. */
+    private fun TestScope.startRetryOfferedA(
+        h: Harness,
+        baseText: String,
+        targetKey: String? = null,
+        onComposerUpdate: (VoiceDictationComposerUpdate) -> Unit,
+    ) {
+        startUploadingA(h, baseText = baseText, targetKey = targetKey, onComposerUpdate = onComposerUpdate)
+        h.answer(502, """{"error":{"code":"E_UPSTREAM","message":"x"}}""")
+        runCurrent()
+        assertNotNull(h.controller.state.value.fallbackRetry)
+    }
+
+    // Re-review item 1: Esc on dictation B ends only B; A's (retried) upload keeps going and still lands.
     @Test
     fun escOnALaterDictationKeepsTheEarlierUpload() = runTest {
         val h = Harness(this)
-        startUploadingA(h, baseText = "Note: ") { h.composer = it.composerText }
+        startRetryOfferedA(h, baseText = "Note: ") { h.composer = it.composerText }
         assertEquals("Note: half", h.composer)
 
         h.controller.start(serverId = "srv-1", baseText = "Note: half", onComposerUpdate = { h.composer = it.composerText })
@@ -882,6 +964,9 @@ class VoiceDictationHttpFallbackTest {
         h.ws.pushText("""{"deck":"text","text":"more","stable_len":0}""")
         runCurrent()
         assertEquals("Note: half more", h.composer)
+        h.controller.retryFallbackTranscription()
+        runCurrent()
+        assertEquals(2, h.uploads.size)
 
         // Esc (ThreadComposerPage): discards B's provisional tail, keeps A's upload.
         h.controller.cancel(discardProvisional = true, clearFallbacks = false)
@@ -894,7 +979,7 @@ class VoiceDictationHttpFallbackTest {
         h.answer(200, """{"text":"whole utterance","duration_ms":900,"refined":true,"session_id":"http-1"}""")
         runCurrent()
         assertEquals("Note: whole utterance", h.composer)
-        val fallbackSummary = h.summaries.single { it.transport == VoiceDictationTransport.HttpFallback }
+        val fallbackSummary = h.summaries.last { it.transport == VoiceDictationTransport.HttpFallback }
         assertEquals(VoiceDictationFallbackResult.Ok, fallbackSummary.fallbackResult)
     }
 
@@ -916,7 +1001,7 @@ class VoiceDictationHttpFallbackTest {
         val h = Harness(this)
         var block1: String? = null
         var block2: String? = null
-        startUploadingA(h, baseText = "Note: ", targetKey = "block-1") { block1 = it.composerText }
+        startRetryOfferedA(h, baseText = "Note: ", targetKey = "block-1") { block1 = it.composerText }
         assertEquals("Note: half", block1)
 
         h.controller.start(serverId = "srv-1", baseText = "Hi", targetKey = "block-2", onComposerUpdate = { block2 = it.composerText })
@@ -925,6 +1010,8 @@ class VoiceDictationHttpFallbackTest {
         h.ws.pushText("""{"deck":"text","text":"more","stable_len":4}""")
         runCurrent()
         assertEquals("Hi more", block2)
+        h.controller.retryFallbackTranscription()
+        runCurrent()
         h.controller.stop()
         runCurrent()
 
@@ -932,7 +1019,7 @@ class VoiceDictationHttpFallbackTest {
         runCurrent()
         assertEquals("Note: whole utterance", block1)
         assertEquals("Hi more", block2)
-        val fallbackSummary = h.summaries.single { it.transport == VoiceDictationTransport.HttpFallback }
+        val fallbackSummary = h.summaries.last { it.transport == VoiceDictationTransport.HttpFallback }
         assertEquals(VoiceDictationFallbackResult.Ok, fallbackSummary.fallbackResult)
     }
 
