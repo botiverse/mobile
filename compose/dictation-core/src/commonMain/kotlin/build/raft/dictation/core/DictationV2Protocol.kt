@@ -195,7 +195,8 @@ fun parseDictationV2ServerFrame(rawJson: String): DictationV2ServerFrame? {
 }
 
 /**
- * A permit token the client may put in `Authorization: Bearer <permit>`: not blank and without
- * whitespace (so no header injection through CR/LF).
+ * A permit token the client may put in `Authorization: Bearer <permit>`: not empty, and without
+ * whitespace, control characters (NUL, CR/LF: no header injection) or DEL.
  */
-fun isValidDictationPermitToken(token: String): Boolean = token.isNotBlank() && token.none(Char::isWhitespace)
+fun isValidDictationPermitToken(token: String): Boolean =
+    token.isNotEmpty() && token.none { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }

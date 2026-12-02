@@ -68,17 +68,27 @@ const val DICTATION_FALLBACK_PCM_MAX_AUDIO_MS: Long = 180_000L
 /** Client-side bound on one `POST /v1/dictate` (server budget is 45 s plus upload time). */
 const val DICTATION_HTTP_UPLOAD_TIMEOUT_MS: Long = 75_000L
 
+/** A permit `jti` / WebSocket `session_id` as holt-live mints it (16 random bytes in base64url are 22 characters). */
+private val DICTATION_SESSION_ID_PATTERN = Regex("^[A-Za-z0-9_-]{16,32}$")
+
+/**
+ * [raw] trimmed when it is a well-formed dictation session id (`^[A-Za-z0-9_-]{16,32}$`), else `null`:
+ * anything else is never sent as `X-Holt-Supersedes-Session`.
+ */
+fun normalizeDictationSessionId(raw: String?): String? = raw?.trim()?.takeIf(DICTATION_SESSION_ID_PATTERN::matches)
+
 /**
  * `X-Holt-Supersedes-Session` value for an upload: the interrupted WebSocket session's `session_id`
  * (its permit `jti`) when one was established, never on `connect_failed`. A manual retry carries it
  * only when the original failure had a WebSocket session ([originalReason] is not `connect_failed`).
+ * An id that is not a well-formed session id ([normalizeDictationSessionId]) is dropped.
  */
 fun dictationHttpFallbackSupersedesSession(
     reason: DictationFallbackReason,
     originalReason: DictationFallbackReason,
     wsSessionId: String?,
 ): String? {
-    val id = wsSessionId?.trim()?.takeIf { it.isNotEmpty() && it.none { ch -> ch <= ' ' || ch.code == 0x7F } } ?: return null
+    val id = normalizeDictationSessionId(wsSessionId) ?: return null
     val effective = if (reason == DictationFallbackReason.ManualRetry) originalReason else reason
     return when (effective) {
         DictationFallbackReason.MidStreamDrop,
@@ -105,7 +115,8 @@ class DictationHttpFallbackRequest(
 
 /**
  * Builds the request headers for one upload: `X-Holt-Fallback-Reason` always; `X-Holt-Supersedes-Session`
- * when [supersedesSessionId] is set; `X-Audio-Sample-Rate` only for `audio/pcm` (Opus frames carry their
+ * when [supersedesSessionId] is a well-formed session id ([normalizeDictationSessionId]);
+ * `X-Audio-Sample-Rate` only for `audio/pcm` (Opus frames carry their
  * own rate and must not send it).
  */
 fun buildDictationHttpFallbackHeaders(
@@ -116,7 +127,7 @@ fun buildDictationHttpFallbackHeaders(
 ): List<Pair<String, String>> =
     buildList {
         add(DICTATION_HTTP_HEADER_FALLBACK_REASON to reason.wire)
-        supersedesSessionId?.let { add(DICTATION_HTTP_HEADER_SUPERSEDES_SESSION to it) }
+        normalizeDictationSessionId(supersedesSessionId)?.let { add(DICTATION_HTTP_HEADER_SUPERSEDES_SESSION to it) }
         if (contentType == DICTATION_HTTP_CONTENT_TYPE_PCM && pcmSampleRateHz != null) {
             add(DICTATION_HTTP_HEADER_SAMPLE_RATE to pcmSampleRateHz.toString())
         }

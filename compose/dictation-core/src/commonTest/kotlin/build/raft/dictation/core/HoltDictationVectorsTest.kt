@@ -38,33 +38,6 @@ internal val KNOWN_DIFFS: Map<String, String> =
         "ready-with-valid-meta-normalizes-trace-id" to "D22", // ready's session_id / trace_id are dropped
         "before-ready-close-after-open-mints-fresh-v2-permit" to "D1", // the switch reuses the consumed permit
         // policy-and-urls
-        "ws-localhost-rejected-when-https-origin" to "D8",
-        "ws-127-rejected-when-https-origin" to "D8",
-        "ws-remote-host-always-rejected" to "D8",
-        "wss-empty-at-authority-rejected" to "D8",
-        "wss-fragment-rejected" to "D8",
-        "wss-backslash-rejected" to "D8",
-        "http-localhost-rejected-when-https-origin" to "D9",
-        "http-127-rejected-when-https-origin" to "D9",
-        "http-remote-host-always-rejected" to "D9",
-        "http-localhost-wrong-path-rejected" to "D9",
-        "wrong-path-stream-rejected" to "D9",
-        "trailing-slash-rejected" to "D9",
-        "extra-path-segment-rejected" to "D9",
-        "suffix-mismatch-dictate2-rejected" to "D9",
-        "glued-prefix-without-slash-rejected" to "D9",
-        "root-path-rejected" to "D9",
-        "query-permit-leak-rejected" to "D9",
-        "empty-query-rejected" to "D9",
-        "fragment-rejected" to "D9",
-        "empty-fragment-rejected" to "D9",
-        "dot-dot-traversal-rejected" to "D9",
-        "encoded-dot-dot-traversal-rejected" to "D9",
-        "mixed-encoded-dot-traversal-rejected" to "D9",
-        "encoded-single-dot-rejected" to "D9",
-        "encoded-slash-rejected" to "D9",
-        "encoded-backslash-rejected" to "D9",
-        "nul-in-token-rejected" to "D10",
         "three-letter-iso639" to "D7", // the Raft 9-language allowlist drops `yue`
         // opus-frames
         "empty-packet-list" to "D19", // pack([]) has nothing to pack instead of an empty body
@@ -73,7 +46,6 @@ internal val KNOWN_DIFFS: Map<String, String> =
         "opus-tags-header-rejected" to "D19",
         // http-fallback
         "opus-mid-stream-drop-with-supersede-and-trace" to "D12", // no traceparent on /v1/dictate
-        "stop-timeout-omits-malformed-supersede-and-invalid-trace" to "D13", // `short_id` is still sent
         "missing-session-id-rejected" to "D14",
         "non-boolean-refined-rejected" to "D14",
         "non-number-duration-ms-rejected" to "D14",
@@ -232,11 +204,12 @@ internal val RUN_GROUPS: List<Triple<String, String, CaseCheck>> =
             )
         },
         runGroup("policy-and-urls", "wsUrlCases") { case ->
-            // allowInsecureLocalhost is not an input of today's check (D8).
-            eq("valid", case.getValue("expectedValid").jsonPrimitive.boolean, isValidDictationStreamUrl(case.str("url")))
+            val allowInsecureLocalhost = case.getValue("allowInsecureLocalhost").jsonPrimitive.boolean
+            eq("valid", case.getValue("expectedValid").jsonPrimitive.boolean, isValidDictationStreamUrl(case.str("url"), allowInsecureLocalhost))
         },
         runGroup("policy-and-urls", "httpDictateUrlCases") { case ->
-            eq("valid", case.getValue("expectedValid").jsonPrimitive.boolean, isValidDictationHttpUrl(case.str("url")))
+            val allowInsecureLocalhost = case.getValue("allowInsecureLocalhost").jsonPrimitive.boolean
+            eq("valid", case.getValue("expectedValid").jsonPrimitive.boolean, isValidDictationHttpUrl(case.str("url"), allowInsecureLocalhost))
         },
         runGroup("policy-and-urls", "permitTokenCases") { case ->
             eq("valid", case.getValue("expectedValid").jsonPrimitive.boolean, isValidDictationPermitToken(case.str("token")!!))

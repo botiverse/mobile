@@ -371,7 +371,7 @@ class VoiceDictationV2Test {
                     """
                     {
                       "permit": "hv2.k1.p.s",
-                      "url": "ws://localhost:8787/v1/stream",
+                      "url": "wss://live-dev.holt.botiverse.build/v1/stream",
                       "expiresAt": "2026-11-26T20:01:00.000Z",
                       "maxDurationSeconds": 180,
                       "quota": {"usedSeconds": 0, "limitSeconds": 7200, "remainingSeconds": 180, "resetsAt": "2026-11-27T00:00:00.000Z"},
@@ -382,7 +382,7 @@ class VoiceDictationV2Test {
             )
         assertTrue(degradedSnake.quotaDegraded)
         assertEquals(180, degradedSnake.maxDurationSeconds)
-        assertEquals("ws://localhost:8787/v1/stream", degradedSnake.url)
+        assertEquals("wss://live-dev.holt.botiverse.build/v1/stream", degradedSnake.url)
 
         val degradedCamel =
             assertNotNull(
@@ -426,6 +426,12 @@ class VoiceDictationV2Test {
         assertNull(parseVoiceDictationV2Permit(validPermitJson.replace("wss://", "https://")))
         assertNull(parseVoiceDictationV2Permit(validPermitJson.replace("wss://live.holt.botiverse.build/v1/stream", "wss:///v1/stream")))
         assertNull(parseVoiceDictationV2Permit(validPermitJson.replace("wss://live.holt.botiverse.build/v1/stream", "wss://")))
+        // The app never accepts plaintext: not even ws://localhost (D8), and never a remote ws:// host.
+        assertNull(parseVoiceDictationV2Permit(validPermitJson.replace("wss://live.holt.botiverse.build/v1/stream", "ws://localhost:8787/v1/stream")))
+        assertNull(parseVoiceDictationV2Permit(validPermitJson.replace("wss://live.holt.botiverse.build/v1/stream", "ws://live.holt.botiverse.build/v1/stream")))
+        assertNull(parseVoiceDictationV2Permit(validPermitJson.replace("wss://live.holt.botiverse.build/v1/stream", "wss://@live.holt.botiverse.build/v1/stream")))
+        assertNull(parseVoiceDictationV2Permit(validPermitJson.replace("wss://live.holt.botiverse.build/v1/stream", "wss://live.holt.botiverse.build/v1/stream#f")))
+        assertNull(parseVoiceDictationV2Permit(validPermitJson.replace("hv2.k1.payload.sig", "hv2.k1.pay\\u0000load.sig")))
         assertNull(parseVoiceDictationV2Permit(validPermitJson.replace("wss://live.holt.botiverse.build/v1/stream", "ws://localhost:notaport/v1")))
         assertNull(parseVoiceDictationV2Permit(validPermitJson.replace("wss://live.holt.botiverse.build/v1/stream", "ws://localhost:70000/v1")))
         assertNull(parseVoiceDictationV2Permit(validPermitJson.replace("\"maxDurationSeconds\": 600", "\"maxDurationSeconds\": 0")))

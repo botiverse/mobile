@@ -81,11 +81,11 @@ fun normalizeVoiceDictationChannelId(raw: String?): String? {
 }
 
 /**
- * Validates that [raw] is a well-formed WebSocket URL (`wss://` or `ws://` for local dev/test)
- * with a non-empty host and no whitespace or control characters.
+ * Validates a permit's `wss://` stream URL with the core check ([isValidDictationStreamUrl]). The app never
+ * accepts plaintext `ws://`, not even on localhost (`allowInsecureLocalhost = false`).
  */
 @RaftCoreInternalApi
-fun isValidVoiceDictationStreamUrl(raw: String?): Boolean = isValidDictationStreamUrl(raw)
+fun isValidVoiceDictationStreamUrl(raw: String?): Boolean = isValidDictationStreamUrl(raw, allowInsecureLocalhost = false)
 
 /**
  * Validates that [raw] is a strict `wss://` WebSocket URL (rejecting `ws://`, `http://`, `https://`),
@@ -244,8 +244,10 @@ fun buildVoiceDictationV2PermitRequestBody(
 
 /**
  * Strictly parses a v2 permit response (`201` / `200`) via OpenAPI-generated [VoiceDictationV2PermitIssuedDto],
- * failing closed (`null`) if `permit` is blank or contains whitespace, `url` is not a valid `wss://` or `ws://`
- * URL, `expiresAt` is not valid ISO-8601, `maxDurationSeconds <= 0`, or `quota` is missing/invalid.
+ * failing closed (`null`) if `permit` is empty or contains whitespace or control characters, `url` is not a
+ * valid `wss://` URL ([isValidVoiceDictationStreamUrl]; `https://…/v1/dictate` for `mode: "http"`,
+ * [isValidVoiceDictationHttpUrl]), `expiresAt` is not valid ISO-8601, `maxDurationSeconds <= 0`, or `quota`
+ * is missing/invalid.
  * Unknown top-level, `quota`, and `clientPolicy` keys are ignored under `ignoreUnknownKeys = true`.
  */
 @RaftCoreInternalApi

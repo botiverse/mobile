@@ -243,9 +243,12 @@ fun parseVoiceDictationHttpErrorCode(bodyText: String?): String? = parseDictatio
 fun classifyVoiceDictationHttpUpload(response: VoiceDictationHttpUploadResponse): VoiceDictationHttpUploadOutcome =
     classifyDictationHttpUpload(response).toVoiceDictationHttpUploadOutcome()
 
-/** Validates the `https://.../v1/dictate` URL of a `mode: "http"` permit (see [isValidDictationHttpUrl]). */
+/**
+ * Validates the `https://.../v1/dictate` URL of a `mode: "http"` permit with the core check
+ * ([isValidDictationHttpUrl]); the app never accepts plaintext `http://`, not even on localhost.
+ */
 @RaftCoreInternalApi
-fun isValidVoiceDictationHttpUrl(raw: String?): Boolean = isValidDictationHttpUrl(raw)
+fun isValidVoiceDictationHttpUrl(raw: String?): Boolean = isValidDictationHttpUrl(raw, allowInsecureLocalhost = false)
 
 /** Which body a retained segment uploads as. */
 @RaftCoreInternalApi

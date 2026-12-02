@@ -55,13 +55,13 @@ class VoiceDictationHttpFallbackTest {
         val retained = VoiceDictationRetainedAudio(VoiceDictationRetainedAudioFormat.Opus, inputSampleRateHz = 16_000)
         assertTrue(retained.appendPcm(ByteArray(3_200)))
         assertTrue(retained.appendOpusPackets(listOf(byteArrayOf(9, 9), byteArrayOf(8))))
-        val request = assertNotNull(retained.buildRequest(VoiceDictationFallbackReason.StopTimeout, supersedesSessionId = "ws-1"))
+        val request = assertNotNull(retained.buildRequest(VoiceDictationFallbackReason.StopTimeout, supersedesSessionId = "ws_session_jti_0001"))
         assertEquals(VOICE_DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES, request.contentType)
         assertContentEquals(byteArrayOf(0, 2, 9, 9, 0, 1, 8), request.body)
         assertEquals(
             listOf(
                 VOICE_DICTATION_HTTP_HEADER_FALLBACK_REASON to "stop_timeout",
-                VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION to "ws-1",
+                VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION to "ws_session_jti_0001",
             ),
             request.headers,
         )
@@ -89,6 +89,8 @@ class VoiceDictationHttpFallbackTest {
         assertNull(voiceDictationHttpFallbackSupersedesSession(VoiceDictationFallbackReason.MidStreamDrop, VoiceDictationFallbackReason.MidStreamDrop, null))
         assertNull(voiceDictationHttpFallbackSupersedesSession(VoiceDictationFallbackReason.MidStreamDrop, VoiceDictationFallbackReason.MidStreamDrop, "  "))
         assertNull(voiceDictationHttpFallbackSupersedesSession(VoiceDictationFallbackReason.MidStreamDrop, VoiceDictationFallbackReason.MidStreamDrop, "a\nb"))
+        assertNull(voiceDictationHttpFallbackSupersedesSession(VoiceDictationFallbackReason.MidStreamDrop, VoiceDictationFallbackReason.MidStreamDrop, "short_id"))
+        assertEquals(ws, voiceDictationHttpFallbackSupersedesSession(VoiceDictationFallbackReason.MidStreamDrop, VoiceDictationFallbackReason.MidStreamDrop, "  $ws  "))
     }
 
     @Test
@@ -103,10 +105,18 @@ class VoiceDictationHttpFallbackTest {
         assertEquals(
             listOf(
                 VOICE_DICTATION_HTTP_HEADER_FALLBACK_REASON to "manual_retry",
-                VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION to "s1",
+                VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION to "Qk3x9_aZ-0pL7mNcVb2wEe",
             ),
-            buildVoiceDictationHttpFallbackHeaders(VOICE_DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES, VoiceDictationFallbackReason.ManualRetry, "s1", 16_000),
+            buildVoiceDictationHttpFallbackHeaders(VOICE_DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES, VoiceDictationFallbackReason.ManualRetry, "Qk3x9_aZ-0pL7mNcVb2wEe", 16_000),
         )
+        // Only a well-formed session id (^[A-Za-z0-9_-]{16,32}$) is ever sent.
+        for (malformed in listOf("s1", "short_id", "abcdefghijklmnop.q", "a".repeat(33))) {
+            assertEquals(
+                listOf(VOICE_DICTATION_HTTP_HEADER_FALLBACK_REASON to "manual_retry"),
+                buildVoiceDictationHttpFallbackHeaders(VOICE_DICTATION_HTTP_CONTENT_TYPE_OPUS_FRAMES, VoiceDictationFallbackReason.ManualRetry, malformed, 16_000),
+                malformed,
+            )
+        }
         assertEquals(
             listOf("connect_failed", "mid_stream_drop", "stop_timeout", "manual_retry"),
             VoiceDictationFallbackReason.entries.map { it.wire },
@@ -198,6 +208,51 @@ class VoiceDictationHttpFallbackTest {
         assertNull(a.applyText("late"))
     }
 
+    /**
+     * The permit URLs staging and production really issue (Raft server env + holt-live's permit route; see
+     * :dictation-core DictationRealPermitShapesTest for the sources) still parse after the stricter URL checks.
+     */
+    @Test
+    fun realStagingAndProductionPermitShapesParse() {
+        fun permitJson(url: String, fallbackUrl: String?): String {
+            val fallback = if (fallbackUrl != null) ",\"fallbackUrl\":\"$fallbackUrl\"" else ""
+            return """
+            {"permit":"hv2.k1.eyJ2IjoyfQ.4mQe1y7Zp0Vn-_kXb2Hc9sLrT6uJwA3f","url":"$url","expiresAt":"2026-11-26T20:01:00.000Z",
+             "maxDurationSeconds":600,"quota":{"usedSeconds":1,"limitSeconds":7200,"remainingSeconds":7199,"resetsAt":"2026-11-27T00:00:00.000Z"},
+             "sessionId":"Qk3x9_aZ-0pL7mNcVb2wEe","traceId":"0123456789abcdef0123456789abcdef","streamUrlSource":"direct"$fallback}
+            """.trimIndent()
+        }
+        val wsShapes =
+            listOf(
+                "wss://live.holt.botiverse.build/v1/stream" to null, // production direct
+                "wss://live-accel.holt.botiverse.build/v1/stream" to "wss://live.holt.botiverse.build/v1/stream", // production accel
+                "wss://live-hk-a.botiverse.build/v1/stream" to null, // production HK edge
+                "wss://live-dev.holt.botiverse.build/v1/stream" to null, // staging
+            )
+        for ((url, fallbackUrl) in wsShapes) {
+            val permit = assertNotNull(parseVoiceDictationV2Permit(permitJson(url, fallbackUrl)), url)
+            assertEquals(url, permit.url)
+            assertEquals(fallbackUrl, permit.fallbackUrl)
+            assertEquals("Qk3x9_aZ-0pL7mNcVb2wEe", permit.sessionId)
+        }
+        val httpShapes =
+            listOf(
+                "https://live.holt.botiverse.build/v1/dictate" to null,
+                "https://live-accel.holt.botiverse.build/v1/dictate" to "https://live.holt.botiverse.build/v1/dictate",
+                "https://live-hk-a.botiverse.build/v1/dictate" to null,
+                "https://live-dev.holt.botiverse.build/v1/dictate" to null,
+            )
+        for ((url, fallbackUrl) in httpShapes) {
+            val permit = assertNotNull(parseVoiceDictationV2Permit(permitJson(url, fallbackUrl), mode = VoiceDictationPermitModeDto.Http), url)
+            assertEquals(url, permit.url)
+        }
+        // The WebSocket session id of a real permit is what an upload sends as X-Holt-Supersedes-Session.
+        assertEquals(
+            "Qk3x9_aZ-0pL7mNcVb2wEe",
+            voiceDictationHttpFallbackSupersedesSession(VoiceDictationFallbackReason.MidStreamDrop, VoiceDictationFallbackReason.MidStreamDrop, "Qk3x9_aZ-0pL7mNcVb2wEe"),
+        )
+    }
+
     @Test
     fun httpPermitRequestAndParseUseModeHttpAndHttpsUrlOnly() {
         val body = buildVoiceDictationV2PermitRequestBody(language = "zh", mode = VoiceDictationPermitModeDto.Http)
@@ -220,6 +275,19 @@ class VoiceDictationHttpFallbackTest {
         assertNull(parseVoiceDictationV2Permit(permitJson("https://live.example/v1/dictate")))
         assertFalse(isValidVoiceDictationHttpUrl("https://user:pw@live.example/v1/dictate"))
         assertFalse(isValidVoiceDictationHttpUrl("https://live.example/v1/dictate\n"))
+        // D9: the path ends with /v1/dictate; no query, fragment, traversal or plaintext remote host.
+        for (bad in listOf(
+            "https://live.example/v1/dictate?permit=leak",
+            "https://live.example/v1/dictate#f",
+            "https://live.example/v1/stream",
+            "https://live.example/a/../v1/dictate",
+            "https://live.example/a/%2e%2e/v1/dictate",
+            "http://live.example/v1/dictate",
+            "http://localhost:8787/v1/dictate",
+        )) {
+            assertFalse(isValidVoiceDictationHttpUrl(bad), bad)
+            assertNull(parseVoiceDictationV2Permit(permitJson(bad), mode = VoiceDictationPermitModeDto.Http), bad)
+        }
 
         assertTrue(
             isVoiceDictationHttpFallbackDisabled(
@@ -375,7 +443,7 @@ class VoiceDictationHttpFallbackTest {
         assertEquals("hv2.http.permit", upload.permit)
         assertEquals(VOICE_DICTATION_HTTP_CONTENT_TYPE_PCM, upload.contentType)
         assertEquals("mid_stream_drop", upload.headers[VOICE_DICTATION_HTTP_HEADER_FALLBACK_REASON])
-        assertEquals("ws-session-1", upload.headers[VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION])
+        assertEquals("ws-session-jti-0001", upload.headers[VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION])
         assertEquals("16000", upload.headers[VOICE_DICTATION_HTTP_HEADER_SAMPLE_RATE])
         assertEquals(6_400, upload.bodySize)
         assertTrue(h.controller.state.value.fallbackUploading)
@@ -449,7 +517,7 @@ class VoiceDictationHttpFallbackTest {
         runCurrent()
         val upload = h.uploads.single()
         assertEquals("stop_timeout", upload.headers[VOICE_DICTATION_HTTP_HEADER_FALLBACK_REASON])
-        assertEquals("ws-session-1", upload.headers[VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION])
+        assertEquals("ws-session-jti-0001", upload.headers[VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION])
         assertEquals(VOICE_DICTATION_CLOSE_REASON_FALLBACK, h.ws.lastCloseReason)
     }
 
@@ -504,7 +572,7 @@ class VoiceDictationHttpFallbackTest {
         h.controller.retryFallbackTranscription()
         runCurrent()
         assertEquals("manual_retry", h.uploads[1].headers[VOICE_DICTATION_HTTP_HEADER_FALLBACK_REASON])
-        assertEquals("ws-session-1", h.uploads[1].headers[VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION])
+        assertEquals("ws-session-jti-0001", h.uploads[1].headers[VOICE_DICTATION_HTTP_HEADER_SUPERSEDES_SESSION])
         h.answer(502, """{"error":{"code":"E_UPSTREAM","message":"bad gateway"}}""")
         runCurrent()
         assertEquals(retry, h.controller.state.value.fallbackRetry)
@@ -1272,7 +1340,7 @@ class VoiceDictationHttpFallbackTest {
         var composer: String? = null
         val permitApi =
             FakePermitApi(
-                wsOutcome = wsPermit ?: permitOutcome("wss://live.holt.botiverse.build/v1/stream", httpFallbackPolicy, sessionId = "ws-session-1"),
+                wsOutcome = wsPermit ?: permitOutcome("wss://live.holt.botiverse.build/v1/stream", httpFallbackPolicy, sessionId = "ws-session-jti-0001"),
                 httpOutcome = httpPermit ?: permitOutcome("https://live.holt.botiverse.build/v1/dictate", httpFallback = true, sessionId = null, permit = "hv2.http.permit"),
                 wsDelayMs = wsPermitDelayMs,
             )
