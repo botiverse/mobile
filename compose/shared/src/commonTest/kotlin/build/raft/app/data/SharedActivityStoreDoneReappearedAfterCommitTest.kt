@@ -5,9 +5,14 @@ import build.raft.app.model.ActivityDoneUpdated
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.InboxItemKind
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
 import build.raft.app.model.MessageId
 import build.raft.app.model.MessageNew
+import build.raft.app.model.MessageType
 import build.raft.app.model.ServerId
+import build.raft.app.model.ThreadUpdated
+import build.raft.app.network.sync.ReplyPreview
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -136,7 +141,9 @@ class SharedActivityStoreDoneReappearedAfterCommitTest {
         assertEquals(ActivitySeqChange.None, event.seqChanged)
         assertEquals(ActivityLocalMutationHoldMillis + 5_000L, event.msSinceClick)
         assertEquals(true, event.held)
+        assertEquals(ActivityDoneHoldKind.Marker, event.hold)
         assertEquals(true, event.toTraceAttrs()["held"]?.jsonPrimitive?.boolean)
+        assertEquals("marker", event.toTraceAttrs()["hold"]?.jsonPrimitive?.content)
 
         // A second refresh must not report again.
         store.dispatch(SharedActivityIntent.PullRefresh)
@@ -572,7 +579,9 @@ class SharedActivityStoreDoneReappearedAfterCommitTest {
         val event = relistEvents.single()
         assertEquals(ActivityReappearCause.AfterCommitSyncReread, event.cause)
         assertEquals(false, event.held)
+        assertNull(event.hold)
         assertEquals(false, event.toTraceAttrs()["held"]?.jsonPrimitive?.boolean)
+        assertFalse("hold" in event.toTraceAttrs())
         assertEquals(true, event.wasUnreadAtClick)
         assertEquals(ActivitySeqChange.None, event.seqChanged)
 
@@ -664,5 +673,587 @@ class SharedActivityStoreDoneReappearedAfterCommitTest {
         store.dispatch(SharedActivityIntent.PullRefresh)
         runCurrent()
         assertTrue(traces.reappeared().isEmpty(), "Failed unheld Done must not arm after_commit tracking")
+    }
+
+    // --- #wg-mobile-sync:#422 (botiverse/slock #17912): no-marker exact doneFrontierSeq hold ---
+
+    private fun unmarkedFrontierRow(
+        channelId: String = "ch-frontier",
+        unread: Int = 1,
+        latestActivitySeq: String = "100",
+        doneFrontierSeq: String = latestActivitySeq,
+        lastMessageId: String = "m-$latestActivitySeq",
+    ): InboxItem =
+        InboxItem(
+            key = "channel:$channelId",
+            kind = InboxItemKind.Channel,
+            channelId = ChannelId(channelId),
+            channelName = channelId,
+            channelKind = ConversationKind.Channel,
+            channelType = "channel",
+            unreadCount = unread,
+            firstUnreadMessageId = if (unread > 0) MessageId(lastMessageId) else null,
+            lastMessageId = MessageId(lastMessageId),
+            latestActivityMessageId = MessageId(lastMessageId),
+            latestActivitySeq = latestActivitySeq,
+            readStateLatestActivitySeq = null,
+            doneFrontierSeq = doneFrontierSeq,
+            doneFrontierSeqPresent = true,
+        )
+
+    private fun noReplyThreadRow(
+        threadId: String = "thread-694",
+        parentMessageId: String = "parent-694",
+        parentChannelId: String = "ch-parent",
+        latestActivityMessageId: String = parentMessageId,
+        latestActivitySeq: String = "500",
+        doneFrontierSeq: String = latestActivitySeq,
+        replyCount: Int = 0,
+        unreadCount: Int = 0,
+        latestActivityAt: String = "2026-07-30T00:00:00.000Z",
+    ): InboxItem =
+        InboxItem(
+            key = "thread:$threadId",
+            kind = InboxItemKind.Thread,
+            channelId = ChannelId(threadId),
+            channelName = "general",
+            threadChannelId = ChannelId(threadId),
+            parentChannelId = ChannelId(parentChannelId),
+            parentChannelName = "general",
+            parentChannelKind = ConversationKind.Channel,
+            parentChannelType = "channel",
+            parentMessageId = MessageId(parentMessageId),
+            parentMessagePreview = "hi",
+            parentMessageSenderId = "user-2",
+            parentMessageSenderKind = MemberKind.Human,
+            latestActivityMessageId = MessageId(latestActivityMessageId),
+            latestActivityPreview = "hi",
+            latestActivityAt = latestActivityAt,
+            latestActivitySenderId = "user-2",
+            latestActivitySenderKind = MemberKind.Human,
+            latestActivitySeq = latestActivitySeq,
+            doneFrontierSeq = doneFrontierSeq,
+            doneFrontierSeqPresent = true,
+            readStateLatestActivitySeq = null,
+            replyCount = replyCount,
+            unreadCount = unreadCount,
+            isFollowing = true,
+        )
+
+    @Test
+    fun frontierHoldKeepsMarkerLessRowHiddenInsideCapAndShowsAfterCapWithHoldFrontier() = runTest {
+        val row = unmarkedFrontierRow(unread = 1, latestActivitySeq = "100")
+        val inbox = MutableInboxRepository(snapshot(listOf(row)))
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        inbox.serving = snapshot(emptyList())
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+
+        assertEquals(listOf(ActivityReappearCause.MarkerNull), traces.reappeared().map { it.cause })
+        assertNull(traces.reappeared().single().held)
+        assertNull(traces.reappeared().single().hold)
+        traces.clear()
+
+        // Lagging answers with the same frontier stay hidden inside the 10 s cap.
+        inbox.serving = snapshot(listOf(row))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertTrue(store.state.value.items.isEmpty(), "held: same exact frontier")
+
+        advanceTimeBy(ActivityDoneFrontierHoldMillis / 2)
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertTrue(store.state.value.items.isEmpty(), "still held inside the 10 s cap")
+        assertTrue(traces.reappeared().isEmpty())
+
+        // Past the 10 s cap, the list shows what the server sent and reports hold=frontier once.
+        advanceTimeBy(ActivityDoneFrontierHoldMillis / 2 + 1L)
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertEquals(listOf(row.key), store.state.value.items.map { it.key })
+
+        val event = traces.reappeared().single()
+        assertEquals(ActivityReappearCause.AfterCommitSyncReread, event.cause)
+        assertEquals(true, event.held)
+        assertEquals(ActivityDoneHoldKind.Frontier, event.hold)
+        assertEquals(ActivitySeqChange.None, event.seqChanged)
+        assertEquals(true, event.wasUnreadAtClick)
+        assertEquals(true, event.toTraceAttrs()["held"]?.jsonPrimitive?.boolean)
+        assertEquals("frontier", event.toTraceAttrs()["hold"]?.jsonPrimitive?.content)
+
+        // Once per Done: a subsequent refresh must not report again.
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertEquals(1, traces.reappeared().size)
+    }
+
+    @Test
+    fun frontierHoldShowsImmediatelyOnDifferentFrontierAndDropsHold() = runTest {
+        val row = unmarkedFrontierRow(unread = 1, latestActivitySeq = "100")
+        val inbox = MutableInboxRepository(snapshot(listOf(row)))
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        inbox.serving = snapshot(emptyList())
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+        traces.clear()
+
+        val replied = unmarkedFrontierRow(unread = 1, latestActivitySeq = "102", lastMessageId = "m-102")
+        inbox.serving = snapshot(listOf(replied))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+
+        assertEquals(listOf(row.key), store.state.value.items.map { it.key })
+        val event = traces.reappeared().single()
+        assertEquals(ActivityReappearCause.AfterCommitNewMessage, event.cause)
+        assertEquals(true, event.held)
+        assertEquals(ActivityDoneHoldKind.Frontier, event.hold)
+
+        // Hold is gone: a later lagging answer with the old frontier must not hide it again.
+        inbox.serving = snapshot(listOf(row))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertEquals(listOf(row.key), store.state.value.items.map { it.key })
+    }
+
+    @Test
+    fun frontierHoldComparesEqualityNeverOrderLowerFrontierShowsImmediately() = runTest {
+        val row = unmarkedFrontierRow(unread = 1, latestActivitySeq = "500")
+        val inbox = MutableInboxRepository(snapshot(listOf(row)))
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        inbox.serving = snapshot(emptyList())
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+        traces.clear()
+
+        val lower = unmarkedFrontierRow(unread = 1, latestActivitySeq = "7", lastMessageId = "reply-1")
+        inbox.serving = snapshot(listOf(lower))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+
+        assertEquals(listOf(row.key), store.state.value.items.map { it.key })
+    }
+
+    @Test
+    fun frontierHoldCapRunsFromWriteCommitNotPress() = runTest {
+        val row = unmarkedFrontierRow(unread = 1, latestActivitySeq = "100")
+        val gate = CompletableDeferred<Unit>()
+        val inbox = MutableInboxRepository(snapshot(listOf(row)), doneGate = gate)
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        inbox.serving = snapshot(emptyList())
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+
+        // Write lands 8 s after the press; the 10 s cap restarts at commit.
+        advanceTimeBy(8_000L)
+        gate.complete(Unit)
+        runCurrent()
+        traces.clear()
+
+        // 13 s after press, 5 s after write: still hidden.
+        advanceTimeBy(ActivityDoneFrontierHoldMillis / 2)
+        inbox.serving = snapshot(listOf(row))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertTrue(store.state.value.items.isEmpty(), "held: within 10 s from write commit")
+
+        // Past 10 s from write commit: shown.
+        advanceTimeBy(ActivityDoneFrontierHoldMillis / 2 + 1L)
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertEquals(listOf(row.key), store.state.value.items.map { it.key })
+        assertEquals(ActivityDoneHoldKind.Frontier, traces.reappeared().single().hold)
+    }
+
+    @Test
+    fun noReplyThreadHeldOnParentFrontierFirstReplyLowerSeqAndEqualSeqDifferentMessageShowImmediately() = runTest {
+        // Case 1: first reply with a lower seq in the thread's own domain shows at once.
+        val row = noReplyThreadRow(latestActivitySeq = "500", doneFrontierSeq = "500", latestActivityMessageId = "parent-694")
+        val inbox = MutableInboxRepository(snapshot(listOf(row)))
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        inbox.serving = snapshot(emptyList())
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+        assertEquals(
+            listOf(ActivityReappearCause.MarkerNull to ActivityDoneTraceRowKind.Thread),
+            traces.reappeared().map { it.cause to it.rowKind },
+        )
+        traces.clear()
+
+        // Same parent frontier stays hidden.
+        inbox.serving = snapshot(listOf(row))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertTrue(store.state.value.items.isEmpty(), "held: same parent frontier")
+
+        // First reply at seq 1 in thread domain shows immediately.
+        val firstReply =
+            noReplyThreadRow(
+                latestActivityMessageId = "reply-1",
+                latestActivitySeq = "1",
+                doneFrontierSeq = "1",
+                replyCount = 1,
+            )
+        inbox.serving = snapshot(listOf(firstReply))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertEquals(listOf(row.key), store.state.value.items.map { it.key })
+        val event = traces.reappeared().single()
+        assertEquals(ActivityReappearCause.AfterCommitSyncReread, event.cause)
+        assertEquals(true, event.held)
+        assertEquals(ActivityDoneHoldKind.Frontier, event.hold)
+        assertEquals(ActivityDoneTraceRowKind.Thread, event.rowKind)
+        assertEquals(ActivitySeqChange.Frontier, event.seqChanged)
+
+        // Case 2: first reply whose seq equals the parent's seq by chance still shows because latestActivityMessageId differs.
+        val inbox2 = MutableInboxRepository(snapshot(listOf(row)))
+        val traces2 = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store2 = testStore(inbox2, traces2)
+        store2.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+        inbox2.serving = snapshot(emptyList())
+        store2.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+
+        val equalSeqReply =
+            noReplyThreadRow(
+                latestActivityMessageId = "reply-1",
+                latestActivitySeq = "500",
+                doneFrontierSeq = "500",
+                replyCount = 1,
+            )
+        inbox2.serving = snapshot(listOf(equalSeqReply))
+        store2.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertEquals(listOf(row.key), store2.state.value.items.map { it.key })
+    }
+
+    @Test
+    fun liveMessageEndsChannelFrontierHold() = runTest {
+        val row = unmarkedFrontierRow(channelId = "ch-live", unread = 1, latestActivitySeq = "100")
+        val inbox = MutableInboxRepository(snapshot(listOf(row)))
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        inbox.serving = snapshot(emptyList())
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+        traces.clear()
+
+        store.dispatch(SharedActivityIntent.ApplyRealtimeEvent(MessageNew(message("msg-live", channelId = "ch-live", seq = 101L))))
+        runCurrent()
+
+        // Even a lagging server answer without the new message yet shows the row once released.
+        inbox.serving = snapshot(listOf(row))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertEquals(listOf(row.key), store.state.value.items.map { it.key })
+    }
+
+    @Test
+    fun liveReplyEndsThreadFrontierHoldWhileQuietLineKeepsIt() = runTest {
+        val row = noReplyThreadRow()
+        val inbox = MutableInboxRepository(snapshot(listOf(row)))
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        inbox.serving = snapshot(emptyList())
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+        traces.clear()
+
+        // A quiet line does not bring a Done row back, so it keeps the frontier hold.
+        store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                ThreadUpdated(
+                    parentMessageId = MessageId("parent-694"),
+                    threadChannelId = ChannelId("thread-694"),
+                    replyCount = 1,
+                    lastReplyAt = "2026-07-30T00:00:01.000Z",
+                    participantIds = listOf(MemberId("user-2")),
+                    latestReply =
+                        ReplyPreview(
+                            messageId = "sys-quiet",
+                            seq = 1L,
+                            content = "converted to a task",
+                            senderId = "system",
+                            senderType = "system",
+                            senderName = "System",
+                            createdAt = "2026-07-30T00:00:01.000Z",
+                        ),
+                    parentChannelId = ChannelId("ch-parent"),
+                    parentChannelType = "channel",
+                    latestReplyChannelType = "thread",
+                    latestReplyMessageType = MessageType.System,
+                    latestReplyQuietForPeople = true,
+                )
+            )
+        )
+        runCurrent()
+        inbox.serving = snapshot(listOf(row))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertTrue(store.state.value.items.isEmpty(), "quiet line must keep the frontier hold")
+
+        // A person's reply ends the frontier hold so even a lagging answer shows the row.
+        store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                ThreadUpdated(
+                    parentMessageId = MessageId("parent-694"),
+                    threadChannelId = ChannelId("thread-694"),
+                    replyCount = 1,
+                    lastReplyAt = "2026-07-30T00:00:02.000Z",
+                    participantIds = listOf(MemberId("user-2")),
+                    latestReply =
+                        ReplyPreview(
+                            messageId = "reply-1",
+                            seq = 2L,
+                            content = "hello",
+                            senderId = "user-2",
+                            senderType = "user",
+                            senderName = "alice",
+                            createdAt = "2026-07-30T00:00:02.000Z",
+                        ),
+                    parentChannelId = ChannelId("ch-parent"),
+                    parentChannelType = "channel",
+                    latestReplyChannelType = "thread",
+                    latestReplyMessageType = MessageType.Chat,
+                )
+            )
+        )
+        runCurrent()
+        inbox.serving = snapshot(listOf(row))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertEquals(listOf(row.key), store.state.value.items.map { it.key })
+    }
+
+    @Test
+    fun frontierHoldDoesNotBlockLiveUnlistedThreadInsert() = runTest {
+        val row = noReplyThreadRow(latestActivitySeq = "10", doneFrontierSeq = "10", latestActivityAt = "2026-07-30T00:00:00.000Z")
+        val sibling =
+            storageRow(channelId = "ch-other", unread = 0, latestActivitySeq = "10", readStateSeq = "10", doneFrontierSeq = "10")
+                .copy(lastMessageAt = "2026-07-30T00:00:00.000Z")
+        val inbox = MutableInboxRepository(snapshot(listOf(row, sibling)))
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store =
+            activityStore(
+                scope = backgroundScope,
+                inboxRepository = inbox,
+                authStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                nowMillis = { testScheduler.currentTime },
+                realtimeBackgroundRefreshIntervalMillis = 60_000L,
+                inboxInPlaceEnabled = { true },
+                inboxRowPositionEnabled = { true },
+                activityDoneTraceSink = { sid, event -> traces += sid to event },
+                knownThreadContext = { _, threadId, _, _ ->
+                    if (threadId == "thread-694") {
+                        ActivityUnlistedThreadContext(
+                            follow = ActivityKnownThreadFollow.Followed,
+                            followed =
+                                ActivityKnownFollowedThread(
+                                    threadChannelId = "thread-694",
+                                    parentMessageId = "parent-694",
+                                    parentChannelId = "ch-parent",
+                                    parentChannelName = "general",
+                                    parentChannelType = "channel",
+                                    parentMessagePreview = "hi",
+                                    parentMessageSenderId = "user-2",
+                                    parentMessageSenderKind = MemberKind.Human,
+                                    parentInHistory = true,
+                                    latestActivitySeq = "10",
+                                    replyCount = 0,
+                                    unreadCount = 0,
+                                ),
+                            parentChannel = ActivityKnownParentChannel(id = "ch-parent", name = "general", type = "channel"),
+                        )
+                    } else {
+                        ActivityUnlistedThreadContext()
+                    }
+                },
+            )
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        inbox.serving = snapshot(listOf(sibling))
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+        assertEquals(listOf(sibling.key), store.state.value.items.map { it.key })
+
+        // Frontier hold is kept apart from hasLocalRowHoldLocked, so a live reply inserts immediately.
+        store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                ThreadUpdated(
+                    parentMessageId = MessageId("parent-694"),
+                    threadChannelId = ChannelId("thread-694"),
+                    replyCount = 1,
+                    lastReplyAt = "2026-07-30T00:00:05.000Z",
+                    participantIds = listOf(MemberId("user-1"), MemberId("user-2")),
+                    latestReply =
+                        ReplyPreview(
+                            messageId = "reply-1",
+                            seq = 11L,
+                            content = "first reply",
+                            senderId = "user-2",
+                            senderType = "user",
+                            senderName = "alice",
+                            createdAt = "2026-07-30T00:00:05.000Z",
+                        ),
+                    parentChannelId = ChannelId("ch-parent"),
+                    parentChannelType = "channel",
+                    latestReplyChannelType = "thread",
+                    latestReplyMessageType = MessageType.Chat,
+                )
+            )
+        )
+        runCurrent()
+        assertEquals(listOf("thread:thread-694", sibling.key), store.state.value.items.map { it.key })
+    }
+
+    @Test
+    fun failedNoMarkerDoneDropsFrontierHoldAndReportsDoneFailed() = runTest {
+        val row = unmarkedFrontierRow(unread = 1, latestActivitySeq = "100")
+        val inbox = MutableInboxRepository(snapshot(listOf(row)), failNextDone = true)
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+
+        assertEquals(listOf(row.key), store.state.value.items.map { it.key })
+        assertEquals(
+            listOf(ActivityReappearCause.MarkerNull, ActivityReappearCause.DoneFailed),
+            traces.reappeared().map { it.cause },
+        )
+        assertTrue(traces.reappeared().all { it.held == null && it.hold == null })
+    }
+
+    @Test
+    fun frontierHoldLapsedBeforeWriteCommitReportsHeldFalse() = runTest {
+        val row = unmarkedFrontierRow(unread = 1, latestActivitySeq = "100")
+        val gate = CompletableDeferred<Unit>()
+        val inbox = MutableInboxRepository(snapshot(listOf(row)), doneGate = gate)
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        inbox.serving = snapshot(emptyList())
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+
+        // Advance past every hold and run a list refresh while write is still in flight so the frontier hold sweeps.
+        advanceTimeBy(ActivityLocalMutationHoldMillis + 1_000L)
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+
+        gate.complete(Unit)
+        runCurrent()
+        traces.clear()
+
+        inbox.serving = snapshot(listOf(row))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+
+        val event = traces.reappeared().single()
+        assertEquals(ActivityReappearCause.AfterCommitSyncReread, event.cause)
+        assertEquals(false, event.held)
+        assertNull(event.hold)
+        assertFalse("hold" in event.toTraceAttrs())
+    }
+
+    @Test
+    fun remoteUndoDropsFrontierHoldAndReportsAfterCommitOtherDevice() = runTest {
+        val row = unmarkedFrontierRow(channelId = "ch-undo", unread = 1, latestActivitySeq = "100")
+        val inbox = MutableInboxRepository(snapshot(listOf(row)))
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        inbox.serving = snapshot(emptyList())
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+        traces.clear()
+
+        store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                ActivityDoneUpdated(
+                    serverId = serverId,
+                    rowKind = ActivityDoneRowKind.Channel,
+                    rowId = "ch-undo",
+                    done = false,
+                    position = null,
+                )
+            )
+        )
+        runCurrent()
+
+        inbox.serving = snapshot(listOf(row))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+
+        assertEquals(listOf(row.key), store.state.value.items.map { it.key })
+        val event = traces.reappeared().single()
+        assertEquals(ActivityReappearCause.AfterCommitOtherDevice, event.cause)
+        assertEquals(true, event.held)
+        assertEquals(ActivityDoneHoldKind.Frontier, event.hold)
+    }
+
+    @Test
+    fun markerHeldDoneStaysHiddenPastFrontierHoldCapWithHoldMarker() = runTest {
+        val row = storageRow(unread = 1, latestActivitySeq = "10", readStateSeq = "10", doneFrontierSeq = "10")
+        val inbox = MutableInboxRepository(snapshot(listOf(row)))
+        val traces = mutableListOf<Pair<String, ActivityDoneTraceEvent>>()
+        val store = testStore(inbox, traces)
+        store.dispatch(SharedActivityIntent.LoadInitial)
+        runCurrent()
+
+        inbox.serving = snapshot(emptyList())
+        store.dispatch(SharedActivityIntent.MarkDone(row))
+        runCurrent()
+        traces.clear()
+
+        // Past the 10 s frontier cap, marker-held Done stays hidden on its 90 s hold.
+        advanceTimeBy(ActivityDoneFrontierHoldMillis + 5_000L)
+        inbox.serving = snapshot(listOf(row))
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertTrue(store.state.value.items.isEmpty(), "marker hold runs to its own 90 s cap")
+
+        advanceTimeBy(ActivityLocalMutationHoldMillis)
+        store.dispatch(SharedActivityIntent.PullRefresh)
+        runCurrent()
+        assertEquals(listOf(row.key), store.state.value.items.map { it.key })
+        val event = traces.reappeared().single()
+        assertEquals(ActivityReappearCause.AfterCommitSyncReread, event.cause)
+        assertEquals(true, event.held)
+        assertEquals(ActivityDoneHoldKind.Marker, event.hold)
+        assertEquals("marker", event.toTraceAttrs()["hold"]?.jsonPrimitive?.content)
     }
 }

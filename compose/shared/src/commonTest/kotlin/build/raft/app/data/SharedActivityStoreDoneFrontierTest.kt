@@ -98,7 +98,7 @@ class SharedActivityStoreDoneFrontierTest {
 
     @Test
     fun oldServerRowsUseTheLegacyBodyAndInvalidFrontiersRefreshWithoutWriting() = runTest {
-        val legacy = activityItem("channel-legacy", unreadCount = 1)
+        val legacy = activityItem("channel-legacy", unreadCount = 1).copy(readStateLatestActivitySeq = "10")
         val nullFrontier = activityItem("channel-null", unreadCount = 2).copy(doneFrontierSeqPresent = true)
         val zeroFrontier = activityItem("channel-zero").withFrontier("0")
         val inbox = FakeInboxRepository(initialSnapshots = listOf(snapshot(listOf(legacy, nullFrontier, zeroFrontier))))
