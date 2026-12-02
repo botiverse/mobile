@@ -1179,10 +1179,11 @@ class DictationEngine(
                 ttlMs = config.fallbackRetentionTtlMs,
             )
         session.retained = retained
-        if (useOpus && factory != null) {
+        val opusFactory = if (useOpus) factory else null
+        if (opusFactory != null) {
             val queue = DictationRetentionPcmQueue()
             session.retentionQueue = queue
-            session.retentionEncoderJob = scope.launch { runRetentionEncoder(retained, factory, sampleRateHz, queue) }
+            session.retentionEncoderJob = scope.launch { runRetentionEncoder(retained, opusFactory, sampleRateHz, queue) }
         }
     }
 

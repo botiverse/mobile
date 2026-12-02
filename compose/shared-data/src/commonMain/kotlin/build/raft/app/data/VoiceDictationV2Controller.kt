@@ -1039,32 +1039,31 @@ class VoiceDictationV2Controller(
             return
         }
         var hasLiveSession = false
-        val editedFallbacks: List<DictationSessionKey>
-        synchronized(appLock) {
-            val activeTag = activeAppKey?.let(sessionsByKey::get)
-            if (activeTag != null) {
-                hasLiveSession = true
-                val wasIgnored = activeTag.span.ignoreSubsequentText
-                activeTag.span.onUserEditedComposer(currentComposerText)
-                if (activeTag.span.ignoreSubsequentText && (!wasIgnored || stateFlow.value.provisionalRange != null)) {
-                    stateFlow.value = stateFlow.value.copy(provisionalRange = null)
+        val editedFallbacks =
+            synchronized(appLock) {
+                val activeTag = activeAppKey?.let(sessionsByKey::get)
+                if (activeTag != null) {
+                    hasLiveSession = true
+                    val wasIgnored = activeTag.span.ignoreSubsequentText
+                    activeTag.span.onUserEditedComposer(currentComposerText)
+                    if (activeTag.span.ignoreSubsequentText && (!wasIgnored || stateFlow.value.provisionalRange != null)) {
+                        stateFlow.value = stateFlow.value.copy(provisionalRange = null)
+                    }
                 }
-            }
-            val bgTag = backgroundAppKey?.let(sessionsByKey::get)
-            if (bgTag != null) {
-                hasLiveSession = true
-                bgTag.span.onUserEditedComposer(currentComposerText)
-                if (bgTag.span.ignoreSubsequentText && activeAppKey == null && stateFlow.value.provisionalRange != null) {
-                    stateFlow.value = stateFlow.value.copy(provisionalRange = null)
+                val bgTag = backgroundAppKey?.let(sessionsByKey::get)
+                if (bgTag != null) {
+                    hasLiveSession = true
+                    bgTag.span.onUserEditedComposer(currentComposerText)
+                    if (bgTag.span.ignoreSubsequentText && activeAppKey == null && stateFlow.value.provisionalRange != null) {
+                        stateFlow.value = stateFlow.value.copy(provisionalRange = null)
+                    }
                 }
-            }
-            editedFallbacks =
                 fallbackAppKeys.filter { key ->
                     val tag = sessionsByKey[key] ?: return@filter false
                     tag.span.onUserEditedComposer(currentComposerText)
                     tag.span.ignoreSubsequentText
                 }
-        }
+            }
         editedFallbacks.forEach { key -> engine!!.discardFallback(key) }
         if (!hasLiveSession && currentComposerText != null) {
             val candidate = outcomeTracker.onComposerTextChanged(currentComposerText)
