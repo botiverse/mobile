@@ -181,7 +181,7 @@
     {
       "id": "ds.checkbox.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:396",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:398",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -330,7 +330,7 @@
     {
       "id": "ds.dialog-footer-stacked.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:359",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:361",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -339,7 +339,7 @@
     {
       "id": "ds.dialog-form.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:315",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:317",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -348,7 +348,7 @@
     {
       "id": "ds.dialog-header.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1251",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1291",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -357,7 +357,7 @@
     {
       "id": "ds.dialog-sheet-centered.footer",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:933",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:935",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -366,7 +366,7 @@
     {
       "id": "ds.dialog-sheet-centered.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:909",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:911",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -375,7 +375,7 @@
     {
       "id": "ds.dialog-sheet.fit",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1052",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1054",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -384,7 +384,7 @@
     {
       "id": "ds.dialog-sheet.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:984",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:986",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -393,7 +393,16 @@
     {
       "id": "ds.drawer-canvas.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1189",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1191",
+      "fixture": null,
+      "axes": {},
+      "parity": [],
+      "divergences": []
+    },
+    {
+      "id": "ds.drawer-detents.gallery",
+      "kind": "component",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1220",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -402,7 +411,7 @@
     {
       "id": "ds.drawer.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1161",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1163",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -420,7 +429,7 @@
     {
       "id": "ds.field.description-below-label",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:287",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:289",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -429,7 +438,7 @@
     {
       "id": "ds.field.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:240",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:242",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -447,7 +456,7 @@
     {
       "id": "ds.filter-chip.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:795",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:797",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -597,7 +606,7 @@
     {
       "id": "ds.icon-toggle-button.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:513",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:515",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -624,7 +633,7 @@
     {
       "id": "ds.large-font.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1353",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1393",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -669,7 +678,7 @@
     {
       "id": "ds.menu-popup.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1280",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1320",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -695,7 +704,7 @@
     {
       "id": "ds.menu.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:810",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:812",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -941,7 +950,7 @@
     {
       "id": "ds.overlays.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:846",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:848",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1083,7 +1092,7 @@
     {
       "id": "ds.popover-surface.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1216",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1256",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1154,7 +1163,7 @@
     {
       "id": "ds.radio.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:451",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:453",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1262,7 +1271,7 @@
     {
       "id": "ds.segmented-control.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:593",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:595",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1284,7 +1293,7 @@
     {
       "id": "ds.select-popup-actions.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1307",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1347",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1297,7 +1306,7 @@
     {
       "id": "ds.select.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:742",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:744",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1351,7 +1360,7 @@
     {
       "id": "ds.sheet-close-row-actions.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1114",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:1116",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1503,7 +1512,7 @@
     {
       "id": "ds.switch.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:480",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:482",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1521,7 +1530,7 @@
     {
       "id": "ds.tabs.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:545",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:547",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1557,7 +1566,7 @@
     {
       "id": "ds.text-field-leading-action.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:196",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:198",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1566,7 +1575,7 @@
     {
       "id": "ds.text-field.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:149",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:151",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1575,7 +1584,7 @@
     {
       "id": "ds.text-link.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:636",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:638",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1593,7 +1602,7 @@
     {
       "id": "ds.textarea.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:218",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:220",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1717,7 +1726,7 @@
     {
       "id": "ds.workspace-button.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:718",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:720",
       "fixture": null,
       "axes": {},
       "parity": [],
