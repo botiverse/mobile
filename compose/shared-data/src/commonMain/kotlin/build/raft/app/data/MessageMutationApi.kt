@@ -17,14 +17,15 @@ import kotlinx.serialization.json.longOrNull
  * route, a field name or a refusal code lives in this file, so aligning with the merged server is a
  * small diff here.
  *
- * Contract source: botiverse/slock PR #17863 (draft, head d1e76fe3ead5), stacked on #17879 (head
- * 37eb7836232a, the `message_mutation_states` / `message_revisions` tables) —
+ * Contract source: botiverse/slock PR #17863 (head 9a53f1907ae1, approved), stacked on #17879 (head
+ * 7e563b6228ef, migration 0870: the `message_mutation_states` / `message_revisions` tables) —
  * `packages/server/src/routes/messageMutations.ts` + `services/messageMutationService.ts`:
  *
  * - `GET /api/messages/:id/edit` → 200 `{ content, bodyRevision, mutableUntil }` (`beginMessageEdit`,
  *   `Cache-Control: no-store`): the current text and version, read from one snapshot. An edit always
  *   starts here: the version lives in `message_mutation_states`, so message lists don't carry it and
- *   only the `message:updated` echo of a mutation does (`withBodyRevision`).
+ *   only the `message:updated` echo of an author edit or delete does, as a decimal string
+ *   (`withBodyRevision`); other `message:updated` sources omit it.
  * - `PATCH /api/messages/:id` `{ content, expectedRevision, requestId }` → 200
  *   `{ messageId, bodyRevision, editedAt, readBefore: { agents }, mutationWindowMs }`.
  *   `bodyRevision` and `expectedRevision` are bigint text ("2"); a number is accepted too.

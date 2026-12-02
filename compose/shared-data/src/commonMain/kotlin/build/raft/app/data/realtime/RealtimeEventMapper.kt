@@ -800,7 +800,8 @@ private data class MessageWireDto(
      * Message edit & delete (slock #17863, `message_edit_delete_v0`): `message:new` /
      * `message:updated` carry `deletedBy`, `editedAt` and `mutableUntil`
      * (messageRealtimeProducerRegistry.ts); only the `message:updated` echo of an edit or delete
-     * carries `bodyRevision`. All optional; an edit never starts from these (it calls
+     * carries `bodyRevision`, as a decimal string (a JSON number is read leniently; compared as a
+     * number by [build.raft.app.data.parseMessageBodyRevision]). All optional; an edit never starts from these (it calls
      * `GET /api/messages/:id/edit`). Absent on older servers.
      */
     val deletedBy: String? = null,

@@ -8,7 +8,10 @@ import build.raft.app.data.MessageHideResult
 import build.raft.app.data.MessageMutationRefusal
 import build.raft.app.data.RaftMessageMutationApi
 import build.raft.app.data.ScreenError
+import build.raft.app.data.realtime.RealtimeEventMapper
+import build.raft.app.data.realtime.RealtimeSocketEvents
 import build.raft.app.model.MessageDelegatedBy
+import build.raft.app.model.MessageUpdated
 import build.raft.app.model.ServerId
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import kotlinx.coroutines.test.TestScope
@@ -158,6 +161,32 @@ class ThreadMessageMutationTest {
         val next = edited.mergeRealtimeUpdate(own(body = "hello (again)", bodyRevision = 3L).copy(editedAt = "t3"))
         assertEquals("hello (again)", next.body)
         assertEquals(3L, next.bodyRevision)
+    }
+
+    @Test
+    fun anEditsRealtimeEchoReadsTheRevisionAsADecimalStringAndComparesItAsANumber() {
+        // slock #17863 @ 9a53f190 (messageRealtimeProducerRegistry.ts): an author edit's
+        // message:updated carries `bodyRevision` as a decimal string; other sources omit it.
+        fun echo(content: String, revision: String?) =
+            assertIs<MessageUpdated>(
+                RealtimeEventMapper().map(
+                    RealtimeSocketEvents.MessageUpdated,
+                    """{"id":"m1","channelId":"c1","senderType":"user","senderId":"u-me","senderName":"Me",
+                    "content":"$content","createdAt":"$created","seq":7,"messageType":"chat",
+                    "editedAt":"2026-12-02T08:01:00.000Z","deletedBy":null,"mutableUntil":"$until"""" +
+                        (revision?.let { ""","bodyRevision":$it}""" } ?: "}"),
+                )
+            ).message.toRaftThreadMessageItem(currentUserId = "u-me")
+        val ninth = echo("ninth", "\"9\"")
+        val tenth = echo("tenth", "\"10\"")
+        assertEquals(9L, ninth.bodyRevision)
+        assertEquals(10L, tenth.bodyRevision)
+        // "9" > "10" as text; as numbers the late ninth loses.
+        assertEquals("tenth", tenth.mergeRealtimeUpdate(ninth).body)
+        assertEquals(10L, tenth.mergeRealtimeUpdate(ninth).bodyRevision)
+        // A JSON number is read leniently; no revision at all stays null (never 1).
+        assertEquals(11L, echo("eleventh", "11").bodyRevision)
+        assertNull(echo("reaction", null).bodyRevision)
     }
 
     @Test
