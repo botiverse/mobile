@@ -17,27 +17,28 @@ import kotlinx.serialization.json.longOrNull
  * route, a field name or a refusal code lives in this file, so aligning with the merged server is a
  * small diff here.
  *
- * Contract source: botiverse/slock PR #17863 (draft, head efbafc3d555b) —
+ * Contract source: botiverse/slock PR #17863 (draft, head d1e76fe3ead5), stacked on #17879 (head
+ * 37eb7836232a, the `message_mutation_states` / `message_revisions` tables) —
  * `packages/server/src/routes/messageMutations.ts` + `services/messageMutationService.ts`:
  *
+ * - `GET /api/messages/:id/edit` → 200 `{ content, bodyRevision, mutableUntil }` (`beginMessageEdit`,
+ *   `Cache-Control: no-store`): the current text and version, read from one snapshot. An edit always
+ *   starts here: the version lives in `message_mutation_states`, so message lists don't carry it and
+ *   only the `message:updated` echo of a mutation does (`withBodyRevision`).
  * - `PATCH /api/messages/:id` `{ content, expectedRevision, requestId }` → 200
  *   `{ messageId, bodyRevision, editedAt, readBefore: { agents }, mutationWindowMs }`.
  *   `bodyRevision` and `expectedRevision` are bigint text ("2"); a number is accepted too.
  * - `DELETE /api/messages/:id` → 200 `{ messageId, deletedAt, deletedBy: "author" | "owner",
  *   readBefore?: { agents }, mutationWindowMs }`.
- * - Errors are `{ code, error }`: 404 `message_not_found` (also: not the author, flag off, a card or
- *   system message), 403 `assistant_mutation_forbidden`, 403 `channel_read_only` (edit only),
+ * - Errors are `{ code, error }`: 404 `message_not_found` (also: not the author, flag off),
+ *   403 `assistant_mutation_forbidden`, 403 `channel_read_only` (GET and PATCH),
  *   400 `invalid_request`, 409 `message_deleted`, 409 `idempotency_conflict`,
  *   409 `message_revision_conflict` (+ `bodyRevision`, `content` of the current version),
  *   409 `message_mutation_window_expired`, 409 `edit_limit_reached`, 429 `rate_limited`
- *   (`Retry-After`).
- *
- * PENDING contract verification (not in #17863 yet; names from Tenny's #proj-chat update, 12-02):
- * - `GET /api/messages/:id/edit` → the current body and version to start an edit from (list payloads
- *   do not carry the version once it moves to its own table). Read as `{ content, bodyRevision }`,
- *   tolerant of a `{ message: {...} }` wrapper being absent only.
- * - 409/403 `edit_unavailable`: a message v1 cannot edit (card, sent by an assistant for its owner,
- *   pilot-encrypted server).
+ *   (`Retry-After`), and 409 `edit_unavailable`: GET and PATCH for a message v0 cannot edit — a
+ *   card or non-chat message, one an assistant sent for its owner (`delegated_by_agent_id`), or one
+ *   on a pilot encrypted server (stored ciphertext / configured shadow owner). DELETE returns it only
+ *   for a card or non-chat message (`authorize`); assistant-sent and encrypted messages delete as usual.
  * - Hide for me (Architecture §4b, a separate server PR): route not published. [MESSAGE_HIDE_FOR_ME_ROUTE_READY]
  *   keeps the client from offering it until it is.
  */
@@ -82,12 +83,11 @@ private data class WireMessageDeleteResponse(
     val mutationWindowMs: Long? = null,
 )
 
+/** `beginMessageEdit`'s answer: `{ content, bodyRevision, mutableUntil }`. */
 @Serializable
 private data class WireMessageEditSource(
-    val messageId: String? = null,
     val content: String? = null,
     val bodyRevision: JsonElement? = null,
-    val editedAt: String? = null,
     val mutableUntil: String? = null,
 )
 
@@ -102,7 +102,7 @@ fun parseMessageBodyRevision(element: JsonElement?): Long? {
 data class MessageEditSource(
     val content: String,
     val bodyRevision: Long,
-    val editedAt: String? = null,
+    /** The end of the author's window by the server's clock (ISO); null when not sent. */
     val mutableUntil: String? = null,
 )
 
@@ -126,7 +126,7 @@ sealed interface MessageMutationRefusal {
     /** 409 `message_deleted`: deleted already (another device). */
     data object AlreadyDeleted : MessageMutationRefusal
 
-    /** `edit_unavailable`: a message v1 cannot edit (card, sent by an assistant, encrypted server). */
+    /** 409 `edit_unavailable`: a message v0 cannot edit (card, sent by an assistant for its owner, pilot encrypted server). */
     data object EditUnavailable : MessageMutationRefusal
 
     /** 404 `message_not_found`: gone, no longer visible, or the feature is off on the server. */
@@ -246,7 +246,6 @@ private fun JsonObject.stringField(name: String): String? =
         MessageEditSource(
             content = content,
             bodyRevision = revision,
-            editedAt = wire.editedAt?.takeIf(String::isNotBlank),
             mutableUntil = wire.mutableUntil?.takeIf(String::isNotBlank),
         )
     )

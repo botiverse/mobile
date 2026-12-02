@@ -93,7 +93,9 @@ internal data class RaftThreadMessageItem(
     /**
      * Message edit & delete (slock #17863, `message_edit_delete_v0`): who deleted it (`author` /
      * `owner`), when the author last edited it, its body version, and the end of the author's window
-     * (server clock). Null on rows that predate them; see ThreadMessageMutation.kt.
+     * (server clock). Null on rows that predate them; see ThreadMessageMutation.kt. [bodyRevision] is
+     * usually null (lists don't carry it; only a mutation's `message:updated` echo does): it only
+     * guards the merge, and an edit always reads the version from `GET /api/messages/:id/edit`.
      */
     val deletedBy: String? = null,
     val editedAt: String? = null,

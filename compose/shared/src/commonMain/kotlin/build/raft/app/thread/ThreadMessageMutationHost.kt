@@ -2,6 +2,8 @@ package build.raft.app.thread
 
 import build.raft.app.data.MESSAGE_HIDE_FOR_ME_ROUTE_READY
 import build.raft.app.data.MessageDeleteResult
+import build.raft.app.data.MessageEditResult
+import build.raft.app.data.MessageEditSourceResult
 import build.raft.app.data.MessageHideResult
 import build.raft.app.data.MessageMutationRefusal
 import build.raft.app.data.RaftMessageMutationApi
@@ -77,14 +79,17 @@ internal class ThreadMessageMutationHost(
 
     /**
      * Edit (design a/b): asks the server for the current text and version first
-     * (`GET /api/messages/:id/edit`, lists don't carry the version), then puts the text in the
-     * composer. Whatever the composer held comes back when the edit ends.
+     * (`GET /api/messages/:id/edit`; lists and realtime don't carry the version), showing the
+     * editing bar in its loading state meanwhile, then puts the text in the composer and saves
+     * against that version. The composer is not touched until the answer: if the edit can't start,
+     * the page is left as it was (an earlier open edit stays open) and a toast says why, with the
+     * trace ID when the request failed. Whatever the composer held comes back when the edit ends.
      */
     fun startEdit(message: RaftThreadMessageItem) {
         val previous = _editSession.value
-        if (previous?.messageId == message.id) return
+        // Same message, or a save still in flight (its answer decides what the composer holds).
+        if (previous?.messageId == message.id || previous?.saving == true) return
         val draftBefore = previous?.draftBeforeEdit ?: composer.currentText()
-        _composerNotice.value = null
         val session =
             ThreadMessageEditSession(
                 messageId = message.id,
@@ -95,9 +100,11 @@ internal class ThreadMessageMutationHost(
         _editSession.value = session
         scope.launch {
             val result = api.editSource(ServerId(serverId), message.id)
-            if (_editSession.value?.messageId != message.id) return@launch
+            // Cancelled, or another Edit tapped meanwhile: this answer is stale.
+            if (_editSession.value !== session) return@launch
             when (val start = threadMessageEditStart(result, session.windowMinutes)) {
                 is ThreadMessageEditStart.Begin -> {
+                    _composerNotice.value = null
                     _editSession.value =
                         session.copy(
                             loading = false,
@@ -107,9 +114,9 @@ internal class ThreadMessageMutationHost(
                     composer.replaceText(start.source.content, focus = true)
                 }
                 is ThreadMessageEditStart.Refuse -> {
-                    _editSession.value = null
-                    composer.replaceText(session.draftBeforeEdit, focus = false)
-                    val error = ((result as? build.raft.app.data.MessageEditSourceResult.Refused)?.refusal as? MessageMutationRefusal.Failed)?.error
+                    // An earlier edit that was open (not one still loading: its answer was dropped) stays open.
+                    _editSession.value = previous?.takeUnless { it.loading }
+                    val error = ((result as? MessageEditSourceResult.Refused)?.refusal as? MessageMutationRefusal.Failed)?.error
                     toast(ThreadMessageMutationToast.Edit(start.toast, error))
                 }
             }
@@ -153,7 +160,7 @@ internal class ThreadMessageMutationHost(
                 }
                 is ThreadMessageEditOutcome.KeepEditing -> {
                     if (stillOpen) _editSession.value = outcome.session
-                    val error = ((result as? build.raft.app.data.MessageEditResult.Refused)?.refusal as? MessageMutationRefusal.Failed)?.error
+                    val error = ((result as? MessageEditResult.Refused)?.refusal as? MessageMutationRefusal.Failed)?.error
                     outcome.toast?.let { toast(ThreadMessageMutationToast.Edit(it, error)) }
                 }
                 is ThreadMessageEditOutcome.HandOff -> {
@@ -220,7 +227,10 @@ internal class ThreadMessageMutationHost(
     fun requestDelete(message: RaftThreadMessageItem, canPost: Boolean) {
         val choices = threadMessageDeleteChoices(abilityFor(message, canPost))
         if (choices.isEmpty()) {
-            if (message.isViewerOwnHumanMessage()) toast(ThreadMessageMutationToast.DeleteExpired(message.mutationWindowMinutes()))
+            val until = message.mutableUntilEpochMillis()
+            if (message.isViewerOwnHumanMessage() && until != null && nowMillis() >= until) {
+                toast(ThreadMessageMutationToast.DeleteExpired(message.mutationWindowMinutes()))
+            }
             return
         }
         _deleteRequest.value =

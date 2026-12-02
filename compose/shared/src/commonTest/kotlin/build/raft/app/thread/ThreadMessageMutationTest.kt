@@ -35,7 +35,8 @@ class ThreadMessageMutationTest {
     private fun own(
         id: String = "m1",
         body: String = "hello",
-        bodyRevision: Long? = 1L,
+        // Shaped like a list row: the server sends mutableUntil but no bodyRevision.
+        bodyRevision: Long? = null,
         mutableUntil: String? = until,
     ) = RaftThreadMessageItem(
         id = id,
@@ -85,11 +86,10 @@ class ThreadMessageMutationTest {
     }
 
     @Test
-    fun v1CannotEditCardsAssistantSentMessagesForwardsOrUsedUpEdits() {
+    fun v0CannotEditCardsAssistantSentMessagesOrForwards() {
         assertFalse(ability(own().copy(delegatedBy = MessageDelegatedBy(id = "a", name = "Friday"))).edit)
-        assertFalse(ability(own().copy(metadata = mapOf("kind" to "action-card"))).edit)
-        assertFalse(ability(own(bodyRevision = 11L)).edit)
-        assertTrue(ability(own(bodyRevision = 10L)).edit)
+        // The server's authorize refuses cards for delete too (409 edit_unavailable).
+        assertEquals(ThreadMessageMutationAbility.None, ability(own().copy(metadata = mapOf("kind" to "action-card"))))
         assertFalse(ability(own().copy(messageType = "System")).delete)
         assertFalse(ability(own().copy(deletedAt = created)).delete)
         assertFalse(ability(own().copy(deliveryState = ThreadMessageDeliveryFailed)).delete)
@@ -226,6 +226,10 @@ class ThreadMessageMutationTest {
         assertEquals(
             ThreadMessageEditStart.Refuse(ThreadMessageEditToast.LimitReached),
             threadMessageEditStart(MessageEditSourceResult.Ready(MessageEditSource("hello", 11L)), 2),
+        )
+        assertEquals(
+            ThreadMessageEditStart.Refuse(ThreadMessageEditToast.LimitReached),
+            threadMessageEditStart(MessageEditSourceResult.Refused(MessageMutationRefusal.EditLimitReached), 2),
         )
         assertEquals(
             ThreadMessageEditStart.Refuse(ThreadMessageEditToast.Unavailable),
@@ -367,8 +371,24 @@ class ThreadMessageMutationTest {
         h.host.startEdit(own())
         advanceUntilIdle()
         assertNull(h.host.editSession.value)
-        assertEquals("half a reply", h.composer.text)
+        assertTrue(h.composer.replaced.isEmpty())
         assertEquals(listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.Edit(ThreadMessageEditToast.Unavailable)), h.toasts)
+    }
+
+    @Test
+    fun aFailedEditSourceKeepsTheOpenEditAndShowsTheTraceId() = runTest {
+        val h = Harness(this, createdMillis + 1_000)
+        h.host.startEdit(own())
+        advanceUntilIdle()
+        h.composer.text = "hello, half-edited"
+        val error = ScreenError(code = "message_mutation_failed_500", traceId = "a1b2c3d4")
+        h.api.source = MessageEditSourceResult.Refused(MessageMutationRefusal.Failed(error))
+        h.host.startEdit(own(id = "m2"))
+        advanceUntilIdle()
+        assertEquals("m1", h.host.editSession.value?.messageId)
+        assertEquals(1L, h.host.editSession.value?.expectedRevision)
+        assertEquals("hello, half-edited", h.composer.text)
+        assertEquals(listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.Edit(ThreadMessageEditToast.StartFailed, error)), h.toasts)
     }
 
     @Test

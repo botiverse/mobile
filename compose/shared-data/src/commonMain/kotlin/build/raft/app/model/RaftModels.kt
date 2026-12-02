@@ -904,7 +904,11 @@ data class Message(
     val deletedBy: String? = null,
     /** When the author last edited the text (wire `editedAt`, ISO); null when never edited. */
     val editedAt: String? = null,
-    /** The body version (wire `bodyRevision`), 1 for the text as sent; null when the server didn't say. */
+    /**
+     * The body version (wire `bodyRevision`), 1 for the text as sent; null when the server didn't say,
+     * which is the usual case: lists don't carry it, only a mutation's `message:updated` echo does.
+     * Used only to keep a late older frame from winning; an edit reads it from `GET .../edit`.
+     */
     val bodyRevision: Long? = null,
     /** The end of the author's edit / delete window by the server's clock (wire `mutableUntil`, ISO). */
     val mutableUntil: String? = null,

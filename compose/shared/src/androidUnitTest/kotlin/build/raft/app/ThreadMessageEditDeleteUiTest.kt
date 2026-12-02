@@ -36,11 +36,13 @@ import build.raft.app.thread.ThreadMessageEditCancelTag
 import build.raft.app.thread.ThreadMessageEditComposerPort
 import build.raft.app.thread.ThreadMessageEditConflictOverwriteTag
 import build.raft.app.thread.ThreadMessageEditConflictViewTag
+import build.raft.app.thread.ThreadMessageEditLoadingTag
 import build.raft.app.thread.ThreadMessageEditedMarker
 import build.raft.app.thread.ThreadMessageMutationHost
 import build.raft.app.thread.ThreadMessageMutationToast
 import build.raft.designsystem.theme.RaftAppearance
 import build.raft.designsystem.theme.RaftTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Rule
@@ -91,7 +93,7 @@ class ThreadMessageEditDeleteUiTest {
             timestampLabel = created,
             createdAtEpochMillis = createdMillis,
             body = "hello",
-            bodyRevision = 1L,
+            // A list row: the server sends mutableUntil but no bodyRevision.
             mutableUntil = "2026-12-02T08:02:00.000Z",
         )
 
@@ -100,8 +102,13 @@ class ThreadMessageEditDeleteUiTest {
         val editRevisions = mutableListOf<Long>()
         var deletes = 0
 
-        override suspend fun editSource(serverId: ServerId, messageId: String) =
-            MessageEditSourceResult.Ready(MessageEditSource("hello", 1L))
+        /** When set, `GET .../edit` waits for it (the bar's loading state). */
+        var sourceGate: CompletableDeferred<Unit>? = null
+
+        override suspend fun editSource(serverId: ServerId, messageId: String): MessageEditSourceResult {
+            sourceGate?.await()
+            return MessageEditSourceResult.Ready(MessageEditSource("hello", 1L, "2026-12-02T08:02:00.000Z"))
+        }
 
         override suspend fun edit(serverId: ServerId, messageId: String, content: String, expectedRevision: Long, requestId: String): MessageEditResult {
             editRevisions += expectedRevision
@@ -177,12 +184,16 @@ class ThreadMessageEditDeleteUiTest {
     }
 
     @Test
-    fun cancelOnTheBarGivesTheDraftBack() = runRobolectricComposeUiTest {
+    fun cancelWhileTheVersionLoadsGivesTheDraftBack() = runRobolectricComposeUiTest {
         val composer = Composer()
-        val mutationHost = host(FakeApi(), composer, mutableListOf(), mutableListOf())
+        val api = FakeApi().apply { sourceGate = CompletableDeferred() }
+        val mutationHost = host(api, composer, mutableListOf(), mutableListOf())
         mutationHost.startEdit(message)
         setContent { Host { ThreadMessageEditAccessory(mutationHost) } }
+        onNodeWithTag(ThreadMessageEditLoadingTag).assertIsDisplayed()
+        assertEquals("draft", composer.text)
         onNodeWithTag(ThreadMessageEditCancelTag).performClick()
+        api.sourceGate?.complete(Unit)
         waitForIdle()
         assertNull(mutationHost.editSession.value)
         assertEquals("draft", composer.text)

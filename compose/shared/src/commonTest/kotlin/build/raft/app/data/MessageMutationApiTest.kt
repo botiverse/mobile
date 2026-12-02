@@ -1,5 +1,6 @@
 package build.raft.app.data
 
+import build.raft.app.model.ThreadId
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -11,9 +12,11 @@ import kotlin.test.assertNull
 
 /**
  * #proj-mobile:#523: the edit & delete adapter against the server contract of botiverse/slock
- * #17863 (draft, head efbafc3d555b): `PATCH /api/messages/:id`, `DELETE /api/messages/:id`, the
- * `{code, error}` refusals, and `bodyRevision` sent as bigint text. The payloads below are copied
- * from that PR's route and tests.
+ * #17863 (draft, head d1e76fe3ead537b986f915f27cbbb53e2900f3b2, stacked on #17879 head
+ * 37eb7836232aea26d69596c54d0b70489f30f8db): `GET /api/messages/:id/edit`, `PATCH` and `DELETE
+ * /api/messages/:id`, the `{code, error}` refusals, and `bodyRevision` sent as bigint text. The
+ * payloads below follow `routes/messageMutations.ts`, `services/messageMutationService.ts` and
+ * `routes/messageMutations.api.test.ts` at that head.
  */
 class MessageMutationApiTest {
     @Test
@@ -88,22 +91,42 @@ class MessageMutationApiTest {
 
     @Test
     fun editSourceNeedsTheTextAndTheVersion() {
+        // beginMessageEdit: `{ content, bodyRevision: row.revision (text), mutableUntil }`.
         val ready =
             messageEditSourceResultOf(
                 200,
-                """{"messageId":"m1","content":"hello","bodyRevision":"4","editedAt":null,"mutableUntil":"2026-12-02T08:02:00.000Z"}""",
+                """{"content":"initial","bodyRevision":"1","mutableUntil":"2026-12-02T08:02:00.000Z"}""",
                 null,
             )
         assertEquals(
-            MessageEditSourceResult.Ready(MessageEditSource("hello", 4L, editedAt = null, mutableUntil = "2026-12-02T08:02:00.000Z")),
+            MessageEditSourceResult.Ready(MessageEditSource("initial", 1L, mutableUntil = "2026-12-02T08:02:00.000Z")),
             ready,
         )
-        val noVersion = messageEditSourceResultOf(200, """{"messageId":"m1","content":"hello"}""", null)
-        assertIs<MessageEditSourceResult.Refused>(noVersion)
+        val noVersion = messageEditSourceResultOf(200, """{"content":"initial","mutableUntil":"2026-12-02T08:02:00.000Z"}""", "t2")
+        val unreadable = assertIs<MessageMutationRefusal.Failed>(assertIs<MessageEditSourceResult.Refused>(noVersion).refusal)
+        assertEquals("t2", unreadable.error.traceId)
         assertEquals(
             MessageEditSourceResult.Refused(MessageMutationRefusal.EditUnavailable),
-            messageEditSourceResultOf(409, """{"code":"edit_unavailable","error":"x"}""", null),
+            messageEditSourceResultOf(409, """{"code":"edit_unavailable","error":"This message is unavailable for editing."}""", "t3"),
         )
+    }
+
+    @Test
+    fun aListRowCarriesTheWindowAndEditFieldsButNoVersion() {
+        // enrichWithSenderNames at #17863: editedAt / deletedBy / mutableUntil on every row, no bodyRevision.
+        val row =
+            parseSharedChannelMessages(
+                """
+                {"messages":[{"id":"m1","seq":7,"channelId":"c1","senderType":"user","senderId":"u1","senderName":"Ada",
+                  "messageType":"chat","content":"edited","createdAt":"2026-12-02T08:00:00.000Z",
+                  "editedAt":"2026-12-02T08:00:30.000Z","deletedBy":null,"mutableUntil":"2026-12-02T08:02:00.000Z"}]}
+                """.trimIndent(),
+                fallbackThreadId = ThreadId("c1"),
+            ).messages.single()
+        assertEquals("2026-12-02T08:00:30.000Z", row.editedAt)
+        assertEquals("2026-12-02T08:02:00.000Z", row.mutableUntil)
+        assertNull(row.deletedBy)
+        assertNull(row.bodyRevision)
     }
 
     @Test

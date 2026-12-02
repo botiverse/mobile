@@ -89,8 +89,10 @@ private val threadMessagesJson = Json {
     val deletedAt: String? = null,
     /**
      * Message edit & delete (slock #17863, `message_edit_delete_v0`): who deleted it (`author` /
-     * `owner`), when the author last edited it, its body version (bigint text or a number), and the
-     * end of the author's edit / delete window (`mutableUntil`, server clock). Absent on older servers.
+     * `owner`), when the author last edited it, and the end of the author's edit / delete window
+     * (`mutableUntil`, server clock) come on every list row (`enrichWithSenderNames`). `bodyRevision`
+     * (bigint text or a number) is NOT on list rows; it is read leniently only in case a row has it.
+     * An edit gets its version from `GET /api/messages/:id/edit`. Absent on older servers.
      */
     val deletedBy: String? = null,
     val editedAt: String? = null,

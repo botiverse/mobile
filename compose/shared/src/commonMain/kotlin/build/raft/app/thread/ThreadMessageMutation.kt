@@ -53,7 +53,7 @@ internal fun RaftThreadMessageItem.mutationWindowMinutes(): Int {
     return if (minutes > 0) minutes else ThreadMessageMutationDefaultWindowMinutes
 }
 
-/** A card message (RFC 082 message card or an action card): never edited here (server: `edit_unavailable` / 404). */
+/** A card message (RFC 082 message card or an action card): never edited or deleted here (server: 409 `edit_unavailable`). */
 internal fun RaftThreadMessageItem.isThreadCardMessage(): Boolean =
     metadata["kind"] == MESSAGE_CARD_KIND || isThreadActionCardMessage()
 
@@ -67,9 +67,11 @@ internal fun RaftThreadMessageItem.isViewerOwnHumanMessage(): Boolean =
  *
  * - Nothing on a local send, a system line, a deleted message, or a cut Activity stand-in.
  * - Edit: own human chat text, before `mutableUntil`, not an assistant-sent message (RFC 077) nor a
- *   card nor a forwarded bundle (v1 cannot edit those: `edit_unavailable`), and while the person can
- *   post here ([canPost]). A known `bodyRevision` above 10 means the edit limit is used up.
- * - Delete for everyone: own human message before `mutableUntil`; posting is not required.
+ *   card nor a forwarded bundle (v0 cannot edit those: `edit_unavailable`), and while the person can
+ *   post here ([canPost]). The edit limit and pilot encrypted servers are not visible here (lists
+ *   don't carry `bodyRevision`): `GET /api/messages/:id/edit` answers those when Edit is tapped.
+ * - Delete for everyone: own human chat message before `mutableUntil`, not a card (the server's
+ *   `authorize` refuses cards and non-chat rows for delete too); posting is not required.
  * - Delete just for me: every visible message once the server has the route ([hideForMeAvailable]).
  */
 internal fun threadMessageMutationAbility(
@@ -83,18 +85,15 @@ internal fun threadMessageMutationAbility(
     }
     val until = message.mutableUntilEpochMillis()
     val ownInWindow = message.isViewerOwnHumanMessage() && until != null && nowMillis < until
-    val editLimitReached = (message.bodyRevision ?: 1L) > MESSAGE_EDIT_MAX_EDITS
+    val ownChatInWindow = ownInWindow && message.messageType.equals("Chat", ignoreCase = true) && !message.isThreadCardMessage()
     val edit =
-        ownInWindow &&
+        ownChatInWindow &&
             canPost &&
-            message.messageType.equals("Chat", ignoreCase = true) &&
             message.delegatedBy == null &&
-            message.forwardBundle == null &&
-            !message.isThreadCardMessage() &&
-            !editLimitReached
+            message.forwardBundle == null
     return ThreadMessageMutationAbility(
         edit = edit,
-        deleteForEveryone = ownInWindow,
+        deleteForEveryone = ownChatInWindow,
         hideForMe = hideForMeAvailable,
     )
 }

@@ -52,6 +52,8 @@ import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftRadioGroup
 import build.raft.designsystem.components.RaftRadioRow
+import build.raft.designsystem.components.RaftSpinner
+import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.raftTouchTarget
 import build.raft.designsystem.text.RaftText
@@ -154,6 +156,7 @@ internal fun showThreadMessageMutationToast(bridge: BridgeModule, toast: ThreadM
 
 internal const val ThreadMessageEditBarTag = "message-edit-bar"
 internal const val ThreadMessageEditCancelTag = "message-edit-cancel"
+internal const val ThreadMessageEditLoadingTag = "message-edit-loading"
 internal const val ThreadMessageEditConflictViewTag = "message-edit-conflict-view"
 internal const val ThreadMessageEditConflictOverwriteTag = "message-edit-conflict-overwrite"
 internal const val ThreadMessageComposerNoticeTag = "message-edit-composer-notice"
@@ -186,7 +189,12 @@ internal fun ThreadMessageEditAccessory(host: ThreadMessageMutationHost, modifie
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RaftGlyphIcon(RaftGlyph.Pencil, size = 12.dp, color = colors.foreground)
+                if (current.loading) {
+                    // Fetching the current text and version (`GET /api/messages/:id/edit`).
+                    RaftSpinner(Modifier.testTag(ThreadMessageEditLoadingTag), size = RaftSpinnerSize.Xs)
+                } else {
+                    RaftGlyphIcon(RaftGlyph.Pencil, size = 12.dp, color = colors.foreground)
+                }
                 RaftText(
                     stringResource(Res.string.message_editing_label),
                     style = typography.caption.copy(fontWeight = FontWeight.SemiBold),
