@@ -5,9 +5,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -98,6 +100,7 @@ import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftSheet
+import build.raft.designsystem.components.RaftSheetSurface
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.text.RaftText
@@ -914,16 +917,11 @@ private fun ThreadFailedTurnListSheet(
     onSelectRow: (ThreadFailedTurnRow) -> Unit,
     onAction: (ThreadFailedTurnRow, FailedTurnActionKind) -> Unit,
     onViewLogs: (ThreadFailedTurnRow) -> Unit,
+    frame: FailedTurnSheetFrame = failedTurnSheetWindow(onDismiss),
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
-    RaftSheet(
-        onDismissRequest = onDismiss,
-        title = failedTurns.popoverTitle,
-        showClose = true,
-        closeLabel = stringResource(Res.string.common_close),
-        modifier = Modifier.testTag("agent-failed-turn-sheet"),
-    ) {
+    frame(failedTurns.popoverTitle, "agent-failed-turn-sheet", null, null) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -979,6 +977,7 @@ private fun ThreadFailedTurnDetailSheet(
     onDismiss: () -> Unit,
     onAction: (FailedTurnActionKind) -> Unit,
     onViewLogs: () -> Unit,
+    frame: FailedTurnSheetFrame = failedTurnSheetWindow(onDismiss),
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -993,13 +992,9 @@ private fun ThreadFailedTurnDetailSheet(
     val primaryAction = row.formatted.action
     val primaryActionLabel = row.formatted.actionLabel
 
-    RaftSheet(
-        onDismissRequest = onDismiss,
-        title = failedTurns.popoverTitle,
-        showClose = true,
-        closeLabel = stringResource(Res.string.common_close),
-        modifier = Modifier.testTag("agent-failed-turn-detail-sheet"),
-        rowActions =
+    frame(
+        failedTurns.popoverTitle,
+        "agent-failed-turn-detail-sheet",
             if (primaryAction != null && primaryActionLabel != null) {
                 {
                     RaftButton(
@@ -1023,7 +1018,6 @@ private fun ThreadFailedTurnDetailSheet(
             } else {
                 null
             },
-        actions =
             if (primaryAction == null || primaryActionLabel == null) {
                 {
                     RaftButton(
@@ -1122,6 +1116,80 @@ private fun ThreadFailedTurnDetailSheet(
             }
         }
     }
+}
+
+/** Draws a failed-turn sheet: its title, test tag, row or stacked actions, and body. */
+private typealias FailedTurnSheetFrame =
+    @Composable (
+        title: String,
+        tag: String,
+        rowActions: (@Composable RowScope.() -> Unit)?,
+        actions: (@Composable ColumnScope.() -> Unit)?,
+        content: @Composable ColumnScope.() -> Unit,
+    ) -> Unit
+
+/** The sheet as people see it: [RaftSheet] (raft-ui Drawer with its title, body and actions) over the scrim. */
+@Composable
+private fun failedTurnSheetWindow(onDismiss: () -> Unit): FailedTurnSheetFrame {
+    val closeLabel = stringResource(Res.string.common_close)
+    return { title, tag, rowActions, actions, content ->
+        RaftSheet(
+            onDismissRequest = onDismiss,
+            title = title,
+            showClose = true,
+            closeLabel = closeLabel,
+            modifier = Modifier.testTag(tag),
+            rowActions = rowActions,
+            actions = actions,
+            content = content,
+        )
+    }
+}
+
+/** The sheet's surface in place, with no window (screenshot fixtures). */
+@Composable
+private fun failedTurnSheetSurface(): FailedTurnSheetFrame {
+    val closeLabel = stringResource(Res.string.common_close)
+    return { title, tag, rowActions, actions, content ->
+        RaftSheetSurface(
+            title = title,
+            modifier = Modifier.testTag(tag),
+            onClose = {},
+            closeLabel = closeLabel,
+            rowActions = rowActions,
+            actions = actions,
+            content = content,
+        )
+    }
+}
+
+/** [ThreadFailedTurnDetailSheet]'s surface for screenshot fixtures. */
+@Composable
+internal fun ThreadFailedTurnDetailSheetSurfaceForFixture(
+    failedTurns: ThreadFailedTurnsUi,
+    row: ThreadFailedTurnRow,
+) {
+    ThreadFailedTurnDetailSheet(
+        failedTurns = failedTurns,
+        row = row,
+        onDismiss = {},
+        onAction = {},
+        onViewLogs = {},
+        frame = failedTurnSheetSurface(),
+    )
+}
+
+/** [ThreadFailedTurnListSheet]'s surface for screenshot fixtures. */
+@Composable
+internal fun ThreadFailedTurnListSheetSurfaceForFixture(failedTurns: ThreadFailedTurnsUi) {
+    ThreadFailedTurnListSheet(
+        failedTurns = failedTurns,
+        onDismiss = {},
+        onSelectRow = {},
+        onAction = { _, _ -> },
+        onViewLogs = {},
+        frame = failedTurnSheetSurface(),
+    )
 }
 
 @Composable
