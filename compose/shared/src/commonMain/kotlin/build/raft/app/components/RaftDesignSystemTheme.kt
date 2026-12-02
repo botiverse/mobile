@@ -128,6 +128,10 @@ internal fun raftAppDesignSystemStrings(): RaftStrings =
         dismiss = stringResource(Res.string.common_dismiss),
         copy = stringResource(Res.string.common_copy),
         moreActions = stringResource(Res.string.common_more_actions),
+        removeValue = stringResource(Res.string.common_remove_value),
+        clearFilter = stringResource(Res.string.common_clear_filter),
+        filterValues = stringResource(Res.string.common_filter_values),
+        listPair = stringResource(Res.string.common_list_pair),
     )
 
 /** Provides [raftAppDesignSystemStrings] as [LocalRaftStrings] to [content]. */

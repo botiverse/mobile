@@ -92,6 +92,10 @@
     <string name="common_copied">已複製</string>
     <string name="common_copy">複製</string>
     <string name="common_more_actions">更多操作</string>
+    <string name="common_remove_value">移除 %1$s</string>
+    <string name="common_clear_filter">清除 %1$s</string>
+    <string name="common_filter_values">%1$s：%2$s</string>
+    <string name="common_list_pair">%1$s、%2$s</string>
     <string name="common_play">播放</string>
     <string name="common_pause">暫停</string>
     <string name="common_show_password">顯示密碼</string>

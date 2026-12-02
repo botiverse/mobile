@@ -92,6 +92,10 @@
     <string name="common_copied">コピーしました</string>
     <string name="common_copy">コピー</string>
     <string name="common_more_actions">その他の操作</string>
+    <string name="common_remove_value">%1$s を削除</string>
+    <string name="common_clear_filter">%1$s をクリア</string>
+    <string name="common_filter_values">%1$s: %2$s</string>
+    <string name="common_list_pair">%1$s、%2$s</string>
     <string name="common_play">再生</string>
     <string name="common_pause">一時停止</string>
     <string name="common_show_password">パスワードを表示</string>

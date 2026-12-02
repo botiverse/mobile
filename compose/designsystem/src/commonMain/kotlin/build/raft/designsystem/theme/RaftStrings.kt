@@ -50,7 +50,44 @@ data class RaftStrings(
     val copy: String = "Copy",
     /** The ⋯ that holds the actions a side column has no room for ([build.raft.designsystem.components.RaftSideActionColumn]). */
     val moreActions: String = "More actions",
+    /**
+     * Names a tag's × in a filter of several values: "Remove %1$s", `%1$s` the value
+     * ([build.raft.designsystem.components.RaftTagFilter], raft-ui TagFilter `removeLabel`).
+     */
+    val removeValue: String = "Remove %1\$s",
+    /**
+     * Names the × that clears a whole filter: "Clear %1$s", `%1$s` the filter's name
+     * ([build.raft.designsystem.components.RaftTagFilter] `clearable`, raft-ui TagFilter `clearFilterLabel`).
+     */
+    val clearFilter: String = "Clear %1\$s",
+    /**
+     * A filter's name with the values it holds, its trigger's name and tooltip: "%1$s: %2$s",
+     * the filter's name, then the values joined by [listPair] ("Assignee: Kirby, Tenny").
+     */
+    val filterValues: String = "%1\$s: %2\$s",
+    /**
+     * Joins two items of a list, folded from the start for more: "%1$s, %2$s" ("Kirby, Tenny,
+     * Lagoon"); the ideographic comma "%1$s、%2$s" in Chinese and Japanese.
+     */
+    val listPair: String = "%1\$s, %2\$s",
 )
+
+/**
+ * [template] with each `%1$s`, `%2$s`, ... replaced by [args] in order (the positional form
+ * of the app's string resources, which pass a [RaftStrings] template through unformatted).
+ */
+internal fun raftFormatString(template: String, vararg args: String): String {
+    // One pass, so a value that itself holds `%2$s` stays as written.
+    return RaftStringPlaceholder.replace(template) { match ->
+        args.getOrNull(match.groupValues[1].toInt() - 1) ?: match.value
+    }
+}
+
+private val RaftStringPlaceholder = Regex("%(\\d+)\\\$s")
+
+/** [items] joined with [RaftStrings.listPair], from the start: "Kirby, Tenny, Lagoon". */
+internal fun RaftStrings.joinList(items: List<String>): String =
+    items.reduceOrNull { acc, item -> raftFormatString(listPair, acc, item) } ?: ""
 
 /** The enclosing [RaftStrings]; English outside any provider (so outside [RaftTheme] too). */
 val LocalRaftStrings = staticCompositionLocalOf { RaftStrings() }

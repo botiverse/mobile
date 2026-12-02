@@ -502,7 +502,7 @@ fun RaftPickerTriggerButton(
  * `Modifier.weight` label would get no width at all there, leaving an icon-only chip.
  */
 @Composable
-private fun RaftPickerTriggerContent(
+internal fun RaftPickerTriggerContent(
     gap: Dp,
     leading: (@Composable () -> Unit)?,
     label: @Composable () -> Unit,

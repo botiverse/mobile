@@ -92,6 +92,10 @@
     <string name="common_copied">복사됨</string>
     <string name="common_copy">복사</string>
     <string name="common_more_actions">더 보기</string>
+    <string name="common_remove_value">%1$s 제거</string>
+    <string name="common_clear_filter">%1$s 지우기</string>
+    <string name="common_filter_values">%1$s: %2$s</string>
+    <string name="common_list_pair">%1$s, %2$s</string>
     <string name="common_play">재생</string>
     <string name="common_pause">일시 중지</string>
     <string name="common_show_password">비밀번호 표시</string>
