@@ -3,12 +3,17 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.dictation.core.DICTATION_DEFAULT_SAMPLE_RATE_HZ
+import build.raft.dictation.core.DICTATION_PCM16_BYTES_PER_SAMPLE
+import build.raft.dictation.core.DictationAudioLevelMeter
+import build.raft.dictation.core.DictationAudioSource
+import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.dictationChunkByteSize
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.LineUnavailableException
 import javax.sound.sampled.TargetDataLine
-import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -86,9 +91,9 @@ class DesktopVoiceDictationAudioRecorder(
             TargetDataLineAdapter(line, format)
         },
     private val captureDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    override val sampleRateHz: Int = VOICE_DICTATION_DEFAULT_SAMPLE_RATE_HZ,
+    override val sampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ,
     private val stopJoinTimeoutMs: Long = DEFAULT_STOP_JOIN_TIMEOUT_MS,
-) : RaftVoiceDictationAudioRecorder {
+) : DictationAudioSource {
     private class ActiveCapture(
         val line: DesktopVoiceDictationPcmLine,
         val stopRequested: AtomicBoolean = AtomicBoolean(false),
@@ -101,9 +106,8 @@ class DesktopVoiceDictationAudioRecorder(
     private var activeCapture: ActiveCapture? = null
 
     override suspend fun start(
-        onPcmChunk: (ByteArray) -> Unit,
-        onAudioLevel: (Float) -> Unit,
-    ): VoiceDictationAudioStartResult {
+        onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
+    ): DictationAudioStartResult {
         stopCapture(discardTail = true)
 
         val format =
@@ -114,7 +118,7 @@ class DesktopVoiceDictationAudioRecorder(
                 true,
                 false,
             )
-        val chunkBytes = voiceDictationChunkByteSize(sampleRateHz = sampleRateHz)
+        val chunkBytes = dictationChunkByteSize(sampleRateHz = sampleRateHz)
         val bufferBytes = chunkBytes * 4
 
         val line =
@@ -132,13 +136,13 @@ class DesktopVoiceDictationAudioRecorder(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: SecurityException) {
-                return VoiceDictationAudioStartResult.PermissionDenied
+                return DictationAudioStartResult.PermissionDenied
             } catch (_: LineUnavailableException) {
-                return VoiceDictationAudioStartResult.DeviceUnavailable
+                return DictationAudioStartResult.DeviceUnavailable
             } catch (_: IllegalArgumentException) {
-                return VoiceDictationAudioStartResult.DeviceUnavailable
+                return DictationAudioStartResult.DeviceUnavailable
             } catch (error: Throwable) {
-                return VoiceDictationAudioStartResult.Failed(error.message)
+                return DictationAudioStartResult.Failed(error.message)
             }
 
         val capture = ActiveCapture(line = line)
@@ -146,7 +150,7 @@ class DesktopVoiceDictationAudioRecorder(
             captureScope.launch(start = CoroutineStart.LAZY) {
                 val chunkBuffer = ByteArray(chunkBytes)
                 var filled = 0
-                val audioLevelMeter = VoiceDictationAudioLevelMeter()
+                val audioLevelMeter = DictationAudioLevelMeter()
                 try {
                     while (isActive && !capture.stopRequested.get()) {
                         val read =
@@ -162,16 +166,14 @@ class DesktopVoiceDictationAudioRecorder(
                             filled = 0
                             if (capture.discardTail.get()) break
                             val visualLevel = audioLevelMeter.processPcm16Le(emit)
-                            onAudioLevel(visualLevel)
-                            onPcmChunk(emit)
+                            onChunk(emit, visualLevel)
                         }
                     }
-                    val remainingEven = filled - (filled % VOICE_DICTATION_PCM16_BYTES_PER_SAMPLE)
+                    val remainingEven = filled - (filled % DICTATION_PCM16_BYTES_PER_SAMPLE)
                     if (remainingEven > 0 && !capture.discardTail.get()) {
                         val tail = chunkBuffer.copyOf(remainingEven)
                         val visualLevel = audioLevelMeter.processPcm16Le(tail)
-                        onAudioLevel(visualLevel)
-                        onPcmChunk(tail)
+                        onChunk(tail, visualLevel)
                     }
                 } finally {
                     line.stopAndClose()
@@ -189,7 +191,7 @@ class DesktopVoiceDictationAudioRecorder(
         }
         job.start()
 
-        return VoiceDictationAudioStartResult.Started
+        return DictationAudioStartResult.Started
     }
 
     override suspend fun stop() {
@@ -229,23 +231,16 @@ class DesktopVoiceDictationAudioRecorder(
     companion object {
         private const val DEFAULT_STOP_JOIN_TIMEOUT_MS = 500L
         private const val STOP_FALLBACK_JOIN_TIMEOUT_MS = 250L
-
-        @Volatile
-        private var installed = false
-
-        fun install() {
-            synchronized(this) {
-                if (installed) return
-                installed = true
-            }
-            RaftVoiceDictationAudioRecorderRegistry.register(DesktopVoiceDictationAudioRecorder())
-        }
     }
 }
 
-/** Public startup hook for `:desktopApp` (avoids requiring `@RaftCoreInternalApi` in desktop `Main`). */
+/** Public platform ports factory for `:desktopApp` (avoids requiring `@RaftCoreInternalApi` in desktop `Main`). */
 object RaftDesktopVoiceDictationRecorderHost {
-    fun install() {
-        DesktopVoiceDictationAudioRecorder.install()
+    fun createPlatformPorts(): VoiceDictationPlatformPorts {
+        val recorder = DesktopVoiceDictationAudioRecorder()
+        return VoiceDictationPlatformPorts(
+            audioSourceProvider = { recorder },
+            opusEncoderFactoryProvider = { null },
+        )
     }
 }

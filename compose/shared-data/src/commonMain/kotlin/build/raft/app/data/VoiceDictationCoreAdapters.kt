@@ -414,6 +414,58 @@ internal class RaftDictationOpusEncoderFactory(
     }
 }
 
+/** Adapts a direct `:dictation-core` [DictationAudioSource] for the frozen one-release legacy controller rollback. */
+internal class LegacyDictationAudioRecorderAdapter(
+    private val audioSource: DictationAudioSource,
+) : RaftVoiceDictationAudioRecorder {
+    override val sampleRateHz: Int
+        get() = audioSource.sampleRateHz
+
+    override fun hasRecordAudioPermission(): Boolean = audioSource.hasPermission()
+
+    override suspend fun start(
+        onPcmChunk: (ByteArray) -> Unit,
+        onAudioLevel: (Float) -> Unit,
+    ): VoiceDictationAudioStartResult =
+        when (
+            val result =
+                audioSource.start { pcm16, level ->
+                    if (level != null) onAudioLevel(level)
+                    if (pcm16.isNotEmpty()) onPcmChunk(pcm16)
+                }
+        ) {
+            DictationAudioStartResult.Started -> VoiceDictationAudioStartResult.Started
+            DictationAudioStartResult.PermissionDenied -> VoiceDictationAudioStartResult.PermissionDenied
+            DictationAudioStartResult.DeviceUnavailable -> VoiceDictationAudioStartResult.DeviceUnavailable
+            is DictationAudioStartResult.Failed -> VoiceDictationAudioStartResult.Failed(result.reason)
+        }
+
+    override suspend fun stop() {
+        audioSource.stop()
+    }
+}
+
+/** Adapts a direct `:dictation-core` [DictationOpusEncoderFactory] for the frozen one-release legacy controller rollback. */
+internal class LegacyDictationOpusEncoderFactoryAdapter(
+    private val factory: DictationOpusEncoderFactory,
+) : VoiceDictationAudioEncoderFactory {
+    override fun createOpusEncoder(inputSampleRateHz: Int): VoiceDictationAudioEncoder? {
+        val encoder = factory.createOpusEncoder(inputSampleRateHz) ?: return null
+        return object : VoiceDictationAudioEncoder {
+            override val codec: VoiceDictationAudioCodec
+                get() = encoder.codec
+            override val wireSampleRateHz: Int
+                get() = encoder.wireSampleRateHz
+
+            override fun encode(pcm16LeMono: ByteArray): List<ByteArray> = encoder.encode(pcm16LeMono)
+
+            override fun flush(): List<ByteArray> = encoder.flush()
+
+            override fun release() = encoder.release()
+        }
+    }
+}
+
 internal fun createRaftDictationLogger(
     onDiagnosticLog: (tag: String, message: String) -> Unit,
 ): DictationLogger =

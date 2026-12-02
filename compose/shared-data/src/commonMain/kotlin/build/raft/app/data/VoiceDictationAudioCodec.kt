@@ -21,14 +21,14 @@ import build.raft.dictation.core.parseDictationHealthCodecs
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
-import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 
 // Compressed dictation upload (`#wg-live:#39`, holt-live contract `botiverse/raft-deck`
 // `apps/holt-live/docs/client.md` §2.1). Core framing, packet checks, `/health` parsing and the host
-// capability cache live in :dictation-core; this file keeps the old names, the platform encoder
-// registry (removed in PR3), and the Ktor `/health` probe.
+// capability cache live in :dictation-core; platform encoders implement DictationOpusEncoderFactory
+// directly and are injected via VoiceDictationPlatformPorts. This file keeps the legacy aliases
+// (for LegacyVoiceDictationV2Controller / existing tests) and the Ktor `/health` probe.
 
 /** Audio payload codec announced in the v2 `start` frame (`codec`). */
 @RaftCoreInternalApi
@@ -112,23 +112,6 @@ interface VoiceDictationAudioEncoder {
 @RaftCoreInternalApi
 fun interface VoiceDictationAudioEncoderFactory {
     fun createOpusEncoder(inputSampleRateHz: Int): VoiceDictationAudioEncoder?
-}
-
-/** Process-wide platform Opus encoder factory slot (Android registers `MediaCodec` at app launch). */
-@RaftCoreInternalApi
-object RaftVoiceDictationAudioEncoderRegistry {
-    @Volatile
-    private var current: VoiceDictationAudioEncoderFactory? = null
-
-    fun register(factory: VoiceDictationAudioEncoderFactory) {
-        current = factory
-    }
-
-    fun unregister() {
-        current = null
-    }
-
-    fun currentOrNull(): VoiceDictationAudioEncoderFactory? = current
 }
 
 /** Fetches a stream host's `GET /health` body (`null` on any failure). */

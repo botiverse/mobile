@@ -38,8 +38,7 @@ internal class LegacyVoiceDictationV2Controller(
     private val permitApi: VoiceDictationV2PermitApi,
     private val streamConnector: VoiceDictationV2StreamConnector,
     private val scope: CoroutineScope,
-    private val audioRecorderProvider: () -> RaftVoiceDictationAudioRecorder? =
-        RaftVoiceDictationAudioRecorderRegistry::currentOrNull,
+    private val audioRecorderProvider: () -> RaftVoiceDictationAudioRecorder? = { null },
     private val stopDrainTimeoutMs: Long? = null,
     private val submitFinalWaitMs: Long = VOICE_DICTATION_DEFAULT_SUBMIT_FINAL_WAIT_MS,
     private val stopPostRollMs: Long? = null,
@@ -58,8 +57,7 @@ internal class LegacyVoiceDictationV2Controller(
     },
     private val connectTimeoutMsOverride: Long? = null,
     private val fallbackAfterMsOverride: Long? = null,
-    private val audioEncoderFactoryProvider: () -> VoiceDictationAudioEncoderFactory? =
-        RaftVoiceDictationAudioEncoderRegistry::currentOrNull,
+    private val audioEncoderFactoryProvider: () -> VoiceDictationAudioEncoderFactory? = { null },
     /** Reads a stream host's `GET /health`; `null` means no probe, so Opus is never used. */
     private val codecCapabilityProbe: VoiceDictationCodecCapabilityProbe? = null,
     private val opusCapabilityCache: VoiceDictationOpusCapabilityCache = VoiceDictationOpusCapabilityCache.Process,

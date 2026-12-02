@@ -61,13 +61,16 @@ import build.raft.app.components.RaftSlotIcon
 import build.raft.app.currentRaftEffectiveDateTimeContext
 import build.raft.app.data.KtorVoiceDictationCodecCapabilityProbe
 import build.raft.app.data.KtorVoiceDictationHttpUploader
+import build.raft.app.data.LocalVoiceDictationPlatformPorts
 import build.raft.app.data.RaftClientTraceEvents
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.RaftTelemetryPrivacy
 import build.raft.app.data.RaftVoiceDictationAudioRecorder
-import build.raft.app.data.RaftVoiceDictationAudioRecorderRegistry
 import build.raft.app.data.RaftVoiceDictationV2PermitApi
+import build.raft.app.data.defaultVoiceDictationPlatformPorts
+import build.raft.dictation.core.DictationAudioSource
+import build.raft.dictation.core.DictationOpusEncoderFactory
 import build.raft.app.data.RaftVoiceFeedbackNetworkApi
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.StoredAuthSession
@@ -413,14 +416,15 @@ internal fun rememberComposerVoiceDictationHost(
     surfaceEditable: Boolean = true,
     prefetchIfUnresolved: Boolean = false,
     streamConnector: VoiceDictationV2StreamConnector = SharedVoiceDictationStreamConnector,
-    audioRecorderProvider: () -> RaftVoiceDictationAudioRecorder? =
-        RaftVoiceDictationAudioRecorderRegistry::currentOrNull,
+    audioRecorderProvider: (() -> RaftVoiceDictationAudioRecorder?)? = null,
     feedbackApi: VoiceFeedbackApi? = null,
     collectContactHints: () -> List<String>? = { null },
     onSessionTelemetry: ((serverId: String, summary: VoiceDictationSessionSummary) -> Unit)? = null,
     feedbackThrottle: VoiceDictationFeedbackThrottle? = null,
     codecCapabilityProbe: VoiceDictationCodecCapabilityProbe? = SharedVoiceDictationCodecCapabilityProbe,
     httpUploader: VoiceDictationHttpUploader? = SharedVoiceDictationHttpUploader,
+    audioSourceProvider: (() -> DictationAudioSource?)? = null,
+    opusEncoderFactoryProvider: (() -> DictationOpusEncoderFactory?)? = null,
 ): ThreadVoiceDictationHost {
     val flagRevision by key(serverFeatureFlags) { serverFeatureFlags.snapshotRevision.collectAsState() }
     val effectiveServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
@@ -454,7 +458,17 @@ internal fun rememberComposerVoiceDictationHost(
         remember(serverFeatureFlags, serverIdObj, flagRevision) {
             serverFeatureFlags.isVoiceFeedbackSampleEnabled(serverIdObj)
         }
-    val recorderAvailable = audioRecorderProvider() != null
+    val platformPorts = LocalVoiceDictationPlatformPorts.current ?: remember { defaultVoiceDictationPlatformPorts() }
+    val resolvedAudioSourceProvider: (() -> DictationAudioSource?)? =
+        audioSourceProvider ?: if (audioRecorderProvider == null) platformPorts.audioSourceProvider else null
+    val resolvedOpusEncoderFactoryProvider: (() -> DictationOpusEncoderFactory?) =
+        opusEncoderFactoryProvider ?: platformPorts.opusEncoderFactoryProvider
+    val recorderAvailable =
+        if (resolvedAudioSourceProvider != null) {
+            resolvedAudioSourceProvider() != null
+        } else {
+            audioRecorderProvider?.invoke() != null
+        }
     val effectiveChannelId = channelId?.trim()?.takeIf { it.isNotEmpty() }
     val effectiveThreadId = threadId?.trim()?.takeIf { it.isNotEmpty() }
     val localeTag = rememberRaftUiLocaleTag()
@@ -483,6 +497,8 @@ internal fun rememberComposerVoiceDictationHost(
             streamConnector,
             dictationScope,
             audioRecorderProvider,
+            resolvedAudioSourceProvider,
+            resolvedOpusEncoderFactoryProvider,
             feedbackApi,
             resolvedFeedbackThrottle,
             codecCapabilityProbe,
@@ -493,7 +509,7 @@ internal fun rememberComposerVoiceDictationHost(
                 permitApi = permitApi,
                 streamConnector = streamConnector,
                 scope = dictationScope,
-                audioRecorderProvider = audioRecorderProvider,
+                audioRecorderProvider = audioRecorderProvider ?: { null },
                 onOutcomeReport =
                     feedbackApi?.let { api ->
                         { report ->
@@ -514,6 +530,8 @@ internal fun rememberComposerVoiceDictationHost(
                 codecCapabilityProbe = codecCapabilityProbe,
                 httpUploader = httpUploader,
                 useLegacyController = useLegacyDictationController,
+                audioSourceProvider = resolvedAudioSourceProvider,
+                opusEncoderFactoryProvider = resolvedOpusEncoderFactoryProvider,
             )
         }
     val lowQuotaDismissState = remember(controller) { ThreadVoiceDictationLowQuotaDismissState() }
@@ -590,10 +608,11 @@ internal fun rememberComposerVoiceDictationHost(
     viewerIsGuest: Boolean = currentSession.threadViewerIsGuest(serverId),
     surfaceEditable: Boolean = true,
     prefetchIfUnresolved: Boolean = false,
-    audioRecorderProvider: () -> RaftVoiceDictationAudioRecorder? =
-        RaftVoiceDictationAudioRecorderRegistry::currentOrNull,
+    audioRecorderProvider: (() -> RaftVoiceDictationAudioRecorder?)? = null,
     onSessionTelemetry: ((serverId: String, summary: VoiceDictationSessionSummary) -> Unit)? =
         RaftClientTraceEvents::emitVoiceDictationSession,
+    audioSourceProvider: (() -> DictationAudioSource?)? = null,
+    opusEncoderFactoryProvider: (() -> DictationOpusEncoderFactory?)? = null,
 ): ThreadVoiceDictationHost {
     val networkClient = remember(sharedStores, storeScope) { sharedStores.networkClient(storeScope) }
     val permitApi = remember(networkClient) { RaftVoiceDictationV2PermitApi(networkClient) }
@@ -626,6 +645,8 @@ internal fun rememberComposerVoiceDictationHost(
         feedbackApi = feedbackApi,
         collectContactHints = collectContactHints,
         onSessionTelemetry = onSessionTelemetry,
+        audioSourceProvider = audioSourceProvider,
+        opusEncoderFactoryProvider = opusEncoderFactoryProvider,
     )
 }
 
@@ -644,8 +665,9 @@ internal fun rememberThreadVoiceDictationHost(
     headerProjectionServerId: ServerId?,
     renderedThread: RaftThreadScreenPayload,
     viewerIsGuest: Boolean,
-    audioRecorderProvider: () -> RaftVoiceDictationAudioRecorder? =
-        RaftVoiceDictationAudioRecorderRegistry::currentOrNull,
+    audioRecorderProvider: (() -> RaftVoiceDictationAudioRecorder?)? = null,
+    audioSourceProvider: (() -> DictationAudioSource?)? = null,
+    opusEncoderFactoryProvider: (() -> DictationOpusEncoderFactory?)? = null,
 ): ThreadVoiceDictationHost {
     val effectiveServerId = headerProjectionServerId?.value ?: currentServerId
     val effectiveChannelId =
@@ -666,6 +688,8 @@ internal fun rememberThreadVoiceDictationHost(
         surfaceEditable = !renderedThread.channelArchived,
         prefetchIfUnresolved = false,
         audioRecorderProvider = audioRecorderProvider,
+        audioSourceProvider = audioSourceProvider,
+        opusEncoderFactoryProvider = opusEncoderFactoryProvider,
     )
 }
 

@@ -1,5 +1,3 @@
-@file:OptIn(RaftCoreInternalApi::class)
-
 package build.raft.app
 
 import android.Manifest
@@ -12,14 +10,13 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import androidx.core.content.ContextCompat
 import build.raft.app.core.data.diagnostics.RaftAppLog
-import build.raft.app.data.RaftVoiceDictationAudioRecorder
-import build.raft.app.data.RaftVoiceDictationAudioEncoderRegistry
-import build.raft.app.data.RaftVoiceDictationAudioRecorderRegistry
-import build.raft.app.data.VOICE_DICTATION_DEFAULT_SAMPLE_RATE_HZ
-import build.raft.app.data.VOICE_DICTATION_PCM16_BYTES_PER_SAMPLE
-import build.raft.app.data.VoiceDictationAudioLevelMeter
-import build.raft.app.data.VoiceDictationAudioStartResult
-import build.raft.app.data.voiceDictationChunkByteSize
+import build.raft.app.data.VoiceDictationPlatformPorts
+import build.raft.dictation.core.DICTATION_DEFAULT_SAMPLE_RATE_HZ
+import build.raft.dictation.core.DICTATION_PCM16_BYTES_PER_SAMPLE
+import build.raft.dictation.core.DictationAudioLevelMeter
+import build.raft.dictation.core.DictationAudioSource
+import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.dictationChunkByteSize
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -135,17 +132,17 @@ private object DefaultAndroidVoiceDictationPcmSourceFactory : AndroidVoiceDictat
 
 /**
  * Native Android PCM16 16 kHz mono microphone recorder for thin-client v2 composer voice dictation
- * (`#wg-mobile-sync:#334`), registered into [RaftVoiceDictationAudioRecorderRegistry] at app launch.
+ * (`#wg-mobile-sync:#334`), wired directly into `:dictation-core` via [VoiceDictationPlatformPorts].
  */
 class AndroidVoiceDictationAudioRecorder internal constructor(
     private val permissionRequester: AndroidVoiceDictationPermissionRequester,
     private val sourceFactory: AndroidVoiceDictationPcmSourceFactory = DefaultAndroidVoiceDictationPcmSourceFactory,
     private val captureDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    override val sampleRateHz: Int = VOICE_DICTATION_DEFAULT_SAMPLE_RATE_HZ,
+    override val sampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ,
     private val logWarning: (String) -> Unit = { message -> RaftAppLog.w(LOG_TAG, message) },
     private val stopJoinTimeoutMs: Long = DEFAULT_STOP_JOIN_TIMEOUT_MS,
     private val hasRecordAudioPermissionProvider: () -> Boolean = { false },
-) : RaftVoiceDictationAudioRecorder {
+) : DictationAudioSource {
 
     constructor(appContext: Context) : this(
         permissionRequester = AndroidVoiceDictationPermissionRequester {
@@ -172,13 +169,12 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
     private val captureScope = CoroutineScope(SupervisorJob() + captureDispatcher)
     private var activeCapture: ActiveCapture? = null
 
-    override fun hasRecordAudioPermission(): Boolean =
+    override fun hasPermission(): Boolean =
         runCatching { hasRecordAudioPermissionProvider() }.getOrDefault(false)
 
     override suspend fun start(
-        onPcmChunk: (ByteArray) -> Unit,
-        onAudioLevel: (Float) -> Unit,
-    ): VoiceDictationAudioStartResult {
+        onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
+    ): DictationAudioStartResult {
         stopCapture(discardTail = true)
 
         val permissionOutcome =
@@ -188,16 +184,16 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
                 throw cancelled
             } catch (error: Throwable) {
                 logWarning("dictation_permission_error error=${error.javaClass.simpleName}")
-                return VoiceDictationAudioStartResult.Failed(error.message)
+                return DictationAudioStartResult.Failed(error.message)
             }
 
         when (permissionOutcome) {
             AndroidRecordAudioPermissionOutcome.Granted -> Unit
-            AndroidRecordAudioPermissionOutcome.Denied -> return VoiceDictationAudioStartResult.PermissionDenied
-            AndroidRecordAudioPermissionOutcome.NoForegroundActivity -> return VoiceDictationAudioStartResult.DeviceUnavailable
+            AndroidRecordAudioPermissionOutcome.Denied -> return DictationAudioStartResult.PermissionDenied
+            AndroidRecordAudioPermissionOutcome.NoForegroundActivity -> return DictationAudioStartResult.DeviceUnavailable
         }
 
-        val chunkBytes = voiceDictationChunkByteSize(sampleRateHz = sampleRateHz)
+        val chunkBytes = dictationChunkByteSize(sampleRateHz = sampleRateHz)
         val source =
             try {
                 withContext(captureDispatcher) {
@@ -218,14 +214,14 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: SecurityException) {
-                return VoiceDictationAudioStartResult.PermissionDenied
+                return DictationAudioStartResult.PermissionDenied
             } catch (error: Throwable) {
                 logWarning("dictation_audio_start_failed error=${error.javaClass.simpleName}")
-                return VoiceDictationAudioStartResult.Failed(error.message)
+                return DictationAudioStartResult.Failed(error.message)
             }
 
         if (source == null) {
-            return VoiceDictationAudioStartResult.DeviceUnavailable
+            return DictationAudioStartResult.DeviceUnavailable
         }
 
         val capture = ActiveCapture(source = source)
@@ -233,7 +229,7 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
             captureScope.launch(start = CoroutineStart.LAZY) {
                 val chunkBuffer = ByteArray(chunkBytes)
                 var filled = 0
-                val audioLevelMeter = VoiceDictationAudioLevelMeter()
+                val audioLevelMeter = DictationAudioLevelMeter()
                 try {
                     while (isActive && !capture.stopRequested.get()) {
                         val read =
@@ -249,16 +245,14 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
                             filled = 0
                             if (capture.discardTail.get()) break
                             val visualLevel = audioLevelMeter.processPcm16Le(emit)
-                            onAudioLevel(visualLevel)
-                            onPcmChunk(emit)
+                            onChunk(emit, visualLevel)
                         }
                     }
-                    val remainingEven = filled - (filled % VOICE_DICTATION_PCM16_BYTES_PER_SAMPLE)
+                    val remainingEven = filled - (filled % DICTATION_PCM16_BYTES_PER_SAMPLE)
                     if (remainingEven > 0 && !capture.discardTail.get()) {
                         val tail = chunkBuffer.copyOf(remainingEven)
                         val visualLevel = audioLevelMeter.processPcm16Le(tail)
-                        onAudioLevel(visualLevel)
-                        onPcmChunk(tail)
+                        onChunk(tail, visualLevel)
                     }
                 } finally {
                     source.stopAndRelease()
@@ -276,7 +270,7 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
         }
         job.start()
 
-        return VoiceDictationAudioStartResult.Started
+        return DictationAudioStartResult.Started
     }
 
     override suspend fun stop() {
@@ -318,21 +312,15 @@ class AndroidVoiceDictationAudioRecorder internal constructor(
         private const val DEFAULT_STOP_JOIN_TIMEOUT_MS = 500L
         private const val STOP_FALLBACK_JOIN_TIMEOUT_MS = 250L
 
-        @Volatile
-        private var installed = false
-
-        fun install(application: Application) {
-            synchronized(this) {
-                if (installed) return
-                installed = true
-            }
+        fun createPlatformPorts(application: Application): VoiceDictationPlatformPorts {
             AndroidRecordAudioPermissionBridge.install(application)
-            RaftVoiceDictationAudioRecorderRegistry.register(
-                AndroidVoiceDictationAudioRecorder(application.applicationContext),
-            )
+            val recorder = AndroidVoiceDictationAudioRecorder(application.applicationContext)
             // Opus upload encoder (#wg-live:#39); used only when the permit's clientPolicy allows Opus.
-            RaftVoiceDictationAudioEncoderRegistry.register(
-                AndroidMediaCodecOpusEncoderFactory(logWarning = { message -> RaftAppLog.w(LOG_TAG, message) }),
+            val opusEncoderFactory =
+                AndroidMediaCodecOpusEncoderFactory(logWarning = { message -> RaftAppLog.w(LOG_TAG, message) })
+            return VoiceDictationPlatformPorts(
+                audioSourceProvider = { recorder },
+                opusEncoderFactoryProvider = { opusEncoderFactory },
             )
         }
     }

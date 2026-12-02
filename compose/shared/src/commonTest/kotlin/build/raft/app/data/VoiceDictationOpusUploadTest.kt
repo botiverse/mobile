@@ -1,9 +1,13 @@
 package build.raft.app.data
 
 import build.raft.app.data.generated.VoiceDictationClientPolicyDto
+import build.raft.dictation.core.DictationAudioCodec
+import build.raft.dictation.core.DictationAudioSource
+import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.DictationOpusEncoder
+import build.raft.dictation.core.DictationOpusEncoderFactory
 import build.raft.realtime.socket.RaftWebSocketFrame
 import build.raft.realtime.socket.RaftWebSocketSession
-import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -30,11 +34,6 @@ class VoiceDictationOpusUploadTest {
     private val streamUrl = "wss://live-dev.holt.botiverse.build/v1/stream"
     private val healthOpus = """{"service":"holt-live","ok":true,"codecs":["pcm16","opus"]}"""
     private val healthPcmOnly = """{"service":"holt-live","ok":true,"dictation":[1,2]}"""
-
-    @AfterTest
-    fun tearDown() {
-        RaftVoiceDictationAudioEncoderRegistry.unregister()
-    }
 
     // ---------------------------------------------------------------------------------------------
     // Pure contract helpers
@@ -355,6 +354,84 @@ class VoiceDictationOpusUploadTest {
         brokenEncoder.sockets.single().push("""{"deck":"done"}""")
         runCurrent()
         assertEquals(VoiceDictationCodecFallbackReason.EncoderUnavailable, brokenEncoder.summaries.single().codecFallback)
+    }
+
+    @Test
+    fun directCoreAudioSourceAndOpusEncoderFactoryWorkForNewEngineAndLegacyRollback() = runTest {
+        for (useLegacy in listOf(false, true)) {
+            val socket = Socket()
+            val permitApi = GatedPermitApi(streamUrl, opusAllowed = true)
+            var onChunkCallback: ((ByteArray, Float?) -> Unit)? = null
+            val directAudioSource =
+                object : DictationAudioSource {
+                    override suspend fun start(onChunk: (pcm16: ByteArray, level: Float?) -> Unit): DictationAudioStartResult {
+                        onChunkCallback = onChunk
+                        return DictationAudioStartResult.Started
+                    }
+
+                    override suspend fun stop() {
+                        onChunkCallback = null
+                    }
+                }
+            var encoderReleased = false
+            val directEncoderFactory =
+                DictationOpusEncoderFactory { rate ->
+                    object : DictationOpusEncoder {
+                        override val codec: DictationAudioCodec = DictationAudioCodec.Opus
+                        override val wireSampleRateHz: Int = rate
+
+                        override fun encode(pcm16LeMono: ByteArray): List<ByteArray> =
+                            listOf(byteArrayOf(FakeEncoder.PACKET_MARK, pcm16LeMono.first()))
+
+                        override fun flush(): List<ByteArray> =
+                            listOf(byteArrayOf(FakeEncoder.PACKET_MARK, FakeEncoder.FLUSH_MARK))
+
+                        override fun release() {
+                            encoderReleased = true
+                        }
+                    }
+                }
+            val controller =
+                VoiceDictationV2Controller(
+                    permitApi = permitApi,
+                    streamConnector = VoiceDictationV2StreamClient { _, _ -> socket },
+                    scope = backgroundScope,
+                    stopPostRollMs = 0L,
+                    minRecordingMs = 0L,
+                    codecCapabilityProbe = RecordingProbe(healthOpus),
+                    opusCapabilityCache = VoiceDictationOpusCapabilityCache(nowMillis = { 0L }),
+                    encoderDispatcher = null,
+                    useLegacyController = useLegacy,
+                    audioSourceProvider = { directAudioSource },
+                    opusEncoderFactoryProvider = { directEncoderFactory },
+                )
+
+            controller.start(
+                serverId = "srv-direct-$useLegacy",
+                onComposerUpdate = {},
+            )
+            runCurrent()
+            permitApi.release()
+            runCurrent()
+
+            assertEquals(1, socket.sentText.size, "useLegacy=$useLegacy")
+            assertTrue(socket.sentText.single().contains("\"codec\":\"opus\""), "useLegacy=$useLegacy")
+
+            socket.push("""{"deck":"ready"}""")
+            runCurrent()
+
+            onChunkCallback?.invoke(ByteArray(3_200) { 0x11 }, 0.5f)
+            runCurrent()
+            assertEquals(1, socket.sentBinary.size, "useLegacy=$useLegacy")
+            assertContentEquals(byteArrayOf(FakeEncoder.PACKET_MARK, 0x11), socket.sentBinary.single())
+
+            controller.stop(VoiceDictationStopReason.Button)
+            runCurrent()
+            socket.push("""{"deck":"done"}""")
+            runCurrent()
+
+            assertTrue(encoderReleased, "useLegacy=$useLegacy")
+        }
     }
 
     // ---------------------------------------------------------------------------------------------

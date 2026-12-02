@@ -3,6 +3,8 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.dictation.core.DictationAudioSource
+import build.raft.dictation.core.DictationAudioStartResult
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -38,51 +40,75 @@ interface RaftIosVoiceDictationNativeRecorder {
 }
 
 /**
- * Installs the Swift iOS voice dictation recorder into [RaftVoiceDictationAudioRecorderRegistry]
+ * Binds the Swift iOS voice dictation recorder as a direct `:dictation-core` [DictationAudioSource]
  * during app launch (`iOSApp.init`).
  */
 object RaftIosVoiceDictationRecorderHost {
+    private val lock = SynchronizedObject()
+    private var currentAudioSource: DictationAudioSource? = null
+
     fun install(recorder: RaftIosVoiceDictationNativeRecorder) {
-        RaftVoiceDictationAudioRecorderRegistry.register(IosVoiceDictationAudioRecorderAdapter(recorder))
+        val source = IosVoiceDictationAudioRecorderAdapter(recorder)
+        synchronized(lock) {
+            currentAudioSource = source
+        }
     }
 
-    fun isInstalled(): Boolean = RaftVoiceDictationAudioRecorderRegistry.isSupported()
+    fun isInstalled(): Boolean = synchronized(lock) { currentAudioSource != null }
 
-    fun currentSampleRateHz(): Int = RaftVoiceDictationAudioRecorderRegistry.currentOrNull()?.sampleRateHz ?: 0
+    fun currentSampleRateHz(): Int = synchronized(lock) { currentAudioSource?.sampleRateHz ?: 0 }
 
     fun unregister() {
-        RaftVoiceDictationAudioRecorderRegistry.unregister()
+        synchronized(lock) {
+            currentAudioSource = null
+        }
     }
+
+    internal fun currentAudioSourceOrNull(): DictationAudioSource? =
+        synchronized(lock) { currentAudioSource }
 }
+
+/** Wraps a [RaftIosVoiceDictationNativeRecorder] directly as a `:dictation-core` [DictationAudioSource]. */
+@RaftCoreInternalApi
+fun createIosVoiceDictationAudioSource(
+    recorder: RaftIosVoiceDictationNativeRecorder,
+): DictationAudioSource = IosVoiceDictationAudioRecorderAdapter(recorder)
+
+actual fun defaultVoiceDictationPlatformPorts(): VoiceDictationPlatformPorts =
+    VoiceDictationPlatformPorts(
+        audioSourceProvider = RaftIosVoiceDictationRecorderHost::currentAudioSourceOrNull,
+        opusEncoderFactoryProvider = { null },
+    )
 
 private class IosVoiceDictationAudioRecorderAdapter(
     private val nativeRecorder: RaftIosVoiceDictationNativeRecorder,
-) : RaftVoiceDictationAudioRecorder {
+) : DictationAudioSource {
     private val lock = SynchronizedObject()
     private var generation: Long = 0L
 
     override val sampleRateHz: Int
         get() = nativeRecorder.sampleRateHz
 
+    override fun hasPermission(): Boolean = false
+
     override suspend fun start(
-        onPcmChunk: (ByteArray) -> Unit,
-        onAudioLevel: (Float) -> Unit,
-    ): VoiceDictationAudioStartResult {
+        onChunk: (pcm16: ByteArray, level: Float?) -> Unit,
+    ): DictationAudioStartResult {
         val currentGeneration =
             synchronized(lock) {
                 generation += 1L
                 generation
             }
-        val startedDeferred = CompletableDeferred<VoiceDictationAudioStartResult>()
+        val startedDeferred = CompletableDeferred<DictationAudioStartResult>()
         val listener =
             object : RaftIosVoiceDictationRecorderListener {
                 override fun onStarted(status: String, detail: String?) {
                     val result =
                         when (status) {
-                            RaftIosVoiceDictationStartStatus.STARTED -> VoiceDictationAudioStartResult.Started
-                            RaftIosVoiceDictationStartStatus.PERMISSION_DENIED -> VoiceDictationAudioStartResult.PermissionDenied
-                            RaftIosVoiceDictationStartStatus.DEVICE_UNAVAILABLE -> VoiceDictationAudioStartResult.DeviceUnavailable
-                            else -> VoiceDictationAudioStartResult.Failed(detail)
+                            RaftIosVoiceDictationStartStatus.STARTED -> DictationAudioStartResult.Started
+                            RaftIosVoiceDictationStartStatus.PERMISSION_DENIED -> DictationAudioStartResult.PermissionDenied
+                            RaftIosVoiceDictationStartStatus.DEVICE_UNAVAILABLE -> DictationAudioStartResult.DeviceUnavailable
+                            else -> DictationAudioStartResult.Failed(detail)
                         }
                     startedDeferred.complete(result)
                 }
@@ -92,15 +118,15 @@ private class IosVoiceDictationAudioRecorderAdapter(
                     if (!active) return
                     val bytes = data.toVoiceDictationByteArray()
                     if (bytes.isEmpty()) return
-                    onAudioLevel(if (audioLevel.isFinite()) audioLevel.coerceIn(0f, 1f) else 0f)
-                    onPcmChunk(bytes)
+                    val normalizedLevel = if (audioLevel.isFinite()) audioLevel.coerceIn(0f, 1f) else 0f
+                    onChunk(bytes, normalizedLevel)
                 }
             }
 
         try {
             nativeRecorder.startCapture(listener)
         } catch (error: Throwable) {
-            return VoiceDictationAudioStartResult.Failed(error.message)
+            return DictationAudioStartResult.Failed(error.message)
         }
 
         return try {

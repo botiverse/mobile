@@ -20,6 +20,7 @@ import build.raft.dictation.core.DICTATION_DEFAULT_STOP_DRAIN_TIMEOUT_MS
 import build.raft.dictation.core.DICTATION_DEFAULT_STOP_POST_ROLL_MS
 import build.raft.dictation.core.DICTATION_MAX_PRE_READY_CHUNKS
 import build.raft.dictation.core.DictationApplyResult
+import build.raft.dictation.core.DictationAudioSource
 import build.raft.dictation.core.DictationClock
 import build.raft.dictation.core.DictationConfig
 import build.raft.dictation.core.DictationDeps
@@ -27,13 +28,13 @@ import build.raft.dictation.core.DictationDurationCapReason
 import build.raft.dictation.core.DictationDurationWarning
 import build.raft.dictation.core.DictationEngine
 import build.raft.dictation.core.DictationEvent
+import build.raft.dictation.core.DictationOpusEncoderFactory
 import build.raft.dictation.core.DictationPhase
 import build.raft.dictation.core.DictationSessionKey
 import build.raft.dictation.core.DictationStartRequest
 import build.raft.dictation.core.DictationTranscript
 import build.raft.dictation.core.DictationTranscriptSink
 import build.raft.dictation.core.DictationTranscriptSource
-import kotlin.concurrent.Volatile
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -149,25 +150,6 @@ interface RaftVoiceDictationAudioRecorder {
     ): VoiceDictationAudioStartResult
 
     suspend fun stop()
-}
-
-/** Process-wide registry for the platform [RaftVoiceDictationAudioRecorder] implementation. */
-@RaftCoreInternalApi
-object RaftVoiceDictationAudioRecorderRegistry {
-    @Volatile
-    private var current: RaftVoiceDictationAudioRecorder? = null
-
-    fun register(recorder: RaftVoiceDictationAudioRecorder) {
-        current = recorder
-    }
-
-    fun unregister() {
-        current = null
-    }
-
-    fun currentOrNull(): RaftVoiceDictationAudioRecorder? = current
-
-    fun isSupported(): Boolean = current != null
 }
 
 /**
@@ -589,8 +571,7 @@ class VoiceDictationV2Controller(
     private val permitApi: VoiceDictationV2PermitApi,
     private val streamConnector: VoiceDictationV2StreamConnector,
     private val scope: CoroutineScope,
-    private val audioRecorderProvider: () -> RaftVoiceDictationAudioRecorder? =
-        RaftVoiceDictationAudioRecorderRegistry::currentOrNull,
+    private val audioRecorderProvider: () -> RaftVoiceDictationAudioRecorder? = { null },
     private val stopDrainTimeoutMs: Long? = null,
     private val submitFinalWaitMs: Long = VOICE_DICTATION_DEFAULT_SUBMIT_FINAL_WAIT_MS,
     private val stopPostRollMs: Long? = null,
@@ -609,8 +590,7 @@ class VoiceDictationV2Controller(
     },
     private val connectTimeoutMsOverride: Long? = null,
     private val fallbackAfterMsOverride: Long? = null,
-    private val audioEncoderFactoryProvider: () -> VoiceDictationAudioEncoderFactory? =
-        RaftVoiceDictationAudioEncoderRegistry::currentOrNull,
+    private val audioEncoderFactoryProvider: () -> VoiceDictationAudioEncoderFactory? = { null },
     /** Reads a stream host's `GET /health`; `null` means no probe, so Opus is never used. */
     private val codecCapabilityProbe: VoiceDictationCodecCapabilityProbe? = null,
     private val opusCapabilityCache: VoiceDictationOpusCapabilityCache = VoiceDictationOpusCapabilityCache.Process,
@@ -629,14 +609,38 @@ class VoiceDictationV2Controller(
     private val durationWarningThresholdSeconds: Int = VOICE_DICTATION_DEFAULT_DURATION_WARNING_THRESHOLD_SECONDS,
     /** Temporary server-flag kill switch reverting to the frozen pre-PR2 controller (default `false` = new engine). */
     private val useLegacyController: Boolean = false,
+    /** Direct `:dictation-core` microphone audio source provider (takes precedence over legacy [audioRecorderProvider]). */
+    private val audioSourceProvider: (() -> DictationAudioSource?)? = null,
+    /** Direct `:dictation-core` Opus encoder factory provider (takes precedence over legacy [audioEncoderFactoryProvider]). */
+    private val opusEncoderFactoryProvider: (() -> DictationOpusEncoderFactory?)? = null,
 ) {
+    private val resolvedAudioSourceProvider: () -> DictationAudioSource? =
+        audioSourceProvider ?: { audioRecorderProvider()?.let(::RaftDictationAudioSource) }
+
+    private val resolvedOpusEncoderFactoryProvider: () -> DictationOpusEncoderFactory? =
+        opusEncoderFactoryProvider ?: { audioEncoderFactoryProvider()?.let(::RaftDictationOpusEncoderFactory) }
+
+    private val legacyAudioRecorderProvider: () -> RaftVoiceDictationAudioRecorder? =
+        if (audioSourceProvider != null) {
+            { audioSourceProvider.invoke()?.let(::LegacyDictationAudioRecorderAdapter) }
+        } else {
+            audioRecorderProvider
+        }
+
+    private val legacyAudioEncoderFactoryProvider: () -> VoiceDictationAudioEncoderFactory? =
+        if (opusEncoderFactoryProvider != null) {
+            { opusEncoderFactoryProvider.invoke()?.let(::LegacyDictationOpusEncoderFactoryAdapter) }
+        } else {
+            audioEncoderFactoryProvider
+        }
+
     private val legacy: LegacyVoiceDictationV2Controller? =
         if (useLegacyController) {
             LegacyVoiceDictationV2Controller(
                 permitApi = permitApi,
                 streamConnector = streamConnector,
                 scope = scope,
-                audioRecorderProvider = audioRecorderProvider,
+                audioRecorderProvider = legacyAudioRecorderProvider,
                 stopDrainTimeoutMs = stopDrainTimeoutMs,
                 submitFinalWaitMs = submitFinalWaitMs,
                 stopPostRollMs = stopPostRollMs,
@@ -649,7 +653,7 @@ class VoiceDictationV2Controller(
                 onDiagnosticLog = onDiagnosticLog,
                 connectTimeoutMsOverride = connectTimeoutMsOverride,
                 fallbackAfterMsOverride = fallbackAfterMsOverride,
-                audioEncoderFactoryProvider = audioEncoderFactoryProvider,
+                audioEncoderFactoryProvider = legacyAudioEncoderFactoryProvider,
                 codecCapabilityProbe = codecCapabilityProbe,
                 opusCapabilityCache = opusCapabilityCache,
                 codecProbeWaitMs = codecProbeWaitMs,
@@ -701,9 +705,9 @@ class VoiceDictationV2Controller(
                     DictationDeps(
                         permitProvider = RaftDictationPermitProvider(permitApi),
                         streamTransport = RaftDictationStreamTransport(streamConnector),
-                        audioSourceProvider = { audioRecorderProvider()?.let(::RaftDictationAudioSource) },
+                        audioSourceProvider = resolvedAudioSourceProvider,
                         httpTransport = httpTransport,
-                        opusEncoderFactoryProvider = { audioEncoderFactoryProvider()?.let(::RaftDictationOpusEncoderFactory) },
+                        opusEncoderFactoryProvider = resolvedOpusEncoderFactoryProvider,
                         opusCapabilityCache = opusCapabilityCache,
                         httpFallbackGateCache = httpFallbackGateCache,
                         encoderDispatcher = encoderDispatcher,
