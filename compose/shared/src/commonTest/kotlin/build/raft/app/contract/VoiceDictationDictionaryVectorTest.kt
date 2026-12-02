@@ -23,10 +23,12 @@ import kotlinx.serialization.json.jsonPrimitive
  * target, so a term the app accepts or learns is one the server and the web accept or learn. The
  * byte-exact copy lives in `src/commonTest/resources/contract-cases/voice-dictation-dictionary/` with
  * the slock commit in `SOURCE_SHA`, embedded for all targets in [VOICE_DICTATION_DICTIONARY_VECTORS_JSON]
- * (VoiceDictationDictionaryVectorCopyTest keeps the two equal). Re-vendor by copying the file at a newer
- * commit, regenerating the embedded copy and re-porting what changed.
+ * (VoiceDictationDictionaryVectorCopyTest keeps the two equal). Open so that
+ * VoiceDictationDictionaryVectorIosTest runs the same cases in the iOS simulator run, which picks only
+ * `*IosTest` classes. Re-vendor by copying the file at a newer commit, regenerating the embedded copy
+ * and re-porting what changed.
  */
-class VoiceDictationDictionaryVectorTest {
+open class VoiceDictationDictionaryVectorTest {
     private val vectors: JsonObject by lazy {
         Json.parseToJsonElement(VOICE_DICTATION_DICTIONARY_VECTORS_JSON).jsonObject
     }

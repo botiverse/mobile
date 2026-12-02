@@ -203,7 +203,7 @@ internal fun ThreadVoiceDictationPostDictationSlot(
                 it.target.sameComposerAs(host.dictionaryTarget) &&
                 privacyMode == RaftPrivacyMode.Off &&
                 dictionaryState?.snapshot?.settings?.autoLearnEnabled == true &&
-                store?.flagEnabled(it.serverId) == true &&
+                store.flagEnabled(it.serverId) &&
                 state.error == null &&
                 !state.isActive &&
                 !host.lowQuotaDismissState.shouldShowLowQuota(state, serverId = host.serverId) &&
