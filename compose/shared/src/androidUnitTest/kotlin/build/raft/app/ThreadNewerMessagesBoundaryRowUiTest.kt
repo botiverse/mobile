@@ -10,11 +10,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
@@ -23,6 +25,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import build.raft.app.base.BridgeModule
 import build.raft.app.compat.json.JSONObject
@@ -35,7 +38,11 @@ import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.resources.Res
 import build.raft.app.resources.desc
+import build.raft.app.resources.thread_offline_older_unavailable
+import build.raft.app.resources.thread_state_beginning_conversation
+import build.raft.app.resources.thread_state_beginning_replies
 import build.raft.app.resources.thread_state_loading_older
+import build.raft.app.resources.thread_state_loading_older_replies
 import build.raft.app.thread.LocalThreadInlineAudioPlayer
 import build.raft.app.thread.LocalThreadInlineAudioPreviewHost
 import build.raft.app.thread.LocalThreadInlineImageFallbackHost
@@ -180,6 +187,106 @@ class ThreadNewerMessagesBoundaryRowUiTest {
 
         assertTrue(immediateHeight > 0, "loadingRevealDelayMs=0L must render immediately on Frame 1")
         assertEquals(0, delayedHeight, "unrevealed delayed ThreadHistoryStatusRow must collapse to 0px, never alpha(0f) blank space")
+        assertNotNull(root)
+    }
+
+    @Test
+    fun loadingOlderAndBeginningOfMessagesRowsShareExactHeightWithoutJump() {
+        var loadingChannelHeight = -1
+        var beginningChannelHeight = -1
+        var loadingTaskNoticeHeight = -1
+        var beginningTaskNoticeHeight = -1
+        var smallFontLoadingHeight = -1
+        var smallFontBeginningHeight = -1
+        var wrappedOfflineTaskHeight = -1
+
+        val root =
+            render(settleMs = 0L) {
+                Box(Modifier.fillMaxWidth().onGloballyPositioned { loadingChannelHeight = it.size.height }) {
+                    ThreadHistoryStatusRow(
+                        spec = ThreadHistoryStatusSpec(label = Res.string.thread_state_loading_older.desc(), loading = true),
+                        loadingRevealDelayMs = 0L,
+                        spinnerStillStep = 0,
+                        timelineNotice = false,
+                    )
+                }
+                Box(Modifier.fillMaxWidth().onGloballyPositioned { beginningChannelHeight = it.size.height }) {
+                    ThreadHistoryStatusRow(
+                        spec = ThreadHistoryStatusSpec(label = Res.string.thread_state_beginning_conversation.desc(), loading = false),
+                        loadingRevealDelayMs = 0L,
+                        timelineNotice = false,
+                    )
+                }
+                Box(Modifier.fillMaxWidth().onGloballyPositioned { loadingTaskNoticeHeight = it.size.height }) {
+                    ThreadHistoryStatusRow(
+                        spec = ThreadHistoryStatusSpec(label = Res.string.thread_state_loading_older_replies.desc(), loading = true),
+                        loadingRevealDelayMs = 0L,
+                        spinnerStillStep = 0,
+                        timelineNotice = true,
+                    )
+                }
+                Box(Modifier.fillMaxWidth().onGloballyPositioned { beginningTaskNoticeHeight = it.size.height }) {
+                    ThreadHistoryStatusRow(
+                        spec = ThreadHistoryStatusSpec(label = Res.string.thread_state_beginning_replies.desc(), loading = false),
+                        loadingRevealDelayMs = 0L,
+                        timelineNotice = true,
+                    )
+                }
+                val baseDensity = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = 0.8f)) {
+                    Box(Modifier.fillMaxWidth().onGloballyPositioned { smallFontLoadingHeight = it.size.height }) {
+                        ThreadHistoryStatusRow(
+                            spec = ThreadHistoryStatusSpec(label = Res.string.thread_state_loading_older.desc(), loading = true),
+                            loadingRevealDelayMs = 0L,
+                            spinnerStillStep = 0,
+                            timelineNotice = false,
+                        )
+                    }
+                    Box(Modifier.fillMaxWidth().onGloballyPositioned { smallFontBeginningHeight = it.size.height }) {
+                        ThreadHistoryStatusRow(
+                            spec = ThreadHistoryStatusSpec(label = Res.string.thread_state_beginning_conversation.desc(), loading = false),
+                            loadingRevealDelayMs = 0L,
+                            timelineNotice = false,
+                        )
+                    }
+                }
+                // Narrow container forces offline notice to wrap; fixedNoticeLineHeight = false must not clamp even when timelineNotice = true.
+                Box(Modifier.width(140.dp).onGloballyPositioned { wrappedOfflineTaskHeight = it.size.height }) {
+                    ThreadHistoryStatusRow(
+                        spec =
+                            ThreadHistoryStatusSpec(
+                                label = Res.string.thread_offline_older_unavailable.desc(),
+                                loading = false,
+                                fixedNoticeLineHeight = false,
+                            ),
+                        loadingRevealDelayMs = 0L,
+                        timelineNotice = true,
+                    )
+                }
+            }
+
+        assertTrue(loadingChannelHeight > 0)
+        assertEquals(
+            beginningChannelHeight,
+            loadingChannelHeight,
+            "Loading older messages row must match Beginning of messages row height so history end never jumps (slock#17812)",
+        )
+        assertTrue(loadingTaskNoticeHeight > 0)
+        assertEquals(
+            beginningTaskNoticeHeight,
+            loadingTaskNoticeHeight,
+            "Loading older replies row under task head must match Beginning of replies row height (slock#17812)",
+        )
+        assertTrue(smallFontLoadingHeight > 0)
+        assertEquals(
+            smallFontBeginningHeight,
+            smallFontLoadingHeight,
+            "Loading and beginning rows must still match height at fontScale < 0.875 where spinner extent exceeds scaled lineHeight",
+        )
+        assertTrue(
+            wrappedOfflineTaskHeight > beginningTaskNoticeHeight,
+            "Multi-line offline notice (fixedNoticeLineHeight = false) must wrap cleanly without clamping even inside timelineNotice = true",
+        )
         assertNotNull(root)
     }
 

@@ -62,7 +62,13 @@ internal data class ThreadHistoryStatusSpec(
      * Task #80: the history above is still loading (web `HistoryTopState` `loadingOlder`, a
      * `ContentLoading` spinner beside the line). Revealed after [ThreadStandInLoadingRevealDelayMs].
      */
-    val loading: Boolean = false
+    val loading: Boolean = false,
+    /**
+     * Single-line history-top notice (`Loading older…` / `Beginning of…`): locked to the timeline
+     * notice line box (`slock#17812`) so swapping loading for beginning never shifts the list.
+     * Multi-line offline notices set this to `false` so long translations wrap cleanly.
+     */
+    val fixedNoticeLineHeight: Boolean = true,
 )
 
 /**
@@ -122,7 +128,10 @@ internal fun threadOlderMessagesStatusSpec(
         // conversation. Say what is true instead of claiming a boundary the frame cannot prove —
         // unless the stored window itself reaches the start (task #168): then it is the beginning.
         durableLastKnown && !durableReachedOldest ->
-            ThreadHistoryStatusSpec(label = Res.string.thread_offline_older_unavailable.desc())
+            ThreadHistoryStatusSpec(
+                label = Res.string.thread_offline_older_unavailable.desc(),
+                fixedNoticeLineHeight = false,
+            )
         else ->
             ThreadHistoryStatusSpec(
                 label =
