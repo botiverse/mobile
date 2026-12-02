@@ -343,31 +343,38 @@ internal fun ThreadHistoryStatusRow(
                 )
                 Spacer(Modifier.width(6.dp))
             }
-            if (spec.loading) {
-                Text(
-                    text = spec.label.localized(),
-                    style = RaftType.Caption.copy(color = RaftColor.TextMutedGray),
-                    color = RaftColor.TextMutedGray
-                )
-            } else {
-                // Web HistoryTopState: the boundary ("Beginning of messages") and the notice in its
-                // place are `font-mono text-mono-meta text-foreground-hint`, centred.
-                val label: @Composable (Modifier) -> Unit = { modifier ->
-                    Text(
-                        text = spec.label.localized(),
-                        style = RaftTheme.typography.monoMeta,
-                        color = RaftTheme.colors.foregroundHint,
-                        textAlign = TextAlign.Center,
-                        modifier = modifier,
-                    )
-                }
-                if (timelineNotice) {
-                    Box(Modifier.height(threadTimelineNoticeLineHeight()), contentAlignment = Alignment.Center) {
-                        label(Modifier.wrapContentHeight(unbounded = true))
+            val noticeLineHeight = if (spec.fixedNoticeLineHeight) maxOf(threadTimelineNoticeLineHeight(), RaftSpinnerSize.Md.extent) else null
+            // Web HistoryTopState (`slock#17812`): both "Loading older…" and "Beginning of…"
+            // share the notice's line box so swapping loading for beginning never shifts rows.
+            val label: @Composable (Modifier) -> Unit =
+                if (spec.loading) {
+                    { modifier ->
+                        Text(
+                            text = spec.label.localized(),
+                            style = RaftType.Caption.copy(color = RaftColor.TextMutedGray),
+                            color = RaftColor.TextMutedGray,
+                            modifier = modifier,
+                        )
                     }
                 } else {
-                    label(Modifier)
+                    // Web HistoryTopState: the boundary ("Beginning of messages") and the notice in its
+                    // place are `font-mono text-mono-meta text-foreground-hint`, centred.
+                    { modifier ->
+                        Text(
+                            text = spec.label.localized(),
+                            style = RaftTheme.typography.monoMeta,
+                            color = RaftTheme.colors.foregroundHint,
+                            textAlign = TextAlign.Center,
+                            modifier = modifier,
+                        )
+                    }
                 }
+            if (noticeLineHeight != null) {
+                Box(Modifier.height(noticeLineHeight), contentAlignment = Alignment.Center) {
+                    label(Modifier.wrapContentHeight(unbounded = true))
+                }
+            } else {
+                label(Modifier)
             }
         }
         val secondaryText =
