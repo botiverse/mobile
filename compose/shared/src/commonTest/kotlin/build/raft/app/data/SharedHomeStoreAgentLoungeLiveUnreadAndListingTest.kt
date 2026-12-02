@@ -1052,6 +1052,55 @@ class SharedHomeStoreAgentLoungeLiveUnreadAndListingTest {
         assertEquals(1, api.dmListCalls)
     }
 
+    @Test
+    fun aHomeLoadThatFindsUnplacedFollowedParentsDoesNotReadTheDmListAgain() = runTest {
+        // #proj-mobile:#506: every open sent `GET channels/dm?include=lounges` twice back to back — the
+        // Home load's own read, then the Lounge listing read for the parents that load left unplaced.
+        val unplacedThreadId = ChannelId("thread-unplaced-1")
+        val api = StubHomeApi()
+        val store =
+            createStore(
+                api = api,
+                initialHome =
+                    baseHomeSnapshot(
+                        followedThreadUnread =
+                            mapOf(
+                                unplacedThreadId.value to
+                                    HomeFollowedThreadUnread(parentChannelId = unplacedLoungeId, unreadCount = 1, hasMention = false)
+                            ),
+                    ),
+            )
+
+        store.accept(SharedHomeIntent.Start)
+        runCurrent()
+        advanceTimeBy(HOME_FOLLOWED_THREAD_REFRESH_DELAY_MS * 4)
+        runCurrent()
+
+        assertEquals(1, api.dmListCalls, "before: 2 (the load's read, then the same read 1.5 s later)")
+        assertNull(RaftAgentLounges.lounge(serverId.value, unplacedLoungeId.value))
+
+        // A later follow event can still change the listing and reads it.
+        store.accept(
+            SharedHomeIntent.ApplyRealtimeEvent(
+                serverId = serverId.value,
+                event =
+                    MessageNew(
+                        message =
+                            threadReplyMessage(
+                                messageId = "m-own",
+                                threadChannelId = ChannelId("thread-other-1"),
+                                parentChannelId = ChannelId("lounge-other"),
+                                seq = 1L,
+                                author = me,
+                            )
+                    ),
+            )
+        )
+        advanceTimeBy(HOME_FOLLOWED_THREAD_REFRESH_DELAY_MS * 4)
+        runCurrent()
+        assertEquals(2, api.dmListCalls)
+    }
+
     private fun baseHomeSnapshot(
         serverRole: String = "member",
         loungeListed: Boolean = true,

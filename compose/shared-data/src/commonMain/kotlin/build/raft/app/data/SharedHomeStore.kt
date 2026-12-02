@@ -2391,7 +2391,7 @@ private data class HomeNotificationAuthority(
      * - [forIds] != null: each unplaced id is asked once on this server (retried at most once on failure).
      * - [forIds] == null: follow/unfollow event that may change listing each time (retried once on failure).
      */
-    private fun requestDmListForLoungeListing(forIds: Set<String>?) {
+    private fun requestDmListForLoungeListing(forIds: Set<String>?, answeredByLoad: Boolean = false) {
         val content = _state.value.content as? SharedHomeContentState.Content ?: return
         val snapshot = content.baseSnapshot
         if (!snapshot.agentLoungeListingCouldChange(isAgentLoungeEnabled(snapshot.server.id))) return
@@ -2405,6 +2405,13 @@ private data class HomeNotificationAuthority(
                                 id !in loungeDmListAskedFor
                         }
                     if (fresh.isEmpty()) {
+                        false
+                    } else if (answeredByLoad) {
+                        // #proj-mobile:#506: the Home load that found these parents unplaced read
+                        // `channels/dm?include=lounges` itself a moment ago; asking again at once
+                        // returned the same list (two identical requests back to back on every open).
+                        loungeDmListAskedFor.addAll(fresh)
+                        diagnosticsLogger("home_lounge_dm_list_refresh result=skipped reason=answered_by_load ids=${fresh.size}")
                         false
                     } else {
                         loungeDmListAskedFor.addAll(fresh)
@@ -2509,6 +2516,7 @@ private data class HomeNotificationAuthority(
         parentIds: Collection<String>,
         localFollow: Boolean,
         allowWhileLoading: Boolean = false,
+        dmListAnsweredByLoad: Boolean = false,
     ) {
         if (parentIds.isEmpty()) return
         val content = _state.value.content as? SharedHomeContentState.Content ?: return
@@ -2533,7 +2541,7 @@ private data class HomeNotificationAuthority(
         val latestSnapshot = (_state.value.content as? SharedHomeContentState.Content)?.baseSnapshot ?: snapshot
         val unplaced = resolvedIds.filterTo(linkedSetOf()) { !latestSnapshot.isAgentLoungePlaced(it) }
         if (unplaced.isNotEmpty()) {
-            requestDmListForLoungeListing(forIds = unplaced)
+            requestDmListForLoungeListing(forIds = unplaced, answeredByLoad = dmListAnsweredByLoad)
         }
     }
 
@@ -4136,6 +4144,8 @@ private data class HomeNotificationAuthority(
                 parentIds = freshSnapshot.followedThreadUnread.values.map { it.parentChannelId.value },
                 localFollow = false,
                 allowWhileLoading = true,
+                // A fresh snapshot is a network load, whose required DM read was `channels/dm?include=lounges`.
+                dmListAnsweredByLoad = true,
             )
         }
     }

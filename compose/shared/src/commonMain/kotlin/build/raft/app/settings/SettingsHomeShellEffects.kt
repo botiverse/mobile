@@ -1,5 +1,6 @@
 package build.raft.app.settings
 
+import build.raft.app.data.RAFT_SERVER_LIST_REUSE_MILLIS
 import build.raft.app.data.encodeInviteTokenSegment
 import build.raft.app.data.artifactWebUrl
 import build.raft.app.data.updatedAgentIdOrNull
@@ -714,11 +715,17 @@ internal fun AppShellServerMenuEffects(
     }
     // The server panel lists the account's servers as they are now: one joined from a link, on the
     // web or on another device shows without opening the full list first. The stored list shows at
-    // once; the reloaded one replaces it when it comes.
+    // once; the reloaded one replaces it when it comes. #proj-mobile:#503: a list fetched (with its
+    // order) in the last RAFT_SERVER_LIST_REUSE_MILLIS (15 s), usually by the restore that just
+    // confirmed the session, is taken instead of asking again; a server joined elsewhere inside those
+    // seconds shows on a later open, not this one.
     LaunchedEffect(serverMenuState.open) {
         if (!serverMenuState.open) return@LaunchedEffect
         homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.SyncSessionServers))
-        val reloaded = runCatchingPreservingCancellation { authDataSource.loadServers() }.getOrNull()
+        val reloaded =
+            runCatchingPreservingCancellation {
+                authDataSource.loadServers(reuseFetchedWithinMillis = RAFT_SERVER_LIST_REUSE_MILLIS)
+            }.getOrNull()
         bridge.log("app_shell_server_menu_servers_reload result=${if (reloaded is SharedAuthResult.Success) "success" else "skipped"}")
         if (reloaded is SharedAuthResult.Success) {
             homeShellStore.dispatch(SharedHomeShellIntent.Home(SharedHomeIntent.SyncSessionServers))
