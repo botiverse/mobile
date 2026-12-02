@@ -412,17 +412,21 @@ internal val ThreadMessageListEndFadeHeight = 24.dp
  * the typing line and the jump controls; takes no pointer input and is hidden from accessibility.
  */
 @Composable
-internal fun ThreadMessageListEndFade(typingLineShown: Boolean, modifier: Modifier = Modifier) {
+internal fun ThreadMessageListEndFade(
+    typingLineShown: Boolean,
+    modifier: Modifier = Modifier,
+    lineHeight: Dp = ThreadAgentTypingLineHeight,
+) {
     val panel = RaftColor.Canvas
     Column(modifier = modifier.fillMaxWidth().clearAndSetSemantics {}) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(threadMessageListEndFadeGradientHeight(typingLineShown))
+                .height(threadMessageListEndFadeGradientHeight(typingLineShown, lineHeight))
                 .background(Brush.verticalGradient(listOf(panel.copy(alpha = 0f), panel))),
         )
         if (typingLineShown) {
-            Box(Modifier.fillMaxWidth().height(ThreadAgentTypingLineHeight).background(panel))
+            Box(Modifier.fillMaxWidth().height(lineHeight).background(panel))
         }
     }
 }
@@ -430,13 +434,16 @@ internal fun ThreadMessageListEndFade(typingLineShown: Boolean, modifier: Modifi
 /**
  * The fade's height above the solid strip: the section step while the typing line is hidden; while
  * it shows, the room the list's end leaves above the line (the end grown by the line's slot, minus
- * [ThreadAgentTypingLineHeight]), so the strip and its fade end where the newest message rests and
+ * [lineHeight]), so the strip and its fade end where the newest message rests and
  * never cover its last line (artin 11-22). As on the web, the end grows while the line shows and a
  * fade about as tall as the hidden one runs above the strip.
  */
-internal fun threadMessageListEndFadeGradientHeight(typingLineShown: Boolean): Dp =
+internal fun threadMessageListEndFadeGradientHeight(
+    typingLineShown: Boolean,
+    lineHeight: Dp = ThreadAgentTypingLineHeight,
+): Dp =
     if (typingLineShown) {
-        threadBottomSpacerAndAnchorTrailingHeight(typingLineShown = true) - ThreadAgentTypingLineHeight
+        threadBottomSpacerAndAnchorTrailingHeight(typingLineShown = true, lineHeight = lineHeight) - lineHeight
     } else {
         ThreadMessageListEndFadeHeight
     }

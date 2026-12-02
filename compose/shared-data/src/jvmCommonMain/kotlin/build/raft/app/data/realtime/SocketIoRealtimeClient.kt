@@ -924,6 +924,8 @@ private fun RealtimeEvent.realtimeDiagnosticName(): String = when (this) {
     is build.raft.app.model.ThreadReplyUpdated -> "thread_reply_updated"
     is ScopeReadUpdated -> "scope_read_updated"
     is AgentTypingUpdated -> "agent_typing"
+    is build.raft.app.model.AgentTurnFailedUpdated -> "agent_turn_failed"
+    is build.raft.app.model.AgentTurnFailedCleared -> "agent_turn_failed_cleared"
     is ConversationWorkerStateUpdated -> "conversation_worker_state"
         is ThreadUpdated -> "thread_updated"
     is TaskCreated -> "task_created"

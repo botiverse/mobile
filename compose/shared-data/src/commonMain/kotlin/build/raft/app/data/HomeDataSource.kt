@@ -355,6 +355,9 @@ class SharedHomeDataSource(
         is build.raft.app.model.ScopeReadUpdated -> false
         // Agent typing line: who is about to post only decorates the open conversation.
         is build.raft.app.model.AgentTypingUpdated -> false
+        // Agent failed-turn notice: active failed turns only decorate the open conversation.
+        is build.raft.app.model.AgentTurnFailedUpdated,
+        is build.raft.app.model.AgentTurnFailedCleared -> false
         // Conversation Worker status line: active Worker state only decorates the open thread/task.
         is build.raft.app.model.ConversationWorkerStateUpdated -> false
         // A web restart's result only concerns the open computer detail page (settings store).

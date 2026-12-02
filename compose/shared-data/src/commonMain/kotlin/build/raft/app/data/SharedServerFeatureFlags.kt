@@ -483,6 +483,15 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
  */
 @RaftCoreInternalApi const val MESSAGE_EDIT_DELETE_V0_FEATURE_FLAG_KEY: String = "message_edit_delete_v0"
 
+/**
+ * Agent failed-turn notice & Retry (botiverse/slock `FAILED_TURN_NOTICE_FEATURE_FLAG_KEY`,
+ * slock #17835/#17859/#17873/#17936, `#proj-runtime:#139`, `#wg-mobile-sync:#420`): per server,
+ * default OFF (unresolved or missing evaluates false; non-last-known). When OFF, the client makes
+ * zero failed-turn HTTP requests, ignores failed-turn socket pushes, and leaves the composer line
+ * unchanged.
+ */
+@RaftCoreInternalApi const val FAILED_TURN_NOTICE_FEATURE_FLAG_KEY: String = "failed_turn_notice"
+
 /** Effective Early access policy across a signed-in account's joined servers. */
 data class RaftEarlyAccessFlagPolicy(
     val visible: Boolean = false,
@@ -590,8 +599,10 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY,
     // App prompt-text consent in Marketplace install confirmation (botiverse/slock #13189, default OFF).
     APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY,
-    // Message edit & delete (botiverse/slock #17863, default OFF). This is the 50th key: the batch is full.
+    // Message edit & delete (botiverse/slock #17863, default OFF).
     MESSAGE_EDIT_DELETE_V0_FEATURE_FLAG_KEY,
+    // Agent failed-turn notice & Retry (botiverse/slock #17835/#17873/#17936, default OFF).
+    FAILED_TURN_NOTICE_FEATURE_FLAG_KEY,
     // Bottega OAR runtime & agent Screen view (botiverse/slock #17565/#17670, default OFF).
     AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY,
     // Minimum supported build (RaftMinBuildGate): the threshold is the flag's variant.
@@ -934,6 +945,14 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isWorkerV1Enabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, WORKER_V1_FEATURE_FLAG_KEY)
+
+    /**
+     * Agent failed-turn notice & Retry gate (`#wg-mobile-sync:#420`, botiverse/slock
+     * `FAILED_TURN_NOTICE_FEATURE_FLAG_KEY`): per server, default OFF (unresolved or missing
+     * evaluates false).
+     */
+    @RaftCoreInternalApi fun isFailedTurnNoticeEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, FAILED_TURN_NOTICE_FEATURE_FLAG_KEY)
 
     /**
      * Bottega OAR runtime gate (`#wg-mobile-sync:#406`, botiverse/slock

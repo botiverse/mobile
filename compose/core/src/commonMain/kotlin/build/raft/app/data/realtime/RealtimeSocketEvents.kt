@@ -77,6 +77,10 @@ object RealtimeSocketEvents {
     const val AgentSeen = GeneratedRealtimeContract.SocketEvent.AgentSeen
     /** Agent typing line (slock `packages/shared/src/agentTyping.ts`): an agent is about to post into `channel:<channelId>`. */
     const val AgentTyping = GeneratedRealtimeContract.SocketEvent.AgentTyping
+    /** Failed turn notice (`failed_turn_notice`, slock `packages/shared/src/failedTurnNotice.ts`): an agent turn failed in a conversation. */
+    const val AgentTurnFailed = GeneratedRealtimeContract.SocketEvent.AgentTurnFailed
+    /** Failed turn notice cleared (`failed_turn_notice`, slock `packages/shared/src/failedTurnNotice.ts`). */
+    const val AgentTurnFailedCleared = GeneratedRealtimeContract.SocketEvent.AgentTurnFailedCleared
     /** Conversation Worker status line (worker_v1, slock `packages/shared/src/workerEvents.ts`): Worker state for a thread/task in `channel:<channelId>`. */
     const val ConversationWorkerState = GeneratedRealtimeContract.SocketEvent.ConversationWorkerState
     const val AgentSession = GeneratedRealtimeContract.SocketEvent.AgentSession

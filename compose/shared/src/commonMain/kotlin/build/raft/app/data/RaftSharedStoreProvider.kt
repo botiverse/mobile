@@ -1252,6 +1252,8 @@ internal class RaftSharedStoreProvider private constructor(
         RaftShellScopedStoreCache<SharedAgentTypingStore>()
     private val shellConversationWorkerStateStores =
         RaftShellScopedStoreCache<SharedConversationWorkerStateStore>()
+    private val shellConversationFailedTurnStores =
+        RaftShellScopedStoreCache<SharedConversationFailedTurnStore>()
     private val processReadReceiptLock = SynchronizedObject()
     private var processReadReceiptCoordinator: ReadReceiptCoordinator? = null
     private val processReadReceiptRepositories = mutableMapOf<ReadReceiptOwner, RealReadReceiptRepository>()
@@ -4142,6 +4144,36 @@ internal class RaftSharedStoreProvider private constructor(
             }
         }
 
+    /**
+     * Agent failed-turn notice & Retry (`failed_turn_notice`): tracks active failed turns for
+     * open conversations, hydrated via `GET /channels/:id/failed-turns`, updated live via
+     * `agent:turn_failed` / `agent:turn_failed_cleared`, with manual Retry and manager-only
+     * diagnostic detail reads only while `failed_turn_notice` is ON for the server.
+     */
+    fun conversationFailedTurnStore(scope: RaftShellStoreScope): SharedConversationFailedTurnStore =
+        shellConversationFailedTurnStores.getOrPut(scope) {
+            SharedConversationFailedTurnStore(
+                scope = threadSendScope,
+                fetchNotices = { serverId, target ->
+                    fetchConversationFailedTurns(networkClient(scope), serverId, target)
+                },
+                fetchDetail = { serverId, agentId, turnId ->
+                    fetchAgentFailedTurnDetail(networkClient(scope), serverId, agentId, turnId)
+                },
+                dispatchRetry = { serverId, notice ->
+                    retryAgentFailedTurn(networkClient(scope), serverId, notice)
+                },
+                isEnabledForServer = { serverId ->
+                    serverFeatureFlags.isFailedTurnNoticeEnabled(ServerId(serverId))
+                },
+                now = ::defaultNowMillis,
+            ).also { store ->
+                realtimeDomainEventOwner(scope).registerGuardedActiveThreadSink(
+                    RealtimeGuardedActiveThreadSink { serverId, event -> store.consume(serverId, event) },
+                )
+            }
+        }
+
     override fun createAuthDataSourceForCurrentEnvironment(
         avatarCacheNativeCache: RaftAvatarNativeCache
     ): SharedAuthDataSource =
@@ -4725,6 +4757,7 @@ internal class RaftSharedStoreProvider private constructor(
         shellPeerReadReceiptStores.remove(scope)?.dispatch(PeerReadReceiptIntent.BindOwner(null))
         shellAgentTypingStores.remove(scope)?.close()
         shellConversationWorkerStateStores.remove(scope)?.close()
+        shellConversationFailedTurnStores.remove(scope)?.close()
         shellAgentDetailStores.remove(scope)
         shellComputersStores.remove(scope)?.dispatch(SharedComputersIntent.Clear)
         shellRuntimeAccountUsageStores.remove(scope)?.clearSync()

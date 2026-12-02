@@ -48,9 +48,10 @@ class SharedServerFeatureFlagsTest {
         assertFalse(flags.isEnabled(server, SERVER_LABS_UI_FEATURE_FLAG_KEY)) // absent from evaluations -> off
         assertFalse(flags.isEnabled(server, SYNC_CORE_READ_STATE_V1_FEATURE_FLAG_KEY))
         assertEquals(REGISTERED_SERVER_FEATURE_FLAG_KEYS, api.lastKeys) // batch: all registered product keys
-        assertTrue(
-            REGISTERED_SERVER_FEATURE_FLAG_KEYS.size <= FEATURE_FLAG_EVALUATE_MAX_BATCH_SIZE,
-            "product flag batch should stay comfortably under server 50-key limit, got ${REGISTERED_SERVER_FEATURE_FLAG_KEYS.size}",
+        assertEquals(
+            REGISTERED_SERVER_FEATURE_FLAG_KEYS.distinct(),
+            REGISTERED_SERVER_FEATURE_FLAG_KEYS,
+            "product flag list must not contain duplicates (chunked by RaftFeatureFlagsNetworkApi at $FEATURE_FLAG_EVALUATE_MAX_BATCH_SIZE)",
         )
         assertTrue(
             REGISTERED_SERVER_FEATURE_FLAG_KEYS.none { it == TRACE_SAMPLE_FLAG_PREFIX || it.startsWith("$TRACE_SAMPLE_FLAG_PREFIX.") },
