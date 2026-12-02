@@ -548,11 +548,11 @@ private fun RaftTagFilterTrigger(
                 .raftPointerHover(source)
                 .focusRequester(focusRequester)
                 .clickable(source, indication = null, role = Role.Button, onClick = onClick)
+                .then(if (triggerTestTag != null) Modifier.testTag(triggerTestTag) else Modifier)
                 .clearAndSetSemantics {
                     contentDescription = valueLabel
                     role = Role.Button
                 }
-                .then(if (triggerTestTag != null) Modifier.testTag(triggerTestTag) else Modifier)
                 .padding(horizontal = if (iconOnly) RaftFitToolbarDefaults.IconPickerPadding else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
