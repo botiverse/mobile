@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -46,6 +47,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isUnspecified
+import build.raft.designsystem.haptics.RaftToggleTick
+import build.raft.designsystem.haptics.raftSwitchTicks
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import build.raft.designsystem.motion.RaftMotion
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -335,6 +339,9 @@ internal fun RaftRadioBox(selected: Boolean, enabled: Boolean, focused: Boolean,
  * In a settings list put it in the row's trailing slot ([RaftListRow]) and pass the row's
  * title as [label], which names it for screen readers (inside a [RaftField] the field's
  * label is the default). [onCheckedChange] = null makes it only the indicator.
+ *
+ * Haptics (#467, only on the frame something takes effect): on iOS a toggle the user makes ticks
+ * as the knob starts to slide, as UISwitch does; Android stays silent, as Material does.
  */
 @Composable
 fun RaftSwitch(
@@ -350,7 +357,17 @@ fun RaftSwitch(
     val look = raftSwitchLook(checked, enabled, colors)
     val isFocused = raftIsFocused(source)
     val focused = onCheckedChange != null && enabled && isFocused
-    RaftRegisterFieldItemTap(if (onCheckedChange != null && enabled) ({ onCheckedChange(!checked) }) else null)
+    val haptics = rememberRaftHaptics()
+    val toggleTick = remember(haptics) { RaftToggleTick(haptics) }
+    SideEffect { if (raftSwitchTicks) toggleTick.shown(checked) }
+    val userToggle: (() -> Unit)? =
+        onCheckedChange?.let { change ->
+            {
+                toggleTick.requested()
+                change(!checked)
+            }
+        }
+    RaftRegisterFieldItemTap(if (userToggle != null && enabled) userToggle else null)
     val controls = RaftTheme.controls
     val name = raftFieldSpokenName(label)
     // `p-[2.5px]` inside the 1.5dp edge, on both sides of the knob.
@@ -366,7 +383,7 @@ fun RaftSwitch(
                 indication = null,
                 enabled = enabled,
                 role = Role.Switch,
-                onClick = { onCheckedChange(!checked) },
+                onClick = { userToggle?.invoke() },
             )
         } else {
             Modifier

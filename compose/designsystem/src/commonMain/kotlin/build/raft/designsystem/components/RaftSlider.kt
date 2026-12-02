@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import build.raft.designsystem.gesture.raftKeepsHorizontalDrags
+import build.raft.designsystem.haptics.rememberRaftStepTick
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
@@ -70,6 +72,10 @@ import kotlin.math.roundToInt
  * by default [valueText], as its state), adjustable through `setProgress`, named by [label] or
  * [contentDescription], disabled when not [enabled]. [stateDescription] gives a screen reader the
  * value when the caller shows it elsewhere (no [valueText] header).
+ *
+ * Haptics (#467, only on the frame something takes effect): a stepped slider ([stepHaptics], by
+ * default at most [RaftSliderMaxTickedSteps] steps end to end) ticks as the thumb snaps to each new
+ * step, by drag, tap, key or screen reader; one with finer steps feels continuous and stays silent.
  */
 @Composable
 fun RaftSlider(
@@ -84,6 +90,7 @@ fun RaftSlider(
     contentDescription: String? = label,
     stateDescription: String? = valueText,
     interactionSource: MutableInteractionSource? = null,
+    stepHaptics: Boolean = raftSliderTicks(valueRange.first, maxOf(valueRange.last, valueRange.first + 1), step),
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -105,8 +112,13 @@ fun RaftSlider(
         val stepped = first + (((raw - first) / step).roundToInt() * step)
         return stepped.coerceIn(first, last)
     }
+    val stepTick = rememberRaftStepTick()
+    SideEffect { stepTick.sync(current) }
+    val latestStepHaptics by rememberUpdatedState(stepHaptics)
     fun emit(next: Int) {
-        if (next != latestValue) latestChange(next)
+        if (next == latestValue) return
+        if (latestStepHaptics) stepTick.step(next)
+        latestChange(next)
     }
     val fill = if (enabled) RaftUiPalette.selected else colors.foregroundDisabled
     val edge = if (enabled) RaftUiPalette.stickerInk else colors.foregroundDisabled
@@ -191,7 +203,10 @@ fun RaftSlider(
                             val span = (size.width - thumb.toPx()).coerceAtLeast(1f)
                             fun valueAt(x: Float): Int = snap(first + raftSliderFraction(x, size.width.toFloat(), inset, span, rtl) * (last - first))
                             detectHorizontalDragGestures(
-                                onDragStart = { offset -> emit(valueAt(offset.x)) },
+                                onDragStart = { offset ->
+                                    if (latestStepHaptics) stepTick.prepare()
+                                    emit(valueAt(offset.x))
+                                },
                             ) { change, _ ->
                                 change.consume()
                                 emit(valueAt(change.position.x))
@@ -251,6 +266,16 @@ internal fun raftSliderPageStep(first: Int, last: Int, step: Int): Int {
     val unit = step.coerceAtLeast(1)
     return unit * ((last - first) / unit / 10).coerceAtLeast(1)
 }
+
+/**
+ * The most steps end to end a [RaftSlider] ticks for by default: past that a step is too fine to
+ * feel as a notch, the slider reads as continuous (#467: continuous sliders stay silent).
+ */
+const val RaftSliderMaxTickedSteps = 20
+
+/** Whether a slider from [first] to [last] by [step] is stepped: at most [RaftSliderMaxTickedSteps] steps. */
+internal fun raftSliderTicks(first: Int, last: Int, step: Int): Boolean =
+    (last - first) / step.coerceAtLeast(1) <= RaftSliderMaxTickedSteps
 
 /** The slider's touch target height (the 44dp minimum). */
 private val RaftSliderTouchHeight = 44.dp

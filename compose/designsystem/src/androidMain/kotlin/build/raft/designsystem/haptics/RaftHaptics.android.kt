@@ -41,3 +41,5 @@ private class RaftAndroidHaptics(private val view: View) : RaftHaptics {
         )
     }
 }
+
+internal actual val raftSwitchTicks: Boolean = false

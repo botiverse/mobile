@@ -33,3 +33,10 @@ interface RaftHaptics {
 /** The platform's [RaftHaptics] for the view this is composed in. */
 @Composable
 expect fun rememberRaftHaptics(): RaftHaptics
+
+/**
+ * Whether a [build.raft.designsystem.components.RaftSwitch] ticks as it toggles: on iOS only, as the
+ * system UISwitch does; Android stays silent, as Material's switch does (#467, the one platform
+ * convention exception).
+ */
+internal expect val raftSwitchTicks: Boolean

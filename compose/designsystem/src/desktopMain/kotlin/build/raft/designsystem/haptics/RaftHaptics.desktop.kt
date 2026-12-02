@@ -14,3 +14,5 @@ private object RaftNoHaptics : RaftHaptics {
 
     override fun result(success: Boolean) {}
 }
+
+internal actual val raftSwitchTicks: Boolean = false
