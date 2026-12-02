@@ -78,7 +78,9 @@ internal fun ThreadRouteEventHandler.handleCommitActionCard(itemId: String): Uni
                         pendingActionCardIds = pendingActionCardIds + itemId
                         coroutineScope.launch {
                             try {
-                                when (val result = dataSource.commitThreadActionCard(renderedThread, itemId, actionCard)) {
+                                val result = dataSource.commitThreadActionCard(renderedThread, itemId, actionCard)
+                                var routeTookIt = false
+                                when (result) {
                                     is DataResult.Content ->
                                         threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(itemId, result.data))
                                     is DataResult.Empty -> bridge.toast(actionCardReconfirmFailedLabel)
@@ -90,10 +92,12 @@ internal fun ThreadRouteEventHandler.handleCommitActionCard(itemId: String): Uni
                                             bridge.errorToast(actionCardReconfirmFailedLabel, result.error)
                                         }
                                     is DataResult.NoPermission -> {
-                                        if (routeAuthRequired(result)) return@launch
-                                        bridge.errorToast(actionCardReconfirmFailedLabel, result.blocker)
+                                        routeTookIt = routeAuthRequired(result)
+                                        if (!routeTookIt) bridge.errorToast(actionCardReconfirmFailedLabel, result.blocker)
                                     }
                                 }
+                                // The card turns over when the server answers, never on the tap (#proj-mobile #467).
+                                haptics?.settled(typedActionCardSettledHaptic(result, routeTookIt))
                             } finally {
                                 pendingActionCardIds = pendingActionCardIds - itemId
                             }
@@ -204,6 +208,8 @@ internal fun ThreadRouteEventHandler.handleCommitActionCard(itemId: String): Uni
                                     bridge.errorToast(actionCardFailureLabels[actionCard.type] ?: genericActionCardFailureLabel, result.blocker)
                                 }
                             }
+                            // Submitted when the server confirms it (Kirby, foundations/haptics), never on the tap.
+                            haptics?.settled(typedActionCardSettledHaptic(result, routeTookNoPermission = false))
                             // Web CreateChannelDialog `finish`: the new channel opens; marking the card doesn't hold it.
                             createdChannel?.let { channel ->
                                 val next =
@@ -244,6 +250,8 @@ internal fun ThreadRouteEventHandler.handleToggleReaction(itemId: String, tab: S
                     threadViewModel.dispatch(
                         SharedThreadIntent.ApplyMessageReactionSelection(itemId, tab, selected = nextSelected)
                     )
+                    // The pill pops (added) or goes (removed) on this change: one tick (Artea 12-02, #proj-mobile #467).
+                    haptics?.tick()
                     bridge.log(
                         "thread_reaction_toggle messageId=$itemId emoji=$tab selected=$nextSelected"
                     )
@@ -268,6 +276,7 @@ internal fun ThreadRouteEventHandler.handleToggleReaction(itemId: String, tab: S
                                         SharedThreadIntent.ApplyMessageReactions(itemId, previousReactions)
                                     )
                                     bridge.errorToast(unableToUpdateReactionLabel, result)
+                                    haptics?.result(false)
                                 }
                                 is DataResult.NoPermission -> {
                                     if (routeAuthRequired(result)) return@launch
@@ -275,6 +284,7 @@ internal fun ThreadRouteEventHandler.handleToggleReaction(itemId: String, tab: S
                                         SharedThreadIntent.ApplyMessageReactions(itemId, previousReactions)
                                     )
                                     bridge.errorToast(unableToUpdateReactionLabel, result.blocker)
+                                    haptics?.result(false)
                                 }
                             }
                         } finally {

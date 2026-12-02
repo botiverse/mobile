@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.designsystem.haptics.RaftHaptics
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.SharedThreadComposerDraftIntent
 import build.raft.app.SharedThreadComposerDraftViewModel
@@ -57,6 +58,8 @@ internal class ThreadRoutePendingSender(
     private val serverMembersStore: SharedServerMembersStore?,
     private val threadMembersServerId: ServerId?,
     private val coroutineScope: CoroutineScope,
+    /** A send the server refuses after the finger left buzzes result(false) (#proj-mobile #467). */
+    private val haptics: RaftHaptics? = null,
 ) {
     fun sendPendingLocalMessage(
         localMessageId: String,
@@ -121,6 +124,11 @@ internal class ThreadRoutePendingSender(
                 )
                 if (startedFromComposer && sendAuthorityStillCurrent()) {
                     composerDraftViewModel.dispatch(SharedThreadComposerDraftIntent.CompleteInlineSendFailure)
+                }
+                // The failed row shows now: a refusal (blocked, no permission, a quota) buzzes;
+                // network trouble retries by itself and stays silent.
+                if (threadSendFailureBuzzes(errorCode) && sendAuthorityStillCurrent()) {
+                    haptics?.result(false)
                 }
             }
 

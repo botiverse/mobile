@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.designsystem.haptics.RaftHaptics
 import build.raft.app.resources.*
 import build.raft.app.settings.settingsBillingOffersUpgrade
 import build.raft.app.thread.resolveThreadRouteIdentity
@@ -136,6 +137,8 @@ internal class ThreadRouteEventHandler(
     val sendPendingLocalMessageFn: (localMessageId: String, context: RaftThreadPendingSendContext, startedFromComposer: Boolean, authority: ThreadLocalSendAuthority) -> Unit,
     val openCanonicalTask: (TaskSummary, String) -> Unit,
     val settingsPageLinkKey: String,
+    /** The route's haptics (#proj-mobile #467); null plays none. */
+    val haptics: RaftHaptics? = null,
     val threadLimitLocked: Boolean = false,
     val onJointSurface: Boolean = false,
 ) {

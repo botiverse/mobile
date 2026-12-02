@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -17,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -1043,6 +1045,11 @@ internal fun ThreadVoiceDictationButton(
     val currentOnHoldEngaged by rememberUpdatedState(onHoldEngaged)
     val currentOnSessionModeSettled by rememberUpdatedState(onSessionModeSettled)
     var liveGestureMode by remember { mutableStateOf(VoiceDictationGestureMode.Idle) }
+    // Push-to-talk haptics (Artea 12-02, #proj-mobile #467): longPress when the held mic goes live,
+    // a tick when the release stops it; a refused start (mic permission, quota) buzzes result(false).
+    val haptics = rememberRaftHaptics()
+    val holdHaptics = remember(haptics) { ThreadVoiceDictationHoldHaptics(haptics, initialError = state.error) }
+    val hapticsClock = remember { TimeSource.Monotonic.markNow() }
     val gesture =
         remember(gestureScope) {
             var gestureRef: VoiceDictationButtonGesture? = null
@@ -1055,6 +1062,9 @@ internal fun ThreadVoiceDictationButton(
                 },
                 onStop = { currentOnStop() },
                 onModeChange = { nextMode ->
+                    if (liveGestureMode == VoiceDictationGestureMode.Holding && nextMode == VoiceDictationGestureMode.Idle) {
+                        holdHaptics.released(hapticsClock.elapsedNow().inWholeMilliseconds)
+                    }
                     liveGestureMode = nextMode
                     when (nextMode) {
                         VoiceDictationGestureMode.Holding -> {
@@ -1074,6 +1084,19 @@ internal fun ThreadVoiceDictationButton(
         if (!isActive) {
             gesture.syncSessionInactive()
         }
+    }
+    // On the frame the UI settles: the hold pill with a live mic, or the error banner.
+    SideEffect {
+        if (isActive) {
+            holdHaptics.update(
+                holding = liveGestureMode == VoiceDictationGestureMode.Holding,
+                listening = isListening,
+                nowMs = hapticsClock.elapsedNow().inWholeMilliseconds,
+            )
+        } else {
+            holdHaptics.reset()
+        }
+        holdHaptics.errorShown(state.error)
     }
     DisposableEffect(gesture) {
         onDispose { gesture.dispose() }

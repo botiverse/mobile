@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -536,6 +537,9 @@ internal fun ThreadChannelActionDialogsHost(
 ) {
     val bridge = data.bridge
     val dataSource = data.dataSource
+    // A dialog-run Action Card buzzes result(true) as the server marks it done (#proj-mobile #467);
+    // a refusal shows in the dialog right by its button, so it stays silent.
+    val actionCardHaptics = rememberRaftHaptics()
     val createChannelState by dialogStates.createChannel.collectAsState()
     val addMembersState by dialogStates.addMembers.collectAsState()
     val serverMembers = threadServerMembersEntry?.members.orEmpty()
@@ -886,6 +890,7 @@ internal fun ThreadChannelActionDialogsHost(
                             is DataResult.Content -> {
                                 threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, result.data))
                                 dialogStates.createChannel.value = null
+                                actionCardHaptics.result(true)
                                 bridge.toast(labels.actionCardSuccessLabels[state.card.type] ?: labels.genericActionCardSuccessLabel)
                             }
                             is DataResult.Empty -> {
@@ -1037,6 +1042,7 @@ internal fun ThreadChannelActionDialogsHost(
                             is DataResult.Content -> {
                                 threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, result.data))
                                 dialogStates.addMembers.value = null
+                                actionCardHaptics.result(true)
                                 bridge.toast(labels.actionCardSuccessLabels[state.card.type] ?: labels.genericActionCardSuccessLabel)
                             }
                             is DataResult.Empty -> {

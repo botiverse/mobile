@@ -366,6 +366,13 @@ enum class SharedTasksOperation {
 }
 
 sealed interface SharedTasksEvent {
+    /**
+     * The person's own status change was just applied to the list (before the server answers; a
+     * refusal reverts it with [OperationFailed]). The page's haptics play here (#proj-mobile #467).
+     * Its own instance per change, never equal to another's.
+     */
+    class StatusApplied(val taskId: String, val status: TaskStatus) : SharedTasksEvent
+
     data class OperationFailed(
         val code: String,
         val traceId: String? = null,
@@ -1370,6 +1377,7 @@ sealed interface TasksPresentationIntent {
             return
         }
         store.accept(SharedTasksIntent.UpdateTaskStatus(task.id.value, status))
+        events.emit(SharedTasksEvent.StatusApplied(task.id.value, status))
         try {
             when (
                 val result =
