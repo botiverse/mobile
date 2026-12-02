@@ -5395,8 +5395,8 @@
     <string name="message_delete_expired_toast">发出已超过 %1$d 分钟，不能删除</string>
     <string name="message_hidden_toast">已从你这边删除</string>
     <string name="message_hidden_placeholder">你删除了这条消息（只对你）</string>
-    <string name="message_delete_receipt">已删除 · 删除前已有 %1$d 个 agent 读过，它们会收到通知。</string>
-    <string name="message_edit_receipt">已保存修改 · 编辑前已有 %1$d 个 agent 读过旧的文字，它们会收到通知。</string>
+    <string name="message_delete_receipt">已删除 · 删除前有 %1$d 个 agent 可能看过，它们会收到通知。</string>
+    <string name="message_edit_receipt">已保存修改 · 编辑前有 %1$d 个 agent 可能看过旧的文字，它们会收到通知。</string>
     <string name="message_edit_expired_notice">发出已超过 %1$d 分钟，不能再编辑。改好的文字放进了输入框，可以作为新消息发出。</string>
     <string name="message_edit_limit_notice">这条消息已经改过 %1$d 次，不能再改。改好的文字放进了输入框，可以作为新消息发出。</string>
     <string name="message_edit_limit_toast">这条消息已经改过 %1$d 次，不能再改。</string>

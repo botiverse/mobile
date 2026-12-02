@@ -5397,8 +5397,8 @@
     <string name="message_delete_expired_toast">Sent more than %1$d minutes ago, so it can’t be deleted</string>
     <string name="message_hidden_toast">Deleted on your side</string>
     <string name="message_hidden_placeholder">You deleted this message (just for you)</string>
-    <string name="message_delete_receipt">Deleted · %1$d agents had read it before it was deleted; they’ll get a notice.</string>
-    <string name="message_edit_receipt">Changes saved · %1$d agents had read the earlier text; they’ll get a notice.</string>
+    <string name="message_delete_receipt">Deleted · %1$d agents may have seen it before you deleted it; they’ll get a notice.</string>
+    <string name="message_edit_receipt">Changes saved · %1$d agents may have seen the old text; they’ll get a notice.</string>
     <string name="message_edit_expired_notice">Sent more than %1$d minutes ago, so it can’t be edited anymore. Your edited text is in the message box; you can send it as a new message.</string>
     <string name="message_edit_limit_notice">This message has been edited %1$d times and can’t be edited again. Your edited text is in the message box; you can send it as a new message.</string>
     <string name="message_edit_limit_toast">This message has been edited %1$d times and can’t be edited again.</string>
