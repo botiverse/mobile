@@ -134,7 +134,7 @@ internal fun showThreadMessageMutationToast(bridge: BridgeModule, toast: ThreadM
         is ThreadMessageMutationToast.DeleteExpired -> bridge.toast(Res.string.message_delete_expired_toast.format(toast.minutes).resolve())
         ThreadMessageMutationToast.Hidden -> bridge.toast(Res.string.message_hidden_toast.desc().resolve())
         is ThreadMessageMutationToast.DeleteFailed ->
-            bridge.errorToast(Res.string.message_delete_failed.desc().resolve(), traceId = toast.error?.traceId)
+            bridge.errorToast(Res.string.message_delete_failed.desc().resolve(), reason = toast.error?.serverMessage, traceId = toast.error?.traceId)
         is ThreadMessageMutationToast.ReadOnly ->
             bridge.toastWithAction(
                 content = Res.string.message_edit_read_only_toast.desc().resolve(),
@@ -148,9 +148,9 @@ internal fun showThreadMessageMutationToast(bridge: BridgeModule, toast: ThreadM
                 ThreadMessageEditToast.Unavailable -> bridge.toast(Res.string.message_edit_unavailable.desc().resolve())
                 ThreadMessageEditToast.ReadOnly -> bridge.toast(Res.string.message_edit_read_only.desc().resolve())
                 ThreadMessageEditToast.StartFailed ->
-                    bridge.errorToast(Res.string.message_edit_start_failed.desc().resolve(), traceId = toast.error?.traceId)
+                    bridge.errorToast(Res.string.message_edit_start_failed.desc().resolve(), reason = toast.error?.serverMessage, traceId = toast.error?.traceId)
                 ThreadMessageEditToast.SaveFailed ->
-                    bridge.errorToast(Res.string.message_edit_failed.desc().resolve(), traceId = toast.error?.traceId)
+                    bridge.errorToast(Res.string.message_edit_failed.desc().resolve(), reason = toast.error?.serverMessage, traceId = toast.error?.traceId)
             }
     }
 }

@@ -432,6 +432,24 @@ class ThreadMessageMutationTest {
     }
 
     @Test
+    fun aRetriedSaveReusesItsRequestIdSoTheServerReplaysInsteadOfEditingTwice() = runTest {
+        val h = Harness(this, createdMillis + 1_000)
+        h.host.startEdit(own())
+        advanceUntilIdle()
+        val failure = ScreenError(code = "network", traceId = null)
+        h.api.edits += MessageEditResult.Refused(MessageMutationRefusal.Failed(failure))
+        h.host.submitEdit("hello, changed")
+        advanceUntilIdle()
+        assertEquals(ThreadMessageMutationToast.Edit(ThreadMessageEditToast.SaveFailed, failure), h.toasts.single())
+        // The same text over the same version: same requestId (the server answers with the first save).
+        h.api.edits += MessageEditResult.Saved(2L, "t2", readByAgents = 0)
+        h.host.submitEdit("hello, changed")
+        advanceUntilIdle()
+        assertEquals(listOf("req-1", "req-1"), h.api.editRequests.map { it.third })
+        assertEquals(1, h.applied.size)
+    }
+
+    @Test
     fun aReadOnlySaveOffersToCopyTheChangedText() = runTest {
         val h = Harness(this, createdMillis + 1_000)
         h.host.startEdit(own())

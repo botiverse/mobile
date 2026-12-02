@@ -72,10 +72,21 @@ class MessageMutationApiTest {
         )
         // A conflict without the current version can't offer "see current": a plain failure.
         assertIs<MessageMutationRefusal.Failed>(refusal(409, "message_revision_conflict"))
-        val forbidden = refusal(403, "assistant_mutation_forbidden")
-        assertIs<MessageMutationRefusal.Failed>(forbidden)
-        assertEquals("assistant_mutation_forbidden", forbidden.error.code)
-        assertEquals("t1", forbidden.error.traceId)
+        // The codes with no case of their own, and one this build doesn't know: the server's own
+        // sentence and the trace ID reach the toast (bodies as messageMutationService.ts writes them).
+        for ((status, code, text) in listOf(
+            Triple(403, "assistant_mutation_forbidden", "Only the owner can edit or delete messages in the app."),
+            Triple(400, "invalid_request", "Provide text, a positive revision and a request ID."),
+            Triple(409, "idempotency_conflict", "Request ID already used."),
+            Triple(409, "some_future_code", "Something new."),
+        )) {
+            val failed = assertIs<MessageMutationRefusal.Failed>(
+                messageMutationRefusalOf(status, """{"code":"$code","error":"$text"}""", traceId = "t1"),
+            )
+            assertEquals(code, failed.error.code)
+            assertEquals(text, failed.error.serverMessage)
+            assertEquals("t1", failed.error.traceId)
+        }
         // Unreadable bodies: the status decides.
         assertEquals(MessageMutationRefusal.RateLimited(60), messageMutationRefusalOf(429, null, null))
         assertEquals(MessageMutationRefusal.NotFound, messageMutationRefusalOf(404, "<html>", null))

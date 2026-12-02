@@ -195,6 +195,8 @@ private fun JsonObject.stringField(name: String): String? =
 ): MessageMutationRefusal {
     val body = messageMutationErrorBody(bodyText)
     val errorCode = body?.stringField("code")?.trim()?.takeIf(String::isNotEmpty)
+    // The server's own sentence (`{ code, error }`), shown under the localized line with the trace ID.
+    val serverMessage = body?.stringField("error")?.trim()?.takeIf(String::isNotEmpty)
     return when (errorCode) {
         "message_mutation_window_expired" -> MessageMutationRefusal.WindowExpired
         "message_revision_conflict" -> {
@@ -203,7 +205,7 @@ private fun JsonObject.stringField(name: String): String? =
             if (revision != null && content != null) {
                 MessageMutationRefusal.RevisionConflict(revision, content)
             } else {
-                MessageMutationRefusal.Failed(ScreenError(code = errorCode, traceId = traceId))
+                MessageMutationRefusal.Failed(ScreenError(code = errorCode, serverMessage = serverMessage, traceId = traceId))
             }
         }
         "edit_limit_reached" -> MessageMutationRefusal.EditLimitReached
@@ -216,7 +218,12 @@ private fun JsonObject.stringField(name: String): String? =
             when {
                 code == 429 -> MessageMutationRefusal.RateLimited(parseRetryAfterSeconds(retryAfterHeader))
                 code == 404 && errorCode == null -> MessageMutationRefusal.NotFound
-                else -> MessageMutationRefusal.Failed(ScreenError(code = errorCode ?: "message_mutation_failed_$code", traceId = traceId))
+                // `invalid_request`, `idempotency_conflict`, `assistant_mutation_forbidden`, a 5xx, or
+                // a code this build doesn't know: never silent, the server's text + trace ID.
+                else ->
+                    MessageMutationRefusal.Failed(
+                        ScreenError(code = errorCode ?: "message_mutation_failed_$code", serverMessage = serverMessage, traceId = traceId)
+                    )
             }
     }
 }
