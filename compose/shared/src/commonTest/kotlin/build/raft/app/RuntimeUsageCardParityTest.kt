@@ -115,54 +115,158 @@ class RuntimeUsageCardParityTest {
         }
     }
 
-    // --- #17717 / #17771: Manual-only Antigravity usage lookup ----------------------------------
+    // --- #oar-raft:#93 / slock#17816: Antigravity automatic background usage refresh ------------
 
     @Test
-    fun antigravityManualOnlyNeverAutoRefreshesAndRefreshesOnlyOnManualCheck() = runTest {
+    fun antigravityAutoRefreshesOnOpenSignInAndSupportsManualCheck() = runTest {
         val scope = CoroutineScope(coroutineContext + Job())
-        val freshSnapshot =
-            """{"accepted":true,"state":"fresh","snapshot":{"protocolVersion":2,"provider":"antigravity","collectedAt":"2026-11-28T06:00:00.000Z","accounts":[{"accountKey":"acct-ag","health":"ok","windows":[{"id":"g","label":"Gemini Models","status":"ok","usedRatio":0.25}]}]}}"""
+        var now = 1_795_845_600_000L // 2026-11-28T06:00:00Z
+        val firstSnapshot =
+            """{"state":"fresh","snapshot":{"protocolVersion":2,"provider":"antigravity","collectedAt":"2026-11-28T06:00:05.000Z","accounts":[{"accountKey":"acct-ag","health":"ok","windows":[{"id":"g","label":"Gemini Models","status":"ok","usedRatio":0.25}]}]}}"""
+        val signedInSnapshot =
+            """{"state":"fresh","snapshot":{"protocolVersion":2,"provider":"antigravity","collectedAt":"2026-11-28T06:00:10.000Z","accounts":[{"accountKey":"acct-ag","health":"ok","windows":[{"id":"g","label":"Gemini Models","status":"ok","usedRatio":0.40}]}]}}"""
+        val foregroundSnapshot =
+            """{"state":"fresh","snapshot":{"protocolVersion":2,"provider":"antigravity","collectedAt":"2026-11-28T06:02:20.000Z","accounts":[{"accountKey":"acct-ag","health":"ok","windows":[{"id":"g","label":"Gemini Models","status":"ok","usedRatio":0.45}]}]}}"""
+        val manualRefreshSnapshot =
+            """{"accepted":true,"state":"fresh","snapshot":{"protocolVersion":2,"provider":"antigravity","collectedAt":"2026-11-28T06:05:00.000Z","accounts":[{"accountKey":"acct-ag","health":"ok","windows":[{"id":"g","label":"Gemini Models","status":"ok","usedRatio":0.55}]}]}}"""
+        val usageBodies =
+            ArrayDeque(
+                listOf(
+                    """{"state":"missing","snapshot":null}""",
+                    firstSnapshot,
+                    signedInSnapshot,
+                    signedInSnapshot,
+                    foregroundSnapshot,
+                )
+            )
+        val refreshResponses =
+            ArrayDeque(
+                listOf(
+                    HomeNetworkResponse(code = 202, bodyText = """{"accepted":true,"state":"requested"}"""),
+                    HomeNetworkResponse(code = 202, bodyText = """{"accepted":true,"state":"requested"}"""),
+                    ok(manualRefreshSnapshot),
+                )
+            )
         val api =
             RuntimeLimitResetTest.FakeLimitResetApi(
-                usage = { ok("""{"state":"missing","snapshot":null}""") },
+                usage = { ok(if (usageBodies.size > 1) usageBodies.removeFirst() else usageBodies.first()) },
                 auth = { ok("""{"status":{"collectedAt":"2026-11-28T06:00:00.000Z","runtimes":{"antigravity":{"kind":"logged_in"}}},"availability":"ok","runtimes":["antigravity"],"canAct":true}""") },
-                refresh = { ok(freshSnapshot) },
+                refresh = { refreshResponses.removeFirst() },
             )
         val owner = RuntimeLimitResetTest.OWNER
-        val store = SharedRuntimeAccountUsageStore(RaftComputersApiClient(api), currentIdentity = { owner }, clock = { 0L })
+        val store = SharedRuntimeAccountUsageStore(RaftComputersApiClient(api), currentIdentity = { owner }, clock = { now })
         val controller =
             ComputerRuntimeUsageController(
                 key = RuntimeAccountUsageKey(owner, "s1", "m1", RuntimeAccountUsageProvider.Antigravity),
                 store = store,
                 scope = scope,
-                nowMillis = { 1_795_856_400_000L },
+                nowMillis = { now },
             )
         try {
-            // Opening, returning to foreground, and signing in never send stale_or_missing refreshes for Antigravity.
+            // Opening Antigravity usage card when missing sends stale_or_missing and picks up the new snapshot.
             controller.onOpen()
             advanceUntilIdle()
-            controller.onForegroundReturn()
-            advanceUntilIdle()
+            assertEquals(
+                listOf("""POST servers/s1/machines/m1/runtime-account-usage/antigravity/refresh {"reason":"stale_or_missing"}"""),
+                api.calls.filter { it.contains("/refresh") },
+            )
+            assertEquals("2026-11-28T06:00:05.000Z", shown(controller).snapshot.collectedAt)
+
+            // Post-sign-in follow-up reads also run for Antigravity and pick up the newer snapshot.
             controller.readAfterSignIn()
             advanceUntilIdle()
+            assertEquals("2026-11-28T06:00:10.000Z", shown(controller).snapshot.collectedAt)
+            assertFalse(controller.sheetState(runtimeVersion = "1.0.0", nowMillis = now).checkDue)
 
-            assertEquals(0, api.calls.count { it.contains("/refresh") })
-            val sheetState = controller.sheetState(runtimeVersion = "1.0.0", nowMillis = 1_795_856_400_000L)
+            // After the 2-minute client window elapses, returning to foreground triggers automatic stale_or_missing refresh.
+            now += 135_000L
+            store.invalidate(RuntimeAccountUsageKey(owner, "s1", "m1", RuntimeAccountUsageProvider.Antigravity))
+            controller.onForegroundReturn()
+            advanceUntilIdle()
+            assertEquals(
+                listOf(
+                    """POST servers/s1/machines/m1/runtime-account-usage/antigravity/refresh {"reason":"stale_or_missing"}""",
+                    """POST servers/s1/machines/m1/runtime-account-usage/antigravity/refresh {"reason":"stale_or_missing"}""",
+                ),
+                api.calls.filter { it.contains("/refresh") },
+            )
+            assertEquals("2026-11-28T06:02:20.000Z", shown(controller).snapshot.collectedAt)
+
+            // After another 2-minute client window elapses, manual Check sends reason=manual.
+            now += 135_000L
+            controller.refreshNow()
+            advanceUntilIdle()
+            assertEquals(
+                listOf(
+                    """POST servers/s1/machines/m1/runtime-account-usage/antigravity/refresh {"reason":"stale_or_missing"}""",
+                    """POST servers/s1/machines/m1/runtime-account-usage/antigravity/refresh {"reason":"stale_or_missing"}""",
+                    """POST servers/s1/machines/m1/runtime-account-usage/antigravity/refresh {"reason":"manual"}""",
+                ),
+                api.calls.filter { it.contains("/refresh") },
+            )
+            assertEquals("2026-11-28T06:05:00.000Z", shown(controller).snapshot.collectedAt)
+            assertEquals(ComputerRuntimeUsageCheckState.Idle, controller.checkState)
+        } finally {
+            controller.cancel()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun antigravityAutoRefreshUnsupportedOnLegacyComputerKeepsImmediateManualCheck() = runTest {
+        val scope = CoroutineScope(coroutineContext + Job())
+        val now = 1_795_845_600_000L // 2026-11-28T06:00:00Z
+        val manualRefreshSnapshot =
+            """{"accepted":true,"state":"fresh","snapshot":{"protocolVersion":2,"provider":"antigravity","collectedAt":"2026-11-28T06:00:01.000Z","accounts":[{"accountKey":"acct-ag","health":"ok","windows":[{"id":"g","label":"Gemini Models","status":"ok","usedRatio":0.25}]}]}}"""
+        val refreshResponses =
+            ArrayDeque(
+                listOf(
+                    // Computers <= 1.48.0 decline background stale_or_missing before acquiring cooldown (slock#17816).
+                    HomeNetworkResponse(code = 202, bodyText = """{"accepted":false,"state":"unsupported"}"""),
+                    ok(manualRefreshSnapshot),
+                )
+            )
+        val api =
+            RuntimeLimitResetTest.FakeLimitResetApi(
+                usage = { ok("""{"state":"missing","snapshot":null}""") },
+                auth = { ok("""{"status":{"collectedAt":"2026-11-28T06:00:00.000Z","runtimes":{"antigravity":{"kind":"logged_in"}}},"availability":"ok","runtimes":["antigravity"],"canAct":true}""") },
+                refresh = { refreshResponses.removeFirst() },
+            )
+        val owner = RuntimeLimitResetTest.OWNER
+        val key = RuntimeAccountUsageKey(owner, "s1", "m1", RuntimeAccountUsageProvider.Antigravity)
+        val store = SharedRuntimeAccountUsageStore(RaftComputersApiClient(api), currentIdentity = { owner }, clock = { now })
+        val controller =
+            ComputerRuntimeUsageController(
+                key = key,
+                store = store,
+                scope = scope,
+                nowMillis = { now },
+            )
+        try {
+            controller.onOpen()
+            advanceUntilIdle()
+            assertEquals(
+                listOf("""POST servers/s1/machines/m1/runtime-account-usage/antigravity/refresh {"reason":"stale_or_missing"}"""),
+                api.calls.filter { it.contains("/refresh") },
+            )
+            assertEquals(ComputerRuntimeUsageCheckState.Idle, controller.checkState)
+            assertEquals(0L, store.refreshCooldownRemainingMillis(key), "unsupported stale_or_missing gives back the 2-minute client window")
+            val sheetState = controller.sheetState(runtimeVersion = "1.0.0", nowMillis = now)
             assertEquals(RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Missing), sheetState.load)
-            assertEquals(RuntimeAccountUsageProvider.Antigravity, sheetState.provider)
             assertTrue(sheetState.checkDue)
             assertTrue(computerRuntimeUsageShowsCheckButton(sheetState))
 
-            // Manual Check sends reason=manual and populates the snapshot.
+            // Manual Check succeeds immediately without waiting for cooldown.
             controller.refreshNow()
             advanceUntilIdle()
-            val refreshCalls = api.calls.filter { it.contains("/refresh") }
             assertEquals(
-                listOf("""POST servers/s1/machines/m1/runtime-account-usage/antigravity/refresh {"reason":"manual"}"""),
-                refreshCalls,
+                listOf(
+                    """POST servers/s1/machines/m1/runtime-account-usage/antigravity/refresh {"reason":"stale_or_missing"}""",
+                    """POST servers/s1/machines/m1/runtime-account-usage/antigravity/refresh {"reason":"manual"}""",
+                ),
+                api.calls.filter { it.contains("/refresh") },
             )
-            val available = shown(controller)
-            assertEquals("2026-11-28T06:00:00.000Z", available.snapshot.collectedAt)
+            assertEquals("2026-11-28T06:00:01.000Z", shown(controller).snapshot.collectedAt)
             assertEquals(ComputerRuntimeUsageCheckState.Idle, controller.checkState)
         } finally {
             controller.cancel()

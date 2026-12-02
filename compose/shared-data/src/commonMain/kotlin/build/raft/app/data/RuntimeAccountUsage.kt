@@ -48,15 +48,6 @@ import kotlinx.serialization.json.doubleOrNull
     }
 }
 
-/**
- * Usage providers whose reader runs the runtime's one-shot CLI print mode (Antigravity:
- * `agy -p "/usage"`), so usage is read only when a person asks (a `manual` refresh, the usage
- * card's Check button), never in the background: no `stale_or_missing` check on opening a card,
- * returning to the foreground, or signing in (`slock#17717`, `#17771`).
- */
-@RaftCoreInternalApi fun runtimeAccountUsageRequiresManualRefresh(provider: RuntimeAccountUsageProvider): Boolean =
-    provider == RuntimeAccountUsageProvider.Antigravity
-
 @RaftCoreInternalApi enum class RuntimeAccountUsageHealth {
     Ok,
     RateLimited,

@@ -81,35 +81,28 @@ class RaftComputersRackModelTest {
     }
 
     @Test
-    fun antigravityUnavailableCellCarriesManualCheckOnlyWhenViewerCanViewAndSupported() {
+    fun antigravityUnavailableCellMatchesOtherBackgroundProviders() {
         val antigravity = RaftRackUsageColumn(RuntimeAccountUsageProvider.Antigravity, "antigravity")
         val missing = RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Missing)
         val unsupported = RuntimeAccountUsageLoad.Loaded(RuntimeAccountUsageRead.Unsupported)
 
         assertEquals(
-            RaftRackUsageCell.Unavailable(antigravity, attention = false, manualCheck = true),
-            raftRackUsageCell(antigravity, missing, canView = true),
+            RaftRackUsageCell.Unavailable(antigravity, attention = false),
+            raftRackUsageCell(antigravity, missing),
         )
         assertEquals(
-            RaftRackUsageCell.Unavailable(antigravity, attention = false, manualCheck = true),
-            raftRackUsageCell(antigravity, loaded(account()), canView = true),
+            RaftRackUsageCell.Unavailable(antigravity, attention = false),
+            raftRackUsageCell(antigravity, loaded(account())),
         )
         assertEquals(
-            RaftRackUsageCell.Unavailable(antigravity, attention = false, manualCheck = false),
-            raftRackUsageCell(antigravity, missing, canView = false),
+            RaftRackUsageCell.Unavailable(antigravity, attention = false),
+            raftRackUsageCell(antigravity, RuntimeAccountUsageLoad.Forbidden),
         )
         assertEquals(
-            RaftRackUsageCell.Unavailable(antigravity, attention = false, manualCheck = false),
-            raftRackUsageCell(antigravity, RuntimeAccountUsageLoad.Forbidden, canView = true),
+            RaftRackUsageCell.Unavailable(claude, attention = false),
+            raftRackUsageCell(claude, missing),
         )
-        assertEquals(
-            RaftRackUsageCell.Unavailable(antigravity, attention = false, manualCheck = false),
-            raftRackUsageCell(antigravity, unsupported, canView = true),
-        )
-        assertEquals(
-            RaftRackUsageCell.Unavailable(claude, attention = false, manualCheck = false),
-            raftRackUsageCell(claude, missing, canView = true),
-        )
+        assertTrue(unsupported.unsupportedRead)
     }
 
     @Test

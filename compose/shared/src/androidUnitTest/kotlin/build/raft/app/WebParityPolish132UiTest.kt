@@ -64,7 +64,7 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * Robolectric Compose UI tests for Web/Backend parity polish items:
- * - `botiverse/slock#17717` / `#17771`: Antigravity usage card/sheet restores manual-only lookup
+ * - `botiverse/slock#17816`: Antigravity usage card/sheet renders usage like other providers
  *   ("No usage yet" + Check again button when signed in with `state == missing`, no terms notice
  *   and no Check again when signed out or `unsupported`).
  * - `botiverse/slock#17336`: Settings › Account App Logins renders card-specific row and revoke
@@ -101,7 +101,7 @@ class WebParityPolish132UiTest {
         StringDesc.localeType = previousLocale
     }
 
-    // --- #17717 / #17771: Manual-only Antigravity usage lookup ----------------------------------
+    // --- #17816: Antigravity usage lookup -------------------------------------------------------
 
     @Test
     fun antigravityCardShowsManualCheckWhenMissingAndHidesCheckWhenSignedOutOrUnsupported() =

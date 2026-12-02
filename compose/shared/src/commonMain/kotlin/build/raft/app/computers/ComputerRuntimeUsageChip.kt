@@ -59,7 +59,6 @@ import build.raft.app.data.RuntimeQuotaWindowKind
 import build.raft.app.data.cardWindowKind
 import build.raft.app.data.isDefaultAccount
 import build.raft.app.data.isPlausibleUsageResetAt
-import build.raft.app.data.runtimeAccountUsageRequiresManualRefresh
 import build.raft.app.data.runtimePlanHeading
 import build.raft.app.data.unsupportedReasonLine
 import build.raft.app.data.usageBadge
@@ -546,9 +545,6 @@ internal class ComputerRuntimeUsageController(
     internal suspend fun autoCheck() {
         val next = read(force = false)
         if (next !is RuntimeAccountUsageLoad.Loaded) return
-        // Manual-only providers (Antigravity, slock #17717 / #17771): read the cached snapshot on
-        // open/foreground return, but never trigger automatic `stale_or_missing` refreshes.
-        if (runtimeAccountUsageRequiresManualRefresh(key.provider)) return
         if (checkState == ComputerRuntimeUsageCheckState.Checking || !computerRuntimeUsageCheckDue(next, nowMillis())) return
         val replacing = next.availableCollectedAt()
         val result = store.refresh(key, RuntimeAccountUsageRefreshReason.StaleOrMissing)
@@ -1011,7 +1007,7 @@ internal class ComputerRuntimeUsageController(
      * Check again wait.
      */
     fun readAfterSignIn() {
-        if (runtimeAccountUsageRequiresManualRefresh(key.provider) || checkState == ComputerRuntimeUsageCheckState.Checking) return
+        if (checkState == ComputerRuntimeUsageCheckState.Checking) return
         val replacing = load.availableCollectedAt()
         log("computer_runtime_usage_read_after_sign_in provider=${key.provider.wire}")
         startFollowUpReads(replacing = replacing, manual = false)
@@ -2295,7 +2291,7 @@ internal fun ComputerRuntimeUsagePreviewCard(
 }
 
 /**
- * Web `RuntimeUsageSurface` for a runtime with no usage to read (Qoder, Pi, Antigravity) or one signed
+ * Web `RuntimeUsageSurface` for a runtime with no usage to read (Qoder, Pi) or one signed
  * out: its sign-in alone — the title with "Signed in" or "Signed out" (Pi: its stored providers), who
  * was signed in last, the version, the sign-in action, and who may see it.
  */

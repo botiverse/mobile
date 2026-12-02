@@ -43,7 +43,6 @@ import build.raft.app.data.RuntimeAccountUsageProvider
 import build.raft.app.data.RuntimeAccountUsageRead
 import build.raft.app.data.RuntimeAccountUsageWindowScope
 import build.raft.app.data.RuntimeAccountUsageWindowStatus
-import build.raft.app.data.runtimeAccountUsageRequiresManualRefresh
 import build.raft.app.data.allModels
 import build.raft.app.data.carriedByCredits
 import build.raft.app.data.modelScoped
@@ -502,17 +501,8 @@ internal sealed interface RaftRackUsageCell {
     /** An account needs attention (sign in again): the warning pixel beside the value or "—". */
     val attention: Boolean
 
-    /**
-     * Nothing to read (not allowed, not read yet, missing, failed, or every account needs
-     * attention): "—". [manualCheck]: the provider's usage is read only when asked (Antigravity,
-     * [runtimeAccountUsageRequiresManualRefresh]) and this viewer may see it, so the "—" still
-     * invites opening the usage card to check it (`slock#17771`).
-     */
-    data class Unavailable(
-        override val column: RaftRackUsageColumn,
-        override val attention: Boolean,
-        val manualCheck: Boolean = false,
-    ) : RaftRackUsageCell
+    /** Nothing to read (not allowed, not read yet, missing, failed, or every account needs attention): "—". */
+    data class Unavailable(override val column: RaftRackUsageColumn, override val attention: Boolean) : RaftRackUsageCell
 
     /**
      * The tightest account's share used: [warn] from 80%, [usedUp] at its limit, [stale] dimmed.
@@ -698,18 +688,9 @@ private fun RuntimeAccountUsageAccount.allModelsRackSummary(): RaftRackAccountSu
  * not read yet). Several accounts: the tightest one (the sheet lists them all); at a tie, a
  * reached limit.
  */
-internal fun raftRackUsageCell(
-    column: RaftRackUsageColumn,
-    load: RuntimeAccountUsageLoad?,
-    canView: Boolean = true,
-): RaftRackUsageCell {
-    val manualCheck =
-        canView &&
-            load !is RuntimeAccountUsageLoad.Forbidden &&
-            !load.unsupportedRead &&
-            runtimeAccountUsageRequiresManualRefresh(column.provider)
+internal fun raftRackUsageCell(column: RaftRackUsageColumn, load: RuntimeAccountUsageLoad?): RaftRackUsageCell {
     val read = (load as? RuntimeAccountUsageLoad.Loaded)?.read as? RuntimeAccountUsageRead.Available
-        ?: return RaftRackUsageCell.Unavailable(column, attention = false, manualCheck = manualCheck)
+        ?: return RaftRackUsageCell.Unavailable(column, attention = false)
     var tightestUsed: Int? = null
     var tightestLimit: RaftRackAccountSummary.Limit? = null
     var tightestPlan: String? = null
@@ -735,7 +716,7 @@ internal fun raftRackUsageCell(
             tightestAccount = account
         }
     }
-    val used = tightestUsed ?: return RaftRackUsageCell.Unavailable(column, attention, manualCheck = manualCheck)
+    val used = tightestUsed ?: return RaftRackUsageCell.Unavailable(column, attention)
     return RaftRackUsageCell.Value(
         column = column,
         used = used,
