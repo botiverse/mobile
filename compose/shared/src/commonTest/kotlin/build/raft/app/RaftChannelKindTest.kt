@@ -2,9 +2,10 @@ package build.raft.app
 
 import build.raft.app.data.HomeChannelBridgeWireDto
 import build.raft.app.data.HomeChannelRow
-import build.raft.app.data.slackSyncProblemOrNull
+import build.raft.app.data.bridgeSyncProblemOrNull
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
+import build.raft.app.model.RaftBridgeSyncProblem
 import build.raft.app.model.ThreadId
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -51,15 +52,24 @@ class RaftChannelKindTest {
                 Case("joint", false, false, RaftChannelKindGlyph.Slack, "slack"),
                 Case("private", false, false, RaftChannelKindGlyph.SlackPrivate, "slack"),
                 Case("private", false, true, RaftChannelKindGlyph.SlackPrivate, "SLACK"),
-                // The bigger audience wins: the globe over Slack and people from outside, Slack over
-                // people from outside.
+                // People in Feishu (slock #17858): the chat-app glyph, the corner lock only when private.
+                Case("channel", false, false, RaftChannelKindGlyph.Feishu, "feishu"),
+                Case("channel", false, true, RaftChannelKindGlyph.Feishu, "feishu"),
+                Case("joint", false, false, RaftChannelKindGlyph.Feishu, "feishu"),
+                Case("private", false, false, RaftChannelKindGlyph.FeishuPrivate, "feishu"),
+                Case("private", false, true, RaftChannelKindGlyph.FeishuPrivate, "FEISHU"),
+                // The bigger audience wins: the globe over Slack/Feishu and people from outside,
+                // Slack/Feishu over people from outside.
                 Case("channel", true, true, RaftChannelKindGlyph.PublicPage, "slack"),
+                Case("channel", true, true, RaftChannelKindGlyph.PublicPage, "feishu"),
                 Case("channel", true, true, RaftChannelKindGlyph.PublicPage),
                 Case("channel", true, false, RaftChannelKindGlyph.PublicPage, "slack"),
-                // Another provider is not Slack; an unknown type draws `#`.
+                Case("channel", true, false, RaftChannelKindGlyph.PublicPage, "feishu"),
+                // Another provider is neither Slack nor Feishu; an unknown type draws `#`.
                 Case("channel", false, false, RaftChannelKindGlyph.Hash, "discord"),
                 Case(null, false, false, RaftChannelKindGlyph.Hash),
                 Case("dm", false, true, RaftChannelKindGlyph.Hash, "slack"),
+                Case("dm", false, true, RaftChannelKindGlyph.Hash, "feishu"),
             )
         for (case in cases) {
             val name = "${case.type} publicPage=${case.onPublicPage} external=${case.hasExternalRelation} bridge=${case.bridgeProvider}"
@@ -117,20 +127,34 @@ class RaftChannelKindTest {
     }
 
     @Test
-    fun aFeishuChannelSitsInExternalButKeepsItsOwnGlyphAndNoSlackSyncBadge() {
-        // web channelKind.ts: `slack` is `isSlackChannel` only, so a Feishu channel draws the glyph of
-        // its own type; sidebarChannelVisibility.ts `isBridgedChannel` puts it in External (#17777).
+    fun aFeishuChannelTakesTheChatAppGlyphAndSitsInExternal() {
+        // web channelKind.ts + channelKindIcon.tsx (slock #17858 F6c): a Feishu channel draws the
+        // chat-app glyph (with the corner lock when private), never Slack's, sits in External, and
+        // reports its own stopped sync state.
         assertTrue(isRaftBridgedChannel("feishu"))
+        assertTrue(isRaftFeishuChannel("feishu"))
+        assertTrue(isRaftFeishuChannel("FEISHU"))
         assertFalse(isRaftSlackChannel("feishu"))
-        assertEquals(raftChannelRecordKindGlyph("channel"), raftChannelRecordKindGlyph("channel", bridgeProvider = "feishu"))
-        assertEquals(raftChannelRecordKindGlyph("private"), raftChannelRecordKindGlyph("private", bridgeProvider = "feishu"))
+        assertFalse(isRaftFeishuChannel("slack"))
+        assertEquals(RaftChannelKindGlyph.Feishu, raftChannelRecordKindGlyph("channel", bridgeProvider = "feishu"))
+        assertEquals(RaftChannelKindGlyph.FeishuPrivate, raftChannelRecordKindGlyph("private", bridgeProvider = "feishu"))
+        assertTrue(RaftChannelKindGlyph.Feishu.isFeishu)
+        assertTrue(RaftChannelKindGlyph.FeishuPrivate.isFeishu)
+        assertFalse(RaftChannelKindGlyph.Feishu.isSlack)
+        assertTrue(RaftChannelKindGlyph.Feishu.needsChannelRecord)
+        assertTrue(RaftChannelKindGlyph.FeishuPrivate.needsChannelRecord)
+        assertEquals("feishu", RaftChannelKindGlyph.Feishu.wireChannelKind())
+        assertEquals("feishu", RaftChannelKindGlyph.FeishuPrivate.wireChannelKind())
+        assertEquals(RaftChannelKindGlyph.Feishu, RaftChannelKindGlyph.fromSymbol("feishu-channel"))
+        assertEquals(RaftChannelKindGlyph.FeishuPrivate, RaftChannelKindGlyph.fromSymbol("feishu-channel-private"))
         val feishu = HomeChannelRow(threadId = ThreadId("f"), channelId = ChannelId("f"), name = "feishu-sync", channelType = "channel", bridgeProvider = "feishu")
         assertTrue(feishu.isHomeExternalSectionChannel())
+        assertEquals(RaftChannelKindGlyph.Feishu, feishu.raftChannelKindGlyph(serverPublicPageLive = false))
         assertTrue(RaftHomeConversationItem(id = "f", name = "feishu-sync", kind = "channel", channelType = "channel", bridgeProvider = "feishu").isHomeExternalSectionChannel())
-        // web slackSyncHeaderState: no Slack sync badge for another IM's bridge.
+        // web bridgeSyncHeaderState (slock #17858): quarantined Feishu pair maps to Stalled ("Sync blocked").
         assertEquals(
-            null,
-            HomeChannelBridgeWireDto(provider = "feishu", state = "quarantined").slackSyncProblemOrNull(),
+            RaftBridgeSyncProblem.Stalled,
+            HomeChannelBridgeWireDto(provider = "feishu", state = "quarantined").bridgeSyncProblemOrNull(),
         )
     }
 }

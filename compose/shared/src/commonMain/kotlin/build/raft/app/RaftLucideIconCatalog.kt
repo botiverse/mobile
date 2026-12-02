@@ -97,6 +97,8 @@ enum class RaftLucideIconName(val wireName: String) {
     Eye("eye"),
     EyeOff("eye-off"),
     Feedback("feedback"),
+    FeishuChannel("feishu-channel"),
+    FeishuChannelPrivate("feishu-channel-private"),
     File("file"),
     FileArchive("file-archive"),
     FileAxis3d("file-axis-3d"),

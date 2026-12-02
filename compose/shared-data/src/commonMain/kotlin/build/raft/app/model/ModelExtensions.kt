@@ -123,8 +123,10 @@ fun ConversationSummary.withTitleFallback(fallback: ConversationSummary?): Conve
             externalFreezeAt ?: fallback.externalFreezeAt.takeIf { sameConversation },
         bridgeProvider = bridgeProvider ?: fallback.bridgeProvider.takeIf { sameConversation },
         // The sync state belongs to the bridge it was read with: a row that names no bridge takes both.
-        slackSyncProblem =
-            if (bridgeProvider != null) slackSyncProblem else fallback.slackSyncProblem.takeIf { sameConversation },
+        bridgeSyncProblem =
+            if (bridgeProvider != null) bridgeSyncProblem else fallback.bridgeSyncProblem.takeIf { sameConversation },
+        bridgeSyncReason =
+            if (bridgeProvider != null) bridgeSyncReason else fallback.bridgeSyncReason.takeIf { sameConversation },
         channelCapabilities = channelCapabilities ?: fallback.channelCapabilities.takeIf { sameConversation }
     )
 }

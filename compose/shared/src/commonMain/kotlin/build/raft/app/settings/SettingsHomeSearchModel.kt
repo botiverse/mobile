@@ -227,6 +227,7 @@ internal fun SearchEntityResult.homeSearchChannelIconGlyph(kinds: RaftChannelKin
         onPublicPage = homeGlyph == RaftChannelKindGlyph.PublicPage,
         external = true,
         slack = homeGlyph.isSlack,
+        feishu = homeGlyph.isFeishu,
     )
 }
 

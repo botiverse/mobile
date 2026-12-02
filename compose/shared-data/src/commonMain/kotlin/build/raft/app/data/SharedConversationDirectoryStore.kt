@@ -18,7 +18,8 @@ import build.raft.app.model.ConversationSummary
 import build.raft.app.model.InboxItemKind
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberServerRef
-import build.raft.app.model.RaftSlackSyncProblem
+import build.raft.app.model.RaftBridgeSyncProblem
+import build.raft.app.model.RaftBridgeSyncReason
 import build.raft.app.model.ServerId
 import build.raft.app.model.conversationDisplayTitleCandidate
 import build.raft.app.model.conversationIdentityLikeTitle
@@ -72,10 +73,12 @@ import kotlinx.coroutines.flow.map
     val jointBillingLocked: Boolean? = null,
     val jointOverLimitGraceEndsAt: String? = null,
     val externalFreezeAt: String? = null,
-    // task #396: external bridge provider ("slack") carried from `channel.bridge.provider`.
+    // task #396 / slock #17858: external bridge provider ("slack", "feishu") carried from `channel.bridge.provider`.
     val bridgeProvider: String? = null,
-    /** A Slack channel's stopped sync, from the Home channel row (the header's warning Badge). */
-    val slackSyncProblem: RaftSlackSyncProblem? = null,
+    /** A bridged channel's stopped sync, from the Home channel row (the header's warning Badge). */
+    val bridgeSyncProblem: RaftBridgeSyncProblem? = null,
+    /** Provider-specific tooltip reason for [bridgeSyncProblem] (botiverse/slock #17858). */
+    val bridgeSyncReason: RaftBridgeSyncReason? = null,
     /** Channel `guestVisible` from the Home channel row; threads/DMs/inbox projections never carry it. */
     val guestVisible: Boolean = false,
     /** Channel `hasExternalRelation` from the Home channel row; threads/DMs/inbox projections never carry it. */
@@ -696,7 +699,8 @@ private fun MutableMap<String, MutableSet<String>>.putAlias(aliasId: String, can
             if (kind == ConversationKind.Thread || kind == ConversationKind.DirectMessage) null
             else externalFreezeAt?.takeIf { it.isNotBlank() },
         bridgeProvider = if (kind == ConversationKind.Thread) null else bridgeProvider,
-        slackSyncProblem = if (kind == ConversationKind.Thread) null else slackSyncProblem,
+        bridgeSyncProblem = if (kind == ConversationKind.Thread) null else bridgeSyncProblem,
+        bridgeSyncReason = if (kind == ConversationKind.Thread) null else bridgeSyncReason,
         guestVisible = kind != ConversationKind.Thread && guestVisible,
         hasExternalRelation = kind != ConversationKind.Thread && kind != ConversationKind.DirectMessage && hasExternalRelation,
         hasAnnouncement = kind != ConversationKind.Thread && loungeAgentId.isNullOrBlank() && hasAnnouncement,

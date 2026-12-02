@@ -9,6 +9,7 @@ import build.raft.app.data.SettingsServerSidebarPinnedItem
 import build.raft.app.network.sync.ReplyPreview
 import build.raft.designsystem.tokens.RaftThemeId
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 
@@ -139,15 +140,41 @@ data class ChannelActivityNotificationPreference(
 }
 
 /**
- * Why a Slack channel's sync stopped, as its header and sidebar row say it (botiverse/slock
- * packages/web/src/components/channel/slackSyncHeaderState.ts `slackSyncHeaderState().kind`,
- * features/channel/ChannelSlackSyncBadge.tsx; the row since #16042): [Paused] (the pair or its Slack
- * app stopped), [Waiting] (Raft messages held for Slack), [Stalled] (held too long). No value while it
- * syncs or while the pair is being set up. Derived from `channel.bridge` by
- * [build.raft.app.data.slackSyncProblemOrNull].
+ * Why a bridged channel's sync stopped, as its header and sidebar row say it (botiverse/slock
+ * packages/web/src/components/channel/bridgeSyncHeaderState.ts `BridgeSyncState["kind"]`,
+ * features/channel/ChannelBridgeSyncBadge.tsx; Slack since #16042, Feishu since #17858):
+ * [Paused] (the pair or its bridge app stopped), [Waiting] (Raft messages held for the chat app),
+ * [Stalled] (held too long / unconfirmed, or a quarantined Feishu pair). No value while it syncs
+ * or while a pair waits for its first enable (`provisioning_*`). Derived from `channel.bridge` by
+ * [build.raft.app.data.bridgeSyncStateOrNull].
  */
 @Serializable
-enum class RaftSlackSyncProblem { Paused, Waiting, Stalled }
+enum class RaftBridgeSyncProblem { Paused, Waiting, Stalled }
+
+/**
+ * Provider-specific stopped-sync reason carried for the badge's tooltip (botiverse/slock #17858
+ * `bridgeSyncHeaderState.ts` / `feishuSyncHeaderState`): Feishu distinguishes each pause reason,
+ * waiting, and stalled/quarantined, with separate manager vs member wording so members are not
+ * pointed at Settings › IM Bridges they cannot open.
+ */
+@Serializable
+enum class RaftBridgeSyncReason {
+    FeishuManagerPaused,
+    FeishuBotRemoved,
+    FeishuDisbanded,
+    FeishuExternal,
+    FeishuReauthorize,
+    FeishuOther,
+    FeishuWaiting,
+    FeishuStalled,
+}
+
+/**
+ * Who is reading a bridged channel's sync tooltip (web `bridgeSyncHeaderState` `audience`,
+ * botiverse/slock #17858): [Manager] (server owners and admins) sees Settings › IM Bridges
+ * guidance; [Member] is told to ask a server owner or admin.
+ */
+enum class RaftBridgeSyncAudience { Manager, Member }
 
 @Serializable
 data class ConversationSummary(
@@ -191,8 +218,11 @@ data class ConversationSummary(
     val jointOverLimitGraceEndsAt: String? = null,
     val externalFreezeAt: String? = null,
     val bridgeProvider: String? = null,
-    /** A Slack channel's stopped sync (see [RaftSlackSyncProblem]); null while it syncs. */
-    val slackSyncProblem: RaftSlackSyncProblem? = null,
+    /** A bridged channel's stopped sync (see [RaftBridgeSyncProblem]); null while it syncs. */
+    @SerialName("slackSyncProblem")
+    val bridgeSyncProblem: RaftBridgeSyncProblem? = null,
+    /** Provider-specific tooltip reason for [bridgeSyncProblem] (see [RaftBridgeSyncReason]). */
+    val bridgeSyncReason: RaftBridgeSyncReason? = null,
     /**
      * Channel row `guestVisible` (see [build.raft.app.data.HomeChannelWireDto.guestVisible]).
      * Only meaningful for `type == "channel"`; never true for DMs / threads.

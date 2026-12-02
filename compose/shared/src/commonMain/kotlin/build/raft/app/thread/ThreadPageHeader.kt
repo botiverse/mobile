@@ -67,7 +67,7 @@ import build.raft.app.RaftPanelHeadInlineMetaGap
 import build.raft.app.RaftPopoverAnchor
 import build.raft.app.RaftPopoverLocalPoint
 import build.raft.app.RaftSidePaneCloseButton
-import build.raft.app.RaftSlackSyncBadge
+import build.raft.app.RaftBridgeSyncBadge
 import build.raft.app.RaftStatusIndicator
 import build.raft.app.RaftStatusIndicatorTokens
 import build.raft.app.RaftTaskColumnHeadActions
@@ -954,9 +954,14 @@ internal fun ThreadPageHeader(
                             ThreadArchivedChannelBadge()
                         }
                         if (headerDisplay.surfaceKind == RaftThreadSurfaceKind.Channel && loungeHeader == null) {
-                            // Web ChatPanel `ChannelSlackSyncBadge`: a Slack channel says so by its glyph;
-                            // after its name only a stopped sync, the warning Badge.
-                            RaftSlackSyncBadge(headerDisplay.slackSyncProblem)
+                            // Web ChatPanel `ChannelBridgeSyncBadge` (slock #16042, #17858): a bridged
+                            // channel says which chat app by its glyph; after its name only a stopped
+                            // sync, the warning Badge.
+                            RaftBridgeSyncBadge(
+                                problem = headerDisplay.bridgeSyncProblem,
+                                bridgeProvider = headerDisplay.bridgeProvider,
+                                reason = headerDisplay.bridgeSyncReason,
+                            )
                         }
                         if (activityMutedIndicatorVisible) {
                             ThreadActivityMutedBadge()

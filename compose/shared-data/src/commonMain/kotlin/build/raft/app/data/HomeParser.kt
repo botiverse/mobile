@@ -2,6 +2,7 @@ package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
 
+import build.raft.app.isRaftFeishuChannel
 import build.raft.app.isRaftSlackChannel
 import build.raft.app.reportProjectionRowDropped
 import build.raft.app.reportUnknownTypeDropped
@@ -20,7 +21,8 @@ import build.raft.app.model.ConversationSummary
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.MemberServerRef
-import build.raft.app.model.RaftSlackSyncProblem
+import build.raft.app.model.RaftBridgeSyncProblem
+import build.raft.app.model.RaftBridgeSyncReason
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
 import build.raft.app.model.ThreadId
@@ -59,13 +61,13 @@ private val homeJson = Json {
 }
 
 /**
- * task #396: presentation-only external bridge metadata attached by the server's
- * `channelService.attachExternalBridgeMetadata` to `GET /channels` and `GET /channels/:id`
- * (botiverse/slock e60211734 packages/server/src/services/channelService.ts; web
- * packages/web/src/store/channelStore.ts `Channel.bridge`):
- * `bridge?: { provider: "slack"; providerConversationId; state: "active" | "paused" | "quarantined";
- * stateReason?; outbound?; installState? }`. Secret-free. [provider] makes it a Slack channel (its
- * icon, its External section); the rest says whether its sync stopped ([slackSyncProblemOrNull]).
+ * task #396 / botiverse/slock #17858: presentation-only external bridge metadata attached by the
+ * server's `channelService.attachExternalBridgeMetadata` to `GET /channels` and `GET /channels/:id`
+ * (web packages/web/src/store/channelStore.ts `Channel.bridge`):
+ * `bridge?: { provider: "slack" | "feishu"; providerConversationId; state: "active" | "paused" |
+ * "quarantined"; stateReason?; outbound?; installState? }`. Secret-free. [provider] picks the
+ * channel's glyph and External section; the rest says whether its sync stopped
+ * ([bridgeSyncStateOrNull]).
  */
 @Serializable
 data class HomeChannelBridgeWireDto(
@@ -74,17 +76,16 @@ data class HomeChannelBridgeWireDto(
     val state: String? = null,
     /** Why sync stopped; present only while the binding is not active. */
     val stateReason: String? = null,
-    /** Present only while Raft messages for Slack are held (server `slackPairOutboundHold`). */
+    /** Present only while Raft messages for the chat app are held (`slackPairOutboundHold` / `listFeishuPairOutboundHolds`). */
     val outbound: HomeChannelBridgeOutboundWireDto? = null,
-    /** The Slack installation's state, present only while it is not active (`reauth_required`, ...). */
+    /** The bridge installation's state, present only while it is not active (`reauth_required`, ...). */
     val installState: String? = null,
 )
 
 /**
  * `bridge.outbound` (botiverse/slock packages/server/src/services/slackBridgePairQueue.ts
- * `SlackPairOutboundHold`): `{ status: "waiting"; reason; detail?; since }` or
- * `{ status: "stalled"; since }`. Only [status] picks the header's badge; the reason is its
- * tooltip on the web, which the app does not show.
+ * `SlackPairOutboundHold`, feishuBridgeQueueSummary.ts `FeishuPairOutboundHold`):
+ * `{ status: "waiting"; reason; detail?; since }` or `{ status: "stalled"; since }`.
  */
 @Serializable
 data class HomeChannelBridgeOutboundWireDto(
@@ -95,29 +96,99 @@ data class HomeChannelBridgeOutboundWireDto(
 )
 
 /**
- * The sync state worth the warning Badge on a Slack channel's header and sidebar row (botiverse/slock
- * e60211734 packages/web/src/components/channel/slackSyncHeaderState.ts `slackSyncHeaderState`, its
- * `kind` only): an installation that is not active and a quarantined or paused pair are
- * [RaftSlackSyncProblem.Paused] (not a pause still being set up: no reason, or `provisioning_*`);
- * held Raft messages are [RaftSlackSyncProblem.Waiting] or [RaftSlackSyncProblem.Stalled]. Null while it
- * syncs, and for a channel that is not connected to Slack. An `outbound.status` the app does not know
- * draws no badge, as on the web, and is logged.
+ * Resolved stopped-sync state of a bridged channel (botiverse/slock #17858
+ * `bridgeSyncHeaderState.ts`): [problem] picks the shared warning Badge label (`Sync paused` /
+ * `Sync waiting` / `Sync blocked`), and [reason] carries the provider-specific tooltip cause.
  */
-@RaftCoreInternalApi fun HomeChannelBridgeWireDto?.slackSyncProblemOrNull(): RaftSlackSyncProblem? {
+@RaftCoreInternalApi data class RaftBridgeSyncState(
+    val problem: RaftBridgeSyncProblem,
+    val reason: RaftBridgeSyncReason? = null,
+)
+
+/**
+ * The sync state worth the warning Badge on a bridged channel's header and sidebar row, whichever
+ * chat app it is connected to (botiverse/slock #17858
+ * packages/web/src/components/channel/bridgeSyncHeaderState.ts `bridgeSyncHeaderState`):
+ * - Slack keeps [slackSyncStateOrNull] unchanged;
+ * - Feishu uses [feishuSyncStateOrNull] (never-synced `provisioning_*` pairs show no badge even
+ *   while the install needs new credentials; `quarantined` and `outbound.status == "stalled"` map
+ *   to [RaftBridgeSyncProblem.Stalled]; `outbound.status == "waiting"` maps to
+ *   [RaftBridgeSyncProblem.Waiting]).
+ * An `outbound.status` the app does not know draws no badge, as on the web, and is logged.
+ */
+@RaftCoreInternalApi fun HomeChannelBridgeWireDto?.bridgeSyncStateOrNull(): RaftBridgeSyncState? {
+    val bridge = this ?: return null
+    return when {
+        isRaftSlackChannel(bridge.provider) -> bridge.slackSyncStateOrNull()
+        isRaftFeishuChannel(bridge.provider) -> bridge.feishuSyncStateOrNull()
+        else -> null
+    }
+}
+
+/** Convenience accessor returning only [RaftBridgeSyncState.problem]. */
+@RaftCoreInternalApi fun HomeChannelBridgeWireDto?.bridgeSyncProblemOrNull(): RaftBridgeSyncProblem? =
+    bridgeSyncStateOrNull()?.problem
+
+/** Slack-only sync state (web `slackSyncHeaderState`). */
+@RaftCoreInternalApi fun HomeChannelBridgeWireDto?.slackSyncStateOrNull(): RaftBridgeSyncState? {
     val bridge = this ?: return null
     if (!isRaftSlackChannel(bridge.provider)) return null
     // An installation that is not active stops every pair it carries.
-    if (!bridge.installState.isNullOrEmpty()) return RaftSlackSyncProblem.Paused
-    if (bridge.state == "quarantined") return RaftSlackSyncProblem.Paused
+    if (!bridge.installState.isNullOrEmpty()) return RaftBridgeSyncState(RaftBridgeSyncProblem.Paused)
+    if (bridge.state == "quarantined") return RaftBridgeSyncState(RaftBridgeSyncProblem.Paused)
     if (bridge.state == "paused") {
         val reason = bridge.stateReason
         if (reason.isNullOrEmpty() || reason.startsWith("provisioning_")) return null
-        return RaftSlackSyncProblem.Paused
+        return RaftBridgeSyncState(RaftBridgeSyncProblem.Paused)
     }
     return when (val status = bridge.outbound?.status) {
         null -> null
-        "waiting" -> RaftSlackSyncProblem.Waiting
-        "stalled" -> RaftSlackSyncProblem.Stalled
+        "waiting" -> RaftBridgeSyncState(RaftBridgeSyncProblem.Waiting)
+        "stalled" -> RaftBridgeSyncState(RaftBridgeSyncProblem.Stalled)
+        else -> {
+            reportUnknownTypeDropped("home_channel_bridge", "outbound_status", status, fallback = "no_sync_badge")
+            null
+        }
+    }
+}
+
+/**
+ * Feishu-only sync state (botiverse/slock #17858 `bridgeSyncHeaderState.ts`
+ * `feishuSyncHeaderState`): paused after it ran (admin pause, bot removed, group disbanded or
+ * turned external, other), App Secret refused, quarantined, or Raft messages held for Feishu.
+ * Null while syncing and while waiting for first enable (`provisioning_*`), even when the install
+ * needs new credentials (peng #74).
+ */
+@RaftCoreInternalApi fun HomeChannelBridgeWireDto?.feishuSyncStateOrNull(): RaftBridgeSyncState? {
+    val bridge = this ?: return null
+    if (!isRaftFeishuChannel(bridge.provider)) return null
+    if (bridge.state == "paused" && bridge.stateReason?.startsWith("provisioning_") == true) return null
+    if (bridge.installState == "reauth_required") {
+        return RaftBridgeSyncState(RaftBridgeSyncProblem.Paused, RaftBridgeSyncReason.FeishuReauthorize)
+    }
+    if (!bridge.installState.isNullOrEmpty()) {
+        return RaftBridgeSyncState(RaftBridgeSyncProblem.Paused, RaftBridgeSyncReason.FeishuOther)
+    }
+    if (bridge.state == "quarantined") {
+        return RaftBridgeSyncState(RaftBridgeSyncProblem.Stalled, RaftBridgeSyncReason.FeishuStalled)
+    }
+    if (bridge.state == "paused") {
+        val reason = bridge.stateReason
+        if (reason.isNullOrEmpty() || reason.startsWith("provisioning_")) return null
+        val mapped =
+            when (reason) {
+                "manager_paused" -> RaftBridgeSyncReason.FeishuManagerPaused
+                "provider_bot_removed" -> RaftBridgeSyncReason.FeishuBotRemoved
+                "provider_channel_deleted" -> RaftBridgeSyncReason.FeishuDisbanded
+                "provider_conversation_external" -> RaftBridgeSyncReason.FeishuExternal
+                else -> RaftBridgeSyncReason.FeishuOther
+            }
+        return RaftBridgeSyncState(RaftBridgeSyncProblem.Paused, mapped)
+    }
+    return when (val status = bridge.outbound?.status) {
+        null -> null
+        "waiting" -> RaftBridgeSyncState(RaftBridgeSyncProblem.Waiting, RaftBridgeSyncReason.FeishuWaiting)
+        "stalled" -> RaftBridgeSyncState(RaftBridgeSyncProblem.Stalled, RaftBridgeSyncReason.FeishuStalled)
         else -> {
             reportUnknownTypeDropped("home_channel_bridge", "outbound_status", status, fallback = "no_sync_badge")
             null
@@ -794,6 +865,7 @@ fun parseSharedChannelDeleteResult(bodyText: String, channelId: ChannelId): Chan
         type.equals("joint", ignoreCase = true) ||
             jointChannelId?.isNotBlank() == true ||
             jointRole?.isNotBlank() == true
+    val bridgeSyncState = bridge.bridgeSyncStateOrNull()
     return HomeChannelRow(
         threadId = ThreadId(id),
         channelId = ChannelId(id),
@@ -832,7 +904,8 @@ fun parseSharedChannelDeleteResult(bodyText: String, channelId: ChannelId): Chan
         jointOverLimitGraceEndsAt = jointOverLimitGraceEndsAt?.takeIf { it.isNotBlank() },
         externalFreezeAt = externalFreezeAt?.takeIf { it.isNotBlank() },
         bridgeProvider = bridge.normalizedBridgeProviderOrNull(),
-        slackSyncProblem = bridge.slackSyncProblemOrNull(),
+        bridgeSyncProblem = bridgeSyncState?.problem,
+        bridgeSyncReason = bridgeSyncState?.reason,
         guestVisible = visitorVisible ?: guestVisible,
         hasExternalRelation = hasExternalRelation,
         hasAnnouncement = !isAgentLoungeWire() && hasAnnouncement,

@@ -20,7 +20,8 @@ import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.ChannelId
 import build.raft.app.model.Presence
-import build.raft.app.model.RaftSlackSyncProblem
+import build.raft.app.model.RaftBridgeSyncProblem
+import build.raft.app.model.RaftBridgeSyncReason
 import build.raft.app.model.ServerId
 import build.raft.app.model.ServerSummary
 import build.raft.app.nativeSettledClosedWithoutCommand
@@ -497,7 +498,8 @@ internal data class SharedHomeConversationRowSeed(
     val fallbackActivityMuted: Boolean = false,
     val fallbackActivityMuteSupported: Boolean = false,
     val fallbackBridgeProvider: String? = null,
-    val fallbackSlackSyncProblem: RaftSlackSyncProblem? = null,
+    val fallbackBridgeSyncProblem: RaftBridgeSyncProblem? = null,
+    val fallbackBridgeSyncReason: RaftBridgeSyncReason? = null,
     val fallbackGuestVisible: Boolean = false,
     val fallbackHasExternalRelation: Boolean = false,
     val jointChannelId: String? = null,
@@ -647,7 +649,8 @@ private fun HomeConversationRow.toSharedHomeConversationRowSeed(): SharedHomeCon
         fallbackActivityMuted = activityMuted,
         fallbackActivityMuteSupported = activityMuteSupported,
         fallbackBridgeProvider = bridgeProvider,
-        fallbackSlackSyncProblem = slackSyncProblem,
+        fallbackBridgeSyncProblem = bridgeSyncProblem,
+        fallbackBridgeSyncReason = bridgeSyncReason,
         fallbackGuestVisible = guestVisible,
         fallbackHasExternalRelation = hasExternalRelation,
         jointChannelId = jointChannelId?.takeIf { it.isNotBlank() }
@@ -691,8 +694,10 @@ private fun SharedHomeConversationRowSeed.toSharedHomeConversationItem(
         activityMuteSupported = directoryProjection?.activityMuteSupported ?: fallbackActivityMuteSupported,
         bridgeProvider = directoryProjection?.bridgeProvider ?: fallbackBridgeProvider,
         // The sync state comes with the bridge it was read with.
-        slackSyncProblem =
-            if (directoryProjection?.bridgeProvider != null) directoryProjection.slackSyncProblem else fallbackSlackSyncProblem,
+        bridgeSyncProblem =
+            if (directoryProjection?.bridgeProvider != null) directoryProjection.bridgeSyncProblem else fallbackBridgeSyncProblem,
+        bridgeSyncReason =
+            if (directoryProjection?.bridgeProvider != null) directoryProjection.bridgeSyncReason else fallbackBridgeSyncReason,
         // The Home row seed is the canonical channel row; a directory projection from a
         // sparse source (inbox) never carries guestVisible, so it may only add, not clear.
         guestVisible = fallbackGuestVisible || directoryProjection?.guestVisible == true,
