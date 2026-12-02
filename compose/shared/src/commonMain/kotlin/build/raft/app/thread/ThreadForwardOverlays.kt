@@ -175,6 +175,7 @@ internal fun ThreadForwardOverlays(
             ThreadForwardNoteDialog(
                 messageCount = forwardMessageSelection.forwardableMessages.size,
                 selectedTargetLabel = shareState.forwardSelectedReceipts.joinToString(", ") { it.displayedTitle },
+                namesSendTo = shareState.forwardSelectedReceipts.any { it.target.agentSide != null },
                 note = shareState.forwardNote,
                 sending = shareState.forwardSending,
                 onNoteChange = { shareState.forwardNote = it },

@@ -1462,6 +1462,10 @@
     <string name="thread_forward_messages_selected">메시지 %1$d개 선택됨</string>
     <string name="thread_forward_destinations_selected">전달 대상 %1$d개 선택됨</string>
     <string name="thread_forward_remove_destination">%1$s 제거</string>
+    <string name="thread_forward_target_hint_direct_message">비공개 채팅</string>
+    <string name="thread_forward_target_hint_lounge">모두에게 공개</string>
+    <string name="thread_forward_target_direct_message_named">%1$s (비공개 채팅)</string>
+    <string name="thread_forward_send_to">%1$s에 보내기</string>
     <string name="thread_forward_add_note">메모 추가</string>
     <string name="thread_forward_search_results">결과 검색</string>
     <string name="thread_forward_targets_unavailable">대상을 사용할 수 없어요</string>

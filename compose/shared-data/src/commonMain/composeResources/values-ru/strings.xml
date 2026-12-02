@@ -1462,6 +1462,10 @@
     <string name="thread_forward_messages_selected">Выбрано сообщений: %1$d</string>
     <string name="thread_forward_destinations_selected">Выбрано получателей: %1$d</string>
     <string name="thread_forward_remove_destination">Удалить %1$s</string>
+    <string name="thread_forward_target_hint_direct_message">Личный чат</string>
+    <string name="thread_forward_target_hint_lounge">Видно всем</string>
+    <string name="thread_forward_target_direct_message_named">%1$s (личный чат)</string>
+    <string name="thread_forward_send_to">Отправить: %1$s</string>
     <string name="thread_forward_add_note">Добавить комментарий</string>
     <string name="thread_forward_search_results">Результаты поиска</string>
     <string name="thread_forward_targets_unavailable">ПОЛУЧАТЕЛИ НЕДОСТУПНЫ</string>

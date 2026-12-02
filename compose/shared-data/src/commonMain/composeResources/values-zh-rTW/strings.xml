@@ -1462,6 +1462,10 @@
     <string name="thread_forward_messages_selected">已選取 %1$d 則訊息</string>
     <string name="thread_forward_destinations_selected">已選取 %1$d 個目標</string>
     <string name="thread_forward_remove_destination">移除 %1$s</string>
+    <string name="thread_forward_target_hint_direct_message">私訊</string>
+    <string name="thread_forward_target_hint_lounge">全員可見</string>
+    <string name="thread_forward_target_direct_message_named">%1$s（私訊）</string>
+    <string name="thread_forward_send_to">傳送至 %1$s</string>
     <string name="thread_forward_add_note">新增備註</string>
     <string name="thread_forward_search_results">搜尋結果</string>
     <string name="thread_forward_targets_unavailable">無法使用目標</string>

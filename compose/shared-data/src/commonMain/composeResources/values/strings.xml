@@ -1463,6 +1463,11 @@
     <string name="thread_forward_messages_selected">%1$d messages selected</string>
     <string name="thread_forward_destinations_selected">%1$d destinations selected</string>
     <string name="thread_forward_remove_destination">Remove %1$s</string>
+    <!-- Pickers tell an agent's DM and Lounge apart (Jasper design 2026-12-02; web keys pending) -->
+    <string name="thread_forward_target_hint_direct_message">Direct message</string>
+    <string name="thread_forward_target_hint_lounge">Visible to everyone</string>
+    <string name="thread_forward_target_direct_message_named">%1$s (DM)</string>
+    <string name="thread_forward_send_to">Send to %1$s</string>
     <string name="thread_forward_add_note">Add a note</string>
     <string name="thread_forward_search_results">Search results</string>
     <string name="thread_forward_targets_unavailable">TARGETS UNAVAILABLE</string>
