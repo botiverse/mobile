@@ -128,6 +128,8 @@ internal data class BufferedBadgeReconciledEvent(
     val holdExpired: Int? = null,
     val holdExpiredAgeMs: Long? = null,
     val readSeqRegressed: Int? = null,
+    val holdsReleasedBySnapshot: Int? = null,
+    val readSeqHeadersSeen: Int? = null,
 )
 
 @Serializable
@@ -223,6 +225,12 @@ internal fun BufferedBadgeReconciledEvent.toTraceAttrs(reportedAtMs: Long): Json
             readSeqRegressed
                 ?.takeIf { it >= 0 }
                 ?.let { put("read_seq_regressed", JsonPrimitive(it)) }
+            holdsReleasedBySnapshot
+                ?.takeIf { it >= 0 }
+                ?.let { put("holds_released_by_snapshot", JsonPrimitive(it)) }
+            readSeqHeadersSeen
+                ?.takeIf { it >= 0 }
+                ?.let { put("read_seq_headers_seen", JsonPrimitive(it)) }
         }
     )
 
@@ -662,6 +670,8 @@ class BadgeAccuracyRecorder(
                         holdExpired = versionedDiagnostics?.holdExpired,
                         holdExpiredAgeMs = versionedDiagnostics?.holdExpiredAgeMs,
                         readSeqRegressed = versionedDiagnostics?.readSeqRegressed,
+                        holdsReleasedBySnapshot = versionedDiagnostics?.holdsReleasedBySnapshot,
+                        readSeqHeadersSeen = versionedDiagnostics?.readSeqHeadersSeen,
                     )
                 val kept =
                     persisted.pendingReconciled

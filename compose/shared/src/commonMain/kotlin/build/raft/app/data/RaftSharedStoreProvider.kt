@@ -1822,10 +1822,16 @@ internal class RaftSharedStoreProvider private constructor(
                     _foregroundBadgeReconcileEpoch.update { it + 1L }
                 }
                 if (!RaftBadgeTelemetry.isCurrentForegroundReconciled()) {
+                    // Applying the snapshot releases holds and raises `lastSnapshotReadSeq`, so the
+                    // hold / read-seq fields report the state captured just before it applied.
                     val diagnostics =
                         RaftVersionedBadgeStore.diagnosticsSnapshot(
                             activeServerId = activeServerId,
                             resetCounters = true,
+                        ).withPreSnapshot(
+                            pre = settlement.preSnapshot,
+                            activeServerId = activeServerId,
+                            holdsReleasedBySnapshot = settlement.holdsReleasedBySnapshot,
                         )
                     RaftBadgeTelemetry.onForegroundSyncCompleted(
                         serverId = activeServerId,

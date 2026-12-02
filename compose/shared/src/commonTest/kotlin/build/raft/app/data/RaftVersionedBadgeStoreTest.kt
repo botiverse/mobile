@@ -855,4 +855,146 @@ class RaftVersionedBadgeStoreTest {
             RaftVersionedBadgeStore.installEngineForTest(null)
         }
     }
+
+    @Test
+    fun fullSnapshotCapturesPreSnapshotHoldAndReadSeqStateAndCountsReleasedHolds() {
+        val now = 100_000L
+        val engine = newEngine(nowProvider = { now })
+        engine.applyFullSnapshot(
+            RaftVersionedBadgeSnapshot(
+                computedAt = 1_000L,
+                total = 8,
+                byServer =
+                    listOf(
+                        RaftServerBadgeTerm("s1", count = 5, readSeq = 4L),
+                        RaftServerBadgeTerm("s2", count = 3, readSeq = 2L),
+                    ),
+            ),
+            source = RaftVersionedBadgeSource.Http,
+            nowMs = now,
+        )
+        // s1: ReadSeq hold (target 10); s2: UntilNextSnapshot hold (no X-Raft-Read-Seq).
+        engine.recordLocalLoweringWrite("s1", newLocalCount = 0, readSeq = 10L, isTimeOnlyAction = false, nowMs = now)
+        engine.recordLocalLoweringWrite("s2", newLocalCount = 0, readSeq = null, isTimeOnlyAction = false, nowMs = now)
+
+        val result =
+            engine.applyFullSnapshot(
+                RaftVersionedBadgeSnapshot(
+                    computedAt = 2_000L,
+                    total = 0,
+                    byServer =
+                        listOf(
+                            RaftServerBadgeTerm("s1", count = 0, readSeq = 10L),
+                            RaftServerBadgeTerm("s2", count = 0, readSeq = 3L),
+                        ),
+                ),
+                source = RaftVersionedBadgeSource.Http,
+                nowMs = now + 1_000L,
+            )
+
+        val pre = assertNotNull(result.preSnapshot)
+        assertEquals(2, pre.heldServers)
+        assertEquals(1, pre.readSeqBehindServers)
+        assertEquals(10L, pre.localReadSeqByServer["s1"])
+        assertEquals(4L, pre.snapshotReadSeqByServer["s1"])
+        assertEquals(2, result.holdsReleased)
+
+        // Post-apply diagnostics are structurally caught up; the pre-snapshot overlay keeps the signal.
+        val post = engine.diagnosticsSnapshot(activeServerId = "s1", nowMs = now + 1_000L)
+        assertEquals(0, post.heldServers)
+        assertEquals(0, post.readSeqBehindServers)
+        assertEquals(10L, post.snapshotReadSeq)
+        val overlaid = post.withPreSnapshot(pre, activeServerId = "s1", holdsReleasedBySnapshot = result.holdsReleased)
+        assertEquals(2, overlaid.heldServers)
+        assertEquals(1, overlaid.readSeqBehindServers)
+        assertEquals(10L, overlaid.localReadSeq)
+        assertEquals(4L, overlaid.snapshotReadSeq)
+        assertEquals(2, overlaid.holdsReleasedBySnapshot)
+        assertEquals(0L, post.withPreSnapshot(pre, activeServerId = "missing", holdsReleasedBySnapshot = 0).localReadSeq)
+        assertNull(post.holdsReleasedBySnapshot)
+    }
+
+    @Test
+    fun fullSnapshotDoesNotCountExpiredOrStillHeldHoldsAsReleased() {
+        var now = 100_000L
+        val engine = newEngine(nowProvider = { now })
+        engine.applyFullSnapshot(
+            RaftVersionedBadgeSnapshot(
+                computedAt = 1_000L,
+                total = 4,
+                byServer =
+                    listOf(
+                        RaftServerBadgeTerm("s1", count = 2, readSeq = 1L),
+                        RaftServerBadgeTerm("s2", count = 2, readSeq = 1L),
+                    ),
+            ),
+            source = RaftVersionedBadgeSource.Http,
+            nowMs = now,
+        )
+        engine.recordLocalLoweringWrite("s1", newLocalCount = 0, readSeq = 9L, isTimeOnlyAction = false, nowMs = now)
+        engine.recordLocalLoweringWrite("s2", newLocalCount = 1, readSeq = null, isTimeOnlyAction = true, nowMs = now)
+
+        // Lagging readSeq keeps s1 held; TimeOnly keeps s2 held.
+        now += 1_000L
+        val lagging =
+            engine.applyFullSnapshot(
+                RaftVersionedBadgeSnapshot(
+                    computedAt = 2_000L,
+                    total = 4,
+                    byServer =
+                        listOf(
+                            RaftServerBadgeTerm("s1", count = 2, readSeq = 5L),
+                            RaftServerBadgeTerm("s2", count = 2, readSeq = 1L),
+                        ),
+                ),
+                source = RaftVersionedBadgeSource.Http,
+                nowMs = now,
+            )
+        assertEquals(0, lagging.holdsReleased)
+        assertEquals(2, assertNotNull(lagging.preSnapshot).heldServers)
+
+        // Both holds expire before the next snapshot applies: expiry, not snapshot release.
+        now += RAFT_BADGE_HOLD_TIMEOUT_MILLIS
+        val afterExpiry =
+            engine.applyFullSnapshot(
+                RaftVersionedBadgeSnapshot(
+                    computedAt = 3_000L,
+                    total = 4,
+                    byServer =
+                        listOf(
+                            RaftServerBadgeTerm("s1", count = 2, readSeq = 5L),
+                            RaftServerBadgeTerm("s2", count = 2, readSeq = 1L),
+                        ),
+                ),
+                source = RaftVersionedBadgeSource.Http,
+                nowMs = now,
+            )
+        assertEquals(0, afterExpiry.holdsReleased)
+        assertEquals(0, assertNotNull(afterExpiry.preSnapshot).heldServers)
+        assertEquals(2, afterExpiry.expiredHolds.size)
+    }
+
+    @Test
+    fun readSeqHeadersSeenCountsPositiveValuesAndResetsWithCounters() {
+        val now = 100_000L
+        val engine = newEngine(nowProvider = { now })
+        engine.applyFullSnapshot(
+            RaftVersionedBadgeSnapshot(
+                computedAt = 1_000L,
+                total = 3,
+                byServer = listOf(RaftServerBadgeTerm("s1", count = 3, readSeq = 1L)),
+            ),
+            source = RaftVersionedBadgeSource.Http,
+            nowMs = now,
+        )
+        engine.recordLocalLoweringWrite("s1", newLocalCount = 2, readSeq = 5L, isTimeOnlyAction = false, nowMs = now)
+        engine.recordLocalLoweringWrite("s1", newLocalCount = 1, readSeq = null, isTimeOnlyAction = false, nowMs = now)
+        engine.recordLocalLoweringWrite("s1", newLocalCount = 1, readSeq = 0L, isTimeOnlyAction = true, nowMs = now)
+        engine.recordObservedReadSeq("s1", readSeq = 7L, nowMs = now)
+        engine.recordObservedReadSeq("s1", readSeq = 0L, nowMs = now)
+        engine.recordObservedReadSeq(" ", readSeq = 8L, nowMs = now)
+
+        assertEquals(2, engine.diagnosticsSnapshot("s1", nowMs = now, resetCounters = true).readSeqHeadersSeen)
+        assertEquals(0, engine.diagnosticsSnapshot("s1", nowMs = now).readSeqHeadersSeen)
+    }
 }

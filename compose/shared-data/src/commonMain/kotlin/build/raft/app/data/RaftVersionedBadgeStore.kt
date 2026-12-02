@@ -154,6 +154,22 @@ data class VersionedBadgeApplyResult(
     val heldServerCount: Int,
     val readSeqRegressed: Boolean,
     val expiredHolds: List<ExpiredBadgeHold> = emptyList(),
+    /** Full snapshots only: servers whose local hold this snapshot released (not counting hold expiry). */
+    val holdsReleased: Int = 0,
+    /** Full snapshots only: hold / read-seq state captured under the same lock just before this snapshot applied. */
+    val preSnapshot: VersionedBadgePreSnapshotDiagnostics? = null,
+)
+
+/**
+ * Hold and read-seq state read inside [VersionedBadgeEngine.applyFullSnapshot] after due holds expire
+ * but before the snapshot's terms apply. A full snapshot releases holds and raises `lastSnapshotReadSeq`,
+ * so the same values read after the apply are structurally `0` / caught up.
+ */
+data class VersionedBadgePreSnapshotDiagnostics(
+    val heldServers: Int,
+    val readSeqBehindServers: Int,
+    val localReadSeqByServer: Map<String, Long>,
+    val snapshotReadSeqByServer: Map<String, Long>,
 )
 
 /** Public reactive summary of the versioned badge store. */
@@ -185,7 +201,33 @@ data class VersionedBadgeDiagnosticsSnapshot(
     val holdExpired: Int,
     val holdExpiredAgeMs: Long,
     val readSeqRegressed: Int,
+    /** Positive `X-Raft-Read-Seq` values reported to the store since the last `resetCounters` read. */
+    val readSeqHeadersSeen: Int = 0,
+    /** Holds the reconciling full snapshot released; `null` when no snapshot applied (e.g. transient failure). */
+    val holdsReleasedBySnapshot: Int? = null,
 ) {
+    /**
+     * Replaces [heldServers], [readSeqBehindServers], [localReadSeq], and [snapshotReadSeq] with the values
+     * captured before the reconciling snapshot applied ([pre]) for [activeServerId], and records
+     * [holdsReleasedBySnapshot]. Returns `this` unchanged (apart from the release count) when [pre] is `null`.
+     */
+    fun withPreSnapshot(
+        pre: VersionedBadgePreSnapshotDiagnostics?,
+        activeServerId: String?,
+        holdsReleasedBySnapshot: Int,
+    ): VersionedBadgeDiagnosticsSnapshot {
+        val released = holdsReleasedBySnapshot.coerceAtLeast(0)
+        if (pre == null) return copy(holdsReleasedBySnapshot = released)
+        val active = activeServerId?.trim()?.takeIf { it.isNotEmpty() }
+        return copy(
+            heldServers = pre.heldServers,
+            readSeqBehindServers = pre.readSeqBehindServers,
+            localReadSeq = active?.let { pre.localReadSeqByServer[it] } ?: 0L,
+            snapshotReadSeq = active?.let { pre.snapshotReadSeqByServer[it] } ?: 0L,
+            holdsReleasedBySnapshot = released,
+        )
+    }
+
     val staleDroppedBySource: Map<RaftVersionedBadgeSource, Int>
         get() =
             mapOf(
@@ -405,6 +447,7 @@ class VersionedBadgeEngine(
     private var holdExpiredCount = 0
     private var holdExpiredMaxAgeMs = 0L
     private var readSeqRegressedCount = 0
+    private var readSeqHeadersSeenCount = 0
 
     private val _state = MutableStateFlow(VersionedBadgePublicState())
     val state: StateFlow<VersionedBadgePublicState> = _state
@@ -424,9 +467,11 @@ class VersionedBadgeEngine(
         synchronized(lock) {
             ensureLoadedLocked()
             val expiredHolds = expireHoldsIfDueLocked(nowMs)
+            val preSnapshot = preSnapshotDiagnosticsLocked()
             var anyUpdated = false
             var anyStaleDropped = false
             var anyRegressed = false
+            var holdsReleased = 0
             val incomingIds = LinkedHashSet<String>(snapshot.byServer.size)
 
             for (term in snapshot.byServer) {
@@ -450,6 +495,9 @@ class VersionedBadgeEngine(
                         incomingReadSeq = term.readSeq,
                         snapshotComputedAt = snapshot.computedAt,
                     )
+                if (existing?.hold != null && nextHold == null) {
+                    holdsReleased += 1
+                }
                 servers[serverId] =
                     ServerBadgeState(
                         effectiveCount = nextCount,
@@ -504,6 +552,8 @@ class VersionedBadgeEngine(
                 heldServerCount = countHeldServersLocked(),
                 readSeqRegressed = anyRegressed,
                 expiredHolds = expiredHolds,
+                holdsReleased = holdsReleased,
+                preSnapshot = preSnapshot,
             )
         }
 
@@ -631,6 +681,7 @@ class VersionedBadgeEngine(
             val nextHold: ActiveBadgeHold?
             when {
                 readSeq != null && readSeq > 0L -> {
+                    readSeqHeadersSeenCount += 1
                     nextLocalReadSeq = maxOf(existingLocalReadSeq, readSeq)
                     nextHold =
                         if (currentLastSnapshotReadSeq < nextLocalReadSeq) {
@@ -692,6 +743,7 @@ class VersionedBadgeEngine(
             val cleanServerId = serverId.trim()
             if (cleanServerId.isEmpty() || readSeq <= 0L) return@synchronized _state.value
             expireHoldsIfDueLocked(nowMs)
+            readSeqHeadersSeenCount += 1
 
             val existing = servers[cleanServerId]
             val currentServerComputedAt = existing?.serverComputedAt ?: 0L
@@ -771,8 +823,7 @@ class VersionedBadgeEngine(
             }
             val cleanActiveServer = activeServerId?.trim()?.takeIf { it.isNotEmpty() }
             val activeState = cleanActiveServer?.let { servers[it] }
-            val behindCount =
-                servers.values.count { state -> state.localReadSeq > state.lastSnapshotReadSeq }
+            val behindCount = countReadSeqBehindServersLocked()
             val msSinceLastPush =
                 lastPushAppliedAtMs?.let { lastPush -> (nowMs - lastPush).coerceAtLeast(0L) }
             val snapshot =
@@ -793,12 +844,14 @@ class VersionedBadgeEngine(
                     holdExpired = holdExpiredCount,
                     holdExpiredAgeMs = holdExpiredMaxAgeMs,
                     readSeqRegressed = readSeqRegressedCount,
+                    readSeqHeadersSeen = readSeqHeadersSeenCount,
                 )
             if (resetCounters) {
                 staleDroppedBySource.clear()
                 holdExpiredCount = 0
                 holdExpiredMaxAgeMs = 0L
                 readSeqRegressedCount = 0
+                readSeqHeadersSeenCount = 0
             }
             snapshot
         }
@@ -895,6 +948,17 @@ class VersionedBadgeEngine(
     private fun countHeldServersLocked(): Int =
         servers.values.count { it.hold != null }
 
+    private fun countReadSeqBehindServersLocked(): Int =
+        servers.values.count { state -> state.localReadSeq > state.lastSnapshotReadSeq }
+
+    private fun preSnapshotDiagnosticsLocked(): VersionedBadgePreSnapshotDiagnostics =
+        VersionedBadgePreSnapshotDiagnostics(
+            heldServers = countHeldServersLocked(),
+            readSeqBehindServers = countReadSeqBehindServersLocked(),
+            localReadSeqByServer = servers.mapValues { (_, state) -> state.localReadSeq },
+            snapshotReadSeqByServer = servers.mapValues { (_, state) -> state.lastSnapshotReadSeq },
+        )
+
     private fun earliestHoldExpiryMillisLocked(): Long? =
         servers.values.mapNotNull { it.hold?.expiresAtMs }.minOrNull()
 
@@ -920,6 +984,7 @@ class VersionedBadgeEngine(
         holdExpiredCount = 0
         holdExpiredMaxAgeMs = 0L
         readSeqRegressedCount = 0
+        readSeqHeadersSeenCount = 0
         if (deletePrefWhenEmpty) {
             runCatching { preferenceStore.putString(prefKey, null) }
         }
