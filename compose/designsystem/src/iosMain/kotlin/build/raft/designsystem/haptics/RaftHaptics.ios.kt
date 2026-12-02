@@ -40,3 +40,5 @@ private class RaftIosHaptics : RaftHaptics {
         selection.prepare()
     }
 }
+
+internal actual val raftSwitchTicks: Boolean = true

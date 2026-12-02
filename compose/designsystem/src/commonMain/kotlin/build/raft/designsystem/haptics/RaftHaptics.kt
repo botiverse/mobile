@@ -17,6 +17,8 @@ import androidx.compose.runtime.Composable
  * People who turned touch feedback off in the system settings get none: both platforms honour it.
  * Desktop has no haptics. [prepare] warms iOS's generator ahead of a likely [threshold] or [tick]
  * (a pull or drag starting) so it plays on time; a no-op elsewhere.
+ *
+ * Where Raft vibrates, with which kind and on which frame: https://raft-design.botiverse.build/design/foundations/haptics
  */
 interface RaftHaptics {
     fun longPress()
@@ -33,3 +35,10 @@ interface RaftHaptics {
 /** The platform's [RaftHaptics] for the view this is composed in. */
 @Composable
 expect fun rememberRaftHaptics(): RaftHaptics
+
+/**
+ * Whether a [build.raft.designsystem.components.RaftSwitch] ticks as it toggles: on iOS only, as the
+ * system UISwitch does; Android stays silent, as Material's switch does
+ * (https://raft-design.botiverse.build/design/foundations/haptics#switches).
+ */
+internal expect val raftSwitchTicks: Boolean

@@ -69,6 +69,11 @@ fun raftChoicePickerVariant(optionCount: Int): RaftChoicePickerVariant =
  * option's [RaftComboboxOption.badge] follows its label in the list and in the trigger.
  * [listAction] is a last row that changes what the list shows (after a separator in the sheet,
  * a row flush with the radios under them): it runs without picking and leaves the sheet open.
+ *
+ * Haptics (https://raft-design.botiverse.build/design/foundations/haptics): none. It has no
+ * wheel: its radios stay silent like every radio, and picking in its sheet is a plain tap on a row.
+ * A wheel that moves its highlight by drag would tick per option through
+ * [build.raft.designsystem.haptics.RaftStepTick].
  */
 @Composable
 fun <T> RaftChoicePicker(

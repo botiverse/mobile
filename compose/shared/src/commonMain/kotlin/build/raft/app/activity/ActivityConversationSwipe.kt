@@ -59,7 +59,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
-import build.raft.designsystem.haptics.rememberRaftHaptics
+import build.raft.designsystem.haptics.rememberRaftThresholdHaptic
 import build.raft.designsystem.motion.RaftMotion
 import build.raft.designsystem.motion.rememberRaftReducedMotion
 import build.raft.app.data.ActivityDoneCommitTrigger
@@ -106,7 +106,8 @@ import kotlinx.coroutines.launch
  *   icon over word. Done is solid `success` with ink; the others `fill-muted` with `foreground`.
  * - Released past half the buttons' width the row stays open on them; short of that it springs back
  *   ([activitySwipeReleaseTarget]). Pulled past [ActivitySwipeFullDoneFraction] of the row's width, Done
- *   grows over the whole uncovered area, Android ticks once, and the release applies Done at once.
+ *   grows over the whole uncovered area, one threshold buzz plays as it crosses (the design system's
+ *   threshold haptic, with hysteresis), and the release applies Done at once.
  * - Open: tapping a button runs its action (Done and Unfollow hide the row behind an 8 s Undo and write
  *   only when it ends; Mute writes at once with an Undo that reverses it). One row is open at a time
  *   ([ActivitySwipeOpenRow], held by the list): a tap anywhere else, a scroll, a swipe back, opening
@@ -117,7 +118,7 @@ import kotlinx.coroutines.launch
  *   one, with the menu item's icon (`message-square-check` / `message-square-dot`), `fill-muted` with
  *   `foreground`, the same cell as the end buttons. Same distances: released past half its width it stays
  *   open (tap to act), pulled past [ActivitySwipeFullDoneFraction] the release applies it at once, with the
- *   same tick ([activitySwipeStartReleaseTarget]). The row stays where it is: no toast, no Undo; swiping
+ *   same buzz ([activitySwipeStartReleaseTarget]). The row stays where it is: no toast, no Undo; swiping
  *   again switches it back. The write is the menu's Mark as read / unread ([activityReadToggleIntent]).
  *   A row whose menu has no read toggle (an unfollowed thread) has no start button.
  *
@@ -561,30 +562,21 @@ internal fun activitySwipeDragSide(revealPx: Float, towardStart: Boolean): Activ
     }
 
 /**
- * Whether a drag at [revealPx] is past the release point that applies at once: full Done toward the
- * start (with Done), the read toggle toward the end (with a start button). Feeds the tick.
+ * How far a drag at [revealPx] has gone toward a release point that applies at once (full Done toward
+ * the start with Done, the read toggle toward the end with a start button), for the design system's
+ * threshold buzz ([build.raft.designsystem.haptics.RaftThresholdHaptic]) against
+ * [activitySwipeArmThresholdPx]; 0 on a side with no such action. Includes [activitySwipeFullDone]'s half pixel of slack, so the buzz and the armed look
+ * agree on the crossing.
  */
-internal fun activitySwipeArmed(revealPx: Float, widthPx: Float, doneEnabled: Boolean, hasStart: Boolean): Boolean =
+internal fun activitySwipeArmDistancePx(revealPx: Float, doneEnabled: Boolean, hasStart: Boolean): Float =
     when {
-        revealPx > 0f -> doneEnabled && activitySwipeFullDone(revealPx, widthPx)
-        revealPx < 0f -> hasStart && activitySwipeFullDone(-revealPx, widthPx)
-        else -> false
+        revealPx > 0f -> if (doneEnabled) revealPx + 0.5f else 0f
+        revealPx < 0f -> if (hasStart) -revealPx + 0.5f else 0f
+        else -> 0f
     }
 
-/**
- * Fires the full-Done tick: true exactly once each time the pull crosses into full Done (outward). Going
- * back under re-arms it silently; the next outward crossing ticks again.
- */
-internal class ActivitySwipeFullDoneTickGate {
-    private var wasFull = false
-
-    /** Feeds the drag's new full-Done state; true when this update is an outward crossing. */
-    fun update(fullDone: Boolean): Boolean {
-        val crossed = fullDone && !wasFull
-        wasFull = fullDone
-        return crossed
-    }
-}
+/** Where [activitySwipeArmDistancePx] arms the row: [ActivitySwipeFullDoneFraction] of its width (0: not laid out). */
+internal fun activitySwipeArmThresholdPx(widthPx: Float): Float = if (widthPx > 0f) widthPx * ActivitySwipeFullDoneFraction else 0f
 
 /**
  * The widths of the uncovered buttons, outer edge first, at [revealPx] with [count] buttons: each takes an
@@ -1760,9 +1752,10 @@ internal fun ActivitySwipeActionsBox(
         }
     val reducedMotion = rememberRaftReducedMotion()
     val currentReducedMotion by rememberUpdatedState(reducedMotion)
-    // Crossing into full Done is a gesture threshold (RaftHaptics): both platforms buzz now, iOS too.
-    val haptics = rememberRaftHaptics()
-    val currentHaptics by rememberUpdatedState(haptics)
+    // Crossing into full Done (or the read toggle) is a gesture threshold: the design system's
+    // threshold haptic buzzes on the crossing move, with hysteresis, both platforms.
+    val thresholdHaptic = rememberRaftThresholdHaptic()
+    val currentThresholdHaptic by rememberUpdatedState(thresholdHaptic)
     val scope = rememberCoroutineScope()
     val currentOnOpenChange by rememberUpdatedState(onOpenChange)
     val currentOnDone by rememberUpdatedState(onDone)
@@ -1951,9 +1944,12 @@ internal fun ActivitySwipeActionsBox(
                                 // function-typed var here).
                                 var settleSide: ActivitySwipeSide? = null
                                 var applyOnRelease = false
-                                val tickGate = ActivitySwipeFullDoneTickGate()
+                                val thresholdHaptic = currentThresholdHaptic
                                 val velocity = VelocityTracker()
-                                tickGate.update(activitySwipeArmed(target, widthPxState.intValue.toFloat(), doneEnabled, hasStart))
+                                thresholdHaptic.start(
+                                    activitySwipeArmDistancePx(target, doneEnabled, hasStart),
+                                    activitySwipeArmThresholdPx(widthPxState.intValue.toFloat()),
+                                )
                                 try {
                                     while (true) {
                                         val event = awaitPointerEvent(PointerEventPass.Main)
@@ -1999,9 +1995,10 @@ internal fun ActivitySwipeActionsBox(
                                                 target, change.position.x - change.previousPosition.x, rowWidthPx, isLtr, hasStart, hasEnd,
                                             )
                                         change.consume()
-                                        if (tickGate.update(activitySwipeArmed(target, rowWidthPx, doneEnabled, hasStart))) {
-                                            currentHaptics.threshold()
-                                        }
+                                        thresholdHaptic.update(
+                                            activitySwipeArmDistancePx(target, doneEnabled, hasStart),
+                                            activitySwipeArmThresholdPx(rowWidthPx),
+                                        )
                                         controller.dragTo(target)
                                     }
                                 } finally {
