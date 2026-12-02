@@ -1,9 +1,9 @@
 package build.raft.app.network
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.data.ProcessRaftDatetimeFoundationOwner
 
 import kotlin.coroutines.cancellation.CancellationException
-import kotlin.time.TimeSource
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CompletableDeferred
@@ -37,7 +37,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 @RaftCoreInternalApi class RaftAuthMeSingleFlight(
     private val successReuseMillis: Long = RAFT_AUTH_ME_SUCCESS_REUSE_MILLIS,
-    private val nowMillis: () -> Long = monotonicMillis(),
+    // Wall clock, not monotonic (#proj-mobile-release:#60 follow-up): on Android the monotonic clock
+    // stops while the device sleeps, so an answer cached just before sleep would still look seconds old
+    // after waking. An age below zero (the clock was set back) is never reused (the 0.. range check).
+    private val nowMillis: () -> Long = { ProcessRaftDatetimeFoundationOwner.nowEpochMillis() },
     private val foregroundJoinWaitMillis: Long = RAFT_AUTH_ME_FOREGROUND_JOIN_WAIT_MILLIS,
 ) {
     private data class Key(val url: String, val authorization: String)
@@ -223,9 +226,4 @@ private fun String.authMePathOrNull(): String? {
         rest.startsWith("$AUTH_ME_PATH/") -> rest
         else -> null
     }
-}
-
-private fun monotonicMillis(): () -> Long {
-    val origin = TimeSource.Monotonic.markNow()
-    return { origin.elapsedNow().inWholeMilliseconds }
 }
