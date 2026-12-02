@@ -320,8 +320,17 @@ sealed interface SharedTasksRouteIntent {
     /** Unregisters freshness catch-up observation when the surface disposes. */
     data class StopObservingFreshness(val token: Any) : SharedTasksRouteIntent
     data class SelectFilter(val status: TaskStatus?) : SharedTasksRouteIntent
-    /** [reason]: a move into Backlog says what would bring the task back (optional, slock #12962). */
-    data class UpdateStatus(val task: TaskSummary, val status: TaskStatus, val reason: String? = null) : SharedTasksRouteIntent
+    /**
+     * [reason]: a move into Backlog says what would bring the task back (optional, slock #12962).
+     * [checkedDirectly]: a direct complete control (a task row's or the head's check), not a status
+     * menu; only a direct check to Done ticks ([SharedTasksEvent.StatusApplied], #proj-mobile #467).
+     */
+    data class UpdateStatus(
+        val task: TaskSummary,
+        val status: TaskStatus,
+        val reason: String? = null,
+        val checkedDirectly: Boolean = false,
+    ) : SharedTasksRouteIntent
 
     /** Assign (or, with `assignee == null`, unassign) a task, with an optional handoff [reason]. */
     data class AssignTask(val task: TaskSummary, val assignee: MemberProfile?, val reason: String? = null) : SharedTasksRouteIntent
@@ -367,11 +376,28 @@ enum class SharedTasksOperation {
 
 sealed interface SharedTasksEvent {
     /**
+     * Claims this event's one haptic (#proj-mobile #467): true for the first caller, false for every
+     * later one. [SharedTasksViewModel.uiEvents] is a broadcast that several surfaces collect at once
+     * (a thread beside the Tasks page, a task conversation's head), so each collector may ask and
+     * only one plays it.
+     */
+    fun claimHaptic(): Boolean
+
+    /**
      * The person's own status change was just applied to the list (before the server answers; a
      * refusal reverts it with [OperationFailed]). The page's haptics play here (#proj-mobile #467).
-     * Its own instance per change, never equal to another's.
+     * [checkedDirectly]: it came from a direct complete control (a task row's or the head's check),
+     * not from a status menu; only that one ticks. Its own instance per change, never equal to another's.
      */
-    class StatusApplied(val taskId: String, val status: TaskStatus) : SharedTasksEvent
+    class StatusApplied(
+        val taskId: String,
+        val status: TaskStatus,
+        val checkedDirectly: Boolean = false,
+    ) : SharedTasksEvent {
+        private val hapticClaimed = atomic(false)
+
+        override fun claimHaptic(): Boolean = hapticClaimed.compareAndSet(false, true)
+    }
 
     data class OperationFailed(
         val code: String,
@@ -379,7 +405,11 @@ sealed interface SharedTasksEvent {
         val serverMessage: String? = null,
         val serverCode: String? = null,
         val operation: SharedTasksOperation? = null,
-    ) : SharedTasksEvent
+    ) : SharedTasksEvent {
+        private val hapticClaimed = atomic(false)
+
+        override fun claimHaptic(): Boolean = hapticClaimed.compareAndSet(false, true)
+    }
 }
 
 @RaftCoreInternalApi fun SharedTasksEvent.OperationFailed.toScreenError(): ScreenError =
@@ -803,7 +833,7 @@ sealed interface TasksPresentationIntent {
                 statusJob =
                     runtimeScope.launch {
                         ensureQueryRowInProjection(action.task)
-                        updateStatus(action.task, action.status, action.reason)
+                        updateStatus(action.task, action.status, action.reason, action.checkedDirectly)
                     }
             }
             is SharedTasksRouteIntent.AssignTask -> {
@@ -1331,7 +1361,12 @@ sealed interface TasksPresentationIntent {
             }
     }
 
-    private suspend fun updateStatus(task: TaskSummary, status: TaskStatus, reason: String? = null) {
+    private suspend fun updateStatus(
+        task: TaskSummary,
+        status: TaskStatus,
+        reason: String? = null,
+        checkedDirectly: Boolean = false,
+    ) {
         val skipReason = state.value.taskStatusUpdateSkipReason(task, status)
         if (skipReason != null) {
             state.value.currentTaskSummary(task.id.value)?.let { currentTask ->
@@ -1377,7 +1412,7 @@ sealed interface TasksPresentationIntent {
             return
         }
         store.accept(SharedTasksIntent.UpdateTaskStatus(task.id.value, status))
-        events.emit(SharedTasksEvent.StatusApplied(task.id.value, status))
+        events.emit(SharedTasksEvent.StatusApplied(task.id.value, status, checkedDirectly))
         try {
             when (
                 val result =

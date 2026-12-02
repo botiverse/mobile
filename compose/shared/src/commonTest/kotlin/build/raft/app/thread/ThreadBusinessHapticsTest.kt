@@ -11,30 +11,60 @@ import build.raft.app.data.VoiceDictationV2Error
 import build.raft.app.data.VoiceDictationV2PermitFailure
 import build.raft.app.model.TaskStatus
 import build.raft.designsystem.haptics.RaftHaptics
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** A [RaftHaptics] that writes down what played, in order. */
-internal class RecordingRaftHaptics : RaftHaptics {
+/**
+ * A [RaftHaptics] that writes down what played, in order. With [onMain] set, a call made outside the
+ * main dispatcher is written down with an "@background" suffix.
+ */
+internal class RecordingRaftHaptics(private val onMain: (() -> Boolean)? = null) : RaftHaptics {
     val played = mutableListOf<String>()
 
-    override fun longPress() {
-        played += "longPress"
+    private fun record(name: String) {
+        played += if (onMain == null || onMain.invoke()) name else "$name@background"
     }
 
-    override fun threshold() {
-        played += "threshold"
-    }
+    override fun longPress() = record("longPress")
 
-    override fun tick() {
-        played += "tick"
-    }
+    override fun threshold() = record("threshold")
 
-    override fun result(success: Boolean) {
-        played += "result($success)"
+    override fun tick() = record("tick")
+
+    override fun result(success: Boolean) = record("result($success)")
+}
+
+/** A stand-in main dispatcher that knows when it is running a block. */
+private class MarkingMainDispatcher : CoroutineDispatcher() {
+    var running = false
+        private set
+
+    override fun isDispatchNeeded(context: CoroutineContext): Boolean = !running
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        val was = running
+        running = true
+        try {
+            block.run()
+        } finally {
+            running = was
+        }
     }
 }
 
@@ -78,17 +108,19 @@ class ThreadBusinessHapticsTest {
     }
 
     @Test
-    fun aTaskCheckedDoneTicksOnceAndARefusedWriteBuzzesFailure() {
+    fun aTaskChecksOnlyThroughTheDirectControlAndARefusedWriteBuzzesFailure() {
         val haptics = RecordingRaftHaptics()
-        val done = SharedTasksEvent.StatusApplied("t-1", TaskStatus.Done)
+        val done = SharedTasksEvent.StatusApplied("t-1", TaskStatus.Done, checkedDirectly = true)
         ThreadTaskHaptics.onEvent(done, haptics)
         // The same event reaching a second collector of the view model plays nothing more.
         ThreadTaskHaptics.onEvent(done, haptics)
         assertEquals(listOf("tick"), haptics.played)
 
+        // Done chosen from a status menu: menu items never vibrate.
+        ThreadTaskHaptics.onEvent(SharedTasksEvent.StatusApplied("t-3", TaskStatus.Done, checkedDirectly = false), haptics)
         // Moving to any other status is not a check.
         ThreadTaskHaptics.onEvent(SharedTasksEvent.StatusApplied("t-1", TaskStatus.InProgress), haptics)
-        ThreadTaskHaptics.onEvent(SharedTasksEvent.StatusApplied("t-1", TaskStatus.Todo), haptics)
+        ThreadTaskHaptics.onEvent(SharedTasksEvent.StatusApplied("t-1", TaskStatus.Todo, checkedDirectly = true), haptics)
         assertEquals(listOf("tick"), haptics.played)
 
         ThreadTaskHaptics.onEvent(SharedTasksEvent.OperationFailed(code = "tasks_403", operation = SharedTasksOperation.UpdateStatus), haptics)
@@ -99,54 +131,138 @@ class ThreadBusinessHapticsTest {
         assertEquals(listOf("tick", "result(false)"), haptics.played)
 
         // A second Done is its own event: it ticks again.
-        ThreadTaskHaptics.onEvent(SharedTasksEvent.StatusApplied("t-2", TaskStatus.Done), haptics)
+        ThreadTaskHaptics.onEvent(SharedTasksEvent.StatusApplied("t-2", TaskStatus.Done, checkedDirectly = true), haptics)
         assertEquals(listOf("tick", "result(false)", "tick"), haptics.played)
     }
 
+    /**
+     * uiEvents is a broadcast with up to three collectors; they run interleaved (A sees e1 and e2
+     * before B sees e1), so a "same as the last one" check would play e1 twice. Each event plays once.
+     */
     @Test
-    fun pushToTalkBuzzesThresholdWhenTheHeldMicGoesLiveAndAgainOnRelease() {
+    fun aTaskHapticPlaysOnceAcrossInterleavedCollectors() = runTest {
+        val haptics = RecordingRaftHaptics()
+        val events = MutableSharedFlow<SharedTasksEvent>(extraBufferCapacity = 8)
+        val collectors =
+            List(3) {
+                launch(start = CoroutineStart.UNDISPATCHED) { events.collect { ThreadTaskHaptics.onEvent(it, haptics) } }
+            }
+        val first = SharedTasksEvent.StatusApplied("t-1", TaskStatus.Done, checkedDirectly = true)
+        val refused = SharedTasksEvent.OperationFailed(code = "tasks_403", operation = SharedTasksOperation.UpdateStatus)
+        val second = SharedTasksEvent.StatusApplied("t-2", TaskStatus.Done, checkedDirectly = true)
+        events.emit(first)
+        events.emit(refused)
+        events.emit(second)
+        runCurrent()
+        assertEquals(listOf("tick", "result(false)", "tick"), haptics.played)
+
+        // By hand, in the order that fooled the last-event check: A e1, A e2, B e1, C e2, B e2, C e1.
+        val byHand = RecordingRaftHaptics()
+        val e1 = SharedTasksEvent.StatusApplied("t-4", TaskStatus.Done, checkedDirectly = true)
+        val e2 = SharedTasksEvent.StatusApplied("t-5", TaskStatus.Done, checkedDirectly = true)
+        for (event in listOf(e1, e2, e1, e2, e2, e1)) ThreadTaskHaptics.onEvent(event, byHand)
+        assertEquals(listOf("tick", "tick"), byHand.played)
+        collectors.forEach { it.cancel() }
+    }
+
+    /**
+     * Own action only: the tap handler is the one caller of [reactionToggled]. A realtime echo of the
+     * person's reaction (from the server or another device) and anyone else's reaction are applied
+     * as reaction data (SharedThreadIntent.ApplyMessageReactions / ApplyMessageMutation), which plays
+     * nothing.
+     */
+    @Test
+    fun aReactionTicksOnlyWhenThePersonAddsOne() {
+        val haptics = RecordingRaftHaptics()
+        // The person's own tap adds it: the pill pops, one tick.
+        haptics.reactionToggled(nextSelected = true)
+        assertEquals(listOf("tick"), haptics.played)
+        // Their own tap removes it: silent.
+        haptics.reactionToggled(nextSelected = false)
+        assertEquals(listOf("tick"), haptics.played)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aRefusedSendBuzzesOnTheMainDispatcher() = runTest {
+        val main = MarkingMainDispatcher()
+        Dispatchers.setMain(main)
+        try {
+            val haptics = RecordingRaftHaptics(onMain = { main.running })
+            // Called the way the pending sender calls it: from the send's Default-dispatcher coroutine.
+            withContext(Dispatchers.Default) { haptics.resultOnMain(false) }
+            assertEquals(listOf("result(false)"), haptics.played)
+
+            // The check itself: the same call made straight from Default would be caught.
+            val direct = RecordingRaftHaptics(onMain = { main.running })
+            withContext(Dispatchers.Default) { direct.result(false) }
+            assertEquals(listOf("result(false)@background"), direct.played)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun pushToTalkStartsOnceTheHeldRecordingCountsAndStopsWhenTheControllerKeepsIt() {
         val haptics = RecordingRaftHaptics()
         val hold = ThreadVoiceDictationHoldHaptics(haptics, minRecordingMs = 500L)
+        fun frame(nowMs: Long, holding: Boolean = true, listening: Boolean = true, active: Boolean = true, kept: Int = 0, transcript: Boolean = false) =
+            hold.update(active = active, holding = holding, listening = listening, hasTranscript = transcript, keptRecordings = kept, nowMs = nowMs)
         // Pressed, the mic still connecting: nothing yet.
-        hold.update(holding = false, listening = false, nowMs = 0L)
-        hold.update(holding = true, listening = false, nowMs = 350L)
+        frame(0L, holding = false, listening = false)
+        // The controller's mic goes live at 100 (micReadyAtMs), before the hold engages at 350.
+        frame(100L, holding = false)
+        frame(350L)
         assertTrue(haptics.played.isEmpty())
-        // The mic is live under the held finger: one threshold, however many frames follow.
-        hold.update(holding = true, listening = true, nowMs = 400L)
-        hold.update(holding = true, listening = true, nowMs = 600L)
+        assertEquals(250L, hold.msUntilStart(holding = true, nowMs = 350L))
+        // 0.5 s after the mic went live the controller keeps the recording: one threshold.
+        frame(600L)
+        frame(700L)
         // The mic dropping and coming back under the same hold doesn't fire the start again.
-        hold.update(holding = true, listening = false, nowMs = 700L)
-        hold.update(holding = true, listening = true, nowMs = 800L)
+        frame(800L, listening = false)
+        frame(900L)
         assertEquals(listOf("threshold"), haptics.played)
-        hold.released(nowMs = 2_400L)
+        assertNull(hold.msUntilStart(holding = true, nowMs = 900L))
+        // A 0.6 s recording (released at 700 ms after the mic) the controller keeps: the stop buzz.
+        frame(950L, holding = false, listening = false, active = false, kept = 1)
         assertEquals(listOf("threshold", "threshold"), haptics.played)
-        // A second release (or a stray mode change) plays nothing.
-        hold.released(nowMs = 2_500L)
+        // Later frames play nothing more.
+        frame(1_000L, holding = false, listening = false, active = false, kept = 1)
         assertEquals(listOf("threshold", "threshold"), haptics.played)
     }
 
     @Test
-    fun aHoldReleasedUnderHalfASecondAndATapLockedSessionDoNotBuzzTheStop() {
+    fun anIgnoredShortTapATapLockedSessionAndACancelPlayNothing() {
+        // Held, released 0.4 s after the mic went live: the controller ignores it (kept stays 0).
         val haptics = RecordingRaftHaptics()
         val hold = ThreadVoiceDictationHoldHaptics(haptics, minRecordingMs = 500L)
-        hold.update(holding = true, listening = true, nowMs = 1_000L)
-        hold.released(nowMs = 1_300L)
-        // The controller drops a < 0.5 s recording: no stop buzz.
-        assertEquals(listOf("threshold"), haptics.played)
+        hold.update(active = true, holding = true, listening = true, hasTranscript = false, keptRecordings = 0, nowMs = 1_000L)
+        hold.update(active = true, holding = true, listening = true, hasTranscript = false, keptRecordings = 0, nowMs = 1_300L)
+        hold.update(active = false, holding = false, listening = false, hasTranscript = false, keptRecordings = 0, nowMs = 1_400L)
+        assertEquals(emptyList(), haptics.played)
 
-        // Tap-locked dictation never holds: no buzz at start or stop.
+        // A short hold with text already back: the controller keeps it, so both ends play.
+        val quick = RecordingRaftHaptics()
+        val withText = ThreadVoiceDictationHoldHaptics(quick, minRecordingMs = 500L)
+        withText.update(active = true, holding = true, listening = true, hasTranscript = false, keptRecordings = 3, nowMs = 0L)
+        withText.update(active = true, holding = true, listening = true, hasTranscript = true, keptRecordings = 3, nowMs = 200L)
+        withText.update(active = false, holding = false, listening = false, hasTranscript = false, keptRecordings = 4, nowMs = 300L)
+        assertEquals(listOf("threshold", "threshold"), quick.played)
+
+        // Tap-locked dictation never holds: no buzz at start or stop, even when kept.
         val tapped = RecordingRaftHaptics()
-        val locked = ThreadVoiceDictationHoldHaptics(tapped)
-        locked.update(holding = false, listening = true, nowMs = 0L)
-        locked.released(nowMs = 5_000L)
-        assertTrue(tapped.played.isEmpty())
+        val locked = ThreadVoiceDictationHoldHaptics(tapped, minRecordingMs = 500L)
+        locked.update(active = true, holding = false, listening = true, hasTranscript = false, keptRecordings = 0, nowMs = 0L)
+        locked.update(active = true, holding = false, listening = true, hasTranscript = false, keptRecordings = 0, nowMs = 5_000L)
+        locked.update(active = false, holding = false, listening = false, hasTranscript = false, keptRecordings = 1, nowMs = 5_100L)
+        assertEquals(emptyList(), tapped.played)
 
-        // A hold whose session ended some other way (an error) does not buzz on a later release.
+        // A held session cancelled (or failed) after its start: no stop buzz.
         val failed = RecordingRaftHaptics()
-        val ended = ThreadVoiceDictationHoldHaptics(failed)
-        ended.update(holding = true, listening = true, nowMs = 0L)
-        ended.reset()
-        ended.released(nowMs = 5_000L)
+        val ended = ThreadVoiceDictationHoldHaptics(failed, minRecordingMs = 500L)
+        ended.update(active = true, holding = true, listening = true, hasTranscript = false, keptRecordings = 0, nowMs = 0L)
+        ended.update(active = true, holding = true, listening = true, hasTranscript = false, keptRecordings = 0, nowMs = 600L)
+        ended.update(active = false, holding = true, listening = false, hasTranscript = false, keptRecordings = 0, nowMs = 900L)
         assertEquals(listOf("threshold"), failed.played)
     }
 

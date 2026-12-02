@@ -250,8 +250,9 @@ internal fun ThreadRouteEventHandler.handleToggleReaction(itemId: String, tab: S
                     threadViewModel.dispatch(
                         SharedThreadIntent.ApplyMessageReactionSelection(itemId, tab, selected = nextSelected)
                     )
-                    // The pill pops (added) or goes (removed) on this change: one tick (Artea 12-02, #proj-mobile #467).
-                    haptics?.tick()
+                    // The person's own tap only: the pill pops on this frame (Artea 12-02, #proj-mobile #467).
+                    // Removing a reaction, and someone else's reaction arriving in realtime, stay silent.
+                    haptics?.reactionToggled(nextSelected)
                     bridge.log(
                         "thread_reaction_toggle messageId=$itemId emoji=$tab selected=$nextSelected"
                     )
