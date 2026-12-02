@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -536,6 +537,10 @@ internal fun ThreadChannelActionDialogsHost(
 ) {
     val bridge = data.bridge
     val dataSource = data.dataSource
+    // A dialog-run Action Card buzzes result(true) as the server marks it done, and result(false)
+    // when the server refuses it, as the spec-run cards do (#proj-mobile #467). A sign-in that takes
+    // over stays silent.
+    val actionCardHaptics = rememberRaftHaptics()
     val createChannelState by dialogStates.createChannel.collectAsState()
     val addMembersState by dialogStates.addMembers.collectAsState()
     val serverMembers = threadServerMembersEntry?.members.orEmpty()
@@ -886,6 +891,7 @@ internal fun ThreadChannelActionDialogsHost(
                             is DataResult.Content -> {
                                 threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, result.data))
                                 dialogStates.createChannel.value = null
+                                actionCardHaptics.result(true)
                                 bridge.toast(labels.actionCardSuccessLabels[state.card.type] ?: labels.genericActionCardSuccessLabel)
                             }
                             is DataResult.Empty -> {
@@ -897,6 +903,7 @@ internal fun ThreadChannelActionDialogsHost(
                                             submitting = false,
                                             errorMessage = labels.actionCardFailureLabels[state.card.type] ?: labels.genericActionCardFailureLabel,
                                         )
+                                    actionCardHaptics.result(false)
                                 }
                             }
                             is DataResult.Error -> {
@@ -905,7 +912,9 @@ internal fun ThreadChannelActionDialogsHost(
                                 } else if (result.error.isActionCardExpiredRefusal()) {
                                     threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, state.card.markedExpired()))
                                     dialogStates.createChannel.value = null
+                                    actionCardHaptics.result(false)
                                 } else {
+                                    actionCardHaptics.result(false)
                                     val collision = result.error.archivedNameCollisionOrNull()
                                     dialogStates.createChannel.value =
                                         submittingState.copy(
@@ -937,6 +946,7 @@ internal fun ThreadChannelActionDialogsHost(
                                             errorMessage = labels.actionCardFailureLabels[state.card.type] ?: labels.genericActionCardFailureLabel,
                                             errorTraceId = result.blocker.traceId,
                                         )
+                                    actionCardHaptics.result(false)
                                 }
                             }
                         }
@@ -1037,6 +1047,7 @@ internal fun ThreadChannelActionDialogsHost(
                             is DataResult.Content -> {
                                 threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, result.data))
                                 dialogStates.addMembers.value = null
+                                actionCardHaptics.result(true)
                                 bridge.toast(labels.actionCardSuccessLabels[state.card.type] ?: labels.genericActionCardSuccessLabel)
                             }
                             is DataResult.Empty -> {
@@ -1045,8 +1056,10 @@ internal fun ThreadChannelActionDialogsHost(
                                         submitting = false,
                                         errorMessage = labels.actionCardFailureLabels[state.card.type] ?: labels.genericActionCardFailureLabel,
                                     )
+                                actionCardHaptics.result(false)
                             }
                             is DataResult.Error -> {
+                                actionCardHaptics.result(false)
                                 if (result.error.isActionCardExpiredRefusal()) {
                                     threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(state.messageId, state.card.markedExpired()))
                                     dialogStates.addMembers.value = null
@@ -1073,6 +1086,7 @@ internal fun ThreadChannelActionDialogsHost(
                                         errorMessage = labels.actionCardFailureLabels[state.card.type] ?: labels.genericActionCardFailureLabel,
                                         errorTraceId = result.blocker.traceId,
                                     )
+                                actionCardHaptics.result(false)
                             }
                         }
                     } finally {

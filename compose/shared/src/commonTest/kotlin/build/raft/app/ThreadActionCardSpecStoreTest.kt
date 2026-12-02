@@ -29,6 +29,7 @@ import build.raft.app.thread.ThreadActionCardSpecError
 import build.raft.app.thread.ThreadActionCardSpecIntent
 import build.raft.app.thread.ThreadActionCardSpecPress
 import build.raft.app.thread.ThreadActionCardSpecStore
+import build.raft.app.thread.RecordingRaftHaptics
 import build.raft.app.thread.ThreadActionCardTypedOnlyTypes
 import build.raft.app.thread.actionCardFormDraftKey
 import build.raft.app.thread.actionCardSpecLinkNavigable
@@ -89,6 +90,7 @@ class ThreadActionCardSpecStoreTest {
         val applied = mutableListOf<Pair<String, ThreadActionCard>>()
         val opened = mutableListOf<String>()
         var approvals = 0
+        val haptics = RecordingRaftHaptics()
         val store =
             ThreadActionCardSpecStore(
                 scope = scope.backgroundScope,
@@ -101,6 +103,7 @@ class ThreadActionCardSpecStoreTest {
                 openInBrowser = { url -> opened += url },
                 stepUp = stepUp,
                 onApproved = { approvals++ },
+                haptics = haptics,
             )
 
         fun answer(result: DataResult<ActionCardExecuteOutcome>) = CompletableDeferred<DataResult<ActionCardExecuteOutcome>>().also {
@@ -327,6 +330,47 @@ class ThreadActionCardSpecStoreTest {
         assertEquals("open", h.store.state.value.busyElement("m-1", typedPending = true))
         assertNull(h.store.state.value.busyElement("m-1", typedPending = false))
         assertTrue(h.applied.isEmpty())
+    }
+
+    /**
+     * #proj-mobile #467 (Kirby, foundations/haptics): a decided card buzzes result(true) when the
+     * server confirms it and the card turns submitted, never on the tap; a refusal buzzes
+     * result(false); someone else's earlier run and form issues stay silent.
+     */
+    @Test
+    fun aDecidedCardBuzzesOnceWhenTheServerAnswersNeverOnTheTap() = runTest {
+        val h = Harness(this)
+        val pending = CompletableDeferred<DataResult<ActionCardExecuteOutcome>>().also { h.answers += it }
+        h.store.dispatch(ThreadActionCardSpecIntent.Press("m-1", "go", card(), spec("go" to execute)))
+        runCurrent()
+        assertTrue(h.haptics.played.isEmpty(), "the tap itself plays nothing")
+        pending.complete(DataResult.Content(ActionCardExecuteOutcome.Executed(card(state = "executed"))))
+        runCurrent()
+        assertEquals(listOf("result(true)"), h.haptics.played)
+
+        // Behind a confirm: opening it plays nothing; its confirm settles it.
+        h.answer(DataResult.Content(ActionCardExecuteOutcome.Executed(card(state = "executed"))))
+        h.store.dispatch(ThreadActionCardSpecIntent.Press("m-2", "sure", card(), spec("sure" to confirmed)))
+        assertEquals(listOf("result(true)"), h.haptics.played)
+        h.store.dispatch(ThreadActionCardSpecIntent.ConfirmExecute)
+        runCurrent()
+        assertEquals(listOf("result(true)", "result(true)"), h.haptics.played)
+
+        // A refusal after the finger left buzzes failure; someone else's earlier run does not.
+        h.answer(DataResult.Error(ScreenError(code = "x")))
+        h.store.dispatch(ThreadActionCardSpecIntent.Press("m-3", "go", card(), spec("go" to execute)))
+        runCurrent()
+        h.answer(DataResult.Content(ActionCardExecuteOutcome.AlreadyExecuted(card(state = "executed"), "Already")))
+        h.store.dispatch(ThreadActionCardSpecIntent.Press("m-4", "go", card(), spec("go" to execute)))
+        runCurrent()
+        assertEquals(listOf("result(true)", "result(true)", "result(false)"), h.haptics.played)
+
+        // A form the server sends back with issues: form validation, silent.
+        h.answer(DataResult.Content(ActionCardExecuteOutcome.FormInvalid(listOf(actionCardFormIssue("title", ActionCardFormIssueCode.Conflict)), "Invalid")))
+        h.store.dispatch(ThreadActionCardSpecIntent.Press("m-5", "fill", card(), spec("fill" to form)))
+        h.store.dispatch(ThreadActionCardSpecIntent.SubmitForm(mapOf("title" to ActionCardFormValue.Text("Hi"))))
+        runCurrent()
+        assertEquals(listOf("result(true)", "result(true)", "result(false)"), h.haptics.played)
     }
 
     /** The rating prompt's `action_card_approved`: only the person's own approval that ran. */

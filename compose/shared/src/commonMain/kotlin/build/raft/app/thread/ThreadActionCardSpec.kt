@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.designsystem.haptics.RaftHaptics
 import build.raft.app.MemberDetailIdentity
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.resources.*
@@ -763,6 +764,12 @@ internal class ThreadActionCardSpecStore(
      * not an `open_form` sheet). The rating prompt's `action_card_approved` moment.
      */
     private val onApproved: () -> Unit = {},
+    /**
+     * The person's own decision (an execute, its confirm, a form, a question's answer) buzzes when
+     * the server answers, never on the tap: result(true) as the card turns submitted, result(false)
+     * on a refusal ([actionCardSettledHaptic], #proj-mobile #467). Null plays none.
+     */
+    private val haptics: RaftHaptics? = null,
 ) {
     private val _state = MutableStateFlow(ThreadActionCardSpecState())
     val state: StateFlow<ThreadActionCardSpecState> = _state.asStateFlow()
@@ -993,6 +1000,7 @@ internal class ThreadActionCardSpecStore(
             noteApproved(result)
             val error = cardError(messageId, card, result)
             if (error != null) update { it.copy(errors = it.errors + (messageId to error)) }
+            haptics?.settled(actionCardSettledHaptic(result, error))
         }
     }
 
@@ -1083,6 +1091,7 @@ internal class ThreadActionCardSpecStore(
                     it.copy(inlineValues = it.inlineValues - messageId, inlineIssues = it.inlineIssues - messageId)
                 }
             }
+            haptics?.settled(actionCardSettledHaptic(result, error))
         }
     }
 
@@ -1388,10 +1397,12 @@ internal class ThreadActionCardSpecStore(
                 return@launch
             }
             noteApproved(result)
-            when (val settled = settle(confirm.messageId, confirm.card, result)) {
+            val settled = settle(confirm.messageId, confirm.card, result)
+            when (settled) {
                 null -> if (open != null) update { it.copy(confirm = null) }
                 else -> if (open != null) update { it.copy(confirm = open.copy(submitting = false, error = settled)) }
             }
+            haptics?.settled(actionCardSettledHaptic(result, settled))
         }
     }
 
@@ -1418,13 +1429,15 @@ internal class ThreadActionCardSpecStore(
                 if (open != null) update { it.copy(form = open.copy(submitting = false, issues = invalid.issues, issuesTraceId = invalid.traceId, error = null)) }
                 return@launch
             }
-            when (val settled = settle(form.messageId, form.card, result)) {
+            val settled = settle(form.messageId, form.card, result)
+            when (settled) {
                 null -> {
                     clearActionCardFormDrafts(form.messageId)
                     if (open != null) update { it.copy(form = null) }
                 }
                 else -> if (open != null) update { it.copy(form = open.copy(submitting = false, issues = emptyList(), issuesTraceId = null, error = settled)) }
             }
+            haptics?.settled(actionCardSettledHaptic(result, settled))
         }
     }
 

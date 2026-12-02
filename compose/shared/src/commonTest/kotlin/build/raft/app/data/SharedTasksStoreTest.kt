@@ -25,6 +25,8 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -930,10 +932,14 @@ class SharedTasksStoreTest {
             )
         )
 
-        val statusFailure = CompletableDeferred<SharedTasksEvent>()
-        val statusCollector = launch(start = CoroutineStart.UNDISPATCHED) { statusFailure.complete(viewModel.uiEvents.first()) }
+        val statusEvents = CompletableDeferred<List<SharedTasksEvent>>()
+        val statusCollector = launch(start = CoroutineStart.UNDISPATCHED) { statusEvents.complete(viewModel.uiEvents.take(2).toList()) }
         viewModel.dispatch(SharedTasksRouteIntent.UpdateStatus(previousTask, TaskStatus.Done))
-        val statusEvent = assertIs<SharedTasksEvent.OperationFailed>(withTimeout(2_000L) { statusFailure.await() })
+        val (appliedEvent, failedEvent) = withTimeout(2_000L) { statusEvents.await() }
+        // The change shows (and the page's haptics play) before the server answers; the refusal reverts it.
+        val applied = assertIs<SharedTasksEvent.StatusApplied>(appliedEvent)
+        assertEquals(previousTask.id.value to TaskStatus.Done, applied.taskId to applied.status)
+        val statusEvent = assertIs<SharedTasksEvent.OperationFailed>(failedEvent)
         statusCollector.cancel()
         assertEquals("tasks_403", statusEvent.code)
         assertEquals(SharedTasksOperation.UpdateStatus, statusEvent.operation)

@@ -1,5 +1,7 @@
 package build.raft.app
 
+import build.raft.app.thread.ThreadTaskHaptics
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -728,8 +730,10 @@ private fun TaskPendingConversationRoute(pageVisible: Boolean) {
     val joinedChannelLabel = stringResource(Res.string.thread_feedback_joined_channel)
     val unableToJoinChannelLabel = stringResource(Res.string.thread_error_join_channel)
 
+    val taskHaptics = rememberRaftHaptics()
     LaunchedEffect(channelTasks) {
         channelTasks?.uiEvents?.collect { event ->
+            ThreadTaskHaptics.onEvent(event, taskHaptics)
             if (event is SharedTasksEvent.OperationFailed) {
                 bridge.showTaskOperationFailedToast(
                     event = event,

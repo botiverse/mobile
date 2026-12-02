@@ -555,6 +555,13 @@ data class VoiceDictationV2State(
     val lastUpdate: VoiceDictationComposerUpdate? = null,
     /** True while a stopped session is draining post-stop final/refined snapshots in the background. */
     val hasBackgroundDrain: Boolean = false,
+    /**
+     * How many stops this controller kept (drained for text) rather than dropped, including a stop
+     * the server makes (the duration cap, or the stream completing while live): an ignored short
+     * tap, a stop before the mic came up, a failure and a cancel leave it as it was. The push-to-talk stop
+     * haptic follows it (#proj-mobile #467).
+     */
+    val keptRecordings: Int = 0,
     /** Always `false` under WYSIWYG instant submit; retained on state for source compatibility. */
     val awaitingSubmitFinal: Boolean = false,
     /** True when daily dictation quota was exhausted in this owner (persists across [VoiceDictationV2Controller.clearError]). */
@@ -1123,6 +1130,7 @@ class VoiceDictationV2Controller(
                         error = null,
                         lastUpdate = null,
                         hasBackgroundDrain = false,
+                        keptRecordings = prev.keptRecordings,
                         awaitingSubmitFinal = false,
                         quotaExhausted = keepExhausted,
                         quotaExhaustedResetsAtIso = if (keepExhausted) prev.quotaExhaustedResetsAtIso else null,
@@ -1572,6 +1580,7 @@ class VoiceDictationV2Controller(
                         error = null,
                         durationWarning = null,
                         hasBackgroundDrain = true,
+                        keptRecordings = stateFlow.value.keptRecordings + 1,
                         provisionalRange = if (session.span.ignoreSubsequentText) null else session.span.lastProvisionalRange,
                     )
             }
@@ -3639,6 +3648,8 @@ class VoiceDictationV2Controller(
                                 error = null,
                                 durationWarning = null,
                                 provisionalRange = null,
+                                // The server ended a live recording and its text stays: a kept stop.
+                                keptRecordings = stateFlow.value.keptRecordings + 1,
                             )
                     }
                     backgroundSession === session -> {

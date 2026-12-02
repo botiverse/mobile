@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 
@@ -3460,8 +3461,13 @@ private fun SharedThreadRouteContentContent(
     val actionCardSpecState by threadRouteActionCards.actionCardSpecStateHolder
     val actionCardSpecHost = threadRouteActionCards.actionCardSpecHost
 
+    // The route's business haptics (#proj-mobile #467): a task checked Done ticks as its
+    // strike-through starts, a reaction as its pill updates, a decided Action Card buzzes when the
+    // server confirms it; a failure that comes back after the finger left buzzes result(false).
+    val routeHaptics = rememberRaftHaptics()
     LaunchedEffect(taskConversation.tasksViewModel, unableToUpdateTaskLabel) {
         taskConversation.tasksViewModel?.uiEvents?.collect { event ->
+            ThreadTaskHaptics.onEvent(event, routeHaptics)
             if (event is SharedTasksEvent.OperationFailed) {
                 bridge.showTaskOperationFailedToast(event, unableToUpdateTaskLabel, unableToUpdateAssigneeLabel) {
                     routeAuthRequired(it)
@@ -3472,6 +3478,7 @@ private fun SharedThreadRouteContentContent(
 
     LaunchedEffect(tasksViewModel, unableToUpdateTaskLabel) {
         tasksViewModel?.uiEvents?.collect { event ->
+            ThreadTaskHaptics.onEvent(event, routeHaptics)
             if (event is SharedTasksEvent.OperationFailed) {
                 bridge.showTaskOperationFailedToast(event, unableToUpdateTaskLabel, unableToUpdateAssigneeLabel) {
                     routeAuthRequired(it)
@@ -3855,6 +3862,7 @@ private fun SharedThreadRouteContentContent(
             serverMembersStore = serverMembersStore,
             threadMembersServerId = threadMembersServerId,
             coroutineScope = coroutineScope,
+            haptics = routeHaptics,
         )
     val threadRoutePendingSender = buildThreadRoutePendingSender()
     fun sendPendingLocalMessage(
@@ -4535,6 +4543,7 @@ private fun SharedThreadRouteContentContent(
             },
             openCanonicalTask = openCanonicalTask,
             settingsPageLinkKey = settingsPageLinkKey,
+            haptics = routeHaptics,
             threadLimitLocked = threadLimitLocked,
             onJointSurface =
                 resolveThreadJointSurface(

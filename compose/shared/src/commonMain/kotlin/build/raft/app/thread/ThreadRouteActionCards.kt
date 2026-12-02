@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -102,6 +103,8 @@ internal fun rememberThreadRouteActionCards(
         remember(sharedStores, storeScope) {
             NetworkMarketplaceInstallRecordDataSource(sharedStores.networkClient(storeScope))
         }
+    // A decided card buzzes when the server confirms it, never on the tap (#proj-mobile #467).
+    val actionCardHaptics = rememberRaftHaptics()
     val latestCurrentServerId by rememberUpdatedState(currentServerId)
     val installAppDialogStore =
         remember(threadInstanceKey) {
@@ -128,7 +131,10 @@ internal fun rememberThreadRouteActionCards(
                 },
                 applyCard = { messageId, card -> threadViewModel.dispatch(SharedThreadIntent.ApplyActionCard(messageId, card)) },
                 // The card's done line names what was installed.
-                toastInstalled = { bridge.toast(genericActionCardSuccessLabel) },
+                toastInstalled = {
+                    actionCardHaptics.result(true)
+                    bridge.toast(genericActionCardSuccessLabel)
+                },
                 routeAuthRequired = { result -> routeAuthRequired(result) },
                 stepUp = actionCardStepUp,
             )
@@ -166,6 +172,7 @@ internal fun rememberThreadRouteActionCards(
                     )
                 },
                 onApproved = RaftRatingPrompt::onActionCardApproved,
+                haptics = actionCardHaptics,
             )
         }
     // The page reads only the open confirm / form / seat-request / external-invite sheet; each card reads its own slice (ThreadActionCardSpecView).

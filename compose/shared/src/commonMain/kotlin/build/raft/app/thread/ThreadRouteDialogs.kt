@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -124,6 +125,10 @@ internal fun ThreadRouteDialogs(
     // The route's names for these, so the moved code reads as it did there.
     val bridge = data.bridge
     val dataSource = data.dataSource
+    // A dialog-run Action Card buzzes result(true) as the server marks it done, and result(false)
+    // when the server refuses it, as the spec-run cards do (#proj-mobile #467). A sign-in that takes
+    // over stays silent.
+    val actionCardHaptics = rememberRaftHaptics()
     val computersStore = data.computersStore
     val serverMembersStore = data.serverMembersStore
     val storeScope = data.storeScope
@@ -475,6 +480,7 @@ internal fun ThreadRouteDialogs(
                                     SharedThreadIntent.ApplyActionCard(dialogState.messageId, result.data)
                                 )
                                 createAgentDialogState = null
+                                actionCardHaptics.result(true)
                                 bridge.toast(actionCardSuccessLabels[submitCard.type] ?: genericActionCardSuccessLabel)
                             }
                             is DataResult.Empty,
@@ -484,11 +490,13 @@ internal fun ThreadRouteDialogs(
                                         errorCode = result.threadActionErrorCode("agent_create_failed"),
                                         errorServerMessage = (result as? DataResult.Error)?.error?.serverMessage
                                     )
+                                actionCardHaptics.result(false)
                             }
                             is DataResult.NoPermission -> {
                                 if (routeAuthRequired(result)) return@launch
                                 createAgentDialogState =
                                     submittingState.failedWith(errorCode = result.blocker.code)
+                                actionCardHaptics.result(false)
                             }
                         }
                     } finally {

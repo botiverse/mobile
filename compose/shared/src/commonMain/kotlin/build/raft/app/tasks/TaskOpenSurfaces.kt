@@ -1,5 +1,7 @@
 package build.raft.app
 
+import build.raft.app.thread.ThreadTaskHaptics
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import androidx.compose.foundation.background
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import androidx.compose.foundation.layout.Box
@@ -625,8 +627,10 @@ internal fun TaskPendingSurfaceContent(
         val onFailed by rememberUpdatedState(editing?.onFailed)
         val onFailedWithTrace by rememberUpdatedState(editing?.onFailedWithTrace)
         val onOperationFailed by rememberUpdatedState(editing?.onOperationFailed)
+        val taskHaptics = rememberRaftHaptics()
         LaunchedEffect(channelTasks) {
             channelTasks?.uiEvents?.collect { event ->
+                ThreadTaskHaptics.onEvent(event, taskHaptics)
                 if (event is SharedTasksEvent.OperationFailed) {
                     onOperationFailed?.invoke(event)
                         ?: onFailedWithTrace?.invoke(event.code, event.traceId)

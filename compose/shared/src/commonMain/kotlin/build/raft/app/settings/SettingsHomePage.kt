@@ -1,5 +1,7 @@
 package build.raft.app.settings
 
+import build.raft.app.thread.ThreadTaskHaptics
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import androidx.compose.runtime.MutableState
 import build.raft.app.data.SharedAuthDataSource
 import build.raft.app.data.pushDeliveryCategoryKindHint
@@ -6954,6 +6956,11 @@ private fun RaftAppShellReadyContent(
                                     SharedTasksRouteIntent.StopObservingFreshness(tasksFreshnessToken)
                                 )
                             }
+                        }
+                        // A task checked Done ticks as its strike-through starts; a refused write buzzes (#proj-mobile #467).
+                        val tasksHaptics = rememberRaftHaptics()
+                        LaunchedEffect(tasksViewModel) {
+                            tasksViewModel.uiEvents.collect { event -> ThreadTaskHaptics.onEvent(event, tasksHaptics) }
                         }
                         /**
                          * [animated] false: the conversation takes the pending task page's place (its

@@ -366,13 +366,41 @@ enum class SharedTasksOperation {
 }
 
 sealed interface SharedTasksEvent {
+    /**
+     * Claims this event's one haptic (#proj-mobile #467): true for the first caller, false for every
+     * later one. [SharedTasksViewModel.uiEvents] is a broadcast that several surfaces collect at once
+     * (a thread beside the Tasks page, a task conversation's head), so each collector may ask and
+     * only one plays it.
+     */
+    fun claimHaptic(): Boolean
+
+    /**
+     * The person's own status change (an [SharedTasksRouteIntent.UpdateStatus] they made: a status
+     * menu or any completion control) was just applied to the list, before the server answers; a
+     * refusal reverts it with [OperationFailed]. Realtime changes (someone else's, or this person's
+     * own echoed back) never emit it. The page's haptics play here (#proj-mobile #467): Done ticks.
+     * Its own instance per change, never equal to another's.
+     */
+    class StatusApplied(
+        val taskId: String,
+        val status: TaskStatus,
+    ) : SharedTasksEvent {
+        private val hapticClaimed = atomic(false)
+
+        override fun claimHaptic(): Boolean = hapticClaimed.compareAndSet(false, true)
+    }
+
     data class OperationFailed(
         val code: String,
         val traceId: String? = null,
         val serverMessage: String? = null,
         val serverCode: String? = null,
         val operation: SharedTasksOperation? = null,
-    ) : SharedTasksEvent
+    ) : SharedTasksEvent {
+        private val hapticClaimed = atomic(false)
+
+        override fun claimHaptic(): Boolean = hapticClaimed.compareAndSet(false, true)
+    }
 }
 
 @RaftCoreInternalApi fun SharedTasksEvent.OperationFailed.toScreenError(): ScreenError =
@@ -1370,6 +1398,7 @@ sealed interface TasksPresentationIntent {
             return
         }
         store.accept(SharedTasksIntent.UpdateTaskStatus(task.id.value, status))
+        events.emit(SharedTasksEvent.StatusApplied(task.id.value, status))
         try {
             when (
                 val result =
