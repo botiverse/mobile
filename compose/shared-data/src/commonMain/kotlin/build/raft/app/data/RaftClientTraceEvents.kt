@@ -1236,6 +1236,7 @@ object RaftClientTraceEvents {
         sender.setAccount(null)
         RaftPushDeliveryTrace.onSignedOut()
         RaftBadgeTelemetry.onSignedOut()
+        RaftBackgroundKillTelemetry.onSignedOut()
         RaftVersionedBadgeStore.onSignedOut()
     }
 
@@ -1266,6 +1267,7 @@ object RaftClientTraceEvents {
         )
         RaftPushDeliveryTrace.onTransportBound()
         RaftBadgeTelemetry.onTransportBound()
+        RaftBackgroundKillTelemetry.onTransportBound()
     }
 
     /** `mobile_inbox_inplace_v0`: one `activity:inplace_check` (web `emitStateTransitionTrace`). */
