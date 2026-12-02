@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -116,6 +115,7 @@ import build.raft.designsystem.components.RaftListRowGroup
 import build.raft.designsystem.components.RaftSeparator
 import build.raft.designsystem.components.RaftSwitch
 import build.raft.designsystem.components.RaftTextField
+import build.raft.designsystem.components.rememberRaftTextFieldState
 import build.raft.designsystem.components.RaftTextarea
 import build.raft.designsystem.components.raftDialogSheetCentered
 import build.raft.designsystem.text.RaftText
@@ -1169,6 +1169,12 @@ internal fun ActionCardConfirmButton(
 /**
  * The one-line input under a Choice's list for the person's own answer: at most [maxLength] code
  * points, Done = the commit ([onEnter]) unless an IME composition is open ([actionCardOtherEnterConfirms]).
+ *
+ * [text] is the card's (or sheet's) value, which comes back from the store a frame or more after
+ * each edit. The field edits its own state through [rememberRaftTextFieldState], which tells those
+ * late echoes from a real change and never rewrites the text under an open IME composition (task
+ * #proj-mobile:#519: a local copy reset to each late echo split Korean 2-set syllables on iOS).
+ * Over [maxLength] the owner gets the clipped text, and the field takes it once no composition is open.
  */
 @Composable
 internal fun ActionCardChoiceOtherInput(
@@ -1180,9 +1186,14 @@ internal fun ActionCardChoiceOtherInput(
     onFocusHandled: () -> Unit,
     onEnter: () -> Unit,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
-    var field by remember { mutableStateOf(TextFieldValue(text)) }
-    LaunchedEffect(text) { if (field.text != text) field = TextFieldValue(text, TextRange(text.length)) }
+    val state =
+        rememberRaftTextFieldState(
+            value = text,
+            onValueChange = { next -> onTextChange(actionCardClipCodePoints(next, maxLength)) },
+            traceName = "ActionCardChoiceOther",
+        )
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(focus) {
         if (focus) {
@@ -1190,18 +1201,15 @@ internal fun ActionCardChoiceOtherInput(
             onFocusHandled()
         }
     }
+    val currentOnEnter by rememberUpdatedState(onEnter)
     RaftTextField(
-        value = field,
-        onValueChange = { next ->
-            val clipped = actionCardClipCodePoints(next.text, maxLength)
-            field = if (clipped == next.text) next else TextFieldValue(clipped, TextRange(clipped.length))
-            if (field.text != text) onTextChange(field.text)
-        },
-        modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+        state = state,
+        modifier = modifier.fillMaxWidth().focusRequester(focusRequester),
         placeholder = placeholder,
         enabled = enabled,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { if (actionCardOtherEnterConfirms(field.composition)) onEnter() }),
+        // Done while composing confirms the syllable only (web: Enter with isComposing).
+        onKeyboardAction = { if (actionCardOtherEnterConfirms(state.composition)) currentOnEnter() },
     )
 }
 
