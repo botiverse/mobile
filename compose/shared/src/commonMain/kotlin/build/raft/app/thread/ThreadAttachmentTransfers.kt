@@ -197,7 +197,8 @@ internal class ThreadAttachmentTransfers(
     suspend fun fetchFilesPayload(
         basePayload: RaftThreadScreenPayload,
         cursor: String? = null,
-        currentPayload: RaftThreadFilesPayload? = null
+        currentPayload: RaftThreadFilesPayload? = null,
+        priority: DataRequestPriority = DataRequestPriority.Visible
     ): DataResult<RaftThreadFilesPayload> {
         val repository =
             conversationRepository
@@ -205,7 +206,7 @@ internal class ThreadAttachmentTransfers(
         val threadId =
             basePayload.sourceThreadId?.takeIf { it.isNotBlank() }
                 ?: return DataResult.Error(ScreenError(code = "thread_id_missing", retryable = false, traceId = null))
-        return when (val result = repository.getChannelFiles(ChannelId(threadId), cursor = cursor)) {
+        return when (val result = repository.getChannelFiles(ChannelId(threadId), cursor = cursor, priority = priority)) {
             is DataResult.Content ->
                 DataResult.Content(
                     result.data.toRaftThreadFilesPayload(

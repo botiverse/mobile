@@ -14,6 +14,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -632,6 +633,109 @@ class SharedHomeSearchSavedStoreTest {
         assertEquals(SearchScope.entries, store.state.value.search.selectedScopes)
         assertEquals(null, search.options?.scopes?.exclusiveSenderTypeWireValue())
         scope.cancel()
+    }
+
+    @Test
+    fun savedFreshnessCatchUpRunsSilentlyAtBackgroundRetriesAfterFailureAndDrainsWhenVisible() = runTest {
+        var nowMs = 1_000L
+        val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 16)
+        val priorities = mutableListOf<DataRequestPriority>()
+        val results =
+            ArrayDeque<DataResult<SavedSnapshot>>(
+                listOf(
+                    DataResult.Content(SavedSnapshot(server = testServer(ServerId("server-1")), items = listOf(inboxItem("saved:m-1")))),
+                    DataResult.Error(ScreenError("saved_network", retryable = true)),
+                    DataResult.Content(
+                        SavedSnapshot(
+                            server = testServer(ServerId("server-1")),
+                            items = listOf(inboxItem("saved:m-1"), inboxItem("saved:m-2")),
+                        )
+                    ),
+                    DataResult.Content(
+                        SavedSnapshot(
+                            server = testServer(ServerId("server-1")),
+                            items = listOf(inboxItem("saved:m-3")),
+                        )
+                    ),
+                )
+            )
+        val savedRepository =
+            object : SavedRepository {
+                override suspend fun loadInitial(serverId: ServerId, limit: Int): DataResult<SavedSnapshot> =
+                    loadInitial(serverId, limit, DataRequestPriority.Visible)
+
+                override suspend fun loadInitial(
+                    serverId: ServerId,
+                    limit: Int,
+                    priority: DataRequestPriority,
+                ): DataResult<SavedSnapshot> {
+                    priorities += priority
+                    return results.removeFirst()
+                }
+
+                override suspend fun loadMore(serverId: ServerId, offset: Int, limit: Int): DataResult<SavedSnapshot> =
+                    DataResult.Empty(EmptyReason.NoInboxItems)
+
+                override suspend fun saveMessage(serverId: ServerId, messageId: MessageId): DataResult<SavedMessageMutationResult> =
+                    DataResult.Content(SavedMessageMutationResult(messageId))
+
+                override suspend fun unsaveMessage(serverId: ServerId, messageId: MessageId): DataResult<SavedMessageMutationResult> =
+                    DataResult.Content(SavedMessageMutationResult(messageId))
+            }
+        val store =
+            SharedHomeSearchSavedStore(
+                authStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                savedRepository = savedRepository,
+                searchRepository = FakeSearchRepository(),
+                scope = backgroundScope,
+                freshness = freshness,
+                freshnessNowMillis = { nowMs },
+                // Keep a live socket token non-null to verify non-realtime Saved still catches up on Foreground after 10 s.
+                freshnessLiveConnectionToken = { 77L },
+            )
+        val observer = Any()
+        store.dispatch(SharedHomeSearchSavedIntent.ObserveSavedFreshness(observer, serverId = "server-1", visible = true))
+        store.dispatch(SharedHomeSearchSavedIntent.OpenSaved)
+        runCurrent()
+        assertEquals(listOf(DataRequestPriority.Visible), priorities)
+        assertEquals(listOf("saved:m-1"), store.state.value.saved.items.map { it.key })
+
+        // Past 10 s window with live socket still connected: silent Foreground catch-up runs at Background priority.
+        // Failure keeps shown rows with no error banner and does NOT consume the coalesce window.
+        nowMs = 20_000L
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.Foreground))
+        runCurrent()
+        assertEquals(2, priorities.size)
+        assertEquals(DataRequestPriority.Background, priorities.last())
+        assertEquals(false, store.state.value.saved.loading)
+        assertEquals(false, store.state.value.saved.refreshing)
+        assertEquals(false, store.state.value.saved.pullRefreshing)
+        assertEquals(null, store.state.value.saved.errorCode)
+        assertEquals(listOf("saved:m-1"), store.state.value.saved.items.map { it.key })
+
+        // NetworkRestored 1 s later retries immediately and lands new rows silently.
+        nowMs = 21_000L
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.NetworkRestored))
+        runCurrent()
+        assertEquals(3, priorities.size)
+        assertEquals(DataRequestPriority.Background, priorities.last())
+        assertEquals(listOf("saved:m-1", "saved:m-2"), store.state.value.saved.items.map { it.key })
+
+        // Hidden page holds Foreground past 10 s and drains silently when visible again.
+        store.dispatch(SharedHomeSearchSavedIntent.ObserveSavedFreshness(observer, serverId = "server-1", visible = false))
+        nowMs = 40_000L
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.Foreground))
+        runCurrent()
+        assertEquals(3, priorities.size)
+
+        store.dispatch(SharedHomeSearchSavedIntent.ObserveSavedFreshness(observer, serverId = "server-1", visible = true))
+        runCurrent()
+        assertEquals(4, priorities.size)
+        assertEquals(DataRequestPriority.Background, priorities.last())
+        assertEquals(listOf("saved:m-3"), store.state.value.saved.items.map { it.key })
+
+        store.dispatch(SharedHomeSearchSavedIntent.StopObservingSavedFreshness(observer))
+        store.clear()
     }
 
     private class FakeSavedRepository(

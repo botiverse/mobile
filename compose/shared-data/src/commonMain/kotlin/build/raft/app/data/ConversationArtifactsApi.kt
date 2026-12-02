@@ -73,13 +73,28 @@ fun parseConversationArtifactsPage(bodyText: String?): ConversationArtifactsPage
 
 @RaftCoreInternalApi interface RaftConversationArtifactsApi {
     suspend fun conversationArtifacts(serverId: String, conversationId: String, cursor: String?): HomeNetworkResponse
+
+    suspend fun conversationArtifacts(
+        serverId: String,
+        conversationId: String,
+        cursor: String?,
+        priority: DataRequestPriority,
+    ): HomeNetworkResponse = conversationArtifacts(serverId, conversationId, cursor)
 }
 
 @RaftCoreInternalApi class NetworkRaftConversationArtifactsApi(private val networkClient: RaftNetworkClient) : RaftConversationArtifactsApi {
     override suspend fun conversationArtifacts(serverId: String, conversationId: String, cursor: String?): HomeNetworkResponse =
+        conversationArtifacts(serverId, conversationId, cursor, DataRequestPriority.Visible)
+
+    override suspend fun conversationArtifacts(
+        serverId: String,
+        conversationId: String,
+        cursor: String?,
+        priority: DataRequestPriority,
+    ): HomeNetworkResponse =
         networkClient.request(
-            // The Files tab on screen, read with its files.
-            priority = DataRequestPriority.Visible,
+            // The Files tab on screen, read with its files (Background on silent freshness catch-up).
+            priority = priority,
             path = conversationArtifactsPath(conversationId),
             query = listOfNotNull(cursor?.takeIf { it.isNotBlank() }?.let { "cursor" to it }),
             serverIdOverride = ServerId(serverId),
@@ -94,8 +109,11 @@ fun parseConversationArtifactsPage(bodyText: String?): ConversationArtifactsPage
     serverId: String,
     conversationId: String,
     cursor: String?,
+    priority: DataRequestPriority = DataRequestPriority.Visible,
 ): ConversationArtifactsPage? {
-    val response = runCatchingPreservingCancellation { conversationArtifacts(serverId, conversationId, cursor) }.getOrNull() ?: return null
+    val response =
+        runCatchingPreservingCancellation { conversationArtifacts(serverId, conversationId, cursor, priority) }.getOrNull()
+            ?: return null
     if (!response.isSuccessful) return null
     return parseConversationArtifactsPage(response.bodyText)
 }

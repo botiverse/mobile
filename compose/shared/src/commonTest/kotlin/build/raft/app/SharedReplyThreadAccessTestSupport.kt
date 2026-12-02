@@ -226,13 +226,22 @@ internal class ReplyThreadAccessConversationRepositoryRecorder(
     val channelFilesResults = ArrayDeque<DataResult<ChannelFilesSnapshot>>()
     var releaseChannelFiles: CompletableDeferred<Unit>? = null
     val channelFilesRequests = mutableListOf<Pair<ChannelId, String?>>()
+    val channelFilesPriorities = mutableListOf<DataRequestPriority>()
 
     override suspend fun getChannelFiles(
         channelId: ChannelId,
         limit: Int,
         cursor: String?
+    ): DataResult<ChannelFilesSnapshot> = getChannelFiles(channelId, limit, cursor, DataRequestPriority.Visible)
+
+    override suspend fun getChannelFiles(
+        channelId: ChannelId,
+        limit: Int,
+        cursor: String?,
+        priority: DataRequestPriority
     ): DataResult<ChannelFilesSnapshot> {
         channelFilesRequests += channelId to cursor
+        channelFilesPriorities += priority
         releaseChannelFiles?.await()
         return channelFilesResults.removeFirstOrNull() ?: error("unscripted channel files request")
     }
