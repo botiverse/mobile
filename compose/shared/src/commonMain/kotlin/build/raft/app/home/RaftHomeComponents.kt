@@ -381,7 +381,10 @@ internal val HomeServerSwitcherMenuRowHeight = 48.dp
 internal val HomeServerSwitcherMenuInset = 8.dp
 // The full-width phone menu stops growing on a large window.
 internal val HomeServerSwitcherMenuMaxWidth = 480.dp
-private val HomeServerSwitcherDragHandleWidth = 32.dp
+// web ServerSwitcherMenu `SortableServerRow`: the grip is a `w-6` button after the row's link, at the
+// row's end; the link's `pr-1` is the 4dp between the check (or count) and the grip.
+private val HomeServerSwitcherDragHandleWidth = 24.dp
+private val HomeServerSwitcherDragHandleGap = 4.dp
 // web AvatarSlot `switcher-row`: raft-ui `md` (35) by touch.
 private val HomeServerSwitcherMenuAvatarSize = 35.dp
 internal val HomeServerSwitcherDragHandleIconName = RaftLucideIconName.GripVertical
@@ -8114,7 +8117,8 @@ internal fun ServerSwitcherPanel(
                 }
             }
         }
-        Box(Modifier.fillMaxWidth().height(RaftAppStroke.Thin).background(RaftColor.BorderHairline))
+        // web `ContextMenuDivider` (raft-ui ContextMenuSeparator `my-1`): 4dp above and below the rule.
+        Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().height(RaftAppStroke.Thin).background(RaftColor.BorderHairline))
         joinCommunityActions.forEach { action ->
             ServerSwitcherActionRow(action.label, onCreateServerClick)
         }
@@ -8243,7 +8247,7 @@ internal fun ServerSwitcherRow(
                     RoundedCornerShape(RaftAppRadius.Chip)
                 )
                 .then(clickModifier)
-                .padding(start = 10.dp, end = if (dragHandleVisible) 4.dp else 10.dp),
+                .padding(start = 10.dp, end = if (dragHandleVisible) 0.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -8284,7 +8288,18 @@ internal fun ServerSwitcherRow(
             ServerSwitcherUnreadIndicator(server, current = selected, mutedLabel = mutedLabel)
         }
         if (dragHandleVisible) {
-            Box(modifier = Modifier.width(HomeServerSwitcherDragHandleWidth), contentAlignment = Alignment.Center) {
+            // Flush with the row's end and 4dp after the check: it reaches back into the row's 10dp gap.
+            Box(
+                modifier =
+                    Modifier
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            val overlap = (10.dp - HomeServerSwitcherDragHandleGap).roundToPx()
+                            layout(placeable.width - overlap, placeable.height) { placeable.placeRelative(-overlap, 0) }
+                        }
+                        .width(HomeServerSwitcherDragHandleWidth),
+                contentAlignment = Alignment.Center,
+            ) {
                 RaftLucideIcon(
                     HomeServerSwitcherDragHandleIconName,
                     Modifier.size(14.dp),
