@@ -92,6 +92,10 @@
     <string name="common_copied">Скопировано</string>
     <string name="common_copy">Копировать</string>
     <string name="common_more_actions">Другие действия</string>
+    <string name="common_remove_value">Удалить %1$s</string>
+    <string name="common_clear_filter">Сбросить фильтр «%1$s»</string>
+    <string name="common_filter_values">%1$s: %2$s</string>
+    <string name="common_list_pair">%1$s, %2$s</string>
     <string name="common_play">Воспроизвести</string>
     <string name="common_pause">Приостановить</string>
     <string name="common_show_password">Показать пароль</string>

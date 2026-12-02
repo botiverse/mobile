@@ -41,6 +41,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -1382,7 +1383,9 @@ private fun RaftComboboxChip(text: String, enabled: Boolean, onRemove: (() -> Un
  * `foreground-hint`; pressed `fill-pressed`. Its keyboard focus ring is a 2dp `foreground`
  * ring drawn inside it, which the chip would clip outside. With [touchReach] it takes
  * touches that far past its box (a standalone chip on a phone, [RaftFilterChip]); the
- * combobox's chips keep their box (see the README).
+ * combobox's chips keep their box (see the README). [glyphSize] is the ×'s (12dp in a filter's
+ * 24dp tag); [focusable] false keeps it out of the keyboard's Tab order (a filter tag's ×,
+ * raft-ui `tabIndex=-1`) while a screen reader still reaches and names it.
  */
 @Composable
 internal fun RaftComboboxChipRemove(
@@ -1391,6 +1394,9 @@ internal fun RaftComboboxChipRemove(
     // `calc(var(--control-embedded-size) - 4px)`: 28dp, 16dp on a desktop.
     size: Dp = RaftTheme.controls.embeddedSize - 4.dp,
     touchReach: RaftTouchReach? = null,
+    glyphSize: Dp = 14.dp,
+    focusable: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
     val source = remember { MutableInteractionSource() }
@@ -1401,9 +1407,10 @@ internal fun RaftComboboxChipRemove(
     // Exact only where it reaches by [touchReach]: the combobox's chips keep Compose's default.
     val content: @Composable () -> Unit = {
         Box(
-            Modifier
+            modifier
                 .size(size)
                 .then(if (touchReach != null) Modifier.raftTouchReachArea(touchReach, true, source, onClick) else Modifier)
+                .then(if (focusable) Modifier else Modifier.focusProperties { canFocus = false })
                 .raftPressOverlay(pressed, colors.fillMedium, RaftRadius.Sticker)
                 .raftInsetFocusOutline(focused, colors.foreground, RaftRadius.Sticker)
                 .raftPointerHover(source)
@@ -1411,7 +1418,7 @@ internal fun RaftComboboxChipRemove(
                 .semantics { contentDescription = label },
             contentAlignment = Alignment.Center,
         ) {
-            RaftGlyphIcon(RaftGlyph.X, size = 14.dp, color = colors.foregroundHint)
+            RaftGlyphIcon(RaftGlyph.X, size = glyphSize, color = colors.foregroundHint)
         }
     }
     if (touchReach != null) RaftExactTouchBounds(content = content) else content()

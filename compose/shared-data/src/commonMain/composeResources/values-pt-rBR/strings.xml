@@ -92,6 +92,10 @@
     <string name="common_copied">Copiado</string>
     <string name="common_copy">Copiar</string>
     <string name="common_more_actions">Mais ações</string>
+    <string name="common_remove_value">Remover %1$s</string>
+    <string name="common_clear_filter">Limpar %1$s</string>
+    <string name="common_filter_values">%1$s: %2$s</string>
+    <string name="common_list_pair">%1$s, %2$s</string>
     <string name="common_play">Reproduzir</string>
     <string name="common_pause">Pausar</string>
     <string name="common_show_password">Mostrar senha</string>
