@@ -5,6 +5,10 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 /**
  * Sends sign-in, refresh, plain and multipart API requests through the production [KtorRaftHttpExecutor]
@@ -21,51 +25,62 @@ internal object RaftClientPlatformHeaderProbe {
     data class ClientHeaders(val platform: String?, val version: String?)
 
     /** Request path (relative to the API base) → the client headers it carried (null where absent). */
-    suspend fun clientHeadersByPath(): Map<String, ClientHeaders> {
+    suspend fun clientHeadersByPath(dispatcher: CoroutineDispatcher): Map<String, ClientHeaders> {
         RaftAppIdentityRegistry.install(
             RaftAppIdentity(name = "Raft", version = VERSION_NAME, buildNumber = "12600001", buildType = "release")
         )
         try {
-            return sendRequests()
+            return sendRequests(dispatcher)
         } finally {
             RaftAppIdentityRegistry.resetForTest()
         }
     }
 
-    private suspend fun sendRequests(): Map<String, ClientHeaders> {
+    private suspend fun sendRequests(dispatcher: CoroutineDispatcher): Map<String, ClientHeaders> {
         val sent = mutableListOf<HttpRequestData>()
         val client =
-            HttpClient(
-                MockEngine { request ->
-                    sent += request
-                    respond("{}", HttpStatusCode.OK)
+            HttpClient(MockEngine) {
+                configureRaftKtorClient()
+                engine {
+                    this.dispatcher = dispatcher
+                    addHandler { request ->
+                        sent += request
+                        respond("{}", HttpStatusCode.OK)
+                    }
                 }
-            ) { configureRaftKtorClient() }
-        val executor =
-            KtorRaftHttpExecutor(
-                clients = RaftKtorClientProvider { _, _ -> client },
-                requestLifetimeCoordinator = RaftNetworkRequestLifetimeCoordinator(),
-                transportFacts = { null },
-                engineLabel = "ktor_probe",
-                uploadProgress = BodyWriterUploadProgressTracker,
-            )
-        for (path in listOf("auth/register", "auth/login", "auth/refresh")) {
-            executor.execute(
+            }
+        val callScope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val executor =
+                KtorRaftHttpExecutor(
+                    clients = RaftKtorClientProvider { _, _ -> client },
+                    requestLifetimeCoordinator = RaftNetworkRequestLifetimeCoordinator(),
+                    callScope = callScope,
+                    transportFacts = { null },
+                    engineLabel = "ktor_probe",
+                    uploadProgress = BodyWriterUploadProgressTracker,
+                )
+            for (path in listOf("auth/register", "auth/login", "auth/refresh")) {
+                executor.execute(
+                    priority = RaftRequestPriority.Foreground,
+                    url = "$BASE_URL/$path",
+                    method = "POST",
+                    headers = emptyMap(),
+                    bodyText = "{}",
+                    jsonBody = true,
+                )
+            }
+            executor.executeMultipart(
                 priority = RaftRequestPriority.Foreground,
-                url = "$BASE_URL/$path",
-                method = "POST",
+                url = "$BASE_URL/attachments/upload",
+                fields = emptyMap(),
+                files = listOf(MultipartFile(name = "files", fileName = "a.txt", mimeType = "text/plain", bytes = byteArrayOf(1))),
                 headers = emptyMap(),
-                bodyText = "{}",
-                jsonBody = true,
             )
+        } finally {
+            callScope.cancel()
+            client.close()
         }
-        executor.executeMultipart(
-            priority = RaftRequestPriority.Foreground,
-            url = "$BASE_URL/attachments/upload",
-            fields = emptyMap(),
-            files = listOf(MultipartFile(name = "files", fileName = "a.txt", mimeType = "text/plain", bytes = byteArrayOf(1))),
-            headers = emptyMap(),
-        )
         return sent.associate { request ->
             request.url.toString().removePrefix("$BASE_URL/") to
                 ClientHeaders(

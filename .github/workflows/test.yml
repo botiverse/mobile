@@ -1522,13 +1522,17 @@ jobs:
           (
             first_seen=""
             while sleep 30; do
-              # `|| true`: the step shell runs with -e -o pipefail, so an empty pgrep would end the watchdog.
-              pid=$(pgrep -f 'test\.kexe' | head -n 1 || true)
-              if [ -z "$pid" ]; then first_seen=""; continue; fi
+              # Match only the running test.kexe executable itself — not `dsymutil ... test.kexe`
+              # during linking or the parent `simctl spawn ... test.kexe` wrapper (#proj-mobile:#513).
+              pids=$(ps -axo pid=,comm= | awk '{ pid = $1; sub(/^[[:space:]]*[0-9]+[[:space:]]+/, ""); if ($0 ~ /(^|\/)test\.kexe$/) print pid }' || true)
+              if [ -z "$pids" ]; then first_seen=""; continue; fi
               [ -n "$first_seen" ] || first_seen=$SECONDS
               if [ $((SECONDS - first_seen)) -ge 900 ]; then
-                echo "::warning::iosTest watchdog: test.kexe (pid $pid) still running after 15 min; sampling its stacks"
-                sample "$pid" 5 2>&1 || sudo -n sample "$pid" 5 2>&1 || true
+                echo "::warning::iosTest watchdog: test.kexe (pids $(echo $pids)) still running after 15 min; sampling its stacks"
+                for pid in $pids; do
+                  echo "=== sample $(ps -o pid=,ppid=,comm= -p "$pid" 2>/dev/null || echo "pid=$pid") ==="
+                  sample "$pid" 5 2>&1 || sudo -n sample "$pid" 5 2>&1 || true
+                done
                 exit 0
               fi
             done
