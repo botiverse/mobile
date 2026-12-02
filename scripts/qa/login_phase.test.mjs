@@ -65,7 +65,7 @@ function xml(s) {
     : s.screen === "save-banner" ? n("Save password?", CHROME, "[100,80][700,180]", "android.widget.TextView", 'resource-id="com.android.chrome:id/message_title"')
       + n("Save", CHROME, "[700,120][900,200]", "android.widget.Button", 'resource-id="com.android.chrome:id/message_primary_button"')
       + n("Not now", CHROME, "[700,220][900,300]", "android.widget.Button", 'resource-id="com.android.chrome:id/negative_button"') + button(s.approveLabel || "Confirm sign-in", 800)
-    : s.screen === "approval" ? button("Allow", 100) + button(s.approveLabel || "Confirm sign-in", 800)
+    : s.screen === "approval" ? button("Allow", 100) + (s.approvalNote ? n(s.approvalNote, CHROME, "[100,300][900,380]") : "") + button(s.approveLabel || "Confirm sign-in", 800)
     : s.screen === "return" ? button("Open", 150) + button("Open the app", 850)
     // The server chooser a fresh device shows after login: one row per server ("name" over "/slug").
     : s.screen === "chooser" ? n("Choose a server", APP, "[100,100][900,180]") + n("Signed in as " + s.displayName, APP, "[100,200][900,260]")
@@ -348,7 +348,7 @@ test("a failed form driver retains only the allowlisted UI summary and keeps the
     { QA_TEST_EMAIL: EMAIL, QA_TEST_PASSWORD: PASSWORD, GITHUB_STEP_SUMMARY: summary });
   assert.equal(result.status, 1);
   const json = JSON.parse(fs.readFileSync(summary, "utf8").split("```json\n")[1].split("\n```")[0]);
-  assert.deepEqual(json, { format: "android-login-ui/v1", lastAction: "fill-email", reason: "could not fill the expected browser email field", surface: "chrome", message: "none-recognized", savePasswordPrompt: false, passwordInputVisible: true, consent: "absent", launch: "absent", setup: "absent", email: "visible", password: "visible", submit: "visible", confirm: "absent", openApp: "absent", systemReturn: "absent" });
+  assert.deepEqual(json, { format: "android-login-ui/v1", lastAction: "fill-email", reason: "could not fill the expected browser email field", surface: "chrome", message: "none-recognized", webPage: "unrecognized", savePasswordPrompt: false, passwordInputVisible: true, consent: "absent", launch: "absent", setup: "absent", email: "visible", password: "visible", submit: "visible", confirm: "absent", openApp: "absent", systemReturn: "absent" });
   fs.writeFileSync(path.join(out, "raw.xml"), EMAIL + PASSWORD);
   assert.equal(gate.gate(out, RUN).ok, false);
   assert.ok(!fs.existsSync(path.join(out, "raw.xml")));
@@ -448,6 +448,22 @@ test("the web approve button is followed under its current labels, and nothing e
       assert.equal(result.ok, ok, approveLabel);
       assert.equal(state.confirmTaps ?? 0, ok ? 1 : 0, approveLabel);
       if (ok) assert.equal(state.screen, "home");
+    } finally { w.close(); }
+  }
+});
+
+test("a web page the driver cannot follow is named by a fixed literal, never by its text", async () => {
+  const note = "Two-step verification is on for this account. Verify it's you before signing in to the app.";
+  for (const [approvalNote, approveLabel, webPage] of [[note, "Verify", "app-login-step-up"], ["I agree to the Terms of Service and acknowledge the Privacy Policy.", "Continue", "legal-acceptance"], ["Something new", "Continue", "unrecognized"]]) {
+    const w = fakeWorld({ screen: "form", approvalNote, approveLabel });
+    const summary = path.join(w.root, "summary.md");
+    try {
+      const result = await phase.androidPasswordLogin({ out: path.join(w.root, "ev"),
+        env: { ...w.env, QA_TEST_EMAIL: EMAIL, QA_TEST_PASSWORD: PASSWORD, GITHUB_STEP_SUMMARY: summary }, pollMs: 5, timeoutMs: 1500 });
+      assert.equal(result.ok, false);
+      const data = fs.readFileSync(summary, "utf8");
+      assert.equal(JSON.parse(data.split("```json\n")[1].split("\n```")[0]).webPage, webPage);
+      assert.ok(!data.includes(approvalNote));
     } finally { w.close(); }
   }
 });
