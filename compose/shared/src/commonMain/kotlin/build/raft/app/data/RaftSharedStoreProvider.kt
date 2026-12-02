@@ -1,6 +1,8 @@
 package build.raft.app.data
 
 import build.raft.app.network.RaftAuthMeSingleFlight
+import build.raft.app.network.RaftProcessNetworkRequestLifetime
+import build.raft.app.network.raftDeviceMonotonicClockSnapshotOrNull
 import build.raft.app.shell.RaftBesideMemoryRepository
 import build.raft.app.RaftComputersRackToolbarStore
 import build.raft.app.image.raftClearImageCaches
@@ -1506,6 +1508,8 @@ internal class RaftSharedStoreProvider private constructor(
             },
             outerTimeoutMillis = SYNC_CHANGES_OUTER_SAFETY_TIMEOUT_MILLIS,
             logger = sharedInfoLogger("SlockSync", "sync_changes"),
+            visibilitySnapshot = { RaftProcessNetworkRequestLifetime.coordinator.visibilitySnapshot() },
+            deviceClockSnapshot = { raftDeviceMonotonicClockSnapshotOrNull() },
         )
     }
 

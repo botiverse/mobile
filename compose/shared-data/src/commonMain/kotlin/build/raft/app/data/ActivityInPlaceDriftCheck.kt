@@ -159,6 +159,10 @@ enum class ActivityAuditNotJudgedCause(val wireValue: String) {
     val cursorKept: Boolean? = null,
     /** Time waiting on the scope's sync pull mutex before starting (ms), null when unavailable. */
     val mutexWaitMillis: Long? = null,
+    /** Trigger of the pull holding the scope's sync pull mutex when this pull waited, null when uncontended. */
+    val mutexHolderTrigger: String? = null,
+    /** Whether the blocking mutex holder ran in or crossed background / OS sleep, null when uncontended or unknown. */
+    val mutexHolderBackgrounded: Boolean? = null,
     /** Time spent sleeping in `snapshotJitterDelay` (0–20 s on reset / rebootstrap), null when unavailable. */
     val snapshotJitterMillis: Long? = null,
     /** Wall time spent inside the locked sync pull (ms), null when unavailable. */
@@ -205,6 +209,7 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
 ): ActivityForegroundSyncUpdated {
     val synced = outcome.result as? RaftSyncPullResult.Synced
     val failed = outcome.result as? RaftSyncPullResult.Failed
+    val normalizedMutexWaitMillis = outcome.timing.mutexWaitMillis.coerceAtLeast(0L)
     return ActivityForegroundSyncUpdated(
         serverId = serverId,
         durationMillis = durationMillis.coerceAtLeast(0L),
@@ -213,7 +218,9 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
         timestampMillis = timestampMillis,
         failureCode = failed?.code,
         cursorKept = failed?.cursorKept,
-        mutexWaitMillis = outcome.timing.mutexWaitMillis.coerceAtLeast(0L),
+        mutexWaitMillis = normalizedMutexWaitMillis,
+        mutexHolderTrigger = if (normalizedMutexWaitMillis > 0L) outcome.timing.mutexHolderTrigger else null,
+        mutexHolderBackgrounded = if (normalizedMutexWaitMillis > 0L) outcome.timing.mutexHolderBackgrounded else null,
         snapshotJitterMillis = outcome.timing.snapshotJitterMillis.coerceAtLeast(0L),
         pullDurationMillis = outcome.timing.pullDurationMillis.coerceAtLeast(0L),
         pages = synced?.pages,
@@ -226,6 +233,9 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
 
 @RaftCoreInternalApi fun ActivityForegroundSyncUpdated.stateTransitionTraceAttrs(): JsonObject {
     val cleanFailureCode = sanitizeForegroundSyncToken(failureCode)
+    val waitedOnMutex = (mutexWaitMillis ?: 0L) > 0L
+    val cleanMutexHolderTrigger = if (waitedOnMutex) sanitizeForegroundSyncToken(mutexHolderTrigger) else null
+    val effectiveMutexHolderBg = if (waitedOnMutex) mutexHolderBackgrounded else null
     val cleanResetReason = sanitizeForegroundSyncToken(resetReason)
     val cleanInboxResetReason = sanitizeForegroundSyncToken(inboxResetReason)
     val detail =
@@ -239,6 +249,8 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
             cleanFailureCode?.let { append(";failure_code=").append(it) }
             cursorKept?.let { append(";cursor_kept=").append(if (it) 1 else 0) }
             mutexWaitMillis?.let { append(";mutex_wait_ms=").append(it) }
+            cleanMutexHolderTrigger?.let { append(";mutex_holder_trigger=").append(it) }
+            effectiveMutexHolderBg?.let { append(";mutex_holder_bg=").append(if (it) 1 else 0) }
             snapshotJitterMillis?.let { append(";snapshot_jitter_ms=").append(it) }
             pullDurationMillis?.let { append(";pull_duration_ms=").append(it) }
             pages?.let { append(";pages=").append(it) }
@@ -265,6 +277,8 @@ private fun sanitizeForegroundSyncToken(raw: String?): String? {
         cleanFailureCode?.let { put("failure_code", it) }
         cursorKept?.let { put("cursor_kept", if (it) "true" else "false") }
         mutexWaitMillis?.let { put("mutex_wait_ms", it.toString()) }
+        cleanMutexHolderTrigger?.let { put("mutex_holder_trigger", it) }
+        effectiveMutexHolderBg?.let { put("mutex_holder_bg", if (it) "true" else "false") }
         snapshotJitterMillis?.let { put("snapshot_jitter_ms", it.toString()) }
         pullDurationMillis?.let { put("pull_duration_ms", it.toString()) }
         pages?.let { put("pages", it.toString()) }

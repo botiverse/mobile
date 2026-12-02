@@ -1,5 +1,7 @@
 package build.raft.app.data
 
+import build.raft.app.network.RaftDeviceMonotonicClockSnapshot
+import build.raft.app.network.RaftProcessVisibilitySnapshot
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -444,17 +446,25 @@ class SyncChangesEngineTest {
 
         assertIs<RaftSyncPullResult.Synced>(firstOutcome.result)
         assertEquals(0L, firstOutcome.timing.mutexWaitMillis)
+        assertNull(firstOutcome.timing.mutexHolderTrigger)
+        assertNull(firstOutcome.timing.mutexHolderBackgrounded)
         assertEquals(0L, firstOutcome.timing.snapshotJitterMillis)
         assertEquals(250L, firstOutcome.timing.pullDurationMillis)
         assertTrue(logs.first().contains("mutexWaitMs=0"))
+        assertFalse(logs.first().contains("mutexHolderTrigger="))
+        assertFalse(logs.first().contains("mutexHolderBg="))
         assertFalse(logs.first().contains("snapshotJitterMs="))
 
         val secondSynced = assertIs<RaftSyncPullResult.Synced>(secondOutcome.result)
         assertEquals("too_old", secondSynced.resetReason)
         assertEquals(250L, secondOutcome.timing.mutexWaitMillis)
+        assertEquals("reconnect", secondOutcome.timing.mutexHolderTrigger)
+        assertNull(secondOutcome.timing.mutexHolderBackgrounded)
         assertEquals(4_200L, secondOutcome.timing.snapshotJitterMillis)
         assertEquals(4_580L, secondOutcome.timing.pullDurationMillis)
         assertTrue(logs.last().contains("mutexWaitMs=250"))
+        assertTrue(logs.last().contains("mutexHolderTrigger=reconnect"))
+        assertFalse(logs.last().contains("mutexHolderBg="))
         assertTrue(logs.last().contains("snapshotJitterMs=4200"))
         assertTrue(logs.last().contains("durationMs=4580"))
     }
@@ -580,5 +590,502 @@ class SyncChangesEngineTest {
         val nextOutcome = engine.pullWithOutcome(syncTestScope, trigger = "foreground")
         assertIs<RaftSyncPullResult.Synced>(nextOutcome.result)
         assertEquals("c1.2.1", cursors.read(syncTestScope))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `pullWithOutcome attributes foreground holder with mutexHolderBackgrounded false`() = runTest {
+        cursors.write(syncTestScope, "c1.1.1")
+        val clock = TestTimeSource()
+        val firstApiEntered = CompletableDeferred<Unit>()
+        val releaseFirstApi = CompletableDeferred<Unit>()
+        val logs = mutableListOf<String>()
+        val visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 1L, backgroundEntryCount = 0L)
+        var calls = 0
+        val engine =
+            RaftSyncChangesEngine(
+                api =
+                    RaftSyncChangesApi { _, _, _ ->
+                        calls += 1
+                        if (calls == 1) {
+                            firstApiEntered.complete(Unit)
+                            releaseFirstApi.await()
+                            clock += 300.milliseconds
+                            syncPage(syncChangesBody("c1.2.1"))
+                        } else {
+                            clock += 40.milliseconds
+                            syncPage(syncChangesBody("c1.3.1"))
+                        }
+                    },
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+                logger = { logs += it },
+                timeSource = clock,
+                visibilitySnapshot = { visibility },
+            )
+
+        val holder = async { engine.pullWithOutcome(syncTestScope, trigger = "freshness_foreground") }
+        firstApiEntered.await()
+        val waiter = async { engine.pullWithOutcome(syncTestScope, trigger = "foreground") }
+        runCurrent()
+        releaseFirstApi.complete(Unit)
+
+        val holderOutcome = holder.await()
+        val waiterOutcome = waiter.await()
+
+        assertEquals(0L, holderOutcome.timing.mutexWaitMillis)
+        assertNull(holderOutcome.timing.mutexHolderTrigger)
+        assertNull(holderOutcome.timing.mutexHolderBackgrounded)
+
+        assertEquals(300L, waiterOutcome.timing.mutexWaitMillis)
+        assertEquals("freshness_foreground", waiterOutcome.timing.mutexHolderTrigger)
+        assertEquals(false, waiterOutcome.timing.mutexHolderBackgrounded)
+        assertTrue(logs.last().contains("mutexHolderTrigger=freshness_foreground mutexHolderBg=false"))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `pullWithOutcome marks mutexHolderBackgrounded true when holder started in background crossed background or slept`() = runTest {
+        // Case A: holder started while in background (e.g. silent-push realtime pull) and released after foreground return.
+        cursors.write(syncTestScope, "c1.1.1")
+        val clock = TestTimeSource()
+        var visibility = RaftProcessVisibilitySnapshot(processForeground = false, generation = 2L, backgroundEntryCount = 1L)
+        var deviceClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 1_000L, boottimeMs = 1_000L)
+        var entered = CompletableDeferred<Unit>()
+        var release = CompletableDeferred<Unit>()
+        var apiCalls = 0
+        val engine =
+            RaftSyncChangesEngine(
+                api =
+                    RaftSyncChangesApi { _, _, _ ->
+                        apiCalls += 1
+                        if (apiCalls % 2 == 1) {
+                            entered.complete(Unit)
+                            release.await()
+                            clock += 1_200.milliseconds
+                            syncPage(syncChangesBody("c1.${apiCalls + 1}.1"))
+                        } else {
+                            clock += 50.milliseconds
+                            syncPage(syncChangesBody("c1.${apiCalls + 1}.1"))
+                        }
+                    },
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+                timeSource = clock,
+                visibilitySnapshot = { visibility },
+                deviceClockSnapshot = { deviceClock },
+            )
+
+        val bgStartHolder = async { engine.pullWithOutcome(syncTestScope, trigger = "realtime") }
+        entered.await()
+        visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 3L, backgroundEntryCount = 1L)
+        val waiterA = async { engine.pullWithOutcome(syncTestScope, trigger = "foreground") }
+        runCurrent()
+        release.complete(Unit)
+        bgStartHolder.await()
+        val outcomeA = waiterA.await()
+        assertEquals(1_200L, outcomeA.timing.mutexWaitMillis)
+        assertEquals("realtime", outcomeA.timing.mutexHolderTrigger)
+        assertEquals(true, outcomeA.timing.mutexHolderBackgrounded)
+
+        // Case B: holder started in foreground, crossed a background transition (backgroundEntryCount incremented),
+        // and released after returning to foreground.
+        entered = CompletableDeferred()
+        release = CompletableDeferred()
+        val crossedBgHolder = async { engine.pullWithOutcome(syncTestScope, trigger = "reconnect") }
+        entered.await()
+        visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 5L, backgroundEntryCount = 2L)
+        val waiterB = async { engine.pullWithOutcome(syncTestScope, trigger = "foreground") }
+        runCurrent()
+        release.complete(Unit)
+        crossedBgHolder.await()
+        val outcomeB = waiterB.await()
+        assertEquals(1_200L, outcomeB.timing.mutexWaitMillis)
+        assertEquals("reconnect", outcomeB.timing.mutexHolderTrigger)
+        assertEquals(true, outcomeB.timing.mutexHolderBackgrounded)
+
+        // Case C: foreground visibility unchanged, but device monotonic clock shows OS deep sleep >= 1 s.
+        entered = CompletableDeferred()
+        release = CompletableDeferred()
+        val sleptHolder = async { engine.pullWithOutcome(syncTestScope, trigger = "reconnect") }
+        entered.await()
+        deviceClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 1_500L, boottimeMs = 16_500L)
+        val waiterC = async { engine.pullWithOutcome(syncTestScope, trigger = "foreground") }
+        runCurrent()
+        release.complete(Unit)
+        sleptHolder.await()
+        val outcomeC = waiterC.await()
+        assertEquals(1_200L, outcomeC.timing.mutexWaitMillis)
+        assertEquals("reconnect", outcomeC.timing.mutexHolderTrigger)
+        assertEquals(true, outcomeC.timing.mutexHolderBackgrounded)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `pullWithOutcome attributes mutex wait on snapshot jitter relock`() = runTest {
+        cursors.write(syncTestScope, "c1.1.1")
+        val clock = TestTimeSource()
+        val jitterEntered = CompletableDeferred<Unit>()
+        val releaseJitter = CompletableDeferred<Unit>()
+        val foregroundEntered = CompletableDeferred<Unit>()
+        val releaseForeground = CompletableDeferred<Unit>()
+        val visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 1L, backgroundEntryCount = 0L)
+        var calls = 0
+        val engine =
+            RaftSyncChangesEngine(
+                api =
+                    RaftSyncChangesApi { _, _, _ ->
+                        calls += 1
+                        when (calls) {
+                            1 -> syncPage(syncChangesBody("c1.2.1", reset = """{"reason":"too_old","snapshots":["agents"]}"""))
+                            2 -> {
+                                foregroundEntered.complete(Unit)
+                                releaseForeground.await()
+                                clock += 450.milliseconds
+                                syncPage(syncChangesBody("c1.3.1"))
+                            }
+                            else -> syncPage(syncChangesBody("c1.4.1"))
+                        }
+                    },
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+                snapshotJitterDelay = {
+                    jitterEntered.complete(Unit)
+                    releaseJitter.await()
+                },
+                timeSource = clock,
+                visibilitySnapshot = { visibility },
+            )
+
+        val reconnect = async { engine.pullWithOutcome(syncTestScope, trigger = "reconnect") }
+        jitterEntered.await()
+
+        val foreground = async { engine.pullWithOutcome(syncTestScope, trigger = "foreground") }
+        foregroundEntered.await()
+
+        // Let reconnect exit snapshot jitter and block trying to relock behind foreground.
+        releaseJitter.complete(Unit)
+        runCurrent()
+        releaseForeground.complete(Unit)
+
+        val foregroundOutcome = foreground.await()
+        val reconnectOutcome = reconnect.await()
+
+        assertEquals(0L, foregroundOutcome.timing.mutexWaitMillis)
+        assertNull(foregroundOutcome.timing.mutexHolderTrigger)
+        assertNull(foregroundOutcome.timing.mutexHolderBackgrounded)
+
+        assertEquals(450L, reconnectOutcome.timing.mutexWaitMillis)
+        assertEquals("foreground", reconnectOutcome.timing.mutexHolderTrigger)
+        assertEquals(false, reconnectOutcome.timing.mutexHolderBackgrounded)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `pullWithOutcome attributes three-waiter FIFO queue to the longest blocking holder`() = runTest {
+        // Order A: fast foreground (20 ms) -> slow background (15_000 ms) -> foreground waiter.
+        cursors.write(syncTestScope, "c1.1.1")
+        val clock = TestTimeSource()
+        var visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 1L, backgroundEntryCount = 0L)
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        var calls = 0
+        val engineA =
+            RaftSyncChangesEngine(
+                api =
+                    RaftSyncChangesApi { _, _, _ ->
+                        calls += 1
+                        when (calls) {
+                            1 -> {
+                                firstEntered.complete(Unit)
+                                releaseFirst.await()
+                                clock += 20.milliseconds
+                                syncPage(syncChangesBody("c1.2.1"))
+                            }
+                            2 -> {
+                                secondEntered.complete(Unit)
+                                releaseSecond.await()
+                                clock += 15_000.milliseconds
+                                syncPage(syncChangesBody("c1.3.1"))
+                            }
+                            else -> syncPage(syncChangesBody("c1.4.1"))
+                        }
+                    },
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+                timeSource = clock,
+                visibilitySnapshot = { visibility },
+            )
+
+        val holderA1 = async { engineA.pullWithOutcome(syncTestScope, trigger = "freshness_foreground") }
+        firstEntered.await()
+        val waiterA2 = async { engineA.pullWithOutcome(syncTestScope, trigger = "realtime") }
+        runCurrent()
+        val waiterA3 = async { engineA.pullWithOutcome(syncTestScope, trigger = "foreground") }
+        runCurrent()
+        releaseFirst.complete(Unit)
+        holderA1.await()
+        secondEntered.await()
+        // Holder 2 crosses background while holding the lock.
+        visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 3L, backgroundEntryCount = 1L)
+        releaseSecond.complete(Unit)
+        waiterA2.await()
+        val outcomeA3 = waiterA3.await()
+        assertEquals(15_020L, outcomeA3.timing.mutexWaitMillis)
+        assertEquals("realtime", outcomeA3.timing.mutexHolderTrigger)
+        assertEquals(true, outcomeA3.timing.mutexHolderBackgrounded)
+
+        // Order B: slow background (15_000 ms) -> fast foreground (20 ms) -> foreground waiter.
+        val firstEnteredB = CompletableDeferred<Unit>()
+        val releaseFirstB = CompletableDeferred<Unit>()
+        val secondEnteredB = CompletableDeferred<Unit>()
+        val releaseSecondB = CompletableDeferred<Unit>()
+        var callsB = 0
+        val engineB =
+            RaftSyncChangesEngine(
+                api =
+                    RaftSyncChangesApi { _, _, _ ->
+                        callsB += 1
+                        when (callsB) {
+                            1 -> {
+                                firstEnteredB.complete(Unit)
+                                releaseFirstB.await()
+                                clock += 15_000.milliseconds
+                                syncPage(syncChangesBody("c1.5.1"))
+                            }
+                            2 -> {
+                                secondEnteredB.complete(Unit)
+                                releaseSecondB.await()
+                                clock += 20.milliseconds
+                                syncPage(syncChangesBody("c1.6.1"))
+                            }
+                            else -> syncPage(syncChangesBody("c1.7.1"))
+                        }
+                    },
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+                timeSource = clock,
+                visibilitySnapshot = { visibility },
+            )
+
+        visibility = RaftProcessVisibilitySnapshot(processForeground = false, generation = 4L, backgroundEntryCount = 2L)
+        val holderB1 = async { engineB.pullWithOutcome(syncTestScope, trigger = "realtime") }
+        firstEnteredB.await()
+        visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 5L, backgroundEntryCount = 2L)
+        val waiterB2 = async { engineB.pullWithOutcome(syncTestScope, trigger = "freshness_foreground") }
+        runCurrent()
+        val waiterB3 = async { engineB.pullWithOutcome(syncTestScope, trigger = "foreground") }
+        runCurrent()
+        releaseFirstB.complete(Unit)
+        holderB1.await()
+        secondEnteredB.await()
+        releaseSecondB.complete(Unit)
+        waiterB2.await()
+        val outcomeB3 = waiterB3.await()
+        assertEquals(15_020L, outcomeB3.timing.mutexWaitMillis)
+        assertEquals("realtime", outcomeB3.timing.mutexHolderTrigger)
+        assertEquals(true, outcomeB3.timing.mutexHolderBackgrounded)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `cancelling a waiter blocked on scope mutex leaves lock and subsequent attribution clean`() = runTest {
+        cursors.write(syncTestScope, "c1.1.1")
+        val clock = TestTimeSource()
+        val visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 1L, backgroundEntryCount = 0L)
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        var calls = 0
+        val engine =
+            RaftSyncChangesEngine(
+                api =
+                    RaftSyncChangesApi { _, _, _ ->
+                        calls += 1
+                        if (calls == 1) {
+                            firstEntered.complete(Unit)
+                            releaseFirst.await()
+                            clock += 600.milliseconds
+                            syncPage(syncChangesBody("c1.2.1"))
+                        } else {
+                            syncPage(syncChangesBody("c1.3.1"))
+                        }
+                    },
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+                timeSource = clock,
+                visibilitySnapshot = { visibility },
+            )
+
+        val holder = async { engine.pullWithOutcome(syncTestScope, trigger = "reconnect") }
+        firstEntered.await()
+        val cancelledWaiter = async { engine.pullWithOutcome(syncTestScope, trigger = "freshness_foreground") }
+        runCurrent()
+        val survivingWaiter = async { engine.pullWithOutcome(syncTestScope, trigger = "foreground") }
+        runCurrent()
+
+        cancelledWaiter.cancel()
+        runCurrent()
+        releaseFirst.complete(Unit)
+
+        holder.await()
+        val survivingOutcome = survivingWaiter.await()
+        assertEquals(600L, survivingOutcome.timing.mutexWaitMillis)
+        assertEquals("reconnect", survivingOutcome.timing.mutexHolderTrigger)
+        assertEquals(false, survivingOutcome.timing.mutexHolderBackgrounded)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `pullWithOutcome handles unknown cold-start visibility sub-threshold clock skew and throwing probes`() = runTest {
+        cursors.write(syncTestScope, "c1.1.1")
+        val clock = TestTimeSource()
+        var visibility: RaftProcessVisibilitySnapshot? =
+            RaftProcessVisibilitySnapshot(processForeground = null, generation = 1L, backgroundEntryCount = 0L)
+        var deviceClock: RaftDeviceMonotonicClockSnapshot? =
+            RaftDeviceMonotonicClockSnapshot(uptimeMs = 1_000L, boottimeMs = 1_000L)
+        var throwProbes = false
+        var entered = CompletableDeferred<Unit>()
+        var release = CompletableDeferred<Unit>()
+        var calls = 0
+        val engine =
+            RaftSyncChangesEngine(
+                api =
+                    RaftSyncChangesApi { _, _, _ ->
+                        calls += 1
+                        if (calls % 2 == 1) {
+                            entered.complete(Unit)
+                            release.await()
+                            clock += 200.milliseconds
+                            syncPage(syncChangesBody("c1.${calls + 1}.1"))
+                        } else {
+                            syncPage(syncChangesBody("c1.${calls + 1}.1"))
+                        }
+                    },
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+                timeSource = clock,
+                visibilitySnapshot = {
+                    if (throwProbes) error("probe_failed")
+                    visibility
+                },
+                deviceClockSnapshot = {
+                    if (throwProbes) error("clock_failed")
+                    deviceClock
+                },
+            )
+
+        // 1. Cold start unknown -> true must keep mutexHolderBackgrounded = null (not fabricate false).
+        val h1 = async { engine.pullWithOutcome(syncTestScope, trigger = "server_selected") }
+        entered.await()
+        visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 2L, backgroundEntryCount = 0L)
+        val w1 = async { engine.pullWithOutcome(syncTestScope, trigger = "foreground") }
+        runCurrent()
+        release.complete(Unit)
+        h1.await()
+        val o1 = w1.await()
+        assertEquals("server_selected", o1.timing.mutexHolderTrigger)
+        assertNull(o1.timing.mutexHolderBackgrounded)
+
+        // 2. Sub-threshold device clock skew (500 ms < 1_000 ms) stays mutexHolderBackgrounded = false.
+        entered = CompletableDeferred()
+        release = CompletableDeferred()
+        val h2 = async { engine.pullWithOutcome(syncTestScope, trigger = "reconnect") }
+        entered.await()
+        deviceClock = RaftDeviceMonotonicClockSnapshot(uptimeMs = 1_200L, boottimeMs = 1_700L)
+        val w2 = async { engine.pullWithOutcome(syncTestScope, trigger = "foreground") }
+        runCurrent()
+        release.complete(Unit)
+        h2.await()
+        val o2 = w2.await()
+        assertEquals("reconnect", o2.timing.mutexHolderTrigger)
+        assertEquals(false, o2.timing.mutexHolderBackgrounded)
+
+        // 3. Throwing telemetry probes never fail a pull or leak the mutex.
+        throwProbes = true
+        entered = CompletableDeferred()
+        release = CompletableDeferred()
+        val h3 = async { engine.pullWithOutcome(syncTestScope, trigger = "realtime") }
+        entered.await()
+        val w3 = async { engine.pullWithOutcome(syncTestScope, trigger = "foreground") }
+        runCurrent()
+        release.complete(Unit)
+        assertIs<RaftSyncPullResult.Synced>(h3.await().result)
+        val o3 = w3.await()
+        assertIs<RaftSyncPullResult.Synced>(o3.result)
+        assertEquals(200L, o3.timing.mutexWaitMillis)
+        assertEquals("realtime", o3.timing.mutexHolderTrigger)
+        assertNull(o3.timing.mutexHolderBackgrounded)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `pullWithOutcome sums initial and relock waits and attributes to the longer blocker`() = runTest {
+        cursors.write(syncTestScope, "c1.1.1")
+        val clock = TestTimeSource()
+        var visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 1L, backgroundEntryCount = 0L)
+        val initialHolderEntered = CompletableDeferred<Unit>()
+        val releaseInitialHolder = CompletableDeferred<Unit>()
+        val jitterEntered = CompletableDeferred<Unit>()
+        val releaseJitter = CompletableDeferred<Unit>()
+        val relockHolderEntered = CompletableDeferred<Unit>()
+        val releaseRelockHolder = CompletableDeferred<Unit>()
+        var calls = 0
+        val engine =
+            RaftSyncChangesEngine(
+                api =
+                    RaftSyncChangesApi { _, _, _ ->
+                        calls += 1
+                        when (calls) {
+                            1 -> {
+                                initialHolderEntered.complete(Unit)
+                                releaseInitialHolder.await()
+                                clock += 100.milliseconds
+                                syncPage(syncChangesBody("c1.2.1"))
+                            }
+                            2 -> syncPage(syncChangesBody("c1.3.1", reset = """{"reason":"too_old","snapshots":["agents"]}"""))
+                            3 -> {
+                                relockHolderEntered.complete(Unit)
+                                releaseRelockHolder.await()
+                                clock += 900.milliseconds
+                                syncPage(syncChangesBody("c1.4.1"))
+                            }
+                            else -> syncPage(syncChangesBody("c1.5.1"))
+                        }
+                    },
+                cursors = cursors,
+                sink = RecordingSyncChangesSink(),
+                snapshotJitterDelay = {
+                    jitterEntered.complete(Unit)
+                    releaseJitter.await()
+                },
+                timeSource = clock,
+                visibilitySnapshot = { visibility },
+            )
+
+        // Initial blocker (100 ms, foreground) delays the pull.
+        val initialHolder = async { engine.pullWithOutcome(syncTestScope, trigger = "freshness_foreground") }
+        initialHolderEntered.await()
+        val trackedPull = async { engine.pullWithOutcome(syncTestScope, trigger = "foreground") }
+        runCurrent()
+        releaseInitialHolder.complete(Unit)
+        initialHolder.await()
+
+        // Tracked pull hits reset and parks in snapshot jitter; a longer background holder takes the mutex.
+        jitterEntered.await()
+        visibility = RaftProcessVisibilitySnapshot(processForeground = false, generation = 2L, backgroundEntryCount = 1L)
+        val relockHolder = async { engine.pullWithOutcome(syncTestScope, trigger = "realtime") }
+        relockHolderEntered.await()
+        visibility = RaftProcessVisibilitySnapshot(processForeground = true, generation = 3L, backgroundEntryCount = 1L)
+        releaseJitter.complete(Unit)
+        runCurrent()
+        releaseRelockHolder.complete(Unit)
+
+        relockHolder.await()
+        val trackedOutcome = trackedPull.await()
+        assertEquals(1_000L, trackedOutcome.timing.mutexWaitMillis)
+        assertEquals("realtime", trackedOutcome.timing.mutexHolderTrigger)
+        assertEquals(true, trackedOutcome.timing.mutexHolderBackgrounded)
     }
 }

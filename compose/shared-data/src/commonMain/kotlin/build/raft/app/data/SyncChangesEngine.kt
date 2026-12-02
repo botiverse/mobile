@@ -3,6 +3,9 @@ package build.raft.app.data
 import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.model.ServerId
+import build.raft.app.network.RAFT_OS_SLEEP_DETECTION_MIN_MS
+import build.raft.app.network.RaftDeviceMonotonicClockSnapshot
+import build.raft.app.network.RaftProcessVisibilitySnapshot
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -10,6 +13,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 /** The most pages one pull reads before it stops (the cursor is kept; the next trigger goes on). */
@@ -352,6 +356,10 @@ import kotlin.time.TimeSource
 @RaftCoreInternalApi data class RaftSyncPullTiming(
     /** Time spent waiting to acquire this scope's pull mutex (e.g. behind an in-flight pull). */
     val mutexWaitMillis: Long = 0L,
+    /** Trigger of the pull that held this scope's mutex when this pull waited (`null` when [mutexWaitMillis] == 0). */
+    val mutexHolderTrigger: String? = null,
+    /** Whether the blocking mutex holder ran in or crossed background / OS sleep (`null` when not waited or visibility unknown). */
+    val mutexHolderBackgrounded: Boolean? = null,
     /** Time spent inside `snapshotJitterDelay` (0–20 s on reset / rebootstrap / jittered first sync). */
     val snapshotJitterMillis: Long = 0L,
     /** Wall time spent inside the locked pull (includes [snapshotJitterMillis], snapshot reloads, and page fetches). */
@@ -419,12 +427,159 @@ import kotlin.time.TimeSource
     private val logger: (String) -> Unit = {},
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val outerTimeoutMillis: Long = requestTimeoutMillis,
+    private val visibilitySnapshot: () -> RaftProcessVisibilitySnapshot? = { null },
+    private val deviceClockSnapshot: () -> RaftDeviceMonotonicClockSnapshot? = { null },
 ) {
+    private class ActiveMutexHolder(
+        val state: ScopeMutexState,
+        val trigger: String,
+        val startVisibility: RaftProcessVisibilitySnapshot?,
+        val startDeviceClock: RaftDeviceMonotonicClockSnapshot?,
+    ) {
+        /** Finalized under [lock] before unlocking so waiters read a consistent value. */
+        var backgrounded: Boolean? = null
+    }
+
+    private class MutexWaiter(
+        var segmentStart: TimeMark,
+    ) {
+        var longestBlocker: ActiveMutexHolder? = null
+        var longestBlockerMs: Long = -1L
+    }
+
+    private class ScopeMutexState {
+        val mutex: Mutex = Mutex()
+        var lastCompletedHolder: ActiveMutexHolder? = null
+        val waiters: MutableList<MutexWaiter> = mutableListOf()
+    }
+
+    private data class MutexAcquisition(
+        val holder: ActiveMutexHolder,
+        val waitMillis: Long,
+        val blockingTrigger: String?,
+        val blockingBackgrounded: Boolean?,
+    )
+
     private val lock = SynchronizedObject()
-    private val mutexes = mutableMapOf<RaftSyncScope, Mutex>()
+    private val scopeStates = mutableMapOf<RaftSyncScope, ScopeMutexState>()
 
     /** Scopes whose cursor a failed pull dropped: their re-bootstrap snapshots wait the jitter. */
     private val droppedAfterFailure = mutableSetOf<RaftSyncScope>()
+
+    private fun evaluateHolderBackgrounded(
+        startVisibility: RaftProcessVisibilitySnapshot?,
+        endVisibility: RaftProcessVisibilitySnapshot?,
+        startDeviceClock: RaftDeviceMonotonicClockSnapshot?,
+        endDeviceClock: RaftDeviceMonotonicClockSnapshot?,
+    ): Boolean? {
+        val osSlept =
+            startDeviceClock != null &&
+                endDeviceClock != null &&
+                (startDeviceClock.sleepDeltaMillisUntil(endDeviceClock) ?: 0L) >= RAFT_OS_SLEEP_DETECTION_MIN_MS
+        if (osSlept) return true
+        if (
+            startVisibility?.processForeground == false ||
+            endVisibility?.processForeground == false ||
+            (
+                startVisibility != null &&
+                    endVisibility != null &&
+                    endVisibility.backgroundEntryCount > startVisibility.backgroundEntryCount
+            )
+        ) {
+            return true
+        }
+        if (startVisibility?.processForeground == true && endVisibility?.processForeground == true) {
+            return false
+        }
+        return null
+    }
+
+    private suspend fun acquireScopeMutex(scope: RaftSyncScope, trigger: String): MutexAcquisition {
+        val state = synchronized(lock) { scopeStates.getOrPut(scope) { ScopeMutexState() } }
+        var waitStarted: TimeMark? = null
+        var waiter: MutexWaiter? = null
+        if (!state.mutex.tryLock()) {
+            val started = timeSource.markNow()
+            waitStarted = started
+            val registered = MutexWaiter(segmentStart = started)
+            waiter = registered
+            synchronized(lock) { state.waiters += registered }
+            try {
+                state.mutex.lock()
+            } catch (error: Throwable) {
+                synchronized(lock) { state.waiters.remove(registered) }
+                throw error
+            }
+        }
+        try {
+            val waitMillis = waitStarted?.elapsedNow()?.inWholeMilliseconds?.coerceAtLeast(0L) ?: 0L
+            var blockingTrigger: String? = null
+            var blockingBackgrounded: Boolean? = null
+            val startVisibility = runCatching { visibilitySnapshot() }.getOrNull()
+            val startDeviceClock = runCatching { deviceClockSnapshot() }.getOrNull()
+            val holder =
+                synchronized(lock) {
+                    if (waiter != null) {
+                        state.waiters.remove(waiter)
+                        if (waitMillis > 0L) {
+                            val blocker = waiter.longestBlocker ?: state.lastCompletedHolder
+                            if (blocker != null) {
+                                blockingTrigger = blocker.trigger
+                                blockingBackgrounded = blocker.backgrounded
+                            }
+                        }
+                    }
+                    ActiveMutexHolder(
+                        state = state,
+                        trigger = trigger,
+                        startVisibility = startVisibility,
+                        startDeviceClock = startDeviceClock,
+                    )
+                }
+            return MutexAcquisition(
+                holder = holder,
+                waitMillis = waitMillis,
+                blockingTrigger = blockingTrigger,
+                blockingBackgrounded = blockingBackgrounded,
+            )
+        } catch (error: Throwable) {
+            synchronized(lock) {
+                if (waiter != null) state.waiters.remove(waiter)
+            }
+            state.mutex.unlock()
+            throw error
+        }
+    }
+
+    private fun releaseScopeMutex(holder: ActiveMutexHolder) {
+        val state = holder.state
+        try {
+            val endVisibility = runCatching { visibilitySnapshot() }.getOrNull()
+            val endDeviceClock = runCatching { deviceClockSnapshot() }.getOrNull()
+            val backgrounded =
+                evaluateHolderBackgrounded(
+                    startVisibility = holder.startVisibility,
+                    endVisibility = endVisibility,
+                    startDeviceClock = holder.startDeviceClock,
+                    endDeviceClock = endDeviceClock,
+                )
+            val releasedAt = runCatching { timeSource.markNow() }.getOrNull()
+            synchronized(lock) {
+                holder.backgrounded = backgrounded
+                state.lastCompletedHolder = holder
+                for (waiter in state.waiters) {
+                    val blockedMs = waiter.segmentStart.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
+                    if (releasedAt != null) waiter.segmentStart = releasedAt
+                    if (waiter.longestBlocker == null || blockedMs > waiter.longestBlockerMs) {
+                        waiter.longestBlocker = holder
+                        waiter.longestBlockerMs = blockedMs
+                    }
+                }
+            }
+        } finally {
+            state.mutex.unlock()
+        }
+    }
 
     suspend fun pull(
         scope: RaftSyncScope,
@@ -441,20 +596,22 @@ import kotlin.time.TimeSource
     ): RaftSyncPullOutcome {
         // Before the scope's lock: a trigger arriving meanwhile is not held behind this wait.
         if (jitterPull) pullJitterDelay()
-        val mutex = synchronized(lock) { mutexes.getOrPut(scope) { Mutex() } }
-        val mutexWaitStarted = timeSource.markNow()
-        mutex.lock()
-        var lockHeld = true
+        val initialAcquire = acquireScopeMutex(scope, trigger)
+        var heldHolder: ActiveMutexHolder? = initialAcquire.holder
         try {
-            var mutexWaitMillis = mutexWaitStarted.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
+            var mutexWaitMillis = initialAcquire.waitMillis
+            var longestWaitMillis = initialAcquire.waitMillis
+            var mutexHolderTrigger = initialAcquire.blockingTrigger
+            var mutexHolderBackgrounded = initialAcquire.blockingBackgrounded
             val startedAt = timeSource.markNow()
             var snapshotJitterMillis = 0L
             // Release the scope mutex across the 0–20 s snapshot jitter sleep (#proj-mobile:#269)
             // so a concurrent non-jittered foreground pull is never stalled behind a reconnect's
             // jitter wait.
             val awaitSnapshotJitterUnlocked: suspend () -> Unit = {
-                mutex.unlock()
-                lockHeld = false
+                val releasing = heldHolder
+                heldHolder = null
+                if (releasing != null) releaseScopeMutex(releasing)
                 var jitterError: Throwable? = null
                 val jitterStarted = timeSource.markNow()
                 try {
@@ -466,10 +623,17 @@ import kotlin.time.TimeSource
                 } finally {
                     snapshotJitterMillis += jitterStarted.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
                 }
-                val relockStarted = timeSource.markNow()
-                mutex.lock()
-                lockHeld = true
-                mutexWaitMillis += relockStarted.elapsedNow().inWholeMilliseconds.coerceAtLeast(0L)
+                val relock = acquireScopeMutex(scope, trigger)
+                heldHolder = relock.holder
+                mutexWaitMillis += relock.waitMillis
+                if (
+                    relock.blockingTrigger != null &&
+                    (relock.waitMillis > longestWaitMillis || (mutexHolderTrigger == null && relock.waitMillis > 0L))
+                ) {
+                    longestWaitMillis = relock.waitMillis
+                    mutexHolderTrigger = relock.blockingTrigger
+                    mutexHolderBackgrounded = relock.blockingBackgrounded
+                }
                 if (jitterError != null) throw jitterError
             }
             val result =
@@ -493,6 +657,8 @@ import kotlin.time.TimeSource
             val timing =
                 RaftSyncPullTiming(
                     mutexWaitMillis = mutexWaitMillis,
+                    mutexHolderTrigger = if (mutexWaitMillis > 0L) mutexHolderTrigger else null,
+                    mutexHolderBackgrounded = if (mutexWaitMillis > 0L) mutexHolderBackgrounded else null,
                     snapshotJitterMillis = snapshotJitterMillis,
                     pullDurationMillis = pullDurationMillis,
                 )
@@ -511,12 +677,16 @@ import kotlin.time.TimeSource
                     is RaftSyncPullResult.Failed -> "result=failed code=${result.code} cursorKept=${result.cursorKept}"
                 } +
                     " mutexWaitMs=$mutexWaitMillis" +
+                    (timing.mutexHolderTrigger?.let { " mutexHolderTrigger=$it" } ?: "") +
+                    (timing.mutexHolderBackgrounded?.let { " mutexHolderBg=$it" } ?: "") +
                     (if (snapshotJitterMillis > 0L) " snapshotJitterMs=$snapshotJitterMillis" else "") +
                     " durationMs=$pullDurationMillis"
             )
             return RaftSyncPullOutcome(result = result, timing = timing)
         } finally {
-            if (lockHeld) mutex.unlock()
+            val releasing = heldHolder
+            heldHolder = null
+            if (releasing != null) releaseScopeMutex(releasing)
         }
     }
 
