@@ -25,7 +25,6 @@ import build.raft.app.localizedLabel
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.TaskStatus
 import build.raft.app.resources.*
-import build.raft.app.tasks.raftTaskStatus
 import build.raft.app.thread.icon
 import build.raft.app.thread.key
 import build.raft.app.thread.localizedLabel
