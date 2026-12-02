@@ -6,6 +6,7 @@ import build.raft.app.model.AgentFailedTurnNotice
 import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberId
 import build.raft.app.model.ServerId
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -165,7 +166,7 @@ class AgentFailedTurnCopyTest {
 
     @Test
     fun formatsQuotaCountdownAndOutsiderCollapseAndMultiTargetOthersHint() {
-        val nowMs = 1_764_669_600_000L // 2026-12-02T10:00:00Z
+        val nowMs = parseRaftTimestampEpochMillisOrNull("2026-12-02T10:00:00.000Z")!!
         val quotaFuture =
             formatFailedTurnNotice(
                 strings = enStrings,
