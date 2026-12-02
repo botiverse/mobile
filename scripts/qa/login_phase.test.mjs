@@ -64,8 +64,8 @@ function xml(s) {
     : s.screen === "save-prompt" ? n("Save password?", CHROME, "[100,280][900,380]", "android.widget.TextView", 'resource-id="com.android.chrome:id/title"') + n("Not now", CHROME, "[100,400][900,480]", "android.widget.Button", 'resource-id="com.android.chrome:id/negative_button"')
     : s.screen === "save-banner" ? n("Save password?", CHROME, "[100,80][700,180]", "android.widget.TextView", 'resource-id="com.android.chrome:id/message_title"')
       + n("Save", CHROME, "[700,120][900,200]", "android.widget.Button", 'resource-id="com.android.chrome:id/message_primary_button"')
-      + n("Not now", CHROME, "[700,220][900,300]", "android.widget.Button", 'resource-id="com.android.chrome:id/negative_button"') + button("Confirm sign-in", 800)
-    : s.screen === "approval" ? button("Allow", 100) + button("Confirm sign-in", 800)
+      + n("Not now", CHROME, "[700,220][900,300]", "android.widget.Button", 'resource-id="com.android.chrome:id/negative_button"') + button(s.approveLabel || "Confirm sign-in", 800)
+    : s.screen === "approval" ? button("Allow", 100) + button(s.approveLabel || "Confirm sign-in", 800)
     : s.screen === "return" ? button("Open", 150) + button("Open the app", 850)
     // The server chooser a fresh device shows after login: one row per server ("name" over "/slug").
     : s.screen === "chooser" ? n("Choose a server", APP, "[100,100][900,180]") + n("Signed in as " + s.displayName, APP, "[100,200][900,260]")
@@ -434,6 +434,21 @@ test("a Chrome save-password banner over the web confirmation receives no taps",
       if (clock) clock.mock.restore();
       w.close();
     }
+  }
+});
+
+test("the web approve button is followed under its current labels, and nothing else on the page is", async () => {
+  // The app-login page renamed "Confirm sign-in" to "Sign in to {app}" / "Sign in to the app".
+  for (const [approveLabel, ok] of [["Sign in to Raft", true], ["Sign in to the app", true], ["Confirm sign-in", true], ["Continue to Raft", false]]) {
+    const w = fakeWorld({ screen: "form", approveLabel });
+    try {
+      const result = await phase.androidPasswordLogin({ out: path.join(w.root, "ev"),
+        env: { ...w.env, QA_TEST_EMAIL: EMAIL, QA_TEST_PASSWORD: PASSWORD }, pollMs: 5, timeoutMs: ok ? 15000 : 1500 });
+      const state = w.state();
+      assert.equal(result.ok, ok, approveLabel);
+      assert.equal(state.confirmTaps ?? 0, ok ? 1 : 0, approveLabel);
+      if (ok) assert.equal(state.screen, "home");
+    } finally { w.close(); }
   }
 });
 

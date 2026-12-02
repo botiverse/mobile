@@ -434,7 +434,10 @@ function loginControls(nodes, pkg) {
     email: chrome.find((n) => n.id === "login-email" && n.editable && !n.password),
     password: chrome.find((n) => n.id === "login-password" && n.editable && n.password),
     submit: button(/^Sign in$/i),
-    confirm: button(/^Confirm sign-in$/i),
+    // The web app-login page's approve button (data-testid app-login-approve): "Sign in to {app}" when the
+    // request names the app, otherwise "Sign in to the app". It was "Confirm sign-in" until late November.
+    // button() only matches Chrome page buttons, so the app's own "Sign in to Raft" is never this control.
+    confirm: button(/^(?:Confirm sign-in|Sign in to .+)$/i),
     openApp: button(/^Open the app$/i),
     systemReturn: screen.find((n) => ["android", "com.android.intentresolver"].includes(n.pkg) && n.enabled && labelIs(n, SYSTEM_RETURN)),
   };
