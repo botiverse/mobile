@@ -1830,12 +1830,8 @@ private fun RaftAppShellReadyContent(
             raftScopedAgentStatusResolver(appShellServerMembersStore, readyServerId)
         }
     val appShellEnvironment = sharedStores.apiEnvironmentStore.current()
-    val serverSetupFlagRevision by sharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
     val serverSetupGateServerId = readyServerId?.takeIf(String::isNotBlank) ?: homePreviewServerId
-    val serverSetupGateOn =
-        remember(serverSetupFlagRevision, serverSetupGateServerId) {
-            serverSetupGateEnabled(sharedStores.serverFeatureFlags, serverSetupGateServerId.orEmpty())
-        }
+    val serverSetupGateOn = serverSetupGateEnabled(serverSetupGateServerId.orEmpty())
     val mobilePlacesShell =
         rememberAppShellMobilePlacesShellState(
             sharedStores = sharedStores,

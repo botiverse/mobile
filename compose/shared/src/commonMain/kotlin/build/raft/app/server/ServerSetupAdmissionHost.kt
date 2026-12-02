@@ -33,8 +33,6 @@ import build.raft.app.data.RaftNetworkClient
 import build.raft.app.data.RaftServerSetupProjectionRepository
 import build.raft.app.data.StoredAuthSession
 import build.raft.app.matches
-import build.raft.app.data.MOBILE_SERVER_SETUP_V1_FEATURE_FLAG_KEY
-import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.model.ServerId
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -78,12 +76,11 @@ internal fun serverSetupHostAllowsHome(
         serverSetupStillAllowsHome(previouslyAllowed || homeShownBeforeGate, state)
 
 /**
- * App switch for server setup ([MOBILE_SERVER_SETUP_V1_FEATURE_FLAG_KEY]). Off, missing, not yet
- * evaluated or failed to evaluate all read as off (the shared flag default; last-known values apply
- * like any other flag): setup is skipped and no setup-projection request is sent.
+ * The server setup check runs for every server the app has one for (the former app switch
+ * `mobile_server_setup_v1` was on everywhere and is retired): only the server's setup projection
+ * decides whether setup shows.
  */
-internal fun serverSetupGateEnabled(featureFlags: SharedServerFeatureFlags, serverId: String): Boolean =
-    serverId.isNotBlank() && featureFlags.isEnabled(ServerId(serverId), MOBILE_SERVER_SETUP_V1_FEATURE_FLAG_KEY)
+internal fun serverSetupGateEnabled(serverId: String): Boolean = serverId.isNotBlank()
 
 /**
  * A server admitted earlier in this process keeps Home: its check is not run again (see
