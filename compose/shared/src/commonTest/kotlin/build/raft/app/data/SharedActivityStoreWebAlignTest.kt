@@ -684,5 +684,125 @@ class SharedActivityStoreWebAlignTest {
             "duration_ms=200;inbox_rows_applied=0;synced_ok=0;failure_code=http_500_bad_1__text;cursor_kept=0;inbox_reset_reason=${"r".repeat(64)}",
             sanitizedAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
         )
+
+        // Contended pull emits mutex_holder_trigger and mutex_holder_bg as top-level string attributes and in outcomeDetail.
+        val contendedOutcome =
+            RaftSyncPullOutcome(
+                result = RaftSyncPullResult.Synced(pages = 1, changes = 0, firstSync = false, truncated = false),
+                timing =
+                    RaftSyncPullTiming(
+                        mutexWaitMillis = 2_400L,
+                        mutexHolderTrigger = "realtime",
+                        mutexHolderBackgrounded = true,
+                        snapshotJitterMillis = 0L,
+                        pullDurationMillis = 180L,
+                    ),
+            )
+        val contendedAttrs =
+            activityForegroundSyncUpdatedOf(
+                serverId = "server-1",
+                durationMillis = 2_580L,
+                outcome = contendedOutcome,
+                timestampMillis = 1_700_003L,
+            ).stateTransitionTraceAttrs()
+        assertEquals("2400", contendedAttrs.getValue("mutex_wait_ms").jsonPrimitive.content)
+        assertEquals("realtime", contendedAttrs.getValue("mutex_holder_trigger").jsonPrimitive.content)
+        assertEquals("true", contendedAttrs.getValue("mutex_holder_bg").jsonPrimitive.content)
+        assertEquals(
+            "duration_ms=2580;inbox_rows_applied=0;synced_ok=1;mutex_wait_ms=2400;mutex_holder_trigger=realtime;mutex_holder_bg=1;snapshot_jitter_ms=0;pull_duration_ms=180;pages=1;first_sync=0;truncated=0",
+            contendedAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
+        )
+
+        // Uncontended pull (mutexWaitMillis == 0) omits both mutex_holder_trigger and mutex_holder_bg.
+        val uncontendedOutcome =
+            RaftSyncPullOutcome(
+                result = RaftSyncPullResult.Synced(pages = 1, changes = 0, firstSync = false, truncated = false),
+                timing =
+                    RaftSyncPullTiming(
+                        mutexWaitMillis = 0L,
+                        mutexHolderTrigger = "freshness_foreground",
+                        mutexHolderBackgrounded = false,
+                        snapshotJitterMillis = 0L,
+                        pullDurationMillis = 120L,
+                    ),
+            )
+        val uncontendedAttrs =
+            activityForegroundSyncUpdatedOf(
+                serverId = "server-1",
+                durationMillis = 120L,
+                outcome = uncontendedOutcome,
+                timestampMillis = 1_700_004L,
+            ).stateTransitionTraceAttrs()
+        assertEquals("0", uncontendedAttrs.getValue("mutex_wait_ms").jsonPrimitive.content)
+        assertNull(uncontendedAttrs["mutex_holder_trigger"])
+        assertNull(uncontendedAttrs["mutex_holder_bg"])
+        assertEquals(
+            "duration_ms=120;inbox_rows_applied=0;synced_ok=1;mutex_wait_ms=0;snapshot_jitter_ms=0;pull_duration_ms=120;pages=1;first_sync=0;truncated=0",
+            uncontendedAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
+        )
+
+        // Direct construction with mutexWaitMillis == 0 also omits mutex_holder_trigger and mutex_holder_bg.
+        val directUncontendedAttrs =
+            ActivityForegroundSyncUpdated(
+                serverId = "server-1",
+                durationMillis = 120L,
+                inboxRowsApplied = 0,
+                syncedOk = true,
+                timestampMillis = 1_700_004L,
+                mutexWaitMillis = 0L,
+                mutexHolderTrigger = "reconnect",
+                mutexHolderBackgrounded = true,
+            ).stateTransitionTraceAttrs()
+        assertNull(directUncontendedAttrs["mutex_holder_trigger"])
+        assertNull(directUncontendedAttrs["mutex_holder_bg"])
+        assertEquals(
+            "duration_ms=120;inbox_rows_applied=0;synced_ok=1;mutex_wait_ms=0",
+            directUncontendedAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
+        )
+
+        // Contended pull with unknown holder visibility emits mutex_holder_trigger and omits mutex_holder_bg.
+        val unknownBgAttrs =
+            activityForegroundSyncUpdatedOf(
+                serverId = "server-1",
+                durationMillis = 400L,
+                outcome =
+                    RaftSyncPullOutcome(
+                        result = RaftSyncPullResult.Synced(pages = 1, changes = 0, firstSync = false, truncated = false),
+                        timing =
+                            RaftSyncPullTiming(
+                                mutexWaitMillis = 300L,
+                                mutexHolderTrigger = "reconnect",
+                                mutexHolderBackgrounded = null,
+                                snapshotJitterMillis = 0L,
+                                pullDurationMillis = 100L,
+                            ),
+                    ),
+                timestampMillis = 1_700_005L,
+            ).stateTransitionTraceAttrs()
+        assertEquals("reconnect", unknownBgAttrs.getValue("mutex_holder_trigger").jsonPrimitive.content)
+        assertNull(unknownBgAttrs["mutex_holder_bg"])
+        assertEquals(
+            "duration_ms=400;inbox_rows_applied=0;synced_ok=1;mutex_wait_ms=300;mutex_holder_trigger=reconnect;snapshot_jitter_ms=0;pull_duration_ms=100;pages=1;first_sync=0;truncated=0",
+            unknownBgAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
+        )
+
+        // Sanitization applies to mutex_holder_trigger as well.
+        val sanitizedHolderAttrs =
+            ActivityForegroundSyncUpdated(
+                serverId = "server-1",
+                durationMillis = 300L,
+                inboxRowsApplied = 0,
+                syncedOk = true,
+                timestampMillis = 1_700_006L,
+                mutexWaitMillis = 250L,
+                mutexHolderTrigger = "freshness;bad=1\n",
+                mutexHolderBackgrounded = false,
+            ).stateTransitionTraceAttrs()
+        assertEquals("freshness_bad_1", sanitizedHolderAttrs.getValue("mutex_holder_trigger").jsonPrimitive.content)
+        assertEquals("false", sanitizedHolderAttrs.getValue("mutex_holder_bg").jsonPrimitive.content)
+        assertEquals(
+            "duration_ms=300;inbox_rows_applied=0;synced_ok=1;mutex_wait_ms=250;mutex_holder_trigger=freshness_bad_1;mutex_holder_bg=0",
+            sanitizedHolderAttrs.getValue("meta").jsonObject.getValue("outcomeDetail").jsonPrimitive.content,
+        )
     }
 }
