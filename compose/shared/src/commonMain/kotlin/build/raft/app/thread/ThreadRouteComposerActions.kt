@@ -107,6 +107,8 @@ internal class ThreadRouteComposerActions(
     val labels: ThreadRouteLabels,
     val userFacingErrorLabels: ThreadUserFacingErrorLabels,
     val composerDraftViewModel: SharedThreadComposerDraftViewModel,
+    /** Message edit & delete (`message_edit_delete_v0`); null while the flag is off. */
+    val messageMutationHost: ThreadMessageMutationHost? = null,
     val composerKeyboardHandoff: ThreadComposerKeyboardHandoff,
     val composerSurface: ThreadComposerSurface,
     val attachmentUploads: RaftComposerServerUploads,
@@ -331,6 +333,12 @@ internal class ThreadRouteComposerActions(
         return true
     }
     fun handleComposerSendRequest(request: ThreadComposerSendRequest): ThreadComposerSendAdmission {
+        // An open message edit takes the send: it saves (PATCH) instead of posting. The box keeps its
+        // text until the server answers (the host then restores the old draft or keeps editing).
+        messageMutationHost?.let { host ->
+            if (host.submitEdit(request.value.text)) return ThreadComposerSendAdmission.Rejected
+            host.onComposerSent()
+        }
         if (threadLimitLocked) {
             bridge.log("thread_composer_action_blocked action=send reason=channel_limit_locked")
             return ThreadComposerSendAdmission.Rejected

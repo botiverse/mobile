@@ -471,6 +471,15 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
  */
 @RaftCoreInternalApi const val APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY: String = "app_prompt_text_consent"
 
+/**
+ * Message edit & delete (botiverse/slock `MESSAGE_EDIT_DELETE_FEATURE_FLAG_KEY`, slock #17863, Architecture
+ * #46, `#proj-mobile:#523`): per server, default OFF (unresolved or missing evaluates false; non-last-known).
+ * When ON, a person's own messages offer Edit and Delete for everyone within the server's window, and
+ * edited / deleted messages show their marker and placeholder line. Off, the message menu, rows and
+ * composer are exactly as before.
+ */
+@RaftCoreInternalApi const val MESSAGE_EDIT_DELETE_V0_FEATURE_FLAG_KEY: String = "message_edit_delete_v0"
+
 /** Effective Early access policy across a signed-in account's joined servers. */
 data class RaftEarlyAccessFlagPolicy(
     val visible: Boolean = false,
@@ -577,6 +586,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY,
     // App prompt-text consent in Marketplace install confirmation (botiverse/slock #13189, default OFF).
     APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY,
+    // Message edit & delete (botiverse/slock #17863, default OFF). This is the 50th key: the batch is full.
+    MESSAGE_EDIT_DELETE_V0_FEATURE_FLAG_KEY,
     // Bottega OAR runtime & agent Screen view (botiverse/slock #17565/#17670, default OFF).
     AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY,
     // Minimum supported build (RaftMinBuildGate): the threshold is the flag's variant.
@@ -1043,6 +1054,13 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isHumanAvatarBuilderEnabled(serverId: ServerId?): Boolean =
         serverId != null && isEnabled(serverId, HUMAN_AVATAR_BUILDER_FEATURE_FLAG_KEY)
+
+    /**
+     * Message edit & delete gate (`#proj-mobile:#523`, botiverse/slock `message_edit_delete_v0`):
+     * per server, default OFF (unresolved or missing evaluates false; non-last-known).
+     */
+    @RaftCoreInternalApi fun isMessageEditDeleteEnabled(serverId: ServerId?): Boolean =
+        serverId != null && isEnabled(serverId, MESSAGE_EDIT_DELETE_V0_FEATURE_FLAG_KEY)
 
     /**
      * Resolves the account-wide Early access policy across [serverIds] (`#proj-mobile:e48030bc`,

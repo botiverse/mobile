@@ -1,0 +1,122 @@
+package build.raft.app.data
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+
+/**
+ * #proj-mobile:#523: the edit & delete adapter against the server contract of botiverse/slock
+ * #17863 (draft, head efbafc3d555b): `PATCH /api/messages/:id`, `DELETE /api/messages/:id`, the
+ * `{code, error}` refusals, and `bodyRevision` sent as bigint text. The payloads below are copied
+ * from that PR's route and tests.
+ */
+class MessageMutationApiTest {
+    @Test
+    fun bodyRevisionIsReadAsTextOrNumberAndOnlyWhenPositive() {
+        assertEquals(3L, parseMessageBodyRevision(JsonPrimitive("3")))
+        assertEquals(3L, parseMessageBodyRevision(JsonPrimitive(3)))
+        assertEquals(9_007_199_254_740_993L, parseMessageBodyRevision(JsonPrimitive("9007199254740993")))
+        assertNull(parseMessageBodyRevision(JsonPrimitive("0")))
+        assertNull(parseMessageBodyRevision(JsonPrimitive("x")))
+        assertNull(parseMessageBodyRevision(null))
+    }
+
+    @Test
+    fun savedEditCarriesRevisionEditedAtAndOnlyTheAgentCount() {
+        val result =
+            messageEditResultOf(
+                200,
+                """{"messageId":"m1","bodyRevision":"2","editedAt":"2026-12-02T08:00:30.000Z","readBefore":{"agents":3},"mutationWindowMs":120000}""",
+                traceId = null,
+            )
+        assertEquals(MessageEditResult.Saved(bodyRevision = 2L, editedAt = "2026-12-02T08:00:30.000Z", readByAgents = 3), result)
+    }
+
+    @Test
+    fun deleteAnswerKeepsAnAbsentReadBeforeAsUnknown() {
+        assertEquals(
+            MessageDeleteResult.Deleted("2026-12-02T08:01:00.000Z", "author", null),
+            messageDeleteResultOf(200, """{"messageId":"m1","deletedAt":"2026-12-02T08:01:00.000Z","deletedBy":"author","mutationWindowMs":120000}""", null),
+        )
+        assertEquals(
+            MessageDeleteResult.Deleted("2026-12-02T08:01:00.000Z", "author", 0),
+            messageDeleteResultOf(200, """{"messageId":"m1","deletedAt":"2026-12-02T08:01:00.000Z","deletedBy":"author","readBefore":{"agents":0}}""", null),
+        )
+    }
+
+    @Test
+    fun everyRefusalCodeOfTheContractMapsToItsCase() {
+        fun refusal(code: Int, errorCode: String, extra: String = "", retryAfter: String? = null) =
+            messageMutationRefusalOf(code, """{"code":"$errorCode","error":"x"$extra}""", traceId = "t1", retryAfterHeader = retryAfter)
+
+        assertEquals(MessageMutationRefusal.WindowExpired, refusal(409, "message_mutation_window_expired"))
+        assertEquals(MessageMutationRefusal.EditLimitReached, refusal(409, "edit_limit_reached"))
+        assertEquals(MessageMutationRefusal.AlreadyDeleted, refusal(409, "message_deleted"))
+        assertEquals(MessageMutationRefusal.ChannelReadOnly, refusal(403, "channel_read_only"))
+        assertEquals(MessageMutationRefusal.NotFound, refusal(404, "message_not_found"))
+        assertEquals(MessageMutationRefusal.EditUnavailable, refusal(409, "edit_unavailable"))
+        assertEquals(MessageMutationRefusal.RateLimited(60), refusal(429, "rate_limited", retryAfter = "60"))
+        assertEquals(MessageMutationRefusal.RateLimited(12), refusal(429, "rate_limited", retryAfter = "12"))
+        assertEquals(
+            MessageMutationRefusal.RevisionConflict(currentRevision = 2L, currentContent = "winner"),
+            refusal(409, "message_revision_conflict", extra = ""","bodyRevision":"2","content":"winner""""),
+        )
+        // A conflict without the current version can't offer "see current": a plain failure.
+        assertIs<MessageMutationRefusal.Failed>(refusal(409, "message_revision_conflict"))
+        val forbidden = refusal(403, "assistant_mutation_forbidden")
+        assertIs<MessageMutationRefusal.Failed>(forbidden)
+        assertEquals("assistant_mutation_forbidden", forbidden.error.code)
+        assertEquals("t1", forbidden.error.traceId)
+        // Unreadable bodies: the status decides.
+        assertEquals(MessageMutationRefusal.RateLimited(60), messageMutationRefusalOf(429, null, null))
+        assertEquals(MessageMutationRefusal.NotFound, messageMutationRefusalOf(404, "<html>", null))
+        assertIs<MessageMutationRefusal.Failed>(messageMutationRefusalOf(500, null, null))
+    }
+
+    @Test
+    fun retryAfterFallsBackToTheServersMinute() {
+        assertEquals(60, parseRetryAfterSeconds(null))
+        assertEquals(60, parseRetryAfterSeconds("soon"))
+        assertEquals(60, parseRetryAfterSeconds("0"))
+        assertEquals(5, parseRetryAfterSeconds(" 5 "))
+    }
+
+    @Test
+    fun editSourceNeedsTheTextAndTheVersion() {
+        val ready =
+            messageEditSourceResultOf(
+                200,
+                """{"messageId":"m1","content":"hello","bodyRevision":"4","editedAt":null,"mutableUntil":"2026-12-02T08:02:00.000Z"}""",
+                null,
+            )
+        assertEquals(
+            MessageEditSourceResult.Ready(MessageEditSource("hello", 4L, editedAt = null, mutableUntil = "2026-12-02T08:02:00.000Z")),
+            ready,
+        )
+        val noVersion = messageEditSourceResultOf(200, """{"messageId":"m1","content":"hello"}""", null)
+        assertIs<MessageEditSourceResult.Refused>(noVersion)
+        assertEquals(
+            MessageEditSourceResult.Refused(MessageMutationRefusal.EditUnavailable),
+            messageEditSourceResultOf(409, """{"code":"edit_unavailable","error":"x"}""", null),
+        )
+    }
+
+    @Test
+    fun editRequestSendsTheExpectedRevisionAsText() {
+        val body = Json.parseToJsonElement(messageEditRequestBody("new text", 7L, "req-1")).jsonObject
+        assertEquals("new text", body["content"]?.jsonPrimitive?.content)
+        assertEquals(JsonPrimitive("7"), body["expectedRevision"])
+        assertEquals("req-1", body["requestId"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun hideIsDoneOnAnyTwoHundred() {
+        assertEquals(MessageHideResult.Done, messageHideResultOf(204, null, null))
+        assertIs<MessageHideResult.Refused>(messageHideResultOf(404, null, null))
+    }
+}

@@ -796,6 +796,15 @@ private data class MessageWireDto(
     val delegatedBy: WireDelegatedBy? = null,
     /** RFC 077 PR 2b: set when the owner retracted the message; `content` is then the placeholder. */
     val deletedAt: String? = null,
+    /**
+     * Message edit & delete (slock #17863, `message_edit_delete_v0`): `message:updated` carries
+     * `deletedBy`, `editedAt` and `bodyRevision`; `message:new` / `message:updated` carry
+     * `mutableUntil` (messageRealtimeProducerRegistry.ts). Absent on older servers.
+     */
+    val deletedBy: String? = null,
+    val editedAt: String? = null,
+    val bodyRevision: JsonElement? = null,
+    val mutableUntil: String? = null,
     /** Notifications noise cut step 1a (slock #16667): `false` for history-only / skip notices; absent on older servers. */
     val countsUnread: Boolean? = null,
     /** Notifications noise cut step 2c (slock #16828): `true` for task lifecycle lines quiet for people; absent on older servers. */
@@ -1752,6 +1761,10 @@ private fun MessageWireDto.toDomain(diagnostics: (String) -> Unit): Message? {
         externalAuthor = resolvedExternalAuthor,
         delegatedBy = delegatedBy.toMessageDelegatedBy(authorKind),
         deletedAt = deletedAt?.takeIf { it.isNotBlank() },
+        deletedBy = deletedBy?.trim()?.takeIf { it.isNotEmpty() },
+        editedAt = editedAt?.takeIf { it.isNotBlank() },
+        bodyRevision = build.raft.app.data.parseMessageBodyRevision(bodyRevision),
+        mutableUntil = mutableUntil?.takeIf { it.isNotBlank() },
         mentions = mentions.toDomainMentions(),
         externalMentionSpans = decodeExternalMentionSpans(externalMentionSpans, authorKind),
         countsUnread = countsUnread != false,

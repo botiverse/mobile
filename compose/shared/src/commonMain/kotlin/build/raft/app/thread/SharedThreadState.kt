@@ -394,6 +394,8 @@ internal sealed interface SharedThreadIntent {
     data class ApplyMessageMutation(val summary: MessageMutationSummary) : SharedThreadIntent
     data class ApplyActionCard(val messageId: String, val card: ThreadActionCard) : SharedThreadIntent
     data class ApplyMessageSaved(val messageId: String, val saved: Boolean) : SharedThreadIntent
+    /** Message edit & delete (`#proj-mobile:#523`): a saved edit / delete shown before its `message:updated`. */
+    data class ApplyLocalMessageMutation(val mutation: ThreadLocalMessageMutation) : SharedThreadIntent
     data class ApplyChannelJoined(val channelId: String) : SharedThreadIntent
     /** Left this public channel from its settings: it stays open, with the composer's Join. */
     data class ApplyChannelLeft(val channelId: String) : SharedThreadIntent

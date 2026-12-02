@@ -763,7 +763,7 @@ internal fun RaftThreadMessageItem.mergeRealtimeUpdate(
         // what the owner took back: the server's row replaces the body, its attachments
         // are revoked and its reactions deleted.
         if (update.isRetracted) merged.copy(body = update.body).withoutRetractedContent() else merged.withoutRetractedContent()
-    }
+    }.withMessageMutationFieldsMerged(held = this, update = update)
 }
 
 private fun String.resolvedRealtimeThreadAuthorIdOrNull(): String? =

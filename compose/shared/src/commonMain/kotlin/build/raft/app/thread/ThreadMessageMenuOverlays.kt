@@ -425,6 +425,26 @@ internal fun ThreadMessageMenuOverlays(
                 trackLongPressMenuAction(message, RaftMessageAction.CreateTask)
                 onThreadEvent("convertMessageToTask", message.id, null, null)
             }
+            // Edit / Delete of a sent message (`message_edit_delete_v0`): no host while the flag is off.
+            // Read when the menu opens; the server decides when the request arrives. Delete needs no
+            // posting rights (only Edit does).
+            val messageMutationHost = LocalThreadMessageMutationHost.current
+            val messageMutationAbility =
+                messageMutationHost?.abilityFor(message, canPost = writeActionsEnabled) ?: ThreadMessageMutationAbility.None
+            val onEditMessage: (() -> Unit)? =
+                messageMutationHost?.takeIf { messageMutationAbility.edit }?.let { host ->
+                    {
+                        closeActionMenu()
+                        host.startEdit(message)
+                    }
+                }
+            val onDeleteMessage: (() -> Unit)? =
+                messageMutationHost?.takeIf { messageMutationAbility.delete }?.let { host ->
+                    {
+                        closeActionMenu()
+                        host.requestDelete(message, canPost = writeActionsEnabled)
+                    }
+                }
             val variant =
                 if (menuState.classicMenuOverrideMessageId == message.id) {
                     ThreadMessageMenuVariant.Classic
@@ -548,6 +568,8 @@ internal fun ThreadMessageMenuOverlays(
                     onViewContext = onViewContext,
                     onRetryViewContext = onRetryViewContext,
                     followTarget = capabilities.followTarget,
+                    onEditMessage = onEditMessage,
+                    onDeleteMessage = onDeleteMessage,
                 )
             } else if (variant == ThreadMessageMenuVariant.Compact) {
                 val authorDisplayName = message.localizedAuthorName()
@@ -706,7 +728,9 @@ internal fun ThreadMessageMenuOverlays(
                     onViewContext = onViewContext,
                     onRetryViewContext = onRetryViewContext,
                     followTarget = capabilities.followTarget,
-                    diagnosticsLogger = diagnosticsLogger
+                    diagnosticsLogger = diagnosticsLogger,
+                    onEditMessage = onEditMessage,
+                    onDeleteMessage = onDeleteMessage,
                 )
             }
         }

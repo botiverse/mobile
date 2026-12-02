@@ -90,6 +90,15 @@ internal data class RaftThreadMessageItem(
     val delegatedBy: MessageDelegatedBy? = null,
     /** RFC 077 PR 2b: set when the owner retracted this message (wire `deletedAt`); see [isRetracted]. */
     val deletedAt: String? = null,
+    /**
+     * Message edit & delete (slock #17863, `message_edit_delete_v0`): who deleted it (`author` /
+     * `owner`), when the author last edited it, its body version, and the end of the author's window
+     * (server clock). Null on rows that predate them; see ThreadMessageMutation.kt.
+     */
+    val deletedBy: String? = null,
+    val editedAt: String? = null,
+    val bodyRevision: Long? = null,
+    val mutableUntil: String? = null,
     val senderMembershipStatus: String? = null,
     val authorDeletedAt: String? = null,
     val timestampLabel: String = "",

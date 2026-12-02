@@ -623,6 +623,7 @@ internal class SharedThreadStore(
             is SharedThreadIntent.ApplyMessageMutation,
             is SharedThreadIntent.ApplyActionCard,
             is SharedThreadIntent.ApplyMessageSaved,
+            is SharedThreadIntent.ApplyLocalMessageMutation,
             is SharedThreadIntent.ApplyChannelJoined,
             is SharedThreadIntent.ApplyChannelLeft,
             is SharedThreadIntent.UpdateChannelProfile,
@@ -728,6 +729,8 @@ internal class SharedThreadStore(
             is SharedThreadIntent.ApplyMessageMutation -> applyMessageMutation(intent.summary)
             is SharedThreadIntent.ApplyActionCard -> applyActionCard(intent.messageId, intent.card)
             is SharedThreadIntent.ApplyMessageSaved -> applyMessageSaved(intent.messageId, intent.saved)
+            is SharedThreadIntent.ApplyLocalMessageMutation ->
+                reducePayloadPatchAndCache(cachePayload = true) { payload -> payload.withLocalMessageMutation(intent.mutation) }
             is SharedThreadIntent.ApplyChannelJoined -> applyChannelJoined(intent.channelId)
             is SharedThreadIntent.ApplyChannelLeft -> applyChannelLeft(intent.channelId)
             is SharedThreadIntent.ApplyParentDirectoryHint -> applyParentDirectoryHint(intent)

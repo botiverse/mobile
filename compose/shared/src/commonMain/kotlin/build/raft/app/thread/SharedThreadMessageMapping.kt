@@ -539,6 +539,10 @@ internal fun RaftThreadMessageItem.toMessage(
         externalAuthor = resolvedExternalAuthor,
         delegatedBy = if (authorMemberKind == MemberKind.Human) delegatedBy else null,
         deletedAt = deletedAt,
+        deletedBy = deletedBy,
+        editedAt = editedAt,
+        bodyRevision = bodyRevision,
+        mutableUntil = mutableUntil,
         replyCount = replyCount,
         unreadReplyCount = unreadReplyCount,
         firstUnreadReplyMessageId = firstUnreadReplyMessageId?.let(::MessageId),
@@ -686,6 +690,10 @@ internal fun Message.toRaftThreadMessageItem(currentUserId: String?): RaftThread
         externalAuthor = externalAuthor,
         delegatedBy = delegatedBy,
         deletedAt = deletedAt,
+        deletedBy = deletedBy,
+        editedAt = editedAt,
+        bodyRevision = bodyRevision,
+        mutableUntil = mutableUntil,
         senderMembershipStatus =
             senderMembershipStatus?.takeIf { it.isNotBlank() }
                 ?: author.membershipStatus?.takeIf { it.isNotBlank() },

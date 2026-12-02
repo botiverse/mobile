@@ -57,7 +57,7 @@ internal fun RaftThreadMessageItem.withKnownRetractionFrom(known: RaftThreadMess
     if (isRetracted || known == null || known.id != id || !known.isRetracted) {
         this
     } else {
-        copy(deletedAt = known.deletedAt, body = known.body).withoutRetractedContent()
+        copy(deletedAt = known.deletedAt, deletedBy = known.deletedBy ?: deletedBy, body = known.body).withoutRetractedContent()
     }
 
 /** The domain-message form of [withKnownRetractionFrom] (shared thread message cache). */
@@ -65,7 +65,7 @@ internal fun Message.withKnownRetractionFrom(known: Message?): Message =
     if (isRetracted || known == null || known.id != id || !known.isRetracted) {
         withoutRetractedContent()
     } else {
-        copy(deletedAt = known.deletedAt, body = known.body).withoutRetractedContent()
+        copy(deletedAt = known.deletedAt, deletedBy = known.deletedBy ?: deletedBy, body = known.body).withoutRetractedContent()
     }
 
 /**
