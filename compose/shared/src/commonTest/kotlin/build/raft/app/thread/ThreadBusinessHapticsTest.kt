@@ -12,6 +12,7 @@ import build.raft.app.data.VOICE_DICTATION_HOLD_THRESHOLD_MS
 import build.raft.app.data.VoiceDictationButtonGesture
 import build.raft.app.data.VoiceDictationGestureMode
 import build.raft.app.data.VoiceDictationV2Error
+import build.raft.app.data.VoiceDictationV2Phase
 import build.raft.app.data.VoiceDictationV2PermitFailure
 import build.raft.app.model.TaskStatus
 import build.raft.designsystem.haptics.RaftHaptics
@@ -214,8 +215,10 @@ class ThreadBusinessHapticsTest {
     private class DictationRig(scope: kotlinx.coroutines.CoroutineScope) {
         val haptics = RecordingRaftHaptics()
         private val dictation = ThreadVoiceDictationHaptics(haptics)
-        var active = false
+        var phase = VoiceDictationV2Phase.Idle
             private set
+        val active: Boolean
+            get() = phase != VoiceDictationV2Phase.Idle
         var kept = 0
             private set
         var hasText = false
@@ -227,15 +230,18 @@ class ThreadBusinessHapticsTest {
                 scope = scope,
                 isActive = { active },
                 onStart = {
-                    active = true
+                    // The controller connects, then the mic comes up within the same press-down.
+                    phase = VoiceDictationV2Phase.Connecting
                     startedAt = now()
+                    frame()
+                    phase = VoiceDictationV2Phase.Listening
                     frame()
                 },
                 onStop = {
                     // The controller's rule (#6306, slock#17797): a < 0.5 s stop with no text is
                     // dropped silently (no error, kept stays); anything else is kept.
                     val ignored = !hasText && now() - startedAt < VOICE_DICTATION_DEFAULT_MIN_RECORDING_MS
-                    active = false
+                    phase = VoiceDictationV2Phase.Idle
                     if (!ignored) kept += 1
                     hasText = false
                     frame()
@@ -246,7 +252,7 @@ class ThreadBusinessHapticsTest {
                 },
             )
 
-        fun frame() = dictation.update(active = active, keptRecordings = kept)
+        fun frame() = dictation.update(phase = phase, keptRecordings = kept)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -309,24 +315,41 @@ class ThreadBusinessHapticsTest {
     }
 
     @Test
-    fun aSessionEndingWithoutAKeptStopOrAlreadyRunningPlaysNoStopBuzz() {
-        // A session cancelled or failed after its start: no stop buzz.
-        val failed = RecordingRaftHaptics()
-        val ended = ThreadVoiceDictationHaptics(failed)
-        ended.update(active = true, keptRecordings = 0)
-        ended.update(active = true, keptRecordings = 0)
-        ended.update(active = false, keptRecordings = 0)
-        assertEquals(listOf("threshold"), failed.played)
+    fun theStartBuzzWaitsForListeningAndASessionEndingUnkeptPlaysNoStopBuzz() {
+        val connecting = VoiceDictationV2Phase.Connecting
+        val listening = VoiceDictationV2Phase.Listening
+        val idle = VoiceDictationV2Phase.Idle
+
+        // A session that fails while still connecting (the mic never came up): no start buzz at all.
+        val neverLive = RecordingRaftHaptics()
+        val failedEarly = ThreadVoiceDictationHaptics(neverLive)
+        failedEarly.update(phase = connecting, keptRecordings = 0)
+        failedEarly.update(phase = connecting, keptRecordings = 0)
+        failedEarly.update(phase = idle, keptRecordings = 0)
+        assertEquals(emptyList(), neverLive.played)
+
+        // A session that went live, then was cancelled or failed: the start, but no stop buzz.
+        // Dropping back to Connecting mid-session (a reconnect) does not start it again.
+        val wentLive = RecordingRaftHaptics()
+        val ended = ThreadVoiceDictationHaptics(wentLive)
+        ended.update(phase = connecting, keptRecordings = 0)
+        assertEquals(emptyList(), wentLive.played)
+        ended.update(phase = listening, keptRecordings = 0)
+        ended.update(phase = connecting, keptRecordings = 0)
+        ended.update(phase = listening, keptRecordings = 0)
+        ended.update(phase = idle, keptRecordings = 0)
+        assertEquals(listOf("threshold"), wentLive.played)
 
         // A session already running when the control appeared started elsewhere: silent at both ends.
         val elsewhere = RecordingRaftHaptics()
         val running = ThreadVoiceDictationHaptics(elsewhere, initialKeptRecordings = 2, initialActive = true)
-        running.update(active = true, keptRecordings = 2)
-        running.update(active = false, keptRecordings = 3)
+        running.update(phase = listening, keptRecordings = 2)
+        running.update(phase = idle, keptRecordings = 3)
         assertEquals(emptyList(), elsewhere.played)
         // Its next session is this control's: both ends play.
-        running.update(active = true, keptRecordings = 3)
-        running.update(active = false, keptRecordings = 4)
+        running.update(phase = connecting, keptRecordings = 3)
+        running.update(phase = listening, keptRecordings = 3)
+        running.update(phase = idle, keptRecordings = 4)
         assertEquals(listOf("threshold", "threshold"), elsewhere.played)
     }
 
@@ -344,5 +367,9 @@ class ThreadBusinessHapticsTest {
         // A dropped connection is not a refusal: the app falls back by itself.
         hold.errorShown(VoiceDictationV2Error.ConnectionLost())
         assertEquals(listOf("result(false)"), haptics.played)
+        // The mic unavailable or failing to capture fails the start too.
+        hold.errorShown(VoiceDictationV2Error.DeviceUnavailable)
+        hold.errorShown(VoiceDictationV2Error.AudioCaptureFailed("hal_busy"))
+        assertEquals(listOf("result(false)", "result(false)", "result(false)"), haptics.played)
     }
 }

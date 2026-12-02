@@ -1046,8 +1046,9 @@ internal fun ThreadVoiceDictationButton(
     val currentOnSessionModeSettled by rememberUpdatedState(onSessionModeSettled)
     var liveGestureMode by remember { mutableStateOf(VoiceDictationGestureMode.Idle) }
     // Dictation haptics (Artea 12-02, Kirby 12-02, #proj-mobile #467, foundations/haptics): threshold
-    // on the press-down frame (recording starts, the waveform shows), and again on the frame recording
-    // stops when the controller keeps it; a refused start (mic permission, quota) buzzes result(false).
+    // on the frame the mic is confirmed live (Listening, the waveform shows), and again on the frame
+    // recording stops when the controller keeps it; a failed start (mic permission, mic unavailable or
+    // failing, quota) buzzes result(false).
     val haptics = rememberRaftHaptics()
     val dictationHaptics =
         remember(haptics) {
@@ -1092,7 +1093,7 @@ internal fun ThreadVoiceDictationButton(
     }
     // On the frame the UI settles: the waveform appearing or stopping, or the error banner.
     SideEffect {
-        dictationHaptics.update(active = isActive, keptRecordings = state.keptRecordings)
+        dictationHaptics.update(phase = state.phase, keptRecordings = state.keptRecordings)
         dictationHaptics.errorShown(state.error)
     }
     DisposableEffect(gesture) {

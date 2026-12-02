@@ -4,6 +4,7 @@ import build.raft.app.data.ActionCardExecuteOutcome
 import build.raft.app.data.DataResult
 import build.raft.app.data.SharedTasksEvent
 import build.raft.app.data.VoiceDictationV2Error
+import build.raft.app.data.VoiceDictationV2Phase
 import build.raft.app.data.isAssignFailure
 import build.raft.app.data.isAuthSessionErrorCode
 import build.raft.app.data.isStatusFailure
@@ -24,11 +25,13 @@ import kotlinx.coroutines.withContext
 //   status, other menu items, and someone else's change arriving in realtime stay silent;
 // - an Action Card the person decided (confirm, approve, answer): result(true) when the server
 //   confirms and the card turns submitted ([actionCardSettledHaptic]);
-// - dictation (hold or tap-locked): threshold on the press-down frame, as recording starts and the
-//   waveform shows; threshold again on the frame recording stops, when the controller keeps it
-//   ([ThreadVoiceDictationHaptics]);
-// - a failure that comes back after the finger left (a refused send, permission denied, a quota
-//   or limit, a reverted reaction or task check): result(false). An error shown at once beside the
+// - dictation (hold or tap-locked): threshold on the frame the mic is confirmed live (the session
+//   reaches Listening and the waveform shows, a few tens of ms after press-down), never while it is
+//   still connecting; threshold again on the frame recording stops, when the controller keeps it,
+//   including a stop the server makes (max duration) ([ThreadVoiceDictationHaptics]);
+// - a failure that comes back after the finger left (a refused send, mic permission denied, the mic
+//   unavailable or failing to capture, a quota or limit, a reverted reaction or task check):
+//   result(false). An error shown at once beside the
 //   control, form validation, and network trouble the app retries by itself stay silent.
 //
 // RaftHaptics itself honours the system's touch-feedback switch on both platforms. Levels and
@@ -105,9 +108,18 @@ private val ThreadSendRefusalReasons =
 internal fun threadSendFailureBuzzes(errorCode: String?): Boolean =
     threadUserFacingErrorCodeReason(errorCode) in ThreadSendRefusalReasons
 
-/** A dictation error that is a refusal (mic permission denied, the permit refused: quota, plan, access). */
+/**
+ * A dictation error that fails the person's start: mic permission denied, the mic unavailable or its
+ * capture failing, or the permit refused (quota, plan, access). All arrive after the press-down.
+ */
 internal fun voiceDictationErrorBuzzes(error: VoiceDictationV2Error?): Boolean =
-    error is VoiceDictationV2Error.PermissionDenied || error is VoiceDictationV2Error.PermitRefused
+    when (error) {
+        VoiceDictationV2Error.PermissionDenied,
+        VoiceDictationV2Error.DeviceUnavailable,
+        is VoiceDictationV2Error.AudioCaptureFailed,
+        is VoiceDictationV2Error.PermitRefused -> true
+        else -> false
+    }
 
 /**
  * A task write's event: a tick when the person's own change made a task Done (from the status menu
@@ -146,12 +158,17 @@ internal object ThreadTaskHaptics {
  * Dictation's two buzzes (Artea 12-02; foundations/haptics: both `threshold`; Kirby 12-02 on timing).
  * Exactly one start and one stop per recording; settling into a hold or a tap lock plays nothing:
  *
- * - start: on the press-down frame, when the session goes active. Both modes start recording and
- *   buffering on press-down, and the waveform appears on that same frame: the buzz means "recording
- *   started";
+ * - start: on the frame the mic is confirmed live, when the session first reaches
+ *   [VoiceDictationV2Phase.Listening] and the waveform shows (both modes record from press-down; the
+ *   mic comes up a few tens of ms later). [VoiceDictationV2Phase.Connecting] plays nothing: a start
+ *   that fails there (permission denied, mic unavailable, capture failed) gets only the failure
+ *   buzz, from [errorShown]. A failure after Listening (a refused permit) follows the start with
+ *   result(false): it started, then failed. Dropping back to Connecting and coming back mid-session
+ *   does not start again;
  * - stop: on the frame recording stops, when the controller keeps it ([VoiceDictationV2State.keptRecordings]
- *   goes up): releasing a hold, or the second tap that stops a locked session. A short no-text
- *   recording the controller discards (< 0.5 s, slock#17797) plays no stop buzz and shows no error.
+ *   goes up): releasing a hold, the second tap that stops a locked session, or the server stopping it
+ *   (max duration), so the person knows recording stopped. A short no-text recording the controller
+ *   discards (< 0.5 s, slock#17797) plays no stop buzz and shows no error.
  */
 internal class ThreadVoiceDictationHaptics(
     private val haptics: RaftHaptics,
@@ -163,28 +180,32 @@ internal class ThreadVoiceDictationHaptics(
     initialActive: Boolean = false,
 ) {
     private var wasActive = initialActive
+    /** This session's start buzz is still owed: it plays when the mic is confirmed live. */
+    private var startPending = false
     private var startPlayed = false
     private var keptRecordings = initialKeptRecordings
     private var lastError: VoiceDictationV2Error? = initialError
 
-    /**
-     * Each frame's controller state. [active]: a session is connecting or listening (the waveform
-     * shows); [keptRecordings]: the controller's count of stops it kept.
-     */
-    fun update(active: Boolean, keptRecordings: Int) {
+    /** Each frame's controller state: its [phase], and [keptRecordings], its count of stops it kept. */
+    fun update(phase: VoiceDictationV2Phase, keptRecordings: Int) {
         if (keptRecordings != this.keptRecordings) {
             val kept = keptRecordings > this.keptRecordings
             this.keptRecordings = keptRecordings
             if (kept && startPlayed) haptics.threshold()
             startPlayed = false
         }
-        if (!active) {
+        if (phase != VoiceDictationV2Phase.Connecting && phase != VoiceDictationV2Phase.Listening) {
             wasActive = false
+            startPending = false
             startPlayed = false
             return
         }
         if (!wasActive) {
             wasActive = true
+            startPending = true
+        }
+        if (startPending && phase == VoiceDictationV2Phase.Listening) {
+            startPending = false
             startPlayed = true
             haptics.threshold()
         }
