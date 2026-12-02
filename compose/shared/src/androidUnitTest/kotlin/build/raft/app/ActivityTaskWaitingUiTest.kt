@@ -45,6 +45,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * Robolectric UI tests for `task_waiting_on_you_v0` (botiverse/slock #16759) on
@@ -192,6 +193,8 @@ class ActivityTaskWaitingUiTest {
         }
 
     @Test
+    // Text has its real widths only with native graphics; the word's room is measured from them.
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun phoneRowWithALongPlaceFoldsWaitingToPixel() =
         runRobolectricComposeUiTest {
             // raft-ui 0.109.5 / slock #17783: at 390dp the words would leave "#launch-week-design-review
