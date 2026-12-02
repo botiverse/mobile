@@ -1,20 +1,19 @@
 package build.raft.app.thread
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -39,8 +38,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -52,7 +49,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import build.raft.app.RaftAppStroke
 import build.raft.app.RaftWorkingFaces
 import build.raft.app.data.AgentFailedTurnRetryResult
 import build.raft.app.data.AgentFailedTurnStrings
@@ -92,16 +88,21 @@ import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
+import build.raft.designsystem.components.RaftCodeBlock
 import build.raft.designsystem.components.RaftDialog
 import build.raft.designsystem.components.RaftDialogSize
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
 import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftSheet
+import build.raft.designsystem.components.RaftSheetSurface
+import build.raft.designsystem.components.RaftTextLink
+import build.raft.designsystem.components.RaftTextLinkVariant
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
+import build.raft.designsystem.tokens.RaftRadius
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -594,13 +595,13 @@ internal fun ThreadFailedTurnLine(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
+                    RaftText(
                         text = "·",
                         style = RaftTheme.typography.footnote,
                         color = RaftTheme.colors.foregroundMuted,
                         maxLines = 1,
                     )
-                    Text(
+                    RaftText(
                         text = workingSentence,
                         style = RaftTheme.typography.footnote,
                         color = RaftTheme.colors.foregroundMuted,
@@ -712,8 +713,6 @@ private fun SingleFailedTurnSegment(
     onAction: (FailedTurnActionKind) -> Unit,
     onViewLogs: () -> Unit,
 ) {
-    val colors = RaftTheme.colors
-    val typography = RaftTheme.typography
     Row(
         modifier = Modifier.testTag("agent-failed-turn-single"),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -736,10 +735,10 @@ private fun SingleFailedTurnSegment(
                 formatted = row.formatted,
                 modifier =
                     Modifier
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(FailedTurnInlineShape)
                         .raftClickable(
                             onClick = onOpenDetail,
-                            shape = RoundedCornerShape(4.dp),
+                            shape = FailedTurnInlineShape,
                             role = Role.Button,
                             tier = RaftHoverTier.None,
                         )
@@ -750,9 +749,6 @@ private fun SingleFailedTurnSegment(
                 viewLogsLabel = viewLogsLabel,
                 onAction = onAction,
                 onViewLogs = onViewLogs,
-                mutedColor = colors.foregroundMuted,
-                strongColor = colors.foreground,
-                textStyle = typography.footnote,
             )
         }
     }
@@ -778,10 +774,10 @@ private fun MultipleFailedTurnsTrigger(
     Row(
         modifier =
             Modifier
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(RaftRadius.Chip))
                 .raftClickable(
                     onClick = onOpenList,
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(RaftRadius.Chip),
                     role = Role.Button,
                     tier = RaftHoverTier.None,
                 )
@@ -790,7 +786,7 @@ private fun MultipleFailedTurnsTrigger(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RaftWorkingFaces(faceItems, still = true)
-        Text(
+        RaftText(
             text = failedTurns.multipleTriggerLabel,
             style = RaftTheme.typography.footnote.copy(fontWeight = FontWeight.SemiBold),
             color = RaftTheme.colors.foreground,
@@ -822,56 +818,46 @@ private fun FailedTurnSentenceText(
                 }
             }
         }
-    Text(
+    RaftText(
         text = text,
         style = RaftTheme.typography.footnote,
         modifier = modifier,
     )
 }
 
+/** The sentence's tap target: raft-ui's sticker radius, the inline marks' corner. */
+private val FailedTurnInlineShape = RoundedCornerShape(RaftRadius.Sticker)
+
+/**
+ * The fix and View logs after the sentence: raft-ui strong TextLinks in the sentence's footnote
+ * (web `AgentFailedTurnLine.tsx` `<TextLink variant="strong">`), split by a muted `·`.
+ */
 @Composable
 private fun FailedTurnInlineActionLinks(
     row: ThreadFailedTurnRow,
     viewLogsLabel: String,
     onAction: (FailedTurnActionKind) -> Unit,
     onViewLogs: () -> Unit,
-    mutedColor: androidx.compose.ui.graphics.Color,
-    strongColor: androidx.compose.ui.graphics.Color,
-    textStyle: androidx.compose.ui.text.TextStyle,
 ) {
     val action = row.formatted.action ?: return
     val actionLabel = row.formatted.actionLabel ?: return
     val enabled = action != FailedTurnActionKind.Retry || !row.retrying
     val actionSemantics = row.formatted.retryAriaLabel ?: actionLabel
+    val textStyle = RaftTheme.typography.footnote
     Row(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
+        RaftTextLink(
             text = actionLabel,
-            style = textStyle.copy(fontWeight = FontWeight.SemiBold),
-            color = if (enabled) strongColor else mutedColor,
+            onClick = { onAction(action) },
+            variant = RaftTextLinkVariant.Strong,
+            style = textStyle,
+            enabled = enabled,
             maxLines = 1,
             modifier =
                 Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .raftClickable(
-                        enabled = enabled,
-                        onClick = { onAction(action) },
-                        shape = RoundedCornerShape(4.dp),
-                        role = Role.Button,
-                        tier = RaftHoverTier.None,
-                    )
-                    .semantics {
-                        contentDescription = actionSemantics
-                        role = Role.Button
-                        if (enabled) {
-                            onClick {
-                                onAction(action)
-                                true
-                            }
-                        }
-                    }
+                    .semantics { contentDescription = actionSemantics }
                     .testTag(
                         if (action == FailedTurnActionKind.Retry) {
                             "failed-turn-retry-${row.agentId}"
@@ -881,27 +867,19 @@ private fun FailedTurnInlineActionLinks(
                     ),
         )
         if (row.formatted.showViewLogs) {
-            Text(
+            RaftText(
                 text = "·",
                 style = textStyle,
-                color = mutedColor,
+                color = RaftTheme.colors.foregroundMuted,
                 maxLines = 1,
             )
-            Text(
+            RaftTextLink(
                 text = viewLogsLabel,
-                style = textStyle.copy(fontWeight = FontWeight.SemiBold),
-                color = strongColor,
+                onClick = onViewLogs,
+                variant = RaftTextLinkVariant.Strong,
+                style = textStyle,
                 maxLines = 1,
-                modifier =
-                    Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .raftClickable(
-                            onClick = onViewLogs,
-                            shape = RoundedCornerShape(4.dp),
-                            role = Role.Button,
-                            tier = RaftHoverTier.None,
-                        )
-                        .testTag("failed-turn-view-logs-${row.agentId}"),
+                modifier = Modifier.testTag("failed-turn-view-logs-${row.agentId}"),
             )
         }
     }
@@ -914,16 +892,9 @@ private fun ThreadFailedTurnListSheet(
     onSelectRow: (ThreadFailedTurnRow) -> Unit,
     onAction: (ThreadFailedTurnRow, FailedTurnActionKind) -> Unit,
     onViewLogs: (ThreadFailedTurnRow) -> Unit,
+    frame: FailedTurnSheetFrame = failedTurnSheetWindow(onDismiss),
 ) {
-    val colors = RaftTheme.colors
-    val typography = RaftTheme.typography
-    RaftSheet(
-        onDismissRequest = onDismiss,
-        title = failedTurns.popoverTitle,
-        showClose = true,
-        closeLabel = stringResource(Res.string.common_close),
-        modifier = Modifier.testTag("agent-failed-turn-sheet"),
-    ) {
+    frame(failedTurns.popoverTitle, "agent-failed-turn-sheet", null, null) {
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -933,10 +904,10 @@ private fun ThreadFailedTurnListSheet(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(RaftRadius.Container))
                             .raftClickable(
                                 onClick = { onSelectRow(row) },
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(RaftRadius.Container),
                                 role = Role.Button,
                                 tier = RaftHoverTier.Subtle,
                             )
@@ -961,9 +932,6 @@ private fun ThreadFailedTurnListSheet(
                             viewLogsLabel = failedTurns.viewLogsLabel,
                             onAction = { action -> onAction(row, action) },
                             onViewLogs = { onViewLogs(row) },
-                            mutedColor = colors.foregroundMuted,
-                            strongColor = colors.foreground,
-                            textStyle = typography.footnote,
                         )
                     }
                 }
@@ -979,6 +947,7 @@ private fun ThreadFailedTurnDetailSheet(
     onDismiss: () -> Unit,
     onAction: (FailedTurnActionKind) -> Unit,
     onViewLogs: () -> Unit,
+    frame: FailedTurnSheetFrame = failedTurnSheetWindow(onDismiss),
 ) {
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -993,13 +962,9 @@ private fun ThreadFailedTurnDetailSheet(
     val primaryAction = row.formatted.action
     val primaryActionLabel = row.formatted.actionLabel
 
-    RaftSheet(
-        onDismissRequest = onDismiss,
-        title = failedTurns.popoverTitle,
-        showClose = true,
-        closeLabel = stringResource(Res.string.common_close),
-        modifier = Modifier.testTag("agent-failed-turn-detail-sheet"),
-        rowActions =
+    frame(
+        failedTurns.popoverTitle,
+        "agent-failed-turn-detail-sheet",
             if (primaryAction != null && primaryActionLabel != null) {
                 {
                     RaftButton(
@@ -1023,7 +988,6 @@ private fun ThreadFailedTurnDetailSheet(
             } else {
                 null
             },
-        actions =
             if (primaryAction == null || primaryActionLabel == null) {
                 {
                     RaftButton(
@@ -1084,29 +1048,20 @@ private fun ThreadFailedTurnDetailSheet(
                         style = typography.footnote.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.foregroundMuted,
                     )
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(colors.layerCode)
-                                .border(RaftAppStroke.Thin, colors.lineSeam, RoundedCornerShape(8.dp))
-                                .padding(12.dp)
-                                .testTag("failed-turn-detail-raw"),
-                    ) {
-                        if (loadingDetail) {
-                            RaftText(
-                                text = failedTurns.detailLoadingLabel,
-                                style = typography.footnote,
-                                color = colors.foregroundMuted,
-                            )
-                        } else if (rawDetail != null && rawDetail.isNotEmpty()) {
-                            RaftText(
-                                text = rawDetail,
-                                style = typography.monoMeta,
-                                color = colors.foreground,
-                            )
-                        }
+                    if (loadingDetail) {
+                        RaftText(
+                            text = failedTurns.detailLoadingLabel,
+                            style = typography.footnote,
+                            color = colors.foregroundMuted,
+                            modifier = Modifier.testTag("failed-turn-detail-raw"),
+                        )
+                    } else if (rawDetail != null && rawDetail.isNotEmpty()) {
+                        // raft-ui CopyableCode's block (Space Mono on layer-code, hairline edge); the copy
+                        // is the sheet's Copy details.
+                        RaftCodeBlock(
+                            text = rawDetail,
+                            modifier = Modifier.testTag("failed-turn-detail-raw"),
+                        )
                     }
                 }
             }
@@ -1122,6 +1077,80 @@ private fun ThreadFailedTurnDetailSheet(
             }
         }
     }
+}
+
+/** Draws a failed-turn sheet: its title, test tag, row or stacked actions, and body. */
+private typealias FailedTurnSheetFrame =
+    @Composable (
+        title: String,
+        tag: String,
+        rowActions: (@Composable RowScope.() -> Unit)?,
+        actions: (@Composable ColumnScope.() -> Unit)?,
+        content: @Composable ColumnScope.() -> Unit,
+    ) -> Unit
+
+/** The sheet as people see it: [RaftSheet] (raft-ui Drawer with its title, body and actions) over the scrim. */
+@Composable
+private fun failedTurnSheetWindow(onDismiss: () -> Unit): FailedTurnSheetFrame {
+    val closeLabel = stringResource(Res.string.common_close)
+    return { title, tag, rowActions, actions, content ->
+        RaftSheet(
+            onDismissRequest = onDismiss,
+            title = title,
+            showClose = true,
+            closeLabel = closeLabel,
+            modifier = Modifier.testTag(tag),
+            rowActions = rowActions,
+            actions = actions,
+            content = content,
+        )
+    }
+}
+
+/** The sheet's surface in place, with no window (screenshot fixtures). */
+@Composable
+private fun failedTurnSheetSurface(): FailedTurnSheetFrame {
+    val closeLabel = stringResource(Res.string.common_close)
+    return { title, tag, rowActions, actions, content ->
+        RaftSheetSurface(
+            title = title,
+            modifier = Modifier.testTag(tag),
+            onClose = {},
+            closeLabel = closeLabel,
+            rowActions = rowActions,
+            actions = actions,
+            content = content,
+        )
+    }
+}
+
+/** [ThreadFailedTurnDetailSheet]'s surface for screenshot fixtures. */
+@Composable
+internal fun ThreadFailedTurnDetailSheetSurfaceForFixture(
+    failedTurns: ThreadFailedTurnsUi,
+    row: ThreadFailedTurnRow,
+) {
+    ThreadFailedTurnDetailSheet(
+        failedTurns = failedTurns,
+        row = row,
+        onDismiss = {},
+        onAction = {},
+        onViewLogs = {},
+        frame = failedTurnSheetSurface(),
+    )
+}
+
+/** [ThreadFailedTurnListSheet]'s surface for screenshot fixtures. */
+@Composable
+internal fun ThreadFailedTurnListSheetSurfaceForFixture(failedTurns: ThreadFailedTurnsUi) {
+    ThreadFailedTurnListSheet(
+        failedTurns = failedTurns,
+        onDismiss = {},
+        onSelectRow = {},
+        onAction = { _, _ -> },
+        onViewLogs = {},
+        frame = failedTurnSheetSurface(),
+    )
 }
 
 @Composable
