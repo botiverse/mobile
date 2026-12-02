@@ -534,7 +534,7 @@ class SharedTasksQueryStore(
         // Patch the rows the lanes list (never with an older revision, never losing a known source sender).
         var tasks = current.tasks
         current.tasks.forEach { (id, row) ->
-            val fresh = byId[id]?.withKnownSourceSender(row) ?: return@forEach
+            val fresh = byId[id]?.withKnownSourceSender(row)?.withKnownConversationUnread(row) ?: return@forEach
             val older = fresh.revision != null && row.revision != null && fresh.revision < row.revision
             if (fresh != row && !older) tasks = tasks + (id to fresh)
         }
@@ -1068,6 +1068,17 @@ private fun mergeOrderedRows(a: List<TaskSummary>, b: List<TaskSummary>, compare
 @RaftCoreInternalApi fun TaskSummary.withKnownSourceSender(read: TaskSummary): TaskSummary =
     if (!sourceSenderReported && read.sourceSenderReported && sourceMessageId == read.sourceMessageId) {
         copy(sourceSenderType = read.sourceSenderType, sourceSenderId = read.sourceSenderId, sourceSenderReported = true)
+    } else {
+        this
+    }
+
+/**
+ * A live copy without the reader's conversation unread (a socket frame, slock #17919 sends it on
+ * board pages only) keeps the one a page read.
+ */
+@RaftCoreInternalApi fun TaskSummary.withKnownConversationUnread(read: TaskSummary): TaskSummary =
+    if (!conversationUnreadReported && read.conversationUnreadReported) {
+        copy(conversationUnreadCount = read.conversationUnreadCount, conversationUnreadReported = true)
     } else {
         this
     }

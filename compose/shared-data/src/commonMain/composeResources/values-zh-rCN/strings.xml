@@ -2537,6 +2537,9 @@
     <string name="tasks_source_list_open_no_number">打开任务：%1$s</string>
     <string name="tasks_source_list_reply_count_one">任务里有 1 条讨论</string>
     <string name="tasks_source_list_reply_count_many">任务里有 %1$d 条讨论</string>
+    <string name="tasks_source_list_reply_count_unread_one">任务里有 1 条讨论，有你关注的新消息</string>
+    <string name="tasks_source_list_reply_count_unread_many">任务里有 %1$d 条讨论，有你关注的新消息</string>
+    <string name="tasks_reply_unread_only">你关注的任务里有新消息</string>
     <string name="tasks_source_list_done_fold">%1$d 个已完成</string>
     <string name="task_conversation_follow">关注任务</string>
     <string name="task_conversation_unfollow">取消关注任务</string>

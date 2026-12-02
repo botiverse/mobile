@@ -18,6 +18,7 @@ import build.raft.app.model.Message
 import build.raft.app.model.MessageNew
 import build.raft.app.model.MessageType
 import build.raft.app.model.MessageUpdated
+import build.raft.app.model.PerReceiverReadStateChanged
 import build.raft.app.model.ProductFeedbackUnreadUpdated
 import build.raft.app.model.RealtimeEvent
 import build.raft.app.model.RealtimeRefreshRequired
@@ -1055,6 +1056,13 @@ private class RealtimeGuardedSinkRegistration(
             }
             is TaskCreated -> tasks.forEach { task -> patch(task) }
             is TaskUpdated -> patch(task, notifyUpdated = true)
+            is PerReceiverReadStateChanged -> {
+                // The reader's read cursor moved (here or on another device): a task conversation
+                // now read to its end loses the board's unread pixel (slock #17919).
+                scopes
+                    .filter { scope -> scope.unreadCount == 0 && !scope.markedUnread }
+                    .forEach { scope -> store.markTaskConversationRead(serverId, scope.scopeId) }
+            }
             is TaskDeleted -> {
                 if (!store.removeTaskForCurrentOwner(serverId, taskId)) {
                     sinks?.log?.invoke(

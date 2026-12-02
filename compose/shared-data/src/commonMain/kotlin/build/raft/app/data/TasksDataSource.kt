@@ -1747,6 +1747,12 @@ private fun HomeNetworkResponse.tasksServerErrorTextOrNull(): String? =
     val isLegacy: Boolean? = null,
     // Per reader (slock `routes/tasks.ts` `withConversationFollowed`): sent on v2 tasks only.
     val conversationFollowed: Boolean? = null,
+    // Per reader, board pages only (slock #17919 `routes/tasksBoardUnread.ts` `withBoardUnread`;
+    // shared `TaskInfo.conversationUnreadCount`): `GET /api/tasks/server` with `limit` set adds it to
+    // a row whose conversation the reader actively follows: Activity's unread there (others' chat
+    // messages after the read cursor, never lifecycle lines), 0 = read. Absent: not followed, no
+    // conversation yet, or an older server.
+    val conversationUnreadCount: Int? = null,
 )
 
 /**
@@ -1786,6 +1792,11 @@ private fun HomeNetworkResponse.tasksServerErrorTextOrNull(): String? =
 
 @RaftCoreInternalApi fun TaskWireDto.toTaskSummary(
     diagnostics: (String) -> Unit = strictProjectionDiagnosticsLogger,
+    /**
+     * The row comes from a board page (`GET /api/tasks/server` with `limit`), where a missing
+     * `conversationUnreadCount` means "not followed" rather than "not sent".
+     */
+    boardPage: Boolean = false,
 ): TaskSummary? {
     val displayTitle = title?.trim().orEmpty().ifBlank { taskNumber?.let { "#$it" }.orEmpty() }
     val conversationChannelIdAbsent = conversationChannelId == TaskConversationChannelIdAbsent
@@ -1838,6 +1849,8 @@ private fun HomeNetworkResponse.tasksServerErrorTextOrNull(): String? =
         sourceSenderId = sourceSenderId?.takeIf { sourceSenderType != TaskSourceMessageIdAbsent && it.isNotBlank() },
         sourceSenderReported = sourceSenderType != TaskSourceMessageIdAbsent,
         completedAt = completedAt?.trim()?.takeIf { it.isNotBlank() },
+        conversationUnreadCount = conversationUnreadCount?.coerceAtLeast(0),
+        conversationUnreadReported = boardPage,
     )
 }
 

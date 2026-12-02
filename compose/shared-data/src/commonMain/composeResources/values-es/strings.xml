@@ -2536,6 +2536,9 @@
     <string name="tasks_source_list_open_no_number">Abrir tarea: %1$s</string>
     <string name="tasks_source_list_reply_count_one">1 mensaje en esta tarea</string>
     <string name="tasks_source_list_reply_count_many">%1$d mensajes en esta tarea</string>
+    <string name="tasks_source_list_reply_count_unread_one">1 mensaje en esta tarea, con novedades que sigues</string>
+    <string name="tasks_source_list_reply_count_unread_many">%1$d mensajes en esta tarea, con novedades que sigues</string>
+    <string name="tasks_reply_unread_only">Mensajes nuevos en esta tarea que sigues</string>
     <string name="tasks_source_list_done_fold">%1$d completadas</string>
     <string name="task_conversation_follow">Seguir tarea</string>
     <string name="task_conversation_unfollow">Dejar de seguir tarea</string>
