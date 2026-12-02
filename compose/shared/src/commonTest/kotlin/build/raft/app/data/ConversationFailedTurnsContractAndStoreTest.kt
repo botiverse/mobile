@@ -1,0 +1,401 @@
+package build.raft.app.data
+
+import build.raft.app.data.realtime.GeneratedRealtimeContract
+import build.raft.app.data.realtime.RealtimeEventMapper
+import build.raft.app.data.realtime.RealtimeSocketEvents
+import build.raft.app.model.AgentFailedTurnAuthKind
+import build.raft.app.model.AgentFailedTurnFailureClass
+import build.raft.app.model.AgentFailedTurnNotice
+import build.raft.app.model.AgentTurnFailedCleared
+import build.raft.app.model.AgentTurnFailedUpdated
+import build.raft.app.model.ChannelId
+import build.raft.app.model.MemberId
+import build.raft.app.model.MessageId
+import build.raft.app.model.ServerId
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class ConversationFailedTurnsContractAndStoreTest {
+    private val mapper = RealtimeEventMapper()
+    private val server = "srv-1"
+
+    private fun noticeFixture(
+        turnId: String = "turn-1",
+        agentId: String = "agent-niko",
+        serverId: String = server,
+        channelId: String = "ch-1",
+        parentMessageId: String? = null,
+        failureClass: AgentFailedTurnFailureClass = AgentFailedTurnFailureClass.ProviderServerError,
+        resetsAt: String? = null,
+        partialOutput: Boolean = false,
+        canRetry: Boolean = true,
+        canManage: Boolean = false,
+        managerDisplayName: String? = null,
+        providerName: String? = "Claude",
+        runtimeName: String? = "Claude Code",
+        authKind: AgentFailedTurnAuthKind? = null,
+        createdAt: String = "2026-12-02T10:00:00.000Z",
+    ) = AgentFailedTurnNotice(
+        turnId = turnId,
+        agentId = MemberId(agentId),
+        serverId = ServerId(serverId),
+        channelId = ChannelId(channelId),
+        parentMessageId = parentMessageId?.let(::MessageId),
+        failureClass = failureClass,
+        resetsAt = resetsAt,
+        partialOutput = partialOutput,
+        canRetry = canRetry,
+        canManage = canManage,
+        managerDisplayName = managerDisplayName,
+        providerName = providerName,
+        runtimeName = runtimeName,
+        authKind = authKind,
+        createdAt = createdAt,
+    )
+
+    @Test
+    fun socketContractAndFeatureFlagRegistration() {
+        assertEquals("agent:turn_failed", RealtimeSocketEvents.AgentTurnFailed)
+        assertEquals("agent:turn_failed", GeneratedRealtimeContract.SocketEvent.AgentTurnFailed)
+        assertTrue(RealtimeSocketEvents.AgentTurnFailed in RealtimeSocketEvents.ServerWireEvents)
+
+        assertEquals("agent:turn_failed_cleared", RealtimeSocketEvents.AgentTurnFailedCleared)
+        assertEquals("agent:turn_failed_cleared", GeneratedRealtimeContract.SocketEvent.AgentTurnFailedCleared)
+        assertTrue(RealtimeSocketEvents.AgentTurnFailedCleared in RealtimeSocketEvents.ServerWireEvents)
+
+        assertEquals("failed_turn_notice", FAILED_TURN_NOTICE_FEATURE_FLAG_KEY)
+        assertTrue(FAILED_TURN_NOTICE_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertFalse(FAILED_TURN_NOTICE_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_CLIENT_DEFAULT_ON_KEYS)
+        assertFalse(FAILED_TURN_NOTICE_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
+    }
+
+    @Test
+    fun realtimeMapperParsesTurnFailedAndClearedPayloadsStrictly() {
+        val failed =
+            assertIs<AgentTurnFailedUpdated>(
+                mapper.map(
+                    RealtimeSocketEvents.AgentTurnFailed,
+                    """
+                    {
+                      "turnId": "turn-1",
+                      "agentId": "agent-niko",
+                      "serverId": "srv-1",
+                      "channelId": "ch-1",
+                      "parentMessageId": "msg-root",
+                      "failureClass": "AuthError",
+                      "resetsAt": null,
+                      "partialOutput": true,
+                      "canRetry": false,
+                      "canManage": true,
+                      "managerDisplayName": null,
+                      "providerName": "Claude",
+                      "runtimeName": "Claude Code",
+                      "authKind": "api_key",
+                      "rawDetail": "must_be_ignored_on_wire",
+                      "createdAt": "2026-12-02T10:00:00.000Z"
+                    }
+                    """.trimIndent(),
+                ),
+            )
+        assertEquals("turn-1", failed.notice.turnId)
+        assertEquals("agent-niko", failed.notice.agentId.value)
+        assertEquals("srv-1", failed.notice.serverId.value)
+        assertEquals("ch-1", failed.notice.channelId.value)
+        assertEquals("msg-root", failed.notice.parentMessageId?.value)
+        assertEquals(AgentFailedTurnFailureClass.AuthError, failed.notice.failureClass)
+        assertTrue(failed.notice.partialOutput)
+        assertFalse(failed.notice.canRetry)
+        assertTrue(failed.notice.canManage)
+        assertEquals(AgentFailedTurnAuthKind.ApiKey, failed.notice.authKind)
+
+        val outsider =
+            assertIs<AgentTurnFailedUpdated>(
+                mapper.map(
+                    RealtimeSocketEvents.AgentTurnFailed,
+                    """
+                    {
+                      "turnId": "turn-2",
+                      "agentId": "agent-niko",
+                      "serverId": "srv-1",
+                      "channelId": "ch-1",
+                      "parentMessageId": null,
+                      "failureClass": "manager_action_required",
+                      "resetsAt": null,
+                      "partialOutput": false,
+                      "canRetry": false,
+                      "canManage": false,
+                      "managerDisplayName": null,
+                      "providerName": null,
+                      "runtimeName": null,
+                      "createdAt": "2026-12-02T10:01:00.000Z"
+                    }
+                    """.trimIndent(),
+                ),
+            )
+        assertEquals(AgentFailedTurnFailureClass.ManagerActionRequired, outsider.notice.failureClass)
+        assertNull(outsider.notice.authKind)
+
+        val cleared =
+            assertIs<AgentTurnFailedCleared>(
+                mapper.map(
+                    RealtimeSocketEvents.AgentTurnFailedCleared,
+                    """
+                    {
+                      "agentId": "agent-niko",
+                      "turnId": "turn-1",
+                      "channelId": "ch-1",
+                      "parentMessageId": "msg-root",
+                      "reason": "retrying"
+                    }
+                    """.trimIndent(),
+                ),
+            )
+        assertEquals("agent-niko", cleared.agentId.value)
+        assertEquals("turn-1", cleared.turnId)
+        assertEquals("ch-1", cleared.channelId.value)
+        assertEquals("msg-root", cleared.parentMessageId?.value)
+        assertEquals("retrying", cleared.reason)
+    }
+
+    @Test
+    fun realtimeMapperRejectsUnknownClassOrMalformedPayloads() {
+        assertNull(
+            mapper.map(
+                RealtimeSocketEvents.AgentTurnFailed,
+                """
+                {
+                  "turnId": "turn-1",
+                  "agentId": "agent-niko",
+                  "serverId": "srv-1",
+                  "channelId": "ch-1",
+                  "failureClass": "UnknownFutureError",
+                  "partialOutput": false,
+                  "canRetry": true,
+                  "canManage": false,
+                  "createdAt": "2026-12-02T10:00:00.000Z"
+                }
+                """.trimIndent(),
+            ),
+        )
+        assertNull(
+            mapper.map(
+                RealtimeSocketEvents.AgentTurnFailed,
+                """{"turnId":"turn-1","agentId":"a1","serverId":"srv-1","channelId":"ch-1","failureClass":"RuntimeError","partialOutput":"false","canRetry":true,"canManage":false,"createdAt":"2026-12-02T10:00:00.000Z"}""",
+            ),
+        )
+        assertNull(
+            mapper.map(
+                RealtimeSocketEvents.AgentTurnFailedCleared,
+                """{"agentId":"a1","channelId":"ch-1","reason":"retrying"}""",
+            ),
+        )
+    }
+
+    @Test
+    fun parsesHttpListAndManagerDetailResponses() {
+        val list =
+            parseConversationFailedTurnsResponse(
+                """
+                {
+                  "failedTurns": [
+                    {
+                      "turnId": "t1",
+                      "agentId": "a1",
+                      "serverId": "srv-1",
+                      "channelId": "ch-1",
+                      "parentMessageId": null,
+                      "failureClass": "TimeoutError",
+                      "resetsAt": null,
+                      "partialOutput": false,
+                      "canRetry": true,
+                      "canManage": false,
+                      "managerDisplayName": null,
+                      "providerName": "OpenAI",
+                      "runtimeName": "Codex",
+                      "createdAt": "2026-12-02T10:00:00.000Z"
+                    },
+                    {"invalid": true}
+                  ]
+                }
+                """.trimIndent(),
+            )
+        assertEquals(1, list.size)
+        assertEquals("t1", list.single().turnId)
+
+        assertEquals(
+            "HTTP 503 upstream",
+            parseFailedTurnDetailResponse("""{"turnId":"t1","rawDetail":"  HTTP 503 upstream  "}"""),
+        )
+        assertNull(parseFailedTurnDetailResponse("""{"turnId":"t1","rawDetail":"   "}"""))
+        assertNull(parseFailedTurnDetailResponse("""{"turnId":"t1","rawDetail":null}"""))
+    }
+
+    @Test
+    fun flagOffPerformsZeroNetworkCallsAndIgnoresSocketPushes() = runTest {
+        var fetchCalls = 0
+        var detailCalls = 0
+        var retryCalls = 0
+        val store =
+            SharedConversationFailedTurnStore(
+                scope = backgroundScope,
+                fetchNotices = { _, _ ->
+                    fetchCalls++
+                    listOf(noticeFixture())
+                },
+                fetchDetail = { _, _, _ ->
+                    detailCalls++
+                    "detail"
+                },
+                dispatchRetry = { _, _ ->
+                    retryCalls++
+                    AgentFailedTurnRetryResult.Success
+                },
+                isEnabledForServer = { false },
+            )
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+        store.acquire(server, target)
+        runCurrent()
+        store.consume(server, AgentTurnFailedUpdated(noticeFixture()))
+        store.loadRawDetailIfManager(server, noticeFixture(canManage = true))
+        val retryResult = store.retry(server, noticeFixture())
+        runCurrent()
+
+        assertEquals(0, fetchCalls)
+        assertEquals(0, detailCalls)
+        assertEquals(0, retryCalls)
+        assertEquals(AgentFailedTurnRetryResult.Failed, retryResult)
+        assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty())
+    }
+
+    @Test
+    fun livePushDuringInFlightReadWinsOverStaleRestResponse() = runTest {
+        var clock = 1_000L
+        val pendingRead = CompletableDeferred<List<AgentFailedTurnNotice>>()
+        val store =
+            SharedConversationFailedTurnStore(
+                scope = backgroundScope,
+                fetchNotices = { _, _ -> pendingRead.await() },
+                fetchDetail = { _, _, _ -> null },
+                dispatchRetry = { _, _ -> AgentFailedTurnRetryResult.Success },
+                now = { clock },
+            )
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+        store.acquire(server, target)
+        runCurrent()
+
+        // While initial read is in flight, a live cleared push arrives for agent-niko.
+        clock = 1_500L
+        val staleNotice = noticeFixture(turnId = "turn-old", agentId = "agent-niko")
+        store.consume(server, AgentTurnFailedUpdated(staleNotice))
+        clock = 1_600L
+        store.consume(
+            server,
+            AgentTurnFailedCleared(
+                agentId = MemberId("agent-niko"),
+                turnId = "turn-old",
+                channelId = ChannelId("ch-1"),
+                parentMessageId = null,
+                reason = "agent_replied",
+            ),
+        )
+
+        // Now the older REST read finishes carrying turn-old + turn-other.
+        clock = 2_000L
+        val otherNotice = noticeFixture(turnId = "turn-other", agentId = "agent-kirby")
+        pendingRead.complete(listOf(staleNotice, otherNotice))
+        runCurrent()
+
+        val held = store.state.value.heldNoticesFor(server, target)
+        assertEquals(listOf("agent-kirby"), held.map { it.notice.agentId.value })
+    }
+
+    @Test
+    fun retryClearsOnSuccessRefreshesOnConflictAndKeepsNoticeOnOfflineOrRateLimit() = runTest {
+        var nextRetryResult: AgentFailedTurnRetryResult = AgentFailedTurnRetryResult.ComputerOffline
+        var refreshCount = 0
+        val store =
+            SharedConversationFailedTurnStore(
+                scope = backgroundScope,
+                fetchNotices = { _, _ ->
+                    refreshCount++
+                    emptyList()
+                },
+                fetchDetail = { _, _, _ -> null },
+                dispatchRetry = { _, _ -> nextRetryResult },
+            )
+        val target = FailedTurnConversationTarget(channelId = "ch-1")
+        val notice = noticeFixture(turnId = "turn-1")
+        store.acquire(server, target)
+        runCurrent()
+        assertEquals(1, refreshCount)
+
+        store.consume(server, AgentTurnFailedUpdated(notice))
+        assertEquals(1, store.state.value.heldNoticesFor(server, target).size)
+
+        // 503 offline keeps notice visible.
+        assertEquals(AgentFailedTurnRetryResult.ComputerOffline, store.retry(server, notice))
+        assertEquals(1, store.state.value.heldNoticesFor(server, target).size)
+        assertFalse("turn-1" in store.state.value.retryingTurnIds)
+
+        // 429 rate limited keeps notice visible.
+        nextRetryResult = AgentFailedTurnRetryResult.RateLimited
+        assertEquals(AgentFailedTurnRetryResult.RateLimited, store.retry(server, notice))
+        assertEquals(1, store.state.value.heldNoticesFor(server, target).size)
+
+        // 409/403 triggers authoritative refresh.
+        nextRetryResult = AgentFailedTurnRetryResult.RefreshRequired
+        assertEquals(AgentFailedTurnRetryResult.RefreshRequired, store.retry(server, notice))
+        runCurrent()
+        assertEquals(2, refreshCount)
+
+        // 200 clears notice immediately.
+        store.consume(server, AgentTurnFailedUpdated(notice))
+        nextRetryResult = AgentFailedTurnRetryResult.Success
+        assertEquals(AgentFailedTurnRetryResult.Success, store.retry(server, notice))
+        assertTrue(store.state.value.heldNoticesFor(server, target).isEmpty())
+    }
+
+    @Test
+    fun loadRawDetailFetchesOnlyOnceAndOnlyForManagers() = runTest {
+        var detailCalls = 0
+        val store =
+            SharedConversationFailedTurnStore(
+                scope = backgroundScope,
+                fetchNotices = { _, _ -> emptyList() },
+                fetchDetail = { _, _, _ ->
+                    detailCalls++
+                    "HTTP 500 internal error"
+                },
+                dispatchRetry = { _, _ -> AgentFailedTurnRetryResult.Success },
+            )
+        store.bindServer(server)
+
+        // Non-manager never calls detail endpoint.
+        store.loadRawDetailIfManager(server, noticeFixture(turnId = "t-member", canManage = false))
+        runCurrent()
+        assertEquals(0, detailCalls)
+        assertNull(store.state.value.rawDetailByTurnId["t-member"])
+
+        // Manager fetches once and caches.
+        val managerNotice = noticeFixture(turnId = "t-mgr", canManage = true)
+        store.loadRawDetailIfManager(server, managerNotice)
+        store.loadRawDetailIfManager(server, managerNotice)
+        runCurrent()
+        assertEquals(1, detailCalls)
+        assertEquals(
+            FailedTurnRawDetailState.Loaded("HTTP 500 internal error"),
+            store.state.value.rawDetailByTurnId["t-mgr"],
+        )
+
+        // Server switch clears cached details.
+        store.bindServer("srv-2")
+        assertTrue(store.state.value.rawDetailByTurnId.isEmpty())
+    }
+}

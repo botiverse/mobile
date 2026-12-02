@@ -1,0 +1,732 @@
+package build.raft.app.data
+
+import build.raft.app.RaftCoreInternalApi
+import build.raft.app.model.AgentFailedTurnAuthKind
+import build.raft.app.model.AgentFailedTurnFailureClass
+import build.raft.app.model.AgentFailedTurnNotice
+import build.raft.app.model.AgentTurnFailedCleared
+import build.raft.app.model.AgentTurnFailedUpdated
+import build.raft.app.model.ChannelId
+import build.raft.app.model.MemberId
+import build.raft.app.model.MessageId
+import build.raft.app.model.RealtimeEvent
+import build.raft.app.model.ServerId
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
+import build.raft.app.reportUnknownTypeDropped
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+/**
+ * Agent failed-turn notice & Retry (`failed_turn_notice`, botiverse/slock #17835/#17859/#17873/#17936,
+ * `#proj-runtime:#139`, `#wg-mobile-sync:#420`): per-conversation active failed turns hydrated via
+ * `GET /api/channels/:id/failed-turns` when a conversation opens or reconnects, kept live via
+ * `agent:turn_failed` and `agent:turn_failed_cleared`, with idempotent manual Retry
+ * (`POST /api/agents/:agentId/failed-turns/:turnId/retry`) and manager-only lazy diagnostic detail
+ * reads (`GET /api/agents/:agentId/failed-turns/:turnId/detail`).
+ *
+ * When `failed_turn_notice` is OFF for the server, performs zero HTTP requests and mutates no state.
+ */
+
+/** Countdown refresh cadence for future `quota_exhausted` reset times (slock `QUOTA_TICK_MS`). */
+const val FAILED_TURN_QUOTA_TICK_MS: Long = 60_000L
+
+/** Target conversation for failed-turn notices: parent channel plus optional thread root message. */
+data class FailedTurnConversationTarget(
+    val channelId: String,
+    val parentMessageId: String? = null,
+)
+
+/** Matches web `failedTurnConversationKey`: `${channelId}:${parentMessageId ?? ""}`. */
+fun FailedTurnConversationTarget.conversationKey(): String =
+    "$channelId:${parentMessageId.orEmpty()}"
+
+/** Matches web `failedTurnConversationKey(notice.channelId, notice.parentMessageId)`. */
+fun AgentFailedTurnNotice.conversationKey(): String =
+    "${channelId.value}:${parentMessageId?.value.orEmpty()}"
+
+/** Matches web `failedTurnConversationKey(cleared.channelId, cleared.parentMessageId)`. */
+fun AgentTurnFailedCleared.conversationKey(): String =
+    "${channelId.value}:${parentMessageId?.value.orEmpty()}"
+
+/** One agent's active failed-turn notice as held locally (web `HeldFailedTurnNotice`). */
+data class HeldFailedTurnNotice(
+    val notice: AgentFailedTurnNotice,
+    /** Local epoch ms when this notice was received (read or push). */
+    val receivedAtMs: Long,
+)
+
+/** Manager-only scrubbed `rawDetail` fetch state keyed by `turnId`. */
+sealed interface FailedTurnRawDetailState {
+    data object Loading : FailedTurnRawDetailState
+
+    data class Loaded(val detail: String?) : FailedTurnRawDetailState
+}
+
+/** Outcome of `POST /api/agents/:agentId/failed-turns/:turnId/retry`. */
+sealed interface AgentFailedTurnRetryResult {
+    data object Success : AgentFailedTurnRetryResult
+
+    data object AlreadyInFlight : AgentFailedTurnRetryResult
+
+    data object ComputerOffline : AgentFailedTurnRetryResult
+
+    data object RateLimited : AgentFailedTurnRetryResult
+
+    data object RefreshRequired : AgentFailedTurnRetryResult
+
+    data object Failed : AgentFailedTurnRetryResult
+}
+
+/** Live failed-turn notices for the bound server, keyed by conversation key then `agentId`. */
+data class ConversationFailedTurnStoreState(
+    val serverId: String? = null,
+    val byConversation: Map<String, Map<String, HeldFailedTurnNotice>> = emptyMap(),
+    val retryingTurnIds: Set<String> = emptySet(),
+    val rawDetailByTurnId: Map<String, FailedTurnRawDetailState> = emptyMap(),
+)
+
+/**
+ * Active failed-turn notices for [target] on [serverId], ordered by `createdAt` ascending then
+ * `agentId` lexicographically (matching web `useConversationFailedTurns`).
+ */
+fun ConversationFailedTurnStoreState.heldNoticesFor(
+    serverId: String?,
+    target: FailedTurnConversationTarget?,
+): List<HeldFailedTurnNotice> {
+    if (serverId.isNullOrBlank() || target == null || this.serverId != serverId) return emptyList()
+    val entries = byConversation[target.conversationKey()] ?: return emptyList()
+    return entries.values.sortedWith(
+        compareBy<HeldFailedTurnNotice> { parseRaftTimestampEpochMillisOrNull(it.notice.createdAt) ?: Long.MAX_VALUE }
+            .thenBy { it.notice.agentId.value },
+    )
+}
+
+private val failedTurnJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = false
+}
+
+/**
+ * Strict wire parser matching web `failedTurnNoticeOf` (HTTP list item or `agent:turn_failed` push).
+ * Intentionally ignores any unexpected `rawDetail` field on wire payloads.
+ */
+@RaftCoreInternalApi fun parseAgentFailedTurnNoticeJson(element: JsonElement?): AgentFailedTurnNotice? {
+    val obj = element as? JsonObject ?: return null
+    val turnId = obj.requiredNonBlankString("turnId") ?: return null
+    val agentId = obj.requiredNonBlankString("agentId") ?: return null
+    val serverId = obj.requiredNonBlankString("serverId") ?: return null
+    val channelId = obj.requiredNonBlankString("channelId") ?: return null
+    val createdAt = obj.requiredNonBlankString("createdAt") ?: return null
+    val failureClassRaw = obj.requiredNonBlankString("failureClass") ?: return null
+    val failureClass =
+        AgentFailedTurnFailureClass.fromWireOrNull(failureClassRaw) ?: run {
+            reportUnknownTypeDropped("realtime_agent_turn_failed", "failureClass", failureClassRaw)
+            return null
+        }
+    val partialOutput = obj.requiredBoolean("partialOutput") ?: return null
+    val canRetry = obj.requiredBoolean("canRetry") ?: return null
+    val canManage = obj.requiredBoolean("canManage") ?: return null
+
+    val (parentOk, parentMessageId) = obj.nullableOptionalString("parentMessageId")
+    if (!parentOk) return null
+    val resetsAt = obj.optionalNonBlankStringOrNull("resetsAt")
+    val managerDisplayName = obj.optionalNonBlankStringOrNull("managerDisplayName")
+    val providerName = obj.optionalNonBlankStringOrNull("providerName")
+    val runtimeName = obj.optionalNonBlankStringOrNull("runtimeName")
+    val authKind = AgentFailedTurnAuthKind.fromWireOrNull(obj.optionalNonBlankStringOrNull("authKind"))
+
+    return AgentFailedTurnNotice(
+        turnId = turnId,
+        agentId = MemberId(agentId),
+        serverId = ServerId(serverId),
+        channelId = ChannelId(channelId),
+        parentMessageId = parentMessageId?.let(::MessageId),
+        failureClass = failureClass,
+        resetsAt = resetsAt,
+        partialOutput = partialOutput,
+        canRetry = canRetry,
+        canManage = canManage,
+        managerDisplayName = managerDisplayName,
+        providerName = providerName,
+        runtimeName = runtimeName,
+        authKind = authKind,
+        createdAt = createdAt,
+    )
+}
+
+/** Strict wire parser for `agent:turn_failed` socket pushes. */
+@RaftCoreInternalApi fun parseAgentTurnFailedEventJson(element: JsonElement?): AgentTurnFailedUpdated? =
+    parseAgentFailedTurnNoticeJson(element)?.let(::AgentTurnFailedUpdated)
+
+/** Strict wire parser matching web `failedTurnClearedOf` for `agent:turn_failed_cleared` socket pushes. */
+@RaftCoreInternalApi fun parseAgentTurnFailedClearedJson(element: JsonElement?): AgentTurnFailedCleared? {
+    val obj = element as? JsonObject ?: return null
+    val agentId = obj.requiredNonBlankString("agentId") ?: return null
+    val turnId = obj.requiredNonBlankString("turnId") ?: return null
+    val channelId = obj.requiredNonBlankString("channelId") ?: return null
+    val reason = obj.requiredNonBlankString("reason") ?: return null
+    val (parentOk, parentMessageId) = obj.nullableOptionalString("parentMessageId")
+    if (!parentOk) return null
+    return AgentTurnFailedCleared(
+        agentId = MemberId(agentId),
+        turnId = turnId,
+        channelId = ChannelId(channelId),
+        parentMessageId = parentMessageId?.let(::MessageId),
+        reason = reason,
+    )
+}
+
+/** Parses `GET /api/channels/:id/failed-turns` (`{ "failedTurns": [...] }`), keeping valid entries only. */
+@RaftCoreInternalApi fun parseConversationFailedTurnsResponse(bodyText: String?): List<AgentFailedTurnNotice> {
+    if (bodyText.isNullOrBlank()) return emptyList()
+    val root =
+        try {
+            failedTurnJson.parseToJsonElement(bodyText) as? JsonObject
+        } catch (_: Exception) {
+            null
+        } ?: return emptyList()
+    val list = root["failedTurns"] as? JsonArray ?: return emptyList()
+    return list.mapNotNull(::parseAgentFailedTurnNoticeJson)
+}
+
+/** Parses `GET /api/agents/:id/failed-turns/:turnId/detail` (`{ "turnId": "...", "rawDetail": "..." }`). */
+@RaftCoreInternalApi fun parseFailedTurnDetailResponse(bodyText: String?): String? {
+    if (bodyText.isNullOrBlank()) return null
+    val root =
+        try {
+            failedTurnJson.parseToJsonElement(bodyText) as? JsonObject
+        } catch (_: Exception) {
+            null
+        } ?: return null
+    val primitive = root["rawDetail"] as? JsonPrimitive ?: return null
+    if (!primitive.isString) return null
+    return primitive.content.trim().takeIf { it.isNotEmpty() }
+}
+
+private fun parseErrorCodeFromBody(bodyText: String?): String? {
+    if (bodyText.isNullOrBlank()) return null
+    val root =
+        try {
+            failedTurnJson.parseToJsonElement(bodyText) as? JsonObject
+        } catch (_: Exception) {
+            null
+        } ?: return null
+    return root.optionalNonBlankStringOrNull("code")
+}
+
+private fun JsonObject.requiredNonBlankString(key: String): String? {
+    val primitive = this[key] as? JsonPrimitive ?: return null
+    if (!primitive.isString) return null
+    return primitive.content.takeIf { it.isNotBlank() }
+}
+
+private fun JsonObject.requiredBoolean(key: String): Boolean? {
+    val primitive = this[key] as? JsonPrimitive ?: return null
+    if (primitive.isString) return null
+    return primitive.booleanOrNull
+}
+
+private fun JsonObject.nullableOptionalString(key: String): Pair<Boolean, String?> {
+    if (!containsKey(key)) return true to null
+    val raw = this[key]
+    if (raw == null || raw is JsonNull) return true to null
+    val primitive = raw as? JsonPrimitive ?: return false to null
+    if (!primitive.isString) return false to null
+    return true to primitive.content.takeIf { it.isNotBlank() }
+}
+
+private fun JsonObject.optionalNonBlankStringOrNull(key: String): String? {
+    val primitive = this[key] as? JsonPrimitive ?: return null
+    if (!primitive.isString) return null
+    return primitive.content.takeIf { it.isNotBlank() }
+}
+
+/** `GET /api/channels/:id/failed-turns[?parentMessageId=...]` */
+@RaftCoreInternalApi suspend fun fetchConversationFailedTurns(
+    networkClient: RaftNetworkClient,
+    serverId: ServerId,
+    target: FailedTurnConversationTarget,
+): List<AgentFailedTurnNotice> {
+    val query =
+        target.parentMessageId?.trim()?.takeIf { it.isNotEmpty() }?.let { listOf("parentMessageId" to it) }
+            ?: emptyList()
+    val response =
+        try {
+            networkClient.request(
+                priority = DataRequestPriority.Visible,
+                path = "channels/${target.channelId}/failed-turns",
+                query = query,
+                serverIdOverride = serverId,
+            )
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            return emptyList()
+        }
+    if (!response.isSuccessful) return emptyList()
+    return parseConversationFailedTurnsResponse(response.bodyText)
+}
+
+/** Manager-only lazy read: `GET /api/agents/:agentId/failed-turns/:turnId/detail`. */
+@RaftCoreInternalApi suspend fun fetchAgentFailedTurnDetail(
+    networkClient: RaftNetworkClient,
+    serverId: ServerId,
+    agentId: String,
+    turnId: String,
+): String? {
+    val response =
+        try {
+            networkClient.request(
+                priority = DataRequestPriority.Visible,
+                path = "agents/$agentId/failed-turns/$turnId/detail",
+                serverIdOverride = serverId,
+            )
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            return null
+        }
+    if (!response.isSuccessful) return null
+    return parseFailedTurnDetailResponse(response.bodyText)
+}
+
+/** Manual Retry: `POST /api/agents/:agentId/failed-turns/:turnId/retry`. */
+@RaftCoreInternalApi suspend fun retryAgentFailedTurn(
+    networkClient: RaftNetworkClient,
+    serverId: ServerId,
+    notice: AgentFailedTurnNotice,
+): AgentFailedTurnRetryResult {
+    val payload =
+        buildJsonObject {
+            put("channelId", notice.channelId.value)
+            val parent = notice.parentMessageId?.value
+            if (parent != null) put("parentMessageId", parent) else put("parentMessageId", JsonNull)
+        }.toString()
+    val response =
+        try {
+            networkClient.request(
+                priority = DataRequestPriority.Foreground,
+                path = "agents/${notice.agentId.value}/failed-turns/${notice.turnId}/retry",
+                method = "POST",
+                bodyText = payload,
+                serverIdOverride = serverId,
+            )
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (_: Exception) {
+            return AgentFailedTurnRetryResult.Failed
+        }
+    if (response.isSuccessful) return AgentFailedTurnRetryResult.Success
+    val errorCode = parseErrorCodeFromBody(response.bodyText)
+    return when {
+        response.code == 503 && errorCode == AgentControlErrorCodes.ComputerOffline ->
+            AgentFailedTurnRetryResult.ComputerOffline
+        response.code == 429 || errorCode == "retry_rate_limited" ->
+            AgentFailedTurnRetryResult.RateLimited
+        response.code == 409 || response.code == 403 || errorCode == AgentControlErrorCodes.ComputerUpgradeRequired ->
+            AgentFailedTurnRetryResult.RefreshRequired
+        else -> AgentFailedTurnRetryResult.Failed
+    }
+}
+
+private fun isNewerFailedTurnNotice(
+    candidate: AgentFailedTurnNotice,
+    existing: AgentFailedTurnNotice?,
+): Boolean {
+    if (existing == null) return true
+    if (candidate.turnId == existing.turnId) return true
+    val candMs = parseRaftTimestampEpochMillisOrNull(candidate.createdAt)
+    val existMs = parseRaftTimestampEpochMillisOrNull(existing.createdAt)
+    if (candMs != null && existMs != null) return candMs >= existMs
+    return true
+}
+
+/**
+ * Shell-scoped conversation failed-turn store (port of web `useConversationFailedTurnStore`).
+ *
+ * Ref-counts mounted lines per conversation so closing the last line forgets its cached notices
+ * (preventing stale flash on reopen). Live socket pushes arriving while an initial or reconnect
+ * REST read is in flight win over the older read response via per-(conversation, agent)
+ * `pushedAtMs` timestamps.
+ */
+class SharedConversationFailedTurnStore @RaftCoreInternalApi constructor(
+    private val scope: CoroutineScope,
+    private val fetchNotices: suspend (ServerId, FailedTurnConversationTarget) -> List<AgentFailedTurnNotice>,
+    private val fetchDetail: suspend (ServerId, String, String) -> String?,
+    private val dispatchRetry: suspend (ServerId, AgentFailedTurnNotice) -> AgentFailedTurnRetryResult,
+    private val isEnabledForServer: (String) -> Boolean = { true },
+    private val now: () -> Long = ::defaultNowMillis,
+) {
+    private val mutableState = MutableStateFlow(ConversationFailedTurnStoreState())
+    val state: StateFlow<ConversationFailedTurnStoreState> = mutableState.asStateFlow()
+
+    private val lock = SynchronizedObject()
+    private val pushedAtMs = mutableMapOf<String, MutableMap<String, Long>>()
+    private val mountedCounts = mutableMapOf<String, Int>()
+    private val inFlightReads = mutableMapOf<String, Job>()
+    private val inFlightDetails = mutableMapOf<String, Job>()
+
+    /** Routes one accepted realtime event for [serverId]. Ignored when flag is OFF or unmounted. */
+    fun consume(serverId: String, event: RealtimeEvent) {
+        val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return
+        if (!isEnabledForServer(cleanServer)) return
+        when (event) {
+            is AgentTurnFailedUpdated -> {
+                if (event.notice.serverId.value != cleanServer) return
+                val key = event.notice.conversationKey()
+                val mounted =
+                    synchronized(lock) {
+                        mutableState.value.serverId == cleanServer && (mountedCounts[key] ?: 0) > 0
+                    }
+                if (!mounted) return
+                applyNotice(cleanServer, event.notice, now())
+            }
+            is AgentTurnFailedCleared -> {
+                val key = event.conversationKey()
+                val mounted =
+                    synchronized(lock) {
+                        mutableState.value.serverId == cleanServer && (mountedCounts[key] ?: 0) > 0
+                    }
+                if (!mounted) return
+                applyCleared(cleanServer, event, now())
+            }
+            else -> Unit
+        }
+    }
+
+    /** Switches the bound server; clears cached notices, push timestamps, retries, and details on change. */
+    fun bindServer(serverId: String?): Boolean =
+        synchronized(lock) {
+            val clean = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val current = mutableState.value
+            if (clean == null || clean == current.serverId) return@synchronized false
+            cancelAllJobsLocked()
+            pushedAtMs.clear()
+            mountedCounts.clear()
+            mutableState.value = ConversationFailedTurnStoreState(serverId = clean)
+            true
+        }
+
+    /** Registers a mounted conversation line and starts an initial REST read if the flag is ON. */
+    fun acquire(serverId: String, target: FailedTurnConversationTarget) {
+        val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return
+        if (!isEnabledForServer(cleanServer)) return
+        val key = target.conversationKey()
+        synchronized(lock) {
+            ensureServerLocked(cleanServer)
+            mountedCounts[key] = (mountedCounts[key] ?: 0) + 1
+        }
+        refresh(cleanServer, target)
+    }
+
+    /** Unregisters a mounted conversation line; forgets its state when the last mount leaves. */
+    fun release(serverId: String, target: FailedTurnConversationTarget) {
+        val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return
+        val key = target.conversationKey()
+        synchronized(lock) {
+            if (mutableState.value.serverId != cleanServer) return@synchronized
+            val remaining = (mountedCounts[key] ?: 0) - 1
+            if (remaining > 0) {
+                mountedCounts[key] = remaining
+            } else {
+                mountedCounts.remove(key)
+                inFlightReads.remove(key)?.cancel()
+                forgetLocked(key)
+            }
+        }
+    }
+
+    /** Triggers a fresh REST read (initial open, reconnect, quota reset, or 409/403 conflict). */
+    fun refresh(serverId: String, target: FailedTurnConversationTarget) {
+        val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return
+        if (!isEnabledForServer(cleanServer)) return
+        val key = target.conversationKey()
+        val requestStartMs = now()
+        val job =
+            scope.launch {
+                val fetched =
+                    try {
+                        fetchNotices(ServerId(cleanServer), target)
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                synchronized(lock) {
+                    if (mutableState.value.serverId != cleanServer || (mountedCounts[key] ?: 0) <= 0) {
+                        return@synchronized
+                    }
+                    replaceLocked(key, fetched, now(), requestStartMs)
+                }
+            }
+        synchronized(lock) {
+            if (mutableState.value.serverId != cleanServer || (mountedCounts[key] ?: 0) <= 0) {
+                job.cancel()
+                return@synchronized
+            }
+            inFlightReads.remove(key)?.cancel()
+            inFlightReads[key] = job
+        }
+    }
+
+    /** Applies one live `agent:turn_failed` push and records its timestamp. */
+    fun applyNotice(
+        serverId: String,
+        notice: AgentFailedTurnNotice,
+        nowMs: Long = now(),
+    ): Boolean =
+        synchronized(lock) {
+            val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return@synchronized false
+            ensureServerLocked(cleanServer)
+            val key = notice.conversationKey()
+            val agentId = notice.agentId.value
+            val current = mutableState.value
+            val previous = current.byConversation[key].orEmpty()
+            val existing = previous[agentId]?.notice
+            if (!isNewerFailedTurnNotice(notice, existing)) return@synchronized false
+            val nextEntries = previous + (agentId to HeldFailedTurnNotice(notice = notice, receivedAtMs = nowMs))
+            pushedAtMs.getOrPut(key) { mutableMapOf() }[agentId] = nowMs
+            mutableState.value = current.copy(byConversation = current.byConversation + (key to nextEntries))
+            true
+        }
+
+    /** Applies one `agent:turn_failed_cleared` push (or optimistic local retry clear) and records its timestamp. */
+    fun applyCleared(
+        serverId: String,
+        cleared: AgentTurnFailedCleared,
+        nowMs: Long = now(),
+    ): Boolean =
+        synchronized(lock) {
+            val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return@synchronized false
+            ensureServerLocked(cleanServer)
+            val key = cleared.conversationKey()
+            val agentId = cleared.agentId.value
+            val current = mutableState.value
+            pushedAtMs.getOrPut(key) { mutableMapOf() }[agentId] = nowMs
+            val previous = current.byConversation[key] ?: return@synchronized false
+            val existing = previous[agentId] ?: return@synchronized false
+            if (existing.notice.turnId != cleared.turnId) return@synchronized false
+            val nextEntries = previous - agentId
+            val nextByConversation =
+                if (nextEntries.isEmpty()) current.byConversation - key else current.byConversation + (key to nextEntries)
+            mutableState.value =
+                current.copy(
+                    byConversation = nextByConversation,
+                    retryingTurnIds = current.retryingTurnIds - cleared.turnId,
+                )
+            true
+        }
+
+    /** Applies a REST read snapshot for [key], preserving any live push at or after [requestStartMs]. */
+    fun replace(
+        serverId: String,
+        key: String,
+        notices: List<AgentFailedTurnNotice>,
+        nowMs: Long = now(),
+        requestStartMs: Long,
+    ): Boolean =
+        synchronized(lock) {
+            val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return@synchronized false
+            ensureServerLocked(cleanServer)
+            replaceLocked(key, notices, nowMs, requestStartMs)
+            true
+        }
+
+    /**
+     * Triggers idempotent manual Retry for [notice], flipping its button to `Retrying…`, clearing
+     * the notice on 2xx, refreshing authoritative server state on 409/403, and returning the
+     * outcome so the caller can show offline/rate-limit toasts.
+     */
+    suspend fun retry(
+        serverId: String,
+        notice: AgentFailedTurnNotice,
+    ): AgentFailedTurnRetryResult {
+        val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return AgentFailedTurnRetryResult.Failed
+        if (!isEnabledForServer(cleanServer)) return AgentFailedTurnRetryResult.Failed
+        val turnId = notice.turnId
+        val acquired =
+            synchronized(lock) {
+                val current = mutableState.value
+                if (turnId in current.retryingTurnIds) {
+                    false
+                } else {
+                    mutableState.value = current.copy(retryingTurnIds = current.retryingTurnIds + turnId)
+                    true
+                }
+            }
+        if (!acquired) return AgentFailedTurnRetryResult.AlreadyInFlight
+        return try {
+            val result = dispatchRetry(ServerId(cleanServer), notice)
+            when (result) {
+                AgentFailedTurnRetryResult.Success -> {
+                    applyCleared(
+                        serverId = cleanServer,
+                        cleared =
+                            AgentTurnFailedCleared(
+                                agentId = notice.agentId,
+                                turnId = turnId,
+                                channelId = notice.channelId,
+                                parentMessageId = notice.parentMessageId,
+                                reason = "retrying",
+                            ),
+                        nowMs = now(),
+                    )
+                }
+                AgentFailedTurnRetryResult.RefreshRequired -> {
+                    refresh(
+                        cleanServer,
+                        FailedTurnConversationTarget(
+                            channelId = notice.channelId.value,
+                            parentMessageId = notice.parentMessageId?.value,
+                        ),
+                    )
+                }
+                else -> Unit
+            }
+            result
+        } finally {
+            synchronized(lock) {
+                val current = mutableState.value
+                if (turnId in current.retryingTurnIds) {
+                    mutableState.value = current.copy(retryingTurnIds = current.retryingTurnIds - turnId)
+                }
+            }
+        }
+    }
+
+    /**
+     * Manager-only lazy fetch for scrubbed `rawDetail`. No-op if [notice.canManage] is false,
+     * if the flag is OFF, or if this `turnId` has already been requested/loaded.
+     */
+    fun loadRawDetailIfManager(serverId: String, notice: AgentFailedTurnNotice) {
+        if (!notice.canManage) return
+        val cleanServer = serverId.trim().takeIf { it.isNotEmpty() } ?: return
+        if (!isEnabledForServer(cleanServer)) return
+        val turnId = notice.turnId
+        val shouldStart =
+            synchronized(lock) {
+                val current = mutableState.value
+                if (current.serverId != cleanServer || turnId in current.rawDetailByTurnId) {
+                    false
+                } else {
+                    mutableState.value =
+                        current.copy(
+                            rawDetailByTurnId = current.rawDetailByTurnId + (turnId to FailedTurnRawDetailState.Loading),
+                        )
+                    true
+                }
+            }
+        if (!shouldStart) return
+        val job =
+            scope.launch {
+                val detail =
+                    try {
+                        fetchDetail(ServerId(cleanServer), notice.agentId.value, turnId)
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (_: Exception) {
+                        null
+                    }
+                synchronized(lock) {
+                    inFlightDetails.remove(turnId)
+                    val current = mutableState.value
+                    if (current.serverId != cleanServer) return@synchronized
+                    mutableState.value =
+                        current.copy(
+                            rawDetailByTurnId =
+                                current.rawDetailByTurnId + (turnId to FailedTurnRawDetailState.Loaded(detail)),
+                        )
+                }
+            }
+        synchronized(lock) {
+            if (mutableState.value.serverId != cleanServer) {
+                job.cancel()
+                return@synchronized
+            }
+            inFlightDetails[turnId] = job
+        }
+    }
+
+    /** Drops cached notices and push timestamps for [key]. */
+    fun forget(serverId: String, key: String) {
+        synchronized(lock) {
+            if (mutableState.value.serverId != serverId) return@synchronized
+            inFlightReads.remove(key)?.cancel()
+            forgetLocked(key)
+        }
+    }
+
+    @RaftCoreInternalApi fun close() {
+        synchronized(lock) {
+            cancelAllJobsLocked()
+            pushedAtMs.clear()
+            mountedCounts.clear()
+            mutableState.value = ConversationFailedTurnStoreState()
+        }
+    }
+
+    private fun ensureServerLocked(cleanServer: String) {
+        if (mutableState.value.serverId == cleanServer) return
+        cancelAllJobsLocked()
+        pushedAtMs.clear()
+        mountedCounts.clear()
+        mutableState.value = ConversationFailedTurnStoreState(serverId = cleanServer)
+    }
+
+    private fun replaceLocked(
+        key: String,
+        notices: List<AgentFailedTurnNotice>,
+        nowMs: Long,
+        requestStartMs: Long,
+    ) {
+        val current = mutableState.value
+        val previous = current.byConversation[key].orEmpty()
+        val pushed = pushedAtMs[key].orEmpty()
+        fun isNewerPush(agentId: String): Boolean = (pushed[agentId] ?: Long.MIN_VALUE) >= requestStartMs
+        val nextEntries = LinkedHashMap<String, HeldFailedTurnNotice>()
+        for (incoming in notices) {
+            val agentId = incoming.agentId.value
+            if (isNewerPush(agentId)) continue
+            if (isNewerFailedTurnNotice(incoming, nextEntries[agentId]?.notice)) {
+                nextEntries[agentId] = HeldFailedTurnNotice(notice = incoming, receivedAtMs = nowMs)
+            }
+        }
+        for ((agentId, held) in previous) {
+            if (isNewerPush(agentId)) nextEntries[agentId] = held
+        }
+        val nextByConversation =
+            if (nextEntries.isEmpty()) current.byConversation - key else current.byConversation + (key to nextEntries)
+        mutableState.value = current.copy(byConversation = nextByConversation)
+    }
+
+    private fun forgetLocked(key: String) {
+        pushedAtMs.remove(key)
+        val current = mutableState.value
+        if (key in current.byConversation) {
+            mutableState.value = current.copy(byConversation = current.byConversation - key)
+        }
+    }
+
+    private fun cancelAllJobsLocked() {
+        inFlightReads.values.forEach { it.cancel() }
+        inFlightReads.clear()
+        inFlightDetails.values.forEach { it.cancel() }
+        inFlightDetails.clear()
+    }
+}

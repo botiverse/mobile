@@ -24,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import build.raft.app.currentRaftDateTimeContext
@@ -57,8 +58,11 @@ internal fun BoxScope.ThreadMessagesListOverlays(
     listWidthPxState: IntState,
     reverseLayout: Boolean,
     agentTyping: ThreadAgentTypingUi?,
+    failedTurns: ThreadFailedTurnsUi? = null,
     workerConversation: ThreadWorkerConversationUi? = null,
     agentTypingLineShown: Boolean,
+    bottomLineHeight: Dp = ThreadAgentTypingLineHeight,
+    onFailedTurnLineHeightMeasured: (Dp) -> Unit = {},
     outlineOriginJumpRequestState: MutableState<Int>,
     selectToHere: ThreadShareSelectToHere?,
     selectToHereOrderedIds: List<String>,
@@ -84,6 +88,7 @@ internal fun BoxScope.ThreadMessagesListOverlays(
     if (!shareSelectionCaptureActive) {
         ThreadMessageListEndFade(
             typingLineShown = agentTypingLineShown,
+            lineHeight = bottomLineHeight,
             modifier = Modifier.align(Alignment.BottomCenter).zIndex(ThreadMessageListEndFadeZIndex),
         )
     }
@@ -147,6 +152,13 @@ internal fun BoxScope.ThreadMessagesListOverlays(
     }
     if (agentTypingLineShown) {
         when {
+            failedTurns != null ->
+                ThreadFailedTurnLine(
+                    failedTurns = failedTurns,
+                    agentTyping = agentTyping,
+                    onMeasuredHeightDp = onFailedTurnLineHeightMeasured,
+                    modifier = Modifier.align(Alignment.BottomCenter).zIndex(ThreadAgentTypingLineZIndex),
+                )
             agentTyping != null ->
                 ThreadAgentTypingLine(
                     typing = agentTyping,
@@ -163,12 +175,12 @@ internal fun BoxScope.ThreadMessagesListOverlays(
         // Kuikly-era rule kept: the native dispatch capture sits on the pills' ancestor path so
         // a tap on a pill never also starts a gesture on the message row underneath.
         RaftMessageListJumpControls(
-            // While the typing line shows, the pills sit above its row (web
+            // While the typing / failed-turn line shows, the pills sit above its row (web
             // `--message-list-bottom-inset`, ABOVE_AGENT_TYPING_LINE_CLASS), so the two never
             // overlap; otherwise on the list's edge, as the list's end keeps no slot then either.
             modifier = Modifier.align(Alignment.BottomCenter)
                 .raftSafeAreaHorizontalPadding()
-                .padding(bottom = if (agentTypingLineShown) ThreadAgentTypingLineHeight else 0.dp)
+                .padding(bottom = if (agentTypingLineShown) bottomLineHeight else 0.dp)
                 .zIndex(ThreadJumpControlsZIndex).raftNativeDispatchCapture(),
         ) {
             // Web BottomJumpControls: first on the controls' line (nearest the edge when stacked).

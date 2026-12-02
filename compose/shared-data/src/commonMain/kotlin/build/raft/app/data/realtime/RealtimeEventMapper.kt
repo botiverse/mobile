@@ -143,6 +143,8 @@ import build.raft.app.network.sync.ReplyPreview
 import build.raft.app.canonical.message.CanonicalMessageCarry
 import build.raft.app.data.AgentTypingWire
 import build.raft.app.data.ScopeReadUpdatedWire
+import build.raft.app.data.parseAgentTurnFailedClearedJson
+import build.raft.app.data.parseAgentTurnFailedEventJson
 import build.raft.app.data.parseConversationWorkerStateJson
 import build.raft.app.data.toAgentTypingUpdated
 import build.raft.app.data.WireActionCardMetadata
@@ -388,6 +390,11 @@ class RealtimeEventMapper(
             // Agent typing line (slock packages/shared/src/agentTyping.ts AgentTypingEvent).
             RealtimeSocketEvents.AgentTyping ->
                 decodeOrNull(AgentTypingWire.serializer(), element)?.toAgentTypingUpdated()
+            // Agent failed-turn notice (failed_turn_notice, slock packages/shared/src/failedTurnNotice.ts).
+            RealtimeSocketEvents.AgentTurnFailed ->
+                parseAgentTurnFailedEventJson(element)
+            RealtimeSocketEvents.AgentTurnFailedCleared ->
+                parseAgentTurnFailedClearedJson(element)
             // Conversation Worker status line (worker_v1, slock packages/shared/src/workerEvents.ts).
             RealtimeSocketEvents.ConversationWorkerState ->
                 parseConversationWorkerStateJson(element)

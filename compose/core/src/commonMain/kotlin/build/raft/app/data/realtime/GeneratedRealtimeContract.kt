@@ -87,6 +87,8 @@ object GeneratedRealtimeContract {
         const val AgentActivitySubscribed = "agent:activity:subscribed"
         const val AgentSeen = "agent:seen"
         const val AgentTyping = "agent:typing"
+        const val AgentTurnFailed = "agent:turn_failed"
+        const val AgentTurnFailedCleared = "agent:turn_failed_cleared"
         const val ConversationWorkerState = "conversation:worker:state"
         const val AgentSession = "agent:session"
         const val AgentCreated = "agent:created"
@@ -160,6 +162,8 @@ object GeneratedRealtimeContract {
             AgentActivitySubscribed,
             AgentSeen,
             AgentTyping,
+            AgentTurnFailed,
+            AgentTurnFailedCleared,
             ConversationWorkerState,
             AgentSession,
             AgentCreated,

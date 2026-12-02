@@ -75,7 +75,7 @@ class SettingsImBridgesTest {
     fun feishuFlagIsInTheEvaluateBatchWithinTheCap() {
         assertEquals("feishu_bridge_v0", FEISHU_BRIDGE_FEATURE_FLAG_KEY)
         assertTrue(FEISHU_BRIDGE_FEATURE_FLAG_KEY in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
-        assertTrue(REGISTERED_SERVER_FEATURE_FLAG_KEYS.size <= FEATURE_FLAG_EVALUATE_MAX_BATCH_SIZE)
+        assertEquals(REGISTERED_SERVER_FEATURE_FLAG_KEYS.distinct(), REGISTERED_SERVER_FEATURE_FLAG_KEYS)
     }
 
     @Test

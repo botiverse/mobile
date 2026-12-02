@@ -598,12 +598,20 @@ private fun ThreadMessagesListContent(
     val peerReadReceipts = LocalThreadPeerReadReceipts.current
     val dmReadStatusMessageId = renderPayload.dmReadStatusMessageId(peerReadReceipts)
     val agentTyping = LocalThreadAgentTyping.current
+    val failedTurns = LocalThreadFailedTurns.current
     val workerConversation = LocalThreadWorkerConversation.current
-    // The typing / working / Worker line over the list's end, and the room the end makes for it:
-    // typing always wins the shared bottom slot; the Worker line draws when nobody is typing.
-    // Not while "Generate image" captures the list.
-    val activeWorkerConversation = if (agentTyping == null) workerConversation else null
-    val agentTypingLineShown = (agentTyping != null || activeWorkerConversation != null) && !shareSelectionCaptureActive
+    // The failed-turn / typing / working / Worker line over the list's end, and the room the end
+    // makes for it: failed turns and typing win the shared bottom slot; the Worker line draws when
+    // neither is showing. Not while "Generate image" captures the list.
+    val activeWorkerConversation = if (agentTyping == null && failedTurns == null) workerConversation else null
+    val agentTypingLineShown = (failedTurns != null || agentTyping != null || activeWorkerConversation != null) && !shareSelectionCaptureActive
+    var measuredFailedTurnLineHeight by remember { mutableStateOf(ThreadAgentTypingLineHeight) }
+    val effectiveBottomLineHeight =
+        if (failedTurns != null) {
+            measuredFailedTurnLineHeight.coerceAtLeast(ThreadAgentTypingLineHeight)
+        } else {
+            ThreadAgentTypingLineHeight
+        }
     // Task #1125: offline stand-in chrome (top inset + tip overlay), see threadOfflineLastKnownChrome.
     val offlineLastKnownChrome =
         threadOfflineLastKnownChrome(
@@ -684,7 +692,10 @@ private fun ThreadMessagesListContent(
     // Resolved once per composition, for the spacer row's height and for the scroll owners' trailing
     // padding below: both read this value, never the line's state themselves.
     val bottomSpacerAndAnchorTrailingHeight =
-        threadBottomSpacerAndAnchorTrailingHeight(typingLineShown = agentTypingLineShown)
+        threadBottomSpacerAndAnchorTrailingHeight(
+            typingLineShown = agentTypingLineShown,
+            lineHeight = effectiveBottomLineHeight,
+        )
     val initialBottomAnchorTrailingPaddingPx =
         if (latestMessageListItemIndex >= 0) {
             with(threadDensity) {
@@ -2879,9 +2890,9 @@ private fun ThreadMessagesListContent(
                 }
             }
         val selectToHereVisibleRowMinPx = with(LocalDensity.current) { ThreadSelectToHereVisibleRowMin.roundToPx() }
-        // What covers the list's bottom: the typing line (web `--message-list-bottom-inset`).
+        // What covers the list's bottom: the typing / failed-turn line (web `--message-list-bottom-inset`).
         val selectToHereBottomOcclusionPx =
-            with(LocalDensity.current) { if (agentTypingLineShown) ThreadAgentTypingLineHeight.roundToPx() else 0 }
+            with(LocalDensity.current) { if (agentTypingLineShown) effectiveBottomLineHeight.roundToPx() else 0 }
         val selectToHereVisibleIds: () -> List<String> = {
             val info = listState.layoutInfo
             threadSelectToHereVisibleMessageIds(
@@ -2918,8 +2929,11 @@ private fun ThreadMessagesListContent(
             listWidthPxState = lazyWindowViewportWidthPxState,
             reverseLayout = reverseLayout,
             agentTyping = agentTyping,
+            failedTurns = failedTurns,
             workerConversation = activeWorkerConversation,
             agentTypingLineShown = agentTypingLineShown,
+            bottomLineHeight = effectiveBottomLineHeight,
+            onFailedTurnLineHeightMeasured = { measuredFailedTurnLineHeight = it },
             outlineOriginJumpRequestState = outlineOriginJumpRequestState,
             selectToHere = selectToHere,
             selectToHereOrderedIds = selectToHereOrderedIds,
@@ -2982,8 +2996,11 @@ internal const val ThreadBottomScrollPaddingListItemKey = "thread-page:bottom-sc
  * RenderedBottom anchor). They must stay the same number: a spacer taller than the anchors' padding
  * parks the newest message under the line (Android 1.27.0, #proj-mobile #227).
  */
-internal fun threadBottomSpacerAndAnchorTrailingHeight(typingLineShown: Boolean): androidx.compose.ui.unit.Dp =
-    if (typingLineShown) 16.dp + ThreadAgentTypingListEndHeight else 16.dp
+internal fun threadBottomSpacerAndAnchorTrailingHeight(
+    typingLineShown: Boolean,
+    lineHeight: androidx.compose.ui.unit.Dp = ThreadAgentTypingLineHeight,
+): androidx.compose.ui.unit.Dp =
+    if (typingLineShown) 16.dp + lineHeight + 6.dp else 16.dp
 /** The list's top inset for the find bar until the bar is measured (its usual height). */
 private val ThreadInlineSearchBarTopInset = 58.dp
 private const val ThreadInlineSearchBarZIndex = 2f

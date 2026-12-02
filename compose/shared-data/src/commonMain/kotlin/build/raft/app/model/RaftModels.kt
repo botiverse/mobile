@@ -1384,6 +1384,96 @@ data class ScopeReadUpdated(
 enum class AgentTypingPhase { Start, End }
 
 /**
+ * Closed failure-class wire union for `failed_turn_notice` (botiverse/slock
+ * `packages/shared/src/failedTurnNotice.ts` `FailedTurnWireFailureClass`): the 12 stored runtime
+ * classes plus the opaque outsider-collapsed class `manager_action_required`.
+ */
+@Serializable
+enum class AgentFailedTurnFailureClass(val wireValue: String) {
+    ProviderConnectionError("ProviderConnectionError"),
+    ProviderStreamError("ProviderStreamError"),
+    ProviderServerError("ProviderServerError"),
+    TimeoutError("TimeoutError"),
+    RateLimitError("RateLimitError"),
+    QuotaExhausted("quota_exhausted"),
+    AuthError("AuthError"),
+    BillingError("BillingError"),
+    ModelConfigError("ModelConfigError"),
+    InputTooLargeError("InputTooLargeError"),
+    MessageTooLargeError("MessageTooLargeError"),
+    RuntimeError("RuntimeError"),
+    ManagerActionRequired("manager_action_required");
+
+    val isImmediatelyRetryable: Boolean
+        get() =
+            this == ProviderConnectionError ||
+                this == ProviderStreamError ||
+                this == ProviderServerError ||
+                this == TimeoutError ||
+                this == RateLimitError ||
+                this == RuntimeError
+
+    companion object {
+        fun fromWireOrNull(raw: String?): AgentFailedTurnFailureClass? =
+            entries.firstOrNull { it.wireValue == raw }
+    }
+}
+
+/**
+ * Auth failure kind populated on non-collapsed `AuthError` notices (slock #17936
+ * `FailedTurnAuthKind`): distinguishes a machine-shared CLI sign-in from an agent-owned API key.
+ */
+@Serializable
+enum class AgentFailedTurnAuthKind(val wireValue: String) {
+    MachineSignIn("machine_sign_in"),
+    ApiKey("api_key");
+
+    companion object {
+        fun fromWireOrNull(raw: String?): AgentFailedTurnAuthKind? =
+            entries.firstOrNull { it.wireValue == raw }
+    }
+}
+
+/**
+ * One active failed-turn notice projected per viewer by `GET /api/channels/:id/failed-turns` or
+ * `agent:turn_failed` (slock `AgentFailedTurnNoticeWire`). Never carries `rawDetail` on the wire.
+ */
+@Serializable
+data class AgentFailedTurnNotice(
+    val turnId: String,
+    val agentId: MemberId,
+    val serverId: ServerId,
+    val channelId: ChannelId,
+    val parentMessageId: MessageId? = null,
+    val failureClass: AgentFailedTurnFailureClass,
+    val resetsAt: String? = null,
+    val partialOutput: Boolean,
+    val canRetry: Boolean,
+    val canManage: Boolean,
+    val managerDisplayName: String? = null,
+    val providerName: String? = null,
+    val runtimeName: String? = null,
+    val authKind: AgentFailedTurnAuthKind? = null,
+    val createdAt: String,
+)
+
+/** `agent:turn_failed` pushed to a viewer's socket when a failed-turn notice appears or updates. */
+@Serializable
+data class AgentTurnFailedUpdated(
+    val notice: AgentFailedTurnNotice,
+) : RealtimeEvent
+
+/** `agent:turn_failed_cleared` pushed when a failed-turn notice clears from a conversation. */
+@Serializable
+data class AgentTurnFailedCleared(
+    val agentId: MemberId,
+    val turnId: String,
+    val channelId: ChannelId,
+    val parentMessageId: MessageId? = null,
+    val reason: String,
+) : RealtimeEvent
+
+/**
  * `agent:typing` (botiverse/slock `packages/shared/src/agentTyping.ts` `AgentTypingEvent`), emitted
  * to `channel:<channelId>`: an agent is about to post there. For a thread reply [channelId] is the
  * parent channel and [parentMessageId] the thread's root message; null means the channel itself.

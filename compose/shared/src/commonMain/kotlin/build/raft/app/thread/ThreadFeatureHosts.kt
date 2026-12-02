@@ -98,6 +98,7 @@ internal class ThreadFeatureHosts(
     val inPlaceTextSelectionHost: ThreadInPlaceTextSelectionHost,
     val peerReadReceipts: ThreadPeerReadReceiptsUi?,
     val agentTyping: ThreadAgentTypingUi?,
+    val failedTurns: ThreadFailedTurnsUi?,
     val workerV1Enabled: Boolean,
     val workerConversation: ThreadWorkerConversationUi?,
     val assistantOtter: ThreadAssistantOtter?,
@@ -214,6 +215,30 @@ internal fun rememberThreadFeatureHosts(
         remember(sharedStores.serverFeatureFlags, workerV1ServerId, workerV1FlagRevision) {
             sharedStores.serverFeatureFlags.isWorkerV1Enabled(workerV1ServerId)
         }
+    val failedTurnNoticeEnabled =
+        remember(sharedStores.serverFeatureFlags, workerV1ServerId, workerV1FlagRevision) {
+            sharedStores.serverFeatureFlags.isFailedTurnNoticeEnabled(workerV1ServerId)
+        }
+    val failedTurns =
+        rememberThreadFailedTurns(
+            failedTurnNoticeEnabled = failedTurnNoticeEnabled,
+            payload = renderedThread,
+            sharedStores = sharedStores,
+            storeScope = storeScope,
+            serverId = currentServerId,
+            serverMembersStore = serverMembersStore,
+            realtimeEvents = realtimeEvents,
+            onShowToast = { text -> bridge.briefToast(text) },
+            onCopyText = { text ->
+                bridge.copyToPasteboard(text)
+                bridge.briefToast(copiedLabel)
+            },
+            openAgent = { agentId ->
+                memberDetailIdentity(agentId, MemberKind.Agent, currentServerId)?.let { identity ->
+                    onOpenMemberProfile(renderedThread, renderedTimelineSlice, identity)
+                }
+            },
+        )
     val typingAgentIds =
         remember(agentTyping) {
             agentTyping?.agents?.mapTo(HashSet()) { it.agentId }.orEmpty()
@@ -467,6 +492,7 @@ internal fun rememberThreadFeatureHosts(
         inPlaceTextSelectionHost = inPlaceTextSelectionHost,
         peerReadReceipts = peerReadReceipts,
         agentTyping = agentTyping,
+        failedTurns = failedTurns,
         workerV1Enabled = workerV1Enabled,
         workerConversation = workerConversation,
         assistantOtter = assistantOtter,
@@ -532,6 +558,7 @@ internal fun rememberThreadProvidedValues(
     inPlaceTextSelectionHost: ThreadInPlaceTextSelectionHost,
     peerReadReceipts: ThreadPeerReadReceiptsUi?,
     agentTyping: ThreadAgentTypingUi?,
+    failedTurns: ThreadFailedTurnsUi? = null,
     workerV1Enabled: Boolean = false,
     workerConversation: ThreadWorkerConversationUi? = null,
     assistantOtter: ThreadAssistantOtter?,
@@ -595,6 +622,7 @@ internal fun rememberThreadProvidedValues(
             LocalThreadInPlaceTextSelectionHost provides inPlaceTextSelectionHost,
             LocalThreadPeerReadReceipts provides peerReadReceipts,
             LocalThreadAgentTyping provides agentTyping,
+            LocalThreadFailedTurns provides failedTurns,
             LocalThreadWorkerV1Enabled provides workerV1Enabled,
             LocalThreadWorkerConversation provides workerConversation,
             LocalThreadAssistantOtter provides assistantOtter,
