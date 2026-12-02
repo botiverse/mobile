@@ -1830,6 +1830,8 @@ private fun RaftAppShellReadyContent(
             raftScopedAgentStatusResolver(appShellServerMembersStore, readyServerId)
         }
     val appShellEnvironment = sharedStores.apiEnvironmentStore.current()
+    // Mobile places read the server flags live (their own gates); the setup gate itself has no flag.
+    val serverSetupFlagRevision by sharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
     val serverSetupGateServerId = readyServerId?.takeIf(String::isNotBlank) ?: homePreviewServerId
     val serverSetupGateOn = serverSetupGateEnabled(serverSetupGateServerId.orEmpty())
     val mobilePlacesShell =
