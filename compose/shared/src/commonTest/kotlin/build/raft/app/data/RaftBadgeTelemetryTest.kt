@@ -712,6 +712,10 @@ class RaftBadgeTelemetryTest {
                 holdExpired = 1,
                 holdExpiredAgeMs = 30_250L,
                 readSeqRegressed = 1,
+                readSeqHeadersSeen = 3,
+                holdsReleasedBySnapshot = 2,
+                snapshotReadSeqMax = 57L,
+                activeInSnapshot = true,
             )
         assertTrue(
             recorder.onForegroundSyncCompleted(
@@ -747,6 +751,10 @@ class RaftBadgeTelemetryTest {
         assertEquals(1, attrs["hold_expired"]?.jsonPrimitive?.int)
         assertEquals(30_250L, attrs["hold_expired_age_ms"]?.jsonPrimitive?.long)
         assertEquals(1, attrs["read_seq_regressed"]?.jsonPrimitive?.int)
+        assertEquals(2, attrs["holds_released_by_snapshot"]?.jsonPrimitive?.int)
+        assertEquals(3, attrs["read_seq_headers_seen"]?.jsonPrimitive?.int)
+        assertEquals(57L, attrs["snapshot_read_seq_max"]?.jsonPrimitive?.long)
+        assertEquals(true, attrs["active_in_snapshot"]?.jsonPrimitive?.boolean)
         assertEquals("cold", attrs["launch"]?.jsonPrimitive?.content)
         assertEquals(true, attrs["sync_ok"]?.jsonPrimitive?.boolean)
 
@@ -794,6 +802,10 @@ class RaftBadgeTelemetryTest {
         assertEquals(-RAFT_BADGE_VERSION_GAP_MAX_MILLIS, warmAttrs["version_gap_ms"]?.jsonPrimitive?.long)
         assertEquals(0, warmAttrs["hold_expired"]?.jsonPrimitive?.int)
         assertEquals(0, warmAttrs["stale_dropped_http"]?.jsonPrimitive?.int)
+        assertEquals(0, warmAttrs["read_seq_headers_seen"]?.jsonPrimitive?.int)
+        assertFalse(warmAttrs.containsKey("holds_released_by_snapshot"), "no snapshot release count when none was supplied")
+        assertFalse(warmAttrs.containsKey("snapshot_read_seq_max"))
+        assertFalse(warmAttrs.containsKey("active_in_snapshot"))
 
         // Third foreground: version_gap_ms outside ±86,400,000 ms MUST be omitted (never clamped) and realtime source works.
         recorder.recordBadgeSet(count = 1, source = RaftBadgeSource.Realtime, setAtMs = now)

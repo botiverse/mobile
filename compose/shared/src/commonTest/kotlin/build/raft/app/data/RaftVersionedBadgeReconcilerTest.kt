@@ -509,4 +509,71 @@ class RaftVersionedBadgeReconcilerTest {
         assertEquals(3, api.callCount)
         assertEquals("reconnect", assertIs<VersionedBadgeReconcileSettlement.Applied>(settlements.last()).reason)
     }
+
+    @Test
+    fun appliedSettlementCarriesPreSnapshotHoldStateAndReleasedHoldCount() = runTest {
+        val baseTime = 1_700_000_000_000L
+        val clock = { baseTime + testScheduler.currentTime }
+        val engine = VersionedBadgeEngine(FakePreferenceStore(), nowEpochMillis = clock)
+        val settlements = mutableListOf<VersionedBadgeReconcileSettlement>()
+        var serverReadSeq = 1L
+        var serverCount = 3
+        val api =
+            ScriptedBadgeApi {
+                VersionedBadgeFetchResult.Snapshot(
+                    RaftVersionedBadgeSnapshot(
+                        computedAt = clock() + 50L,
+                        total = serverCount,
+                        byServer = listOf(RaftServerBadgeTerm("s1", serverCount, serverReadSeq)),
+                    )
+                )
+            }
+        val controller =
+            RaftVersionedBadgeSyncController(
+                api = api,
+                target = EngineRaftVersionedBadgeTarget(engine),
+                scope = backgroundScope,
+                foreground = MutableStateFlow(true),
+                nowEpochMillis = clock,
+                onReconcileSettled = { settlements += it },
+            )
+        controller.onSessionChanged("user-1", "https://api.raft.build/api")
+        runCurrent()
+        val seeded = assertIs<VersionedBadgeReconcileSettlement.Applied>(settlements.last())
+        assertEquals(0, assertNotNull(seeded.preSnapshot).heldServers)
+        assertEquals(0, seeded.holdsReleasedBySnapshot)
+
+        // Local read-all with X-Raft-Read-Seq = 6 arms a ReadSeq hold; the server then catches up.
+        engine.recordLocalLoweringWrite("s1", newLocalCount = 0, readSeq = 6L, isTimeOnlyAction = false, nowMs = clock())
+        serverReadSeq = 6L
+        serverCount = 0
+        controller.onReconnected()
+        runCurrent()
+
+        val applied = assertIs<VersionedBadgeReconcileSettlement.Applied>(settlements.last())
+        val pre = assertNotNull(applied.preSnapshot)
+        assertEquals(1, pre.heldServers)
+        assertEquals(1, pre.readSeqBehindServers)
+        assertEquals(6L, pre.localReadSeqByServer["s1"])
+        assertEquals(1L, pre.snapshotReadSeqByServer["s1"])
+        assertEquals(1, applied.holdsReleasedBySnapshot)
+        assertEquals(0, engine.state.value.heldServerCount, "the applied snapshot released the hold")
+
+        val diag =
+            engine.diagnosticsSnapshot(activeServerId = "s1", nowMs = clock(), resetCounters = true)
+                .withPreSnapshot(applied.preSnapshot, activeServerId = "s1", holdsReleasedBySnapshot = applied.holdsReleasedBySnapshot)
+        assertEquals(1, diag.heldServers)
+        assertEquals(6L, diag.localReadSeq)
+        assertEquals(1L, diag.snapshotReadSeq)
+        assertEquals(1, diag.readSeqBehindServers)
+        assertEquals(1, diag.holdsReleasedBySnapshot)
+        assertEquals(1, diag.readSeqHeadersSeen)
+
+        val wire = diag.withReconcilingSnapshot(applied.snapshot, activeServerId = "s1")
+        assertEquals(6L, wire.snapshotReadSeqMax)
+        assertEquals(true, wire.activeInSnapshot)
+        assertEquals(false, diag.withReconcilingSnapshot(applied.snapshot, activeServerId = "other").activeInSnapshot)
+        assertNull(diag.withReconcilingSnapshot(applied.snapshot, activeServerId = null).activeInSnapshot)
+        assertNull(diag.withReconcilingSnapshot(null, activeServerId = "s1").snapshotReadSeqMax)
+    }
 }

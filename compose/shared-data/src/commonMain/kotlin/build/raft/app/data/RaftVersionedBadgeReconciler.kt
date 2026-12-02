@@ -203,6 +203,12 @@ sealed interface VersionedBadgeReconcileSettlement {
         val applied: Boolean,
         val staleDropped: Boolean,
         val appliedComputedAtBefore: Long? = null,
+        /** Hold / read-seq state captured just before this snapshot applied (`mobile.badge.reconciled`). */
+        val preSnapshot: VersionedBadgePreSnapshotDiagnostics? = null,
+        /** Holds this snapshot released (`holds_released_by_snapshot`). */
+        val holdsReleasedBySnapshot: Int = 0,
+        /** The snapshot as received (`snapshot_read_seq_max` / `active_in_snapshot`). */
+        val snapshot: RaftVersionedBadgeSnapshot? = null,
     ) : VersionedBadgeReconcileSettlement
 
     /** Server returned 404/405/501 — fall back to legacy Activity badge reconciliation for this session. */
@@ -524,6 +530,9 @@ sealed interface VersionedBadgeReconcileSettlement {
                             applied = applied.applied,
                             staleDropped = applied.staleDropped,
                             appliedComputedAtBefore = appliedComputedAtBefore,
+                            preSnapshot = applied.preSnapshot,
+                            holdsReleasedBySnapshot = applied.holdsReleased,
+                            snapshot = result.snapshot,
                         )
                     }
                     VersionedBadgeFetchResult.Unsupported -> {
