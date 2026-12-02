@@ -797,6 +797,12 @@ data class HomeSnapshot(
      */
     val markedUnreadIds: Set<String> = emptySet(),
     /**
+     * Not-joined public channels with new messages (the unread summary's `hasNew`, web `newFlags`), by
+     * channel id value: no count, so the row shows the quiet new dot (unread contract R10). A read of
+     * the row clears its entry.
+     */
+    val newMessageIds: Set<String> = emptySet(),
+    /**
      * Task #164: this load's unread reads were the server's remembered bodies (`X-Raft-Stale`) or
      * `503 rw_overloaded`. Never persisted; the store turns it into [SharedHomeState.unreadStale].
      */

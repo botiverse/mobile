@@ -712,6 +712,7 @@ internal fun SharedHomeScreen(
                     restoredRowHints,
                     threadUnreadByParent,
                     snapshot.markedUnreadIds,
+                    snapshot.newMessageIds,
                 ) {
                     SharedHomeConversationRowProjector(
                         directoryProjections = conversationDirectoryProjections,
@@ -719,6 +720,7 @@ internal fun SharedHomeScreen(
                         restoredRowHints = restoredRowHints,
                         threadUnreadByParent = threadUnreadByParent,
                         markedUnreadIds = snapshot.markedUnreadIds,
+                        newMessageIds = snapshot.newMessageIds,
                     )
                 }
             // Agent Lounge v0: each listed Lounge's own row (Direct Messages, or Pinned once pinned).

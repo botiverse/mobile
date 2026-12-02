@@ -1,6 +1,7 @@
 package build.raft.app.settings
 
 import build.raft.app.data.isMarkedUnreadIn
+import build.raft.app.data.hasNewIn
 import build.raft.app.data.HomeRowRestoredHint
 import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.HomeConversationRow
@@ -505,7 +506,9 @@ internal data class SharedHomeConversationRowSeed(
     /** Followed threads under this channel with new replies, carried by the store. */
     val followedThreadUnreadCount: Int = 0,
     /** Marked unread with no count ([HomeSnapshot.markedUnreadIds]), carried by the store. */
-    val markedUnread: Boolean = false
+    val markedUnread: Boolean = false,
+    /** A not-joined channel with new messages ([HomeSnapshot.newMessageIds]), carried by the store. */
+    val hasNew: Boolean = false
 )
 
 internal data class SharedHomeConversationRowProjector(
@@ -520,6 +523,8 @@ internal data class SharedHomeConversationRowProjector(
     val threadUnreadByParent: Map<ChannelId, HomeParentThreadUnread> = emptyMap(),
     /** [HomeSnapshot.markedUnreadIds]: rows marked unread with no count (botiverse/slock #11795). */
     val markedUnreadIds: Set<String> = emptySet(),
+    /** [HomeSnapshot.newMessageIds]: not-joined channels with new messages (the summary's `hasNew`). */
+    val newMessageIds: Set<String> = emptySet(),
 ) {
     fun project(conversation: HomeConversationRow): RaftHomeConversationItem {
         // Only channel rows carry the followed-thread segment (web `SidebarChannelItem`).
@@ -530,7 +535,8 @@ internal data class SharedHomeConversationRowProjector(
                 .copy(
                     mentioned = conversation.mentionCount > 0 || threadUnread?.hasMention == true,
                     followedThreadUnreadCount = threadUnread?.count ?: 0,
-                    markedUnread = conversation.isMarkedUnreadIn(markedUnreadIds)
+                    markedUnread = conversation.isMarkedUnreadIn(markedUnreadIds),
+                    hasNew = conversation is HomeChannelRow && conversation.hasNewIn(newMessageIds)
                 )
                 .withRestoredHint(
                     // A known count (read prediction, realtime) is newer than anything restored.
@@ -694,7 +700,8 @@ private fun SharedHomeConversationRowSeed.toSharedHomeConversationItem(
         hasExternalRelation = fallbackHasExternalRelation || directoryProjection?.hasExternalRelation == true,
         mentioned = mentioned,
         followedThreadUnreadCount = followedThreadUnreadCount,
-        markedUnread = markedUnread
+        markedUnread = markedUnread,
+        hasNew = hasNew
     )
 }
 

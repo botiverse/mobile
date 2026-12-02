@@ -2992,6 +2992,7 @@
     <string name="home_action_mark_as_read">Marcar como lida</string>
     <string name="home_action_mark_as_unread">Marcar como não lida</string>
     <string name="home_sidebar_marked_unread">Marcado como não lido</string>
+    <string name="home_sidebar_new_messages">Novas mensagens</string>
     <string name="home_action_mark_unread_nothing">Não há mensagens novas de outras pessoas aqui para marcar como não lidas.</string>
     <string name="home_action_mark_all_as_read">Marcar tudo como lido</string>
     <string name="home_action_mute">Silenciar</string>

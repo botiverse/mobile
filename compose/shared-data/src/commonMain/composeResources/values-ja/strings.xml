@@ -2995,6 +2995,7 @@
     <string name="home_action_mark_as_read">既読にする</string>
     <string name="home_action_mark_as_unread">未読にする</string>
     <string name="home_sidebar_marked_unread">未読にしました</string>
+    <string name="home_sidebar_new_messages">新着メッセージ</string>
     <string name="home_action_mark_unread_nothing">未読にできる他の人の新しいメッセージはありません。</string>
     <string name="home_action_mark_all_as_read">すべて既読にする</string>
     <string name="home_action_mute">ミュート</string>

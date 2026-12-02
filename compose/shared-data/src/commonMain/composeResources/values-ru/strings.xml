@@ -2992,6 +2992,7 @@
     <string name="home_action_mark_as_read">Отметить как прочитанное</string>
     <string name="home_action_mark_as_unread">Отметить как непрочитанное</string>
     <string name="home_sidebar_marked_unread">Отмечено как непрочитанное</string>
+    <string name="home_sidebar_new_messages">Новые сообщения</string>
     <string name="home_action_mark_unread_nothing">Здесь нет новых сообщений от других, которые можно отметить как непрочитанные.</string>
     <string name="home_action_mark_all_as_read">Отметить всё как прочитанное</string>
     <string name="home_action_mute">Отключить уведомления</string>

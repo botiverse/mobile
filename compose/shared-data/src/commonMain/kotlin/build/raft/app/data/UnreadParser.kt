@@ -151,6 +151,11 @@ data class ChannelUnreadSummary(
      */
     val markedUnreadIds: Set<String> = emptySet(),
     /**
+     * Not-joined public channels with messages past the cursor (`hasNew: true`), by channel id value.
+     * They have no exact count (`unreadCount` 0): the Home row shows the quiet new dot (web `newFlags`).
+     */
+    val newMessageIds: Set<String> = emptySet(),
+    /**
      * Newest message per scope (`readState.latestActivity.seq`), by channel id value. Missing when the
      * scope has no read cursor or no usable frontier, which says nothing about what is unread.
      */
@@ -170,6 +175,7 @@ fun ChannelUnreadSummaryWireDto.toChannelUnreadSummary(): ChannelUnreadSummary {
     val mentioned = LinkedHashSet<ChannelId>()
     val threads = LinkedHashMap<String, HomeFollowedThreadUnread>()
     val marked = LinkedHashSet<String>()
+    val newMessages = LinkedHashSet<String>()
     val latestActivitySeqs = LinkedHashMap<String, Long>()
     val readFrontiers = LinkedHashMap<String, ReadReceiptFrontier>()
     for ((key, entry) in channels) {
@@ -178,6 +184,7 @@ fun ChannelUnreadSummaryWireDto.toChannelUnreadSummary(): ChannelUnreadSummary {
         unreadCounts[id] = count
         if (entry.hasMention) mentioned += id
         if (entry.readState?.isMarkedUnread == true) marked += id.value
+        if (entry.hasNew == true) newMessages += id.value
         entry.readState
             ?.takeIf { it.kind == "present" }
             ?.latestActivity
@@ -201,6 +208,7 @@ fun ChannelUnreadSummaryWireDto.toChannelUnreadSummary(): ChannelUnreadSummary {
                 }
                 .toMap(),
         markedUnreadIds = marked,
+        newMessageIds = newMessages,
         latestActivitySeqs = latestActivitySeqs,
         readFrontiers = readFrontiers,
     )

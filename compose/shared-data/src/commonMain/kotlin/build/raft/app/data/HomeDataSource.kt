@@ -656,6 +656,8 @@ data class HomeNetworkPayload(
     val followedThreadUnread: Map<String, HomeFollowedThreadUnread> = emptyMap(),
     /** Scopes the same summary reports marked unread with no count ([ChannelUnreadSummary.markedUnreadIds]). */
     val markedUnreadIds: Set<String> = emptySet(),
+    /** Not-joined channels the same summary reports with new messages ([ChannelUnreadSummary.newMessageIds]). */
+    val newMessageIds: Set<String> = emptySet(),
     /** The same summary's newest message per scope ([ChannelUnreadSummary.latestActivitySeqs]). */
     val unreadLatestActivitySeqs: Map<String, Long> = emptyMap(),
     /** The same summary's read state per scope ([ChannelUnreadSummary.readFrontiers]). */
@@ -837,6 +839,7 @@ data class HomeNetworkResponse(
                 mentionedChannelIds = unreadSummary?.mentionedChannelIds ?: emptySet(),
                 followedThreadUnread = unreadSummary?.followedThreadUnread ?: emptyMap(),
                 markedUnreadIds = unreadSummary?.markedUnreadIds ?: emptySet(),
+                newMessageIds = unreadSummary?.newMessageIds ?: emptySet(),
                 unreadLatestActivitySeqs = unreadSummary?.latestActivitySeqs ?: emptyMap(),
                 unreadReadFrontiers = unreadSummary?.readFrontiers ?: emptyMap(),
                 serverUnreadSummary = serverUnreadSummary,

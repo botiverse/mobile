@@ -664,6 +664,7 @@ fun parseRaftHome(
             followedThreadUnread = payload.followedThreadUnread,
             standaloneLounges = standaloneLoungesWithUnread,
             markedUnreadIds = payload.markedUnreadIds,
+            newMessageIds = payload.newMessageIds,
             unreadLatestActivitySeqs = payload.unreadLatestActivitySeqs,
             unreadReadFrontiers = payload.unreadReadFrontiers,
             // task #831: carry unread availability through so the Store keeps
