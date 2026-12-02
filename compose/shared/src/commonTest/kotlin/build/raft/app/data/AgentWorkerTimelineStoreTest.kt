@@ -737,7 +737,13 @@ class AgentWorkerTimelineStoreTest {
                                     seq = 3,
                                     kind = AgentWorkerEventKind.TurnEnded,
                                     occurredAt = "2026-11-25T10:02:00.000Z",
-                                    data = AgentWorkerTimelineEventData.TurnEnded(turn = 1, outcome = AgentWorkerTurnOutcome.Completed),
+                                    data =
+                                        AgentWorkerTimelineEventData.TurnEnded(
+                                            turn = 1,
+                                            outcome = AgentWorkerTurnOutcome.Completed,
+                                            durationMs = 1_000L,
+                                            toolCalls = 0,
+                                        ),
                                 ),
                             ),
                         )
