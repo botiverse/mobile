@@ -58,6 +58,12 @@ import build.raft.app.resolve
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1149,6 +1155,10 @@ internal val ThreadMessageHoverToolbarPopupGap = 4.dp
 
 private enum class ThreadMessageHoverToolbarOpener { Reaction, More }
 
+/** Whether a clipping ancestor (the message list, the window) cuts off the toolbar's top. */
+private fun threadMessageHoverToolbarClippedAtTop(coordinates: LayoutCoordinates): Boolean =
+    coordinates.boundsInWindow().top > coordinates.positionInWindow().y + 0.5f
+
 /**
  * web MessageHoverToolbar on a message row: the design-system [RaftMessageItemToolbar] over the
  * row's top right corner (the caller places it), shown only for a mouse or trackpad
@@ -1174,6 +1184,11 @@ internal fun ThreadMessageHoverToolbar(
     isQuickReactionSelected: (String) -> Boolean = { false },
     /** Whether it shows, for the row (its header fades under it). */
     onShownChange: (Boolean) -> Unit = {},
+    /**
+     * A continuation row (no sender line): the toolbar sits wholly above the row, so it never
+     * covers the first line of text (raft-ui 0.109.3, raft-design #1552/#1553, `--mi-toolbar-lift: 1`).
+     */
+    continuation: Boolean = false,
 ) {
     var toolbarHovered by remember { mutableStateOf(false) }
     var toolbarFocused by remember { mutableStateOf(false) }
@@ -1217,9 +1232,19 @@ internal fun ThreadMessageHoverToolbar(
     val moreAnchor = remember(anchorIdentity) { RaftLiveRootAnchorRef(identity = anchorIdentity) }
     val buttonPx = with(density) { RaftMessageItemToolbarDefaults.ButtonSize.toPx() }
     val gapPx = with(density) { ThreadMessageHoverToolbarPopupGap.toPx() }
+    // raft-ui `placeAboveContinuation`: decided once as the toolbar shows. Wholly above a continuation
+    // row, unless that puts it past the top of the list or the window (the first row shown): then it
+    // rides the row's top edge like a full row's (`data-straddle`). Null: not decided yet, laid out
+    // above and not drawn for that one frame.
+    var straddle by remember(continuation) { mutableStateOf(if (continuation) null else true) }
     RaftMessageItemToolbar(
         modifier =
             modifier
+                .offset(y = if (straddle == true) 0.dp else -RaftMessageItemToolbarDefaults.Height / 2)
+                .graphicsLayer { alpha = if (straddle == null) 0f else 1f }
+                .onGloballyPositioned { coordinates ->
+                    if (straddle == null) straddle = threadMessageHoverToolbarClippedAtTop(coordinates)
+                }
                 .raftPointerHoverPosition { toolbarHovered = it != null }
                 .onFocusChanged { toolbarFocused = it.hasFocus }
                 .pointerInput(messageId) {
