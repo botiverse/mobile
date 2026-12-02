@@ -167,15 +167,18 @@ fun RaftTagFilter(
                     )
                 },
                 tag = { index ->
-                    val label = labels[index]
-                    RaftTagFilterTag(
-                        label = label,
-                        removeLabel = removeName(label),
-                        onRemove = {
-                            currentOnRemove(index)
-                            refocus++
-                        },
-                    )
+                    // A slot left from a longer list may recompose once before the layout drops it.
+                    val label = labels.getOrNull(index)
+                    if (label != null) {
+                        RaftTagFilterTag(
+                            label = label,
+                            removeLabel = removeName(label),
+                            onRemove = {
+                                currentOnRemove(index)
+                                refocus++
+                            },
+                        )
+                    }
                 },
                 more = { hidden -> RaftTagFilterMore(hidden, onOpen) },
                 clear = {
@@ -358,10 +361,10 @@ private fun RaftTagFilterGroup(
             items.forEach { item ->
                 val w = item.second + item.first.width
                 if (lines.isEmpty() || (x > 0 && x + gap + w > lineMax)) {
-                    lines += mutableListOf(item)
+                    lines.add(mutableListOf(item))
                     x = w
                 } else {
-                    lines.last() += item
+                    lines.last().add(item)
                     x += gap + w
                 }
             }

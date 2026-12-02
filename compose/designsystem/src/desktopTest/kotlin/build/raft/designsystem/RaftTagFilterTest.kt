@@ -85,7 +85,7 @@ class RaftTagFilterTest {
             filter(people, width = 240)
             val removes = onAllNodesWithContentDescription("Remove ", substring = true).fetchSemanticsNodes().size
             assertTrue(removes in 1 until people.size, "some tags fold: $removes of ${people.size} show")
-            assertEquals(0, onAllNodesWithText("+", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size, "+N is hidden")
+            assertEquals(0, onAllNodesWithText("+", substring = true).fetchSemanticsNodes().size, "+N is hidden")
             onNodeWithContentDescription("Assignee: ${people.joinToString(", ")}").assertExists()
         }
 
