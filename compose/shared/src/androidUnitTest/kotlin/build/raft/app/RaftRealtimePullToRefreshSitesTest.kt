@@ -6,11 +6,13 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * #proj-mobile:#501: which pull-to-refresh call sites follow `mobile_realtime_pull_refresh_off_v0`.
- * The 11 pages realtime keeps current ask [build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled]
- * at every pull box they draw; the 4 pages without realtime (Saved, Feedback list and ticket, a
- * channel's Files) never ask, so they keep pulling with the flag on. A new pull box must be added
- * to one of the two lists (and, if the page has realtime, ask the resolver).
+ * #proj-mobile:#501, #512: which pull-to-refresh call sites follow `mobile_realtime_pull_refresh_off_v0`.
+ * The 11 pages realtime keeps current ask [build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode]
+ * at every pull box they draw (keeping rubber-band bounce without spinner and running a 10 s
+ * debounced silent sync on release when the flag is on); the 4 pages without realtime (Saved,
+ * Feedback list and ticket, a channel's Files) never ask, so they keep standard pull-to-refresh
+ * with the flag on. A new pull box must be added to one of the two lists (and, if the page has
+ * realtime, ask the resolver).
  */
 class RaftRealtimePullToRefreshSitesTest {
     @Test
@@ -42,7 +44,7 @@ class RaftRealtimePullToRefreshSitesTest {
 
     private companion object {
         const val AppSourceRoot = "compose/shared/src/commonMain/kotlin/build/raft/app"
-        const val Resolver = "rememberRaftRealtimePagePullToRefreshEnabled()"
+        const val Resolver = "rememberRaftRealtimePagePullToRefreshMode("
         val PullBox = Regex("""\bRaft(Store)?PullToRefreshBox\(""")
 
         /** Path -> pull boxes; every one asks the resolver. */

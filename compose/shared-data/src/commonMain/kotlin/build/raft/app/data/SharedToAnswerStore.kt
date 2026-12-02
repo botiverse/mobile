@@ -301,6 +301,21 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
     }
 
     /**
+     * Silent pull-to-refresh on Activity › To answer (#proj-mobile:#512): shares [freshnessGate]
+     * (10 s debounce counting realtime pushes and foreground catch-up) and runs at
+     * [DataRequestPriority.Background] with no spinner.
+     */
+    fun requestSilentPull(serverId: String?) {
+        val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        synchronized(lock) {
+            if (!isFlagEnabled(ServerId(cleanServerId))) return
+            if (freshnessGate.tryStartSilentPull(cleanServerId)) {
+                launchFreshnessCatchUpLocked(cleanServerId)
+            }
+        }
+    }
+
+    /**
      * Shared silent catch-up entry (`DataRequestPriority.Background`, keeps shown rows): returns
      * whether the server answered cleanly (`DataResult.Content` or `DataResult.Empty`).
      */
@@ -455,12 +470,21 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
             return
         }
         when (event.change) {
-            ToAnswerChangeKind.Opened -> requestRefetch(targetServerId)
+            ToAnswerChangeKind.Opened -> {
+                synchronized(lock) {
+                    val current = _state.value
+                    if (current.status != ToAnswerStatus.Idle && current.serverId == targetServerId) {
+                        freshnessGate.noteRealtimeSync()
+                    }
+                }
+                requestRefetch(targetServerId)
+            }
             ToAnswerChangeKind.Ended -> {
                 val endedState = event.state?.trim()?.takeIf { it.isNotEmpty() } ?: return
                 synchronized(lock) {
                     val current = _state.value
                     if (current.status == ToAnswerStatus.Idle || current.serverId != targetServerId) return
+                    freshnessGate.noteRealtimeSync()
                     endRowLocked(
                         messageId = event.messageId.value,
                         how =

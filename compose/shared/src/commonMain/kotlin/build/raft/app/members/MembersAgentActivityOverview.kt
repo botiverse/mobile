@@ -1,6 +1,8 @@
 package build.raft.app.members
 
-import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
+import build.raft.app.components.enabled
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
+import build.raft.app.components.silent
 import build.raft.app.resources.*
 import build.raft.app.thread.RaftConnectedAppLogo
 import build.raft.app.thread.icon
@@ -372,11 +374,14 @@ internal fun MembersAgentActivityOverview(
             if (placed && followingBottom && !listState.isScrollInProgress) listState.scrollToItem(lastIndex)
         }
     }
+    val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = loaded)
     RaftStorePullToRefreshBox(
         refreshing = state.refreshing,
         onRefresh = { binding.onIntent(AgentActivityOverviewIntent.Refresh) },
         modifier = modifier,
-        enabled = loaded && rememberRaftRealtimePagePullToRefreshEnabled(),
+        enabled = pullMode.enabled,
+        silent = pullMode.silent,
+        onSilentRefresh = { binding.onIntent(AgentActivityOverviewIntent.SilentPull) },
     ) {
     Box(Modifier.fillMaxSize()) {
     LazyColumn(

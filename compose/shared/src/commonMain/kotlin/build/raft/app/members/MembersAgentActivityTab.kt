@@ -385,6 +385,7 @@ internal fun MembersAgentActivityTab(
                             horizontalInset = MembersPageInset,
                             onBack = { workers.onTimelineIntent?.invoke(AgentWorkerTimelineIntent.Close) },
                             onRefresh = { workers.onTimelineIntent?.invoke(AgentWorkerTimelineIntent.Refresh) },
+                            onSilentRefresh = { workers.onTimelineIntent?.invoke(AgentWorkerTimelineIntent.SilentPull) },
                             onWorkersIntent = workers.onIntent,
                             onOpenMessage = { messageId -> workers.onOpenTimelineMessage?.invoke(messageId) },
                             bottomSafeArea = bottomSafeArea,

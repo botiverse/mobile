@@ -2290,6 +2290,10 @@ internal class RaftSharedStoreProvider private constructor(
         computersLiveRefreshCoordinator.onExternalForegroundRefreshCompleted(serverId, token, succeeded)
     }
 
+    internal fun requestComputersSilentPull(serverId: String) {
+        computersLiveRefreshCoordinator.requestSilentPull(serverId)
+    }
+
     private val presenceTransportRosterRefetch: PresenceTransportRosterRefetch by lazy {
         PresenceTransportRosterRefetch(
             jitter = reconnectRefetchJitter,

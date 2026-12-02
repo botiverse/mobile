@@ -1,6 +1,8 @@
 package build.raft.app
 
-import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
+import build.raft.app.components.enabled
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
+import build.raft.app.components.silent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -151,6 +153,7 @@ internal data class ActivityToAnswerUiState(
     val onSelect: () -> Unit = {},
     val onRetry: () -> Unit = {},
     val onPullRefresh: () -> Unit = {},
+    val onSilentRefresh: () -> Unit = {},
     val onOpenItem: (ToAnswerItem) -> Unit = {},
     val onCopyLink: ((ToAnswerItem) -> Unit)? = null,
     val onCloseCard: ((ToAnswerItem) -> Unit)? = null,
@@ -511,6 +514,7 @@ internal fun ActivityToAnswerList(
     onOpenItem: (ToAnswerItem) -> Unit,
     onRetry: () -> Unit,
     onPullRefresh: () -> Unit,
+    onSilentRefresh: () -> Unit = {},
     modifier: Modifier = Modifier,
     onCopyLink: ((ToAnswerItem) -> Unit)? = null,
     onCloseCard: ((ToAnswerItem) -> Unit)? = null,
@@ -576,11 +580,14 @@ internal fun ActivityToAnswerList(
         return
     }
     if (state.items.isEmpty() && state.status == ToAnswerStatus.Failed) {
+        val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = !initialLoading)
         RaftPullToRefreshBox(
             isRefreshing = pullRefreshing,
             onRefresh = onPullRefresh,
             modifier = modifier.fillMaxSize(),
-            enabled = !initialLoading && rememberRaftRealtimePagePullToRefreshEnabled(),
+            enabled = pullMode.enabled,
+            silent = pullMode.silent,
+            onSilentRefresh = onSilentRefresh,
         ) {
             Box(
                 modifier =
@@ -608,11 +615,14 @@ internal fun ActivityToAnswerList(
         return
     }
     if (state.items.isEmpty()) {
+        val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = !initialLoading)
         RaftPullToRefreshBox(
             isRefreshing = pullRefreshing,
             onRefresh = onPullRefresh,
             modifier = modifier.fillMaxSize(),
-            enabled = !initialLoading && rememberRaftRealtimePagePullToRefreshEnabled(),
+            enabled = pullMode.enabled,
+            silent = pullMode.silent,
+            onSilentRefresh = onSilentRefresh,
         ) {
             Box(
                 modifier =
@@ -641,11 +651,14 @@ internal fun ActivityToAnswerList(
     val listBackground = RaftColor.SurfaceWhite
     val waitingCloseIds = closeController.waitingIds
     Box(modifier = modifier.fillMaxSize()) {
+        val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = !initialLoading)
         RaftPullToRefreshBox(
             isRefreshing = pullRefreshing,
             onRefresh = onPullRefresh,
             modifier = Modifier.fillMaxSize(),
-            enabled = !initialLoading && rememberRaftRealtimePagePullToRefreshEnabled(),
+            enabled = pullMode.enabled,
+            silent = pullMode.silent,
+            onSilentRefresh = onSilentRefresh,
         ) {
             LazyColumn(
                 state = listState,

@@ -634,6 +634,9 @@ internal fun SharedMembersScreen(
                             membersRetryNonce += 1
                             retryMachines()
                             onRetry()
+                        },
+                        onSilentRefresh = {
+                            serverMembersStore.requestServerMembersSilentPull(ServerId(serverId), routeScope)
                         }
                     )
                 },

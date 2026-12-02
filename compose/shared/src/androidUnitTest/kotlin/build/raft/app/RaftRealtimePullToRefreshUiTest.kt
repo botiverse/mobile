@@ -31,7 +31,9 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.LocalRaftRealtimePullToRefreshOff
 import build.raft.app.components.RaftStorePullToRefreshBox
-import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
+import build.raft.app.components.enabled
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
+import build.raft.app.components.silent
 import build.raft.app.data.SharedToAnswerState
 import build.raft.app.data.ToAnswerStatus
 import build.raft.app.thread.RaftThreadFileItem
@@ -51,10 +53,11 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * #proj-mobile:#501 (`mobile_realtime_pull_refresh_off_v0`): with the flag on, a pull on a page
- * realtime keeps current (Activity › To answer) refreshes nothing, while a page without realtime
- * (a channel's Files) still refreshes; with the flag off both pull as before. A realtime page's
- * list still scrolls both ways under the disabled box.
+ * #proj-mobile:#501, #512 (`mobile_realtime_pull_refresh_off_v0`): with the flag on, pulling a page
+ * realtime keeps current (Activity › To answer) triggers no visible pull refresh (`onPullRefresh`)
+ * and instead runs `onSilentRefresh` on release, while a page without realtime (a channel's Files)
+ * still runs standard pull-to-refresh; with the flag off both run standard pull-to-refresh as
+ * before. A realtime page's list still scrolls both ways under silent mode.
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -91,7 +94,10 @@ class RaftRealtimePullToRefreshUiTest {
     }
 
     @Composable
-    private fun ToAnswerPage(onPull: () -> Unit) {
+    private fun ToAnswerPage(
+        onPull: () -> Unit,
+        onSilentPull: () -> Unit = {},
+    ) {
         ActivityToAnswerList(
             state = SharedToAnswerState(serverId = "srv-1", items = emptyList(), count = 0, status = ToAnswerStatus.Loaded),
             pullRefreshing = false,
@@ -99,6 +105,7 @@ class RaftRealtimePullToRefreshUiTest {
             onOpenItem = {},
             onRetry = {},
             onPullRefresh = onPull,
+            onSilentRefresh = onSilentPull,
             modifier = Modifier.fillMaxSize(),
         )
     }
@@ -127,11 +134,29 @@ class RaftRealtimePullToRefreshUiTest {
     }
 
     @Test
-    fun flagOnRealtimePagePullDoesNotRefresh() = runRobolectricComposeUiTest {
+    fun flagOnRealtimePagePullTriggersSilentRefreshWithoutStandardPull() = runRobolectricComposeUiTest {
         var pulls = 0
-        show(flagOn = true) { ToAnswerPage { pulls += 1 } }
+        var silentPulls = 0
+        show(flagOn = true) { ToAnswerPage(onPull = { pulls += 1 }, onSilentPull = { silentPulls += 1 }) }
         pullDown()
-        assertEquals(0, pulls, "To answer (realtime) does not pull to refresh with the flag on")
+        assertEquals(0, pulls, "To answer (realtime) does not trigger standard pull-to-refresh with the flag on")
+        assertEquals(1, silentPulls, "To answer (realtime) triggers silent background sync on release with the flag on")
+    }
+
+    @Test
+    fun flagOnRealtimePageDragDownThenBackUpCancelsSilentRefresh() = runRobolectricComposeUiTest {
+        var pulls = 0
+        var silentPulls = 0
+        show(flagOn = true) { ToAnswerPage(onPull = { pulls += 1 }, onSilentPull = { silentPulls += 1 }) }
+        onRoot().performTouchInput {
+            down(Offset(centerX, height * 0.15f))
+            moveTo(Offset(centerX, height * 0.85f), delayMillis = 300)
+            moveTo(Offset(centerX, height * 0.15f), delayMillis = 300)
+            up()
+        }
+        mainClock.advanceTimeBy(2_000)
+        assertEquals(0, pulls)
+        assertEquals(0, silentPulls, "dragging back up before release must cancel silent pull sync")
     }
 
     @Test
@@ -145,13 +170,19 @@ class RaftRealtimePullToRefreshUiTest {
     @Test
     fun flagOffBothPagesRefreshAsBefore() = runRobolectricComposeUiTest {
         var realtimePulls = 0
+        var realtimeSilentPulls = 0
         var filesPulls = 0
         var showFiles by mutableStateOf(false)
         show(flagOn = false) {
-            if (showFiles) FilesPage { filesPulls += 1 } else ToAnswerPage { realtimePulls += 1 }
+            if (showFiles) {
+                FilesPage { filesPulls += 1 }
+            } else {
+                ToAnswerPage(onPull = { realtimePulls += 1 }, onSilentPull = { realtimeSilentPulls += 1 })
+            }
         }
         pullDown()
         assertEquals(1, realtimePulls, "To answer pulls to refresh with the flag off")
+        assertEquals(0, realtimeSilentPulls, "To answer does not use silent pull with the flag off")
         showFiles = true
         mainClock.advanceTimeBy(1_000)
         pullDown()
@@ -161,14 +192,18 @@ class RaftRealtimePullToRefreshUiTest {
     @Test
     fun flagOnRealtimeListStillScrollsBothWays() = runRobolectricComposeUiTest {
         var pulls = 0
+        var silentPulls = 0
         lateinit var list: LazyListState
         show(flagOn = true) {
             list = rememberLazyListState()
+            val pullMode = rememberRaftRealtimePagePullToRefreshMode()
             RaftStorePullToRefreshBox(
                 refreshing = false,
                 onRefresh = { pulls += 1 },
                 modifier = Modifier.fillMaxSize(),
-                enabled = rememberRaftRealtimePagePullToRefreshEnabled(),
+                enabled = pullMode.enabled,
+                silent = pullMode.silent,
+                onSilentRefresh = { silentPulls += 1 },
             ) {
                 LazyColumn(Modifier.fillMaxSize().testTag("realtime-list"), state = list) {
                     items((0 until 40).toList()) { index ->
@@ -181,10 +216,11 @@ class RaftRealtimePullToRefreshUiTest {
             swipe(start = Offset(centerX, height * 0.85f), end = Offset(centerX, height * 0.15f), durationMillis = 600)
         }
         mainClock.advanceTimeBy(2_000)
-        assertTrue(list.firstVisibleItemIndex > 0, "the list scrolls down under the disabled box")
+        assertTrue(list.firstVisibleItemIndex > 0, "the list scrolls down under silent pull mode")
         repeat(4) { pullDown() }
         assertEquals(0, list.firstVisibleItemIndex, "and back up to the top")
         assertEquals(0, list.firstVisibleItemScrollOffset)
-        assertEquals(0, pulls, "pulling past the top refreshes nothing")
+        assertEquals(0, pulls, "pulling past the top never triggers standard pull-to-refresh")
+        assertTrue(silentPulls > 0, "pulling past the top triggers silent background sync")
     }
 }

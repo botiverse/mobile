@@ -124,6 +124,65 @@ class RaftPullToRefreshControllerTest {
     }
 
     @Test
+    fun cupertinoSilentModeKeepsRubberBandSkipsHoldAndCallsSilentRefresh() = runTest {
+        var refreshes = 0
+        var silentRefreshes = 0
+        val c = controller(RaftPullToRefreshStyle.Cupertino) { refreshes++ }
+        c.onSilentModeChanged(true)
+        c.onSilentRefresh = { silentRefreshes++ }
+
+        c.onPullDown(pullFor(120f))
+        assertEquals(120f, c.contentOffset, 0.01f)
+        assertFalse(c.armed, "silent mode never arms threshold haptic or indicator")
+        assertFalse(c.showsRefreshing)
+
+        c.onRelease(0f)
+        assertEquals(0, refreshes, "standard refresh is never invoked in silent mode")
+        assertEquals(1, silentRefreshes, "silent sync is invoked on release past threshold")
+        assertEquals(RaftPullToRefreshPhase.Settling, c.phase, "springs straight back with no hold gap")
+        assertFalse(c.showsRefreshing)
+
+        // Store refreshing state changes never re-enter Refreshing or hold a gap in silent mode.
+        c.onStoreRefreshingChanged(true)
+        assertEquals(RaftPullToRefreshPhase.Settling, c.phase)
+        settleAnimations()
+        assertEquals(0f, c.contentOffset)
+        assertEquals(RaftPullToRefreshPhase.Idle, c.phase)
+    }
+
+    @Test
+    fun cupertinoSilentModeShortPullSpringsBackWithoutSilentRefresh() = runTest {
+        var silentRefreshes = 0
+        val c = controller(RaftPullToRefreshStyle.Cupertino)
+        c.onSilentModeChanged(true)
+        c.onSilentRefresh = { silentRefreshes++ }
+
+        c.onPullDown(pullFor(50f))
+        assertEquals(50f, c.contentOffset, 0.01f)
+        c.onRelease(0f)
+        assertEquals(0, silentRefreshes)
+        assertEquals(RaftPullToRefreshPhase.Settling, c.phase)
+        settleAnimations()
+        assertEquals(0f, c.contentOffset)
+        assertEquals(RaftPullToRefreshPhase.Idle, c.phase)
+    }
+
+    @Test
+    fun cupertinoEnablingSilentModeMidRefreshSettlesOutOfHoldGap() = runTest {
+        val c = controller(RaftPullToRefreshStyle.Cupertino)
+        c.onPullDown(pullFor(120f))
+        c.onRelease(0f)
+        c.onStoreRefreshingChanged(true)
+        assertEquals(RaftPullToRefreshPhase.Refreshing, c.phase)
+
+        c.onSilentModeChanged(true)
+        assertEquals(RaftPullToRefreshPhase.Settling, c.phase)
+        settleAnimations()
+        assertEquals(0f, c.contentOffset)
+        assertEquals(RaftPullToRefreshPhase.Idle, c.phase)
+    }
+
+    @Test
     fun aWheelOrTrackpadScrollIsAPointerAndAFingerIsNot() {
         assertTrue(raftPullToRefreshPointerScrolling(false, PointerEventType.Scroll, PointerType.Mouse))
         assertTrue(raftPullToRefreshPointerScrolling(false, PointerEventType.Scroll, PointerType.Unknown))
