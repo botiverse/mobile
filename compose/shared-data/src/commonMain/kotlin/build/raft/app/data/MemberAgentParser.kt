@@ -125,6 +125,7 @@ private data class WireChannelExternalMember(
     val avatarUrl: String? = null,
     val lastSeenAt: String? = null,
     val workspaceName: String? = null,
+    val mentionable: Boolean? = null,
 )
 
 @Serializable
@@ -972,6 +973,7 @@ private fun WireChannelExternalMember.toModel(): ChannelExternalMemberProfile {
         avatarLabel = label.toRaftAvatarLabel(),
         lastSeenAt = lastSeenAt?.takeIf { it.isNotBlank() },
         workspaceName = workspaceName?.trim()?.takeIf { it.isNotBlank() },
+        mentionable = mentionable,
     )
 }
 

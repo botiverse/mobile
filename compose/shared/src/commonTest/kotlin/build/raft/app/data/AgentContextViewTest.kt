@@ -474,6 +474,16 @@ class AgentContextViewTest {
             AgentExternalSender(AgentExternalSenderSource.External, "Pat"),
             toAgentExternalSender("discourse", "Pat"),
         )
+        // slock #17804 `AGENT_EXTERNAL_SENDER_SOURCES`: feishu is its own source.
+        assertEquals(
+            AgentExternalSender(AgentExternalSenderSource.Feishu, "Li Lei"),
+            toAgentExternalSender("feishu", "Li Lei"),
+        )
+        assertEquals(
+            AgentExternalSender(AgentExternalSenderSource.Feishu, "Li Lei"),
+            parseAgentExternalSender("feishu", "Li Lei"),
+        )
+        assertEquals("+feishu:Li Lei", formatAgentExternalSenderName(toAgentExternalSender("feishu", "Li Lei")))
         assertNull(parseAgentExternalSender("discord", "x"))
         assertNull(parseAgentExternalSender("slack", null))
         assertEquals("+slack:cindyz", formatAgentExternalSenderName(toAgentExternalSender("slack", "cindyz")))
@@ -503,6 +513,18 @@ class AgentContextViewTest {
         val otherMsg = assertIs<RaftNoticeSegment.Message>(parseRaftDelivery(otherLine)!!.segments.single())
         assertNull(otherMsg.sender)
         assertEquals(AgentExternalSender(AgentExternalSenderSource.External, "Pat"), otherMsg.externalSender)
+
+        // Feishu source (slock #17804 raftDeliveryParse.ts `EXTERNAL_SOURCE`), quoted and legacy forms.
+        val feishuLine =
+            """[target=#general msg=aaaa1111 time=2026-11-27 00:00:00Z type=third_party_app] feishu:"Li Lei": 你好"""
+        val feishuMsg = assertIs<RaftNoticeSegment.Message>(parseRaftDelivery(feishuLine)!!.segments.single())
+        assertNull(feishuMsg.sender)
+        assertEquals(AgentExternalSender(AgentExternalSenderSource.Feishu, "Li Lei"), feishuMsg.externalSender)
+        assertEquals("你好", feishuMsg.body)
+        val feishuLegacy =
+            "[target=#general msg=aaaa1111 time=2026-11-27 00:00:00Z type=third_party_app] @+feishu:Li Lei: 你好"
+        val feishuLegacyMsg = assertIs<RaftNoticeSegment.Message>(parseRaftDelivery(feishuLegacy)!!.segments.single())
+        assertEquals(AgentExternalSender(AgentExternalSenderSource.Feishu, "Li Lei"), feishuLegacyMsg.externalSender)
 
         // A Raft account named "slack" still parses as a Raft handle.
         val raftSlack =

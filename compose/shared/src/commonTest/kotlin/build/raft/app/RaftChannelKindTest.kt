@@ -1,6 +1,8 @@
 package build.raft.app
 
+import build.raft.app.data.HomeChannelBridgeWireDto
 import build.raft.app.data.HomeChannelRow
+import build.raft.app.data.slackSyncProblemOrNull
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.ThreadId
@@ -78,7 +80,10 @@ class RaftChannelKindTest {
         assertFalse(isRaftExternalSectionChannel("private", hasExternalRelation = false, bridgeProvider = null))
         assertTrue(isRaftExternalSectionChannel("private", hasExternalRelation = true, bridgeProvider = null))
         assertTrue(isRaftExternalSectionChannel("joint", hasExternalRelation = false, bridgeProvider = null))
-        assertFalse(isRaftExternalSectionChannel("channel", hasExternalRelation = false, bridgeProvider = "discord"))
+        // slock #17777 `isBridgedChannel`: a channel bridged to any IM (Feishu too) sits in External.
+        assertTrue(isRaftExternalSectionChannel("channel", hasExternalRelation = false, bridgeProvider = "feishu"))
+        assertTrue(isRaftExternalSectionChannel("channel", hasExternalRelation = false, bridgeProvider = "discord"))
+        assertFalse(isRaftExternalSectionChannel("channel", hasExternalRelation = false, bridgeProvider = " "))
         // Its details don't tag it External: nobody from outside is a member.
         assertFalse(isRaftExternalMembersChannel("private", hasExternalRelation = false))
         assertEquals(RaftChannelKindGlyph.SlackPrivate, raftChannelRecordKindGlyph("private", bridgeProvider = "slack"))
@@ -109,5 +114,23 @@ class RaftChannelKindTest {
         assertEquals(RaftChannelKindGlyph.External, raftChannelKindGlyph("joint", external = true))
         assertEquals(RaftChannelKindGlyph.ExternalPrivate, raftChannelKindGlyph("private", external = true))
         assertEquals(RaftChannelKindGlyph.Hash, raftChannelKindGlyph("dm", external = true, slack = true))
+    }
+
+    @Test
+    fun aFeishuChannelSitsInExternalButKeepsItsOwnGlyphAndNoSlackSyncBadge() {
+        // web channelKind.ts: `slack` is `isSlackChannel` only, so a Feishu channel draws the glyph of
+        // its own type; sidebarChannelVisibility.ts `isBridgedChannel` puts it in External (#17777).
+        assertTrue(isRaftBridgedChannel("feishu"))
+        assertFalse(isRaftSlackChannel("feishu"))
+        assertEquals(raftChannelRecordKindGlyph("channel"), raftChannelRecordKindGlyph("channel", bridgeProvider = "feishu"))
+        assertEquals(raftChannelRecordKindGlyph("private"), raftChannelRecordKindGlyph("private", bridgeProvider = "feishu"))
+        val feishu = HomeChannelRow(threadId = ThreadId("f"), channelId = ChannelId("f"), name = "feishu-sync", channelType = "channel", bridgeProvider = "feishu")
+        assertTrue(feishu.isHomeExternalSectionChannel())
+        assertTrue(RaftHomeConversationItem(id = "f", name = "feishu-sync", kind = "channel", channelType = "channel", bridgeProvider = "feishu").isHomeExternalSectionChannel())
+        // web slackSyncHeaderState: no Slack sync badge for another IM's bridge.
+        assertEquals(
+            null,
+            HomeChannelBridgeWireDto(provider = "feishu", state = "quarantined").slackSyncProblemOrNull(),
+        )
     }
 }

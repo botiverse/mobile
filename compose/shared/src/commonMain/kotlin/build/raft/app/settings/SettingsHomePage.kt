@@ -7882,12 +7882,13 @@ private fun RaftAppShellReadyContent(
                     }
                     val settingsSession = (authGateState as? SharedAuthGateState.Ready)?.session
                     val settingsTabContent: @Composable (active: Boolean) -> Unit = { active ->
-                        // IM Bridges row: the server's slack_bridge_v0, live like the web
-                        // `useServerFeatureFlag` + `isSlackBridgeSurfaceEnabled` (off until resolved on).
+                        // IM Bridges row: slack_bridge_v0, or feishu_bridge_v0 for a member who is not a
+                        // Guest, live like the web `useIMBridgesSurfaceGate` (off until resolved on).
                         val settingsFeatureFlagRevision by sharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
+                        val imBridgesServerRole = settingsSession?.servers?.firstOrNull { it.id == readyServerId }?.role
                         val imBridgesEnabled =
-                            remember(readyServerId, settingsFeatureFlagRevision) {
-                                settingsImBridgesEnabled(sharedStores.serverFeatureFlags, readyServerId)
+                            remember(readyServerId, imBridgesServerRole, settingsFeatureFlagRevision) {
+                                settingsImBridgesEnabled(sharedStores.serverFeatureFlags, readyServerId, imBridgesServerRole)
                             }
                         // Labs row: the server's server_labs_ui_v0 (web `labsUiEnabled`).
                         val labsEnabled =

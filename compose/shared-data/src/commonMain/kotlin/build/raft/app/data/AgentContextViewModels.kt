@@ -557,11 +557,12 @@ const val AGENT_EXTERNAL_SENDER_UNNAMED: String = "unknown"
 const val AGENT_BODY_CONTINUATION_PREFIX: String = "  \u2502 "
 
 /**
- * Closed set of external author sources for agent-facing text (`botiverse/slock` #17276):
- * `slack`, or `external` for any other provider.
+ * Closed set of external author sources for agent-facing text (`botiverse/slock` #17276, #17804
+ * `AGENT_EXTERNAL_SENDER_SOURCES`): `slack`, `feishu`, or `external` for any other provider.
  */
 enum class AgentExternalSenderSource(val wireValue: String) {
     Slack("slack"),
+    Feishu("feishu"),
     External("external");
 
     companion object {

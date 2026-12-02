@@ -12,6 +12,8 @@ import build.raft.app.parseExternalAgentTimestampOrNull
 import build.raft.app.model.AvatarReference
 import build.raft.app.model.appAvatarWireValueOrNull
 import build.raft.app.composerMentionHandle
+import build.raft.app.externalProviderLabel
+import build.raft.app.RaftBridgeProviderSlack
 import build.raft.app.model.ChannelExternalMemberProfile
 import build.raft.app.model.ChannelId
 import build.raft.app.model.AgentAttention
@@ -5912,15 +5914,18 @@ private fun SharedServerChannelMembersSlice.isEligibleForSyncRefresh(): Boolean 
     isHeldForMembersUpdated() || (status == SharedServerMembersLoadStatus.Error && !accessLost)
 
 /**
- * Slack-bridge participants of the mention channel as @ suggestions (web `MessageInput.tsx`
- * `channelExternalMembers` candidates): the token web builds, the Slack badge plus workspace as the
- * description, the projection id as [SharedMembersMemberSuggestion.memberId] (the structured mention
- * id). Same `GET /channels/:id/members` answer the channel rows came from; no extra request.
+ * IM-bridge participants of the mention channel as @ suggestions (web `MessageInput.tsx`
+ * `channelExternalMembers` candidates): only those not sent `mentionable: false`, the token web
+ * builds, the member's own provider label plus workspace as the description (web
+ * `externalMemberMentionDescription`), the provider for the kind tag, the projection id as
+ * [SharedMembersMemberSuggestion.memberId] (the structured mention id). Same
+ * `GET /channels/:id/members` answer the channel rows came from; no extra request.
  */
 @RaftCoreInternalApi fun List<ChannelExternalMemberProfile>.toExternalMemberMentionSuggestions(
     localServerId: String?,
 ): List<SharedMembersMemberSuggestion> =
     mapNotNull { external ->
+        if (external.mentionable == false) return@mapNotNull null
         val id = external.id.trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
         val handle = external.composerMentionHandle() ?: return@mapNotNull null
         SharedMembersMemberSuggestion(
@@ -5938,11 +5943,16 @@ private fun SharedServerChannelMembersSlice.isEligibleForSyncRefresh(): Boolean 
             avatarWireValue = external.avatarUrl?.trim()?.takeIf { it.isNotBlank() },
             avatarLabel = external.avatarLabel,
             memberId = id,
+            externalProvider = external.mentionProvider(),
         )
     }.distinctBy { it.memberId }
 
+/** The member's provider; absent reads as Slack, as the web's @ list does (`externalProvider ?? "slack"`). */
+private fun ChannelExternalMemberProfile.mentionProvider(): String =
+    provider?.trim()?.takeIf { it.isNotEmpty() } ?: RaftBridgeProviderSlack
+
 private fun ChannelExternalMemberProfile.providerLabel(): String =
-    provider?.trim()?.takeIf { it.isNotEmpty() }?.let { if (it.equals("slack", ignoreCase = true)) "Slack" else it } ?: "Slack"
+    externalProviderLabel(mentionProvider()) ?: mentionProvider()
 
 /**
  * This person's row with the public profile of a `user:profile-updated`, mapped as a member-list row
