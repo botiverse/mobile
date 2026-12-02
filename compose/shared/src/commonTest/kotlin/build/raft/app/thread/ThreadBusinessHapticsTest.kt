@@ -104,32 +104,32 @@ class ThreadBusinessHapticsTest {
     }
 
     @Test
-    fun pushToTalkBuzzesLongPressWhenTheHeldMicGoesLiveAndTicksOnRelease() {
+    fun pushToTalkBuzzesThresholdWhenTheHeldMicGoesLiveAndAgainOnRelease() {
         val haptics = RecordingRaftHaptics()
         val hold = ThreadVoiceDictationHoldHaptics(haptics, minRecordingMs = 500L)
         // Pressed, the mic still connecting: nothing yet.
         hold.update(holding = false, listening = false, nowMs = 0L)
         hold.update(holding = true, listening = false, nowMs = 350L)
         assertTrue(haptics.played.isEmpty())
-        // The mic is live under the held finger: one longPress, however many frames follow.
+        // The mic is live under the held finger: one threshold, however many frames follow.
         hold.update(holding = true, listening = true, nowMs = 400L)
         hold.update(holding = true, listening = true, nowMs = 600L)
-        assertEquals(listOf("longPress"), haptics.played)
+        assertEquals(listOf("threshold"), haptics.played)
         hold.released(nowMs = 2_400L)
-        assertEquals(listOf("longPress", "tick"), haptics.played)
+        assertEquals(listOf("threshold", "threshold"), haptics.played)
         // A second release (or a stray mode change) plays nothing.
         hold.released(nowMs = 2_500L)
-        assertEquals(listOf("longPress", "tick"), haptics.played)
+        assertEquals(listOf("threshold", "threshold"), haptics.played)
     }
 
     @Test
-    fun aHoldReleasedUnderHalfASecondAndATapLockedSessionDoNotTick() {
+    fun aHoldReleasedUnderHalfASecondAndATapLockedSessionDoNotBuzzTheStop() {
         val haptics = RecordingRaftHaptics()
         val hold = ThreadVoiceDictationHoldHaptics(haptics, minRecordingMs = 500L)
         hold.update(holding = true, listening = true, nowMs = 1_000L)
         hold.released(nowMs = 1_300L)
-        // The controller drops a < 0.5 s recording: no stop tick.
-        assertEquals(listOf("longPress"), haptics.played)
+        // The controller drops a < 0.5 s recording: no stop buzz.
+        assertEquals(listOf("threshold"), haptics.played)
 
         // Tap-locked dictation never holds: no buzz at start or stop.
         val tapped = RecordingRaftHaptics()
@@ -138,13 +138,13 @@ class ThreadBusinessHapticsTest {
         locked.released(nowMs = 5_000L)
         assertTrue(tapped.played.isEmpty())
 
-        // A hold whose session ended some other way (an error) does not tick on a later release.
+        // A hold whose session ended some other way (an error) does not buzz on a later release.
         val failed = RecordingRaftHaptics()
         val ended = ThreadVoiceDictationHoldHaptics(failed)
         ended.update(holding = true, listening = true, nowMs = 0L)
         ended.reset()
         ended.released(nowMs = 5_000L)
-        assertEquals(listOf("longPress"), failed.played)
+        assertEquals(listOf("threshold"), failed.played)
     }
 
     @Test

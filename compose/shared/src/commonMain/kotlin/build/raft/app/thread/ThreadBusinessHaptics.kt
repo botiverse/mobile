@@ -18,13 +18,14 @@ import build.raft.designsystem.haptics.RaftHaptics
 // - a task checked Done: tick, on the frame its strike-through starts ([SharedTasksEvent.StatusApplied]);
 // - an Action Card the person decided (confirm, approve, answer): result(true) when the server
 //   confirms and the card turns submitted ([actionCardSettledHaptic]);
-// - push-to-talk dictation: longPress when the mic goes live under the finger, tick when the
-//   release stops it ([ThreadVoiceDictationHoldHaptics]);
+// - push-to-talk dictation: threshold when the mic goes live under the finger, threshold again
+//   when the release stops it ([ThreadVoiceDictationHoldHaptics]);
 // - a failure that comes back after the finger left (a refused send, permission denied, a quota
 //   or limit, a reverted reaction or task check): result(false). An error shown at once beside the
 //   control, form validation, and network trouble the app retries by itself stay silent.
 //
-// RaftHaptics itself honours the system's touch-feedback switch on both platforms.
+// RaftHaptics itself honours the system's touch-feedback switch on both platforms. Levels and
+// frames: https://raft-design.botiverse.build/design/foundations/haptics (Kirby).
 
 /** What an Action Card's own run settles to: true buzzes success, false failure, null nothing. */
 internal fun actionCardSettledHaptic(
@@ -114,8 +115,9 @@ internal object ThreadTaskHaptics {
 }
 
 /**
- * Push-to-talk dictation's two buzzes (Artea 12-02): longPress on the first frame the finger is
- * holding and the mic is live, and a tick when the release stops a recording that counted. A
+ * Push-to-talk dictation's two buzzes (Artea 12-02; foundations/haptics: both `threshold`, the
+ * same level): on the first frame the finger is holding and the mic is live, and when the release
+ * stops a recording that counted. A
  * tap-locked session, and a release under [minRecordingMs] that the controller drops, stay silent.
  */
 internal class ThreadVoiceDictationHoldHaptics(
@@ -132,7 +134,7 @@ internal class ThreadVoiceDictationHoldHaptics(
     fun update(holding: Boolean, listening: Boolean, nowMs: Long) {
         if (holding && listening && liveSinceMs == null) {
             liveSinceMs = nowMs
-            haptics.longPress()
+            haptics.threshold()
         }
     }
 
@@ -140,7 +142,7 @@ internal class ThreadVoiceDictationHoldHaptics(
     fun released(nowMs: Long) {
         val since = liveSinceMs ?: return
         liveSinceMs = null
-        if (nowMs - since >= minRecordingMs) haptics.tick()
+        if (nowMs - since >= minRecordingMs) haptics.threshold()
     }
 
     /** The session ended some other way (cancelled, failed, the page left). */

@@ -1045,8 +1045,9 @@ internal fun ThreadVoiceDictationButton(
     val currentOnHoldEngaged by rememberUpdatedState(onHoldEngaged)
     val currentOnSessionModeSettled by rememberUpdatedState(onSessionModeSettled)
     var liveGestureMode by remember { mutableStateOf(VoiceDictationGestureMode.Idle) }
-    // Push-to-talk haptics (Artea 12-02, #proj-mobile #467): longPress when the held mic goes live,
-    // a tick when the release stops it; a refused start (mic permission, quota) buzzes result(false).
+    // Push-to-talk haptics (Artea 12-02, #proj-mobile #467, foundations/haptics): threshold when the
+    // held mic goes live and again when the release stops it; a refused start (mic permission,
+    // quota) buzzes result(false).
     val haptics = rememberRaftHaptics()
     val holdHaptics = remember(haptics) { ThreadVoiceDictationHoldHaptics(haptics, initialError = state.error) }
     val hapticsClock = remember { TimeSource.Monotonic.markNow() }
