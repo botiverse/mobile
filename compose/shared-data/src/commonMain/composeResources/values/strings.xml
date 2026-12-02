@@ -7460,7 +7460,7 @@
     <string name="settings_voice_dictionary_description">Names, projects and terms you save here are used for dictation on all your devices. They’re sent to the speech recognition provider while you dictate, to improve accuracy.</string>
     <string name="settings_voice_dictionary_disabled_description">The personal dictionary is turned off for now. You can still remove saved terms.</string>
     <string name="settings_voice_dictionary_enabled_title">Use personal dictionary</string>
-    <string name="settings_voice_dictionary_auto_learn_title">Learn from edits</string>
+    <string name="settings_voice_dictionary_auto_learn_title">Learn terms from your edits</string>
     <string name="settings_voice_dictionary_auto_learn_description">Words you correct twice after dictating are added to your dictionary, on all your devices. You can remove them here. Your edits are compared on this device only.</string>
     <string name="settings_voice_dictionary_terms_title">Saved terms</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
@@ -7488,6 +7488,7 @@
     <!-- One-time auto-learn notice above the composer (web copy, #wg-live:ddcbc69b c751184d). -->
     <string name="thread_voice_dictionary_notice">Dictation learns words you correct twice and adds them to your dictionary. Saved words are sent to the speech recognition provider while you dictate.</string>
     <string name="thread_voice_dictionary_notice_open_settings">Open settings</string>
+    <string name="thread_voice_dictionary_notice_dismiss">Dismiss</string>
     <string name="thread_voice_dictation_feedback_good">Helpful</string>
     <string name="thread_voice_dictation_feedback_report">Report issue</string>
     <string name="thread_voice_dictation_feedback_title">Report dictation issue</string>

@@ -7458,7 +7458,7 @@
     <string name="settings_voice_dictionary_description">Имена, проекты и термины, которые вы сохраните здесь, используются для голосового ввода на всех ваших устройствах. Во время диктовки они отправляются поставщику распознавания речи, чтобы повысить точность.</string>
     <string name="settings_voice_dictionary_disabled_description">Личный словарь пока отключён. Сохранённые слова можно удалить.</string>
     <string name="settings_voice_dictionary_enabled_title">Использовать личный словарь</string>
-    <string name="settings_voice_dictionary_auto_learn_title">Учиться на исправлениях</string>
+    <string name="settings_voice_dictionary_auto_learn_title">Запоминать слова из ваших исправлений</string>
     <string name="settings_voice_dictionary_auto_learn_description">Слова, которые вы дважды исправили после диктовки, добавляются в словарь на всех ваших устройствах. Удалить их можно здесь. Правки сравниваются только на этом устройстве.</string>
     <string name="settings_voice_dictionary_terms_title">Сохранённые слова</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
@@ -7486,6 +7486,7 @@
     <!-- One-time auto-learn notice above the composer (web copy, #wg-live:ddcbc69b c751184d). -->
     <string name="thread_voice_dictionary_notice">Голосовой ввод запоминает слова, которые вы исправили дважды, и добавляет их в словарь. Сохранённые слова отправляются поставщику распознавания речи во время диктовки.</string>
     <string name="thread_voice_dictionary_notice_open_settings">Открыть настройки</string>
+    <string name="thread_voice_dictionary_notice_dismiss">Закрыть</string>
     <string name="thread_voice_dictation_feedback_good">Полезно</string>
     <string name="thread_voice_dictation_feedback_report">Сообщить о проблеме</string>
     <string name="thread_voice_dictation_feedback_title">Сообщить о проблеме голосового ввода</string>

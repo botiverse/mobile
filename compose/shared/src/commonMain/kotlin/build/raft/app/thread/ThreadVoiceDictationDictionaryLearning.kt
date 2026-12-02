@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.map
 
 internal const val ThreadVoiceDictionaryNoticeTestTag: String = "composer-voice-dictionary-notice"
 internal const val ThreadVoiceDictionaryNoticeOpenSettingsTestTag: String = "composer-voice-dictionary-notice-open-settings"
+internal const val ThreadVoiceDictionaryNoticeDismissTestTag: String = "composer-voice-dictionary-notice-dismiss"
 
 /**
  * The composer text right after the last dictation ended and the conversation it ended in, in
@@ -185,7 +186,7 @@ private fun rememberVoiceDictationDictionaryNoticeVisible(host: ThreadVoiceDicta
 /**
  * The one-time "dictation learns words you correct twice" notice: the neutral info banner above the
  * composer, after [ThreadVoiceDictationNoticeSlot]. It takes no focus, never blocks dictation and
- * stays until the person taps Open settings or ×; only that marks it seen.
+ * stays until the person taps Dismiss or Open settings; only that marks it seen.
  */
 @Composable
 internal fun ThreadVoiceDictationDictionaryNoticeSlot(
@@ -207,7 +208,16 @@ internal fun ThreadVoiceDictationDictionaryNoticeSlot(
         status = RaftBannerStatus.Info,
         size = RaftBannerSize.Sm,
         showIcon = true,
+        // The banner's two-action layout (Kirby 12-02): a ghost Dismiss before the Default
+        // button, no ×. Either one marks the notice seen.
         action = {
+            RaftButton(
+                text = stringResource(Res.string.thread_voice_dictionary_notice_dismiss),
+                onClick = { store.answerNotice(notice) },
+                size = RaftButtonSize.Md,
+                variant = RaftButtonVariant.Ghost,
+                modifier = Modifier.testTag(ThreadVoiceDictionaryNoticeDismissTestTag),
+            )
             RaftButton(
                 text = stringResource(Res.string.thread_voice_dictionary_notice_open_settings),
                 onClick = {
@@ -219,8 +229,6 @@ internal fun ThreadVoiceDictationDictionaryNoticeSlot(
                 modifier = Modifier.testTag(ThreadVoiceDictionaryNoticeOpenSettingsTestTag),
             )
         },
-        onDismiss = { store.answerNotice(notice) },
-        dismissLabel = stringResource(Res.string.thread_voice_dictation_dismiss_notice),
         modifier = modifier.testTag(ThreadVoiceDictionaryNoticeTestTag),
     )
 }

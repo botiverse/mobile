@@ -7458,7 +7458,7 @@
     <string name="settings_voice_dictionary_description">Os nomes, projetos e termos que você salvar aqui são usados no ditado em todos os seus dispositivos. Eles são enviados ao provedor de reconhecimento de voz enquanto você dita, para melhorar a precisão.</string>
     <string name="settings_voice_dictionary_disabled_description">O dicionário pessoal está desativado por enquanto. Você ainda pode remover os termos salvos.</string>
     <string name="settings_voice_dictionary_enabled_title">Usar dicionário pessoal</string>
-    <string name="settings_voice_dictionary_auto_learn_title">Aprender com as correções</string>
+    <string name="settings_voice_dictionary_auto_learn_title">Aprender termos com suas correções</string>
     <string name="settings_voice_dictionary_auto_learn_description">As palavras que você corrige duas vezes depois de ditar são adicionadas ao seu dicionário, em todos os seus dispositivos. Você pode removê-las aqui. Suas correções são comparadas só neste dispositivo.</string>
     <string name="settings_voice_dictionary_terms_title">Termos salvos</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
@@ -7486,6 +7486,7 @@
     <!-- One-time auto-learn notice above the composer (web copy, #wg-live:ddcbc69b c751184d). -->
     <string name="thread_voice_dictionary_notice">O ditado aprende as palavras que você corrige duas vezes e as adiciona ao seu dicionário. As palavras salvas são enviadas ao provedor de reconhecimento de voz enquanto você dita.</string>
     <string name="thread_voice_dictionary_notice_open_settings">Abrir configurações</string>
+    <string name="thread_voice_dictionary_notice_dismiss">Dispensar</string>
     <string name="thread_voice_dictation_feedback_good">Útil</string>
     <string name="thread_voice_dictation_feedback_report">Relatar problema</string>
     <string name="thread_voice_dictation_feedback_title">Relatar problema no ditado</string>

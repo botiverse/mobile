@@ -7459,7 +7459,7 @@
     <string name="settings_voice_dictionary_description">ここに保存した人名・プロジェクト名・用語は、すべての端末の音声入力で使われます。精度を上げるため、音声入力中は音声認識サービスの提供元に送信されます。</string>
     <string name="settings_voice_dictionary_disabled_description">個人辞書は現在オフになっています。保存済みの語句は削除できます。</string>
     <string name="settings_voice_dictionary_enabled_title">個人辞書を使う</string>
-    <string name="settings_voice_dictionary_auto_learn_title">修正から自動で学習</string>
+    <string name="settings_voice_dictionary_auto_learn_title">修正から語句を学習</string>
     <string name="settings_voice_dictionary_auto_learn_description">音声入力のあとに 2 回修正した語句は辞書に追加され、すべてのデバイスで使われます。ここで削除できます。修正内容の比較はこの端末上でのみ行われます。</string>
     <string name="settings_voice_dictionary_terms_title">保存済みの語句</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
@@ -7487,6 +7487,7 @@
     <!-- One-time auto-learn notice above the composer (web copy, #wg-live:ddcbc69b c751184d). -->
     <string name="thread_voice_dictionary_notice">音声入力は 2 回修正した語句を学習し、辞書に追加します。保存した語句は、音声入力中に音声認識サービスの提供元へ送信されます。</string>
     <string name="thread_voice_dictionary_notice_open_settings">設定を開く</string>
+    <string name="thread_voice_dictionary_notice_dismiss">閉じる</string>
     <string name="thread_voice_dictation_feedback_good">良かった</string>
     <string name="thread_voice_dictation_feedback_report">問題を報告</string>
     <string name="thread_voice_dictation_feedback_title">音声入力の問題を報告</string>
