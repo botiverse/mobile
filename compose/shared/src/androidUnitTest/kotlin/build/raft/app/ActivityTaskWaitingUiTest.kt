@@ -9,8 +9,8 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionContains
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.InboxFilter
@@ -146,7 +146,7 @@ class ActivityTaskWaitingUiTest {
                         reasonTruncated = true,
                     ),
             )
-            onNodeWithTag(ActivityTaskWaitingMarkTag, useUnmergedTree = true)
+            waitingMark()
                 .assertExists()
                 .assert(form(ActivityTaskWaitingForm.Words))
                 .assertContentDescriptionContains("Waiting on you", substring = true)
@@ -155,6 +155,13 @@ class ActivityTaskWaitingUiTest {
                 .assertContentDescriptionContains("5m ago", substring = true)
                 .assertContentDescriptionContains("Need your call on API shape…", substring = true)
         }
+
+    /**
+     * The status on screen: the row also measures its words in a copy that is never placed and has
+     * no semantics (accessibility skips it), which the unmerged tree still lists.
+     */
+    private fun ComposeUiTest.waitingMark() =
+        onNode(hasTestTag(ActivityTaskWaitingMarkTag) and SemanticsMatcher("is placed") { it.layoutInfo.isPlaced }, useUnmergedTree = true)
 
     private fun form(expected: ActivityTaskWaitingForm) = SemanticsMatcher.expectValue(ActivityTaskWaitingFormKey, expected)
 
@@ -174,7 +181,7 @@ class ActivityTaskWaitingUiTest {
                     ),
                 rowWidth = 600.dp,
             )
-            onNodeWithTag(ActivityTaskWaitingMarkTag, useUnmergedTree = true)
+            waitingMark()
                 .assertExists()
                 .assert(form(ActivityTaskWaitingForm.Words))
                 .assertContentDescriptionContains("Waiting on you", substring = true)
@@ -186,7 +193,7 @@ class ActivityTaskWaitingUiTest {
     fun phoneOrdinaryTaskRowKeepsOnlyTheStatusPixel() =
         runRobolectricComposeUiTest {
             showTaskRow(scale = RaftScale.Compact, waiting = null)
-            onNodeWithTag(ActivityTaskWaitingMarkTag, useUnmergedTree = true).assertDoesNotExist()
+            waitingMark().assertDoesNotExist()
             onNodeWithContentDescription("In progress", useUnmergedTree = true)
                 .assertExists()
                 .assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Image))
@@ -204,7 +211,7 @@ class ActivityTaskWaitingUiTest {
                 waiting = TaskWaitingOnYou(since = sinceIso, via = TaskWaitingVia.Claim),
                 parentChannelName = "launch-week-design-review",
             )
-            onNodeWithTag(ActivityTaskWaitingMarkTag, useUnmergedTree = true)
+            waitingMark()
                 .assert(form(ActivityTaskWaitingForm.Pixel))
                 .assertContentDescriptionContains("Waiting on you", substring = true)
         }
@@ -226,7 +233,7 @@ class ActivityTaskWaitingUiTest {
                 waiting = TaskWaitingOnYou(since = sinceIso, via = TaskWaitingVia.Claim),
                 rowWidth = 320.dp,
             )
-            onNodeWithTag(ActivityTaskWaitingMarkTag, useUnmergedTree = true)
+            waitingMark()
                 .assert(form(ActivityTaskWaitingForm.Pixel))
                 .assertContentDescriptionContains("Waiting on you", substring = true)
                 .assertContentDescriptionContains("You took it", substring = true)
@@ -256,7 +263,7 @@ class ActivityTaskWaitingUiTest {
                 waiting = TaskWaitingOnYou(since = sinceIso, via = TaskWaitingVia.System),
                 liveTasksById = mapOf(TaskId("task-1") to doneTask),
             )
-            onNodeWithTag(ActivityTaskWaitingMarkTag, useUnmergedTree = true).assertDoesNotExist()
+            waitingMark().assertDoesNotExist()
         }
 
     @Test
@@ -267,6 +274,6 @@ class ActivityTaskWaitingUiTest {
                 waiting = TaskWaitingOnYou(since = sinceIso, via = TaskWaitingVia.System),
                 taskWaitingEnabled = false,
             )
-            onNodeWithTag(ActivityTaskWaitingMarkTag, useUnmergedTree = true).assertDoesNotExist()
+            waitingMark().assertDoesNotExist()
         }
 }
