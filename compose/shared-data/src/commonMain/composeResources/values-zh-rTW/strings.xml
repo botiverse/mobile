@@ -7458,8 +7458,8 @@
     <string name="settings_voice_dictionary_description">你在這裡儲存的人名、專案名稱和術語，所有裝置上的語音輸入都會用到。語音輸入時這些詞會傳送給語音辨識服務商，用來提高準確率。</string>
     <string name="settings_voice_dictionary_disabled_description">個人詞典暫時停用。你可以刪除已儲存的詞條。</string>
     <string name="settings_voice_dictionary_enabled_title">啟用個人詞典</string>
-    <string name="settings_voice_dictionary_auto_learn_title">從修改中推薦詞條</string>
-    <string name="settings_voice_dictionary_auto_learn_description">只在這台裝置上比較你傳送前改過的語音輸入文字。同一個詞改過 2 次才會問你，你確認後才加入。</string>
+    <string name="settings_voice_dictionary_auto_learn_title">根據修改自動學習</string>
+    <string name="settings_voice_dictionary_auto_learn_description">只在這台裝置上比較你傳送前改過的語音輸入文字。同一個詞改過兩次，就會加入個人詞典，可以在這裡刪除。</string>
     <string name="settings_voice_dictionary_terms_title">已儲存詞條</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
     <string name="settings_voice_dictionary_add_placeholder">輸入人名、專案名稱或術語…</string>
@@ -7483,11 +7483,9 @@
     <string name="settings_voice_dictionary_error_full">詞典已滿（%1$d 個），刪掉一些再新增。</string>
     <string name="settings_voice_dictionary_error_rate_limited">操作太頻繁，請稍後再試。</string>
     <string name="settings_voice_dictionary_error_disabled">個人詞典暫時停用，目前無法修改。</string>
-    <string name="thread_voice_dictionary_prompt">將「%1$s」新增到個人詞典？</string>
-    <string name="thread_voice_dictionary_prompt_add">新增</string>
-    <string name="thread_voice_dictionary_prompt_dont_suggest">別再推薦這個詞</string>
-    <string name="thread_voice_dictionary_prompt_added">已新增到個人詞典</string>
-    <string name="thread_voice_dictionary_prompt_dismiss">關閉詞條推薦</string>
+    <!-- One-time auto-learn notice above the composer (web copy, #wg-live:ddcbc69b c751184d). -->
+    <string name="thread_voice_dictionary_notice">語音輸入會學習你改過兩次的詞，加入個人詞典。語音輸入時，詞典裡的詞會傳給語音辨識服務商。</string>
+    <string name="thread_voice_dictionary_notice_open_settings">開啟設定</string>
     <string name="thread_voice_dictation_feedback_good">好用</string>
     <string name="thread_voice_dictation_feedback_report">回報問題</string>
     <string name="thread_voice_dictation_feedback_title">回報語音辨識問題</string>

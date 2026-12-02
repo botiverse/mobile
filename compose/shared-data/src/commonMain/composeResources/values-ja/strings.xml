@@ -7459,8 +7459,8 @@
     <string name="settings_voice_dictionary_description">ここに保存した人名・プロジェクト名・用語は、すべての端末の音声入力で使われます。精度を上げるため、音声入力中は音声認識サービスの提供元に送信されます。</string>
     <string name="settings_voice_dictionary_disabled_description">個人辞書は現在オフになっています。保存済みの語句は削除できます。</string>
     <string name="settings_voice_dictionary_enabled_title">個人辞書を使う</string>
-    <string name="settings_voice_dictionary_auto_learn_title">修正から語句を提案</string>
-    <string name="settings_voice_dictionary_auto_learn_description">送信前に音声入力の文字をどう修正したかを、この端末上でのみ比較します。同じ語句を 2 回修正すると確認し、承認するまで保存しません。</string>
+    <string name="settings_voice_dictionary_auto_learn_title">修正から自動で学習</string>
+    <string name="settings_voice_dictionary_auto_learn_description">送信前に音声入力の文字をどう修正したかを、この端末上でのみ比較します。2 回修正した語句は辞書に追加されます。ここで削除できます。</string>
     <string name="settings_voice_dictionary_terms_title">保存済みの語句</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
     <string name="settings_voice_dictionary_add_placeholder">人名、プロジェクト名、用語を追加…</string>
@@ -7484,11 +7484,9 @@
     <string name="settings_voice_dictionary_error_full">辞書がいっぱいです（%1$d 語）。いくつか削除してから追加してください。</string>
     <string name="settings_voice_dictionary_error_rate_limited">リクエストが多すぎます。しばらくしてからお試しください。</string>
     <string name="settings_voice_dictionary_error_disabled">個人辞書は現在オフになっています。</string>
-    <string name="thread_voice_dictionary_prompt">「%1$s」を個人辞書に追加しますか？</string>
-    <string name="thread_voice_dictionary_prompt_add">追加</string>
-    <string name="thread_voice_dictionary_prompt_dont_suggest">この語句を提案しない</string>
-    <string name="thread_voice_dictionary_prompt_added">個人辞書に追加しました</string>
-    <string name="thread_voice_dictionary_prompt_dismiss">語句の提案を閉じる</string>
+    <!-- One-time auto-learn notice above the composer (web copy, #wg-live:ddcbc69b c751184d). -->
+    <string name="thread_voice_dictionary_notice">音声入力は 2 回修正した語句を学習し、辞書に追加します。保存した語句は、音声入力中に音声認識サービスの提供元へ送信されます。</string>
+    <string name="thread_voice_dictionary_notice_open_settings">設定を開く</string>
     <string name="thread_voice_dictation_feedback_good">良かった</string>
     <string name="thread_voice_dictation_feedback_report">問題を報告</string>
     <string name="thread_voice_dictation_feedback_title">音声入力の問題を報告</string>

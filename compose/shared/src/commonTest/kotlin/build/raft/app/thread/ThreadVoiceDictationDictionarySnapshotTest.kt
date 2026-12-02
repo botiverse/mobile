@@ -16,7 +16,7 @@ class ThreadVoiceDictationDictionarySnapshotTest {
     private val threadA = VoiceDictationDictionaryTarget("s1", "ch-a", "t1")
 
     private fun dictatedOn(target: VoiceDictationDictionaryTarget?, text: String): ThreadVoiceDictationDictionarySnapshot =
-        ThreadVoiceDictationDictionarySnapshot(ownerKey = "c1").apply {
+        ThreadVoiceDictationDictionarySnapshot().apply {
             onDictationBusyChanged(busy = true, composerText = "", target = target)
             onDictationBusyChanged(busy = false, composerText = text, target = target)
         }
@@ -65,5 +65,34 @@ class ThreadVoiceDictationDictionarySnapshotTest {
         val stayed = dictatedOn(channelA, "scope db")
         stayed.onTargetChanged(channelA)
         assertEquals("scope db", stayed.takeForSend(channelA))
+    }
+}
+
+/** Where the one-time learning notice ranks among the composer's voice banners (web, Kate/Kirby 12-02). */
+class ThreadVoiceDictationDictionaryNoticePriorityTest {
+    private fun visible(
+        hasNotice: Boolean = true,
+        flagOn: Boolean = true,
+        learningOn: Boolean = true,
+        canShowSurface: Boolean = true,
+        hasError: Boolean = false,
+        fallbackActive: Boolean = false,
+        showLowQuota: Boolean = false,
+    ) = voiceDictationDictionaryNoticeVisible(hasNotice, flagOn, learningOn, canShowSurface, hasError, fallbackActive, showLowQuota)
+
+    @Test
+    fun errorsFallbackAndLowQuotaRankAboveTheNotice() {
+        kotlin.test.assertTrue(visible())
+        kotlin.test.assertFalse(visible(hasError = true))
+        kotlin.test.assertFalse(visible(fallbackActive = true))
+        kotlin.test.assertFalse(visible(showLowQuota = true))
+    }
+
+    @Test
+    fun itNeedsANoticeTheFlagLearningAndAComposerThatShowsVoice() {
+        kotlin.test.assertFalse(visible(hasNotice = false))
+        kotlin.test.assertFalse(visible(flagOn = false))
+        kotlin.test.assertFalse(visible(learningOn = false))
+        kotlin.test.assertFalse(visible(canShowSurface = false))
     }
 }

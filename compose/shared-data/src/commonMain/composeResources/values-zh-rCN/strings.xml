@@ -7459,8 +7459,8 @@
     <string name="settings_voice_dictionary_description">你在这里保存的人名、项目名和术语，所有设备上的听写都会用到。听写时这些词会发给语音识别服务商，用来提高准确率。</string>
     <string name="settings_voice_dictionary_disabled_description">个人词典暂时停用。你可以删除已保存的词条。</string>
     <string name="settings_voice_dictionary_enabled_title">启用个人词典</string>
-    <string name="settings_voice_dictionary_auto_learn_title">从改字中推荐词条</string>
-    <string name="settings_voice_dictionary_auto_learn_description">只在这台设备上比较你发送前改过的听写文字。同一个词改过 2 次才会问你，你确认后才加入。</string>
+    <string name="settings_voice_dictionary_auto_learn_title">根据修改自动学习</string>
+    <string name="settings_voice_dictionary_auto_learn_description">只在这台设备上比较你发送前改过的听写文字。同一个词改过两次，就会加入个人词典，可以在这里删除。</string>
     <string name="settings_voice_dictionary_terms_title">已保存词条</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
     <string name="settings_voice_dictionary_add_placeholder">输入人名、项目名或术语…</string>
@@ -7484,11 +7484,9 @@
     <string name="settings_voice_dictionary_error_full">词典已满（%1$d 个），删掉一些再添加。</string>
     <string name="settings_voice_dictionary_error_rate_limited">操作太频繁，请稍后再试。</string>
     <string name="settings_voice_dictionary_error_disabled">个人词典暂时停用，当前无法修改。</string>
-    <string name="thread_voice_dictionary_prompt">将「%1$s」添加到个人词典？</string>
-    <string name="thread_voice_dictionary_prompt_add">添加</string>
-    <string name="thread_voice_dictionary_prompt_dont_suggest">别再推荐这个词</string>
-    <string name="thread_voice_dictionary_prompt_added">已添加到个人词典</string>
-    <string name="thread_voice_dictionary_prompt_dismiss">关闭词条推荐</string>
+    <!-- One-time auto-learn notice above the composer (web copy, #wg-live:ddcbc69b c751184d). -->
+    <string name="thread_voice_dictionary_notice">听写会学习你改过两次的词，加入个人词典。听写时，词典里的词会发给语音识别服务商。</string>
+    <string name="thread_voice_dictionary_notice_open_settings">打开设置</string>
     <string name="thread_voice_dictation_feedback_good">好用</string>
     <string name="thread_voice_dictation_feedback_report">报告问题</string>
     <string name="thread_voice_dictation_feedback_title">反馈语音识别问题</string>

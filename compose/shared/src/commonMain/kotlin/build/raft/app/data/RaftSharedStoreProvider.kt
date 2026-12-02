@@ -2625,6 +2625,7 @@ internal class RaftSharedStoreProvider private constructor(
             currentUserId = { authStore.readSession()?.user?.id },
             scope = threadSendScope,
             logger = sharedInfoLogger("RaftVoiceDictionary"),
+            noticeSeen = VoiceDictationDictionaryNoticeSeenStore(sharedPreferenceStore),
         ).also { store ->
             threadSendScope.launch {
                 authStore.authSessionEvents.collect { event ->

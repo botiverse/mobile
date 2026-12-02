@@ -469,7 +469,9 @@ internal fun voiceDictionaryFailureMessage(
             stringResource(Res.string.settings_voice_dictionary_error_full, failure.maxEntries ?: limits.maxEntries)
         is VoiceDictationDictionaryFailure.Disabled -> stringResource(Res.string.settings_voice_dictionary_error_disabled)
         is VoiceDictationDictionaryFailure.RateLimited -> stringResource(Res.string.settings_voice_dictionary_error_rate_limited)
+        // AutoLearnDisabled answers only a silent learned add, which shows nothing; listed for completeness.
         is VoiceDictationDictionaryFailure.NotFound,
+        is VoiceDictationDictionaryFailure.AutoLearnDisabled,
         is VoiceDictationDictionaryFailure.Failed,
         ->
             when (action) {

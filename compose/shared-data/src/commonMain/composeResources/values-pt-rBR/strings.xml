@@ -7458,8 +7458,8 @@
     <string name="settings_voice_dictionary_description">Os nomes, projetos e termos que você salvar aqui são usados no ditado em todos os seus dispositivos. Eles são enviados ao provedor de reconhecimento de voz enquanto você dita, para melhorar a precisão.</string>
     <string name="settings_voice_dictionary_disabled_description">O dicionário pessoal está desativado por enquanto. Você ainda pode remover os termos salvos.</string>
     <string name="settings_voice_dictionary_enabled_title">Usar dicionário pessoal</string>
-    <string name="settings_voice_dictionary_auto_learn_title">Sugerir termos a partir de correções</string>
-    <string name="settings_voice_dictionary_auto_learn_description">Compara suas correções com o texto ditado antes de enviar, só neste dispositivo. Pergunta depois que você corrige a mesma palavra duas vezes; nada é salvo até você confirmar.</string>
+    <string name="settings_voice_dictionary_auto_learn_title">Aprender com as correções</string>
+    <string name="settings_voice_dictionary_auto_learn_description">Compara suas correções com o texto ditado antes de enviar, só neste dispositivo. As palavras que você corrige duas vezes são adicionadas ao seu dicionário. Você pode removê-las aqui.</string>
     <string name="settings_voice_dictionary_terms_title">Termos salvos</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
     <string name="settings_voice_dictionary_add_placeholder">Adicione um nome, projeto ou termo…</string>
@@ -7483,11 +7483,9 @@
     <string name="settings_voice_dictionary_error_full">Seu dicionário está cheio (%1$d termos). Remova alguns para adicionar mais.</string>
     <string name="settings_voice_dictionary_error_rate_limited">Muitas solicitações. Tente novamente em instantes.</string>
     <string name="settings_voice_dictionary_error_disabled">O dicionário pessoal está desativado por enquanto.</string>
-    <string name="thread_voice_dictionary_prompt">Adicionar “%1$s” ao seu dicionário pessoal?</string>
-    <string name="thread_voice_dictionary_prompt_add">Adicionar</string>
-    <string name="thread_voice_dictionary_prompt_dont_suggest">Não sugerir esta palavra</string>
-    <string name="thread_voice_dictionary_prompt_added">Adicionado ao dicionário pessoal</string>
-    <string name="thread_voice_dictionary_prompt_dismiss">Dispensar sugestão do dicionário</string>
+    <!-- One-time auto-learn notice above the composer (web copy, #wg-live:ddcbc69b c751184d). -->
+    <string name="thread_voice_dictionary_notice">O ditado aprende as palavras que você corrige duas vezes e as adiciona ao seu dicionário. As palavras salvas são enviadas ao provedor de reconhecimento de voz enquanto você dita.</string>
+    <string name="thread_voice_dictionary_notice_open_settings">Abrir configurações</string>
     <string name="thread_voice_dictation_feedback_good">Útil</string>
     <string name="thread_voice_dictation_feedback_report">Relatar problema</string>
     <string name="thread_voice_dictation_feedback_title">Relatar problema no ditado</string>

@@ -7460,8 +7460,8 @@
     <string name="settings_voice_dictionary_description">Names, projects and terms you save here are used for dictation on all your devices. They’re sent to the speech recognition provider while you dictate, to improve accuracy.</string>
     <string name="settings_voice_dictionary_disabled_description">The personal dictionary is turned off for now. You can still remove saved terms.</string>
     <string name="settings_voice_dictionary_enabled_title">Use personal dictionary</string>
-    <string name="settings_voice_dictionary_auto_learn_title">Suggest terms from edits</string>
-    <string name="settings_voice_dictionary_auto_learn_description">Compares your edits to dictated text before you send, on this device only. Asks after you correct the same word twice; nothing is saved until you confirm.</string>
+    <string name="settings_voice_dictionary_auto_learn_title">Learn from edits</string>
+    <string name="settings_voice_dictionary_auto_learn_description">Compares your edits to dictated text before you send, on this device only. Words you correct twice are added to your dictionary. You can remove them here.</string>
     <string name="settings_voice_dictionary_terms_title">Saved terms</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
     <string name="settings_voice_dictionary_add_placeholder">Add a name, project, or term…</string>
@@ -7485,11 +7485,9 @@
     <string name="settings_voice_dictionary_error_full">Your dictionary is full (%1$d terms). Remove some to add more.</string>
     <string name="settings_voice_dictionary_error_rate_limited">Too many requests. Try again in a moment.</string>
     <string name="settings_voice_dictionary_error_disabled">The personal dictionary is turned off for now.</string>
-    <string name="thread_voice_dictionary_prompt">Add “%1$s” to your personal dictionary?</string>
-    <string name="thread_voice_dictionary_prompt_add">Add</string>
-    <string name="thread_voice_dictionary_prompt_dont_suggest">Don’t suggest this word</string>
-    <string name="thread_voice_dictionary_prompt_added">Added to personal dictionary</string>
-    <string name="thread_voice_dictionary_prompt_dismiss">Dismiss dictionary suggestion</string>
+    <!-- One-time auto-learn notice above the composer (web copy, #wg-live:ddcbc69b c751184d). -->
+    <string name="thread_voice_dictionary_notice">Dictation learns words you correct twice and adds them to your dictionary. Saved words are sent to the speech recognition provider while you dictate.</string>
+    <string name="thread_voice_dictionary_notice_open_settings">Open settings</string>
     <string name="thread_voice_dictation_feedback_good">Helpful</string>
     <string name="thread_voice_dictation_feedback_report">Report issue</string>
     <string name="thread_voice_dictation_feedback_title">Report dictation issue</string>

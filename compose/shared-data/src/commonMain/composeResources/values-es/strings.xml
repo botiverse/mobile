@@ -7458,8 +7458,8 @@
     <string name="settings_voice_dictionary_description">Los nombres, proyectos y términos que guardes aquí se usan para el dictado en todos tus dispositivos. Se envían al proveedor de reconocimiento de voz mientras dictas, para mejorar la precisión.</string>
     <string name="settings_voice_dictionary_disabled_description">El diccionario personal está desactivado por ahora. Aún puedes quitar los términos guardados.</string>
     <string name="settings_voice_dictionary_enabled_title">Usar diccionario personal</string>
-    <string name="settings_voice_dictionary_auto_learn_title">Sugerir términos a partir de correcciones</string>
-    <string name="settings_voice_dictionary_auto_learn_description">Compara tus correcciones con el texto dictado antes de enviarlo, solo en este dispositivo. Pregunta cuando corriges la misma palabra dos veces; no se guarda nada hasta que lo confirmes.</string>
+    <string name="settings_voice_dictionary_auto_learn_title">Aprender de las correcciones</string>
+    <string name="settings_voice_dictionary_auto_learn_description">Compara tus correcciones con el texto dictado antes de enviarlo, solo en este dispositivo. Las palabras que corriges dos veces se añaden a tu diccionario. Puedes eliminarlas aquí.</string>
     <string name="settings_voice_dictionary_terms_title">Términos guardados</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
     <string name="settings_voice_dictionary_add_placeholder">Añade un nombre, proyecto o término…</string>
@@ -7483,11 +7483,9 @@
     <string name="settings_voice_dictionary_error_full">Tu diccionario está lleno (%1$d términos). Quita algunos para añadir más.</string>
     <string name="settings_voice_dictionary_error_rate_limited">Demasiadas solicitudes. Inténtalo de nuevo en un momento.</string>
     <string name="settings_voice_dictionary_error_disabled">El diccionario personal está desactivado por ahora.</string>
-    <string name="thread_voice_dictionary_prompt">¿Añadir «%1$s» a tu diccionario personal?</string>
-    <string name="thread_voice_dictionary_prompt_add">Añadir</string>
-    <string name="thread_voice_dictionary_prompt_dont_suggest">No sugerir esta palabra</string>
-    <string name="thread_voice_dictionary_prompt_added">Añadido al diccionario personal</string>
-    <string name="thread_voice_dictionary_prompt_dismiss">Descartar sugerencia del diccionario</string>
+    <!-- One-time auto-learn notice above the composer (web copy, #wg-live:ddcbc69b c751184d). -->
+    <string name="thread_voice_dictionary_notice">El dictado aprende las palabras que corriges dos veces y las añade a tu diccionario. Las palabras guardadas se envían al proveedor de reconocimiento de voz mientras dictas.</string>
+    <string name="thread_voice_dictionary_notice_open_settings">Abrir ajustes</string>
     <string name="thread_voice_dictation_feedback_good">Útil</string>
     <string name="thread_voice_dictation_feedback_report">Reportar problema</string>
     <string name="thread_voice_dictation_feedback_title">Reportar problema de dictado</string>

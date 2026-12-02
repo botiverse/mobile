@@ -11,6 +11,7 @@ import build.raft.app.thread.LocalThreadVoiceDictationHost
 import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.ThreadComposerQuoteCountBadge
 import build.raft.app.thread.ThreadTaskComposerPlaceholder
+import build.raft.app.thread.ThreadVoiceDictationDictionaryNoticeSlot
 import build.raft.app.thread.ThreadVoiceDictationPostDictationSlot
 import build.raft.app.thread.onSent
 import build.raft.app.thread.rememberThreadVoiceDictationDictionarySnapshot
@@ -4586,7 +4587,6 @@ private fun ThreadComposerContentLeafBody(
                     composerEditable = composerEnabled,
                     composerWidthPx = composerCardSize.width,
                     stackedAbovePx = stackedAbovePx,
-                    dictionaryOwnerKey = voiceDictionarySnapshot.ownerKey,
                 )
             }
         }
@@ -4610,6 +4610,10 @@ private fun ThreadComposerAboveFrameStack(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         ThreadVoiceDictationNoticeSlot(
+            host = voiceDictationHost,
+            composerEditable = composerEnabled,
+        )
+        ThreadVoiceDictationDictionaryNoticeSlot(
             host = voiceDictationHost,
             composerEditable = composerEnabled,
         )

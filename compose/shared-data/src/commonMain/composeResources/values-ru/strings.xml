@@ -7458,8 +7458,8 @@
     <string name="settings_voice_dictionary_description">Имена, проекты и термины, которые вы сохраните здесь, используются для голосового ввода на всех ваших устройствах. Во время диктовки они отправляются поставщику распознавания речи, чтобы повысить точность.</string>
     <string name="settings_voice_dictionary_disabled_description">Личный словарь пока отключён. Сохранённые слова можно удалить.</string>
     <string name="settings_voice_dictionary_enabled_title">Использовать личный словарь</string>
-    <string name="settings_voice_dictionary_auto_learn_title">Предлагать слова из исправлений</string>
-    <string name="settings_voice_dictionary_auto_learn_description">Сравнивает ваши правки с надиктованным текстом перед отправкой, только на этом устройстве. Спрашивает после того, как вы дважды исправите одно и то же слово; ничего не сохраняется без вашего подтверждения.</string>
+    <string name="settings_voice_dictionary_auto_learn_title">Учиться на исправлениях</string>
+    <string name="settings_voice_dictionary_auto_learn_description">Сравнивает ваши правки с надиктованным текстом перед отправкой, только на этом устройстве. Слова, которые вы исправили дважды, добавляются в словарь. Удалить их можно здесь.</string>
     <string name="settings_voice_dictionary_terms_title">Сохранённые слова</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
     <string name="settings_voice_dictionary_add_placeholder">Добавьте имя, проект или термин…</string>
@@ -7483,11 +7483,9 @@
     <string name="settings_voice_dictionary_error_full">Словарь заполнен (%1$d слов). Удалите часть, чтобы добавить новые.</string>
     <string name="settings_voice_dictionary_error_rate_limited">Слишком много запросов. Повторите попытку чуть позже.</string>
     <string name="settings_voice_dictionary_error_disabled">Личный словарь пока отключён.</string>
-    <string name="thread_voice_dictionary_prompt">Добавить «%1$s» в личный словарь?</string>
-    <string name="thread_voice_dictionary_prompt_add">Добавить</string>
-    <string name="thread_voice_dictionary_prompt_dont_suggest">Не предлагать это слово</string>
-    <string name="thread_voice_dictionary_prompt_added">Добавлено в личный словарь</string>
-    <string name="thread_voice_dictionary_prompt_dismiss">Закрыть предложение словаря</string>
+    <!-- One-time auto-learn notice above the composer (web copy, #wg-live:ddcbc69b c751184d). -->
+    <string name="thread_voice_dictionary_notice">Голосовой ввод запоминает слова, которые вы исправили дважды, и добавляет их в словарь. Сохранённые слова отправляются поставщику распознавания речи во время диктовки.</string>
+    <string name="thread_voice_dictionary_notice_open_settings">Открыть настройки</string>
     <string name="thread_voice_dictation_feedback_good">Полезно</string>
     <string name="thread_voice_dictation_feedback_report">Сообщить о проблеме</string>
     <string name="thread_voice_dictation_feedback_title">Сообщить о проблеме голосового ввода</string>

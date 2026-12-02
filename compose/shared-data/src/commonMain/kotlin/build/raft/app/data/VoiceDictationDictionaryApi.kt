@@ -19,7 +19,8 @@ import kotlinx.serialization.json.JsonElement
 //                               hotwordMaxCodePoints, maxInjectedHot, maxInjectedTerms}}
 //   POST   "" {term, source?} -> 201 / 200 {entry, created}; 400 invalid_term {details:{reason}} |
 //                               invalid_request; 404 voice_dictation_dictionary_disabled; 409
-//                               dictionary_limit_reached {details:{maxEntries}}; 429 dictionary_rate_limited
+//                               dictionary_limit_reached {details:{maxEntries}}; 409 auto_learn_disabled
+//                               (source "learned" while auto-learn is off); 429 dictionary_rate_limited
 //   DELETE "/:entryId"       -> 204; 404 dictionary_entry_not_found
 //   DELETE ""                -> 200 {deletedCount}
 //   PATCH  "/settings" {enabled?, autoLearnEnabled?} -> 200 {settings}; 404 voice_dictation_dictionary_disabled
@@ -48,7 +49,8 @@ private val voiceDictationDictionaryJson =
 @Serializable
 data class VoiceDictationDictionarySettings(
     val enabled: Boolean = true,
-    val autoLearnEnabled: Boolean = false,
+    /** On unless the server says otherwise (server default true since slock migration 0866; artin 12-02). */
+    val autoLearnEnabled: Boolean = true,
 )
 
 @RaftCoreInternalApi
@@ -116,6 +118,9 @@ sealed interface VoiceDictationDictionaryFailure {
 
     /** `409 dictionary_limit_reached`. */
     data class LimitReached(val maxEntries: Int?, override val traceId: String?) : VoiceDictationDictionaryFailure
+
+    /** `409 auto_learn_disabled`: a `learned` write while the account's auto-learn is off. */
+    data class AutoLearnDisabled(override val traceId: String?) : VoiceDictationDictionaryFailure
 
     /** `404 voice_dictation_dictionary_disabled`: the flag is off for this user/server. */
     data class Disabled(override val traceId: String?) : VoiceDictationDictionaryFailure
@@ -186,6 +191,7 @@ fun parseVoiceDictationDictionaryFailure(response: HomeNetworkResponse): VoiceDi
                 ?.let { VoiceDictationDictionaryFailure.InvalidTerm(it, traceId) }
                 ?: VoiceDictationDictionaryFailure.Failed("invalid_term", wire.error, traceId)
         "dictionary_limit_reached" -> VoiceDictationDictionaryFailure.LimitReached(wire.details?.maxEntries, traceId)
+        "auto_learn_disabled" -> VoiceDictationDictionaryFailure.AutoLearnDisabled(traceId)
         "voice_dictation_dictionary_disabled" -> VoiceDictationDictionaryFailure.Disabled(traceId)
         "dictionary_entry_not_found" -> VoiceDictationDictionaryFailure.NotFound(traceId)
         "dictionary_rate_limited" -> VoiceDictationDictionaryFailure.RateLimited(traceId)

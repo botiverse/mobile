@@ -3,12 +3,11 @@ package build.raft.app.data
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
  * Local learning for the personal dictation dictionary (#wg-live:#47): what the device keeps per
- * (user, server), when a term is offered, and when it is forgotten.
+ * (user, server), when a term is ready to be added, and when it is forgotten.
  */
 class VoiceDictationDictionaryLearningTest {
     private class MemoryPreferences : SharedPreferenceStore {
@@ -28,10 +27,10 @@ class VoiceDictationDictionaryLearningTest {
     private val scopeDb = VoiceDictationDictionaryCandidate(term = "ScopeDB", normalizedTerm = "scopedb")
 
     @Test
-    fun aTermIsOfferedTheSecondTimeItIsLearnedAndOnlyInItsOwnScope() {
-        assertNull(store.record("u1", "s1", listOf(scopeDb)))
-        assertNull(store.record("u1", "s2", listOf(scopeDb)), "another server counts on its own")
-        val offer = assertNotNull(store.record("u1", "s1", listOf(scopeDb)))
+    fun aTermIsReadyTheSecondTimeItIsLearnedAndOnlyInItsOwnScope() {
+        assertTrue(store.record("u1", "s1", listOf(scopeDb)).isEmpty())
+        assertTrue(store.record("u1", "s2", listOf(scopeDb)).isEmpty(), "another server counts on its own")
+        val offer = store.record("u1", "s1", listOf(scopeDb)).single()
         assertEquals("ScopeDB", offer.displayTerm)
         assertEquals(2, offer.count)
         // Only the term and its counters are kept: no sentence, no misheard form.
@@ -40,27 +39,57 @@ class VoiceDictationDictionaryLearningTest {
     }
 
     @Test
-    fun dontAskAgainRestsNinetyDaysAndAnUnansweredOfferSeven() {
+    fun aTermDeletedInSettingsIsNotLearnedOnAnyServerForNinetyDays() {
         store.record("u1", "s1", listOf(scopeDb))
-        store.record("u1", "s1", listOf(scopeDb))
-        store.suppress("u1", "s1", "scopedb", VOICE_DICTATION_CANDIDATE_DISMISS_MS)
+        store.record("u1", "s2", listOf(scopeDb))
+        store.suppressDeleted("u1", "scopedb", "ScopeDB")
+        assertTrue(store.snapshot("u1", "s1").isEmpty() && store.snapshot("u1", "s2").isEmpty(), "its counts go everywhere")
+        assertTrue(store.isDeletedRecently("u1", "scopedb"))
         now += 89 * day
-        assertNull(store.record("u1", "s1", listOf(scopeDb)), "still within 90 days, though not seen for 14")
+        store.record("u1", "s3", listOf(scopeDb))
+        assertTrue(store.record("u1", "s3", listOf(scopeDb)).isEmpty(), "still within 90 days, on any server")
+        assertTrue(store.snapshot("u1", "s3").isEmpty(), "not even counted")
+        assertTrue(!store.isDeletedRecently("u2", "scopedb"), "per account")
         now += 2 * day
-        assertNotNull(store.record("u1", "s1", listOf(scopeDb)))
+        store.record("u1", "s3", listOf(scopeDb))
+        assertEquals("ScopeDB", store.record("u1", "s3", listOf(scopeDb)).single().displayTerm)
+    }
 
-        store.suppress("u1", "s1", "scopedb", VOICE_DICTATION_CANDIDATE_TIMEOUT_COOLDOWN_MS)
-        now += 6 * day
-        assertNull(store.record("u1", "s1", listOf(scopeDb)))
-        now += 2 * day
-        assertNotNull(store.record("u1", "s1", listOf(scopeDb)))
+    @Test
+    fun aFailedLearnedAddDropsTheTermButKeepsTheDeletionCooldown() {
+        store.suppressDeleted("u1", "holt-live", "holt-live")
+        store.record("u1", "s1", listOf(scopeDb))
+        store.record("u1", "s1", listOf(scopeDb))
+        store.remove("u1", serverId = null, normalizedTerm = "scopedb")
+        store.remove("u1", serverId = null, normalizedTerm = "holt-live")
+        assertTrue(store.snapshot("u1", "s1").isEmpty())
+        assertTrue(store.isDeletedRecently("u1", "holt-live"))
+        assertTrue(store.record("u1", "s1", listOf(scopeDb)).isEmpty(), "dropped, not retried: counting starts over")
+    }
+
+    @Test
+    fun clearingTheUserAlsoEndsTheirDeletionCooldowns() {
+        store.suppressDeleted("u1", "scopedb", "ScopeDB")
+        store.clearUser("u1")
+        assertTrue(!store.isDeletedRecently("u1", "scopedb"))
+    }
+
+    @Test
+    fun theLearningNoticeIsSeenPerAccountAndSurvivesSignOutsCandidatePurge() {
+        val seen = VoiceDictationDictionaryNoticeSeenStore(prefs)
+        assertTrue(!seen.isSeen("u1"))
+        seen.markSeen("u1")
+        assertTrue(seen.isSeen("u1"))
+        assertTrue(!seen.isSeen("u2"))
+        store.clearAll()
+        assertTrue(seen.isSeen("u1"))
     }
 
     @Test
     fun countsExpireFourteenDaysAfterTheLastSightingAndTheScopeKeepsAHundred() {
         store.record("u1", "s1", listOf(scopeDb))
         now += 15 * day
-        assertNull(store.record("u1", "s1", listOf(scopeDb)), "the first sighting expired: this is a new first")
+        assertTrue(store.record("u1", "s1", listOf(scopeDb)).isEmpty(), "the first sighting expired: this is a new first")
 
         repeat(VOICE_DICTATION_CANDIDATES_MAX_PER_SCOPE + 5) { index ->
             now += 1
@@ -110,9 +139,21 @@ class VoiceDictationDictionaryLearningTest {
             failure(409, """{"error":"limit","code":"dictionary_limit_reached","details":{"maxEntries":200}}"""),
         )
         assertEquals(
+            VoiceDictationDictionaryFailure.AutoLearnDisabled(null),
+            failure(409, """{"error":"Auto-learn is off.","code":"auto_learn_disabled"}"""),
+        )
+        assertEquals(
             VoiceDictationDictionaryFailure.Disabled(null),
             failure(404, """{"error":"Personal voice dictation dictionary is not enabled.","code":"voice_dictation_dictionary_disabled"}"""),
         )
+    }
+
+    @Test
+    fun autoLearnIsOnUnlessTheServerSaysOff() {
+        val limits = """"limits":{"maxEntries":200,"maxTermCodePoints":60,"hotwordMaxCodePoints":20,"maxInjectedHot":40,"maxInjectedTerms":80}"""
+        assertEquals(true, parseVoiceDictationDictionarySnapshot("""{"settings":{"enabled":true},"entries":[],$limits}""")?.settings?.autoLearnEnabled)
+        assertEquals(false, parseVoiceDictationDictionarySnapshot("""{"settings":{"enabled":true,"autoLearnEnabled":false},"entries":[],$limits}""")?.settings?.autoLearnEnabled)
+        assertEquals(true, VoiceDictationDictionarySettings().autoLearnEnabled)
     }
 
     @Test
