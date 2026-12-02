@@ -1775,7 +1775,7 @@ internal inline fun formatTaskWaitingDetail(
  * Waiting-on-you indicator on an Activity task row (web `TaskWaitingStatus.tsx`, slock #16759):
  * keeps the task's status color/dot and replaces the badge text with "Waiting on you", with a
  * tooltip explaining status, who/when, and optional assignment reason. On phones too it keeps the
- * words (web at 390px), though an ordinary task row there shows only the pixel: a row narrower than
+ * words where the line has room, though an ordinary task row there shows only the pixel: a row narrower than
  * [ActivityTaskStatusWordMinRowWidth], or a line where the words would leave the message too little
  * room ([activityStatusWordsNeed]), collapses it to the 10dp pixel ([pixelOnly]).
  */

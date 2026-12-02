@@ -48,8 +48,8 @@ import org.robolectric.annotation.Config
 
 /**
  * Robolectric UI tests for `task_waiting_on_you_v0` (botiverse/slock #16759) on
- * [ActivityConversationListRow]: wide badge, the phone's words (web at 390px) beside an ordinary
- * task row's pixel, the pixel in a row under 320dp or where the words leave the message too little
+ * [ActivityConversationListRow]: wide badge, a roomy compact row's words, an ordinary phone task
+ * row's pixel, the pixel in a row under 320dp or where the words leave the message too little
  * room, accessible detail name, live-task in-place
  * clearing, and flag-off suppression.
  */
@@ -158,9 +158,12 @@ class ActivityTaskWaitingUiTest {
     private fun form(expected: ActivityTaskWaitingForm) = SemanticsMatcher.expectValue(ActivityTaskWaitingFormKey, expected)
 
     @Test
-    fun phoneRowShowsWaitingWordsWithFullWaitingAccessibleName() =
+    @Config(qualifiers = "w640dp-h800dp")
+    fun compactRowWithRoomShowsWaitingWordsWithFullWaitingAccessibleName() =
         runRobolectricComposeUiTest {
-            // A 390dp phone: the row's content box is 350dp, so the chip keeps "Waiting on you".
+            // A 600dp compact row: the line has room for "Waiting on you" beside "#general · Alice:" and
+            // 4em of message, so the chip keeps its words. (At 390dp the same row shows the pixel, as
+            // the web does since raft-ui 0.109.5 / slock #17783.)
             showTaskRow(
                 scale = RaftScale.Compact,
                 waiting =
@@ -168,6 +171,7 @@ class ActivityTaskWaitingUiTest {
                         since = sinceIso,
                         via = TaskWaitingVia.Claim,
                     ),
+                rowWidth = 600.dp,
             )
             onNodeWithTag(ActivityTaskWaitingMarkTag, useUnmergedTree = true)
                 .assertExists()
