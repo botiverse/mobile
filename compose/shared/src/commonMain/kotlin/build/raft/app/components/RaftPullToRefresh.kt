@@ -24,14 +24,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import build.raft.app.raftPlatformPullToRefreshStyle
 import build.raft.designsystem.components.RaftSpinner
@@ -53,12 +58,35 @@ import build.raft.designsystem.theme.RaftTheme
  * [isRefreshing] is the caller's store signal; [enabled] gates the gesture and the indicator. Both
  * gestures listen to user-input nested scroll only, so programmatic scrolls and flings pass untouched.
  */
+internal enum class RaftPullToRefreshMode {
+    /** Standard pull-to-refresh with spinner, threshold haptic, hold gap, and visible refresh. */
+    Standard,
+
+    /**
+     * Realtime-page silent pull (#proj-mobile:#512): rubber-band overscroll bounce is kept,
+     * with no spinner, no threshold haptic, and no hold gap; releasing past threshold invokes
+     * [onSilentRefresh] (a 10 s debounced background incremental sync sharing `#500`'s entry).
+     */
+    Silent,
+
+    /** Completely disabled (e.g. while initial loading skeleton is showing). */
+    Disabled,
+}
+
+internal val RaftPullToRefreshMode.enabled: Boolean
+    get() = this != RaftPullToRefreshMode.Disabled
+
+internal val RaftPullToRefreshMode.silent: Boolean
+    get() = this == RaftPullToRefreshMode.Silent
+
 @Composable
 internal fun RaftPullToRefreshBox(
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    silent: Boolean = false,
+    onSilentRefresh: () -> Unit = {},
     contentAlignment: Alignment = Alignment.TopStart,
     style: RaftPullToRefreshStyle = raftPlatformPullToRefreshStyle(),
     /** See [RaftPullToRefreshController.onPullIgnored] (Cupertino; Material reports nothing). */
@@ -67,9 +95,28 @@ internal fun RaftPullToRefreshBox(
 ) {
     when (style) {
         RaftPullToRefreshStyle.Material ->
-            RaftMaterialPullToRefreshBox(isRefreshing, onRefresh, modifier, enabled, contentAlignment, content)
+            RaftMaterialPullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = onRefresh,
+                modifier = modifier,
+                enabled = enabled,
+                silent = silent,
+                onSilentRefresh = onSilentRefresh,
+                contentAlignment = contentAlignment,
+                content = content,
+            )
         RaftPullToRefreshStyle.Cupertino ->
-            RaftCupertinoPullToRefreshBox(isRefreshing, onRefresh, modifier, enabled, contentAlignment, onPullIgnored, content)
+            RaftCupertinoPullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = onRefresh,
+                modifier = modifier,
+                enabled = enabled,
+                silent = silent,
+                onSilentRefresh = onSilentRefresh,
+                contentAlignment = contentAlignment,
+                onPullIgnored = onPullIgnored,
+                content = content,
+            )
         // Desktop: no gesture, no indicator; refresh state is the page header's spinner.
         RaftPullToRefreshStyle.None -> Box(modifier, contentAlignment = contentAlignment, content = content)
     }
@@ -114,12 +161,14 @@ internal fun RaftStorePullToRefreshBox(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    silent: Boolean = false,
+    onSilentRefresh: () -> Unit = {},
     contentAlignment: Alignment = Alignment.TopStart,
     pullState: RaftStorePullRefreshState = rememberRaftStorePullRefreshState(),
     content: @Composable BoxScope.() -> Unit,
 ) {
-    LaunchedEffect(refreshing) {
-        if (!refreshing) pullState.pulled = false
+    LaunchedEffect(refreshing, silent) {
+        if (!refreshing || silent) pullState.pulled = false
     }
     // A hoisted state outlives this box: if the box leaves mid-refresh, nothing would clear the
     // pull, and a later refresh the user did not pull would read as pulled.
@@ -128,13 +177,17 @@ internal fun RaftStorePullToRefreshBox(
     }
     val latestRefreshing by rememberUpdatedState(refreshing)
     RaftPullToRefreshBox(
-        isRefreshing = pullState.pullRefreshing(refreshing),
+        isRefreshing = if (silent) false else pullState.pullRefreshing(refreshing),
         onRefresh = {
-            pullState.pulled = true
-            if (!latestRefreshing) onRefresh()
+            if (!silent) {
+                pullState.pulled = true
+                if (!latestRefreshing) onRefresh()
+            }
         },
         modifier = modifier,
         enabled = enabled,
+        silent = silent,
+        onSilentRefresh = onSilentRefresh,
         contentAlignment = contentAlignment,
         content = content,
     )
@@ -147,9 +200,13 @@ private fun RaftMaterialPullToRefreshBox(
     onRefresh: () -> Unit,
     modifier: Modifier,
     enabled: Boolean,
+    silent: Boolean,
+    onSilentRefresh: () -> Unit,
     contentAlignment: Alignment,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val standardEnabled = enabled && !silent
+    val silentEnabled = enabled && silent
     val state = rememberPullToRefreshState()
     val colors = RaftTheme.colors
     // The pull's threshold buzz (raft-design foundations/haptics: pull to refresh, `threshold` as the
@@ -158,7 +215,10 @@ private fun RaftMaterialPullToRefreshBox(
     val thresholdHaptic = rememberRaftThresholdHaptic()
     val triggerPx = with(LocalDensity.current) { PullToRefreshDefaults.PositionalThreshold.toPx() }
     val latestRefreshing by rememberUpdatedState(isRefreshing)
-    LaunchedEffect(state, thresholdHaptic, triggerPx) {
+    val latestOnSilentRefresh by rememberUpdatedState(onSilentRefresh)
+    val latestTriggerPx by rememberUpdatedState(triggerPx)
+    LaunchedEffect(state, thresholdHaptic, triggerPx, standardEnabled) {
+        if (!standardEnabled) return@LaunchedEffect
         var previous = 0f
         snapshotFlow { state.distanceFraction to latestRefreshing }.collect { (fraction, refreshing) ->
             val distancePx = fraction * triggerPx
@@ -174,17 +234,76 @@ private fun RaftMaterialPullToRefreshBox(
             previous = fraction
         }
     }
+    // #proj-mobile:#512: observe unconsumed downward overscroll without consuming it so Android's
+    // native stretch overscroll (rubber-band) remains intact; on release past threshold, invoke
+    // silent debounced sync with no spinner, no haptic, and no hold gap.
+    val silentOverscroll = remember { FloatArray(1) }
+    LaunchedEffect(silentEnabled) {
+        if (!silentEnabled) silentOverscroll[0] = 0f
+    }
+    val silentConnection =
+        remember(silentOverscroll) {
+            object : NestedScrollConnection {
+                override fun onPostScroll(
+                    consumed: Offset,
+                    available: Offset,
+                    source: NestedScrollSource,
+                ): Offset {
+                    if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                        silentOverscroll[0] += available.y
+                    }
+                    return Offset.Zero
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    val pulled = silentOverscroll[0]
+                    silentOverscroll[0] = 0f
+                    if (pulled * 0.5f >= latestTriggerPx) {
+                        latestOnSilentRefresh()
+                    }
+                    return Velocity.Zero
+                }
+            }
+        }
+    val boxModifier =
+        if (silentEnabled) {
+            modifier
+                // Observe upward finger drag on Initial pass before AndroidEdgeEffectOverscrollEffect
+                // consumes it to un-stretch, and reset on every fresh Press so stale overscroll never leaks.
+                .pointerInput(silentOverscroll) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            when (event.type) {
+                                PointerEventType.Press -> silentOverscroll[0] = 0f
+                                PointerEventType.Move ->
+                                    if (silentOverscroll[0] > 0f) {
+                                        val change = event.changes.firstOrNull { it.pressed } ?: continue
+                                        val dy = change.position.y - change.previousPosition.y
+                                        if (dy < 0f) {
+                                            silentOverscroll[0] = (silentOverscroll[0] + dy).coerceAtLeast(0f)
+                                        }
+                                    }
+                                else -> Unit
+                            }
+                        }
+                    }
+                }
+                .nestedScroll(silentConnection)
+        } else {
+            modifier.pullToRefresh(
+                isRefreshing = if (standardEnabled) isRefreshing else false,
+                state = state,
+                enabled = standardEnabled,
+                onRefresh = onRefresh,
+            )
+        }
     Box(
-        modifier.pullToRefresh(
-            isRefreshing = isRefreshing,
-            state = state,
-            enabled = enabled,
-            onRefresh = onRefresh,
-        ),
+        boxModifier,
         contentAlignment = contentAlignment,
     ) {
         content()
-        if (enabled) {
+        if (standardEnabled) {
             PullToRefreshDefaults.Indicator(
                 state = state,
                 isRefreshing = isRefreshing,
@@ -202,6 +321,8 @@ private fun RaftCupertinoPullToRefreshBox(
     onRefresh: () -> Unit,
     modifier: Modifier,
     enabled: Boolean,
+    silent: Boolean,
+    onSilentRefresh: () -> Unit,
     contentAlignment: Alignment,
     onPullIgnored: (reason: String) -> Unit,
     content: @Composable BoxScope.() -> Unit,
@@ -212,12 +333,15 @@ private fun RaftCupertinoPullToRefreshBox(
     val geometry = remember(density) { raftPullToRefreshGeometry(style, density) }
     val controller = remember(scope) { RaftPullToRefreshController(style, scope, geometry) }
     val latestOnRefresh by rememberUpdatedState(onRefresh)
+    val latestOnSilentRefresh by rememberUpdatedState(onSilentRefresh)
     val latestOnPullIgnored by rememberUpdatedState(onPullIgnored)
     SideEffect {
         controller.geometry = geometry
         controller.onRefresh = { latestOnRefresh() }
+        controller.onSilentRefresh = { latestOnSilentRefresh() }
         controller.onPullIgnored = { reason -> latestOnPullIgnored(reason) }
     }
+    LaunchedEffect(controller, silent) { controller.onSilentModeChanged(silent) }
     LaunchedEffect(controller, isRefreshing) { controller.onStoreRefreshingChanged(isRefreshing) }
     LaunchedEffect(controller, enabled) { controller.onEnabledChanged(enabled) }
 
@@ -241,7 +365,7 @@ private fun RaftCupertinoPullToRefreshBox(
         contentAlignment = contentAlignment,
         propagateMinConstraints = true,
     ) {
-        if (enabled) {
+        if (enabled && !silent) {
             // Behind the content, clipped to the gap it reveals.
             Box(
                 Modifier.matchParentSize().drawWithContent {

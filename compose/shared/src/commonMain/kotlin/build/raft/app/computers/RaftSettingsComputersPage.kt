@@ -1,6 +1,8 @@
 package build.raft.app
 
-import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
+import build.raft.app.components.enabled
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
+import build.raft.app.components.silent
 import build.raft.app.data.raftSelectedServerIdFlow
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.app.resources.*
@@ -602,10 +604,13 @@ private fun RaftSettingsComputersScreen(pager: Pager, pageVisible: Boolean) {
             },
     ) {
         // Mobile refreshes by pull only (no header refresh button): same store refresh as Retry.
+        val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = model !is RaftComputersListModel.Loading)
         RaftStorePullToRefreshBox(
             refreshing = refreshing,
             onRefresh = ::refresh,
-            enabled = model !is RaftComputersListModel.Loading && rememberRaftRealtimePagePullToRefreshEnabled(),
+            enabled = pullMode.enabled,
+            silent = pullMode.silent,
+            onSilentRefresh = { currentServerId?.let(sharedStores::requestComputersSilentPull) },
             modifier = Modifier.fillMaxSize(),
         ) {
         // A usage line's card (web rack `UsageCardTrigger` → RuntimeUsageHoverCard): on a mouse's
@@ -3259,6 +3264,8 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
         subtitle = "",
         onBack = ::closePage,
     ) {
+        val detailPullMode =
+            rememberRaftRealtimePagePullToRefreshMode(pageEnabled = model !is RaftComputerDetailModel.Loading)
         RaftStorePullToRefreshBox(
             refreshing = refreshing || (phonePullWorkspaces && workspacesScanning),
             onRefresh = {
@@ -3269,7 +3276,9 @@ private fun RaftSettingsComputerDetailScreen(pager: Pager, target: RaftComputerP
                     settingsViewModel.dispatch(SharedSettingsIntent.ScanComputerWorkspaces(target.machineId))
                 }
             },
-            enabled = model !is RaftComputerDetailModel.Loading && rememberRaftRealtimePagePullToRefreshEnabled(),
+            enabled = detailPullMode.enabled,
+            silent = detailPullMode.silent,
+            onSilentRefresh = { rescanServerId?.let(sharedStores::requestComputersSilentPull) },
             modifier = Modifier.fillMaxSize(),
         ) {
         RaftComputersTheme {

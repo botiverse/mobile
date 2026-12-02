@@ -734,6 +734,12 @@ internal fun MembersPageContent(
         refreshing = membersRefreshing,
         onBack = { bridge.closePage() },
         onRefresh = refreshMembers,
+        onSilentRefresh = {
+            val cleanServerId = serverId.trim()
+            if (cleanServerId.isNotBlank()) {
+                serverMembersStore.requestServerMembersSilentPull(ServerId(cleanServerId), scope)
+            }
+        },
         paneLayout = paneLayout,
         onAddHuman = { /* humans "+" wired via addHumanSubmit below */ },
         onOpenMemberDetail = { openMemberDetail(it) },

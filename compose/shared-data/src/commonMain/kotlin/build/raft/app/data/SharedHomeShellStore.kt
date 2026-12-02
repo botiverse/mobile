@@ -85,6 +85,7 @@ class SharedHomeShellStore(
      */
     private val refreshHomeForFreshness: (suspend () -> Boolean)? = null,
     private val refreshActivityForFreshness: (suspend () -> Boolean)? = null,
+    private val refreshActivityForSilentPull: (suspend () -> Boolean)? = null,
     /**
      * Warm foreground return while Home is not the visible destination (Activity / Saved / Search):
      * trigger a throttled `/servers/unread-summary` refresh on multi-server accounts so other
@@ -218,7 +219,12 @@ class SharedHomeShellStore(
             is SharedHomeShellIntent.ApplyBackgroundServerUnreadEvent ->
                 dispatchHome(SharedHomeIntent.ApplyBackgroundServerUnreadEvent(intent.serverId, intent.event))
             is SharedHomeShellIntent.Home -> dispatchHomeIntent(intent.intent)
-            is SharedHomeShellIntent.Activity -> dispatchActivity(intent.intent)
+            is SharedHomeShellIntent.Activity ->
+                if (intent.intent == SharedActivityIntent.SilentPull) {
+                    requestSilentPull(preferSilentActivity = true)
+                } else {
+                    dispatchActivity(intent.intent)
+                }
             is SharedHomeShellIntent.SearchSaved -> dispatchSearchSaved(intent.intent)
         }
     }
@@ -326,6 +332,30 @@ class SharedHomeShellStore(
         }
     }
 
+    /**
+     * Silent pull-to-refresh on Home / Activity (#proj-mobile:#512): shares [freshnessGate]
+     * (10 s debounce counting realtime pushes and foreground/reconnect catch-up) and runs the
+     * exact same silent catch-up hook as `#500` / `#274`.
+     */
+    fun requestSilentPull(preferSilentActivity: Boolean = false) {
+        val started: String? =
+            synchronized(freshnessLock) {
+                val serverId = freshnessServerId ?: return
+                if (!isFreshnessRouteVisibleLocked()) return
+                if (!freshnessGate.tryStartSilentPull(serverId)) return
+                freshnessCatchUpInFlight = true
+                serverId
+            }
+        if (started != null) {
+            startFreshnessCatchUp(
+                trigger = RaftFreshnessTrigger.Foreground,
+                serverId = started,
+                silentPull = true,
+                preferSilentActivity = preferSilentActivity,
+            )
+        }
+    }
+
     private fun onFreshnessEvent(event: RaftFreshnessEvent) {
         val fired: Pair<RaftFreshnessTrigger, String>? =
             synchronized(freshnessLock) {
@@ -339,7 +369,12 @@ class SharedHomeShellStore(
         }
     }
 
-    private fun startFreshnessCatchUp(trigger: RaftFreshnessTrigger, serverId: String) {
+    private fun startFreshnessCatchUp(
+        trigger: RaftFreshnessTrigger,
+        serverId: String,
+        silentPull: Boolean = false,
+        preferSilentActivity: Boolean = false,
+    ) {
         val current = _state.value
         val tab = normalizedHomeShellFreshnessTab(current.selectedTab)
         val destination = current.destination
@@ -349,7 +384,7 @@ class SharedHomeShellStore(
             scope.launch {
                 var succeeded = false
                 try {
-                    succeeded = runFreshnessCatchUp(tab, destination)
+                    succeeded = runFreshnessCatchUp(tab, destination, silentPull = silentPull, preferSilentActivity = preferSilentActivity)
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (_: Throwable) {
@@ -360,12 +395,24 @@ class SharedHomeShellStore(
             }
     }
 
-    private suspend fun runFreshnessCatchUp(tab: String, destination: String?): Boolean {
+    private suspend fun runFreshnessCatchUp(
+        tab: String,
+        destination: String?,
+        silentPull: Boolean = false,
+        preferSilentActivity: Boolean = false,
+    ): Boolean {
         val refreshActivity =
-            destination == SharedHomeShellDestinationActivity ||
+            preferSilentActivity ||
+                destination == SharedHomeShellDestinationActivity ||
                 (destination == null && tab == "activity")
         return if (refreshActivity) {
-            refreshActivityForFreshness?.invoke() ?: run {
+            val activityHook =
+                if (silentPull) {
+                    refreshActivityForSilentPull ?: refreshActivityForFreshness
+                } else {
+                    refreshActivityForFreshness
+                }
+            activityHook?.invoke() ?: run {
                 dispatchActivity(SharedActivityIntent.Refresh)
                 true
             }
@@ -385,8 +432,12 @@ class SharedHomeShellStore(
             synchronized(freshnessLock) {
                 if (!freshnessCatchUpInFlight) return
                 freshnessCatchUpInFlight = false
-                val nextTrigger = freshnessGate.onCatchUpCompleted(succeeded = succeeded, visible = isFreshnessRouteVisibleLocked())
                 val serverId = freshnessServerId
+                val nextTrigger =
+                    freshnessGate.onCatchUpCompleted(
+                        succeeded = succeeded,
+                        visible = serverId != null && isFreshnessRouteVisibleLocked(),
+                    )
                 if (serverId == null && freshnessObserveJob == null) {
                     freshnessGate.reset()
                     null
@@ -403,6 +454,11 @@ class SharedHomeShellStore(
     }
 
     suspend fun acceptRealtimeEvent(serverId: String, event: RealtimeEvent) {
+        synchronized(freshnessLock) {
+            if (freshnessServerId == null || freshnessServerId == serverId) {
+                freshnessGate.noteRealtimeSync()
+            }
+        }
         acceptHome(SharedHomeIntent.ApplyRealtimeEvent(serverId, event))
         val current = _state.value
         if (current.isActivityVisible) {
@@ -510,6 +566,11 @@ class SharedHomeShellStore(
     }
 
     private fun applyRealtimeEvent(serverId: String, event: RealtimeEvent) {
+        synchronized(freshnessLock) {
+            if (freshnessServerId == null || freshnessServerId == serverId) {
+                freshnessGate.noteRealtimeSync()
+            }
+        }
         dispatchHome(SharedHomeIntent.ApplyRealtimeEvent(serverId, event))
         val current = _state.value
         if (current.isActivityVisible) {

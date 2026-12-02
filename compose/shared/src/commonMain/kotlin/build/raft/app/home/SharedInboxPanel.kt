@@ -1,6 +1,8 @@
 package build.raft.app
 
-import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
+import build.raft.app.components.enabled
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
+import build.raft.app.components.silent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import build.raft.app.data.ArtifactKind
@@ -876,6 +878,11 @@ internal fun SharedHomeActivityScreen(
                         }
                     }
                 },
+                onSilentRefresh = {
+                    if (serverId.isNotBlank()) {
+                        sharedStores.toAnswerStore.requestSilentPull(serverId)
+                    }
+                },
                 onOpenItem = openToAnswerItem,
                 onCopyLink = copyToAnswerLink,
                 onCloseCard = closeToAnswerCard,
@@ -1580,6 +1587,7 @@ private fun SharedActivityPanelContent(
                     onOpenItem = toAnswerUiState.onOpenItem,
                     onRetry = toAnswerUiState.onRetry,
                     onPullRefresh = toAnswerUiState.onPullRefresh,
+                    onSilentRefresh = toAnswerUiState.onSilentRefresh,
                     modifier = Modifier.fillMaxSize(),
                     onCopyLink = toAnswerUiState.onCopyLink,
                     onCloseCard = toAnswerUiState.onCloseCard,
@@ -1701,6 +1709,7 @@ private fun SharedActivityBodyContent(
                     refreshing = state.refreshing,
                     pullRefreshing = state.pullRefreshing,
                     onRefresh = { onIntent(SharedActivityIntent.PullRefresh) },
+                    onSilentRefresh = { onIntent(SharedActivityIntent.SilentPull) },
                     bottomContentPadding = bottomContentPadding,
                     listState = listState
                 )
@@ -1711,6 +1720,7 @@ private fun SharedActivityBodyContent(
                     refreshing = state.refreshing,
                     pullRefreshing = state.pullRefreshing,
                     onRefresh = { onIntent(SharedActivityIntent.PullRefresh) },
+                    onSilentRefresh = { onIntent(SharedActivityIntent.SilentPull) },
                     bottomContentPadding = bottomContentPadding,
                     listState = listState
                 )
@@ -1730,6 +1740,7 @@ private fun SharedActivityBodyContent(
                     refreshing = state.refreshing,
                     pullRefreshing = state.pullRefreshing,
                     onRefresh = { onIntent(SharedActivityIntent.PullRefresh) },
+                    onSilentRefresh = { onIntent(SharedActivityIntent.SilentPull) },
                     bottomContentPadding = bottomContentPadding,
                     listState = listState
                 )
@@ -3037,11 +3048,14 @@ internal fun SharedActivityList(
             Modifier.fillMaxSize().background(RaftColor.SurfaceWhite)
         }
     Box(modifier = listContainerModifier) {
+        val pullMode = rememberRaftRealtimePagePullToRefreshMode()
         RaftPullToRefreshBox(
             isRefreshing = pullRefreshing,
             onRefresh = { onIntent(SharedActivityIntent.PullRefresh) },
             modifier = Modifier.fillMaxSize(),
-            enabled = rememberRaftRealtimePagePullToRefreshEnabled(),
+            enabled = pullMode.enabled,
+            silent = pullMode.silent,
+            onSilentRefresh = { onIntent(SharedActivityIntent.SilentPull) },
             onPullIgnored = ::logActivityPullIgnored,
         ) {
             // A touch while the list still flings only stops it: neither a row's swipe nor the filter
@@ -3819,15 +3833,19 @@ private fun SharedActivityRefreshableStateBody(
     refreshing: Boolean,
     pullRefreshing: Boolean,
     onRefresh: () -> Unit,
+    onSilentRefresh: () -> Unit = {},
     bottomContentPadding: Dp,
     listState: LazyListState,
     onAction: () -> Unit = {}
 ) {
+    val pullMode = rememberRaftRealtimePagePullToRefreshMode()
     RaftPullToRefreshBox(
         isRefreshing = pullRefreshing,
         onRefresh = onRefresh,
         modifier = Modifier.fillMaxSize(),
-        enabled = rememberRaftRealtimePagePullToRefreshEnabled(),
+        enabled = pullMode.enabled,
+        silent = pullMode.silent,
+        onSilentRefresh = onSilentRefresh,
         onPullIgnored = ::logActivityPullIgnored,
     ) {
         LazyColumn(

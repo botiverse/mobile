@@ -51,6 +51,9 @@ import kotlinx.coroutines.launch
 
     /** Manual pull-to-refresh or Retry tap. */
     data object Refresh : AgentWorkerTimelineIntent
+
+    /** Silent pull-to-refresh release (#proj-mobile:#512): shares [RaftFreshnessGate] 10 s debounce. */
+    data object SilentPull : AgentWorkerTimelineIntent
 }
 
 /**
@@ -97,6 +100,20 @@ import kotlinx.coroutines.launch
             is AgentWorkerTimelineIntent.SetServer -> setServer(intent.serverId)
             is AgentWorkerTimelineIntent.SetPageVisible -> setPageVisible(intent.visible)
             AgentWorkerTimelineIntent.Refresh -> refresh()
+            AgentWorkerTimelineIntent.SilentPull -> silentPull()
+        }
+    }
+
+    private fun silentPull() {
+        val current = _state.value
+        val agentId = current.agentId ?: return
+        val launchId = current.open?.launchId ?: return
+        if (current.status == AgentWorkerTimelineLoadStatus.Idle || current.status == AgentWorkerTimelineLoadStatus.Loading) {
+            return
+        }
+        if (!AGENT_WORKER_LAUNCH_ID_PATTERN.matches(launchId)) return
+        if (freshnessGate.tryStartSilentPull(boundServerId)) {
+            triggerRead(agentId, launchId, DataRequestPriority.Background, showRefreshing = false, forFreshness = true)
         }
     }
 

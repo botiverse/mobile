@@ -190,6 +190,9 @@ import kotlinx.coroutines.launch
     /** Explicit refresh (pull-to-refresh or manual retry). */
     data object Refresh : AgentWorkersIntent
 
+    /** Silent pull-to-refresh release (#proj-mobile:#512): shares [RaftFreshnessGate] 10 s debounce. */
+    data object SilentPull : AgentWorkersIntent
+
     /** Confirmed Stop of one Worker (`POST /api/agents/:id/workers/:worker/stop`). */
     data class Stop(
         val agentId: MemberId,
@@ -291,6 +294,16 @@ import kotlinx.coroutines.launch
                     triggerRecentRead(DataRequestPriority.Visible)
                 }
             }
+            AgentWorkersIntent.SilentPull -> {
+                if (!boundEnabled || boundAgentId == null) return
+                if (freshnessGate.tryStartSilentPull(boundServerId)) {
+                    freshnessCatchUpInFlight = true
+                    triggerRead(DataRequestPriority.Background)
+                    if (panelOpen && listRecentWorkers != null) {
+                        triggerRecentRead(DataRequestPriority.Background)
+                    }
+                }
+            }
             is AgentWorkersIntent.Stop -> stop(intent.agentId, intent.worker, intent.objectRefs)
             AgentWorkersIntent.ConsumeFeedback -> {
                 val current = _state.value
@@ -386,6 +399,7 @@ import kotlinx.coroutines.launch
         val agentId = boundAgentId ?: return
         if (signal.agentId != agentId) return
         if (boundServerId != null && signal.serverId != boundServerId) return
+        freshnessGate.noteRealtimeSync()
         if (signal.digest == lastDigest) return
         triggerRead(DataRequestPriority.Background)
     }

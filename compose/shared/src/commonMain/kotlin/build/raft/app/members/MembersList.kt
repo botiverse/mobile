@@ -1,6 +1,8 @@
 package build.raft.app.members
 
-import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
+import build.raft.app.components.enabled
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
+import build.raft.app.components.silent
 import build.raft.app.resources.*
 import build.raft.app.runtimeLabelWithStatus
 import build.raft.app.settings.settingsBillingOffersUpgrade
@@ -185,7 +187,8 @@ internal fun MembersRouteContent(
     selectedLocalServerId: ServerId? = null,
     /** The rows' menus and Edit agent buttons (web MemberActions); null: a row only opens the profile. */
     rowActions: MembersRowActions? = null,
-    onRefresh: () -> Unit = {}
+    onRefresh: () -> Unit = {},
+    onSilentRefresh: () -> Unit = {},
 ) {
     MembersListContent(
         payload = payload,
@@ -195,6 +198,7 @@ internal fun MembersRouteContent(
         refreshing = refreshing,
         onBack = onBack,
         onRefresh = onRefresh,
+        onSilentRefresh = onSilentRefresh,
         onAddHuman = onAddHuman,
         onOpenMember = onOpenMemberDetail,
         agentStatusResolver = agentStatusResolver,
@@ -233,6 +237,7 @@ internal fun MembersListContent(
     onListStateSnapshot: (AppShellMembersListState) -> Unit = {},
     paneLayout: RaftAdaptivePaneLayout = RaftAdaptivePaneLayout.Compact,
     onRefresh: () -> Unit = {},
+    onSilentRefresh: () -> Unit = {},
     currentUserId: String? = null,
     agentGroupCollapseStore: build.raft.app.data.MembersAgentMachineGroupCollapseStore? = null,
     /** The tab the page opens on (screenshots); the reader's taps move it. */
@@ -459,6 +464,7 @@ internal fun MembersListContent(
             contentAlignment = Alignment.TopCenter,
         ) {
         val lazyMaxWidth = maxWidth
+        val pullMode = rememberRaftRealtimePagePullToRefreshMode()
         RaftPullToRefreshBox(
             isRefreshing = pullRefreshing,
             onRefresh = {
@@ -466,7 +472,9 @@ internal fun MembersListContent(
                 onRefresh()
             },
             modifier = Modifier.fillMaxSize(),
-            enabled = rememberRaftRealtimePagePullToRefreshEnabled(),
+            enabled = pullMode.enabled,
+            silent = pullMode.silent,
+            onSilentRefresh = onSilentRefresh,
             contentAlignment = Alignment.TopCenter,
         ) {
             // Inside the refresh layer: the design-system theme for the sidebar rows and headers.

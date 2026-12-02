@@ -1736,6 +1736,7 @@ private fun RaftAppShellReadyContent(
                 selectedConversationSeen = { raftHostShowsContent(storeScope.shellInstanceId) },
                 refreshHomeForFreshness = homeStore::refreshVisibleForegroundForFreshness,
                 refreshActivityForFreshness = homeActivityStore::refreshForFreshness,
+                refreshActivityForSilentPull = homeActivityStore::refreshSilentForFreshness,
                 refreshHiddenServerActivityUnread = homeStore::requestHiddenServerActivityUnreadRefreshIfMultiServer,
             )
         }
@@ -7553,6 +7554,7 @@ private fun RaftAppShellReadyContent(
                                 onNotificationDismiss = { id ->
                                     homeShellStore.dispatch(SharedHomeShellIntent.DismissNotification(id))
                                 },
+                                onSilentRefresh = homeShellStore::requestSilentPull,
                                 onAppUpdateOpen = {
                                     triggerAppShellUpdateOpenOrRestart(
                                         snapshot = build.raft.app.data.RaftAppUpdates.coordinator.state.value.snapshot,

@@ -1,6 +1,9 @@
 package build.raft.app
 
-import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
+import build.raft.app.components.enabled
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
+import build.raft.app.components.silent
+import build.raft.app.data.RAFT_FRESHNESS_COALESCE_MILLIS
 import build.raft.designsystem.components.RaftMobileNavServerPopoverItem
 import build.raft.designsystem.components.rememberRaftMobileNavServerPopoverState
 import build.raft.designsystem.components.RaftSideAction
@@ -981,6 +984,7 @@ private fun RaftHomePageContent(routeVisibleTick: Int = 0) {
                 diagnosticsLogger = { message -> bridge.log("standalone_home $message") }
             )
         }
+    val standaloneLastSilentPullAt = remember(payload.currentServerId) { LongArray(1) { Long.MIN_VALUE } }
     LaunchedEffect(routeVisibleTick, payload.instanceId) {
         if (
             activityPageDidAppearShouldRefresh(routeVisibleTick) &&
@@ -1087,6 +1091,14 @@ private fun RaftHomePageContent(routeVisibleTick: Int = 0) {
         onNotificationView = { unsupportedStandaloneHomeAction("viewNotification", it.id) },
         onNotificationDismiss = { unsupportedStandaloneHomeAction("dismissNotification", it.id) },
         onRefresh = { standaloneHomeStore.dispatch(SharedHomeIntent.Refresh) },
+        onSilentRefresh = {
+            val now = defaultNowMillis()
+            val last = standaloneLastSilentPullAt[0]
+            if (last == Long.MIN_VALUE || now < last || now - last >= RAFT_FRESHNESS_COALESCE_MILLIS) {
+                standaloneLastSilentPullAt[0] = now
+                standaloneHomeStore.dispatch(SharedHomeIntent.ForegroundRefresh)
+            }
+        },
         onChannelSortModeChange = { unsupportedStandaloneHomeAction("setChannelSortMode", it.wireValue) },
         onSidebarOrderChange = { target, order -> standaloneHomeStore.dispatch(target.toReorderSidebarIntent(order)) },
         onDmSortModeChange = { unsupportedStandaloneHomeAction("setDmSortMode", it.wireValue) },
@@ -1883,6 +1895,7 @@ internal class RaftStructuralHomeShellCallbacks(
     val onNotificationCenterOpened: () -> Unit = {},
     val onInlineErrorAction: () -> Unit = {},
     val onRefresh: () -> Unit = {},
+    val onSilentRefresh: () -> Unit = {},
     val onChannelSortModeChange: (RaftSidebarSortMode) -> Unit = {},
     val onJointChannelSortModeChange: (RaftSidebarSortMode) -> Unit = {},
     val onHideEmptySectionsChange: (Boolean) -> Unit = {},
@@ -2021,6 +2034,7 @@ internal fun RaftStructuralHomeShell(
     onNotificationCenterOpened: () -> Unit = {},
     onInlineErrorAction: () -> Unit = {},
     onRefresh: () -> Unit = {},
+    onSilentRefresh: () -> Unit = {},
     onChannelSortModeChange: (RaftSidebarSortMode) -> Unit = {},
     onJointChannelSortModeChange: (RaftSidebarSortMode) -> Unit = {},
     onHideEmptySectionsChange: (Boolean) -> Unit = {},
@@ -2156,6 +2170,7 @@ internal fun RaftStructuralHomeShell(
                 onNotificationCenterOpened = onNotificationCenterOpened,
                 onInlineErrorAction = onInlineErrorAction,
                 onRefresh = onRefresh,
+                onSilentRefresh = onSilentRefresh,
                 onChannelSortModeChange = onChannelSortModeChange,
                 onJointChannelSortModeChange = onJointChannelSortModeChange,
                 onHideEmptySectionsChange = onHideEmptySectionsChange,
@@ -2287,6 +2302,7 @@ private fun RaftStructuralHomeShellContent(
     val onNotificationCenterOpened = callbacks.onNotificationCenterOpened
     val onInlineErrorAction = callbacks.onInlineErrorAction
     val onRefresh = callbacks.onRefresh
+    val onSilentRefresh = callbacks.onSilentRefresh
     val onChannelSortModeChange = callbacks.onChannelSortModeChange
     val onJointChannelSortModeChange = callbacks.onJointChannelSortModeChange
     val onHideEmptySectionsChange = callbacks.onHideEmptySectionsChange
@@ -2702,9 +2718,11 @@ private fun RaftStructuralHomeShellContent(
     val jointChannelSectionSelection = sidebarSelection.sectionSelection(RaftHomeConversationSection.JointChannel)
     val directMessageSectionSelection = sidebarSelection.sectionSelection(RaftHomeConversationSection.DirectMessage)
     val pinnedSectionSelection = sidebarSelection.sectionSelection(RaftHomeConversationSection.Pinned)
-    val pullToRefreshEnabled =
-        homePullToRefreshEnabled(contentRefreshEnabled && !showLoadingSkeletons) &&
-            rememberRaftRealtimePagePullToRefreshEnabled()
+    val pullToRefreshMode =
+        rememberRaftRealtimePagePullToRefreshMode(
+            pageEnabled = homePullToRefreshEnabled(contentRefreshEnabled && !showLoadingSkeletons)
+        )
+    val pullToRefreshEnabled = pullToRefreshMode.enabled
     val lazyItemCount =
         homeLazyItemCount(
             channelsCount = displayedChannels.size,
@@ -2787,12 +2805,13 @@ private fun RaftStructuralHomeShellContent(
         }
     }
     var pullRefreshActive by remember(currentServerId) { mutableStateOf(false) }
-    LaunchedEffect(contentRefreshing, pullToRefreshEnabled) {
-        if (!contentRefreshing || !pullToRefreshEnabled) {
+    val standardPullToRefreshEnabled = pullToRefreshEnabled && !pullToRefreshMode.silent
+    LaunchedEffect(contentRefreshing, standardPullToRefreshEnabled) {
+        if (!contentRefreshing || !standardPullToRefreshEnabled) {
             pullRefreshActive = false
         }
     }
-    val pullRefreshing = contentRefreshing && pullToRefreshEnabled && pullRefreshActive
+    val pullRefreshing = contentRefreshing && standardPullToRefreshEnabled && pullRefreshActive
     val headerRefreshing = homeHeaderRefreshIndicatorVisible(
         contentRefreshing = contentRefreshing,
         pullRefreshing = pullRefreshing
@@ -3091,6 +3110,8 @@ private fun RaftStructuralHomeShellContent(
                             },
                             modifier = Modifier.fillMaxSize(),
                             enabled = pullToRefreshEnabled,
+                            silent = pullToRefreshMode.silent,
+                            onSilentRefresh = onSilentRefresh,
                         ) {
                             LazyColumn(
                                 state = listState,

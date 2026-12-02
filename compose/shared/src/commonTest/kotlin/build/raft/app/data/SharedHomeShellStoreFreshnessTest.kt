@@ -189,4 +189,102 @@ class SharedHomeShellStoreFreshnessTest {
         assertEquals(0, homeRefreshAttempts)
         store.clear()
     }
+
+    @Test
+    fun silentPullSharesFreshnessEntryAndDebouncesWithin10s() = runTest {
+        var nowMs = 1_000L
+        val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 16)
+        var homeRefreshAttempts = 0
+
+        val store =
+            SharedHomeShellStore(
+                homeState = MutableStateFlow(SharedHomeState()),
+                activityState = MutableStateFlow(SharedActivityState()),
+                searchSavedState = MutableStateFlow(SharedHomeSearchSavedState()),
+                dispatchHome = {},
+                dispatchActivity = {},
+                dispatchSearchSaved = {},
+                scope = backgroundScope,
+                freshness = freshness,
+                freshnessNowMillis = { nowMs },
+                freshnessLiveConnectionToken = { 7L },
+                refreshHomeForFreshness = {
+                    homeRefreshAttempts += 1
+                    true
+                },
+            )
+        store.dispatch(SharedHomeShellIntent.SetSelectedTab("home"))
+        store.setFreshnessScope(serverId = "server-1", visible = true)
+        runCurrent()
+
+        // First silent pull triggers Home catch-up.
+        store.requestSilentPull()
+        runCurrent()
+        assertEquals(1, homeRefreshAttempts)
+
+        // Second silent pull inside 10 s is debounced.
+        nowMs = 5_000L
+        store.requestSilentPull()
+        runCurrent()
+        assertEquals(1, homeRefreshAttempts)
+
+        // After 10 s (even inside 60 s unbroken socket window), silent pull runs again.
+        nowMs = 11_000L
+        store.requestSilentPull()
+        runCurrent()
+        assertEquals(2, homeRefreshAttempts)
+        store.clear()
+    }
+
+    @Test
+    fun activitySilentPullSharesShellFreshnessGateAndUsesSilentHook() = runTest {
+        var nowMs = 1_000L
+        val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 16)
+        var activityFreshnessAttempts = 0
+        var activitySilentAttempts = 0
+
+        val store =
+            SharedHomeShellStore(
+                homeState = MutableStateFlow(SharedHomeState()),
+                activityState = MutableStateFlow(SharedActivityState()),
+                searchSavedState = MutableStateFlow(SharedHomeSearchSavedState()),
+                dispatchHome = {},
+                dispatchActivity = {},
+                dispatchSearchSaved = {},
+                scope = backgroundScope,
+                freshness = freshness,
+                freshnessNowMillis = { nowMs },
+                freshnessLiveConnectionToken = { 7L },
+                refreshActivityForFreshness = {
+                    activityFreshnessAttempts += 1
+                    true
+                },
+                refreshActivityForSilentPull = {
+                    activitySilentAttempts += 1
+                    true
+                },
+            )
+        store.dispatch(SharedHomeShellIntent.SetSelectedTab("activity"))
+        store.setFreshnessScope(serverId = "server-1", visible = true)
+        runCurrent()
+
+        // Activity SilentPull routes through shell's gate and uses the silent (no header spinner) hook.
+        store.dispatch(SharedHomeShellIntent.Activity(SharedActivityIntent.SilentPull))
+        runCurrent()
+        assertEquals(1, activitySilentAttempts)
+        assertEquals(0, activityFreshnessAttempts)
+
+        // NetworkRestored inside 10 s shares the same gate and coalesces.
+        nowMs = 4_000L
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.NetworkRestored))
+        runCurrent()
+        assertEquals(0, activityFreshnessAttempts)
+
+        // After 10 s, Activity SilentPull runs again.
+        nowMs = 11_000L
+        store.dispatch(SharedHomeShellIntent.Activity(SharedActivityIntent.SilentPull))
+        runCurrent()
+        assertEquals(2, activitySilentAttempts)
+        store.clear()
+    }
 }

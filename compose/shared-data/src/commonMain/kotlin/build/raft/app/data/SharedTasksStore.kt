@@ -315,6 +315,8 @@ sealed interface SharedTasksRouteIntent {
      * Registers or updates store-owned freshness catch-up observation for a mounted Tasks surface
      * (#wg-mobile-feedback:#274 Phase 3). Pair with [StopObservingFreshness] on dispose.
      */
+    /** Silent pull-to-refresh release (#proj-mobile:#512): shares [RaftFreshnessGate] 10 s debounce. */
+    data object SilentPull : SharedTasksRouteIntent
     data class ObserveFreshness(val token: Any, val serverId: String?, val visible: Boolean) : SharedTasksRouteIntent
 
     /** Unregisters freshness catch-up observation when the surface disposes. */
@@ -809,6 +811,8 @@ sealed interface TasksPresentationIntent {
                 observeFreshness(action.token, action.serverId, action.visible)
             is SharedTasksRouteIntent.StopObservingFreshness ->
                 stopObservingFreshness(action.token)
+            SharedTasksRouteIntent.SilentPull ->
+                silentPull()
             is SharedTasksRouteIntent.UpdateStatus -> {
                 if (rejectAgainstStandIn("status", action.task.id.value)) return
                 val skipReason = state.value.taskStatusUpdateSkipReason(action.task, action.status)
@@ -975,12 +979,15 @@ sealed interface TasksPresentationIntent {
             }
             val sharedStore = sharedTasksDataStore
             if (sharedStore == null) {
+                freshnessGate.noteRealtimeSync()
                 store.accept(SharedTasksIntent.TaskStatusUpdateSucceeded(task))
                 return@launch
             }
             when (sharedStore.upsertTaskForCurrentServer(serverId, task)) {
-                SharedTaskFactFoldOutcome.Accepted ->
+                SharedTaskFactFoldOutcome.Accepted -> {
+                    freshnessGate.noteRealtimeSync()
                     store.accept(SharedTasksIntent.TaskStatusUpdateSucceeded(task))
+                }
                 SharedTaskFactFoldOutcome.StaleIgnored ->
                     diagnosticsLogger("tasks_realtime_ignore reason=stale taskId=${task.id.value} serverId=$serverId")
                 SharedTaskFactFoldOutcome.Conflict ->
@@ -1122,6 +1129,13 @@ sealed interface TasksPresentationIntent {
 
     private fun isFreshnessVisible(): Boolean =
         freshnessObservers.values.any { it.visible }
+
+    private fun silentPull() {
+        val serverId = activeFreshnessServerId()
+        if (freshnessGate.tryStartSilentPull(serverId)) {
+            startFreshnessCatchUp()
+        }
+    }
 
     private fun onFreshnessEvent(event: RaftFreshnessEvent) {
         if (freshnessObservers.isEmpty()) return
@@ -2001,6 +2015,7 @@ private fun SharedTasksRouteIntent.tasksRefreshReason(): String =
         SharedTasksRouteIntent.StartBackground -> "background_start"
         SharedTasksRouteIntent.Refresh -> "manual"
         SharedTasksRouteIntent.CatchUp -> "catch_up"
+        SharedTasksRouteIntent.SilentPull -> "silent_pull"
         is SharedTasksRouteIntent.ObserveFreshness -> "observe_freshness"
         is SharedTasksRouteIntent.StopObservingFreshness -> "stop_observing_freshness"
         is SharedTasksRouteIntent.SelectFilter -> "filter"

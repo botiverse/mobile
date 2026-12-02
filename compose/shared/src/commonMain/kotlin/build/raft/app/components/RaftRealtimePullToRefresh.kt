@@ -32,6 +32,25 @@ import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
  * list scrolls, flings and over-scrolls as a plain list, and no refresh is exposed to accessibility.
  * Off, unresolved, missing, or no session: true (pull-to-refresh as before).
  */
+/**
+ * Pull-to-refresh mode on a page that realtime already keeps current (#proj-mobile:#501, #512).
+ *
+ * When [MOBILE_REALTIME_PULL_REFRESH_OFF_FEATURE_FLAG_KEY] is OFF (or unresolved), returns
+ * [RaftPullToRefreshMode.Standard] whenever [pageEnabled] is true. When the flag is ON, returns
+ * [RaftPullToRefreshMode.Silent]: rubber-band bounce is kept with no spinner, no threshold haptic,
+ * and no hold gap, and releasing past the threshold runs the page's shared 10 s debounced silent
+ * incremental sync.
+ */
+@Composable
+internal fun rememberRaftRealtimePagePullToRefreshMode(pageEnabled: Boolean = true): RaftPullToRefreshMode {
+    val standardEnabled = rememberRaftRealtimePagePullToRefreshEnabled()
+    return when {
+        !pageEnabled -> RaftPullToRefreshMode.Disabled
+        standardEnabled -> RaftPullToRefreshMode.Standard
+        else -> RaftPullToRefreshMode.Silent
+    }
+}
+
 @Composable
 internal fun rememberRaftRealtimePagePullToRefreshEnabled(): Boolean {
     LocalRaftRealtimePullToRefreshOff.current?.let { off -> return !off }

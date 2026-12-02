@@ -148,6 +148,9 @@ internal class RaftPullToRefreshController(
 
     var onRefresh: () -> Unit = {}
 
+    /** Invoked on release past threshold while [silentMode] is true (#proj-mobile:#512). */
+    var onSilentRefresh: () -> Unit = {}
+
     /**
      * A pull released past the threshold that did not call [onRefresh], with the reason
      * (Hands f6c3f3a6: pulls that started nothing left no trace). `store_refreshing`: it joined
@@ -198,6 +201,7 @@ internal class RaftPullToRefreshController(
         get() = animationJob?.isActive == true
 
     private var enabled = true
+    private var silentMode = false
     private var pull = 0f
     private var storeRefreshing = false
     private var animationJob: Job? = null
@@ -289,6 +293,12 @@ internal class RaftPullToRefreshController(
                 if (pastThreshold) onPullIgnored("disabled")
                 settle(offsetVelocity)
             }
+            silentMode -> {
+                // #proj-mobile:#512: keep rubber-band bounce, spring straight back to rest with no
+                // hold gap or spinner, and fire silent debounced sync when released past threshold.
+                settle(offsetVelocity)
+                if (pastThreshold) onSilentRefresh()
+            }
             storeRefreshing -> {
                 if (pastThreshold) onPullIgnored("store_refreshing")
                 phase = RaftPullToRefreshPhase.Refreshing
@@ -308,6 +318,7 @@ internal class RaftPullToRefreshController(
     fun onStoreRefreshingChanged(refreshing: Boolean) {
         if (storeRefreshing == refreshing) return
         storeRefreshing = refreshing
+        if (silentMode) return
         if (refreshing) {
             when (phase) {
                 RaftPullToRefreshPhase.AwaitingRefresh -> phase = RaftPullToRefreshPhase.Refreshing
@@ -336,6 +347,18 @@ internal class RaftPullToRefreshController(
         }
     }
 
+    fun onSilentModeChanged(silent: Boolean) {
+        if (silentMode == silent) return
+        silentMode = silent
+        if (silent) {
+            armed = false
+            if (phase == RaftPullToRefreshPhase.AwaitingRefresh || phase == RaftPullToRefreshPhase.Refreshing) {
+                pull = 0f
+                settle(0f)
+            }
+        }
+    }
+
     private fun dragBy(dy: Float): Float {
         val next = (pull + dy).coerceAtLeast(0f)
         val consumed = next - pull
@@ -343,7 +366,7 @@ internal class RaftPullToRefreshController(
         val offset = raftRubberBandOffset(pull, dimension, geometry.coefficient)
         contentOffset = offset
         indicatorOffset = offset
-        if (style == RaftPullToRefreshStyle.Cupertino && offset >= geometry.triggerPx) armed = true
+        if (!silentMode && style == RaftPullToRefreshStyle.Cupertino && offset >= geometry.triggerPx) armed = true
         // An armed pull stays a pull at rest: the release still refreshes, as UIRefreshControl does.
         if (pull == 0f && !armed) phase = RaftPullToRefreshPhase.Idle
         return consumed

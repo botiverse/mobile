@@ -1,6 +1,8 @@
 package build.raft.app.thread
 
-import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
+import build.raft.app.components.enabled
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
+import build.raft.app.components.silent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.text.style.TextOverflow
 import build.raft.app.resources.*
@@ -1240,6 +1242,9 @@ private fun ThreadMembersPageScreen() {
                 refreshMembers()
                 if (externalInviteManagementOn) externalInvitesStore.dispatch(ExternalInvitesIntent.Load)
             },
+            onSilentRefresh = {
+                serverMembersStore.requestChannelMembersSilentPull(route.serverId.value, route.channelId.value)
+            },
             onOpenMember = ::openMember, onRemoveMember = ::requestRemoveMember,
             roleChange = roleChange, onRoleAction = ::requestRoleAction,
             canCreateAgents = canCreateAgents,
@@ -1744,6 +1749,7 @@ internal fun ThreadMembersPageContent(
     memberAvatarResolver: RaftMemberAvatarResolver,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onSilentRefresh: () -> Unit = {},
     onOpenMember: (RaftThreadMemberItem) -> Unit,
     onRemoveMember: (RaftThreadMemberItem) -> Unit,
     onSubmit: (List<RaftThreadMemberItem>) -> Unit,
@@ -1852,11 +1858,14 @@ internal fun ThreadMembersPageContent(
         }
         val showBottomActionBar = !membersLoading && (canAddMembers || externalInvites?.access == true || guestConnectEntry)
         // Pull-to-refresh reloads the roster through the same path as the error state's Retry.
+        val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = !membersLoading)
         RaftStorePullToRefreshBox(
             refreshing = refreshing,
             onRefresh = onRefresh,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            enabled = !membersLoading && rememberRaftRealtimePagePullToRefreshEnabled(),
+            enabled = pullMode.enabled,
+            silent = pullMode.silent,
+            onSilentRefresh = onSilentRefresh,
             pullState = rosterPullState,
         ) {
         val visibleInvites = externalInvites?.visibleInvites(rosterQuery.text).orEmpty()
