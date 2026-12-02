@@ -407,6 +407,17 @@ const FORM_MESSAGES = new Map([
   ["This sign-in request was already handled. Start sign-in again from the app if needed.", "request-already-handled"],
   ["This sign-in link isn't valid. Start sign-in again from the app.", "request-invalid"],
 ]);
+// Which web page Chrome is on, as one fixed literal from the web app's own English copy. Only the literal
+// crosses the protected window (failureUi); the page text never does.
+const WEB_PAGES = [
+  ["app-login-step-up", /^Two-step verification is on for this account\b/i],
+  ["second-factor", /^(?:Two-step verification|Use passkey|Can't use any of these\?)$/i],
+  ["legal-acceptance", /^(?:I agree to the Terms of Service\b|The Terms of Service or Privacy Policy changed\b)/i],
+  ["app-login-returned", /^(?:Returning to the app|Back to the app)$/i],
+  ["app-login-approve", /^(?:Use another account|Only continue if you just clicked Sign In\b)/i],
+  ["login-form-signing-in", /^Signing in…$/],
+];
+const webPageOf = (chrome) => WEB_PAGES.find(([, re]) => chrome.some((n) => labelIs(n, re)))?.[0] ?? (chrome.length ? "unrecognized" : "none");
 const visible = (node) => node.bounds && node.bounds[2] > node.bounds[0] && node.bounds[3] > node.bounds[1];
 
 function loginControls(nodes, pkg) {
@@ -422,6 +433,7 @@ function loginControls(nodes, pkg) {
   const systemBlocker = errorDialog && waitControl && detectForeignAndroidSystemBlocker(systemDialog.map((n) => ({ ...n, resourceId: n.id })));
   return {
     systemBlocker: systemBlocker?.code,
+    webPage: webPageOf(chrome),
     surface: errorDialog ? errorSurface : chrome.length ? "chrome" : screen.some((n) => n.pkg === pkg) ? "app" : screen.length ? "other" : "unreadable",
     savePasswordPrompt: Boolean(saveTitle),
     dismissSave: saveTitle && saveTitle.id !== `${CHROME}:id/message_title` && chromeSetup.find((n) =>
@@ -434,7 +446,10 @@ function loginControls(nodes, pkg) {
     email: chrome.find((n) => n.id === "login-email" && n.editable && !n.password),
     password: chrome.find((n) => n.id === "login-password" && n.editable && n.password),
     submit: button(/^Sign in$/i),
-    confirm: button(/^Confirm sign-in$/i),
+    // The web app-login page's approve button (data-testid app-login-approve): "Sign in to {app}" when the
+    // request names the app, otherwise "Sign in to the app". It was "Confirm sign-in" until late November.
+    // button() only matches Chrome page buttons, so the app's own "Sign in to Raft" is never this control.
+    confirm: button(/^(?:Confirm sign-in|Sign in to .+)$/i),
     openApp: button(/^Open the app$/i),
     systemReturn: screen.find((n) => ["android", "com.android.intentresolver"].includes(n.pkg) && n.enabled && labelIs(n, SYSTEM_RETURN)),
   };
@@ -447,6 +462,7 @@ function failureUi(controls, lastAction, reason) {
   const dump = { format: "android-login-ui/v1", lastAction, reason, surface: controls?.surface ?? "unobserved" };
   if (controls) {
     dump.message = controls.message;
+    dump.webPage = controls.webPage;
     if (controls.affectedProcess) dump.affectedProcess = controls.affectedProcess;
     if (controls.systemBlocker) dump.systemBlocker = controls.systemBlocker;
     dump.savePasswordPrompt = controls.savePasswordPrompt;
