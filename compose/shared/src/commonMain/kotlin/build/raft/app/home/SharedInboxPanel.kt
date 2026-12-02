@@ -561,6 +561,22 @@ internal fun SharedHomeActivityScreen(
             )
         }
     }
+    // #proj-mobile:#500: store-owned outcome-tracked RaftFreshnessGate catches up "To answer"
+    // silently (Background priority) on foreground return, socket reconnect, and network recovery.
+    val toAnswerFreshnessToken = remember { Any() }
+    LaunchedEffect(sharedStores.toAnswerStore, toAnswerFreshnessToken, activitySummaryServerId, toAnswerEnabled, active) {
+        val serverId = activitySummaryServerId.value.takeIf { toAnswerEnabled && it.isNotBlank() }
+        sharedStores.toAnswerStore.observeFreshness(
+            token = toAnswerFreshnessToken,
+            serverId = serverId,
+            visible = active && toAnswerEnabled && serverId != null,
+        )
+    }
+    DisposableEffect(sharedStores.toAnswerStore, toAnswerFreshnessToken) {
+        onDispose {
+            sharedStores.toAnswerStore.stopObservingFreshness(toAnswerFreshnessToken)
+        }
+    }
     val listedTaskIds =
         remember(safeOpenProjectedState.items) {
             safeOpenProjectedState.items.mapNotNullTo(mutableSetOf()) { it.taskConversation?.taskId }

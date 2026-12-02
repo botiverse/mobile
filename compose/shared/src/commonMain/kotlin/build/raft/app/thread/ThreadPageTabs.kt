@@ -853,7 +853,9 @@ internal fun ThreadFilesTab(
     basePayload: RaftThreadScreenPayload,
     filesStartKey: String?,
     filesViewModel: SharedThreadFilesViewModel?,
+    serverId: String? = null,
     active: Boolean,
+    pageActive: Boolean = true,
     attachmentOpenStates: Map<String, ThreadAttachmentOpenUiState>,
     onAuthRequired: (String?) -> Unit,
     onOpenAttachment: (RaftThreadAttachmentItem, ThreadImageAttachmentGroup?) -> Unit,
@@ -876,6 +878,23 @@ internal fun ThreadFilesTab(
             WORKSPACE_ARTIFACTS_FEATURE_FLAG_KEY
         )
     val artifactsScope = artifactsServerId?.takeIf { artifactsEnabled }?.let(::ThreadFilesArtifactsScope)
+    // #proj-mobile:#500: SharedThreadFilesStore owns RaftFreshnessSignal catch-up and outcome tracking.
+    val filesFreshnessToken = remember { Any() }
+    val freshnessServerId = serverId?.takeIf { it.isNotBlank() } ?: artifactsServerId
+    LaunchedEffect(vm, filesFreshnessToken, freshnessServerId, active, pageActive) {
+        vm.dispatch(
+            SharedThreadFilesIntent.ObserveFreshness(
+                token = filesFreshnessToken,
+                serverId = freshnessServerId,
+                visible = active && pageActive,
+            )
+        )
+    }
+    DisposableEffect(vm, filesFreshnessToken) {
+        onDispose {
+            vm.dispatch(SharedThreadFilesIntent.StopObservingFreshness(filesFreshnessToken))
+        }
+    }
     LaunchedEffect(
         threadInstanceKey,
         filesStartKey,

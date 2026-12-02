@@ -20,6 +20,7 @@ import build.raft.app.toAnswerRowMenuActionIds
 import build.raft.app.toHomeMessageOpenRequest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -43,6 +44,7 @@ class ToAnswerStoreTest {
 
     private class FakeToAnswerApi : RaftToAnswerApi {
         val calls = mutableListOf<ServerId>()
+        val priorities = mutableListOf<DataRequestPriority>()
         private val queue = ArrayDeque<suspend () -> DataResult<ToAnswerListResponse>>()
 
         fun enqueue(response: ToAnswerListResponse) {
@@ -57,8 +59,15 @@ class ToAnswerStoreTest {
             queue.addLast(handler)
         }
 
-        override suspend fun listToAnswer(serverId: ServerId): DataResult<ToAnswerListResponse> {
+        override suspend fun listToAnswer(serverId: ServerId): DataResult<ToAnswerListResponse> =
+            listToAnswer(serverId, DataRequestPriority.Foreground)
+
+        override suspend fun listToAnswer(
+            serverId: ServerId,
+            priority: DataRequestPriority,
+        ): DataResult<ToAnswerListResponse> {
             calls += serverId
+            priorities += priority
             val next = queue.removeFirstOrNull() ?: return DataResult.Content(ToAnswerListResponse(emptyList(), 0))
             return next()
         }
@@ -675,5 +684,86 @@ class ToAnswerStoreTest {
             "https://app.raft.build/s/acme/channel/$taskConvId?msg=${question.messageId}",
             toAnswerMessagePermalink("acme", taskItem, "https://app.raft.build"),
         )
+    }
+
+    @Test
+    fun freshnessCatchUpRunsSilentlyAtBackgroundRetriesAfterFailureAndDrainsWhenVisible() = runTest {
+        val api = FakeToAnswerApi()
+        val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 16)
+        var nowMs = 1_000L
+        var liveToken: Long? = null
+        val store =
+            SharedToAnswerStore(
+                api = api,
+                scope = backgroundScope,
+                freshness = freshness,
+                monotonicNowMillis = { nowMs },
+                liveConnectionToken = { liveToken },
+            )
+        val observer = Any()
+
+        // Initial Foreground load succeeds.
+        api.enqueue(ToAnswerListResponse(items = listOf(item("m-1")), count = 1))
+        store.observeFreshness(observer, serverId = "srv-1", visible = true)
+        store.loadNow("srv-1")
+        runCurrent()
+        assertEquals(listOf(DataRequestPriority.Foreground), api.priorities)
+        assertEquals(listOf("m-1"), store.state.value.items.map { it.messageId })
+
+        // Foreground within 10 s coalesce window after successful load is skipped.
+        nowMs = 5_000L
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.Foreground))
+        runCurrent()
+        assertEquals(1, api.calls.size)
+
+        // Past 10 s window: silent Foreground catch-up fails -> keeps rows, does NOT consume window.
+        nowMs = 20_000L
+        api.enqueueError("network")
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.Foreground))
+        runCurrent()
+        assertEquals(2, api.calls.size)
+        assertEquals(DataRequestPriority.Background, api.priorities.last())
+        assertEquals(ToAnswerStatus.Loaded, store.state.value.status)
+        assertEquals(listOf("m-1"), store.state.value.items.map { it.messageId })
+
+        // NetworkRestored 1 s later retries immediately and updates rows silently.
+        nowMs = 21_000L
+        api.enqueue(ToAnswerListResponse(items = listOf(item("m-1"), item("m-2")), count = 2))
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.NetworkRestored))
+        runCurrent()
+        assertEquals(3, api.calls.size)
+        assertEquals(DataRequestPriority.Background, api.priorities.last())
+        assertEquals(listOf("m-1", "m-2"), store.state.value.items.map { it.messageId })
+
+        // Reconnect while hidden is held and drains when visible again; direct onRealtimeReconnected does not double-fire.
+        store.observeFreshness(observer, serverId = "srv-1", visible = false)
+        nowMs = 22_000L
+        api.enqueue(ToAnswerListResponse(items = listOf(item("m-3")), count = 1))
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.Reconnect, serverId = "srv-1", transportEpoch = 2L))
+        store.onRealtimeReconnected("srv-1")
+        advanceTimeBy(TO_ANSWER_REFETCH_DEBOUNCE_MS + 100L)
+        runCurrent()
+        assertEquals(3, api.calls.size, "held while hidden and not duplicated by onRealtimeReconnected")
+
+        store.observeFreshness(observer, serverId = "srv-1", visible = true)
+        runCurrent()
+        assertEquals(4, api.calls.size, "drained silently on becoming visible")
+        assertEquals(DataRequestPriority.Background, api.priorities.last())
+        assertEquals(listOf("m-3"), store.state.value.items.map { it.messageId })
+
+        // Connected live socket skips Foreground within 60 s, then fires when socket token changes.
+        liveToken = 99L
+        nowMs = 40_000L
+        api.enqueue(ToAnswerListResponse(items = listOf(item("m-4")), count = 1))
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.Foreground))
+        runCurrent()
+        assertEquals(5, api.calls.size, "first catch-up stamps liveToken=99")
+        nowMs = 60_000L
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.Foreground))
+        runCurrent()
+        assertEquals(5, api.calls.size, "skipped while socket stayed up < 60 s")
+
+        store.stopObservingFreshness(observer)
+        store.clear()
     }
 }

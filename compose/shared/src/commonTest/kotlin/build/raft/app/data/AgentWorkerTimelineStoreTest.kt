@@ -675,4 +675,130 @@ class AgentWorkerTimelineStoreTest {
             )
         assertTrue(keyOneHolding != keyTwoHoldings)
     }
+
+    @Test
+    fun timelineStoreCatchesUpSilentlyOnFreshnessRetriesAfterFailureAndDrainsWhenVisible() = runTest {
+        val freshness = MutableSharedFlow<RaftFreshnessEvent>(extraBufferCapacity = 16)
+        var nowMs = 1_000L
+        val priorities = mutableListOf<DataRequestPriority>()
+        val answers =
+            ArrayDeque<DataResult<AgentWorkerTimelineSnapshot>>(
+                listOf(
+                    DataResult.Content(
+                        AgentWorkerTimelineSnapshot(
+                            launchId = "worker-w1-abc",
+                            events = listOf(
+                                AgentWorkerTimelineEvent(
+                                    seq = 1,
+                                    kind = AgentWorkerEventKind.HandedOut,
+                                    occurredAt = "2026-11-25T10:00:00.000Z",
+                                    data = AgentWorkerTimelineEventData.HandedOut("#eng:#7", AgentWorkerObjectKind.Task),
+                                )
+                            ),
+                        )
+                    ),
+                    DataResult.Error(ScreenError("http_500")),
+                    DataResult.Content(
+                        AgentWorkerTimelineSnapshot(
+                            launchId = "worker-w1-abc",
+                            events = listOf(
+                                AgentWorkerTimelineEvent(
+                                    seq = 1,
+                                    kind = AgentWorkerEventKind.HandedOut,
+                                    occurredAt = "2026-11-25T10:00:00.000Z",
+                                    data = AgentWorkerTimelineEventData.HandedOut("#eng:#7", AgentWorkerObjectKind.Task),
+                                ),
+                                AgentWorkerTimelineEvent(
+                                    seq = 2,
+                                    kind = AgentWorkerEventKind.TurnStarted,
+                                    occurredAt = "2026-11-25T10:01:00.000Z",
+                                    data = AgentWorkerTimelineEventData.TurnStarted(turn = 1),
+                                ),
+                            ),
+                        )
+                    ),
+                    DataResult.Content(
+                        AgentWorkerTimelineSnapshot(
+                            launchId = "worker-w1-abc",
+                            events = listOf(
+                                AgentWorkerTimelineEvent(
+                                    seq = 1,
+                                    kind = AgentWorkerEventKind.HandedOut,
+                                    occurredAt = "2026-11-25T10:00:00.000Z",
+                                    data = AgentWorkerTimelineEventData.HandedOut("#eng:#7", AgentWorkerObjectKind.Task),
+                                ),
+                                AgentWorkerTimelineEvent(
+                                    seq = 2,
+                                    kind = AgentWorkerEventKind.TurnStarted,
+                                    occurredAt = "2026-11-25T10:01:00.000Z",
+                                    data = AgentWorkerTimelineEventData.TurnStarted(turn = 1),
+                                ),
+                                AgentWorkerTimelineEvent(
+                                    seq = 3,
+                                    kind = AgentWorkerEventKind.TurnEnded,
+                                    occurredAt = "2026-11-25T10:02:00.000Z",
+                                    data = AgentWorkerTimelineEventData.TurnEnded(turn = 1, outcome = AgentWorkerTurnOutcome.Completed),
+                                ),
+                            ),
+                        )
+                    ),
+                )
+            )
+        val store =
+            AgentWorkerTimelineStore(
+                getTimeline = { _, _, priority ->
+                    priorities += priority
+                    answers.removeFirst()
+                },
+                scope = backgroundScope,
+                freshness = freshness,
+                monotonicNowMillis = { nowMs },
+                liveConnectionToken = { null },
+            )
+        val open = AgentWorkerOpenTimeline(launchId = "worker-w1-abc", worker = "w1", objectRef = "#eng:#7")
+        store.dispatch(AgentWorkerTimelineIntent.SetServer(serverId))
+        store.dispatch(AgentWorkerTimelineIntent.Open(agent1, open))
+        runCurrent()
+        assertEquals(listOf(DataRequestPriority.Visible), priorities)
+        assertEquals(1, store.state.value.events.size)
+
+        // Past 10 s coalesce window: silent Foreground fails -> keeps loaded events, no spinner, does not consume window.
+        nowMs = 20_000L
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.Foreground))
+        runCurrent()
+        assertEquals(2, priorities.size)
+        assertEquals(DataRequestPriority.Background, priorities.last())
+        assertFalse(store.state.value.refreshing)
+        assertEquals(AgentWorkerTimelineLoadStatus.Loaded, store.state.value.status)
+        assertEquals(1, store.state.value.events.size)
+
+        // NetworkRestored 1 s later retries immediately and lands seq 2 silently.
+        nowMs = 21_000L
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.NetworkRestored))
+        runCurrent()
+        assertEquals(3, priorities.size)
+        assertEquals(DataRequestPriority.Background, priorities.last())
+        assertFalse(store.state.value.refreshing)
+        assertEquals(2, store.state.value.events.size)
+
+        // Hidden page holds Reconnect and drains when page returns to visible.
+        store.dispatch(AgentWorkerTimelineIntent.SetPageVisible(false))
+        nowMs = 22_000L
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.Reconnect, serverId = serverId, transportEpoch = 4L))
+        runCurrent()
+        assertEquals(3, priorities.size)
+
+        store.dispatch(AgentWorkerTimelineIntent.SetPageVisible(true))
+        runCurrent()
+        assertEquals(4, priorities.size)
+        assertEquals(DataRequestPriority.Background, priorities.last())
+        assertEquals(3, store.state.value.events.size)
+
+        // Close cancels observation so subsequent freshness events issue no requests.
+        store.dispatch(AgentWorkerTimelineIntent.Close)
+        nowMs = 50_000L
+        freshness.tryEmit(RaftFreshnessEvent(RaftFreshnessTrigger.Foreground))
+        runCurrent()
+        assertEquals(4, priorities.size)
+    }
 }

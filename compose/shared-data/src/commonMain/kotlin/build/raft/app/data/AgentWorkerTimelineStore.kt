@@ -1,10 +1,12 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.data.realtime.RaftRealtimeConnectionCauses
 import build.raft.app.model.MemberId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,6 +43,12 @@ import kotlinx.coroutines.launch
      */
     data class SyncRefreshKey(val refreshKey: String) : AgentWorkerTimelineIntent
 
+    /** Bind the server that owns the open Agent Detail page (for reconnect freshness matching). */
+    data class SetServer(val serverId: String?) : AgentWorkerTimelineIntent
+
+    /** Whether the enclosing Agent Detail page is currently visible on screen (not covered). */
+    data class SetPageVisible(val visible: Boolean) : AgentWorkerTimelineIntent
+
     /** Manual pull-to-refresh or Retry tap. */
     data object Refresh : AgentWorkerTimelineIntent
 }
@@ -50,6 +58,8 @@ import kotlinx.coroutines.launch
  * web `useWorkerTimeline` in `packages/web/src/components/agent/agentWorkers.ts`).
  *
  * - Keeps already-loaded events visible across live re-reads and refresh blips (matching web).
+ * - Store-owned freshness ([RaftFreshnessGate] with `trackOutcome = true`): catches up silently at
+ *   [DataRequestPriority.Background] on foreground return, socket reconnect, and network recovery.
  * - Maps 404 (`worker_timeline_not_found`, `worker_v1_off`), 403, and malformed launch ids to
  *   [AgentWorkerTimelineLoadStatus.Unavailable].
  * - Preserves server/network errors with their [ScreenError.traceId] on initial load failure so
@@ -58,20 +68,84 @@ import kotlinx.coroutines.launch
 @RaftCoreInternalApi class AgentWorkerTimelineStore(
     private val getTimeline: suspend (MemberId, String, DataRequestPriority) -> DataResult<AgentWorkerTimelineSnapshot>,
     private val scope: CoroutineScope,
+    private val freshness: Flow<RaftFreshnessEvent> = RaftFreshnessSignal.events,
+    private val monotonicNowMillis: () -> Long = ::raftForegroundGateNowMillis,
+    private val liveConnectionToken: (serverId: String) -> Long? = RaftRealtimeConnectionCauses::liveConnectionToken,
 ) {
     private val _state = MutableStateFlow(AgentWorkerTimelineState())
     val state: StateFlow<AgentWorkerTimelineState> = _state.asStateFlow()
 
+    private var boundServerId: String? = null
+    private var pageVisible: Boolean = true
     private var readSeq: Long = 0L
     private var readJob: Job? = null
     private var lastRefreshKey: String? = null
+    private var freshnessObserveJob: Job? = null
+    private var activeGateSeq: Long? = null
+    private val freshnessGate =
+        RaftFreshnessGate(
+            nowMillis = monotonicNowMillis,
+            trackOutcome = true,
+            liveConnectionToken = liveConnectionToken,
+        )
 
     fun dispatch(intent: AgentWorkerTimelineIntent) {
         when (intent) {
             is AgentWorkerTimelineIntent.Open -> open(intent.agentId, intent.open)
             AgentWorkerTimelineIntent.Close -> close()
             is AgentWorkerTimelineIntent.SyncRefreshKey -> syncRefreshKey(intent.refreshKey)
+            is AgentWorkerTimelineIntent.SetServer -> setServer(intent.serverId)
+            is AgentWorkerTimelineIntent.SetPageVisible -> setPageVisible(intent.visible)
             AgentWorkerTimelineIntent.Refresh -> refresh()
+        }
+    }
+
+    private fun setServer(serverId: String?) {
+        val cleanServer = serverId?.trim()?.takeIf { it.isNotEmpty() }
+        if (boundServerId == cleanServer) return
+        boundServerId = cleanServer
+        activeGateSeq = null
+        freshnessGate.reset()
+    }
+
+    private fun setPageVisible(visible: Boolean) {
+        val previous = pageVisible
+        pageVisible = visible
+        if (visible && !previous) {
+            val current = _state.value
+            val agentId = current.agentId ?: return
+            val launchId = current.open?.launchId ?: return
+            if (current.status == AgentWorkerTimelineLoadStatus.Idle) return
+            if (!AGENT_WORKER_LAUNCH_ID_PATTERN.matches(launchId)) return
+            freshnessGate.onVisibilityChanged(visible = true, serverId = boundServerId)?.let {
+                triggerRead(agentId, launchId, DataRequestPriority.Background, showRefreshing = false, forFreshness = true)
+            }
+        }
+    }
+
+    private fun ensureFreshnessObserving() {
+        if (freshnessObserveJob != null) return
+        freshnessObserveJob =
+            scope.launch {
+                freshness.collect { event ->
+                    onFreshnessEvent(event)
+                }
+            }
+    }
+
+    private fun onFreshnessEvent(event: RaftFreshnessEvent) {
+        val current = _state.value
+        val agentId = current.agentId ?: return
+        val launchId = current.open?.launchId ?: return
+        if (current.status == AgentWorkerTimelineLoadStatus.Idle) return
+        if (!AGENT_WORKER_LAUNCH_ID_PATTERN.matches(launchId)) return
+        val trigger = freshnessGate.onEvent(event, boundServerId, visible = pageVisible) ?: return
+        if (
+            trigger == RaftFreshnessTrigger.Reconnect ||
+            trigger == RaftFreshnessTrigger.Foreground ||
+            trigger == RaftFreshnessTrigger.NetworkRestored
+        ) {
+            triggerRead(agentId, launchId, DataRequestPriority.Background, showRefreshing = false, forFreshness = true)
         }
     }
 
@@ -89,8 +163,12 @@ import kotlinx.coroutines.launch
         readJob = null
         readSeq += 1L
         lastRefreshKey = null
+        activeGateSeq = null
+        freshnessGate.reset()
         val cleanLaunchId = target.launchId.trim()
         if (!AGENT_WORKER_LAUNCH_ID_PATTERN.matches(cleanLaunchId)) {
+            freshnessObserveJob?.cancel()
+            freshnessObserveJob = null
             _state.value =
                 AgentWorkerTimelineState(
                     agentId = agentId,
@@ -105,14 +183,19 @@ import kotlinx.coroutines.launch
                 open = target.copy(launchId = cleanLaunchId),
                 status = AgentWorkerTimelineLoadStatus.Loading,
             )
-        triggerRead(agentId, cleanLaunchId, DataRequestPriority.Visible, showRefreshing = false)
+        ensureFreshnessObserving()
+        triggerRead(agentId, cleanLaunchId, DataRequestPriority.Visible, showRefreshing = false, forFreshness = false)
     }
 
     private fun close() {
         readJob?.cancel()
         readJob = null
+        freshnessObserveJob?.cancel()
+        freshnessObserveJob = null
         readSeq += 1L
         lastRefreshKey = null
+        activeGateSeq = null
+        freshnessGate.reset()
         _state.value = AgentWorkerTimelineState()
     }
 
@@ -128,7 +211,7 @@ import kotlinx.coroutines.launch
         if (refreshKey == lastRefreshKey) return
         lastRefreshKey = refreshKey
         if (!AGENT_WORKER_LAUNCH_ID_PATTERN.matches(launchId)) return
-        triggerRead(agentId, launchId, DataRequestPriority.Background, showRefreshing = false)
+        triggerRead(agentId, launchId, DataRequestPriority.Background, showRefreshing = false, forFreshness = false)
     }
 
     private fun refresh() {
@@ -148,7 +231,7 @@ import kotlinx.coroutines.launch
         } else {
             _state.update { it.copy(status = AgentWorkerTimelineLoadStatus.Loading, error = null, refreshing = false) }
         }
-        triggerRead(agentId, launchId, DataRequestPriority.Visible, showRefreshing = showRefreshing)
+        triggerRead(agentId, launchId, DataRequestPriority.Visible, showRefreshing = showRefreshing, forFreshness = false)
     }
 
     private fun triggerRead(
@@ -156,8 +239,17 @@ import kotlinx.coroutines.launch
         launchId: String,
         priority: DataRequestPriority,
         showRefreshing: Boolean,
+        forFreshness: Boolean,
     ) {
         val seq = ++readSeq
+        if (forFreshness) {
+            activeGateSeq = seq
+        } else {
+            if (!freshnessGate.isInFlight()) {
+                freshnessGate.onExternalCatchUpStarted(boundServerId)
+            }
+            activeGateSeq = seq
+        }
         readJob?.cancel()
         readJob =
             scope.launch {
@@ -165,6 +257,10 @@ import kotlinx.coroutines.launch
                     try {
                         getTimeline(agentId, launchId, priority)
                     } catch (cancellation: CancellationException) {
+                        if (activeGateSeq == seq) {
+                            activeGateSeq = null
+                            freshnessGate.onCatchUpCompleted(succeeded = false, visible = false)
+                        }
                         throw cancellation
                     } catch (_: Throwable) {
                         DataResult.Error(ScreenError(AgentControlErrorCodes.NetworkError, traceId = null))
@@ -172,6 +268,7 @@ import kotlinx.coroutines.launch
                 if (seq != readSeq) return@launch
                 val current = _state.value
                 if (current.agentId != agentId || current.open?.launchId != launchId) return@launch
+                val succeeded = result is DataResult.Content
                 when (result) {
                     is DataResult.Content -> {
                         _state.update {
@@ -214,7 +311,7 @@ import kotlinx.coroutines.launch
                                     error = null,
                                 )
                             }
-                        } else {
+                        } else if (!forFreshness) {
                             _state.update {
                                 it.copy(
                                     status = AgentWorkerTimelineLoadStatus.Error,
@@ -224,6 +321,28 @@ import kotlinx.coroutines.launch
                                 )
                             }
                         }
+                    }
+                }
+                if (activeGateSeq == seq) {
+                    activeGateSeq = null
+                    val latest = _state.value
+                    val latestAgent = latest.agentId
+                    val latestLaunch = latest.open?.launchId
+                    val canFollowUp =
+                        pageVisible &&
+                            latestAgent != null &&
+                            latestLaunch != null &&
+                            latest.status != AgentWorkerTimelineLoadStatus.Idle &&
+                            AGENT_WORKER_LAUNCH_ID_PATTERN.matches(latestLaunch)
+                    val followUp = freshnessGate.onCatchUpCompleted(succeeded = succeeded, visible = canFollowUp)
+                    if (followUp != null && latestAgent != null && latestLaunch != null) {
+                        triggerRead(
+                            latestAgent,
+                            latestLaunch,
+                            DataRequestPriority.Background,
+                            showRefreshing = false,
+                            forFreshness = true,
+                        )
                     }
                 }
             }

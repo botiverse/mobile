@@ -246,16 +246,27 @@ private fun JsonObject.nonBlankString(key: String): String? =
 
 @RaftCoreInternalApi interface RaftToAnswerApi {
     suspend fun listToAnswer(serverId: ServerId): DataResult<ToAnswerListResponse>
+
+    suspend fun listToAnswer(
+        serverId: ServerId,
+        priority: DataRequestPriority,
+    ): DataResult<ToAnswerListResponse> = listToAnswer(serverId)
 }
 
 @RaftCoreInternalApi class NetworkRaftToAnswerApi(
     private val networkClient: RaftNetworkClient,
 ) : RaftToAnswerApi {
-    override suspend fun listToAnswer(serverId: ServerId): DataResult<ToAnswerListResponse> {
+    override suspend fun listToAnswer(serverId: ServerId): DataResult<ToAnswerListResponse> =
+        listToAnswer(serverId, DataRequestPriority.Foreground)
+
+    override suspend fun listToAnswer(
+        serverId: ServerId,
+        priority: DataRequestPriority,
+    ): DataResult<ToAnswerListResponse> {
         val response =
             try {
                 networkClient.request(
-                    priority = DataRequestPriority.Foreground,
+                    priority = priority,
                     path = "actions/to-answer",
                     method = "GET",
                     serverIdOverride = serverId,

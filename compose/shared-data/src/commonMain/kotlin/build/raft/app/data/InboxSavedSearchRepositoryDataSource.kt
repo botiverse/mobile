@@ -389,13 +389,19 @@ class RealSavedRepository(
     private val warningLogger: (String) -> Unit = {}
 ) : SavedRepository, SavedStatusRepository {
     override suspend fun loadInitial(serverId: ServerId, limit: Int): DataResult<SavedSnapshot> =
-        load(serverId, limit, offset = 0)
+        load(serverId, limit, offset = 0, priority = DataRequestPriority.Visible)
+
+    override suspend fun loadInitial(
+        serverId: ServerId,
+        limit: Int,
+        priority: DataRequestPriority
+    ): DataResult<SavedSnapshot> = load(serverId, limit, offset = 0, priority = priority)
 
     override suspend fun loadMore(
         serverId: ServerId,
         offset: Int,
         limit: Int
-    ): DataResult<SavedSnapshot> = load(serverId, limit, offset)
+    ): DataResult<SavedSnapshot> = load(serverId, limit, offset, priority = DataRequestPriority.Visible)
 
     override suspend fun saveMessage(
         serverId: ServerId,
@@ -464,12 +470,13 @@ class RealSavedRepository(
     private suspend fun load(
         serverId: ServerId,
         limit: Int,
-        offset: Int
+        offset: Int,
+        priority: DataRequestPriority = DataRequestPriority.Visible
     ): DataResult<SavedSnapshot> {
         val context = sessionStore.serverContext(serverId) ?: return authRequired()
         return executeInboxLike(
             emptyReason = EmptyReason.NoInboxItems,
-            block = { networkClient.saved(DataRequestPriority.Visible, limit, offset, serverId) },
+            block = { networkClient.saved(priority, limit, offset, serverId) },
             emptyWhen = { it.items.isEmpty() },
             errorTextDecoder = HomeNetworkResponse::savedRouteErrorTextOrNull,
             source = "saved",

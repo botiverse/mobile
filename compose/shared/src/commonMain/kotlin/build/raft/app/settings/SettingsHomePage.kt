@@ -8207,6 +8207,7 @@ private fun RaftAppShellReadyContent(
                                 initialSearchFocusInput = false,
                                 searchFocusInputRequest = railInlineSearchFocusRequest,
                                 adaptivePane = shellScope.adaptivePane,
+                                pageVisible = listActive && pageVisible && !mobileAppTabOverlayVisible,
                                 searchQueryRequest = searchTabQueryRequest.takeIf { railInlineDestination == HomeDestinationSearch },
                                 onSearchQueryApplied = { searchTabQueryRequest = null },
                                 inlineListSelection =

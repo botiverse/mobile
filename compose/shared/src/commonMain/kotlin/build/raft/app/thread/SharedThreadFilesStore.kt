@@ -1,9 +1,15 @@
 package build.raft.app.thread
 
 import build.raft.app.data.ConversationArtifact
+import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
 import build.raft.app.data.RaftConversationArtifactsApi
+import build.raft.app.data.RaftFreshnessEvent
+import build.raft.app.data.RaftFreshnessGate
+import build.raft.app.data.RaftFreshnessSignal
 import build.raft.app.data.loadConversationArtifacts
+import build.raft.app.data.raftForegroundGateNowMillis
+import build.raft.app.data.realtime.RaftRealtimeConnectionCauses
 import build.raft.app.data.ScreenError
 import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.get
@@ -12,8 +18,10 @@ import build.raft.app.thread.reduce
 import build.raft.app.traceId
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,6 +72,16 @@ internal sealed interface SharedThreadFilesIntent {
 
     /** Show More under the Artifacts: their next page. */
     data object LoadMoreArtifacts : SharedThreadFilesIntent
+
+    /** Register a UI observer for store-owned [RaftFreshnessSignal] catch-up (#proj-mobile:#500). */
+    data class ObserveFreshness(
+        val token: Any,
+        val serverId: String?,
+        val visible: Boolean,
+    ) : SharedThreadFilesIntent
+
+    /** Unregister [token] from store-owned freshness observation. */
+    data class StopObservingFreshness(val token: Any) : SharedThreadFilesIntent
 }
 
 internal class SharedThreadFilesStore(
@@ -71,16 +89,40 @@ internal class SharedThreadFilesStore(
     private val scope: CoroutineScope,
     private val diagnosticsLogger: ((String) -> Unit)? = null,
     /** Null: this tab never lists Artifacts. */
-    private val artifactsApi: RaftConversationArtifactsApi? = null
+    private val artifactsApi: RaftConversationArtifactsApi? = null,
+    private val freshness: Flow<RaftFreshnessEvent> = RaftFreshnessSignal.events,
+    private val monotonicNowMillis: () -> Long = ::raftForegroundGateNowMillis,
+    private val liveConnectionToken: (serverId: String) -> Long? = RaftRealtimeConnectionCauses::liveConnectionToken,
 ) {
+    private data class FreshnessObserver(
+        val serverId: String?,
+        val visible: Boolean,
+    )
+
     private val _state = MutableStateFlow(SharedThreadFilesState())
     val state: StateFlow<SharedThreadFilesState> = _state.asStateFlow()
     private var requestJob: Job? = null
+    private var requestJobIsFirstPage: Boolean = false
+    private var requestGeneration: Long = 0L
     private var artifactsJob: Job? = null
     private var artifactsScope: ThreadFilesArtifactsScope? = null
 
     /** Bumped whenever the Artifacts shown are replaced or dropped: an older answer is ignored. */
     private var artifactsGeneration = 0
+
+    private val freshnessObservers = mutableMapOf<Any, FreshnessObserver>()
+    private var freshnessObserveJob: Job? = null
+    private var freshnessObservedServerId: String? = null
+    private var activeFreshnessToken: Long? = null
+    private val freshnessGate =
+        RaftFreshnessGate(
+            nowMillis = monotonicNowMillis,
+            trackOutcome = true,
+            // Channel Files has no realtime push events: a foreground return while the socket
+            // stayed up still catches up once past the 10 s coalesce window.
+            connectedForegroundSkipMillis = 0L,
+            liveConnectionToken = liveConnectionToken,
+        )
 
     fun dispatch(intent: SharedThreadFilesIntent) {
         when (intent) {
@@ -89,37 +131,193 @@ internal class SharedThreadFilesStore(
                 requestJob?.cancel()
                 requestJob = null
                 resetInFlightFlag()
-                requestJob = scope.launch { fetch(reason = intent.reason, cursor = null) }
-                loadArtifactsFirstPage()
+                launchFetch(
+                    reason = intent.reason,
+                    cursor = null,
+                    keepContent = false,
+                    showRefreshing = false,
+                    priority = DataRequestPriority.Visible,
+                    silent = false,
+                    forFreshness = false,
+                )
+                loadArtifactsFirstPage(silent = false, priority = DataRequestPriority.Visible)
             }
             SharedThreadFilesIntent.PullRefresh -> {
                 val current = _state.value
-                if (current.requestInFlight || current.payload.loadingMore) {
+                if (current.requestInFlight || requestJob?.isActive == true || current.payload.loadingMore) {
                     diagnosticsLogger?.invoke("thread_files_pull_refresh_skip reason=in_flight")
                     return
                 }
-                requestJob = scope.launch { fetch(reason = "pull_refresh", cursor = null, keepContent = true) }
-                loadArtifactsFirstPage()
-            }
-            is SharedThreadFilesIntent.LoadMore -> {
-                requestJob = scope.launch {
-                    val cursor = _state.value.payload.nextCursor?.takeIf { it.isNotBlank() } ?: return@launch
-                    if (_state.value.payload.hasMore) {
-                        fetch(reason = intent.reason, cursor = cursor)
-                    }
+                if (
+                    launchFetch(
+                        reason = "pull_refresh",
+                        cursor = null,
+                        keepContent = true,
+                        showRefreshing = true,
+                        priority = DataRequestPriority.Visible,
+                        silent = false,
+                        forFreshness = false,
+                    )
+                ) {
+                    loadArtifactsFirstPage(silent = false, priority = DataRequestPriority.Visible)
                 }
             }
+            is SharedThreadFilesIntent.LoadMore -> {
+                val cursor = _state.value.payload.nextCursor?.takeIf { it.isNotBlank() } ?: return
+                if (!_state.value.payload.hasMore) return
+                launchFetch(
+                    reason = intent.reason,
+                    cursor = cursor,
+                    keepContent = false,
+                    showRefreshing = false,
+                    priority = DataRequestPriority.Visible,
+                    silent = false,
+                    forFreshness = false,
+                )
+            }
             SharedThreadFilesIntent.LoadMoreArtifacts -> loadMoreArtifacts()
+            is SharedThreadFilesIntent.ObserveFreshness ->
+                observeFreshness(intent.token, intent.serverId, intent.visible)
+            is SharedThreadFilesIntent.StopObservingFreshness ->
+                stopObservingFreshness(intent.token)
         }
     }
 
     fun clear() {
         requestJob?.cancel()
         requestJob = null
+        requestJobIsFirstPage = false
         resetInFlightFlag()
+        freshnessObserveJob?.cancel()
+        freshnessObserveJob = null
+        freshnessObservers.clear()
+        freshnessObservedServerId = null
+        activeFreshnessToken = null
+        freshnessGate.reset()
         dropArtifactsRequest()
         if (_state.value.artifacts.loading || _state.value.artifacts.loadingMore) {
             reduce(_state.value.copy(artifacts = _state.value.artifacts.copy(loading = false, loadingMore = false)))
+        }
+    }
+
+    private fun observeFreshness(token: Any, serverId: String?, visible: Boolean) {
+        val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+        freshnessObservers[token] = FreshnessObserver(serverId = cleanServerId, visible = visible)
+        val (effectiveServerId, effectiveVisible) = resolveFreshnessScope()
+        if (effectiveServerId != freshnessObservedServerId) {
+            freshnessObservedServerId = effectiveServerId
+            activeFreshnessToken = null
+            freshnessGate.reset()
+        }
+        if (freshnessObserveJob == null && freshnessObservers.isNotEmpty()) {
+            freshnessObserveJob =
+                scope.launch {
+                    freshness.collect { event ->
+                        onFreshnessEvent(event)
+                    }
+                }
+        }
+        if (effectiveVisible && canRunFreshnessCatchUp()) {
+            freshnessGate.onVisibilityChanged(visible = true, serverId = effectiveServerId)?.let {
+                launchFreshnessCatchUp()
+            }
+        }
+    }
+
+    private fun stopObservingFreshness(token: Any) {
+        freshnessObservers.remove(token)
+        if (freshnessObservers.isEmpty()) {
+            freshnessObserveJob?.cancel()
+            freshnessObserveJob = null
+            freshnessObservedServerId = null
+            activeFreshnessToken = null
+            freshnessGate.reset()
+        } else {
+            val (effectiveServerId, _) = resolveFreshnessScope()
+            if (effectiveServerId != freshnessObservedServerId) {
+                freshnessObservedServerId = effectiveServerId
+                activeFreshnessToken = null
+                freshnessGate.reset()
+            }
+        }
+    }
+
+    private fun resolveFreshnessScope(): Pair<String?, Boolean> {
+        val visibleObserver = freshnessObservers.values.firstOrNull { it.visible }
+        if (visibleObserver != null) {
+            val serverId = visibleObserver.serverId ?: freshnessObservers.values.firstOrNull { it.serverId != null }?.serverId
+            return serverId to true
+        }
+        val anyServerId = freshnessObservers.values.firstOrNull { it.serverId != null }?.serverId
+        return anyServerId to false
+    }
+
+    private fun canRunFreshnessCatchUp(): Boolean {
+        val current = _state.value
+        return current.basePayload.threadFilesConversationId() != null &&
+            current.payload.status != "loading"
+    }
+
+    private fun onFreshnessEvent(event: RaftFreshnessEvent) {
+        if (!canRunFreshnessCatchUp()) return
+        val (effectiveServerId, effectiveVisible) = resolveFreshnessScope()
+        if (freshnessGate.onEvent(event, effectiveServerId, visible = effectiveVisible) != null) {
+            launchFreshnessCatchUp()
+        }
+    }
+
+    private fun launchFreshnessCatchUp() {
+        val current = _state.value
+        if (requestJob?.isActive == true && requestJobIsFirstPage) {
+            activeFreshnessToken = requestGeneration
+            return
+        }
+        if (requestJob?.isActive == true && !requestJobIsFirstPage) {
+            requestJob?.cancel()
+            requestJob = null
+            requestJobIsFirstPage = false
+            resetInFlightFlag()
+        } else if (current.requestInFlight || current.payload.loadingMore) {
+            freshnessGate.onCatchUpCompleted(succeeded = false, visible = false)
+            return
+        }
+        val launched =
+            launchFetch(
+                reason = "freshness",
+                cursor = null,
+                keepContent = true,
+                showRefreshing = false,
+                priority = DataRequestPriority.Background,
+                silent = true,
+                forFreshness = true,
+            )
+        if (!launched) {
+            freshnessGate.onCatchUpCompleted(succeeded = false, visible = false)
+            return
+        }
+        loadArtifactsFirstPage(silent = true, priority = DataRequestPriority.Background)
+    }
+
+    private fun completeFreshness(
+        token: Long,
+        succeeded: Boolean,
+        cancelled: Boolean,
+    ) {
+        if (activeFreshnessToken != token) return
+        activeFreshnessToken = null
+        if (freshnessObservers.isEmpty()) {
+            freshnessGate.reset()
+            return
+        }
+        val (_, effectiveVisible) = resolveFreshnessScope()
+        val canFollowUp = !cancelled && effectiveVisible && canRunFreshnessCatchUp()
+        val followUp =
+            freshnessGate.onCatchUpCompleted(
+                succeeded = if (cancelled) false else succeeded,
+                visible = canFollowUp,
+            )
+        if (followUp != null) {
+            launchFreshnessCatchUp()
         }
     }
 
@@ -131,6 +329,9 @@ internal class SharedThreadFilesStore(
         if (routeChanged) {
             requestJob?.cancel()
             requestJob = null
+            requestJobIsFirstPage = false
+            activeFreshnessToken = null
+            freshnessGate.reset()
         }
         val nextPayload =
             when {
@@ -144,86 +345,162 @@ internal class SharedThreadFilesStore(
             SharedThreadFilesState(
                 basePayload = basePayload,
                 payload = nextPayload,
-                requestInFlight = false,
+                requestInFlight = if (routeChanged) false else current.requestInFlight,
+                refreshing = if (routeChanged) false else current.refreshing,
                 artifacts = if (artifactsChanged) ThreadFilesArtifactsState() else current.artifacts
             )
         )
         // The flag turned on (or another server) for a list already read: its Artifacts now.
-        if (artifactsChanged && !routeChanged && nextPayload.status != "loading") loadArtifactsFirstPage()
+        if (artifactsChanged && !routeChanged && nextPayload.status != "loading") {
+            loadArtifactsFirstPage(silent = false, priority = DataRequestPriority.Visible)
+        }
         diagnosticsLogger?.invoke(
             "thread_files_start threadId=${basePayload.sourceThreadId.orEmpty()} " +
                 "routeChanged=$routeChanged status=${nextPayload.status} items=${nextPayload.items.size}"
         )
     }
 
-    private suspend fun fetch(reason: String, cursor: String?, keepContent: Boolean = false) {
+    private fun launchFetch(
+        reason: String,
+        cursor: String?,
+        keepContent: Boolean,
+        showRefreshing: Boolean,
+        priority: DataRequestPriority,
+        silent: Boolean,
+        forFreshness: Boolean,
+    ): Boolean {
         val current = _state.value
-        if (current.requestInFlight || (cursor != null && current.payload.loadingMore)) return
-        val basePayload = current.basePayload
-        val routeKey = basePayload.threadFilesRouteKey()
-        val refreshInPlace = keepContent && cursor == null && current.payload.status == "content" && current.payload.items.isNotEmpty()
-        val loadingPayload =
-            when {
-                cursor != null ->
-                    current.payload.copy(loadingMore = true, errorCode = null, errorServerMessage = null, errorTraceId = null)
-                refreshInPlace ->
-                    current.payload.copy(errorCode = null, errorServerMessage = null, errorTraceId = null)
-                else ->
-                    current.payload.copy(status = "loading", loadingMore = false, errorCode = null, errorServerMessage = null, errorTraceId = null)
-            }
-        reduce(current.copy(payload = loadingPayload, requestInFlight = true, refreshing = refreshInPlace))
-        val result =
-            runCatchingPreservingCancellation {
-                dataSource.fetchFilesPayload(
-                    basePayload = basePayload,
-                    cursor = cursor,
-                    currentPayload = loadingPayload
-                )
-            }.getOrElse {
-                DataResult.Error(ScreenError(code = "thread_files_network", retryable = true, traceId = null))
-            }
-        val latest = _state.value
-        if (latest.basePayload.threadFilesRouteKey() != routeKey) {
-            diagnosticsLogger?.invoke("thread_files_result reason=$reason ignored=true routeChanged=true")
-            return
+        if (current.requestInFlight || requestJob?.isActive == true || (cursor != null && current.payload.loadingMore)) {
+            return false
         }
-        val nextPayload =
-            when (result) {
-                is DataResult.Content ->
-                    result.data.copy(errorCode = null, errorServerMessage = null, errorTraceId = null)
-                is DataResult.Empty ->
-                    latest.payload.copy(
-                        status = if (latest.payload.items.isEmpty()) "empty" else "content",
-                        hasMore = false,
-                        loadingMore = false,
-                        nextCursor = null,
-                        errorCode = null,
-                        errorServerMessage = null,
-                        errorTraceId = null
-                    )
-                is DataResult.Error ->
-                    latest.payload.copy(
-                        status = if (latest.payload.items.isEmpty()) "error" else "content",
-                        loadingMore = false,
-                        errorCode = result.error.code,
-                        errorServerMessage = null,
-                        errorTraceId = result.error.traceId
-                    )
-                is DataResult.NoPermission ->
-                    latest.payload.copy(
-                        status = "no_permission",
-                        loadingMore = false,
-                        errorCode = result.blocker.requiredCapability ?: result.blocker.code,
-                        errorServerMessage = result.blocker.serverMessage,
-                        errorTraceId = result.blocker.traceId
-                    )
+        val token = ++requestGeneration
+        requestJobIsFirstPage = cursor == null
+        if (cursor == null && (forFreshness || freshnessObservers.isNotEmpty())) {
+            if (!forFreshness && !freshnessGate.isInFlight()) {
+                val (effectiveServerId, _) = resolveFreshnessScope()
+                freshnessGate.onExternalCatchUpStarted(effectiveServerId)
             }
-        reduce(latest.copy(payload = nextPayload, requestInFlight = false, refreshing = false))
-        diagnosticsLogger?.invoke(
-            "thread_files_result reason=$reason threadId=${basePayload.sourceThreadId.orEmpty()} " +
-                "cursor=${cursor.orEmpty()} status=${nextPayload.status} items=${nextPayload.items.size} " +
-                "hasMore=${nextPayload.hasMore} error=${nextPayload.errorCode.orEmpty()}"
-        )
+            activeFreshnessToken = token
+        }
+        requestJob =
+            scope.launch {
+                fetch(
+                    token = token,
+                    reason = reason,
+                    cursor = cursor,
+                    keepContent = keepContent,
+                    showRefreshing = showRefreshing,
+                    priority = priority,
+                    silent = silent,
+                )
+            }
+        return true
+    }
+
+    private suspend fun fetch(
+        token: Long,
+        reason: String,
+        cursor: String?,
+        keepContent: Boolean = false,
+        showRefreshing: Boolean = false,
+        priority: DataRequestPriority = DataRequestPriority.Visible,
+        silent: Boolean = false,
+    ) {
+        var succeeded = false
+        var cancelled = false
+        try {
+            val current = _state.value
+            if (current.requestInFlight || (cursor != null && current.payload.loadingMore)) return
+            val basePayload = current.basePayload
+            val routeKey = basePayload.threadFilesRouteKey()
+            val refreshInPlace =
+                keepContent && cursor == null && (silent || (current.payload.status == "content" && current.payload.items.isNotEmpty()))
+            val loadingPayload =
+                when {
+                    cursor != null ->
+                        current.payload.copy(loadingMore = true, errorCode = null, errorServerMessage = null, errorTraceId = null)
+                    silent ->
+                        current.payload
+                    refreshInPlace ->
+                        current.payload.copy(errorCode = null, errorServerMessage = null, errorTraceId = null)
+                    else ->
+                        current.payload.copy(status = "loading", loadingMore = false, errorCode = null, errorServerMessage = null, errorTraceId = null)
+                }
+            reduce(
+                current.copy(
+                    payload = loadingPayload,
+                    requestInFlight = true,
+                    refreshing = showRefreshing && refreshInPlace,
+                )
+            )
+            val result =
+                runCatchingPreservingCancellation {
+                    dataSource.fetchFilesPayload(
+                        basePayload = basePayload,
+                        cursor = cursor,
+                        currentPayload = loadingPayload,
+                        priority = priority,
+                    )
+                }.getOrElse {
+                    DataResult.Error(ScreenError(code = "thread_files_network", retryable = true, traceId = null))
+                }
+            val latest = _state.value
+            if (latest.basePayload.threadFilesRouteKey() != routeKey) {
+                diagnosticsLogger?.invoke("thread_files_result reason=$reason ignored=true routeChanged=true")
+                return
+            }
+            succeeded = result is DataResult.Content || result is DataResult.Empty
+            val nextPayload =
+                when (result) {
+                    is DataResult.Content ->
+                        result.data.copy(errorCode = null, errorServerMessage = null, errorTraceId = null)
+                    is DataResult.Empty ->
+                        latest.payload.copy(
+                            status = if (latest.payload.items.isEmpty()) "empty" else "content",
+                            hasMore = false,
+                            loadingMore = false,
+                            nextCursor = null,
+                            errorCode = null,
+                            errorServerMessage = null,
+                            errorTraceId = null
+                        )
+                    is DataResult.Error ->
+                        if (silent && latest.payload.status != "loading") {
+                            latest.payload.copy(loadingMore = false)
+                        } else {
+                            latest.payload.copy(
+                                status = if (latest.payload.items.isEmpty()) "error" else "content",
+                                loadingMore = false,
+                                errorCode = result.error.code,
+                                errorServerMessage = null,
+                                errorTraceId = result.error.traceId
+                            )
+                        }
+                    is DataResult.NoPermission ->
+                        latest.payload.copy(
+                            status = "no_permission",
+                            loadingMore = false,
+                            errorCode = result.blocker.requiredCapability ?: result.blocker.code,
+                            errorServerMessage = result.blocker.serverMessage,
+                            errorTraceId = result.blocker.traceId
+                        )
+                }
+            reduce(latest.copy(payload = nextPayload, requestInFlight = false, refreshing = false))
+            diagnosticsLogger?.invoke(
+                "thread_files_result reason=$reason threadId=${basePayload.sourceThreadId.orEmpty()} " +
+                    "cursor=${cursor.orEmpty()} status=${nextPayload.status} items=${nextPayload.items.size} " +
+                    "hasMore=${nextPayload.hasMore} error=${nextPayload.errorCode.orEmpty()}"
+            )
+        } catch (cancellation: CancellationException) {
+            cancelled = true
+            throw cancellation
+        } finally {
+            if (requestGeneration == token) {
+                requestJob = null
+                requestJobIsFirstPage = false
+            }
+            completeFreshness(token = token, succeeded = succeeded, cancelled = cancelled)
+        }
     }
 
     private fun dropArtifactsRequest() {
@@ -232,18 +509,29 @@ internal class SharedThreadFilesStore(
         artifactsJob = null
     }
 
-    /** The first page again (the tab opened, Retry, a pull): replaces the rows when it lands. */
-    private fun loadArtifactsFirstPage() {
+    /** The first page again (the tab opened, Retry, a pull, freshness): replaces the rows when it lands. */
+    private fun loadArtifactsFirstPage(
+        silent: Boolean = false,
+        priority: DataRequestPriority = DataRequestPriority.Visible,
+    ) {
         val api = artifactsApi ?: return
         val artifactsScope = artifactsScope ?: return
         val conversationId = _state.value.basePayload.threadFilesConversationId() ?: return
         dropArtifactsRequest()
         val generation = artifactsGeneration
         val shown = _state.value.artifacts
-        reduce(_state.value.copy(artifacts = shown.copy(loading = shown.items.isEmpty(), loadingMore = false)))
+        if (!silent) {
+            reduce(_state.value.copy(artifacts = shown.copy(loading = shown.items.isEmpty(), loadingMore = false)))
+        }
         artifactsJob =
             scope.launch {
-                val page = api.loadConversationArtifacts(artifactsScope.serverId, conversationId, cursor = null)
+                val page =
+                    api.loadConversationArtifacts(
+                        serverId = artifactsScope.serverId,
+                        conversationId = conversationId,
+                        cursor = null,
+                        priority = priority,
+                    )
                 if (generation != artifactsGeneration) return@launch
                 val latest = _state.value.artifacts
                 val next =

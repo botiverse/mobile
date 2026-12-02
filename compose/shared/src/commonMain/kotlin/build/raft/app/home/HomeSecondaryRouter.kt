@@ -373,6 +373,7 @@ internal fun HomeSecondaryRouterContent(
     inlineListSelection: RaftInlineListSelection? = null,
     // The wide layout's search panel over the page (web SearchOverlay); Search only.
     searchOverlay: HomeSearchOverlayChrome? = null,
+    pageVisible: Boolean = true,
 ) {
     val environment = rememberHomeSecondaryRouteEnvironment(
         routeVisibleTick,
@@ -412,7 +413,13 @@ internal fun HomeSecondaryRouterContent(
                     inlineListSelection = inlineListSelection,
                     overlay = searchOverlay,
                 )
-            HomeDestinationSaved -> HomeSavedRouterContent(environment, routeVisibleTick, inlineListSelection)
+            HomeDestinationSaved ->
+                HomeSavedRouterContent(
+                    environment = environment,
+                    routeVisibleTick = routeVisibleTick,
+                    inlineListSelection = inlineListSelection,
+                    pageVisible = pageVisible,
+                )
             HomeDestinationDrafts -> HomeDraftsRouterContent(environment, routeVisibleTick, inlineListSelection)
             else -> RaftCenteredLoading(message = stringResource(Res.string.auth_state_opening_server))
         }
@@ -1369,6 +1376,7 @@ private fun HomeSavedRouterContent(
     environment: HomeSecondaryRouteEnvironment,
     routeVisibleTick: Int = 0,
     inlineListSelection: RaftInlineListSelection? = null,
+    pageVisible: Boolean = true,
 ) {
     val conversationNotReadyMessage = stringResource(Res.string.home_error_conversation_not_ready)
     val copiedMessage = stringResource(Res.string.common_copied)
@@ -1389,6 +1397,23 @@ private fun HomeSavedRouterContent(
     val savedServerId by
         remember(environment.authStore) { environment.authStore.raftSelectedServerIdFlow() }
             .collectAsState(null)
+    // #proj-mobile:#500: store-owned outcome-tracked RaftFreshnessGate catches up Saved silently
+    // (Background priority) on foreground return, socket reconnect, and network recovery.
+    val savedFreshnessToken = remember { Any() }
+    LaunchedEffect(searchSavedViewModel, savedFreshnessToken, savedServerId, pageVisible) {
+        searchSavedViewModel.dispatch(
+            SharedHomeSearchSavedIntent.ObserveSavedFreshness(
+                token = savedFreshnessToken,
+                serverId = savedServerId,
+                visible = pageVisible,
+            )
+        )
+    }
+    DisposableEffect(searchSavedViewModel, savedFreshnessToken) {
+        onDispose {
+            searchSavedViewModel.dispatch(SharedHomeSearchSavedIntent.StopObservingSavedFreshness(savedFreshnessToken))
+        }
+    }
     LaunchedEffect(environment.serverMembersStore, savedServerId) {
         val serverId = savedServerId ?: return@LaunchedEffect
         environment.serverMembersStore.refreshMembers(ServerId(serverId), DataRequestPriority.Background)

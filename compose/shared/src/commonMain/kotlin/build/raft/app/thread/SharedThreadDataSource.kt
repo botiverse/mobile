@@ -1624,8 +1624,10 @@ internal class SharedThreadDataSource(
     suspend fun fetchFilesPayload(
         basePayload: RaftThreadScreenPayload,
         cursor: String? = null,
-        currentPayload: RaftThreadFilesPayload? = null
-    ): DataResult<RaftThreadFilesPayload> = attachmentTransfers.fetchFilesPayload(basePayload, cursor, currentPayload)
+        currentPayload: RaftThreadFilesPayload? = null,
+        priority: DataRequestPriority = DataRequestPriority.Visible
+    ): DataResult<RaftThreadFilesPayload> =
+        attachmentTransfers.fetchFilesPayload(basePayload, cursor, currentPayload, priority)
 
     suspend fun saveMessage(messageId: String): DataResult<Unit> = itemActions.saveMessage(messageId)
 
