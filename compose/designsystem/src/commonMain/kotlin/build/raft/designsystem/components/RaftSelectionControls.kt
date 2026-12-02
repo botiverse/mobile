@@ -340,8 +340,8 @@ internal fun RaftRadioBox(selected: Boolean, enabled: Boolean, focused: Boolean,
  * title as [label], which names it for screen readers (inside a [RaftField] the field's
  * label is the default). [onCheckedChange] = null makes it only the indicator.
  *
- * Haptics (#467, only on the frame something takes effect): on iOS a toggle the user makes ticks
- * as the knob starts to slide, as UISwitch does; Android stays silent, as Material does.
+ * Haptics (https://raft-design.botiverse.build/design/foundations/haptics#switches): on iOS a
+ * toggle the user makes ticks as the knob starts to move; Android stays silent.
  */
 @Composable
 fun RaftSwitch(

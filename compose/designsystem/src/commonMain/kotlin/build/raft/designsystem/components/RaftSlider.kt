@@ -73,9 +73,9 @@ import kotlin.math.roundToInt
  * [contentDescription], disabled when not [enabled]. [stateDescription] gives a screen reader the
  * value when the caller shows it elsewhere (no [valueText] header).
  *
- * Haptics (#467, only on the frame something takes effect): a stepped slider ([stepHaptics], by
- * default at most [RaftSliderMaxTickedSteps] steps end to end) ticks as the thumb snaps to each new
- * step, by drag, tap, key or screen reader; one with finer steps feels continuous and stays silent.
+ * Haptics (https://raft-design.botiverse.build/design/foundations/haptics, stepped slider): a
+ * stepped slider ([stepHaptics], by default at most [RaftSliderMaxTickedSteps] steps end to end)
+ * ticks as the thumb snaps to a new step; one with finer steps is continuous and stays silent.
  */
 @Composable
 fun RaftSlider(
@@ -269,7 +269,7 @@ internal fun raftSliderPageStep(first: Int, last: Int, step: Int): Int {
 
 /**
  * The most steps end to end a [RaftSlider] ticks for by default: past that a step is too fine to
- * feel as a notch, the slider reads as continuous (#467: continuous sliders stay silent).
+ * feel as a notch, the slider reads as continuous (continuous sliders stay silent).
  */
 const val RaftSliderMaxTickedSteps = 20
 

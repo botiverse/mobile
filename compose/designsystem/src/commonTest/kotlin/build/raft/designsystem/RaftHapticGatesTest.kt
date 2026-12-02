@@ -9,10 +9,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.TestTimeSource
 
-/** #467: the design system's haptics buzz only on the frame something takes effect, once per change. */
+/** https://raft-design.botiverse.build/design/foundations/haptics: once per change, on the frame it takes effect. */
 class RaftHapticGatesTest {
     private class FakeHaptics : RaftHaptics {
         val played = mutableListOf<String>()
@@ -41,37 +39,29 @@ class RaftHapticGatesTest {
     @Test
     fun stepTickTicksOncePerNewStep() {
         val haptics = FakeHaptics()
-        val time = TestTimeSource()
-        val tick = RaftStepTick(haptics, minInterval = 25.milliseconds, timeSource = time)
+        val tick = RaftStepTick(haptics)
         tick.sync(3)
         assertFalse(tick.step(3), "the value already shown")
         assertTrue(tick.step(4))
-        time += 30.milliseconds
         assertFalse(tick.step(4), "the same step again (the caller has not caught up)")
         tick.sync(4)
-        time += 30.milliseconds
         assertTrue(tick.step(5))
         assertEquals(listOf("tick", "tick"), haptics.played)
     }
 
     @Test
-    fun stepTickNeverBuzzesFasterThanTheMinimumInterval() {
+    fun stepTickTicksOnceForAMoveAcrossSeveralSteps() {
         val haptics = FakeHaptics()
-        val time = TestTimeSource()
-        val tick = RaftStepTick(haptics, minInterval = 25.milliseconds, timeSource = time)
+        val tick = RaftStepTick(haptics)
         tick.sync(0)
-        assertTrue(tick.step(1))
-        time += 10.milliseconds
-        assertFalse(tick.step(2), "a fast drag across steps does not blur into one long buzz")
-        time += 20.milliseconds
-        assertTrue(tick.step(3))
-        assertEquals(2, haptics.played.size)
+        assertTrue(tick.step(5), "a fast drag that lands five steps on in one move")
+        assertEquals(listOf("tick"), haptics.played)
     }
 
     @Test
     fun stepTickIgnoresValuesTheCallerSets() {
         val haptics = FakeHaptics()
-        val tick = RaftStepTick(haptics, timeSource = TestTimeSource())
+        val tick = RaftStepTick(haptics)
         tick.sync(1)
         tick.sync(7)
         assertFalse(tick.step(7))

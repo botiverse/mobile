@@ -33,7 +33,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import build.raft.designsystem.haptics.rememberRaftHaptics
 import build.raft.designsystem.motion.RaftMotion
 import build.raft.designsystem.motion.rememberRaftReducedMotion
 import build.raft.designsystem.theme.RaftTheme
@@ -60,10 +59,6 @@ const val RaftPullDownMaxHeightFraction: Float = 0.7f
  * that its content does not take (the content is at its end) past [RaftPullDownSwipeClose], and
  * Escape while focus is inside it, call [onDismiss]. The caller closes it on everything else: a
  * second tap on the bar, a tap outside it, Back.
- *
- * Haptics (#467, only on the frame something takes effect): the swipe that closes it gives one
- * threshold buzz on the move that carries it past [RaftPullDownSwipeClose], as the panel starts to
- * close, not on release. Escape and the caller's own closes stay silent.
  */
 @Composable
 fun RaftPullDownPanel(
@@ -89,23 +84,13 @@ fun RaftPullDownPanel(
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val thresholdPx = with(LocalDensity.current) { RaftPullDownSwipeClose.toPx() }
     val swipe = remember { RaftPullDownSwipe() }
-    val haptics = rememberRaftHaptics()
-    val currentHaptics by rememberUpdatedState(haptics)
-    val currentOpen by rememberUpdatedState(open)
     val swipeConnection =
         remember(swipe, thresholdPx) {
             object : NestedScrollConnection {
                 override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                    if (source != NestedScrollSource.UserInput) return Offset.Zero
-                    val wasTravelling = swipe.travelledPx > 0f
-                    if (swipe.onUnconsumed(available.y, thresholdPx, consumed.y)) {
+                    if (source == NestedScrollSource.UserInput && swipe.onUnconsumed(available.y, thresholdPx, consumed.y)) {
                         swipe.reset()
-                        // Once: a swipe that runs on while the panel slides away does not buzz again.
-                        if (currentOpen) currentHaptics.threshold()
                         currentOnDismiss()
-                    } else if (!wasTravelling && swipe.travelledPx > 0f) {
-                        // A swipe up toward closing has begun: warm the iOS generator so the buzz is on time.
-                        currentHaptics.prepare()
                     }
                     return Offset.Zero
                 }

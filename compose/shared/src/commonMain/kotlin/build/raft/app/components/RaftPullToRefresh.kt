@@ -1,6 +1,7 @@
 package build.raft.app.components
 
 import build.raft.designsystem.haptics.rememberRaftHaptics
+import build.raft.designsystem.haptics.rememberRaftThresholdHaptic
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,7 +43,8 @@ import build.raft.designsystem.theme.RaftTheme
  *
  * - Android: Compose Material 3's own pull-to-refresh, unchanged (default threshold, drag behaviour
  *   and indicator; the list does not move, the indicator slides down from the top edge). Only the
- *   indicator colours come from the design system.
+ *   indicator colours come from the design system, and the pull plays the `threshold` haptic as it
+ *   passes the trigger (https://raft-design.botiverse.build/design/foundations/haptics).
  * - iOS: UIRefreshControl feel driven by [RaftPullToRefreshController]: the list follows the finger
  *   with UIScrollView's rubber band and the design system's spin loader sits in the gap
  *   ([RaftCupertinoRefreshIndicator]; metrics on [RaftCupertinoTrigger] / [RaftCupertinoHold]).
@@ -150,6 +152,28 @@ private fun RaftMaterialPullToRefreshBox(
 ) {
     val state = rememberPullToRefreshState()
     val colors = RaftTheme.colors
+    // The pull's threshold buzz (raft-design foundations/haptics: pull to refresh, `threshold` as the
+    // indicator turns armed). A Material pull can be taken back, so crossing again after moving clearly
+    // back under the line buzzes again; the design system's dead zone keeps a hovering finger quiet.
+    val thresholdHaptic = rememberRaftThresholdHaptic()
+    val triggerPx = with(LocalDensity.current) { PullToRefreshDefaults.PositionalThreshold.toPx() }
+    val latestRefreshing by rememberUpdatedState(isRefreshing)
+    LaunchedEffect(state, thresholdHaptic, triggerPx) {
+        var previous = 0f
+        snapshotFlow { state.distanceFraction to latestRefreshing }.collect { (fraction, refreshing) ->
+            val distancePx = fraction * triggerPx
+            when {
+                // The indicator held or springing back during a refresh is not a pull: seed, no buzz.
+                refreshing -> thresholdHaptic.start(distancePx, triggerPx)
+                previous <= 0f && fraction > 0f -> {
+                    thresholdHaptic.start(0f, triggerPx)
+                    thresholdHaptic.update(distancePx, triggerPx)
+                }
+                else -> thresholdHaptic.update(distancePx, triggerPx)
+            }
+            previous = fraction
+        }
+    }
     Box(
         modifier.pullToRefresh(
             isRefreshing = isRefreshing,

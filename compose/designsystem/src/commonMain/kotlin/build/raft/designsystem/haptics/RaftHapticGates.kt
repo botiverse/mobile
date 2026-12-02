@@ -5,39 +5,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.TimeMark
-import kotlin.time.TimeSource
 
 /**
- * The least time between two [RaftHaptics.tick]s of one control: a fast drag across many steps
- * would otherwise blur into one long buzz on a weaker motor (#467, Android calibration list).
- */
-val RaftTickMinInterval: Duration = 25.milliseconds
-
-/**
- * How far back under its trigger a gesture must go before crossing it again buzzes again
- * (#467: no repeated buzz while a finger hovers at a threshold).
+ * How far back under its trigger a gesture must go before crossing it again buzzes again: the dead
+ * zone of https://raft-design.botiverse.build/design/foundations/haptics (`threshold`).
  */
 val RaftThresholdHysteresis: Dp = 12.dp
 
 /**
- * The [RaftHaptics.tick] of a stepped control (a stepped slider, a wheel). Only on the frame
- * something takes effect: [step] ticks when the user moves the control to a value other than the
- * last one it ticked for, at most once per [minInterval]. [sync] follows the value the control
- * shows, so a value the caller set itself does not tick and a value the caller refused does not
- * tick again on every move.
+ * The [RaftHaptics.tick] of a stepped control (a stepped slider, a wheel), per
+ * https://raft-design.botiverse.build/design/foundations/haptics: [step] ticks when the user's input
+ * moves the control to a value other than the last one it ticked for, so a move that crosses
+ * several steps at once ticks once. [sync] follows the value the control shows, so a value the
+ * caller set itself does not tick and a value the caller refused does not tick again on every move.
  */
-class RaftStepTick(
-    private val haptics: RaftHaptics,
-    private val minInterval: Duration = RaftTickMinInterval,
-    private val timeSource: TimeSource = TimeSource.Monotonic,
-) {
+class RaftStepTick(private val haptics: RaftHaptics) {
     private var last: Any? = null
     private var synced: Any? = null
     private var hasSynced = false
-    private var lastTick: TimeMark? = null
 
     /** The value the control now shows (call on each composition). */
     fun sync(value: Any?) {
@@ -57,17 +42,14 @@ class RaftStepTick(
     fun step(value: Any?): Boolean {
         if (value == last) return false
         last = value
-        val mark = lastTick
-        if (mark != null && mark.elapsedNow() < minInterval) return false
-        lastTick = timeSource.markNow()
         haptics.tick()
         return true
     }
 }
 
 /**
- * The [RaftHaptics.threshold] of a continuous gesture (a swipe to an action, a pull that acts).
- * Only on the frame something takes effect: [update] buzzes on the move that carries the gesture
+ * The [RaftHaptics.threshold] of a continuous gesture (a swipe to an action, a pull that acts), per
+ * https://raft-design.botiverse.build/design/foundations/haptics: [update] buzzes on the move that carries the gesture
  * past its trigger, never on release, and not again until the gesture has gone [hysteresisPx]
  * back under the trigger. [start] seeds it where a gesture begins (and warms the iOS generator), so
  * one that starts past the trigger does not buzz. In a composable, [rememberRaftThresholdHaptic].
@@ -100,8 +82,8 @@ class RaftThresholdHaptic(private val haptics: RaftHaptics, private val hysteres
 }
 
 /**
- * The [RaftHaptics.tick] of a toggle that follows the platform's switch. Only on the frame
- * something takes effect: after the user asked for a toggle ([requested]), it ticks on the
+ * The [RaftHaptics.tick] of a toggle that follows the platform's switch, per
+ * https://raft-design.botiverse.build/design/foundations/haptics: after the user asked for a toggle ([requested]), it ticks on the
  * composition that shows the new value ([shown]: the knob starts to slide), not on the tap and not
  * when the caller sets the value itself or refuses the toggle.
  */
