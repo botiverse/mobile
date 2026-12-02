@@ -7447,6 +7447,7 @@
     <string name="thread_voice_dictation_error_disabled">目前 Server 未開啟語音輸入。</string>
     <string name="thread_voice_dictation_error_session_limit">這次語音輸入已達上限，說過的話都已保留，點麥克風即可繼續。</string>
     <string name="thread_voice_dictation_error_connection_lost">語音辨識連線已中斷，已辨識的文字已保留，可以再試一次。</string>
+    <string name="thread_voice_dictation_error_network">網路異常，請稍後再試。</string>
     <string name="thread_voice_dictation_error_failed">語音輸入無法啟動，請再試一次。</string>
     <string name="thread_voice_dictation_fallback_uploading">正在轉寫錄音…</string>
     <string name="thread_voice_dictation_fallback_failed">錄音未能轉寫，已辨識的文字已保留。</string>

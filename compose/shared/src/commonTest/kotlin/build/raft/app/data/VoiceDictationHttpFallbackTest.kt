@@ -949,6 +949,205 @@ class VoiceDictationHttpFallbackTest {
         assertTrue(a.ignoreSubsequentText)
     }
 
+    @Test
+    fun httpFallbackMarksRetryAndTerminalErrorsWithNetworkFailureAccurately() = runTest {
+        val h = Harness(this)
+        h.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        runCurrent()
+        h.recorder.emitChunk(ByteArray(3_200) { 1 })
+        h.ws.closeFromServer()
+        runCurrent()
+        h.controller.stop()
+        runCurrent()
+
+        // While the fallback upload is in flight, no error banner is shown.
+        assertTrue(h.controller.state.value.fallbackUploading)
+        assertNull(h.controller.state.value.error)
+
+        // Upload transport failure (statusCode = 0) offers retry tagged as a network failure.
+        h.answer(0, "")
+        runCurrent()
+        assertFalse(h.controller.state.value.fallbackUploading)
+        assertNull(h.controller.state.value.error)
+        assertEquals(true, h.controller.state.value.fallbackRetry?.networkFailure)
+
+        // Manual retry succeeds into a non-network 502 error -> retry banner drops the network flag.
+        h.controller.retryFallbackTranscription()
+        runCurrent()
+        assertTrue(h.controller.state.value.fallbackUploading)
+        h.answer(502, """{"error":{"code":"E_UPSTREAM"}}""")
+        runCurrent()
+        assertEquals(false, h.controller.state.value.fallbackRetry?.networkFailure)
+
+        // Next retry hits 504 E_TIMEOUT, then second 504 E_TIMEOUT exhausts retries with isNetworkFailure = false.
+        h.controller.retryFallbackTranscription()
+        runCurrent()
+        h.answer(504, """{"error":{"code":"E_TIMEOUT"}}""")
+        runCurrent()
+        assertEquals(false, h.controller.state.value.fallbackRetry?.networkFailure)
+
+        h.controller.retryFallbackTranscription()
+        runCurrent()
+        h.answer(504, """{"error":{"code":"E_TIMEOUT"}}""")
+        runCurrent()
+        assertNull(h.controller.state.value.fallbackRetry)
+        val finalError = assertIs<VoiceDictationV2Error.ConnectionLost>(h.controller.state.value.error)
+        assertEquals("fallback_failed", finalError.reason)
+        assertFalse(finalError.isNetworkFailure)
+    }
+
+    @Test
+    fun httpFallbackPermitNetworkFailureSetsNetworkFlagOnRetryBanner() = runTest {
+        val h =
+            Harness(
+                this,
+                httpPermit =
+                    VoiceDictationV2PermitOutcome.Refused(
+                        VoiceDictationV2PermitFailure.Failed(code = "voice_dictation_network_error", statusCode = 0),
+                    ),
+            )
+        h.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        runCurrent()
+        h.recorder.emitChunk(ByteArray(3_200) { 1 })
+        h.ws.closeFromServer()
+        runCurrent()
+        h.controller.stop()
+        runCurrent()
+
+        assertFalse(h.controller.state.value.fallbackUploading)
+        assertNull(h.controller.state.value.error)
+        assertEquals(true, h.controller.state.value.fallbackRetry?.networkFailure)
+    }
+
+    @Test
+    fun httpFallbackDisabledPreservesWhetherInitialFailureWasNetwork() = runTest {
+        val disabledPermit =
+            VoiceDictationV2PermitOutcome.Refused(
+                VoiceDictationV2PermitFailure.Failed(code = VOICE_DICTATION_HTTP_FALLBACK_DISABLED_CODE, statusCode = 404),
+            )
+
+        // Case 1: initial permit failed due to network -> fallback_disabled surfaces isNetworkFailure = true.
+        val netGate =
+            VoiceDictationHttpFallbackGateCache().apply {
+                record("srv-1", httpFallback = true, opusAllowed = false, nowMs = 0L)
+            }
+        val netHarness =
+            Harness(
+                this,
+                gateCache = netGate,
+                wsPermit = VoiceDictationV2PermitOutcome.Refused(VoiceDictationV2PermitFailure.Failed(statusCode = 0)),
+                httpPermit = disabledPermit,
+            )
+        netHarness.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        netHarness.recorder.emitChunk(ByteArray(1_600))
+        netHarness.controller.stop()
+        runCurrent()
+        val netError = assertIs<VoiceDictationV2Error.ConnectionLost>(netHarness.controller.state.value.error)
+        assertEquals("fallback_disabled", netError.reason)
+        assertTrue(netError.isNetworkFailure)
+
+        // Case 2: initial permit failed with HTTP 503 Unavailable (non-network) -> fallback_disabled keeps isNetworkFailure = false.
+        val serverGate =
+            VoiceDictationHttpFallbackGateCache().apply {
+                record("srv-1", httpFallback = true, opusAllowed = false, nowMs = 0L)
+            }
+        val serverHarness =
+            Harness(
+                this,
+                gateCache = serverGate,
+                wsPermit = VoiceDictationV2PermitOutcome.Refused(VoiceDictationV2PermitFailure.Unavailable()),
+                httpPermit = disabledPermit,
+            )
+        serverHarness.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        serverHarness.recorder.emitChunk(ByteArray(1_600))
+        serverHarness.controller.stop()
+        runCurrent()
+        val serverError = assertIs<VoiceDictationV2Error.ConnectionLost>(serverHarness.controller.state.value.error)
+        assertEquals("fallback_disabled", serverError.reason)
+        assertFalse(serverError.isNetworkFailure)
+
+        // Case 3: WS pre-ready StreamError(Unavailable) -> fallback_disabled keeps isNetworkFailure = false.
+        val wsUnavailableHarness = Harness(this, httpPermit = disabledPermit)
+        wsUnavailableHarness.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        wsUnavailableHarness.recorder.emitChunk(ByteArray(1_600))
+        wsUnavailableHarness.ws.pushText("""{"deck":"error","code":"unavailable","message":"busy"}""")
+        runCurrent()
+        wsUnavailableHarness.controller.stop()
+        runCurrent()
+        val wsUnavailableError = assertIs<VoiceDictationV2Error.ConnectionLost>(wsUnavailableHarness.controller.state.value.error)
+        assertEquals("fallback_disabled", wsUnavailableError.reason)
+        assertFalse(wsUnavailableError.isNetworkFailure)
+    }
+
+    @Test
+    fun terminalFallbackNetworkFailureAfterServerTimeoutMarksConnectionLostAsNetworkFailure() = runTest {
+        val h = Harness(this)
+        h.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        runCurrent()
+        h.recorder.emitChunk(ByteArray(3_200) { 1 })
+        h.ws.closeFromServer()
+        runCurrent()
+        h.controller.stop()
+        runCurrent()
+
+        // First attempt hits 504 E_TIMEOUT (budget = one manual retry remaining).
+        h.answer(504, """{"error":{"code":"E_TIMEOUT"}}""")
+        runCurrent()
+        assertEquals(false, h.controller.state.value.fallbackRetry?.networkFailure)
+
+        // Final retry hits a network transport failure (status 0) -> terminal ConnectionLost(isNetworkFailure = true).
+        h.controller.retryFallbackTranscription()
+        runCurrent()
+        h.answer(0, "")
+        runCurrent()
+        assertNull(h.controller.state.value.fallbackRetry)
+        val finalError = assertIs<VoiceDictationV2Error.ConnectionLost>(h.controller.state.value.error)
+        assertEquals("fallback_network_failed", finalError.reason)
+        assertTrue(finalError.isNetworkFailure)
+    }
+
+    @Test
+    fun retryFallbackTranscriptionClearsStaleErrorBannerWhileUploading() = runTest {
+        val h = Harness(this)
+        // Session 1 drops and fails its auto upload with a network error -> retry banner offered.
+        h.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        runCurrent()
+        h.recorder.emitChunk(ByteArray(3_200) { 1 })
+        h.ws.closeFromServer()
+        runCurrent()
+        h.controller.stop()
+        runCurrent()
+        h.answer(0, "")
+        runCurrent()
+        assertEquals(true, h.controller.state.value.fallbackRetry?.networkFailure)
+
+        // Session 2 fails with a server stream error (leaving a stale error banner alongside the pending retry).
+        h.controller.start(serverId = "srv-1", onComposerUpdate = {})
+        runCurrent()
+        h.ws.pushText("""{"deck":"ready"}""")
+        runCurrent()
+        h.ws.pushText("""{"deck":"error","code":"busy","message":"busy"}""")
+        runCurrent()
+        assertIs<VoiceDictationV2Error.StreamError>(h.controller.state.value.error)
+
+        // Retrying the earlier fallback clears the stale error so the uploading banner is visible.
+        h.controller.retryFallbackTranscription()
+        runCurrent()
+        assertTrue(h.controller.state.value.fallbackUploading)
+        assertNull(h.controller.state.value.error)
+    }
+
     // ---------------------------------------------------------------------
     // Fakes
     // ---------------------------------------------------------------------

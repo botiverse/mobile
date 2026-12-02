@@ -7447,6 +7447,7 @@
     <string name="thread_voice_dictation_error_disabled">이 서버에서는 음성 입력이 활성화되어 있지 않습니다.</string>
     <string name="thread_voice_dictation_error_session_limit">이번 음성 입력이 길이 제한에 도달했습니다. 말한 내용은 그대로 유지되었습니다. 마이크를 눌러 계속하세요.</string>
     <string name="thread_voice_dictation_error_connection_lost">음성 입력 연결이 끊어졌습니다. 이미 변환된 텍스트는 유지되었습니다. 다시 시도하세요.</string>
+    <string name="thread_voice_dictation_error_network">네트워크 오류가 발생했습니다. 잠시 후 다시 시도하세요.</string>
     <string name="thread_voice_dictation_error_failed">음성 입력을 시작할 수 없습니다. 다시 시도하세요.</string>
     <string name="thread_voice_dictation_fallback_uploading">녹음을 텍스트로 변환하는 중…</string>
     <string name="thread_voice_dictation_fallback_failed">녹음을 텍스트로 변환하지 못했습니다. 이미 변환된 텍스트는 유지되었습니다.</string>
