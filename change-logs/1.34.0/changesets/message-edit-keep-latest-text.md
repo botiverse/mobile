@@ -2,7 +2,7 @@
 type: fixed
 area: messages
 platforms: [android, ios, desktop]
-pull_request: PENDING
+pull_request: 6349
 rollout: flag:message_edit_delete_v0
 ---
 
