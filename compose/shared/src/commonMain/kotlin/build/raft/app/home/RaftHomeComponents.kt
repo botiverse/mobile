@@ -8877,7 +8877,7 @@ internal fun HomeSidebarChannelRow(
         }
     // Web ChannelRow (#17858): @mention, then stopped-sync Badge at the row's end, then count / dot / pencil.
     val mentionDescription = if (marks.mention) stringResource(Res.string.activity_list_mentioned_you) else null
-    val trailingForCompact: (Boolean) -> (@Composable RowScope.() -> Unit)? = { compactSyncBadge ->
+    val trailingForCompact: (Boolean, Boolean) -> (@Composable RowScope.() -> Unit)? = { compactSyncBadge, forMeasurement ->
         if (marks.mention || bridgeSyncProblem != null || aside != null) {
             {
                 if (marks.mention) {
@@ -8890,6 +8890,7 @@ internal fun HomeSidebarChannelRow(
                         reason = bridgeSyncReason,
                         compact = compactSyncBadge,
                         openOnLongPress = false,
+                        forMeasurement = forMeasurement,
                     )
                 }
                 aside?.invoke(this)
@@ -8904,7 +8905,7 @@ internal fun HomeSidebarChannelRow(
     val longClickLabel = longClick.onLongClick?.let { stringResource(Res.string.home_sidebar_row_menu_action) }
     val renderRowForCompact: @Composable (Modifier, Boolean) -> Unit = { itemModifier, compactSyncBadge ->
         val rowModifier = itemModifier.then(longClick.anchorModifier)
-        val rowTrailing = trailingForCompact(compactSyncBadge)
+        val rowTrailing = trailingForCompact(compactSyncBadge, false)
         traceMarkdownSection(RaftHomeTraceNames.CHANNEL_ROW_RENDER, name.length) {
             if (symbol == "#" || symbol == "lock") {
                 RaftSidebarChannelItem(
@@ -8978,7 +8979,7 @@ internal fun HomeSidebarChannelRow(
                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            trailingForCompact(false)?.invoke(this)
+                                            trailingForCompact(false, true)?.invoke(this)
                                             if (marks.loud) {
                                                 RaftSidebarItemMarks(
                                                     unreadCount = loudCount,

@@ -185,10 +185,20 @@ internal fun RaftBridgeSyncBadge(
     compact: Boolean = false,
     audience: RaftBridgeSyncAudience = currentRaftBridgeSyncAudience(),
     openOnLongPress: Boolean = true,
+    forMeasurement: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     if (problem == null) return
     val label = stringResource(problem.badgeLabel())
+    if (forMeasurement) {
+        RaftBadge(
+            text = label,
+            appearance = RaftBadgeAppearance.Soft,
+            variant = RaftBadgeVariant.Warning,
+            modifier = modifier,
+        )
+        return
+    }
     val tag = problem.badgeTestTag(bridgeProvider)
     val tooltip = reason?.let { stringResource(it.tooltipResource(audience)) }
     val content: @Composable (Modifier) -> Unit = { badgeModifier ->
