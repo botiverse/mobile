@@ -56,6 +56,29 @@ export function secretLocation(file, bytes, secrets) {
   return ` (line ${i + 1}, kind ${safe(rec?.kind)}, field ${safe(key)})`;
 }
 
+// Every HMAC key (base64) and digest (hex) in the masks this run handed out: env QA_SECRET_MASK and the
+// copies the workflow wrote to $RUNNER_TEMP (qa-secret-mask*.json). Missing or malformed input adds nothing.
+export function secretMaskValues(env = process.env) {
+  const texts = [];
+  if (env.QA_SECRET_MASK) texts.push(env.QA_SECRET_MASK);
+  const tmp = env.RUNNER_TEMP;
+  if (tmp) {
+    for (const name of ["qa-secret-mask.json", "qa-secret-mask-agent.json"]) {
+      try { texts.push(fs.readFileSync(path.join(tmp, name), "utf8")); } catch {}
+    }
+  }
+  const values = new Set();
+  for (const text of texts) {
+    let parsed;
+    try { parsed = JSON.parse(text); } catch { continue; }
+    for (const m of Array.isArray(parsed) ? parsed : [parsed]) {
+      if (typeof m?.key === "string" && m.key.length >= 16) values.add(m.key);
+      for (const e of Array.isArray(m?.entries) ? m.entries : []) if (typeof e?.mac === "string" && e.mac.length >= 16) values.add(e.mac);
+    }
+  }
+  return [...values];
+}
+
 export function gate(dir, env = process.env) {
   fs.mkdirSync(dir, { recursive: true });
   const { ok, record, reason } = readRecord(dir, env);
@@ -81,7 +104,11 @@ export function gate(dir, env = process.env) {
     const hit = evidenceFiles().find((f) => TEXT_FILE.test(f) && fs.statSync(f).isFile() && LOGIN_LOG_MARKERS.test(fs.readFileSync(f, "utf8")));
     if (hit) why = `sign-in signal in ${path.basename(hit)} although this run never signs in`;
   }
-  const passwords = [env.QA_TEST_PASSWORD, env.QA_LOGIN_ACCEPTANCE_PASSWORD].filter((v) => v && v.length >= 4);
+  // The keyed digests handed to the agent (QA_SECRET_MASK, secret_input_mask.mjs): with a mask's key,
+  // a short secret could be guessed offline from its HMAC, so the keys and digests are blocked like the
+  // secrets themselves. The workflow saves each mask under $RUNNER_TEMP; values are never printed.
+  const maskValues = secretMaskValues(env);
+  const passwords = [env.QA_TEST_PASSWORD, env.QA_LOGIN_ACCEPTANCE_PASSWORD, ...maskValues].filter((v) => v && v.length >= 4);
   const emails = [env.QA_TEST_EMAIL, env.QA_LOGIN_ACCEPTANCE_EMAIL].filter((v) => v && v.length >= 4);
   for (const f of why ? [] : publishableFiles()) {
     if (!fs.statSync(f).isFile()) continue;
