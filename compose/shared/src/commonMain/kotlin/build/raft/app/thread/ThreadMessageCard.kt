@@ -1508,6 +1508,8 @@ private fun ThreadMessageCardContent(
         CompositionLocalProvider(LocalThreadMessageInlineControls provides inlineControls) {
             // raft-ui MessageItem `--mi-row-fill`: one value for the row wash and for the parts that
             // paint the row's surface around themselves (the assistant face's ring).
+            // `message_edit_delete_v0`: the message under the composer's open edit (false without a host).
+            val beingEdited = threadMessageBeingEdited(message.id)
             val rowFill =
                 // raft-ui MessageItem: a checked multi-select row washes info-soft.
                 if (shareSelectionActive && selectedForShare) {
@@ -1516,7 +1518,7 @@ private fun ThreadMessageCardContent(
                     // raft-ui 0.13 MessageItem `data-popup-open:bg-fill-row-open`: the row
                     // under an open context menu keeps one step past the hover.
                     RaftTheme.colors.fillSubtle
-                } else if (searchMatch) {
+                } else if (searchMatch || beingEdited) {
                     // raft-ui: the current match of a search inside a page is a selection; it
                     // stays info-soft while it is current, and doesn't fade.
                     RaftColor.InfoSoft
@@ -1922,7 +1924,12 @@ private fun ThreadMessageCardContent(
                             } else if (message.isRetracted) {
                                 ThreadMessageRetractedBody(
                                     textStyle = messageBodyTextStyle,
-                                    modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)
+                                    modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
+                                    // `message_edit_delete_v0`: its sender deleted it ("X deleted a message").
+                                    deletedByAuthorName =
+                                        message.authorName.takeIf {
+                                            threadMessageDeletedByAuthorLine(message, LocalThreadMessageMutationHost.current != null)
+                                        },
                                 )
                             } else if (message.body.isNotBlank() && !attachmentsOnlyPlaceholderBody) {
                                 if (richContentEnabled) {
@@ -2214,6 +2221,12 @@ private fun ThreadMessageCardContent(
                                         delegatedBy = delegatedBy,
                                         placement = DelegatedLabelPlacement.InBody
                                     )
+                                }
+                            }
+                            // `message_edit_delete_v0` (design a): "(edited)" ends an edited message's text.
+                            if (threadMessageShowsEditedMarker(message, LocalThreadMessageMutationHost.current != null)) {
+                                Box(modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction)) {
+                                    ThreadMessageEditedMarker(message, RaftTheme.typography.footnote)
                                 }
                             }
                             if (actionCard == null && messageCard == null) {

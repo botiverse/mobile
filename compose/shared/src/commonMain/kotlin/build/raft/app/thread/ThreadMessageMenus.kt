@@ -650,7 +650,10 @@ internal fun ThreadMessageActionMenu(
     onViewContext: () -> Unit = {},
     onRetryViewContext: () -> Unit = {},
     followTarget: ThreadMessageMenuFollowTarget? = null,
-    diagnosticsLogger: (String) -> Unit = {}
+    diagnosticsLogger: (String) -> Unit = {},
+    /** Edit / Delete of a sent message (`message_edit_delete_v0`); null hides each. */
+    onEditMessage: (() -> Unit)? = null,
+    onDeleteMessage: (() -> Unit)? = null,
 ) {
     val reactionAtlasImage = LocalThreadReactionAtlasImage.current
     // web MessageItem "Quote": inserts the message's opening as a structured quote chip into this
@@ -710,6 +713,8 @@ internal fun ThreadMessageActionMenu(
             onViewContext,
             onRetryViewContext,
             followTarget,
+            onEditMessage != null,
+            onDeleteMessage != null,
         ) {
             threadMessageMenuActions(
                 message = message,
@@ -767,6 +772,8 @@ internal fun ThreadMessageActionMenu(
                 onViewContext = onViewContext,
                 onRetryViewContext = onRetryViewContext,
                 followTarget = followTarget,
+                onEditMessage = onEditMessage,
+                onDeleteMessage = onDeleteMessage,
             )
         }
     // web `reaction-add-any`: the reaction header's trailing Add Reaction (full emoji picker).

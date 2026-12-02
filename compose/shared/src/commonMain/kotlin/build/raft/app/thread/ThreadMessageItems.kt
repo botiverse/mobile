@@ -90,6 +90,17 @@ internal data class RaftThreadMessageItem(
     val delegatedBy: MessageDelegatedBy? = null,
     /** RFC 077 PR 2b: set when the owner retracted this message (wire `deletedAt`); see [isRetracted]. */
     val deletedAt: String? = null,
+    /**
+     * Message edit & delete (slock #17863, `message_edit_delete_v0`): who deleted it (`author` /
+     * `owner`), when the author last edited it, its body version, and the end of the author's window
+     * (server clock). Null on rows that predate them; see ThreadMessageMutation.kt. [bodyRevision] is
+     * usually null (lists don't carry it; only a mutation's `message:updated` echo does): it only
+     * guards the merge, and an edit always reads the version from `GET /api/messages/:id/edit`.
+     */
+    val deletedBy: String? = null,
+    val editedAt: String? = null,
+    val bodyRevision: Long? = null,
+    val mutableUntil: String? = null,
     val senderMembershipStatus: String? = null,
     val authorDeletedAt: String? = null,
     val timestampLabel: String = "",

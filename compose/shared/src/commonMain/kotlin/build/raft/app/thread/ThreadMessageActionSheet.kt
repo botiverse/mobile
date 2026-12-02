@@ -304,6 +304,9 @@ internal fun ThreadMessageActionSheet(
     onViewContext: () -> Unit = {},
     onRetryViewContext: () -> Unit = {},
     followTarget: ThreadMessageMenuFollowTarget? = null,
+    /** Edit / Delete of a sent message (`message_edit_delete_v0`); null hides each. */
+    onEditMessage: (() -> Unit)? = null,
+    onDeleteMessage: (() -> Unit)? = null,
     initialMode: ThreadMessageSheetMode = ThreadMessageSheetMode.Actions,
     initialDetent: ThreadMessageSheetDetent = ThreadMessageSheetDetent.Compact,
 ) {
@@ -419,6 +422,8 @@ internal fun ThreadMessageActionSheet(
             onViewContext,
             onRetryViewContext,
             followTarget,
+            onEditMessage != null,
+            onDeleteMessage != null,
             openSelectText,
             openInlineDeleteConfirm,
         ) {
@@ -480,6 +485,8 @@ internal fun ThreadMessageActionSheet(
                 onViewContext = onViewContext,
                 onRetryViewContext = onRetryViewContext,
                 followTarget = followTarget,
+                onEditMessage = onEditMessage,
+                onDeleteMessage = onDeleteMessage,
             )
         }
 

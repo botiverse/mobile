@@ -4083,6 +4083,10 @@ private fun SharedThreadRouteContentContent(
         }
     }
     ThreadViewerImageEditSection()
+    // Message edit & delete (`message_edit_delete_v0`): null while the flag is off, so the composer,
+    // menus and rows stay exactly as before.
+    val messageMutationHost =
+        rememberThreadMessageMutationHost(sharedStores, storeScope, currentServerId, data.bridge, composerDraftViewModel, threadViewModel)
     // The composer's send, annotation, picked files and events (ThreadRouteComposerActions.kt), built every
     // composition by a local function (a method of its own, so this one only loads what it captures for
     // the call). The states they read and write stay here.
@@ -4109,6 +4113,7 @@ private fun SharedThreadRouteContentContent(
             labels = labels,
             userFacingErrorLabels = userFacingErrorLabels,
             composerDraftViewModel = composerDraftViewModel,
+            messageMutationHost = messageMutationHost,
             composerKeyboardHandoff = composerKeyboardHandoff,
             composerSurface = composerSurface,
             attachmentUploads = attachmentUploads,
@@ -4681,6 +4686,7 @@ private fun SharedThreadRouteContentContent(
                 memberAppBotResolver = memberAppBotResolver,
                 timeContextProvider = timeContextProvider,
                 plainCandidateCensusSession = plainCandidateCensusSession,
+                messageMutationHost = messageMutationHost,
             )
         val threadTaskConversationHead =
             rememberThreadTaskConversationHead(
@@ -4785,6 +4791,7 @@ private fun SharedThreadRouteContentContent(
                 // Read through the local inside RaftForegroundBannerHost so standalone phone
                 // ThreadPage receives the host's live effectiveHandoff (not null).
                 val bannerHandoff = LocalRaftForegroundBannerHandoff.current
+                messageMutationHost?.let { ThreadMessageDeleteDialog(it) }
                 assistantOtter?.let { otter ->
                     ThreadRouteAssistantPanel(
                         otter = otter,

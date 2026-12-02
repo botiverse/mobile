@@ -202,6 +202,8 @@ class SharedServerFeatureFlagsTest {
                 RAIL_PLACES_V0_FEATURE_FLAG_KEY,
                 TAB_BAR_PLACES_V0_FEATURE_FLAG_KEY,
                 TAB_BAR_APPS_V0_FEATURE_FLAG_KEY,
+                // #proj-mobile:#523: message edit & delete (default off; the 50th key, the batch is full).
+                MESSAGE_EDIT_DELETE_V0_FEATURE_FLAG_KEY,
             )
         ) {
             assertTrue(key in REGISTERED_SERVER_FEATURE_FLAG_KEYS, key)

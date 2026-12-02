@@ -2129,6 +2129,7 @@ internal class SharedThreadComposerDraftPersistSlice(
             is SharedThreadComposerDraftIntent.InsertMention,
             is SharedThreadComposerDraftIntent.AppendQuote,
             is SharedThreadComposerDraftIntent.RestoreAfterFailure,
+            is SharedThreadComposerDraftIntent.ReplaceDraftText,
             is SharedThreadComposerDraftIntent.AddUploadedAttachments,
             is SharedThreadComposerDraftIntent.MarkAttachmentsFailed,
             is SharedThreadComposerDraftIntent.MarkOrphanedAttachmentsInterrupted,
@@ -2917,6 +2918,7 @@ private fun SharedThreadComposerDraftIntent.toThreadComposerDraftIntentDiagnosti
         SharedThreadComposerDraftIntent.Flush -> "Flush"
         is SharedThreadComposerDraftIntent.BeginSend -> "BeginSend"
         is SharedThreadComposerDraftIntent.RestoreAfterFailure -> "RestoreAfterFailure"
+        is SharedThreadComposerDraftIntent.ReplaceDraftText -> "ReplaceDraftText"
         is SharedThreadComposerDraftIntent.CompleteInlineSendFailure -> "CompleteInlineSendFailure"
         is SharedThreadComposerDraftIntent.CompleteSend -> "CompleteSend"
         is SharedThreadComposerDraftIntent.ApplyPendingMentionActions -> "ApplyPendingMentionActions"
@@ -2980,6 +2982,12 @@ internal sealed interface SharedThreadComposerDraftIntent {
         val structuredMentions: List<ThreadSendMessageMention> = emptyList(),
     ) : SharedThreadComposerDraftIntent
     data object CompleteInlineSendFailure : SharedThreadComposerDraftIntent
+    /**
+     * Replaces the whole draft text (message edit, `#proj-mobile:#523`: the message's text goes in
+     * when an edit starts, the earlier draft comes back when it ends) and puts the caret in the
+     * composer. Dropped by the editor if the person typed since [SharedThreadComposerDraftState.seedText].
+     */
+    data class ReplaceDraftText(val text: String, val focus: Boolean = true) : SharedThreadComposerDraftIntent
     data class CompleteSend(
         val pendingMentionActions: List<RaftPendingMentionActionItem> = emptyList(),
         val unresolvedMentionHandles: List<String> = emptyList()
@@ -3377,6 +3385,38 @@ internal class SharedThreadComposerDraftStore(
                     sending = false,
                     failureLabel = intent.failureLabel
                 )
+            is SharedThreadComposerDraftIntent.ReplaceDraftText ->
+                if (intent.text == current.seedText && !intent.focus) {
+                    current
+                } else {
+                    current.copy(
+                        seedText = intent.text,
+                        structuredMentions = current.structuredMentions.visibleStructuredMentionsIn(intent.text),
+                        syncNonce = current.syncNonce + 1,
+                        editorCommandNonce = current.editorCommandNonce + 1,
+                        editorCommand =
+                            ThreadComposerEditorCommand(
+                                id = current.editorCommandNonce + 1,
+                                kind = ThreadComposerEditorCommandKind.Replace,
+                                text = intent.text,
+                                asTask = current.seedAsTask,
+                                expectedText = current.seedText,
+                                expectedAsTask = current.seedAsTask,
+                            ),
+                        focusRequestNonce = if (intent.focus) current.focusRequestNonce + 1 else current.focusRequestNonce,
+                        focusRequestMeta =
+                            if (intent.focus) {
+                                ThreadComposerFocusRequestMeta(
+                                    source = RaftFocusRequestSource.User("message_edit"),
+                                    keyboardMode = ThreadComposerFocusRequestKeyboardMode.RaiseKeyboard,
+                                )
+                            } else {
+                                current.focusRequestMeta
+                            },
+                        sending = false,
+                        failureLabel = null,
+                    )
+                }
             SharedThreadComposerDraftIntent.CompleteInlineSendFailure -> {
                 val shouldClearComposer = current.sending
                 current.copy(

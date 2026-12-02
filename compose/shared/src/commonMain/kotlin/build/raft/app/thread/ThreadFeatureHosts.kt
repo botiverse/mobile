@@ -560,6 +560,7 @@ internal fun rememberThreadProvidedValues(
     memberAppBotResolver: RaftMemberAppBotResolver,
     timeContextProvider: RaftTimeContextProvider,
     plainCandidateCensusSession: RaftMarkdownPlainCandidateSession?,
+    messageMutationHost: ThreadMessageMutationHost? = null,
 ): Array<ProvidedValue<*>> {
     val threadProvidedValues = raftMarkdownProvidedValuesWith(
         arrayOf(
@@ -597,6 +598,7 @@ internal fun rememberThreadProvidedValues(
             LocalThreadWorkerV1Enabled provides workerV1Enabled,
             LocalThreadWorkerConversation provides workerConversation,
             LocalThreadAssistantOtter provides assistantOtter,
+            LocalThreadMessageMutationHost provides messageMutationHost,
             // The assistant DM's receipt and WeChat notice cards. Read from values this lambda
             // already captures (see the JVM-limit note below).
             LocalThreadAssistantDmCards provides

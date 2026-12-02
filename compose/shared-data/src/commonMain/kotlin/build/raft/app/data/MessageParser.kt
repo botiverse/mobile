@@ -143,6 +143,12 @@ private data class MessagesWireMessage(
     val delegatedBy: WireDelegatedBy? = null,
     /** RFC 077 PR 2b: set when the owner retracted the message; `content` is then the placeholder. */
     val deletedAt: String? = null,
+    /** Message edit & delete (slock #17863): `author` / `owner`; see [build.raft.app.model.Message.deletedBy]. */
+    val deletedBy: String? = null,
+    val editedAt: String? = null,
+    /** Bigint text or a number; read by [parseMessageBodyRevision]. */
+    val bodyRevision: JsonElement? = null,
+    val mutableUntil: String? = null,
     /** System-message subtype (`worker.ended`, etc.); null for chat or untyped system notices. */
     val systemSubtype: String? = null,
     /** Resolved mention facts (`ResolvedMentionFact[]`). */
@@ -657,6 +663,10 @@ private fun MessagesWireMessage.toDomain(
         externalAuthor = resolvedExternalAuthor,
         delegatedBy = delegatedBy.toMessageDelegatedBy(authorKind),
         deletedAt = deletedAt?.takeIf { it.isNotBlank() },
+        deletedBy = deletedBy?.trim()?.takeIf { it.isNotEmpty() },
+        editedAt = editedAt?.takeIf { it.isNotBlank() },
+        bodyRevision = parseMessageBodyRevision(bodyRevision),
+        mutableUntil = mutableUntil?.takeIf { it.isNotBlank() },
         systemSubtype = systemSubtype?.trim()?.takeIf { it.isNotEmpty() },
         mentions = mentions.toMessageMentions(),
         externalMentionSpans = decodeExternalMentionSpans(externalMentionSpans, authorKind),

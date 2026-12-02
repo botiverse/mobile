@@ -777,6 +777,10 @@ internal fun ThreadComposerRoute(
                 )
             }
         }
+        // Editing a sent message (design b): the editing bar, or why an ended edit's text is here.
+        LocalThreadMessageMutationHost.current?.let { host ->
+            ThreadMessageEditAccessory(host, Modifier.padding(bottom = 6.dp))
+        }
         // Web MessageInput's drop zone: files dragged over the composer light it up; a drop attaches
         // them as the attach button does.
         ThreadComposerFileDropZone(

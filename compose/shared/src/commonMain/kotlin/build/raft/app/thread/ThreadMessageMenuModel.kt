@@ -277,6 +277,9 @@ internal fun threadMessageSupportsContextView(
         message.externalAuthor == null &&
         message.authorId.isNotBlank()
 
+internal const val THREAD_MESSAGE_MENU_EDIT_TAG = "thread-message-menu-edit"
+internal const val THREAD_MESSAGE_MENU_DELETE_MESSAGE_TAG = "thread-message-menu-delete-message"
+
 internal data class ThreadMessageMenuAction(
     val label: StringDesc,
     val icon: RaftLucideIconName,
@@ -727,6 +730,10 @@ internal fun threadMessageMenuActions(
     onViewContext: () -> Unit = {},
     onRetryViewContext: () -> Unit = {},
     followTarget: ThreadMessageMenuFollowTarget? = null,
+    /** Edit a sent message (`message_edit_delete_v0`, design a); null hides it (flag off, not allowed). */
+    onEditMessage: (() -> Unit)? = null,
+    /** Delete a sent message, for everyone or just for me (design c); null hides it. */
+    onDeleteMessage: (() -> Unit)? = null,
 ): List<ThreadMessageMenuAction> =
     // Add Reaction is not a row: it ends the reaction header ([ThreadMessageMenuChrome]).
     // web MessageItem's sections (menu order v4, botiverse/slock #16225, cindyz 2026-11-22):
@@ -921,6 +928,29 @@ internal fun threadMessageMenuActions(
                     )
                 )
             }
+        }
+        // 7. A sent message's Edit / Delete (flag `message_edit_delete_v0`): their own group at the end.
+        if (onEditMessage != null) {
+            add(
+                ThreadMessageMenuAction(
+                    label = Res.string.message_action_edit.desc(),
+                    icon = RaftLucideIconName.Pencil,
+                    group = "mutate",
+                    testTag = THREAD_MESSAGE_MENU_EDIT_TAG,
+                    onClick = onEditMessage,
+                )
+            )
+        }
+        if (onDeleteMessage != null) {
+            add(
+                ThreadMessageMenuAction(
+                    label = Res.string.common_delete.desc(),
+                    icon = RaftLucideIconName.Trash2,
+                    group = "mutate",
+                    testTag = THREAD_MESSAGE_MENU_DELETE_MESSAGE_TAG,
+                    onClick = onDeleteMessage,
+                )
+            )
         }
         if (showDeleteAction) {
             add(

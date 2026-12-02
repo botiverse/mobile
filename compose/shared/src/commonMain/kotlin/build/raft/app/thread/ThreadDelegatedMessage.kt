@@ -131,9 +131,16 @@ private fun threadDelegatedLabelStyle(): TextStyle =
 internal fun ThreadMessageRetractedBody(
     textStyle: TextStyle,
     modifier: Modifier = Modifier,
+    /** `message_edit_delete_v0`: deleted by its sender, "[name] deleted a message"; null: the RFC 077 line. */
+    deletedByAuthorName: String? = null,
 ) {
     Text(
-        text = stringResource(Res.string.message_delegated_retracted),
+        text =
+            if (deletedByAuthorName != null) {
+                stringResource(Res.string.message_deleted_by_author, deletedByAuthorName)
+            } else {
+                stringResource(Res.string.message_delegated_retracted)
+            },
         style = textStyle,
         color = RaftColor.ForegroundHint,
         modifier = modifier,

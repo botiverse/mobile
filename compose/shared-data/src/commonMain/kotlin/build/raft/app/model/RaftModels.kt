@@ -901,6 +901,21 @@ data class Message(
      * keeps the row and replaces `content` with a fixed placeholder (wire `deletedAt`).
      */
     val deletedAt: String? = null,
+    /**
+     * Message edit & delete (slock #17863, `message_edit_delete_v0`): who deleted it, `author` (the
+     * sender, within the window) or `owner` (RFC 077); null on rows that predate the field.
+     */
+    val deletedBy: String? = null,
+    /** When the author last edited the text (wire `editedAt`, ISO); null when never edited. */
+    val editedAt: String? = null,
+    /**
+     * The body version (wire `bodyRevision`), 1 for the text as sent; null when the server didn't say,
+     * which is the usual case: lists don't carry it, only a mutation's `message:updated` echo does.
+     * Used only to keep a late older frame from winning; an edit reads it from `GET .../edit`.
+     */
+    val bodyRevision: Long? = null,
+    /** The end of the author's edit / delete window by the server's clock (wire `mutableUntil`, ISO). */
+    val mutableUntil: String? = null,
     val randomId: String? = null,
     /** Canonical numeric creation time used for ordering; never derived from localized display text. */
     @Transient val createdAtEpochMillis: Long? = null,

@@ -156,6 +156,7 @@ class RaftCloseButtonRulesTest {
                 "app/thread/ThreadForwarding.kt" to Allowed(1, "a picked destination's remove, $Remove"),
                 "app/thread/ThreadMembersPage.kt" to Allowed(1, TextButton),
                 "app/thread/ThreadMessageMenuModel.kt" to Allowed(1, "Cancel, $MenuRow"),
+                "app/thread/ThreadMessageMutationViews.kt" to Allowed(2, "an inline edit's cancel in the message, and the composer notice's dismiss, $Dismiss"),
                 "app/thread/ThreadPageHeader.kt" to Allowed(1, "Close as a row of ⋯ in a head too narrow for it, $MenuRow"),
                 "app/thread/ThreadQuoteChip.kt" to Allowed(1, "a quote chip's remove, $Remove"),
                 "app/thread/ThreadSettingsDrawer.kt" to Allowed(1, TextButton),
