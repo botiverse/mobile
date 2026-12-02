@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -1172,7 +1173,8 @@ internal fun ActivityConversationListRow(
     var pointerHovering by remember(item.key) { mutableStateOf(false) }
     // raft-ui `InboxItemStatus` queries the row (`@container/inbox-item-row`, its content box): under
     // [ActivityTaskStatusWordMinRowWidth] the waiting-on-you chip keeps only its pixel. Starts false
-    // so a row at an ordinary phone width or wider never recomposes for it.
+    // so a row at an ordinary phone width or wider never recomposes for it. The excerpt's line also
+    // folds the word where it would crowd the message ([activityStatusWordsNeed]).
     var narrowRow by remember { mutableStateOf(false) }
     val doneButton =
         activityRowDoneButton(
@@ -1367,16 +1369,34 @@ internal fun ActivityConversationListRow(
                         }
                     val senderStyle = SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.foreground)
                     val channelStyle = if (layout.twoLinePreview) SpanStyle(color = colors.foregroundHint) else null
+                    val previewText = model.preview?.toAnnotatedString() ?: AnnotatedString(fallback)
                     val bodyText =
                         model.objectLine?.let { line -> activityObjectBodyText(line, senderStyle) }
                             ?: activityConversationBodyText(
                                 channelLabel = visibleThreadChannelText,
                                 channelStyle = channelStyle,
                                 sender = senderText,
-                                preview = model.preview?.toAnnotatedString() ?: AnnotatedString(fallback),
+                                preview = previewText,
                                 senderStyle = senderStyle,
                                 senderAvatar = senderAvatar != null,
                             )
+                    // raft-ui InboxItemStatus (0.109.5) / web TaskWaitingStatus (slock #17783): where the
+                    // status's word would leave the message less than its place and sender with 4em more
+                    // (and 10rem), the marks show the status's pixel instead.
+                    val statusWordShown =
+                        model.taskStatusMark != null &&
+                            if (model.taskWaiting != null) !narrowRow else !layout.twoLinePreview
+                    val prefixLength =
+                        if (model.objectLine == null) (bodyText.length - previewText.length).coerceAtLeast(0) else 0
+                    val statusPixelMarks: @Composable () -> Unit = {
+                        ActivityConversationMarks(
+                            model = model,
+                            marksHeight = bodyLine,
+                            taskStatusPixelOnly = true,
+                            taskWaitingPixelOnly = true,
+                            timeContext = timeContext,
+                        )
+                    }
                     ActivityExcerptBesideMarks(
                         text = bodyText,
                         accessibilityText =
@@ -1391,6 +1411,9 @@ internal fun ActivityConversationListRow(
                         lineHeight = bodyLine,
                         maxLines = layout.previewLines,
                         reserveLines = layout.reservePreviewLines,
+                        prefixLength = prefixLength,
+                        restExtraWidth = doneRoom,
+                        marksWithStatusPixel = statusPixelMarks.takeIf { statusWordShown },
                         marks = {
                             ActivityConversationMarks(
                                 model = model,
@@ -1753,8 +1776,9 @@ internal inline fun formatTaskWaitingDetail(
  * Waiting-on-you indicator on an Activity task row (web `TaskWaitingStatus.tsx`, slock #16759):
  * keeps the task's status color/dot and replaces the badge text with "Waiting on you", with a
  * tooltip explaining status, who/when, and optional assignment reason. On phones too it keeps the
- * words (web at 390px), though an ordinary task row there shows only the pixel: only a row narrower
- * than [ActivityTaskStatusWordMinRowWidth] ([pixelOnly]) collapses it to the 10dp pixel.
+ * words where the line has room, though an ordinary task row there shows only the pixel: a row narrower than
+ * [ActivityTaskStatusWordMinRowWidth], or a line where the words would leave the message too little
+ * room ([activityStatusWordsNeed]), collapses it to the 10dp pixel ([pixelOnly]).
  */
 @Composable
 private fun ActivityTaskWaitingStatus(
@@ -1935,6 +1959,16 @@ internal fun ActivityExcerptBesideMarks(
     reserveLines: Boolean = true,
     /** Optional test hook reporting the laid-out line split `(line1Text, restText)` after each measure. */
     onLineSplit: ((firstLine: String, rest: String?) -> Unit)? = null,
+    /**
+     * The [marks] with their task status as only its pixel; null when [marks] shows no status word.
+     * Laid out instead of [marks] while the word would leave the message too little room
+     * ([activityStatusWordsNeed], raft-ui 0.109.5 `inbox-item-status-room`).
+     */
+    marksWithStatusPixel: (@Composable () -> Unit)? = null,
+    /** How many characters of [text] come before the message: its place and its sender. */
+    prefixLength: Int = 0,
+    /** Room the line gets back at rest: a revealed Done button's, which raft-ui doesn't count. */
+    restExtraWidth: Dp = 0.dp,
     marks: @Composable () -> Unit,
 ) {
     // Resolve ink and CJK line-box metrics ONCE on the full excerpt so line 1 and line 2+ never
@@ -1957,8 +1991,40 @@ internal fun ActivityExcerptBesideMarks(
                 lineHeight.roundToPx(),
                 if (resolvedStyle.lineHeight.isSp) resolvedStyle.lineHeight.roundToPx() else 0,
             )
-        val marksPlaceables = subcompose("marks", marks).map { it.measure(Constraints()) }
-        val marksWidth = marksPlaceables.sumOf { it.width }
+        var marksPlaceables: List<Placeable>? = null
+        if (marksWithStatusPixel != null) {
+            // The words' marks are measured in a copy no one reads (never placed, no semantics); the
+            // marks drawn are the words' or the pixel's, composed below.
+            val wordMarksWidth =
+                subcompose("marks-measure") { Box(Modifier.clearAndSetSemantics {}) { marks() } }
+                    .sumOf { it.measure(Constraints()).width }
+            val prefix = text.subSequence(0, prefixLength.coerceIn(0, text.length))
+            val prefixWidth =
+                if (prefix.isEmpty()) {
+                    0
+                } else {
+                    measurer.measure(
+                        text = prefix,
+                        style = resolvedStyle,
+                        softWrap = false,
+                        maxLines = 1,
+                        placeholders = prefix.inlinePlaceholderSpans(inlineContent).map { it.range },
+                    ).size.width
+                }
+            val need =
+                activityStatusWordsNeed(
+                    lineGap = gap,
+                    marksWidth = wordMarksWidth,
+                    prefixWidth = prefixWidth,
+                    messageFontSize = if (resolvedStyle.fontSize.isSp) resolvedStyle.fontSize.toPx() else 0f,
+                    minRoom = ActivityStatusMessageMinRoom.roundToPx(),
+                )
+            if (width + restExtraWidth.roundToPx() < need) {
+                marksPlaceables = subcompose("marks-pixel", marksWithStatusPixel).map { it.measure(Constraints()) }
+            }
+        }
+        val shownMarks = marksPlaceables ?: subcompose("marks", marks).map { it.measure(Constraints()) }
+        val marksWidth = shownMarks.sumOf { it.width }
         val plan =
             planActivityExcerptLayout(
                 measurer = measurer,
@@ -2028,13 +2094,28 @@ internal fun ActivityExcerptBesideMarks(
                 placeable.place(x, y)
             }
             var xFromEnd = width
-            marksPlaceables.forEach { marksPlaceable ->
+            shownMarks.forEach { marksPlaceable ->
                 xFromEnd -= marksPlaceable.width
                 marksPlaceable.placeRelative(xFromEnd, (slotHeight - marksPlaceable.height) / 2)
             }
         }
     }
 }
+
+/** raft-ui `inbox-item-status-room` `messageRoom.minRem`: 10rem, so a message with no place or sender keeps a few words. */
+internal val ActivityStatusMessageMinRoom: Dp = 160.dp
+
+/** raft-ui `messageRoom.afterSenderEm`: the first letters of what was said, and the line's ellipsis. */
+internal const val ActivityStatusMessageAfterSenderEm = 4f
+
+/**
+ * The width a line needs to show its task status's word (raft-ui 0.109.5 `statusWordsNeed`, slock
+ * #17783 for the waiting-on-you status): the gap, the marks with the word in them, and the message's
+ * room, the larger of its place and sender with 4em more, and 10rem. A narrower line shows the pixel.
+ * It depends only on the line's content, never on what the status shows, so it can't flap.
+ */
+internal fun activityStatusWordsNeed(lineGap: Int, marksWidth: Int, prefixWidth: Int, messageFontSize: Float, minRoom: Int): Int =
+    lineGap + marksWidth + maxOf(minRoom, prefixWidth + (ActivityStatusMessageAfterSenderEm * messageFontSize).roundToInt())
 
 private data class ActivityExcerptInlineSpan(
     val alternateText: String,

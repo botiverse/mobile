@@ -40,11 +40,13 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * `task_waiting_on_you_v0` Activity task rows on a phone (web `TaskWaitingStatus` at 390px): a task
- * waiting on the reader keeps the "Waiting on you" chip in its status colour while an ordinary task
- * row beside it shows only the status pixel; on a 320dp phone (the row's content box under 320dp,
- * web `@max-[320px]/inbox-item-row`) the waiting chip collapses to its pixel too. Verify / record
- * as [RaftRobolectricScreenshot].
+ * `task_waiting_on_you_v0` Activity task rows in the compact layout (web `TaskWaitingStatus`): where
+ * the line has room (480dp), a task waiting on the reader keeps the "Waiting on you" chip in its
+ * status colour while an ordinary task row beside it shows only the status pixel. On a 390dp phone
+ * the chip's word would leave the message less than its place and sender with 4em more (raft-ui
+ * 0.109.5 `InboxItemStatus`, slock #17783), and on a 320dp phone the row's content box is under
+ * 320dp (web `@max-[320px]/inbox-item-row`): the waiting chip is its pixel. Verify / record as
+ * [RaftRobolectricScreenshot].
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -58,6 +60,10 @@ class ActivityTaskWaitingRowsScreenshotTest {
 
     @Test
     fun waitingRowsPhoneDark() = capture("screens.activity.task-waiting-rows.dark", RaftAppAppearance.Dark)
+
+    @Test
+    @Config(qualifiers = "w480dp-h360dp-xxhdpi")
+    fun waitingRowsRoomyLight() = capture("screens.activity.task-waiting-rows.w480", RaftAppAppearance.Light)
 
     @Test
     @Config(qualifiers = "w320dp-h360dp-xxhdpi")
