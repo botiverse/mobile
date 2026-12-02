@@ -72,6 +72,8 @@ object RaftProductEvents {
         RaftRealtimeSessionHealth.onSignedIn(normalized, userId)
         RaftClientTraceEvents.onSignedIn(userId)
         RaftPushDeliveryTrace.onSignedIn(accountId = userId, serverId = normalized)
+        // After the trace account: background kills an earlier process left are queued under it.
+        if (!userId.isNullOrBlank()) RaftBackgroundKillTelemetry.onSignedIn(normalized)
         // After the trace account: a web step-up an earlier launch was killed in is queued under it.
         RaftAppWebStepUp.onSignedIn()
         RaftInstallSourceReport.onSignedIn(userId)

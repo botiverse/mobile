@@ -1,6 +1,8 @@
 package build.raft.app.members
 
-import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
+import build.raft.app.components.enabled
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
+import build.raft.app.components.silent
 import build.raft.app.resources.*
 import build.raft.app.thread.RaftTimelineItem
 import build.raft.app.thread.icon
@@ -170,6 +172,7 @@ internal fun MembersAgentWorkerTimelineDetail(
     horizontalInset: Dp,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onSilentRefresh: () -> Unit = {},
     onWorkersIntent: (AgentWorkersIntent) -> Unit,
     onOpenMessage: (messageId: String) -> Unit,
     modifier: Modifier = Modifier,
@@ -288,11 +291,14 @@ internal fun MembersAgentWorkerTimelineDetail(
         val pullRefreshEnabled =
             timelineState.status != AgentWorkerTimelineLoadStatus.Loading &&
                 timelineState.status != AgentWorkerTimelineLoadStatus.Idle
+        val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = pullRefreshEnabled)
         RaftStorePullToRefreshBox(
             refreshing = timelineState.refreshing,
             onRefresh = onRefresh,
             modifier = Modifier.fillMaxWidth().weight(1f),
-            enabled = pullRefreshEnabled && rememberRaftRealtimePagePullToRefreshEnabled(),
+            enabled = pullMode.enabled,
+            silent = pullMode.silent,
+            onSilentRefresh = onSilentRefresh,
         ) {
             when (timelineState.status) {
                 AgentWorkerTimelineLoadStatus.Unavailable -> {

@@ -998,6 +998,8 @@
     <string name="thread_members_no_matches">Ningún miembro coincide con “%1$s”</string>
     <string name="thread_members_remove_name">Quitar %1$s</string>
     <string name="thread_members_external">Participantes de Slack</string>
+    <string name="thread_members_external_feishu">Participantes de Feishu</string>
+    <string name="thread_members_external_neutral">Participantes externos</string>
     <string name="thread_add_member_name_placeholder">Nombre</string>
     <string name="thread_add_member_try_different_search">Prueba con otra búsqueda.</string>
     <string name="thread_add_member_no_permission">No tienes permiso para agregar miembros.</string>
@@ -1087,6 +1089,8 @@
     <string name="channel_settings_members_agents_one">%1$d agente</string>
     <string name="channel_settings_members_agents_other">%1$d agentes</string>
     <string name="channel_settings_members_slack">%1$d de Slack</string>
+    <string name="channel_settings_members_feishu">%1$d de Feishu</string>
+    <string name="channel_settings_members_external">%1$d externos</string>
     <string name="channel_settings_make_public">Hacer público</string>
     <string name="channel_settings_make_public_title">Hacer público el canal</string>
     <string name="channel_settings_make_public_confirm">Todos los miembros del servidor volverán a tener acceso de lectura a “%1$s”. Las personas y los agentes que ya se unieron siguen siendo miembros.</string>
@@ -1458,6 +1462,18 @@
     <string name="thread_forward_messages_selected">%1$d mensajes seleccionados</string>
     <string name="thread_forward_destinations_selected">%1$d destinos seleccionados</string>
     <string name="thread_forward_remove_destination">Quitar %1$s</string>
+    <string name="thread_forward_target_hint_direct_message">Chat privado</string>
+    <string name="thread_forward_target_hint_lounge">Visible para todos</string>
+    <string name="thread_forward_kind_filter">Destinos</string>
+    <string name="thread_forward_kind_filter_value">Destinos: %1$s</string>
+    <string name="thread_forward_kind_filter_two">%1$s, %2$s</string>
+    <string name="thread_forward_kind_private">Chats privados</string>
+    <string name="thread_forward_kind_channel">Canales</string>
+    <string name="thread_forward_kind_lounge">Salones</string>
+    <string name="thread_forward_kind_filter_empty">Ningún destino coincide con el filtro</string>
+    <string name="thread_forward_kind_filter_clear">Quitar filtro</string>
+    <string name="thread_forward_target_direct_message_named">%1$s (chat privado)</string>
+    <string name="thread_forward_send_to">Enviar a %1$s</string>
     <string name="thread_forward_add_note">Agregar nota</string>
     <string name="thread_forward_search_results">Buscar resultados</string>
     <string name="thread_forward_targets_unavailable">DESTINOS NO DISPONIBLES</string>
@@ -2144,6 +2160,7 @@
     <string name="member_label_activity_only">Solo actividad</string>
     <string name="member_label_active">Activa</string>
     <string name="channel_bridge_provider_slack">Slack</string>
+    <string name="channel_bridge_provider_feishu">Feishu</string>
     <string name="member_label_muted">Silenciado</string>
     <string name="member_label_app">App</string>
     <string name="member_label_app_with_app">App · %1$s</string>
@@ -2527,6 +2544,9 @@
     <string name="tasks_source_list_open_no_number">Abrir tarea: %1$s</string>
     <string name="tasks_source_list_reply_count_one">1 mensaje en esta tarea</string>
     <string name="tasks_source_list_reply_count_many">%1$d mensajes en esta tarea</string>
+    <string name="tasks_source_list_reply_count_unread_one">1 mensaje en esta tarea, con novedades que sigues</string>
+    <string name="tasks_source_list_reply_count_unread_many">%1$d mensajes en esta tarea, con novedades que sigues</string>
+    <string name="tasks_reply_unread_only">Mensajes nuevos en esta tarea que sigues</string>
     <string name="tasks_source_list_done_fold">%1$d completadas</string>
     <string name="task_conversation_follow">Seguir tarea</string>
     <string name="task_conversation_unfollow">Dejar de seguir tarea</string>
@@ -2983,6 +3003,7 @@
     <string name="home_action_mark_as_read">Marcar como leído</string>
     <string name="home_action_mark_as_unread">Marcar como no leído</string>
     <string name="home_sidebar_marked_unread">Marcado como no leído</string>
+    <string name="home_sidebar_new_messages">Mensajes nuevos</string>
     <string name="home_action_mark_unread_nothing">Aquí no hay mensajes nuevos de otros para marcar como no leídos.</string>
     <string name="home_action_mark_all_as_read">Marcar todo como leído</string>
     <string name="home_action_mute">Silenciar</string>

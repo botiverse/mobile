@@ -203,6 +203,39 @@ class SharedTasksCompactListUiTest {
         )
     }
 
+    @Test
+    fun followedTaskWithNewRepliesShowsTheUnreadPixelByItsReplyCount() = runRobolectricComposeUiTest {
+        // slock #17919: a board page row of a followed conversation carries conversationUnreadCount.
+        val rows =
+            sampleAllTasks().take(3).map { task ->
+                when (task.taskNumber) {
+                    101 -> task.copy(conversationUnreadCount = 2, conversationUnreadReported = true)
+                    103 -> task.copy(conversationUnreadCount = 0, conversationUnreadReported = true)
+                    else -> task
+                }
+            }
+        setContent {
+            Host {
+                SharedTasksScreen(
+                    state = TasksUiState(loadState = ScreenLoadState.Content(TasksContent(emptyMap(), rows))),
+                    onIntent = {},
+                    timeContext = FixedTimeContext,
+                    query = SharedTasksQueryBinding(allScopeQueryState(rows)) {},
+                )
+            }
+        }
+        waitForIdle()
+
+        assertEquals(
+            1,
+            onAllNodesWithTag(SharedTasksCompactRowTags.RepliesUnread, useUnmergedTree = true).fetchSemanticsNodes().size,
+            "only the followed task with unread replies shows the pixel (read: 0, not followed: absent)",
+        )
+        onAllNodes(hasTestTag(SharedTasksCompactRowTags.Replies) and hasContentDescription("4 messages in this task, new ones you follow"), useUnmergedTree = true)
+            .fetchSemanticsNodes()
+            .let { assertEquals(1, it.size, "the reply count says there is something new") }
+    }
+
     @Composable
     private fun Host(content: @Composable () -> Unit) {
         val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject().apply { put("slockVisualZeroSafeArea", true) }) } }

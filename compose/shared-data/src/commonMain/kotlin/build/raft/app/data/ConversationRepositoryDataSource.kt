@@ -1586,11 +1586,18 @@ class RealConversationRepository private constructor(
         channelId: ChannelId,
         limit: Int,
         cursor: String?
+    ): DataResult<ChannelFilesSnapshot> = getChannelFiles(channelId, limit, cursor, DataRequestPriority.Visible)
+
+    override suspend fun getChannelFiles(
+        channelId: ChannelId,
+        limit: Int,
+        cursor: String?,
+        priority: DataRequestPriority
     ): DataResult<ChannelFilesSnapshot> {
         currentContext() ?: return authRequired()
         return executeConversation(
             emptyReason = EmptyReason.NoMessages,
-            block = { networkClient.channelFiles(DataRequestPriority.Visible, channelId, limit, cursor) },
+            block = { networkClient.channelFiles(priority, channelId, limit, cursor) },
             source = "channel_files",
             mapper = { bodyText -> parseSharedChannelFilesSnapshot(bodyText, channelId) },
             emptyWhen = { it.items.isEmpty() }

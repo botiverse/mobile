@@ -10,7 +10,7 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.RaftAppAvatarSticker
 import build.raft.app.RaftAvatarKind
 import build.raft.app.model.ExternalMessageAuthor
-import build.raft.app.model.providerLabel
+import build.raft.app.rememberExternalProviderLabel
 import build.raft.designsystem.components.RaftAvatarSize
 import build.raft.designsystem.components.RaftPreviewCardHeader
 import build.raft.designsystem.components.RaftPreviewCardTitle
@@ -43,7 +43,7 @@ internal fun RaftExternalIdentityPreviewCardContent(
     RaftPreviewCardHeader(leading = { ExternalIdentityAvatar(author, shownName) }) {
         RaftPreviewCardTitle(shownName)
         val kind = stringResource(author.actorKindLabel())
-        val provider = author.providerLabel()
+        val provider = rememberExternalProviderLabel(author.provider)
         RaftText(
             if (provider != null) stringResource(Res.string.message_external_identity_provider_and_kind, provider, kind) else kind,
             style = typography.footnote,

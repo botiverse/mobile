@@ -7,7 +7,13 @@ import build.raft.app.settings.HOME_SAVED_PAGE
 internal class ComposeHomeSavedPage : AuthenticatedProductPager(AuthenticatedProductRoute.HomeSaved) {
     override fun willInit() {
         super.willInit()
-        setAuthenticatedContent { HomeSecondaryRouterContent(HomeDestinationSaved, raftPageVisibleResumeTick) }
+        setAuthenticatedContent {
+            HomeSecondaryRouterContent(
+                destination = HomeDestinationSaved,
+                routeVisibleTick = raftPageVisibleResumeTick,
+                pageVisible = raftPageVisible,
+            )
+        }
     }
 }
 

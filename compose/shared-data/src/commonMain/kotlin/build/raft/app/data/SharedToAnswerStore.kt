@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.data.realtime.RaftRealtimeConnectionCauses
 import build.raft.app.model.ServerId
 import build.raft.app.model.ToAnswerChangeKind
 import build.raft.app.model.ToAnswerChanged
@@ -12,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -80,7 +82,15 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
     private val isServerActive: (String) -> Boolean = { true },
     private val nowEpochMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val logger: (String) -> Unit = {},
+    private val freshness: Flow<RaftFreshnessEvent> = RaftFreshnessSignal.events,
+    private val monotonicNowMillis: () -> Long = ::raftForegroundGateNowMillis,
+    private val liveConnectionToken: (serverId: String) -> Long? = RaftRealtimeConnectionCauses::liveConnectionToken,
 ) {
+    private data class FreshnessObserver(
+        val serverId: String?,
+        val visible: Boolean,
+    )
+
     private val lock = SynchronizedObject()
     private val _state = MutableStateFlow(SharedToAnswerState())
     val state: StateFlow<SharedToAnswerState> = _state.asStateFlow()
@@ -99,6 +109,157 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
     private var expiryJob: Job? = null
     private val lingerJobs = mutableMapOf<String, Job>()
 
+    private val freshnessObservers = mutableMapOf<Any, FreshnessObserver>()
+    private var freshnessObserveJob: Job? = null
+    private var freshnessCatchUpJob: Job? = null
+    private var freshnessObservedServerId: String? = null
+    private var freshnessInFlightToken: Any? = null
+    private val freshnessGate =
+        RaftFreshnessGate(
+            nowMillis = monotonicNowMillis,
+            trackOutcome = true,
+            liveConnectionToken = liveConnectionToken,
+        )
+
+    /**
+     * Registers a UI surface observing "To answer" for [serverId]. While at least one observer is
+     * registered, this store subscribes to [RaftFreshnessSignal] through an outcome-tracked
+     * [RaftFreshnessGate] and catches up silently at [DataRequestPriority.Background].
+     */
+    fun observeFreshness(token: Any, serverId: String?, visible: Boolean) {
+        val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+        synchronized(lock) {
+            freshnessObservers[token] = FreshnessObserver(serverId = cleanServerId, visible = visible)
+            val (effectiveServerId, effectiveVisible) = resolveFreshnessScopeLocked()
+            if (effectiveServerId != freshnessObservedServerId) {
+                freshnessObservedServerId = effectiveServerId
+                cancelFreshnessCatchUpLocked()
+                freshnessGate.reset()
+            }
+            if (freshnessObserveJob == null && freshnessObservers.isNotEmpty()) {
+                freshnessObserveJob =
+                    scope.launch {
+                        freshness.collect { event ->
+                            onFreshnessEvent(event)
+                        }
+                    }
+            }
+            if (effectiveVisible && effectiveServerId != null && isFlagEnabled(ServerId(effectiveServerId))) {
+                freshnessGate.onVisibilityChanged(visible = true, serverId = effectiveServerId)?.let {
+                    launchFreshnessCatchUpLocked(effectiveServerId)
+                }
+            }
+        }
+    }
+
+    /** Unregisters [token] from freshness observation; stops collecting when no observers remain. */
+    fun stopObservingFreshness(token: Any) {
+        synchronized(lock) {
+            freshnessObservers.remove(token)
+            if (freshnessObservers.isEmpty()) {
+                freshnessObserveJob?.cancel()
+                freshnessObserveJob = null
+                cancelFreshnessCatchUpLocked()
+                freshnessObservedServerId = null
+                freshnessGate.reset()
+            } else {
+                val (effectiveServerId, _) = resolveFreshnessScopeLocked()
+                if (effectiveServerId != freshnessObservedServerId) {
+                    freshnessObservedServerId = effectiveServerId
+                    cancelFreshnessCatchUpLocked()
+                    freshnessGate.reset()
+                }
+            }
+        }
+    }
+
+    private fun resolveFreshnessScopeLocked(): Pair<String?, Boolean> {
+        val visibleServerId =
+            freshnessObservers.values.firstOrNull { it.visible && it.serverId != null }?.serverId
+        if (visibleServerId != null) return visibleServerId to true
+        val anyServerId = freshnessObservers.values.firstOrNull { it.serverId != null }?.serverId
+        return anyServerId to false
+    }
+
+    private fun onFreshnessEvent(event: RaftFreshnessEvent) {
+        synchronized(lock) {
+            val (effectiveServerId, effectiveVisible) = resolveFreshnessScopeLocked()
+            if (effectiveServerId == null || !isFlagEnabled(ServerId(effectiveServerId))) {
+                return
+            }
+            if (freshnessGate.onEvent(event, effectiveServerId, visible = effectiveVisible) != null) {
+                launchFreshnessCatchUpLocked(effectiveServerId)
+            }
+        }
+    }
+
+    private fun launchFreshnessCatchUpLocked(serverId: String) {
+        val catchUpToken = Any()
+        freshnessCatchUpJob?.cancel()
+        freshnessInFlightToken = catchUpToken
+        freshnessCatchUpJob =
+            scope.launch {
+                var succeeded = false
+                var cancelled = false
+                try {
+                    succeeded =
+                        loadNowInternal(
+                            serverId = serverId,
+                            priority = DataRequestPriority.Background,
+                            silent = true,
+                            notifyFreshnessGate = false,
+                        )
+                } catch (cancellation: CancellationException) {
+                    cancelled = true
+                    throw cancellation
+                } finally {
+                    completeFreshnessCatchUp(
+                        token = catchUpToken,
+                        succeeded = succeeded,
+                        cancelled = cancelled,
+                    )
+                }
+            }
+    }
+
+    private fun completeFreshnessCatchUp(
+        token: Any,
+        succeeded: Boolean,
+        cancelled: Boolean,
+    ) {
+        synchronized(lock) {
+            if (freshnessInFlightToken !== token) return
+            freshnessInFlightToken = null
+            if (freshnessCatchUpJob?.isActive == false) {
+                freshnessCatchUpJob = null
+            }
+            if (freshnessObservers.isEmpty()) {
+                freshnessGate.reset()
+                return
+            }
+            val (effectiveServerId, effectiveVisible) = resolveFreshnessScopeLocked()
+            val canFollowUp =
+                !cancelled &&
+                    effectiveVisible &&
+                    effectiveServerId != null &&
+                    isFlagEnabled(ServerId(effectiveServerId))
+            val nextTrigger =
+                freshnessGate.onCatchUpCompleted(
+                    succeeded = if (cancelled) false else succeeded,
+                    visible = canFollowUp,
+                )
+            if (nextTrigger != null && effectiveServerId != null) {
+                launchFreshnessCatchUpLocked(effectiveServerId)
+            }
+        }
+    }
+
+    private fun cancelFreshnessCatchUpLocked() {
+        freshnessCatchUpJob?.cancel()
+        freshnessCatchUpJob = null
+        freshnessInFlightToken = null
+    }
+
     /** Launches a fetch of `GET /api/actions/to-answer` for [serverId] when `to_answer_list` is enabled. */
     fun load(serverId: String): Job? {
         val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return null
@@ -110,6 +271,12 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
             synchronized(lock) {
                 refetchJob?.cancel()
                 refetchJob = null
+                if (freshnessCatchUpJob != null && cleanServerId != freshnessObservedServerId) {
+                    freshnessInFlightToken = null
+                    freshnessGate.onCatchUpCompleted(succeeded = false, visible = false)
+                }
+                freshnessCatchUpJob?.cancel()
+                freshnessCatchUpJob = null
                 loadJob?.cancel()
                 scope.launch {
                     loadNow(cleanServerId)
@@ -125,16 +292,66 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
      * overtaken by a newer generation, or settling after the flag turned off is dropped cleanly.
      */
     suspend fun loadNow(serverId: String) {
-        val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return
+        loadNowInternal(
+            serverId = serverId,
+            priority = DataRequestPriority.Foreground,
+            silent = false,
+            notifyFreshnessGate = true,
+        )
+    }
+
+    /**
+     * Silent pull-to-refresh on Activity › To answer (#proj-mobile:#512): shares [freshnessGate]
+     * (10 s debounce counting realtime pushes and foreground catch-up) and runs at
+     * [DataRequestPriority.Background] with no spinner.
+     */
+    fun requestSilentPull(serverId: String?) {
+        val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        synchronized(lock) {
+            if (!isFlagEnabled(ServerId(cleanServerId))) return
+            if (freshnessGate.tryStartSilentPull(cleanServerId)) {
+                launchFreshnessCatchUpLocked(cleanServerId)
+            }
+        }
+    }
+
+    /**
+     * Shared silent catch-up entry (`DataRequestPriority.Background`, keeps shown rows): returns
+     * whether the server answered cleanly (`DataResult.Content` or `DataResult.Empty`).
+     */
+    suspend fun refreshForFreshness(serverId: String): Boolean =
+        loadNowInternal(
+            serverId = serverId,
+            priority = DataRequestPriority.Background,
+            silent = true,
+            notifyFreshnessGate = true,
+        )
+
+    private suspend fun loadNowInternal(
+        serverId: String,
+        priority: DataRequestPriority,
+        silent: Boolean,
+        notifyFreshnessGate: Boolean,
+    ): Boolean {
+        val cleanServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return false
         if (!isFlagEnabled(ServerId(cleanServerId))) {
             resetServer(cleanServerId)
-            return
+            return false
         }
+        var externalGateToken: Any? = null
         val request =
             synchronized(lock) {
                 val nextGeneration = ++generation
                 refetchJob?.cancel()
                 refetchJob = null
+                if (notifyFreshnessGate && freshnessObservers.isNotEmpty() && cleanServerId == freshnessObservedServerId) {
+                    val token = Any()
+                    freshnessInFlightToken = token
+                    if (!freshnessGate.isInFlight()) {
+                        freshnessGate.onExternalCatchUpStarted(cleanServerId)
+                    }
+                    externalGateToken = token
+                }
                 val current = _state.value
                 if (current.serverId != cleanServerId) {
                     cancelTimersLocked()
@@ -142,86 +359,100 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
                     _state.value =
                         SharedToAnswerState(
                             serverId = cleanServerId,
-                            status = ToAnswerStatus.Loading,
+                            status = if (silent) ToAnswerStatus.Idle else ToAnswerStatus.Loading,
                         )
-                } else if (current.status != ToAnswerStatus.Loaded) {
+                } else if (!silent && current.status != ToAnswerStatus.Loaded) {
                     _state.value = current.copy(status = ToAnswerStatus.Loading, errorCode = null)
                 }
                 nextGeneration
             }
-        val result =
-            try {
-                api.listToAnswer(ServerId(cleanServerId))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (throwable: Throwable) {
-                logger(
-                    "to_answer_load_failed serverId=$cleanServerId " +
-                        "error=${throwable::class.simpleName ?: "Throwable"}"
-                )
-                DataResult.Error(ScreenError(code = "network", retryable = true, traceId = null))
-            }
-        synchronized(lock) {
-            if (request != generation || _state.value.serverId != cleanServerId) return
-            if (!isFlagEnabled(ServerId(cleanServerId))) {
-                clearLocked()
-                return
-            }
-            when (result) {
-                is DataResult.Content -> {
-                    val data = result.data
-                    val currentEnded = _state.value.ended
-                    val stale = mutableSetOf<String>()
-                    val iter = endedAtGeneration.entries.iterator()
-                    while (iter.hasNext()) {
-                        val (id, at) = iter.next()
-                        if (request <= at) {
-                            stale.add(id)
-                        } else {
-                            iter.remove()
+        var succeeded = false
+        var cancelled = false
+        try {
+            val result =
+                try {
+                    api.listToAnswer(ServerId(cleanServerId), priority)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (throwable: Throwable) {
+                    logger(
+                        "to_answer_load_failed serverId=$cleanServerId " +
+                            "error=${throwable::class.simpleName ?: "Throwable"}"
+                    )
+                    DataResult.Error(ScreenError(code = "network", retryable = true, traceId = null))
+                }
+            synchronized(lock) {
+                if (request != generation || _state.value.serverId != cleanServerId) return false
+                if (!isFlagEnabled(ServerId(cleanServerId))) {
+                    clearLocked()
+                    return false
+                }
+                when (result) {
+                    is DataResult.Content -> {
+                        val data = result.data
+                        val currentEnded = _state.value.ended
+                        val stale = mutableSetOf<String>()
+                        val iter = endedAtGeneration.entries.iterator()
+                        while (iter.hasNext()) {
+                            val (id, at) = iter.next()
+                            if (request <= at) {
+                                stale.add(id)
+                            } else {
+                                iter.remove()
+                            }
                         }
-                    }
-                    val items = data.items.filter { row -> row.messageId !in stale || row.messageId in currentEnded }
-                    val dropped = data.items.size - items.size
-                    val endedListedCount = items.count { it.messageId in currentEnded }
-                    val liveCount = (data.count - dropped - endedListedCount).coerceAtLeast(0)
-                    _state.value =
-                        _state.value.copy(
-                            serverId = cleanServerId,
-                            items = items,
-                            count = liveCount,
-                            capped = data.capped,
-                            status = ToAnswerStatus.Loaded,
-                            errorCode = null,
-                        )
-                    scheduleExpiryLocked()
-                }
-                is DataResult.Error -> {
-                    val current = _state.value
-                    // Rows already shown stay on a failed re-read; a failed first read reports failure.
-                    if (current.status != ToAnswerStatus.Loaded) {
-                        _state.value = current.copy(status = ToAnswerStatus.Failed, errorCode = result.error.code)
-                    }
-                }
-                is DataResult.NoPermission -> {
-                    val current = _state.value
-                    if (current.status != ToAnswerStatus.Loaded) {
-                        _state.value = current.copy(status = ToAnswerStatus.Failed, errorCode = result.blocker.code)
-                    }
-                }
-                is DataResult.Empty -> {
-                    val current = _state.value
-                    if (current.status != ToAnswerStatus.Loaded) {
+                        val items = data.items.filter { row -> row.messageId !in stale || row.messageId in currentEnded }
+                        val dropped = data.items.size - items.size
+                        val endedListedCount = items.count { it.messageId in currentEnded }
+                        val liveCount = (data.count - dropped - endedListedCount).coerceAtLeast(0)
                         _state.value =
-                            current.copy(
-                                items = emptyList(),
-                                count = 0,
-                                capped = false,
+                            _state.value.copy(
+                                serverId = cleanServerId,
+                                items = items,
+                                count = liveCount,
+                                capped = data.capped,
                                 status = ToAnswerStatus.Loaded,
                                 errorCode = null,
                             )
+                        scheduleExpiryLocked()
+                        succeeded = true
+                    }
+                    is DataResult.Error -> {
+                        val current = _state.value
+                        // Rows already shown stay on a failed re-read; a failed first read reports failure.
+                        if (!silent && current.status != ToAnswerStatus.Loaded) {
+                            _state.value = current.copy(status = ToAnswerStatus.Failed, errorCode = result.error.code)
+                        }
+                    }
+                    is DataResult.NoPermission -> {
+                        val current = _state.value
+                        if (!silent && current.status != ToAnswerStatus.Loaded) {
+                            _state.value = current.copy(status = ToAnswerStatus.Failed, errorCode = result.blocker.code)
+                        }
+                    }
+                    is DataResult.Empty -> {
+                        val current = _state.value
+                        if (current.status != ToAnswerStatus.Loaded || silent) {
+                            _state.value =
+                                current.copy(
+                                    items = emptyList(),
+                                    count = 0,
+                                    capped = false,
+                                    status = ToAnswerStatus.Loaded,
+                                    errorCode = null,
+                                )
+                        }
+                        succeeded = true
                     }
                 }
+            }
+            return succeeded
+        } catch (cancellation: CancellationException) {
+            cancelled = true
+            throw cancellation
+        } finally {
+            externalGateToken?.let { token ->
+                completeFreshnessCatchUp(token = token, succeeded = succeeded, cancelled = cancelled)
             }
         }
     }
@@ -239,12 +470,21 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
             return
         }
         when (event.change) {
-            ToAnswerChangeKind.Opened -> requestRefetch(targetServerId)
+            ToAnswerChangeKind.Opened -> {
+                synchronized(lock) {
+                    val current = _state.value
+                    if (current.status != ToAnswerStatus.Idle && current.serverId == targetServerId) {
+                        freshnessGate.noteRealtimeSync()
+                    }
+                }
+                requestRefetch(targetServerId)
+            }
             ToAnswerChangeKind.Ended -> {
                 val endedState = event.state?.trim()?.takeIf { it.isNotEmpty() } ?: return
                 synchronized(lock) {
                     val current = _state.value
                     if (current.status == ToAnswerStatus.Idle || current.serverId != targetServerId) return
+                    freshnessGate.noteRealtimeSync()
                     endRowLocked(
                         messageId = event.messageId.value,
                         how =
@@ -288,7 +528,12 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
                                 isFlagEnabled(ServerId(cleanServerId))
                         }
                     if (shouldRun) {
-                        loadNow(cleanServerId)
+                        loadNowInternal(
+                            serverId = cleanServerId,
+                            priority = DataRequestPriority.Background,
+                            silent = true,
+                            notifyFreshnessGate = true,
+                        )
                     }
                 }
         }
@@ -296,7 +541,14 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
 
     /** After a realtime reconnect's `rooms:joined`: refetches if active and enabled for [serverId]. */
     fun onRealtimeReconnected(serverId: String?) {
-        requestRefetch(serverId)
+        val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val handledByFreshness =
+            synchronized(lock) {
+                freshnessObserveJob?.isActive == true &&
+                    freshnessObservedServerId == cleanServerId
+            }
+        if (handledByFreshness) return
+        requestRefetch(cleanServerId)
     }
 
     /**
@@ -339,6 +591,8 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
         generation += 1L
         loadJob?.cancel()
         loadJob = null
+        cancelFreshnessCatchUpLocked()
+        freshnessGate.reset()
         cancelTimersLocked()
         endedAtGeneration.clear()
         if (_state.value != SharedToAnswerState()) {

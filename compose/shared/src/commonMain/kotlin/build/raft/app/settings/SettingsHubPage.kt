@@ -155,8 +155,9 @@ internal fun SettingsAppShellHomeContent(
  * (botiverse/slock#17260): Apps lives on its own tab/rail destination (`/s/<slug>/apps`) and
  * per-member connected accounts & link previews live in Settings › App authorizations.
  * IM Bridges follows
- * Administration, as on the web (settingsNavigation.ts, Sidebar.tsx), only with [imBridges]: the
- * server's `slack_bridge_v0` flag (web `isSlackBridgeSurfaceEnabled`). Plan & Billing ([billing]) and
+ * Administration, as on the web (settingsNavigation.ts, Sidebar.tsx), only with [imBridges]: an IM
+ * provider on for the server (`slack_bridge_v0`, or `feishu_bridge_v0` for a non-Guest; web
+ * `useIMBridgesSurfaceGate`, [settingsImBridgesEnabled]). Plan & Billing ([billing]) and
  * Administration ([administration]) are rows only for who may open them, as on the web
  * (useSidebarViewState `canViewBillingSettings` / `canViewAdministrationSettings`, from
  * settingsNavigation.ts `canOpenSettingsTab`): [settingsHomeBillingVisible] and

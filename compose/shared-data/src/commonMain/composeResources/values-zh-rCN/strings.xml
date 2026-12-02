@@ -998,6 +998,8 @@
     <string name="thread_members_no_matches">没有符合「%1$s」的成员</string>
     <string name="thread_members_remove_name">移除 %1$s</string>
     <string name="thread_members_external">Slack 参与者</string>
+    <string name="thread_members_external_feishu">飞书参与者</string>
+    <string name="thread_members_external_neutral">外部参与者</string>
     <string name="thread_add_member_name_placeholder">名称</string>
     <string name="thread_add_member_try_different_search">请尝试其他搜索词。</string>
     <string name="thread_add_member_no_permission">你没有添加成员的权限。</string>
@@ -1087,6 +1089,8 @@
     <string name="channel_settings_members_agents_one">%1$d 个 Agent</string>
     <string name="channel_settings_members_agents_other">%1$d 个 Agent</string>
     <string name="channel_settings_members_slack">%1$d 位 Slack 成员</string>
+    <string name="channel_settings_members_feishu">%1$d 位飞书成员</string>
+    <string name="channel_settings_members_external">%1$d 位外部成员</string>
     <string name="channel_settings_make_public">设为公开</string>
     <string name="channel_settings_make_public_title">将频道设为公开</string>
     <string name="channel_settings_make_public_confirm">所有服务器成员将恢复对「%1$s」的读取权限。已加入的人类和 Agent 会保持加入状态。</string>
@@ -1458,6 +1462,18 @@
     <string name="thread_forward_messages_selected">已选择 %1$d 条消息</string>
     <string name="thread_forward_destinations_selected">已选择 %1$d 个目标</string>
     <string name="thread_forward_remove_destination">移除 %1$s</string>
+    <string name="thread_forward_target_hint_direct_message">私聊</string>
+    <string name="thread_forward_target_hint_lounge">全员可见</string>
+    <string name="thread_forward_kind_filter">去向</string>
+    <string name="thread_forward_kind_filter_value">去向：%1$s</string>
+    <string name="thread_forward_kind_filter_two">%1$s、%2$s</string>
+    <string name="thread_forward_kind_private">私聊</string>
+    <string name="thread_forward_kind_channel">频道</string>
+    <string name="thread_forward_kind_lounge">会客厅</string>
+    <string name="thread_forward_kind_filter_empty">没有符合筛选的去向</string>
+    <string name="thread_forward_kind_filter_clear">清除筛选</string>
+    <string name="thread_forward_target_direct_message_named">%1$s（私聊）</string>
+    <string name="thread_forward_send_to">发送至 %1$s</string>
     <string name="thread_forward_add_note">添加备注</string>
     <string name="thread_forward_search_results">搜索结果</string>
     <string name="thread_forward_targets_unavailable">目标不可用</string>
@@ -2145,6 +2161,7 @@
     <string name="member_label_activity_only">仅动态</string>
     <string name="member_label_active">活跃</string>
     <string name="channel_bridge_provider_slack">Slack</string>
+    <string name="channel_bridge_provider_feishu">飞书</string>
     <string name="member_label_muted">已静音</string>
     <string name="member_label_app">应用</string>
     <string name="member_label_app_with_app">应用 · %1$s</string>
@@ -2528,6 +2545,9 @@
     <string name="tasks_source_list_open_no_number">打开任务：%1$s</string>
     <string name="tasks_source_list_reply_count_one">任务里有 1 条讨论</string>
     <string name="tasks_source_list_reply_count_many">任务里有 %1$d 条讨论</string>
+    <string name="tasks_source_list_reply_count_unread_one">任务里有 1 条讨论，有你关注的新消息</string>
+    <string name="tasks_source_list_reply_count_unread_many">任务里有 %1$d 条讨论，有你关注的新消息</string>
+    <string name="tasks_reply_unread_only">你关注的任务里有新消息</string>
     <string name="tasks_source_list_done_fold">%1$d 个已完成</string>
     <string name="task_conversation_follow">关注任务</string>
     <string name="task_conversation_unfollow">取消关注任务</string>
@@ -2986,6 +3006,7 @@
     <string name="home_action_mark_as_read">标为已读</string>
     <string name="home_action_mark_as_unread">标为未读</string>
     <string name="home_sidebar_marked_unread">已标为未读</string>
+    <string name="home_sidebar_new_messages">有新消息</string>
     <string name="home_action_mark_unread_nothing">这里没有别人的新消息可以标为未读。</string>
     <string name="home_action_mark_all_as_read">全部已读</string>
     <string name="home_action_mute">静音</string>

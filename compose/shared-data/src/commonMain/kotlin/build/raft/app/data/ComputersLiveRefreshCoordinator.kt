@@ -118,6 +118,7 @@ import kotlin.time.TimeSource
         var toCancel: Job? = null
         val toStart =
             synchronized(lock) {
+                gateForLocked(normalizedServerId).noteRealtimeSync()
                 val eventAt = timeSource.markNow()
                 val existing = pendingRealtime[normalizedServerId]
                 val existingActive = existing?.isPendingOrActive() == true
@@ -297,6 +298,30 @@ import kotlin.time.TimeSource
                     launchFreshnessLoopLocked(normalizedServerId, followUp, boundary)
                 }
             }
+        toStart?.start()
+    }
+
+    /**
+     * Silent pull-to-refresh on Computers list or Computer detail (#proj-mobile:#512): shares the
+     * per-server outcome-tracked [RaftFreshnessGate] (10 s debounce counting realtime machine
+     * pushes and foreground/reconnect catch-up) and runs [refreshMachines] in the background.
+     */
+    @RaftCoreInternalApi fun requestSilentPull(serverId: String) {
+        val normalizedServerId = serverId.trim().takeIf { it.isNotBlank() } ?: return
+        if (!hasLoadedOrObservedServer(normalizedServerId)) return
+        val eventAt = timeSource.markNow()
+        var cancelledJitter: Job? = null
+        val toStart =
+            synchronized(lock) {
+                val gate = gateForLocked(normalizedServerId)
+                if (!gate.tryStartSilentPull(normalizedServerId)) {
+                    null
+                } else {
+                    cancelledJitter = pendingAfterDropReconnects.remove(normalizedServerId)?.job
+                    launchFreshnessLoopLocked(normalizedServerId, RaftFreshnessTrigger.Foreground, eventAt)
+                }
+            }
+        cancelledJitter?.cancel()
         toStart?.start()
     }
 

@@ -141,7 +141,8 @@ private object SharedHomeIdentityPersistSpec :
         // Unread-bearing like the row counts: the identity cache never restores a thread mark or a
         // switcher badge. Their last-known copies live in the row hints ([HomeRowHintsSnapshot]).
         followedThreadUnread = emptyMap(),
-        markedUnreadIds = emptySet()
+        markedUnreadIds = emptySet(),
+        newMessageIds = emptySet()
     )
 
 private fun HomeChannelRow.pruneForHomeIdentityPersist(): HomeChannelRow =

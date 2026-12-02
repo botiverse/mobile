@@ -104,6 +104,8 @@
     <string name="push_body_mcp_agent_account_removed">%1$s 在 %4$s 移除了 %2$s 的 %3$s 帳號。%5$s 會改用共用帳號（如果有）。</string>
     <string name="push_title_mcp_account_request_declined">%1$s 沒有把 %2$s 帳號給 %3$s 用</string>
     <string name="push_body_mcp_account_request_declined">%1$s 在 %2$s 請求過，暫時不會再問。</string>
+    <string name="push_title_app_removed_by_maker">%1$s 已被 App 的開發者移除</string>
+    <string name="push_body_app_removed_by_maker">它已無法再存取此伺服器：它的登入、Agent 登入和 Bot 都已失效。</string>
     <string name="notification_unread_general_channel_name">未讀訊息</string>
     <string name="notification_unread_general_channel_description">Raft 的一般未讀訊息通知。</string>
     <string name="notification_unread_channel_channel_name">頻道未讀訊息</string>

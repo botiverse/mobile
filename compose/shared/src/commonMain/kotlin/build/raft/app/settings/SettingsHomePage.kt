@@ -1,5 +1,7 @@
 package build.raft.app.settings
 
+import build.raft.app.thread.ThreadTaskHaptics
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import androidx.compose.runtime.MutableState
 import build.raft.app.data.SharedAuthDataSource
 import build.raft.app.data.pushDeliveryCategoryKindHint
@@ -1734,6 +1736,7 @@ private fun RaftAppShellReadyContent(
                 selectedConversationSeen = { raftHostShowsContent(storeScope.shellInstanceId) },
                 refreshHomeForFreshness = homeStore::refreshVisibleForegroundForFreshness,
                 refreshActivityForFreshness = homeActivityStore::refreshForFreshness,
+                refreshActivityForSilentPull = homeActivityStore::refreshSilentForFreshness,
                 refreshHiddenServerActivityUnread = homeStore::requestHiddenServerActivityUnreadRefreshIfMultiServer,
             )
         }
@@ -1830,12 +1833,10 @@ private fun RaftAppShellReadyContent(
             raftScopedAgentStatusResolver(appShellServerMembersStore, readyServerId)
         }
     val appShellEnvironment = sharedStores.apiEnvironmentStore.current()
+    // Mobile places read the server flags live (their own gates); the setup gate itself has no flag.
     val serverSetupFlagRevision by sharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
     val serverSetupGateServerId = readyServerId?.takeIf(String::isNotBlank) ?: homePreviewServerId
-    val serverSetupGateOn =
-        remember(serverSetupFlagRevision, serverSetupGateServerId) {
-            serverSetupGateEnabled(sharedStores.serverFeatureFlags, serverSetupGateServerId.orEmpty())
-        }
+    val serverSetupGateOn = serverSetupGateEnabled(serverSetupGateServerId.orEmpty())
     val mobilePlacesShell =
         rememberAppShellMobilePlacesShellState(
             sharedStores = sharedStores,
@@ -6955,6 +6956,11 @@ private fun RaftAppShellReadyContent(
                                 )
                             }
                         }
+                        // A task checked Done ticks as its strike-through starts; a refused write buzzes (#proj-mobile #467).
+                        val tasksHaptics = rememberRaftHaptics()
+                        LaunchedEffect(tasksViewModel) {
+                            tasksViewModel.uiEvents.collect { event -> ThreadTaskHaptics.onEvent(event, tasksHaptics) }
+                        }
                         /**
                          * [animated] false: the conversation takes the pending task page's place (its
                          * first send); the page goes once it is covered, or at once where it opened in place.
@@ -7548,6 +7554,7 @@ private fun RaftAppShellReadyContent(
                                 onNotificationDismiss = { id ->
                                     homeShellStore.dispatch(SharedHomeShellIntent.DismissNotification(id))
                                 },
+                                onSilentRefresh = homeShellStore::requestSilentPull,
                                 onAppUpdateOpen = {
                                     triggerAppShellUpdateOpenOrRestart(
                                         snapshot = build.raft.app.data.RaftAppUpdates.coordinator.state.value.snapshot,
@@ -7886,12 +7893,13 @@ private fun RaftAppShellReadyContent(
                     }
                     val settingsSession = (authGateState as? SharedAuthGateState.Ready)?.session
                     val settingsTabContent: @Composable (active: Boolean) -> Unit = { active ->
-                        // IM Bridges row: the server's slack_bridge_v0, live like the web
-                        // `useServerFeatureFlag` + `isSlackBridgeSurfaceEnabled` (off until resolved on).
+                        // IM Bridges row: slack_bridge_v0, or feishu_bridge_v0 for a member who is not a
+                        // Guest, live like the web `useIMBridgesSurfaceGate` (off until resolved on).
                         val settingsFeatureFlagRevision by sharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
+                        val imBridgesServerRole = settingsSession?.servers?.firstOrNull { it.id == readyServerId }?.role
                         val imBridgesEnabled =
-                            remember(readyServerId, settingsFeatureFlagRevision) {
-                                settingsImBridgesEnabled(sharedStores.serverFeatureFlags, readyServerId)
+                            remember(readyServerId, imBridgesServerRole, settingsFeatureFlagRevision) {
+                                settingsImBridgesEnabled(sharedStores.serverFeatureFlags, readyServerId, imBridgesServerRole)
                             }
                         // Labs row: the server's server_labs_ui_v0 (web `labsUiEnabled`).
                         val labsEnabled =
@@ -8207,6 +8215,7 @@ private fun RaftAppShellReadyContent(
                                 initialSearchFocusInput = false,
                                 searchFocusInputRequest = railInlineSearchFocusRequest,
                                 adaptivePane = shellScope.adaptivePane,
+                                pageVisible = listActive && pageVisible && !mobileAppTabOverlayVisible,
                                 searchQueryRequest = searchTabQueryRequest.takeIf { railInlineDestination == HomeDestinationSearch },
                                 onSearchQueryApplied = { searchTabQueryRequest = null },
                                 inlineListSelection =

@@ -81,6 +81,35 @@ import kotlin.random.Random
         }
     }
 
+    fun noteRealtimeSync(targetScope: SharedServerChannelMembersScope) {
+        if (!hasActiveObservers(targetScope)) return
+        synchronized(lock) {
+            gateForLocked(targetScope).noteRealtimeSync()
+        }
+    }
+
+    /**
+     * Silent pull-to-refresh on a channel's Members page (#proj-mobile:#512): shares the exact
+     * same outcome-tracked [RaftFreshnessGate] (10 s debounce) and [refreshChannelMembers]
+     * `Background` read as foreground / reconnect catch-up.
+     */
+    fun requestSilentPull(targetScope: SharedServerChannelMembersScope) {
+        if (!hasActiveObservers(targetScope)) return
+        var cancelledJitter: Job? = null
+        val toStart =
+            synchronized(lock) {
+                val gate = gateForLocked(targetScope)
+                if (!gate.tryStartSilentPull(targetScope.serverId)) {
+                    null
+                } else {
+                    cancelledJitter = pendingAfterDropReconnects.remove(targetScope)?.job
+                    launchFreshnessLoopLocked(targetScope, RaftFreshnessTrigger.Foreground)
+                }
+            }
+        cancelledJitter?.cancel()
+        toStart?.start()
+    }
+
     fun onScopeUnobserved(targetScope: SharedServerChannelMembersScope) {
         val jobsToCancel =
             synchronized(lock) {

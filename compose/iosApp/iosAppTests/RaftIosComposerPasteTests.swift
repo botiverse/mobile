@@ -21,8 +21,10 @@ final class RaftIosComposerPasteTests: XCTestCase {
     /// simulator's keyboard service dropped its connection during the first cases (`XPC
     /// connection invalidated`, `_UIRemoteKeyboards proxy` errors for about 27 s), a restarted
     /// session took longer than the 5 s it was given, and a ⌘V sent once after a fixed pause found
-    /// no target.
-    private static let patience: TimeInterval = 30
+    /// no target. A refocus (`refocusAfter`) can only take once the keyboard service is back, so a
+    /// step has to outlast such an outage (about 27 s there) plus one refocus period and a focus:
+    /// 30 s did not leave that room.
+    private static let patience: TimeInterval = 45
 
     /// How long the key probe window may go without a first responder before the probe is asked
     /// for the focus again (`raftComposerPasteProbeRefocus`), and the least time between two such
@@ -32,7 +34,9 @@ final class RaftIosComposerPasteTests: XCTestCase {
     /// `_UIRemoteKeyboards proxy` errors) and it never came back for the 30 s waited: Compose still
     /// had the field focused, so nothing asked for the focus again. A user taps the field again;
     /// the probe takes the focus off and gives it back. Longer than a normal focus takes on a slow
-    /// runner (the first focus of a run, keyboard included, under 2 s in the passing runs).
+    /// runner (the first focus of a run, keyboard included, under 2 s in the passing runs). A first
+    /// responder with no input session (its text unreadable) counts as no focus: the editor view
+    /// UIKit keeps while the keyboard connection is gone answers nothing.
     private static let refocusAfter: TimeInterval = 3
     private static let refocusEvery: TimeInterval = 4
 
@@ -356,6 +360,7 @@ final class RaftIosComposerPasteTests: XCTestCase {
         )
         window.makeKeyAndVisible()
         self.window = window
+        try awaitShown(window)
         let found = try XCTUnwrap(
             awaitEditor(in: window) { self.editorText($0) == initialText },
             "the probe's text field took the focus; \(editorState())"
@@ -366,6 +371,21 @@ final class RaftIosComposerPasteTests: XCTestCase {
         // need it: a capture after their restart would record the new editor itself.
         _ = waitFor(seconds: 0.6) { false }
         return found
+    }
+
+    /// Waits until [window] can take the focus at all: its scene in the foreground and active, the
+    /// window key (made key again if another window took it) and the probe's view laid out in it.
+    /// A text field asks for the focus on its first composition; before this holds UIKit does not
+    /// make its editor first responder, and the focus waits would start counting from a window
+    /// that is not there yet.
+    private func awaitShown(_ window: UIWindow, file: StaticString = #filePath, line: UInt = #line) throws {
+        let shown = waitFor(seconds: Self.patience) {
+            if window.windowScene.map({ $0.activationState != .foregroundActive }) ?? false { return false }
+            if !window.isKeyWindow { window.makeKey() }
+            guard window.isKeyWindow, let view = window.rootViewController?.viewIfLoaded else { return false }
+            return view.window === window && !view.bounds.isEmpty
+        }
+        if !shown { XCTFail("the probe window was shown and key; \(editorState())", file: file, line: line) }
     }
 
     /// Restarts the probe field's input session (its keyboard options change; the focus stays) and
@@ -410,11 +430,13 @@ final class RaftIosComposerPasteTests: XCTestCase {
 
     /// The first responder of [window] once the window is key and it is an editor that [accepts],
     /// within `patience`; nil when none is. Looked up again on each try. While the window has no
-    /// first responder for `refocusAfter`, the probe is asked for the focus again (and the window
-    /// made key if it is not): the editor UIKit resigned under a dropped keyboard connection does
-    /// not come back on its own. Only the focus is restored; what [accepts] checks of the editor
-    /// is not, so a case still fails when the editor it gets does not paste. Returns right after
-    /// the check that held, with no run loop pass.
+    /// first responder with an input session for `refocusAfter`, the probe is asked for the focus
+    /// again (and the window made key if it is not): the editor UIKit resigned under a dropped
+    /// keyboard connection does not come back on its own. Only the focus is restored; what
+    /// [accepts] checks of a live editor is not, so a case still fails when the editor it gets
+    /// does not paste. Returns right after the check that held, with no run loop pass (not an
+    /// XCTWaiter: its run loop turns after the predicate holds could change the first responder
+    /// before the caller sends `paste:`).
     private func awaitEditor(in window: UIWindow, _ accepts: (UIResponder) -> Bool) -> UIResponder? {
         var ready: UIResponder?
         let now = { ProcessInfo.processInfo.systemUptime }
@@ -427,7 +449,7 @@ final class RaftIosComposerPasteTests: XCTestCase {
                 ready = editor
                 return true
             }
-            if editor != nil {
+            if let editor, self.editorText(editor) != nil {
                 lastFocused = now()
             } else if now() - lastFocused >= Self.refocusAfter, now() - lastRefocus >= Self.refocusEvery {
                 lastRefocus = now()
@@ -476,13 +498,52 @@ final class RaftIosComposerPasteTests: XCTestCase {
         let elapsed = String(format: "%.1f", ProcessInfo.processInfo.systemUptime - started)
         let composeFocused: Bool = RaftIosComposerPasteProbeKt.raftComposerPasteProbeFieldFocused()
         let inputModes: Int = UITextInputMode.activeInputModes.count
+        let chain: String = Self.responderChain(from: responder)
+        let scene: String = window.windowScene.map { Self.stateName($0.activationState) } ?? "none"
+        let app: String = Self.stateName(UIApplication.shared.applicationState)
+        let view: UIView? = window.rootViewController?.viewIfLoaded
+        let inWindow: Bool = view?.window === window
+        let bounds: String = view.map { NSCoder.string(for: $0.bounds) } ?? "none"
+        let otherWindows: String = windows.filter { !$0.isHidden && $0 !== window }
+            .map { "\(type(of: $0))@\($0.windowLevel.rawValue)" }.joined(separator: ",")
         let parts: [String] = [
             "key window \(window.isKeyWindow), first responder \(name), its text \(text)",
-            "app key window \(key), first responder in any window \(anyResponder)",
+            "app key window \(key), first responder in any window \(anyResponder), chain \(chain)",
+            "scene \(scene), app \(app), probe view in window \(inWindow) bounds \(bounds), other windows [\(otherWindows)]",
             "Compose field focused \(composeFocused), refocuses \(refocuses)",
             "keyboard \(keyboardEvents), input modes \(inputModes), at \(elapsed) s",
         ]
         return parts.joined(separator: "; ")
+    }
+
+    /// [responder] and the responders after it (`next`), by class: where a nil-targeted `paste:` goes.
+    private static func responderChain(from responder: UIResponder?) -> String {
+        var names: [String] = []
+        var next = responder
+        while let current = next, names.count < 12 {
+            names.append(String(describing: type(of: current)))
+            next = current.next
+        }
+        return names.isEmpty ? "none" : names.joined(separator: " > ")
+    }
+
+    private static func stateName(_ state: UIScene.ActivationState) -> String {
+        switch state {
+        case .foregroundActive: return "foregroundActive"
+        case .foregroundInactive: return "foregroundInactive"
+        case .background: return "background"
+        case .unattached: return "unattached"
+        @unknown default: return "unknown(\(state.rawValue))"
+        }
+    }
+
+    private static func stateName(_ state: UIApplication.State) -> String {
+        switch state {
+        case .active: return "active"
+        case .inactive: return "inactive"
+        case .background: return "background"
+        @unknown default: return "unknown(\(state.rawValue))"
+        }
     }
 
     private static func allWindows() -> [UIWindow] {

@@ -4200,6 +4200,7 @@ private data class HomeNotificationAuthority(
             serverUnreadCounts = prior.serverUnreadCounts,
             followedThreadUnread = prior.followedThreadUnread,
             markedUnreadIds = prior.markedUnreadIds,
+            newMessageIds = prior.newMessageIds,
             unreadLatestActivitySeqs = prior.unreadLatestActivitySeqs,
         )
     }
@@ -6893,13 +6894,16 @@ private fun SharedHomeContentState.toSharedHomeContentDiagnosticsSummary(): Stri
         }
     // A read (count 0) also clears the row's "marked unread" dot: the same write clears it on the server.
     val nextMarked = if (unreadCount <= 0) markedUnreadIdsWith(conversationId, marked = false) else markedUnreadIds
+    // Web `applyReadStateProjection`: a count of 0 also drops the not-joined row's new dot.
+    val nextNew = if (unreadCount <= 0) newMessageIdsWithout(conversationId) else newMessageIds
     if (delta == 0) {
         return copy(
             channels = nextChannels,
             directMessages = nextDirectMessages,
             standaloneLounges = nextStandaloneLounges,
             followedThreadUnread = nextThreads,
-            markedUnreadIds = nextMarked
+            markedUnreadIds = nextMarked,
+            newMessageIds = nextNew
         )
     }
     val nextUnreadTotal = (unreadTotal + delta).coerceAtLeast(0)
@@ -6910,6 +6914,7 @@ private fun SharedHomeContentState.toSharedHomeContentDiagnosticsSummary(): Stri
         standaloneLounges = nextStandaloneLounges,
         followedThreadUnread = nextThreads,
         markedUnreadIds = nextMarked,
+        newMessageIds = nextNew,
         server = server.copy(unreadCount = nextServerUnreadCount),
         unreadTotal = nextUnreadTotal,
         serverUnreadCounts = serverUnreadCounts + (server.id.value to nextServerUnreadCount)
@@ -7030,6 +7035,19 @@ private fun SharedHomeContentState.toSharedHomeContentDiagnosticsSummary(): Stri
     markedUnreadIds.isNotEmpty() &&
         (messageStreamChannelId().value in markedUnreadIds || channelId?.value in markedUnreadIds)
 
+/** Whether this channel row has new messages it cannot count ([HomeSnapshot.newMessageIds], the summary's `hasNew`). */
+@RaftCoreInternalApi fun HomeConversationRow.hasNewIn(newMessageIds: Set<String>): Boolean =
+    newMessageIds.isNotEmpty() &&
+        (messageStreamChannelId().value in newMessageIds || channelId?.value in newMessageIds)
+
+/** [HomeSnapshot.newMessageIds] without [conversationId]'s scope: a read of the row clears its new dot. */
+@RaftCoreInternalApi fun HomeSnapshot.newMessageIdsWithout(conversationId: String): Set<String> {
+    if (newMessageIds.isEmpty()) return newMessageIds
+    val row = findHomeConversation(conversationId)
+    val keys = setOfNotNull(conversationId, row?.messageStreamChannelId()?.value, row?.channelId?.value)
+    return if (newMessageIds.none { it in keys }) newMessageIds else newMessageIds - keys
+}
+
 /** [HomeSnapshot.markedUnreadIds] with [conversationId]'s read scope set or cleared. */
 @RaftCoreInternalApi fun HomeSnapshot.markedUnreadIdsWith(conversationId: String, marked: Boolean): Set<String> {
     val row = findHomeConversation(conversationId)
@@ -7075,7 +7093,10 @@ private fun <T> List<T>.replaceAt(index: Int, value: T): List<T> {
         copy(
             channels = nextChannels,
             directMessages = nextDirectMessages,
-            markedUnreadIds = markedUnreadIdsWith(update.channelId.value, marked = update.markedUnread)
+            markedUnreadIds = markedUnreadIdsWith(update.channelId.value, marked = update.markedUnread),
+            // Web clears `newFlags` when a read state projects no unread.
+            newMessageIds =
+                if ((update.unreadCount ?: 0) <= 0) newMessageIdsWithout(update.channelId.value) else newMessageIds
         )
     // Web `applyReadStateUpdate` -> `applyServerThreadUnread`: a thread scope's server count lowers the mark.
     val serverUnread = update.unreadCount ?: return withRows

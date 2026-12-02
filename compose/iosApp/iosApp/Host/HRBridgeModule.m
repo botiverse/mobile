@@ -110,22 +110,40 @@ static NSUInteger const RaftDiagnosticsExceptionMessageMaxChars = 16384;
 // before abort()) waits for the serial owner queue to drain and fsync the record to disk.
 static int64_t const RaftDiagnosticsSyncWriteTimeoutMillis = 2000;
 static char RaftDiagnosticsWriterQueueSpecificKey;
-static os_unfair_lock RaftDiagnosticsAdmissionLock = OS_UNFAIR_LOCK_INIT;
-static NSUInteger RaftDiagnosticsOutstandingCount = 0;
-static uint64_t RaftDiagnosticsNextSequence = 0;
-static atomic_uint_fast64_t RaftDiagnosticsAttemptedCount = ATOMIC_VAR_INIT(0);
-static atomic_uint_fast64_t RaftDiagnosticsAcceptedCount = ATOMIC_VAR_INIT(0);
-static atomic_uint_fast64_t RaftDiagnosticsAcceptedCriticalCount = ATOMIC_VAR_INIT(0);
-static atomic_uint_fast64_t RaftDiagnosticsDroppedOrdinaryCount = ATOMIC_VAR_INIT(0);
-static atomic_uint_fast64_t RaftDiagnosticsDroppedCriticalCount = ATOMIC_VAR_INIT(0);
-static atomic_uint_fast64_t RaftDiagnosticsDroppedContentionCount = ATOMIC_VAR_INIT(0);
-static atomic_uint_fast64_t RaftDiagnosticsRejectedInvalidCount = ATOMIC_VAR_INIT(0);
-static atomic_uint_fast64_t RaftDiagnosticsProcessedCount = ATOMIC_VAR_INIT(0);
-static atomic_uint_fast64_t RaftDiagnosticsWrittenCount = ATOMIC_VAR_INIT(0);
-static atomic_uint_fast64_t RaftDiagnosticsCriticalSynchronizedCount = ATOMIC_VAR_INIT(0);
-static atomic_uint_fast64_t RaftDiagnosticsWriteFailedCount = ATOMIC_VAR_INIT(0);
-static atomic_uint_fast64_t RaftDiagnosticsRotationFailedCount = ATOMIC_VAR_INIT(0);
-static atomic_uint_fast64_t RaftDiagnosticsMaxOutstandingCount = ATOMIC_VAR_INIT(0);
+
+@interface RaftIosDiagnosticsTestRuntime () {
+@public
+    dispatch_queue_t _ownerQueue;
+    os_unfair_lock _admissionLock;
+    NSUInteger _outstandingCount;
+    uint64_t _nextSequence;
+    NSUInteger _ordinaryOutstandingLimit;
+    NSUInteger _outstandingLimit;
+    NSString *_activeLogPath;
+    NSMutableArray *_memorySlots;
+    NSUInteger _memoryStart;
+    NSUInteger _memoryCount;
+    atomic_uint_fast64_t _attemptedCount;
+    atomic_uint_fast64_t _acceptedCount;
+    atomic_uint_fast64_t _acceptedCriticalCount;
+    atomic_uint_fast64_t _droppedOrdinaryCount;
+    atomic_uint_fast64_t _droppedCriticalCount;
+    atomic_uint_fast64_t _droppedContentionCount;
+    atomic_uint_fast64_t _rejectedInvalidCount;
+    atomic_uint_fast64_t _processedCount;
+    atomic_uint_fast64_t _writtenCount;
+    atomic_uint_fast64_t _criticalSynchronizedCount;
+    atomic_uint_fast64_t _writeFailedCount;
+    atomic_uint_fast64_t _rotationFailedCount;
+    atomic_uint_fast64_t _maxOutstandingCount;
+}
+
+- (instancetype)initWithQueueLabel:(const char *)queueLabel
+                  logDirectoryPath:(NSString * _Nullable)directoryPath
+          ordinaryOutstandingLimit:(NSUInteger)ordinaryOutstandingLimit
+                  outstandingLimit:(NSUInteger)outstandingLimit;
+
+@end
 
 @interface RaftDiagnosticsCapture : NSObject
 
@@ -806,46 +824,34 @@ static void RaftBridgeRunOnMain(dispatch_block_t block) {
     }
 }
 
-static NSUInteger RaftDiagnosticsMemoryStart = 0;
-static NSUInteger RaftDiagnosticsMemoryCount = 0;
-
-static NSMutableArray *RaftDiagnosticsMemorySlots(void) {
-    static NSMutableArray *slots;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        slots = [NSMutableArray arrayWithCapacity:RaftDiagnosticsMemoryEntryLimit];
-        for (NSUInteger index = 0; index < RaftDiagnosticsMemoryEntryLimit; index++) {
-            [slots addObject:NSNull.null];
-        }
-    });
-    return slots;
+static BOOL RaftDiagnosticsIsOnOwnerQueue(RaftIosDiagnosticsTestRuntime *runtime) {
+    return dispatch_get_specific(&RaftDiagnosticsWriterQueueSpecificKey) == (__bridge void *)runtime;
 }
 
-static dispatch_queue_t RaftDiagnosticsOwnerQueue(void) {
-    static dispatch_queue_t queue;
+static RaftIosDiagnosticsTestRuntime *RaftDiagnosticsSharedRuntime(void) {
+    static RaftIosDiagnosticsTestRuntime *runtime;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        dispatch_queue_attr_t attributes =
-            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
-        queue = dispatch_queue_create("build.raft.app.ios.diagnostics.owner", attributes);
-        dispatch_queue_set_specific(
-            queue,
-            &RaftDiagnosticsWriterQueueSpecificKey,
-            &RaftDiagnosticsWriterQueueSpecificKey,
-            NULL
-        );
+        runtime = [[RaftIosDiagnosticsTestRuntime alloc]
+            initWithQueueLabel:"build.raft.app.ios.diagnostics.owner"
+              logDirectoryPath:nil
+      ordinaryOutstandingLimit:RaftDiagnosticsOrdinaryOutstandingLimit
+              outstandingLimit:RaftDiagnosticsOutstandingLimit];
     });
-    return queue;
+    return runtime;
 }
 
-static id RaftDiagnosticsPerformOwnerOperation(id (^operation)(void)) {
-    if (dispatch_get_specific(&RaftDiagnosticsWriterQueueSpecificKey) == &RaftDiagnosticsWriterQueueSpecificKey) {
+static id RaftDiagnosticsPerformOwnerOperationInRuntime(
+    RaftIosDiagnosticsTestRuntime *runtime,
+    id (^operation)(void)
+) {
+    if (RaftDiagnosticsIsOnOwnerQueue(runtime)) {
         return operation ? operation() : nil;
     }
     dispatch_semaphore_t completion = dispatch_semaphore_create(0);
     __block id result = nil;
-    os_unfair_lock_lock(&RaftDiagnosticsAdmissionLock);
-    dispatch_async(RaftDiagnosticsOwnerQueue(), ^{
+    os_unfair_lock_lock(&runtime->_admissionLock);
+    dispatch_async(runtime->_ownerQueue, ^{
         @autoreleasepool {
             @try {
                 result = operation ? operation() : nil;
@@ -854,9 +860,13 @@ static id RaftDiagnosticsPerformOwnerOperation(id (^operation)(void)) {
             }
         }
     });
-    os_unfair_lock_unlock(&RaftDiagnosticsAdmissionLock);
+    os_unfair_lock_unlock(&runtime->_admissionLock);
     dispatch_semaphore_wait(completion, DISPATCH_TIME_FOREVER);
     return result;
+}
+
+static id RaftDiagnosticsPerformOwnerOperation(id (^operation)(void)) {
+    return RaftDiagnosticsPerformOwnerOperationInRuntime(RaftDiagnosticsSharedRuntime(), operation);
 }
 
 static NSString *RaftDiagnosticsTimestampForMillis(int64_t timestampMillis) {
@@ -1150,24 +1160,24 @@ static NSString * _Nullable RaftDiagnosticsJsonLine(NSDictionary *entry) {
     return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
 }
 
-static void RaftDiagnosticsRemember(NSDictionary *entry) {
-    NSMutableArray *slots = RaftDiagnosticsMemorySlots();
+static void RaftDiagnosticsRememberInRuntime(RaftIosDiagnosticsTestRuntime *runtime, NSDictionary *entry) {
+    NSMutableArray *slots = runtime->_memorySlots;
     NSUInteger index = 0;
-    if (RaftDiagnosticsMemoryCount < RaftDiagnosticsMemoryEntryLimit) {
-        index = (RaftDiagnosticsMemoryStart + RaftDiagnosticsMemoryCount) % RaftDiagnosticsMemoryEntryLimit;
-        RaftDiagnosticsMemoryCount++;
+    if (runtime->_memoryCount < RaftDiagnosticsMemoryEntryLimit) {
+        index = (runtime->_memoryStart + runtime->_memoryCount) % RaftDiagnosticsMemoryEntryLimit;
+        runtime->_memoryCount++;
     } else {
-        index = RaftDiagnosticsMemoryStart;
-        RaftDiagnosticsMemoryStart = (RaftDiagnosticsMemoryStart + 1) % RaftDiagnosticsMemoryEntryLimit;
+        index = runtime->_memoryStart;
+        runtime->_memoryStart = (runtime->_memoryStart + 1) % RaftDiagnosticsMemoryEntryLimit;
     }
     [slots replaceObjectAtIndex:index withObject:entry];
 }
 
-static NSArray<NSDictionary *> *RaftDiagnosticsSnapshotMemoryEntries(void) {
-    NSMutableArray *slots = RaftDiagnosticsMemorySlots();
-    NSMutableArray<NSDictionary *> *entries = [NSMutableArray arrayWithCapacity:RaftDiagnosticsMemoryCount];
-    for (NSUInteger offset = 0; offset < RaftDiagnosticsMemoryCount; offset++) {
-        NSUInteger index = (RaftDiagnosticsMemoryStart + offset) % RaftDiagnosticsMemoryEntryLimit;
+static NSArray<NSDictionary *> *RaftDiagnosticsSnapshotMemoryEntriesInRuntime(RaftIosDiagnosticsTestRuntime *runtime) {
+    NSMutableArray *slots = runtime->_memorySlots;
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray arrayWithCapacity:runtime->_memoryCount];
+    for (NSUInteger offset = 0; offset < runtime->_memoryCount; offset++) {
+        NSUInteger index = (runtime->_memoryStart + offset) % RaftDiagnosticsMemoryEntryLimit;
         id value = slots[index];
         if ([value isKindOfClass:NSDictionary.class]) {
             [entries addObject:value];
@@ -1622,9 +1632,13 @@ static BOOL RaftDiagnosticsRotateLogsIfNeeded(NSString *activePath) {
     return [fileManager moveItemAtPath:activePath toPath:rotated error:nil];
 }
 
-static BOOL RaftDiagnosticsAppendEntry(NSDictionary *entry, BOOL synchronize) {
+static BOOL RaftDiagnosticsAppendEntryInRuntime(
+    RaftIosDiagnosticsTestRuntime *runtime,
+    NSDictionary *entry,
+    BOOL synchronize
+) {
     @try {
-        NSString *activePath = RaftDiagnosticsActiveLogPath();
+        NSString *activePath = runtime->_activeLogPath ?: RaftDiagnosticsActiveLogPath();
         NSString *dir = activePath.stringByDeletingLastPathComponent;
         NSFileManager *fileManager = [NSFileManager defaultManager];
         NSError *directoryError = nil;
@@ -1632,7 +1646,7 @@ static BOOL RaftDiagnosticsAppendEntry(NSDictionary *entry, BOOL synchronize) {
             return NO;
         }
         if (!RaftDiagnosticsRotateLogsIfNeeded(activePath)) {
-            atomic_fetch_add_explicit(&RaftDiagnosticsRotationFailedCount, 1, memory_order_relaxed);
+            atomic_fetch_add_explicit(&runtime->_rotationFailedCount, 1, memory_order_relaxed);
         }
         NSString *jsonLine = RaftDiagnosticsJsonLine(entry);
         if (!jsonLine) {
@@ -1680,7 +1694,10 @@ static NSString *RaftDiagnosticsProcessSessionIdentifier(void) {
     return identifier;
 }
 
-static BOOL RaftDiagnosticsProcessCapture(RaftDiagnosticsCapture *capture) {
+static BOOL RaftDiagnosticsProcessCaptureInRuntime(
+    RaftIosDiagnosticsTestRuntime *runtime,
+    RaftDiagnosticsCapture *capture
+) {
     NSString *normalizedTag = [RaftBridgeSanitizedLogString(
         RaftDiagnosticsStringByReplacingInvalidSurrogates(capture.rawTag)
     ) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -1712,8 +1729,8 @@ static BOOL RaftDiagnosticsProcessCapture(RaftDiagnosticsCapture *capture) {
         RaftBridgeSanitizedLogString(capture.queueLabel),
         RaftDiagnosticsQueueLabelMaxChars
     );
-    uint64_t droppedOrdinary = atomic_load_explicit(&RaftDiagnosticsDroppedOrdinaryCount, memory_order_relaxed);
-    uint64_t droppedCritical = atomic_load_explicit(&RaftDiagnosticsDroppedCriticalCount, memory_order_relaxed);
+    uint64_t droppedOrdinary = atomic_load_explicit(&runtime->_droppedOrdinaryCount, memory_order_relaxed);
+    uint64_t droppedCritical = atomic_load_explicit(&runtime->_droppedCriticalCount, memory_order_relaxed);
     NSDictionary *entry = @{
         @"ts" : RaftDiagnosticsTimestampForMillis(capture.timestampMillis),
         @"timestampMillis" : @(capture.timestampMillis),
@@ -1735,23 +1752,24 @@ static BOOL RaftDiagnosticsProcessCapture(RaftDiagnosticsCapture *capture) {
         @"truncated" : @(truncated),
         @"critical" : @(capture.critical)
     };
-    RaftDiagnosticsRemember(entry);
+    RaftDiagnosticsRememberInRuntime(runtime, entry);
     if (capture.emitConsole) {
         NSLog(@"[%@][%@] %@", safeTag, normalizedLevel, finalMessage);
     }
-    if (RaftDiagnosticsAppendEntry(entry, capture.critical)) {
-        atomic_fetch_add_explicit(&RaftDiagnosticsWrittenCount, 1, memory_order_relaxed);
+    if (RaftDiagnosticsAppendEntryInRuntime(runtime, entry, capture.critical)) {
+        atomic_fetch_add_explicit(&runtime->_writtenCount, 1, memory_order_relaxed);
         if (capture.critical) {
-            atomic_fetch_add_explicit(&RaftDiagnosticsCriticalSynchronizedCount, 1, memory_order_relaxed);
+            atomic_fetch_add_explicit(&runtime->_criticalSynchronizedCount, 1, memory_order_relaxed);
         }
         return YES;
     } else {
-        atomic_fetch_add_explicit(&RaftDiagnosticsWriteFailedCount, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&runtime->_writeFailedCount, 1, memory_order_relaxed);
         return NO;
     }
 }
 
-static uint64_t RaftDiagnosticsRecordWithContextAndLimit(
+static uint64_t RaftDiagnosticsRecordWithContextAndLimitInRuntime(
+    RaftIosDiagnosticsTestRuntime *runtime,
     NSString *level,
     NSString *tag,
     NSString *message,
@@ -1760,7 +1778,7 @@ static uint64_t RaftDiagnosticsRecordWithContextAndLimit(
     BOOL forceCritical,
     NSUInteger messageMaxChars
 ) {
-    atomic_fetch_add_explicit(&RaftDiagnosticsAttemptedCount, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&runtime->_attemptedCount, 1, memory_order_relaxed);
     RaftDiagnosticsCapture *capture = RaftDiagnosticsCreateCapture(
         level,
         tag,
@@ -1771,60 +1789,60 @@ static uint64_t RaftDiagnosticsRecordWithContextAndLimit(
         messageMaxChars
     );
     if (!capture) {
-        atomic_fetch_add_explicit(&RaftDiagnosticsRejectedInvalidCount, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&runtime->_rejectedInvalidCount, 1, memory_order_relaxed);
         return 0;
     }
-    if (!os_unfair_lock_trylock(&RaftDiagnosticsAdmissionLock)) {
-        atomic_fetch_add_explicit(&RaftDiagnosticsDroppedContentionCount, 1, memory_order_relaxed);
+    if (!os_unfair_lock_trylock(&runtime->_admissionLock)) {
+        atomic_fetch_add_explicit(&runtime->_droppedContentionCount, 1, memory_order_relaxed);
         atomic_fetch_add_explicit(
-            capture.critical ? &RaftDiagnosticsDroppedCriticalCount : &RaftDiagnosticsDroppedOrdinaryCount,
+            capture.critical ? &runtime->_droppedCriticalCount : &runtime->_droppedOrdinaryCount,
             1,
             memory_order_relaxed
         );
         return 0;
     }
     NSUInteger limit = capture.critical
-        ? RaftDiagnosticsOutstandingLimit
-        : RaftDiagnosticsOrdinaryOutstandingLimit;
-    if (RaftDiagnosticsOutstandingCount >= limit) {
+        ? runtime->_outstandingLimit
+        : runtime->_ordinaryOutstandingLimit;
+    if (runtime->_outstandingCount >= limit) {
         atomic_fetch_add_explicit(
-            capture.critical ? &RaftDiagnosticsDroppedCriticalCount : &RaftDiagnosticsDroppedOrdinaryCount,
+            capture.critical ? &runtime->_droppedCriticalCount : &runtime->_droppedOrdinaryCount,
             1,
             memory_order_relaxed
         );
-        os_unfair_lock_unlock(&RaftDiagnosticsAdmissionLock);
+        os_unfair_lock_unlock(&runtime->_admissionLock);
         return 0;
     }
-    capture.sequence = ++RaftDiagnosticsNextSequence;
-    RaftDiagnosticsOutstandingCount++;
-    uint64_t maxOutstanding = atomic_load_explicit(&RaftDiagnosticsMaxOutstandingCount, memory_order_relaxed);
-    if (RaftDiagnosticsOutstandingCount > maxOutstanding) {
+    capture.sequence = ++runtime->_nextSequence;
+    runtime->_outstandingCount++;
+    uint64_t maxOutstanding = atomic_load_explicit(&runtime->_maxOutstandingCount, memory_order_relaxed);
+    if (runtime->_outstandingCount > maxOutstanding) {
         atomic_store_explicit(
-            &RaftDiagnosticsMaxOutstandingCount,
-            RaftDiagnosticsOutstandingCount,
+            &runtime->_maxOutstandingCount,
+            runtime->_outstandingCount,
             memory_order_relaxed
         );
     }
-    atomic_fetch_add_explicit(&RaftDiagnosticsAcceptedCount, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&runtime->_acceptedCount, 1, memory_order_relaxed);
     if (capture.critical) {
-        atomic_fetch_add_explicit(&RaftDiagnosticsAcceptedCriticalCount, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&runtime->_acceptedCriticalCount, 1, memory_order_relaxed);
     }
-    dispatch_async(RaftDiagnosticsOwnerQueue(), ^{
+    dispatch_async(runtime->_ownerQueue, ^{
         @autoreleasepool {
             @try {
-                RaftDiagnosticsProcessCapture(capture);
+                RaftDiagnosticsProcessCaptureInRuntime(runtime, capture);
             } @finally {
-                atomic_fetch_add_explicit(&RaftDiagnosticsProcessedCount, 1, memory_order_relaxed);
-                os_unfair_lock_lock(&RaftDiagnosticsAdmissionLock);
-                if (RaftDiagnosticsOutstandingCount > 0) {
-                    RaftDiagnosticsOutstandingCount--;
+                atomic_fetch_add_explicit(&runtime->_processedCount, 1, memory_order_relaxed);
+                os_unfair_lock_lock(&runtime->_admissionLock);
+                if (runtime->_outstandingCount > 0) {
+                    runtime->_outstandingCount--;
                 }
-                os_unfair_lock_unlock(&RaftDiagnosticsAdmissionLock);
+                os_unfair_lock_unlock(&runtime->_admissionLock);
             }
         }
     });
     uint64_t sequence = capture.sequence;
-    os_unfair_lock_unlock(&RaftDiagnosticsAdmissionLock);
+    os_unfair_lock_unlock(&runtime->_admissionLock);
     return sequence;
 }
 
@@ -1836,7 +1854,8 @@ static uint64_t RaftDiagnosticsRecordWithContext(
     BOOL emitConsole,
     BOOL forceCritical
 ) {
-    return RaftDiagnosticsRecordWithContextAndLimit(
+    return RaftDiagnosticsRecordWithContextAndLimitInRuntime(
+        RaftDiagnosticsSharedRuntime(),
         level,
         tag,
         message,
@@ -1866,7 +1885,8 @@ void RaftIosDiagnosticsRecordWithContext(
     RaftDiagnosticsRecordWithContext(level, tag, message, timestampMillis, emitConsole, forceCritical);
 }
 
-static BOOL RaftDiagnosticsRecordSynchronouslyWithLimitAndTimeout(
+static BOOL RaftDiagnosticsRecordSynchronouslyInRuntime(
+    RaftIosDiagnosticsTestRuntime *runtime,
     NSString *level,
     NSString *tag,
     NSString *message,
@@ -1875,7 +1895,7 @@ static BOOL RaftDiagnosticsRecordSynchronouslyWithLimitAndTimeout(
     NSUInteger messageMaxChars,
     int64_t timeoutMillis
 ) {
-    atomic_fetch_add_explicit(&RaftDiagnosticsAttemptedCount, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&runtime->_attemptedCount, 1, memory_order_relaxed);
     RaftDiagnosticsCapture *capture = RaftDiagnosticsCreateCapture(
         level,
         tag,
@@ -1886,23 +1906,23 @@ static BOOL RaftDiagnosticsRecordSynchronouslyWithLimitAndTimeout(
         messageMaxChars
     );
     if (!capture) {
-        atomic_fetch_add_explicit(&RaftDiagnosticsRejectedInvalidCount, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&runtime->_rejectedInvalidCount, 1, memory_order_relaxed);
         return NO;
     }
 
-    // Re-entrant call already running on the serial owner queue: write and fsync inline without
-    // waiting on ourselves.
-    if (dispatch_get_specific(&RaftDiagnosticsWriterQueueSpecificKey) == &RaftDiagnosticsWriterQueueSpecificKey) {
-        os_unfair_lock_lock(&RaftDiagnosticsAdmissionLock);
-        capture.sequence = ++RaftDiagnosticsNextSequence;
-        os_unfair_lock_unlock(&RaftDiagnosticsAdmissionLock);
-        atomic_fetch_add_explicit(&RaftDiagnosticsAcceptedCount, 1, memory_order_relaxed);
-        atomic_fetch_add_explicit(&RaftDiagnosticsAcceptedCriticalCount, 1, memory_order_relaxed);
+    // Re-entrant call already running on this runtime's serial owner queue: write and fsync inline
+    // without waiting on ourselves.
+    if (RaftDiagnosticsIsOnOwnerQueue(runtime)) {
+        os_unfair_lock_lock(&runtime->_admissionLock);
+        capture.sequence = ++runtime->_nextSequence;
+        os_unfair_lock_unlock(&runtime->_admissionLock);
+        atomic_fetch_add_explicit(&runtime->_acceptedCount, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&runtime->_acceptedCriticalCount, 1, memory_order_relaxed);
         BOOL written = NO;
         @try {
-            written = RaftDiagnosticsProcessCapture(capture);
+            written = RaftDiagnosticsProcessCaptureInRuntime(runtime, capture);
         } @finally {
-            atomic_fetch_add_explicit(&RaftDiagnosticsProcessedCount, 1, memory_order_relaxed);
+            atomic_fetch_add_explicit(&runtime->_processedCount, 1, memory_order_relaxed);
         }
         return written;
     }
@@ -1910,7 +1930,7 @@ static BOOL RaftDiagnosticsRecordSynchronouslyWithLimitAndTimeout(
     // Fatal/unhandled-exception records must survive immediate process termination (abort()).
     // Never drop them on trylock contention or ordinary backlog: take the short admission lock,
     // boost QoS on the serial owner queue (draining any queued pre-crash breadcrumbs ahead of us),
-    // and wait up to the bounded budget for RaftDiagnosticsProcessCapture + synchronizeFile.
+    // and wait up to the bounded budget for RaftDiagnosticsProcessCaptureInRuntime + synchronizeFile.
     dispatch_semaphore_t completion = dispatch_semaphore_create(0);
     __block BOOL written = NO;
     dispatch_block_t work = dispatch_block_create_with_qos_class(
@@ -1920,45 +1940,53 @@ static BOOL RaftDiagnosticsRecordSynchronouslyWithLimitAndTimeout(
         ^{
             @autoreleasepool {
                 @try {
-                    written = RaftDiagnosticsProcessCapture(capture);
+                    written = RaftDiagnosticsProcessCaptureInRuntime(runtime, capture);
                 } @finally {
-                    atomic_fetch_add_explicit(&RaftDiagnosticsProcessedCount, 1, memory_order_relaxed);
-                    os_unfair_lock_lock(&RaftDiagnosticsAdmissionLock);
-                    if (RaftDiagnosticsOutstandingCount > 0) {
-                        RaftDiagnosticsOutstandingCount--;
+                    atomic_fetch_add_explicit(&runtime->_processedCount, 1, memory_order_relaxed);
+                    os_unfair_lock_lock(&runtime->_admissionLock);
+                    if (runtime->_outstandingCount > 0) {
+                        runtime->_outstandingCount--;
                     }
-                    os_unfair_lock_unlock(&RaftDiagnosticsAdmissionLock);
+                    os_unfair_lock_unlock(&runtime->_admissionLock);
                     dispatch_semaphore_signal(completion);
                 }
             }
         }
     );
 
-    os_unfair_lock_lock(&RaftDiagnosticsAdmissionLock);
-    capture.sequence = ++RaftDiagnosticsNextSequence;
-    RaftDiagnosticsOutstandingCount++;
-    uint64_t maxOutstanding = atomic_load_explicit(&RaftDiagnosticsMaxOutstandingCount, memory_order_relaxed);
-    if (RaftDiagnosticsOutstandingCount > maxOutstanding) {
+    os_unfair_lock_lock(&runtime->_admissionLock);
+    capture.sequence = ++runtime->_nextSequence;
+    runtime->_outstandingCount++;
+    uint64_t maxOutstanding = atomic_load_explicit(&runtime->_maxOutstandingCount, memory_order_relaxed);
+    if (runtime->_outstandingCount > maxOutstanding) {
         atomic_store_explicit(
-            &RaftDiagnosticsMaxOutstandingCount,
-            RaftDiagnosticsOutstandingCount,
+            &runtime->_maxOutstandingCount,
+            runtime->_outstandingCount,
             memory_order_relaxed
         );
     }
-    atomic_fetch_add_explicit(&RaftDiagnosticsAcceptedCount, 1, memory_order_relaxed);
-    atomic_fetch_add_explicit(&RaftDiagnosticsAcceptedCriticalCount, 1, memory_order_relaxed);
-    dispatch_async(RaftDiagnosticsOwnerQueue(), work);
-    os_unfair_lock_unlock(&RaftDiagnosticsAdmissionLock);
+    atomic_fetch_add_explicit(&runtime->_acceptedCount, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&runtime->_acceptedCriticalCount, 1, memory_order_relaxed);
+    dispatch_async(runtime->_ownerQueue, work);
+    os_unfair_lock_unlock(&runtime->_admissionLock);
 
     int64_t effectiveTimeoutMs = timeoutMillis > 0 ? timeoutMillis : RaftDiagnosticsSyncWriteTimeoutMillis;
-    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, effectiveTimeoutMs * (int64_t)NSEC_PER_MSEC);
-    if (dispatch_semaphore_wait(completion, deadline) != 0) {
+    RaftIosDiagnosticsSyncWaitHandler waitHandler = runtime.syncWaitHandler;
+    BOOL completed = NO;
+    if (waitHandler != nil) {
+        completed = waitHandler(completion, effectiveTimeoutMs);
+    } else {
+        dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, effectiveTimeoutMs * (int64_t)NSEC_PER_MSEC);
+        completed = (dispatch_semaphore_wait(completion, deadline) == 0);
+    }
+    if (!completed) {
         return NO;
     }
     return written;
 }
 
-static BOOL RaftDiagnosticsRecordCriticalSynchronouslyWithLimitAndTimeout(
+static BOOL RaftDiagnosticsRecordCriticalSynchronouslyInRuntime(
+    RaftIosDiagnosticsTestRuntime *runtime,
     NSString *tag,
     NSString *message,
     NSUInteger messageMaxChars,
@@ -1991,7 +2019,8 @@ static BOOL RaftDiagnosticsRecordCriticalSynchronouslyWithLimitAndTimeout(
         safeTag = RaftBridgeDefaultLogTag;
     }
     NSLog(@"[%@][error] %@", safeTag, safeMessage);
-    return RaftDiagnosticsRecordSynchronouslyWithLimitAndTimeout(
+    return RaftDiagnosticsRecordSynchronouslyInRuntime(
+        runtime,
         @"error",
         safeTag,
         safeMessage,
@@ -2002,52 +2031,13 @@ static BOOL RaftDiagnosticsRecordCriticalSynchronouslyWithLimitAndTimeout(
     );
 }
 
-static void RaftDiagnosticsRecordCriticalSynchronouslyWithLimit(
-    NSString *tag,
-    NSString *message,
-    NSUInteger messageMaxChars
-) {
-    (void)RaftDiagnosticsRecordCriticalSynchronouslyWithLimitAndTimeout(
-        tag,
-        message,
-        messageMaxChars,
-        RaftDiagnosticsSyncWriteTimeoutMillis
-    );
-}
-
-void RaftIosDiagnosticsRecordCriticalSynchronously(NSString *tag, NSString *message) {
-    RaftDiagnosticsRecordCriticalSynchronouslyWithLimit(tag, message, RaftDiagnosticsMessageMaxChars);
-}
-
-NSString *RaftIosDiagnosticsActiveLogPath(void) {
-    return RaftDiagnosticsActiveLogPath();
-}
-
-BOOL RaftIosDiagnosticsRecordCriticalSynchronouslyWithTimeoutForTesting(
-    NSString *tag,
-    NSString *message,
-    int64_t timeoutMillis
-) {
-    return RaftDiagnosticsRecordCriticalSynchronouslyWithLimitAndTimeout(
-        tag,
-        message,
-        RaftDiagnosticsMessageMaxChars,
-        timeoutMillis
-    );
-}
-
-void RaftIosDiagnosticsDispatchOnOwnerQueueForTesting(dispatch_block_t block) {
-    if (!block) {
-        return;
-    }
-    dispatch_async(RaftDiagnosticsOwnerQueue(), block);
-}
-
-void RaftIosDiagnosticsRecordUnhandledException(
+static BOOL RaftDiagnosticsRecordUnhandledExceptionInRuntime(
+    RaftIosDiagnosticsTestRuntime *runtime,
     NSString *pageName,
     NSInteger mode,
     NSString *reason,
-    NSString *stack
+    NSString *stack,
+    int64_t timeoutMillis
 ) {
     NSString *boundedPage = RaftDiagnosticsClippedCopy(
         pageName ?: @"unknown",
@@ -2066,16 +2056,208 @@ void RaftIosDiagnosticsRecordUnhandledException(
         (long)mode,
         boundedReason,
         boundedStack];
-    RaftDiagnosticsRecordCriticalSynchronouslyWithLimit(
+    return RaftDiagnosticsRecordCriticalSynchronouslyInRuntime(
+        runtime,
         @"SlockKuikly",
         message,
-        RaftDiagnosticsExceptionMessageMaxChars
+        RaftDiagnosticsExceptionMessageMaxChars,
+        timeoutMillis
     );
 }
 
-static NSString *RaftDiagnosticsExportRecentJsonl(NSUInteger maxChars) {
+void RaftIosDiagnosticsRecordCriticalSynchronously(NSString *tag, NSString *message) {
+    (void)RaftDiagnosticsRecordCriticalSynchronouslyInRuntime(
+        RaftDiagnosticsSharedRuntime(),
+        tag,
+        message,
+        RaftDiagnosticsMessageMaxChars,
+        RaftDiagnosticsSyncWriteTimeoutMillis
+    );
+}
+
+NSString *RaftIosDiagnosticsActiveLogPath(void) {
+    return RaftDiagnosticsActiveLogPath();
+}
+
+void RaftIosDiagnosticsRecordUnhandledException(
+    NSString *pageName,
+    NSInteger mode,
+    NSString *reason,
+    NSString *stack
+) {
+    (void)RaftDiagnosticsRecordUnhandledExceptionInRuntime(
+        RaftDiagnosticsSharedRuntime(),
+        pageName,
+        mode,
+        reason,
+        stack,
+        RaftDiagnosticsSyncWriteTimeoutMillis
+    );
+}
+
+@implementation RaftIosDiagnosticsTestRuntime
+
+- (instancetype)initWithQueueLabel:(const char *)queueLabel
+                  logDirectoryPath:(NSString * _Nullable)directoryPath
+          ordinaryOutstandingLimit:(NSUInteger)ordinaryOutstandingLimit
+                  outstandingLimit:(NSUInteger)outstandingLimit {
+    self = [super init];
+    if (!self) {
+        return nil;
+    }
+    dispatch_queue_attr_t attributes =
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+    _ownerQueue = dispatch_queue_create(queueLabel, attributes);
+    dispatch_queue_set_specific(
+        _ownerQueue,
+        &RaftDiagnosticsWriterQueueSpecificKey,
+        (__bridge void *)self,
+        NULL
+    );
+    _admissionLock = OS_UNFAIR_LOCK_INIT;
+    _outstandingCount = 0;
+    _nextSequence = 0;
+    NSUInteger effectiveOrdinary =
+        ordinaryOutstandingLimit > 0 ? ordinaryOutstandingLimit : RaftDiagnosticsOrdinaryOutstandingLimit;
+    NSUInteger effectiveOutstanding =
+        outstandingLimit > 0 ? outstandingLimit : RaftDiagnosticsOutstandingLimit;
+    _ordinaryOutstandingLimit = effectiveOrdinary;
+    _outstandingLimit = MAX(effectiveOutstanding, effectiveOrdinary);
+    _activeLogPath = directoryPath
+        ? [[directoryPath copy] stringByAppendingPathComponent:RaftDiagnosticsLogFileName]
+        : nil;
+    _memorySlots = [NSMutableArray arrayWithCapacity:RaftDiagnosticsMemoryEntryLimit];
+    for (NSUInteger index = 0; index < RaftDiagnosticsMemoryEntryLimit; index++) {
+        [_memorySlots addObject:NSNull.null];
+    }
+    _memoryStart = 0;
+    _memoryCount = 0;
+    atomic_init(&_attemptedCount, 0);
+    atomic_init(&_acceptedCount, 0);
+    atomic_init(&_acceptedCriticalCount, 0);
+    atomic_init(&_droppedOrdinaryCount, 0);
+    atomic_init(&_droppedCriticalCount, 0);
+    atomic_init(&_droppedContentionCount, 0);
+    atomic_init(&_rejectedInvalidCount, 0);
+    atomic_init(&_processedCount, 0);
+    atomic_init(&_writtenCount, 0);
+    atomic_init(&_criticalSynchronizedCount, 0);
+    atomic_init(&_writeFailedCount, 0);
+    atomic_init(&_rotationFailedCount, 0);
+    atomic_init(&_maxOutstandingCount, 0);
+    return self;
+}
+
+- (instancetype)initWithLogDirectoryPath:(NSString *)directoryPath
+                ordinaryOutstandingLimit:(NSUInteger)ordinaryOutstandingLimit
+                        outstandingLimit:(NSUInteger)outstandingLimit {
+    NSString *label = [NSString stringWithFormat:@"build.raft.app.ios.diagnostics.test.%@",
+        NSUUID.UUID.UUIDString.lowercaseString];
+    return [self initWithQueueLabel:label.UTF8String
+                   logDirectoryPath:directoryPath
+           ordinaryOutstandingLimit:ordinaryOutstandingLimit
+                   outstandingLimit:outstandingLimit];
+}
+
+- (NSString *)activeLogPath {
+    return _activeLogPath ?: RaftDiagnosticsActiveLogPath();
+}
+
+- (NSUInteger)outstandingCount {
+    os_unfair_lock_lock(&_admissionLock);
+    NSUInteger count = _outstandingCount;
+    os_unfair_lock_unlock(&_admissionLock);
+    return count;
+}
+
+- (uint64_t)acceptedCriticalCount {
+    return atomic_load_explicit(&_acceptedCriticalCount, memory_order_relaxed);
+}
+
+- (uint64_t)droppedOrdinaryCount {
+    return atomic_load_explicit(&_droppedOrdinaryCount, memory_order_relaxed);
+}
+
+- (uint64_t)droppedCriticalCount {
+    return atomic_load_explicit(&_droppedCriticalCount, memory_order_relaxed);
+}
+
+- (uint64_t)recordWithLevel:(NSString *)level
+                        tag:(NSString *)tag
+                    message:(NSString *)message
+              forceCritical:(BOOL)forceCritical {
+    return RaftDiagnosticsRecordWithContextAndLimitInRuntime(
+        self,
+        level,
+        tag,
+        message,
+        0,
+        NO,
+        forceCritical,
+        RaftDiagnosticsMessageMaxChars
+    );
+}
+
+- (BOOL)recordCriticalSynchronouslyWithTag:(NSString *)tag
+                                   message:(NSString *)message
+                             timeoutMillis:(int64_t)timeoutMillis {
+    return RaftDiagnosticsRecordCriticalSynchronouslyInRuntime(
+        self,
+        tag,
+        message,
+        RaftDiagnosticsMessageMaxChars,
+        timeoutMillis
+    );
+}
+
+- (BOOL)recordUnhandledExceptionWithPage:(NSString *)pageName
+                                    mode:(NSInteger)mode
+                                  reason:(NSString *)reason
+                                   stack:(NSString *)stack
+                           timeoutMillis:(int64_t)timeoutMillis {
+    return RaftDiagnosticsRecordUnhandledExceptionInRuntime(
+        self,
+        pageName,
+        mode,
+        reason,
+        stack,
+        timeoutMillis
+    );
+}
+
+- (void)dispatchOnOwnerQueue:(dispatch_block_t)block {
+    if (!block) {
+        return;
+    }
+    dispatch_block_t boosted = dispatch_block_create_with_qos_class(
+        DISPATCH_BLOCK_ENFORCE_QOS_CLASS,
+        QOS_CLASS_USER_INITIATED,
+        0,
+        ^{
+            @autoreleasepool {
+                (void)self;
+                block();
+            }
+        }
+    );
+    dispatch_async(_ownerQueue, boosted);
+}
+
+- (void)drainOwnerQueue {
+    if (RaftDiagnosticsIsOnOwnerQueue(self)) {
+        return;
+    }
+    dispatch_sync(_ownerQueue, ^{});
+}
+
+@end
+
+static NSString *RaftDiagnosticsExportRecentJsonlInRuntime(
+    RaftIosDiagnosticsTestRuntime *runtime,
+    NSUInteger maxChars
+) {
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
-    for (NSDictionary *entry in RaftDiagnosticsSnapshotMemoryEntries()) {
+    for (NSDictionary *entry in RaftDiagnosticsSnapshotMemoryEntriesInRuntime(runtime)) {
         NSString *line = RaftDiagnosticsJsonLine(entry);
         if (line) {
             [lines addObject:line];
@@ -2099,28 +2281,29 @@ static NSString *RaftDiagnosticsReadTail(NSString *path, NSUInteger maxChars) {
 }
 
 static NSString *RaftDiagnosticsExportRecentText(NSUInteger maxChars) {
-    NSString *result = RaftDiagnosticsPerformOwnerOperation(^id{
+    RaftIosDiagnosticsTestRuntime *runtime = RaftDiagnosticsSharedRuntime();
+    NSString *result = RaftDiagnosticsPerformOwnerOperationInRuntime(runtime, ^id{
         NSArray<NSString *> *files = RaftDiagnosticsLogFiles();
         NSMutableString *text = [NSMutableString string];
         [text appendString:@"App-owned recent diagnostics\n"];
         [text appendFormat:@"Files: %lu\n", (unsigned long)files.count];
         [text appendFormat:
             @"Queue: attempted=%llu accepted=%llu acceptedCritical=%llu rejectedInvalid=%llu processed=%llu written=%llu criticalSynchronized=%llu writeFailed=%llu rotationFailed=%llu droppedOrdinary=%llu droppedCritical=%llu droppedContention=%llu maxDepth=%lu\n",
-            (unsigned long long)atomic_load_explicit(&RaftDiagnosticsAttemptedCount, memory_order_relaxed),
-            (unsigned long long)atomic_load_explicit(&RaftDiagnosticsAcceptedCount, memory_order_relaxed),
-            (unsigned long long)atomic_load_explicit(&RaftDiagnosticsAcceptedCriticalCount, memory_order_relaxed),
-            (unsigned long long)atomic_load_explicit(&RaftDiagnosticsRejectedInvalidCount, memory_order_relaxed),
-            (unsigned long long)atomic_load_explicit(&RaftDiagnosticsProcessedCount, memory_order_relaxed),
-            (unsigned long long)atomic_load_explicit(&RaftDiagnosticsWrittenCount, memory_order_relaxed),
-            (unsigned long long)atomic_load_explicit(&RaftDiagnosticsCriticalSynchronizedCount, memory_order_relaxed),
-            (unsigned long long)atomic_load_explicit(&RaftDiagnosticsWriteFailedCount, memory_order_relaxed),
-            (unsigned long long)atomic_load_explicit(&RaftDiagnosticsRotationFailedCount, memory_order_relaxed),
-            (unsigned long long)atomic_load_explicit(&RaftDiagnosticsDroppedOrdinaryCount, memory_order_relaxed),
-            (unsigned long long)atomic_load_explicit(&RaftDiagnosticsDroppedCriticalCount, memory_order_relaxed),
-            (unsigned long long)atomic_load_explicit(&RaftDiagnosticsDroppedContentionCount, memory_order_relaxed),
-            (unsigned long)atomic_load_explicit(&RaftDiagnosticsMaxOutstandingCount, memory_order_relaxed)
+            (unsigned long long)atomic_load_explicit(&runtime->_attemptedCount, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&runtime->_acceptedCount, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&runtime->_acceptedCriticalCount, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&runtime->_rejectedInvalidCount, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&runtime->_processedCount, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&runtime->_writtenCount, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&runtime->_criticalSynchronizedCount, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&runtime->_writeFailedCount, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&runtime->_rotationFailedCount, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&runtime->_droppedOrdinaryCount, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&runtime->_droppedCriticalCount, memory_order_relaxed),
+            (unsigned long long)atomic_load_explicit(&runtime->_droppedContentionCount, memory_order_relaxed),
+            (unsigned long)atomic_load_explicit(&runtime->_maxOutstandingCount, memory_order_relaxed)
         ];
-        NSString *memoryJsonl = RaftDiagnosticsExportRecentJsonl(maxChars / 2);
+        NSString *memoryJsonl = RaftDiagnosticsExportRecentJsonlInRuntime(runtime, maxChars / 2);
         if (memoryJsonl.length > 0) {
             [text appendString:@"\n### recent-memory.jsonl\n"];
             [text appendString:memoryJsonl];
@@ -2147,13 +2330,14 @@ static NSString *RaftDiagnosticsExportRecentText(NSUInteger maxChars) {
 }
 
 static void RaftDiagnosticsClear(void) {
-    RaftDiagnosticsPerformOwnerOperation(^id{
-        NSMutableArray *slots = RaftDiagnosticsMemorySlots();
+    RaftIosDiagnosticsTestRuntime *runtime = RaftDiagnosticsSharedRuntime();
+    RaftDiagnosticsPerformOwnerOperationInRuntime(runtime, ^id{
+        NSMutableArray *slots = runtime->_memorySlots;
         for (NSUInteger index = 0; index < RaftDiagnosticsMemoryEntryLimit; index++) {
             [slots replaceObjectAtIndex:index withObject:NSNull.null];
         }
-        RaftDiagnosticsMemoryStart = 0;
-        RaftDiagnosticsMemoryCount = 0;
+        runtime->_memoryStart = 0;
+        runtime->_memoryCount = 0;
         NSString *dir = RaftDiagnosticsDirectoryPath();
         NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil] ?: @[];
         for (NSString *name in names) {

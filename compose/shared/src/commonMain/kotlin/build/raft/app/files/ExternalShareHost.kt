@@ -3,7 +3,10 @@ package build.raft.app
 import build.raft.app.resources.*
 import build.raft.app.shell.RaftNativeTabBarCover
 import build.raft.app.thread.dispatch
+import build.raft.app.thread.RaftForwardAgentLoungeFlag
 import build.raft.app.thread.icon
+import build.raft.app.thread.forwardDestinationLabel
+import build.raft.app.thread.agentLoungeLaunchIdentityOrNull
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -112,7 +115,8 @@ internal fun ExternalShareLaunchHost(
                 channelRepository = resolvedChannelRepository,
                 memberRepository = resolvedMemberRepository,
                 warningLogger = { bridge.log("external_share_target_repository $it") },
-                cachedHomeSnapshotProvider = { serverId -> latestCachedHomeSnapshotProvider(serverId) }
+                cachedHomeSnapshotProvider = { serverId -> latestCachedHomeSnapshotProvider(serverId) },
+                agentLoungeFlagEnabled = RaftForwardAgentLoungeFlag
             )
         }
 
@@ -166,7 +170,8 @@ private fun ExternalShareActiveSession(
     ExternalShareSurface(
         state = state,
         onIntent = store::dispatch,
-        onOpenComposer = onOpenComposer
+        onOpenComposer = onOpenComposer,
+        targetRepository = targetRepository
     )
 }
 
@@ -174,14 +179,16 @@ private fun ExternalShareActiveSession(
 internal fun ExternalShareSurface(
     state: ExternalShareState,
     onIntent: (ExternalShareIntent) -> Unit,
-    onOpenComposer: suspend (ExternalShareComposerHandoff) -> Boolean
+    onOpenComposer: suspend (ExternalShareComposerHandoff) -> Boolean,
+    // Answers whether the picker's destination filter offers "Lounges"; null: never.
+    targetRepository: build.raft.app.data.ForwardMessageTargetRepository? = null
 ) {
     // External Share renders full-screen overlays inside the AppShell; cover the host-drawn
     // native iOS tab bar so it cannot sit on top of the picker's Continue footer.
     RaftNativeTabBarCover(active = state != ExternalShareState.Idle)
     when (state) {
         ExternalShareState.Idle -> Unit
-        is ExternalShareState.SelectingTargets -> ExternalShareTargetPickerSurface(state, onIntent)
+        is ExternalShareState.SelectingTargets -> ExternalShareTargetPickerSurface(state, onIntent, targetRepository)
         is ExternalShareState.LoadingEnvelope ->
             ExternalShareStatusSurface(
                 title = stringResource(Res.string.external_share_title),
@@ -198,7 +205,7 @@ internal fun ExternalShareSurface(
             }
             ExternalShareStatusSurface(
                 title = stringResource(Res.string.external_share_title),
-                message = stringResource(Res.string.external_share_opening_target, state.handoff.target.title),
+                message = stringResource(Res.string.external_share_opening_target, state.handoff.target.forwardDestinationLabel()),
                 onClose = null
             )
         }
@@ -215,6 +222,7 @@ internal fun ForwardMessageTarget.toExternalShareConversationIdentityOrNull(
     resolvedJointChannelId: String? = null,
 ): ThreadLaunchConversationIdentity? {
     val destinationChannelId = channelId ?: return null
+    agentLoungeLaunchIdentityOrNull(destinationChannelId)?.let { return it }
     val effectiveJointChannelId =
         jointChannelId?.trim()?.takeIf { it.isNotBlank() }
             ?: resolvedJointChannelId?.trim()?.takeIf { it.isNotBlank() }

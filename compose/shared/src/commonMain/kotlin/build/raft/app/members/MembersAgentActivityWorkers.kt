@@ -1,6 +1,8 @@
 package build.raft.app.members
 
-import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
+import build.raft.app.components.enabled
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
+import build.raft.app.components.silent
 import build.raft.app.resources.*
 import build.raft.app.shownLabel
 import build.raft.app.thread.icon
@@ -376,11 +378,14 @@ internal fun MembersAgentWorkersList(
     }
 
     val pullRefreshEnabled = state.status != AgentWorkersLoadStatus.Loading
+    val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = pullRefreshEnabled)
     RaftStorePullToRefreshBox(
         refreshing = state.refreshing,
         onRefresh = { workers.onIntent(AgentWorkersIntent.Refresh) },
         modifier = modifier,
-        enabled = pullRefreshEnabled && rememberRaftRealtimePagePullToRefreshEnabled(),
+        enabled = pullMode.enabled,
+        silent = pullMode.silent,
+        onSilentRefresh = { workers.onIntent(AgentWorkersIntent.SilentPull) },
     ) {
         if (groups.isEmpty() && !workersShown) {
             RaftEmptyState(

@@ -12,6 +12,7 @@ import build.hands.update.HandsFeedback
 import build.hands.update.HandsDeviceId
 import build.hands.update.HandsFeedbackException
 import build.raft.app.BuildConfig
+import build.raft.app.data.RaftBackgroundKillTelemetry
 import build.raft.app.data.RaftServicesPrivacyGate
 import build.raft.app.shared.RaftBuildStamp
 import java.security.MessageDigest
@@ -26,6 +27,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -39,6 +42,12 @@ internal enum class SystemKillDecision(val label: String, val report: Boolean) {
      * [SystemKillFreshSampleMillis] (Hands 4a5504d3).
      */
     ReportBackground("report_background", true),
+    /**
+     * A background kill under memory pressure ([isLowMemoryKill]): counted, never sent to Hands
+     * (owner decision 12-02). It writes a local diagnostics line and one `mobile.app.background_kill`
+     * event ([backgroundKillTelemetryAttrs]).
+     */
+    CountBackgroundLowMemory("background_low_memory", false),
     /** The user (swipe away, force stop, revoked permission) or the app itself ended it. */
     SkipUserInitiated("user_initiated", false),
     /** An install or package change; not a failure. */
@@ -239,7 +248,8 @@ internal fun systemKillBudget(exit: SystemKillExit, telemetry: MemoryTelemetrySn
  * fb-52cc0499 recorded `reason=other`) any of them can be the "app vanished" users describe.
  *
  * Every system kill is sent except known non-interactive OEM pre-launch / post-install maintenance
- * kills ([SystemKillDecision.SkipOemPrestart], see [isNonInteractiveOemPrestartExit]); this only
+ * kills ([SystemKillDecision.SkipOemPrestart], see [isNonInteractiveOemPrestartExit]) and background
+ * low-memory kills (counted only, below); this only
  * says whether a reportable kill was a foreground or a background one (the decision label in the
  * local log; the ticket carries the raw fields and the evidence separately, see [systemKillExtras]):
  * - foreground ([SystemKillDecision.Report]) when the exit record says importance foreground
@@ -249,10 +259,12 @@ internal fun systemKillBudget(exit: SystemKillExit, telemetry: MemoryTelemetrySn
  *   sample or a user interaction at most [SystemKillFreshSampleMillis] before the exit
  *   ([recentForegroundEvidence]), whatever the importance. The Huawei kill (fb-52cc0499)
  *   recorded `importance=400` one second after the user scrolled.
- * - background ([SystemKillDecision.ReportBackground]) otherwise: foreground service (125),
- *   perceptible (230), service (300), cached (400) without such evidence, including a snapshot
- *   that says "in foreground" from long before the kill (Hands 4a5504d3: foreground 600 s, sample
- *   570 s before an exit at importance 300).
+ * - background otherwise: foreground service (125), perceptible (230), service (300), cached
+ *   (400) without such evidence, including a snapshot that says "in foreground" from long before
+ *   the kill (Hands 4a5504d3: foreground 600 s, sample 570 s before an exit at importance 300).
+ *   A background kill for memory ([isLowMemoryKill]) is only counted
+ *   ([SystemKillDecision.CountBackgroundLowMemory]); every other one, excessive resource usage or
+ *   an unexplained kill included, is still sent ([SystemKillDecision.ReportBackground]).
  */
 internal fun classifySystemKill(
     reasonCode: Int,
@@ -272,8 +284,29 @@ internal fun classifySystemKill(
             SystemKillDecision.SkipOemPrestart
         importance in VisibleImportances -> SystemKillDecision.Report
         recentForegroundEvidence(telemetry, exitTimestampMillis) != null -> SystemKillDecision.Report
+        isLowMemoryKill(reasonCode, status, description) -> SystemKillDecision.CountBackgroundLowMemory
         else -> SystemKillDecision.ReportBackground
     }
+
+/**
+ * Low-memory wording in an exit description: AOSP lmkd / `lowmemorykiller`, OEM "LowMem" and
+ * "kill one process due to low memory" variants.
+ */
+private val LowMemoryDescriptionPattern =
+    Regex("""lowmem|low[ _-]?memory|\blmkd?\b""", RegexOption.IGNORE_CASE)
+
+/** SIGKILL, the signal lmkd and OEM memory killers send. */
+private const val SigKill = 9
+
+/**
+ * Whether the system killed the process for memory: `low_memory`, or `signaled` with SIGKILL and a
+ * description that says low memory ([LowMemoryDescriptionPattern]). Anything else, a missing
+ * description included, is not assumed to be memory pressure.
+ */
+internal fun isLowMemoryKill(reasonCode: Int, status: Int, description: String?): Boolean =
+    reasonCode == ApplicationExitInfo.REASON_LOW_MEMORY ||
+        (reasonCode == ApplicationExitInfo.REASON_SIGNALED && status == SigKill &&
+            !description.isNullOrBlank() && LowMemoryDescriptionPattern.containsMatchIn(description))
 
 private val SamsungSpegDescriptionPattern =
     Regex("""\bdue to speg\b""", RegexOption.IGNORE_CASE)
@@ -1675,6 +1708,47 @@ internal fun systemKillExtras(
         }
     }
 
+/** How much of the OEM exit description `mobile.app.background_kill` carries. */
+internal const val MaxBackgroundKillDescriptionChars = 120
+
+/** Whether [decision] is a background kill (ticketed or counted only). */
+internal fun isBackgroundKillDecision(decision: SystemKillDecision): Boolean =
+    decision == SystemKillDecision.ReportBackground || decision == SystemKillDecision.CountBackgroundLowMemory
+
+/**
+ * The attributes of one `mobile.app.background_kill` event (RaftBackgroundKillTelemetry) and of its
+ * local diagnostics line, or null for a kill that is not a background one. System facts only: the
+ * exit record, the exited build, how long the app had been in the background and the device; the
+ * description is the system's own text, truncated.
+ */
+internal fun backgroundKillTelemetryAttrs(
+    item: SystemKillPlanItem,
+    deviceModel: String,
+    androidSdk: Int,
+): Map<String, Any>? {
+    if (!isBackgroundKillDecision(item.decision)) return null
+    val exit = item.exit
+    val telemetry = item.telemetry
+    return buildMap {
+        put("decision", item.decision.label)
+        put("ticketed", item.decision.report)
+        put("exit_reason", historicalProcessExitReasonLabel(exit.reasonCode))
+        put("exit_reason_code", exit.reasonCode)
+        put("exit_status", exit.status)
+        put("importance", exit.importance)
+        exit.description?.trim()?.takeIf(String::isNotEmpty)?.let {
+            put("exit_description", it.take(MaxBackgroundKillDescriptionChars))
+        }
+        put("device_model", deviceModel)
+        put("android_sdk", androidSdk)
+        systemKillExitVersionCode(exit, telemetry).takeIf { it > 0L }?.let { put("version_code", it) }
+        // As crash_background_duration_ms: unknown (omitted) while the app still saw itself in front.
+        if (telemetry != null && !telemetry.foreground) {
+            put("background_ms", (exit.timestampMillis - telemetry.foregroundChangedAtMillis).coerceAtLeast(0L))
+        }
+    }
+}
+
 /**
  * The ticket text. The exit record is the system's view at the kill; every detail from the app's
  * telemetry carries how long before the exit it was recorded, since the last snapshot can be many
@@ -1766,7 +1840,8 @@ internal fun decodeRecentReports(encoded: String?, nowMillis: Long): List<Long> 
 
 /**
  * Sends system kills of earlier processes (foreground and background) to Hands as `kind=crash` tickets, the way
- * ANRs are sent, so a kill like Hands fb-52cc0499 shows up without anyone filing feedback.
+ * ANRs are sent, so a kill like Hands fb-52cc0499 shows up without anyone filing feedback. Background
+ * low-memory kills are only counted ([SystemKillDecision.CountBackgroundLowMemory]).
  *
  * See [runSystemKillReports]: queued reports first, then new exits by budget; all state in one
  * preferences file, one commit per step.
@@ -2008,6 +2083,35 @@ internal object AndroidSystemKillReporter {
             return
         }
         log(item, outcome)
+        recordBackgroundKill(item)
+    }
+
+    /**
+     * A background kill (ticketed or not): one local line for feedback zips and one
+     * `mobile.app.background_kill` event, so background kills stay counted without a Hands ticket.
+     */
+    private fun recordBackgroundKill(item: SystemKillPlanItem) {
+        val attrs = backgroundKillTelemetryAttrs(item, deviceModel = Build.MODEL.orEmpty(), androidSdk = Build.VERSION.SDK_INT) ?: return
+        RaftAndroidLocalDiagnostics.recordLog(
+            "info",
+            Tag,
+            "system_kill_background timestampMillis=${item.exit.timestampMillis} " +
+                attrs.entries.joinToString(" ") { (key, value) -> "$key=${if (value is String) value.replace(' ', '_') else value}" },
+        )
+        runCatching {
+            RaftBackgroundKillTelemetry.record(
+                JsonObject(
+                    attrs.mapValues { (_, value) ->
+                        when (value) {
+                            is Boolean -> JsonPrimitive(value)
+                            is Number -> JsonPrimitive(value)
+                            else -> JsonPrimitive(value.toString())
+                        }
+                    },
+                ),
+                occurredAtMillis = item.exit.timestampMillis,
+            )
+        }
     }
 
     private fun log(item: SystemKillPlanItem, ticket: String) {

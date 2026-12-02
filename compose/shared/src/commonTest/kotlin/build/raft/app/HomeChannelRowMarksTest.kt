@@ -3,7 +3,6 @@ package build.raft.app
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -37,7 +36,7 @@ class HomeChannelRowMarksTest {
         assertEquals(5, result.loudCount)
         assertEquals(0, result.loudThreadCount)
         assertTrue(result.loud)
-        assertNull(result.quietLabel)
+        assertFalse(result.quiet)
     }
 
     @Test
@@ -54,7 +53,8 @@ class HomeChannelRowMarksTest {
     fun mutedChannelIsQuietAndKeepsTheMentionSticker() {
         val result = marks(unread = 12, threads = 2, mentioned = true, muted = true)
         assertFalse(result.loud)
-        assertEquals("12", result.quietLabel)
+        assertEquals(12, result.quietCount)
+        assertEquals(2, result.quietThreadCount)
         assertTrue(result.mention)
     }
 
@@ -63,7 +63,7 @@ class HomeChannelRowMarksTest {
         val result = marks(unread = 4, mentioned = true, joined = false)
         assertFalse(result.loud)
         assertFalse(result.mention)
-        assertEquals("4", result.quietLabel)
+        assertEquals(4, result.quietCount)
     }
 
     @Test

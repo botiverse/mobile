@@ -59,3 +59,5 @@
 "push.body.mcp_agent_account_removed" = "%1$@ が %4$@ で %2$@ さんの %3$@ アカウントを削除しました。%5$@ は共有アカウントがあればそれを使います。";
 "push.title.mcp_account_request_declined" = "%1$@ さんは %2$@ アカウントを %3$@ に共有しませんでした";
 "push.body.mcp_account_request_declined" = "%1$@ は %2$@ でリクエストしました。しばらくは再度依頼しません。";
+"push.title.app_removed_by_maker" = "%1$@ は作成者によって削除されました";
+"push.body.app_removed_by_maker" = "このサーバーへのアクセス権はなくなりました。ログイン、エージェントのログイン、ボットは終了しました。";

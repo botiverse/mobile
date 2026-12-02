@@ -5,6 +5,9 @@ import build.raft.app.data.HomeChannelRow
 /** The wire value of `channel.bridge.provider` for a channel connected to Slack. */
 @RaftCoreInternalApi const val RaftBridgeProviderSlack = "slack"
 
+/** The wire value of `channel.bridge.provider` for a channel connected to a Feishu group (slock #17777). */
+@RaftCoreInternalApi const val RaftBridgeProviderFeishu = "feishu"
+
 /**
  * People from outside the Server are in the channel (botiverse/slock e60211734
  * packages/web/src/components/layout/sidebarChannelVisibility.ts `isExternalMembersChannel`): a
@@ -29,14 +32,22 @@ import build.raft.app.data.HomeChannelRow
     bridgeProvider?.trim()?.lowercase() == RaftBridgeProviderSlack
 
 /**
+ * Connected to a channel of any IM, Slack or Feishu (web sidebarChannelVisibility.ts
+ * `isBridgedChannel`, botiverse/slock #17777): the row has bridge metadata. [isRaftSlackChannel]
+ * keeps its Slack meaning for the Slack glyph and sync badge.
+ */
+@RaftCoreInternalApi fun isRaftBridgedChannel(bridgeProvider: String?): Boolean =
+    !bridgeProvider.isNullOrBlank()
+
+/**
  * The channel sits in the sidebar's External section (web sidebarChannelVisibility.ts
- * `isSidebarExternalSectionChannel` / `sidebarChannelHomeSectionKey`, botiverse/slock #16042): every
- * channel people outside the Server read, so one with people from outside
- * ([isRaftExternalMembersChannel]) and one connected to Slack ([isRaftSlackChannel]) (stdrc,
- * #proj-raft-ui:5609bab0; raft-design channel.md).
+ * `isSidebarExternalSectionChannel` / `sidebarChannelHomeSectionKey`, botiverse/slock #16042,
+ * #17777): every channel people outside the Server read, so one with people from outside
+ * ([isRaftExternalMembersChannel]) and one bridged to an IM of any provider ([isRaftBridgedChannel])
+ * (stdrc, #proj-raft-ui:5609bab0; raft-design channel.md).
  */
 @RaftCoreInternalApi fun isRaftExternalSectionChannel(channelType: String?, hasExternalRelation: Boolean, bridgeProvider: String?): Boolean =
-    isRaftExternalMembersChannel(channelType, hasExternalRelation) || isRaftSlackChannel(bridgeProvider)
+    isRaftExternalMembersChannel(channelType, hasExternalRelation) || isRaftBridgedChannel(bridgeProvider)
 
 /** [isRaftExternalSectionChannel] for a Home channel row: where it sits in the sidebar and the server drawer. */
 @RaftCoreInternalApi fun HomeChannelRow.isHomeExternalSectionChannel(): Boolean =

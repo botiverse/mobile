@@ -2,6 +2,7 @@ package build.raft.app.settings
 
 import build.raft.app.compat.pager.Pager
 import build.raft.app.data.AppLocale
+import build.raft.app.data.FEISHU_BRIDGE_FEATURE_FLAG_KEY
 import build.raft.app.data.SLACK_BRIDGE_FEATURE_FLAG_KEY
 import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.StoredAuthSession
@@ -10,8 +11,8 @@ import build.raft.app.sharedSettingsHostShellWebUrl
 
 // IM Bridges is the web's Settings section (botiverse/slock packages/web/src/components/settings/
 // IMBridgesSettingsSection.tsx, `/settings/im-bridges`) in the Settings web page, like
-// Administration: the Slack connection is an OAuth flow the web owns. The row is shown only while
-// the server's `slack_bridge_v0` flag is on (web `isSlackBridgeSurfaceEnabled`).
+// Administration: the Slack and Feishu connections are flows the web owns. The row is shown only
+// while one provider is on for the server ([settingsImBridgesEnabled]).
 internal fun Pager.openSettingsImBridgesPage(storeScope: build.raft.app.data.RaftShellStoreScope) {
     openSettingsWebViewPage(SettingsWebViewSurface.ImBridges, storeScope)
 }
@@ -39,12 +40,24 @@ internal fun settingsImBridgesWebViewUrl(
 }
 
 /**
- * Whether Settings shows IM Bridges for [serverId]: web `isSlackBridgeSurfaceEnabled(
- * useServerFeatureFlag(SLACK_BRIDGE_FEATURE_FLAG_KEYS.master))`, i.e. the server's `slack_bridge_v0`
- * evaluated on. No role gate (the web section itself limits management to `manageIntegrations`);
- * off with no server or before the flag resolves.
+ * Whether Settings shows IM Bridges for [serverId] (web `imBridgeProviders.ts`
+ * `imBridgesSurfaceGate`, `useIMBridgesSurfaceGate`): any provider on for the server.
+ * - Slack: the server's `slack_bridge_v0` evaluated on, for every role (the web section itself
+ *   limits management to `manageIntegrations`).
+ * - Feishu: the server's `feishu_bridge_v0` evaluated on, and never for a Guest (web
+ *   `feishuBridgeGate`: the server refuses guests the Feishu state); a role not known yet counts
+ *   as off, as a flag still loading does.
+ * Off with no server or before a flag resolves.
  */
-internal fun settingsImBridgesEnabled(flags: SharedServerFeatureFlags, serverId: String?): Boolean {
+internal fun settingsImBridgesEnabled(flags: SharedServerFeatureFlags, serverId: String?, serverRole: String? = null): Boolean {
     val id = serverId?.trim()?.takeIf { it.isNotBlank() } ?: return false
-    return flags.isEnabled(ServerId(id), SLACK_BRIDGE_FEATURE_FLAG_KEY)
+    val server = ServerId(id)
+    if (flags.isEnabled(server, SLACK_BRIDGE_FEATURE_FLAG_KEY)) return true
+    return settingsFeishuBridgeRoleAllows(serverRole) && flags.isEnabled(server, FEISHU_BRIDGE_FEATURE_FLAG_KEY)
+}
+
+/** Web `feishuBridgeGate`'s role half: a known role that is not `guest`. */
+internal fun settingsFeishuBridgeRoleAllows(serverRole: String?): Boolean {
+    val role = serverRole?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return false
+    return role != "guest"
 }

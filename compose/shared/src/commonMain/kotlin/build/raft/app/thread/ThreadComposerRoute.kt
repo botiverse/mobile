@@ -1415,6 +1415,7 @@ internal fun SharedMembersMemberSuggestion.toRaftComposerMemberItem(
         avatarLabel = avatarLabel,
         memberId = memberId,
         originServers = resolvedOriginServers,
+        externalProvider = externalProvider,
     )
 }
 

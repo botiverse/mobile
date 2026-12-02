@@ -115,6 +115,7 @@ class RaftFreshnessGate(
     private var lastCatchUpAt: Long? = null
     private var lastCatchUpServerId: String? = null
     private var lastCatchUpConnectionToken: Long? = null
+    private var lastRealtimeSyncAt: Long? = null
 
     /** The last socket connection seen per server: a page may move to another server. */
     private val lastTransportEpochs = mutableMapOf<String, Long>()
@@ -180,6 +181,49 @@ class RaftFreshnessGate(
     fun isInFlight(): Boolean = trackOutcome && inFlight
 
     /**
+     * Records that a realtime push updated this subscriber, so a silent pull within
+     * [coalesceMillis] (10 s) knows the page is already current (#proj-mobile:#512) without
+     * altering [lastCatchUpAt] or foreground/reconnect catch-up rules.
+     */
+    fun noteRealtimeSync() {
+        lastRealtimeSyncAt = nowMillis()
+    }
+
+    /**
+     * Decides whether a silent pull-to-refresh release on a realtime-covered page should run a
+     * background incremental sync (#proj-mobile:#512), sharing this gate's single-flight lock and
+     * [coalesceMillis] (10 s) window with foreground / reconnect catch-up (#proj-mobile:#500) and
+     * realtime pushes ([noteRealtimeSync]).
+     *
+     * Never skipped by [connectedForegroundSkipMillis] (the user explicitly pulled). When
+     * [trackOutcome] is true and this returns true, [inFlight] is marked true and the caller must
+     * report the result via [onCatchUpCompleted].
+     */
+    fun tryStartSilentPull(serverId: String? = null): Boolean {
+        if (trackOutcome && inFlight) return false
+        val now = nowMillis()
+        val recentSync =
+            when {
+                lastCatchUpAt != null && lastRealtimeSyncAt != null -> maxOf(lastCatchUpAt!!, lastRealtimeSyncAt!!)
+                lastCatchUpAt != null -> lastCatchUpAt
+                else -> lastRealtimeSyncAt
+            }
+        if (recentSync != null && now >= recentSync && now - recentSync < coalesceMillis) return false
+        val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+        val currentToken = normalizedServerId?.let(liveConnectionToken)
+        if (trackOutcome) {
+            inFlight = true
+            inFlightServerId = normalizedServerId
+            inFlightConnectionToken = currentToken
+        } else {
+            lastCatchUpAt = now
+            lastCatchUpServerId = normalizedServerId
+            lastCatchUpConnectionToken = currentToken
+        }
+        return true
+    }
+
+    /**
      * Records that an external catch-up (e.g. `SharedForegroundReconciler`'s foreground refresh)
      * started for this subscriber without going through [onEvent], so a [RaftFreshnessTrigger.NetworkRestored]
      * arriving while it is in flight is latched instead of dropped.
@@ -238,6 +282,7 @@ class RaftFreshnessGate(
         lastCatchUpAt = null
         lastCatchUpServerId = null
         lastCatchUpConnectionToken = null
+        lastRealtimeSyncAt = null
         lastTransportEpochs.clear()
         pending = null
         pendingServerId = null

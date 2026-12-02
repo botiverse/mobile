@@ -61,3 +61,6 @@
 "push.body.mcp_agent_account_removed" = "%1$@ removed %2$@’s %3$@ account on %4$@. %5$@ uses the shared account, if there is one.";
 "push.title.mcp_account_request_declined" = "%1$@ didn’t share their %2$@ account with %3$@";
 "push.body.mcp_account_request_declined" = "%1$@ asked on %2$@ and won’t ask them again for now.";
+/* App removed by its maker notice (preview key set 7, slock #17634). */
+"push.title.app_removed_by_maker" = "%1$@ was removed by its maker";
+"push.body.app_removed_by_maker" = "It no longer has access to this server: its sign-ins, agent logins and bot have ended.";

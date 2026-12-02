@@ -8,7 +8,9 @@ import build.raft.app.data.RaftFreshnessTrigger
 import kotlinx.coroutines.flow.first
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** #proj-mobile:#198 ②: one freshness signal, at most one catch-up per return per subscriber. */
 class RaftFreshnessGateTest {
@@ -201,5 +203,75 @@ class RaftFreshnessGateTest {
             gate.onEvent(foreground, "server-1", visible = true),
             "a failed catch-up must never activate the 60 s unbroken-socket skip",
         )
+    }
+
+    @Test
+    fun silentPullDebouncesWithin10sAfterForegroundCatchUpAndPreviousSilentPull() {
+        val clock = Clock()
+        val gate = RaftFreshnessGate(nowMillis = { clock.now }, trackOutcome = true)
+
+        assertEquals(RaftFreshnessTrigger.Foreground, gate.onEvent(foreground, "server-1", visible = true))
+        // While foreground catch-up is in flight, silent pull is rejected (single-flight).
+        assertFalse(gate.tryStartSilentPull("server-1"))
+        clock.now += 500
+        assertNull(gate.onCatchUpCompleted(succeeded = true, visible = true))
+
+        // Within 10 s of the completed foreground catch-up, silent pull is debounced.
+        clock.now += RAFT_FRESHNESS_COALESCE_MILLIS - 1L
+        assertFalse(gate.tryStartSilentPull("server-1"))
+
+        // At 10 s, silent pull starts and holds inFlight until completion.
+        clock.now += 1L
+        assertTrue(gate.tryStartSilentPull("server-1"))
+        assertTrue(gate.isInFlight())
+        assertFalse(gate.tryStartSilentPull("server-1"))
+
+        clock.now += 300
+        assertNull(gate.onCatchUpCompleted(succeeded = true, visible = true))
+        assertFalse(gate.isInFlight())
+
+        // Within 10 s of that silent pull, another silent pull is debounced.
+        clock.now += 4_000
+        assertFalse(gate.tryStartSilentPull("server-1"))
+        clock.now += 6_000
+        assertTrue(gate.tryStartSilentPull("server-1"))
+    }
+
+    @Test
+    fun silentPullDebouncesWithin10sAfterRealtimePushWithoutBlockingForeground() {
+        val clock = Clock()
+        val gate = RaftFreshnessGate(nowMillis = { clock.now }, trackOutcome = true)
+
+        gate.noteRealtimeSync()
+        clock.now += 5_000
+        assertFalse(gate.tryStartSilentPull("server-1"), "realtime push within 10 s debounces silent pull")
+        // Realtime push does not suppress an ordinary foreground catch-up.
+        assertEquals(RaftFreshnessTrigger.Foreground, gate.onEvent(foreground, "server-1", visible = true))
+        assertNull(gate.onCatchUpCompleted(succeeded = false, visible = true))
+
+        // Once 10 s pass since the realtime push, silent pull runs again.
+        clock.now += 5_000
+        assertTrue(gate.tryStartSilentPull("server-1"))
+    }
+
+    @Test
+    fun silentPullIgnores60sConnectedForegroundSkipAndRetriesAfterFailure() {
+        val clock = Clock()
+        val liveToken = 11L
+        val gate = RaftFreshnessGate(nowMillis = { clock.now }, trackOutcome = true, liveConnectionToken = { liveToken })
+
+        assertEquals(RaftFreshnessTrigger.Foreground, gate.onEvent(foreground, "server-1", visible = true))
+        assertNull(gate.onCatchUpCompleted(succeeded = true, visible = true))
+
+        // At 15 s on an unbroken socket: foreground skips (within 60 s), but explicit silent pull runs (past 10 s).
+        clock.now += 15_000
+        assertNull(gate.onEvent(foreground, "server-1", visible = true))
+        assertTrue(gate.tryStartSilentPull("server-1"))
+
+        // Failed silent pull clears lastCatchUpAt so an immediate retry is not blocked for 10 s.
+        clock.now += 200
+        assertNull(gate.onCatchUpCompleted(succeeded = false, visible = true))
+        clock.now += 1_000
+        assertTrue(gate.tryStartSilentPull("server-1"))
     }
 }

@@ -61,3 +61,5 @@
 "push.body.mcp_agent_account_removed" = "%1$@ quitó la cuenta de %3$@ de %2$@ en %4$@. %5$@ usa la cuenta compartida, si hay una.";
 "push.title.mcp_account_request_declined" = "%1$@ no compartió su cuenta de %2$@ con %3$@";
 "push.body.mcp_account_request_declined" = "%1$@ lo pidió en %2$@ y no volverá a pedirlo por ahora.";
+"push.title.app_removed_by_maker" = "%1$@ fue eliminada por su creador";
+"push.body.app_removed_by_maker" = "Ya no tiene acceso a este servidor: sus inicios de sesión, los inicios de sesión de agentes y el bot han terminado.";

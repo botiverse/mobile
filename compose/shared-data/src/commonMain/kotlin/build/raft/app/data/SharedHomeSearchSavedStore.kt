@@ -1,6 +1,7 @@
 package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
+import build.raft.app.data.realtime.RaftRealtimeConnectionCauses
 
 import build.raft.app.withKnownLatestDelegatedLabelsFrom
 import build.raft.app.model.ChannelId
@@ -19,6 +20,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,11 +50,20 @@ private const val SearchDebounceMillis = 250L
     private val diagnosticsLogger: (String) -> Unit = {},
     private val personalizationRepository: SearchPersonalizationRepository? = null,
     private val nowMillis: () -> Long = ::defaultNowMillis,
+    private val freshness: Flow<RaftFreshnessEvent> = RaftFreshnessSignal.events,
+    private val freshnessNowMillis: () -> Long = ::raftForegroundGateNowMillis,
+    private val freshnessLiveConnectionToken: (serverId: String) -> Long? = RaftRealtimeConnectionCauses::liveConnectionToken,
 ) {
+    private data class SavedFreshnessObserver(
+        val serverId: String?,
+        val visible: Boolean,
+    )
+
     private val _state = MutableStateFlow(SharedHomeSearchSavedState())
     val state: StateFlow<SharedHomeSearchSavedState> = _state.asStateFlow()
 
     private var savedJob: Job? = null
+    private var savedJobIsRefresh: Boolean = false
     private var searchJob: Job? = null
     private var searchDebounceJob: Job? = null
     private var senderFiltersJob: Job? = null
@@ -76,6 +87,19 @@ private const val SearchDebounceMillis = 250L
     private var savedServerScopeJob: Job? = null
     private var authEventsJob: Job? = null
     private var initialServerOwnerJob: Job? = null
+    private val savedFreshnessObservers = mutableMapOf<Any, SavedFreshnessObserver>()
+    private var savedFreshnessObserveJob: Job? = null
+    private var savedFreshnessObservedServerId: String? = null
+    private var activeSavedFreshnessToken: Long? = null
+    private val savedFreshnessGate =
+        RaftFreshnessGate(
+            nowMillis = freshnessNowMillis,
+            trackOutcome = true,
+            // Saved has no realtime push events from other devices: a foreground return while the
+            // socket stayed up still catches up once past the 10 s coalesce window.
+            connectedForegroundSkipMillis = 0L,
+            liveConnectionToken = freshnessLiveConnectionToken,
+        )
     private val pendingSavedUnsaves = mutableMapOf<MessageId, PendingSavedUnsave>()
     // The Saved list's first page through the offline resource (stored copy first, then the network).
     private val savedListStore: RaftOfflineResourceStore<Unit, SavedListRecord>? by lazy {
@@ -83,6 +107,19 @@ private const val SearchDebounceMillis = 250L
             when (val result = savedRepository.loadInitial(ServerId(key.serverId), HomeSavedPageSize)) {
                 is DataResult.Content -> DataResult.Content(result.data.toSavedListRecord())
                 // Nothing saved is a fact too: stored as the empty list.
+                is DataResult.Empty -> DataResult.Content(SavedListRecord(items = emptyList(), totalCount = 0, hasMore = false))
+                is DataResult.Error -> DataResult.Error(result.error)
+                is DataResult.NoPermission -> DataResult.NoPermission(result.blocker)
+            }
+        }
+    }
+    private val savedListBackgroundStore: RaftOfflineResourceStore<Unit, SavedListRecord>? by lazy {
+        savedStateCache?.savedList?.store { key ->
+            when (
+                val result =
+                    savedRepository.loadInitial(ServerId(key.serverId), HomeSavedPageSize, DataRequestPriority.Background)
+            ) {
+                is DataResult.Content -> DataResult.Content(result.data.toSavedListRecord())
                 is DataResult.Empty -> DataResult.Content(SavedListRecord(items = emptyList(), totalCount = 0, hasMore = false))
                 is DataResult.Error -> DataResult.Error(result.error)
                 is DataResult.NoPermission -> DataResult.NoPermission(result.blocker)
@@ -288,6 +325,10 @@ private const val SearchDebounceMillis = 250L
                 savedFollowed = true
                 loadSaved(refresh = true, pullRefresh = true)
             }
+            is SharedHomeSearchSavedIntent.ObserveSavedFreshness ->
+                observeSavedFreshness(intent.token, intent.serverId, intent.visible)
+            is SharedHomeSearchSavedIntent.StopObservingSavedFreshness ->
+                stopObservingSavedFreshness(intent.token)
             SharedHomeSearchSavedIntent.LoadMoreSaved -> loadSaved(refresh = false)
             is SharedHomeSearchSavedIntent.Unsave -> unsave(intent.item)
             is SharedHomeSearchSavedIntent.SearchQueryChanged -> {
@@ -420,6 +461,8 @@ private const val SearchDebounceMillis = 250L
         pendingSavedUnsaves.clear()
         clearSavedOrderRanks()
         savedOwner = null
+        activeSavedFreshnessToken = null
+        savedFreshnessGate.reset()
         _state.value = _state.value.copy(saved = SharedHomeSavedPanelState())
     }
 
@@ -434,6 +477,12 @@ private const val SearchDebounceMillis = 250L
         authEventsJob = null
         savedServerScopeJob?.cancel()
         savedServerScopeJob = null
+        savedFreshnessObserveJob?.cancel()
+        savedFreshnessObserveJob = null
+        savedFreshnessObservers.clear()
+        savedFreshnessObservedServerId = null
+        activeSavedFreshnessToken = null
+        savedFreshnessGate.reset()
         savedFollowed = false
         initialServerOwnerJob?.cancel()
         initialServerOwnerJob = null
@@ -561,40 +610,167 @@ private const val SearchDebounceMillis = 250L
             }
     }
 
+    private fun observeSavedFreshness(token: Any, serverId: String?, visible: Boolean) {
+        val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+        savedFreshnessObservers[token] = SavedFreshnessObserver(serverId = cleanServerId, visible = visible)
+        val (effectiveServerId, effectiveVisible) = resolveSavedFreshnessScope()
+        if (effectiveServerId != savedFreshnessObservedServerId) {
+            savedFreshnessObservedServerId = effectiveServerId
+            activeSavedFreshnessToken = null
+            savedFreshnessGate.reset()
+        }
+        if (savedFreshnessObserveJob == null && savedFreshnessObservers.isNotEmpty()) {
+            savedFreshnessObserveJob =
+                scope.launch {
+                    freshness.collect { event ->
+                        onSavedFreshnessEvent(event)
+                    }
+                }
+        }
+        if (effectiveVisible && effectiveServerId != null) {
+            savedFreshnessGate.onVisibilityChanged(visible = true, serverId = effectiveServerId)?.let {
+                launchSavedFreshnessCatchUp()
+            }
+        }
+    }
+
+    private fun stopObservingSavedFreshness(token: Any) {
+        savedFreshnessObservers.remove(token)
+        if (savedFreshnessObservers.isEmpty()) {
+            savedFreshnessObserveJob?.cancel()
+            savedFreshnessObserveJob = null
+            savedFreshnessObservedServerId = null
+            activeSavedFreshnessToken = null
+            savedFreshnessGate.reset()
+        } else {
+            val (effectiveServerId, _) = resolveSavedFreshnessScope()
+            if (effectiveServerId != savedFreshnessObservedServerId) {
+                savedFreshnessObservedServerId = effectiveServerId
+                activeSavedFreshnessToken = null
+                savedFreshnessGate.reset()
+            }
+        }
+    }
+
+    private fun resolveSavedFreshnessScope(): Pair<String?, Boolean> {
+        val visibleServerId =
+            savedFreshnessObservers.values.firstOrNull { it.visible && it.serverId != null }?.serverId
+        if (visibleServerId != null) return visibleServerId to true
+        val anyServerId = savedFreshnessObservers.values.firstOrNull { it.serverId != null }?.serverId
+        return anyServerId to false
+    }
+
+    private fun onSavedFreshnessEvent(event: RaftFreshnessEvent) {
+        val (effectiveServerId, effectiveVisible) = resolveSavedFreshnessScope()
+        val targetServerId = effectiveServerId ?: savedOwner?.serverId?.value ?: return
+        if (savedFreshnessGate.onEvent(event, targetServerId, visible = effectiveVisible) != null) {
+            launchSavedFreshnessCatchUp()
+        }
+    }
+
+    private fun launchSavedFreshnessCatchUp() {
+        savedFollowed = true
+        loadSaved(
+            refresh = true,
+            pullRefresh = false,
+            silent = true,
+            priority = DataRequestPriority.Background,
+            forFreshness = true,
+        )
+    }
+
+    private fun completeSavedFreshness(
+        requestToken: Long,
+        succeeded: Boolean,
+        cancelled: Boolean,
+    ) {
+        if (activeSavedFreshnessToken != requestToken) return
+        activeSavedFreshnessToken = null
+        if (savedFreshnessObservers.isEmpty()) {
+            savedFreshnessGate.reset()
+            return
+        }
+        val (_, effectiveVisible) = resolveSavedFreshnessScope()
+        val followUp =
+            savedFreshnessGate.onCatchUpCompleted(
+                succeeded = if (cancelled) false else succeeded,
+                visible = if (cancelled) false else effectiveVisible,
+            )
+        if (followUp != null) {
+            launchSavedFreshnessCatchUp()
+        }
+    }
+
     private fun loadSaved(
         refresh: Boolean,
-        pullRefresh: Boolean = false
+        pullRefresh: Boolean = false,
+        silent: Boolean = false,
+        priority: DataRequestPriority = DataRequestPriority.Visible,
+        forFreshness: Boolean = false,
     ) {
         val current = _state.value.saved
-        if (refresh && (current.loading || current.refreshing)) return
+        if (forFreshness) {
+            if (savedJob?.isActive == true && savedJobIsRefresh) {
+                activeSavedFreshnessToken = savedRequestToken
+                return
+            }
+            if (current.loading || current.refreshing) {
+                savedFreshnessGate.onCatchUpCompleted(succeeded = false, visible = false)
+                return
+            }
+        } else if (refresh && (current.loading || current.refreshing)) {
+            return
+        }
         if (!refresh && (current.loadingMore || !current.hasMore)) return
         savedJob?.cancel()
+        if (refresh && current.loadingMore) {
+            _state.value = _state.value.copy(saved = current.copy(loadingMore = false))
+        }
         val requestToken = ++savedRequestToken
+        savedJobIsRefresh = refresh
+        if (refresh && (forFreshness || savedFreshnessObservers.isNotEmpty())) {
+            if (!forFreshness && !savedFreshnessGate.isInFlight()) {
+                val (observedServerId, _) = resolveSavedFreshnessScope()
+                savedFreshnessGate.onExternalCatchUpStarted(observedServerId ?: savedOwner?.serverId?.value)
+            }
+            activeSavedFreshnessToken = requestToken
+        }
         val excludedMessageIds = pendingSavedUnsaves.keys.toSet()
         savedJob =
             scope.launch {
                 val startedAt = TimeSource.Monotonic.markNow()
                 val previous = _state.value.saved
                 val refreshInPlace = refresh && (previous.loaded || previous.items.isNotEmpty())
-                _state.value =
-                    _state.value.copy(
-                        saved =
-                            if (refresh) {
-                                previous.copy(
-                                    loading = !refreshInPlace,
-                                    refreshing = refreshInPlace,
-                                    pullRefreshing = refreshInPlace && pullRefresh,
-                                    errorCode = null,
-                                    noPermissionCode = null
-                                )
-                            } else {
-                                previous.copy(pullRefreshing = false, loadingMore = true, errorCode = null, noPermissionCode = null)
-                            }
-                    )
+                if (!silent) {
+                    _state.value =
+                        _state.value.copy(
+                            saved =
+                                if (refresh) {
+                                    previous.copy(
+                                        loading = !refreshInPlace,
+                                        refreshing = refreshInPlace,
+                                        pullRefreshing = refreshInPlace && pullRefresh,
+                                        errorCode = null,
+                                        noPermissionCode = null
+                                    )
+                                } else {
+                                    previous.copy(pullRefreshing = false, loadingMore = true, errorCode = null, noPermissionCode = null)
+                                }
+                        )
+                }
+                var succeeded = false
+                var cancelled = false
                 try {
-                    val session = authStore.readSession() ?: return@launch setSavedErrorIfActive(requestToken, "unauthenticated")
-                    val serverId = session.currentServerId?.let(::ServerId)
-                        ?: return@launch setSavedErrorIfActive(requestToken, "server_missing")
+                    val session =
+                        authStore.readSession() ?: run {
+                            if (!silent) setSavedErrorIfActive(requestToken, "unauthenticated")
+                            return@launch
+                        }
+                    val serverId =
+                        session.currentServerId?.let(::ServerId) ?: run {
+                            if (!silent) setSavedErrorIfActive(requestToken, "server_missing")
+                            return@launch
+                        }
                     val owner = SavedStateOwner(serverId, session.user.id)
                     if (!isActiveSavedRequest(requestToken)) return@launch
                     adoptSavedOwner(owner)
@@ -613,7 +789,7 @@ private const val SearchDebounceMillis = 250L
                                         loaded = true,
                                         empty = cached.items.isEmpty(),
                                         loading = false,
-                                        refreshing = true,
+                                        refreshing = !silent,
                                         pullRefreshing = false,
                                         loadingMore = false,
                                         errorCode = null,
@@ -625,7 +801,8 @@ private const val SearchDebounceMillis = 250L
                         savedStateCache?.read(serverId.value, session.user.id)?.let(::seedStandIn)
                     }
                     val durableKey = if (refresh) savedStateCache?.savedList?.key(session.user.id, serverId.value, Unit) else null
-                    val durableStore = savedListStore
+                    val durableStore =
+                        if (priority == DataRequestPriority.Background) savedListBackgroundStore else savedListStore
                     if (durableKey != null && durableStore != null) {
                         // Stale-while-revalidate: the stored first page (cold open only), then the network.
                         durableStore.revalidate(durableKey).collect { emission ->
@@ -641,34 +818,57 @@ private const val SearchDebounceMillis = 250L
                                             )
                                         )
                                     }
-                                is RaftOfflineEmission.Fresh ->
+                                is RaftOfflineEmission.Fresh -> {
+                                    succeeded = true
                                     finishSavedLoad(
                                         DataResult.Content(emission.value.toSnapshot(serverId)),
-                                        refresh, owner, excludedMessageIds, requestToken, startedAt
+                                        refresh, owner, excludedMessageIds, requestToken, startedAt, silent
                                     )
-                                is RaftOfflineEmission.Failed ->
+                                }
+                                is RaftOfflineEmission.Failed -> {
+                                    succeeded = false
                                     finishSavedLoad(
                                         emission.result.asSavedSnapshotFailure(),
-                                        refresh, owner, excludedMessageIds, requestToken, startedAt
+                                        refresh, owner, excludedMessageIds, requestToken, startedAt, silent
                                     )
+                                }
                             }
                         }
                         return@launch
                     }
                     val result =
                         if (refresh) {
-                            savedRepository.loadInitial(serverId, HomeSavedPageSize)
+                            if (priority == DataRequestPriority.Background) {
+                                savedRepository.loadInitial(serverId, HomeSavedPageSize, priority)
+                            } else {
+                                savedRepository.loadInitial(serverId, HomeSavedPageSize)
+                            }
                         } else {
                             savedRepository.loadMore(serverId, previous.nextOffset ?: previous.items.size, HomeSavedPageSize)
                         }
-                    finishSavedLoad(result, refresh, owner, excludedMessageIds, requestToken, startedAt)
+                    succeeded = result is DataResult.Content || result is DataResult.Empty
+                    finishSavedLoad(result, refresh, owner, excludedMessageIds, requestToken, startedAt, silent)
                 } catch (cancellation: CancellationException) {
+                    cancelled = true
                     throw cancellation
                 } catch (_: Throwable) {
-                    setSavedErrorIfActive(requestToken, "saved_network")
+                    succeeded = false
+                    val latestSaved = _state.value.saved
+                    if (!silent || (!latestSaved.loaded && latestSaved.items.isEmpty())) {
+                        setSavedErrorIfActive(requestToken, "saved_network")
+                    }
                     diagnosticsLogger(
                         "store_load domain=saved refresh=$refresh append=${!refresh} result=exception code=saved_network " +
                             "durationMs=${startedAt.elapsedNow().inWholeMilliseconds}"
+                    )
+                } finally {
+                    if (savedRequestToken == requestToken) {
+                        savedJobIsRefresh = false
+                    }
+                    completeSavedFreshness(
+                        requestToken = requestToken,
+                        succeeded = succeeded,
+                        cancelled = cancelled,
                     )
                 }
             }
@@ -681,8 +881,16 @@ private const val SearchDebounceMillis = 250L
         excludedMessageIds: Set<MessageId>,
         requestToken: Long,
         startedAt: TimeSource.Monotonic.ValueTimeMark,
+        silent: Boolean = false,
     ) {
         if (isActiveSavedRequest(requestToken)) {
+            if (silent && result is DataResult.Error && (_state.value.saved.loaded || _state.value.saved.items.isNotEmpty())) {
+                diagnosticsLogger(
+                    "store_load domain=saved refresh=$refresh append=${!refresh} silent=true " +
+                        "result=${result.savedDiagnosticsResult()} durationMs=${startedAt.elapsedNow().inWholeMilliseconds}"
+                )
+                return
+            }
             applySavedResult(
                 result = result,
                 append = !refresh,
@@ -1870,6 +2078,12 @@ sealed interface SharedHomeSearchSavedIntent {
     data object OpenSaved : SharedHomeSearchSavedIntent
     data object RefreshSaved : SharedHomeSearchSavedIntent
     data object PullRefreshSaved : SharedHomeSearchSavedIntent
+    data class ObserveSavedFreshness(
+        val token: Any,
+        val serverId: String?,
+        val visible: Boolean,
+    ) : SharedHomeSearchSavedIntent
+    data class StopObservingSavedFreshness(val token: Any) : SharedHomeSearchSavedIntent
     data object LoadMoreSaved : SharedHomeSearchSavedIntent
     data class Unsave(val item: InboxItem) : SharedHomeSearchSavedIntent
     data class SearchQueryChanged(val query: String) : SharedHomeSearchSavedIntent

@@ -81,6 +81,9 @@ sealed interface AgentActivityOverviewIntent {
     /** Retry or pull-to-refresh: reload the latest page now. */
     data object Refresh : AgentActivityOverviewIntent
 
+    /** Silent pull-to-refresh release (#proj-mobile:#512): shares [RaftFreshnessGate] 10 s debounce. */
+    data object SilentPull : AgentActivityOverviewIntent
+
     /**
      * The agent's live activity as the UI sees it now (`working`, `thinking`, `online`, ...). The
      * store keeps the last one per agent; a turn finishes only when the agent leaves a busy state,
@@ -278,6 +281,7 @@ class SharedAgentActivityOverviewStore(
         when (intent) {
             is AgentActivityOverviewIntent.Open -> open(intent.agentId)
             AgentActivityOverviewIntent.Refresh -> refresh()
+            AgentActivityOverviewIntent.SilentPull -> silentPull()
             AgentActivityOverviewIntent.CatchUp -> catchUp()
             is AgentActivityOverviewIntent.ObserveFreshness -> observeFreshness(intent.token, intent.serverId)
             is AgentActivityOverviewIntent.StopObservingFreshness -> stopObservingFreshness(intent.token)
@@ -316,6 +320,14 @@ class SharedAgentActivityOverviewStore(
 
     private fun isFreshnessVisible(): Boolean =
         freshnessObservers.isNotEmpty() && pageVisible
+
+    private fun silentPull() {
+        val current = _state.value
+        if (current.agentId == null || current.status == AgentActivityOverviewStatus.Idle) return
+        if (freshnessGate.tryStartSilentPull(activeFreshnessServerId())) {
+            startFreshnessCatchUp(RaftFreshnessTrigger.Foreground)
+        }
+    }
 
     private fun onFreshnessEvent(event: RaftFreshnessEvent) {
         if (freshnessObservers.isEmpty()) return
@@ -420,6 +432,9 @@ class SharedAgentActivityOverviewStore(
         if (_state.value.agentId != agentId) return
         val previous = lastLiveActivity
         lastLiveActivity = activity
+        if (previous != null && activity != previous && !activity.isNullOrBlank()) {
+            freshnessGate.noteRealtimeSync()
+        }
         if (isAgentActivityBusy(previous) && !isAgentActivityBusy(activity)) scheduleLiveReload()
     }
 

@@ -356,6 +356,7 @@ internal fun SharedHomeScreen(
     /** Personal assistant agent IDs for this server (never merged with a Lounge). */
     personalAssistantAgentIds: Set<String> = emptySet(),
     onIntent: (SharedHomeIntent) -> Unit,
+    onSilentRefresh: () -> Unit = {},
     onNotificationDismiss: (String) -> Unit = { id -> onIntent(SharedHomeIntent.DismissNotification(id)) },
     onAppUpdateOpen: (() -> Unit)? = null,
     externalFocusLossDismissEpoch: Int = 0,
@@ -711,6 +712,7 @@ internal fun SharedHomeScreen(
                     restoredRowHints,
                     threadUnreadByParent,
                     snapshot.markedUnreadIds,
+                    snapshot.newMessageIds,
                 ) {
                     SharedHomeConversationRowProjector(
                         directoryProjections = conversationDirectoryProjections,
@@ -718,6 +720,7 @@ internal fun SharedHomeScreen(
                         restoredRowHints = restoredRowHints,
                         threadUnreadByParent = threadUnreadByParent,
                         markedUnreadIds = snapshot.markedUnreadIds,
+                        newMessageIds = snapshot.newMessageIds,
                     )
                 }
             // Agent Lounge v0: each listed Lounge's own row (Direct Messages, or Pinned once pinned).
@@ -1138,6 +1141,7 @@ internal fun SharedHomeScreen(
                     usageLimitAttention.refresh()
                     seatJoinBlocks.refresh()
                 },
+                onSilentRefresh = onSilentRefresh,
                 onChannelClick = { threadId ->
                     val mergedDm = mergedDirectMessagesById[threadId]
                     val hiddenIds = snapshot.sidebarOrder?.hiddenDmIds.orEmpty()

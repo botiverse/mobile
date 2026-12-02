@@ -381,10 +381,9 @@ data class ExternalMessageAuthor(
     val displayNameIsFallback: Boolean = false,
 )
 
-/** Provider subtitle label, web parity (`formatExternalProviderLabel`):
- *  "slack" renders as "Slack", other providers pass through verbatim, blank is null. */
-fun ExternalMessageAuthor.providerLabel(): String? =
-    provider.trim().takeIf { it.isNotEmpty() }?.let { if (it.equals("slack", ignoreCase = true)) "Slack" else it }
+/** Provider subtitle label, web parity (`formatExternalProviderLabel`, slock #17777): Slack and
+ *  Feishu localized, other providers pass through verbatim, blank is null ([externalProviderLabel]). */
+fun ExternalMessageAuthor.providerLabel(): String? = build.raft.app.externalProviderLabel(provider)
 
 @Serializable
 enum class Presence {
@@ -817,8 +816,13 @@ data class ChannelExternalMemberProfile(
     val avatarLabel: String = displayName.toRaftAvatarLabel(),
     /** External-agent credential last use; Web considers this online for 120s. */
     val lastSeenAt: String? = null,
-    /** The Slack workspace's name (slock `getChannelExternalMembers` `workspaceName`). */
+    /** The member's workspace (Slack) or tenant (Feishu) name (slock `getChannelExternalMembers` `workspaceName`). */
     val workspaceName: String? = null,
+    /**
+     * Whether the @ picker offers them (slock #17777 `mentionable`): another IM's non-human member
+     * is sent `false`; absent offers them, as on the web (`member.mentionable !== false`).
+     */
+    val mentionable: Boolean? = null,
 )
 
 @Serializable
@@ -1277,7 +1281,25 @@ data class TaskSummary(
      * page's `completed_since` bound reads; null from a source without it.
      */
     val completedAt: String? = null,
+    /**
+     * The reader's unread in the task's conversation (slock #17919 `conversationUnreadCount`, board
+     * pages only): set while the reader follows it, 0 = read; null = not followed, or not known.
+     * Lowered to 0 here when the reader reads the conversation.
+     */
+    val conversationUnreadCount: Int? = null,
+    /**
+     * A board page sent this row, so [conversationUnreadCount] null means "not followed". Other
+     * sources (a socket frame, a channel list, a write's answer) never carry the field: false.
+     */
+    val conversationUnreadReported: Boolean = false,
 )
+
+/**
+ * The pink unread pixel by the task's reply count (web TaskChipList `ReplyCount`): something new
+ * in a task conversation the reader follows. Unfollowed here since the page read: none.
+ */
+val TaskSummary.showsConversationUnread: Boolean
+    get() = conversationFollowed != false && (conversationUnreadCount ?: 0) > 0
 
 // Inbox Models
 @Serializable

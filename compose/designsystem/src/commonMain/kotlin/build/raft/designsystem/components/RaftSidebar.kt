@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -874,6 +876,50 @@ fun RaftSidebarItemMeta(text: String, modifier: Modifier = Modifier, overflow: T
         maxLines = 1,
         overflow = overflow,
     )
+}
+
+/**
+ * The grey count of a muted or not-joined channel (web ChannelRow `SidebarItemMeta` holding
+ * `ChannelUnreadSegments`): the same segments as the pink [RaftUnreadCount], `5 · [thread] 1`, or
+ * `[thread] 1` when only followed threads have new replies, in [RaftSidebarItemMeta]'s hint ink.
+ * With no [threadCount] it is exactly [RaftSidebarItemMeta] with the bare count. Draws nothing for
+ * 0 and 0. [contentDescription]: what a screen reader says (null reads the numbers as drawn).
+ */
+@Composable
+fun RaftSidebarItemMetaCount(
+    count: Int,
+    threadCount: Int,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null,
+) {
+    val described =
+        if (contentDescription != null) modifier.clearAndSetSemantics { this.contentDescription = contentDescription } else modifier
+    if (threadCount <= 0) {
+        if (count > 0) RaftSidebarItemMeta(raftUnreadCountText(count), described)
+        return
+    }
+    val ink = LocalRaftSidebarItemHint.current ?: RaftTheme.colors.foregroundHint
+    val style = RaftTheme.typography.monoMeta.copy(fontWeight = FontWeight.Normal, fontFeatureSettings = "tnum")
+    Row(
+        // Outermost, as a CSS translate moves the whole element (its bounds too).
+        modifier = Modifier.raftSidebarItemMetaBaseline().then(described).raftSlot("sidebar-item-meta"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (count > 0) {
+            RaftText(raftUnreadCountText(count), style = style, color = ink, maxLines = 1)
+            // `SidebarItemCountSeparator`: `mx-0.5 opacity-60`, decorative.
+            RaftText(
+                "\u00B7",
+                modifier = Modifier.padding(horizontal = 2.dp).clearAndSetSemantics {},
+                style = style,
+                color = ink.copy(alpha = 0.6f),
+                maxLines = 1,
+            )
+        }
+        RaftConversationKindIcon(RaftConversationKindGlyph.Thread, size = 12.dp, color = ink, strokeWidth = 1.75f)
+        Spacer(Modifier.width(2.dp))
+        RaftText(raftUnreadCountText(threadCount), style = style, color = ink, maxLines = 1)
+    }
 }
 
 /**

@@ -1,6 +1,8 @@
 package build.raft.app.thread
 
-import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
+import build.raft.app.components.enabled
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
+import build.raft.app.components.silent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.text.style.TextOverflow
 import build.raft.app.resources.*
@@ -22,6 +24,10 @@ import build.raft.designsystem.components.RaftButtonSize
 import build.raft.app.components.RaftStorePullToRefreshBox
 import build.raft.app.components.rememberRaftStorePullRefreshState
 import build.raft.app.currentRaftTimeContextProvider
+import build.raft.app.rememberExternalProviderLabel
+import build.raft.app.ExternalMembersWording
+import build.raft.app.externalMembersWording
+import build.raft.app.participantsTitleResource
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.memberOrigin
 import build.raft.app.data.memberRemovableFromChannel
@@ -1207,6 +1213,7 @@ private fun ThreadMembersPageScreen() {
         ThreadMembersPageContent(
             members = members, filteredMembers = filteredMembers, filteredExternal = filteredExternal,
             externalMemberCount = channelMembersSlice.externalMembers.size, candidates = candidates,
+            externalWording = externalMembersWording(channelMembersSlice.externalMembers.map { it.provider }),
             rosterQuery = rosterQuery, onQueryChange = { rosterQuery = it },
             agentsExpanded = agentsExpanded, humansExpanded = humansExpanded, externalExpanded = externalExpanded,
             onAgentsExpandedChange = { agentsExpanded = it }, onHumansExpandedChange = { humansExpanded = it },
@@ -1234,6 +1241,9 @@ private fun ThreadMembersPageScreen() {
             onRefresh = {
                 refreshMembers()
                 if (externalInviteManagementOn) externalInvitesStore.dispatch(ExternalInvitesIntent.Load)
+            },
+            onSilentRefresh = {
+                serverMembersStore.requestChannelMembersSilentPull(route.serverId.value, route.channelId.value)
             },
             onOpenMember = ::openMember, onRemoveMember = ::requestRemoveMember,
             roleChange = roleChange, onRoleAction = ::requestRoleAction,
@@ -1712,6 +1722,8 @@ internal fun ThreadMembersPageContent(
     filteredMembers: List<RaftThreadMemberItem>,
     filteredExternal: List<build.raft.app.model.ChannelExternalMemberProfile>,
     externalMemberCount: Int,
+    /** The whole channel's external wording (web words the section from all `channelExternalMembers`). */
+    externalWording: ExternalMembersWording = externalMembersWording(filteredExternal.map { it.provider }),
     candidates: List<RaftThreadMemberItem>,
     rosterQuery: TextFieldValue,
     onQueryChange: (TextFieldValue) -> Unit,
@@ -1737,6 +1749,7 @@ internal fun ThreadMembersPageContent(
     memberAvatarResolver: RaftMemberAvatarResolver,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
+    onSilentRefresh: () -> Unit = {},
     onOpenMember: (RaftThreadMemberItem) -> Unit,
     onRemoveMember: (RaftThreadMemberItem) -> Unit,
     onSubmit: (List<RaftThreadMemberItem>) -> Unit,
@@ -1845,11 +1858,14 @@ internal fun ThreadMembersPageContent(
         }
         val showBottomActionBar = !membersLoading && (canAddMembers || externalInvites?.access == true || guestConnectEntry)
         // Pull-to-refresh reloads the roster through the same path as the error state's Retry.
+        val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = !membersLoading)
         RaftStorePullToRefreshBox(
             refreshing = refreshing,
             onRefresh = onRefresh,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            enabled = !membersLoading && rememberRaftRealtimePagePullToRefreshEnabled(),
+            enabled = pullMode.enabled,
+            silent = pullMode.silent,
+            onSilentRefresh = onSilentRefresh,
             pullState = rosterPullState,
         ) {
         val visibleInvites = externalInvites?.visibleInvites(rosterQuery.text).orEmpty()
@@ -1919,7 +1935,7 @@ internal fun ThreadMembersPageContent(
                 // lists "Members of {server}" and "Other servers" in place of Humans and Agents
                 // (ThreadMembersJointGroups.kt, web jointMemberGroups #12853).
                 val groupedByViewerServer = threadMembersGroupsByViewerServer(channelKind, members)
-                threadMembersRosterSections(channelKind, members, filteredMembers, filteredExternal).forEach { section ->
+                threadMembersRosterSections(channelKind, members, filteredMembers, filteredExternal, externalWording).forEach { section ->
                     when (section) {
                         is ThreadMembersRosterSection.Members -> {
                             val rows = section.members
@@ -1960,11 +1976,11 @@ internal fun ThreadMembersPageContent(
                                 )
                             }
                         }
-                        is ThreadMembersRosterSection.SlackParticipants -> {
+                        is ThreadMembersRosterSection.ExternalParticipants -> {
                             val participants = section.participants
                             item(key = section.key) {
                                 RaftSidebarSectionHeader(
-                                    title = stringResource(Res.string.thread_members_external), count = participants.size,
+                                    title = stringResource(section.wording.participantsTitleResource()), count = participants.size,
                                     expanded = externalExpanded, onExpandedChange = onExternalExpandedChange,
                                     countSeparator = " · ",
                                 )
@@ -1975,6 +1991,8 @@ internal fun ThreadMembersPageContent(
                                 // reads it), so the lime/cyan boundary moves on its minute tick.
                                 val now = currentRaftTimeContextProvider?.current?.nowEpochMillis ?: defaultNowMillis()
                                 val handlesLine = member.handles.joinToString(" · ") { "@${it.removePrefix("@")}" }
+                                // Web ChannelMembers: the member's own provider's label (Slack, Feishu), else as sent.
+                                val providerLabel = rememberExternalProviderLabel(member.provider)
                                 ChannelMembersRow(
                                     title = member.displayName,
                                     subtitle = handlesLine,
@@ -1985,7 +2003,7 @@ internal fun ThreadMembersPageContent(
                                         if (isExternalAgentSeenOnline(seen, now)) RaftColor.AccentLime else RaftColor.AccentCyan
                                     },
                                     badges = listOfNotNull(
-                                        member.provider?.takeIf { it.isNotBlank() }?.let { ChannelMemberBadge(it, ChannelMemberBadgeKind.Provider) }
+                                        providerLabel?.let { ChannelMemberBadge(it, ChannelMemberBadgeKind.Provider) }
                                     ),
                                     divider = index > 0,
                                     // A long press copies the handle line as shown ("@a", "@a · @b").

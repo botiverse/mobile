@@ -1,6 +1,8 @@
 package build.raft.app
 
-import build.raft.app.components.rememberRaftRealtimePagePullToRefreshEnabled
+import build.raft.app.components.enabled
+import build.raft.app.components.rememberRaftRealtimePagePullToRefreshMode
+import build.raft.app.components.silent
 import build.raft.designsystem.components.raftSafeAreaHorizontalPadding
 import build.raft.designsystem.components.raftSlot
 import build.raft.app.resources.*
@@ -108,6 +110,7 @@ import build.raft.app.model.MemberProfile
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
+import build.raft.app.model.showsConversationUnread
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
@@ -1373,10 +1376,13 @@ private fun SharedTasksLoadedBodyContent(
                         querySections.none { it.rows.isNotEmpty() } &&
                         querySections.any { !it.loaded } &&
                         queryState.error == null
+                val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = !queryInitialLoading)
                 RaftStorePullToRefreshBox(
                     refreshing = state.refreshing,
                     onRefresh = { onIntent(SharedTasksRouteIntent.Refresh) },
-                    enabled = !queryInitialLoading && rememberRaftRealtimePagePullToRefreshEnabled(),
+                    enabled = pullMode.enabled,
+                    silent = pullMode.silent,
+                    onSilentRefresh = { onIntent(SharedTasksRouteIntent.SilentPull) },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     pullState = tasksPullState,
                 ) {
@@ -2358,9 +2364,11 @@ private fun SharedTaskCard(
                     )
                     assigneePicker()
                 }
-                task.taskCardReplyCount()?.let { count ->
+                val replyCount = task.taskCardReplyCount()
+                val repliesUnread = task.showsConversationUnread
+                if (replyCount != null || repliesUnread) {
                     Spacer(Modifier.weight(1f))
-                    SharedTaskReplyCount(count)
+                    SharedTaskReplyCount(replyCount ?: 0, repliesUnread)
                 }
             }
         }
@@ -2374,17 +2382,28 @@ private fun SharedTaskCard(
 internal fun TaskSummary.taskCardReplyCount(): Int? =
     conversationReplyCount.takeIf { conversationChannelId != null && it > 0 }
 
-/** web `ReplyCount`: a 12dp `ThreadIcon` then the count in `text-mono-meta` `foreground-hint`. */
+/**
+ * web `ReplyCount`: the pink unread pixel while [unread] (a followed conversation with something
+ * new, slock #17919), then a 12dp `ThreadIcon` and the count in `text-mono-meta` `foreground-hint`.
+ */
 @Composable
-private fun SharedTaskReplyCount(count: Int) {
-    val description = stringResource(Res.string.tasks_reply_count_description, count)
+private fun SharedTaskReplyCount(count: Int, unread: Boolean) {
+    val description =
+        if (unread || count <= 0) {
+            sharedTaskReplyCountDescription(count, unread)
+        } else {
+            stringResource(Res.string.tasks_reply_count_description, count)
+        }
     Row(
         modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = description },
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RaftLucideIcon(RaftLucideIconName.Thread, Modifier.size(12.dp), color = raftArgbHex(RaftColor.ForegroundHint))
-        Text(text = count.toString(), style = SharedTaskMonoMetaStyle, color = RaftColor.ForegroundHint, maxLines = 1)
+        if (unread) SharedTaskUnreadPixel()
+        if (count > 0) {
+            RaftLucideIcon(RaftLucideIconName.Thread, Modifier.size(12.dp), color = raftArgbHex(RaftColor.ForegroundHint))
+            Text(text = count.toString(), style = SharedTaskMonoMetaStyle, color = RaftColor.ForegroundHint, maxLines = 1)
+        }
     }
 }
 

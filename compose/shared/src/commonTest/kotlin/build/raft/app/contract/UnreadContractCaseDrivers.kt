@@ -89,6 +89,18 @@ internal val AppUnreadKnownGaps: Map<String, String> =
             "the mark only from the read_state:updated that follows, which this case does not script)",
     )
 
+/**
+ * Cases whose slock copy still lists an `app` gap the app has closed (#proj-mobile:#70, decision
+ * #proj-mobile:966d7abd): they run instead of being skipped. A listed case whose copy no longer has
+ * an app gap fails, so the entry is dropped once slock drops the gap.
+ */
+internal val AppUnreadGapsClosedAhead: Map<String, String> =
+    mapOf(
+        "R10-not-joined-has-new" to "Home channel rows show hasNew as the quiet new dot (homeChannelRowMarks newDot)",
+        "R11-dm-muted-mention" to "a mention no longer makes a muted DM loud (homeConversationBadgeProjection)",
+        "S1-muted-grey-segments" to "the grey count shows both segments (homeChannelRowMarks quietCount/quietThreadCount)",
+    )
+
 /** Agreed cases no driver below can run yet, and why. A listed case that becomes drivable fails. */
 internal val AppUnreadCannotDriveYet: Map<String, String> =
     mapOf(
@@ -129,8 +141,14 @@ internal fun planUnreadCase(case: UnreadContractCase): UnreadCasePlan {
             if (reason != null) misses += "${candidate.name}: $reason"
             reason == null
         }
-    case.knownGaps.firstOrNull { it.client == "app" }?.let { gap ->
-        return UnreadCasePlan.Skip("app gap: ${gap.reason}", driver)
+    val appGap = case.knownGaps.firstOrNull { it.client == "app" }
+    if (case.id in AppUnreadGapsClosedAhead && appGap == null) {
+        return UnreadCasePlan.Misconfigured(
+            "${case.id} has no app gap in slock any more: remove it from AppUnreadGapsClosedAhead"
+        )
+    }
+    if (appGap != null && case.id !in AppUnreadGapsClosedAhead) {
+        return UnreadCasePlan.Skip("app gap: ${appGap.reason}", driver)
     }
     AppUnreadKnownGaps[case.id]?.let { reason -> return UnreadCasePlan.Skip("app gap: $reason", driver) }
     val cannotDrive = AppUnreadCannotDriveYet[case.id]
@@ -194,7 +212,6 @@ private fun channelRowDriver() =
         name = "channelRow",
         decline = { case ->
             case.rowDisplayDecline(UnreadCaseConversationKind.Channel)
-                ?: "hasNew has no input in homeChannelRowMarks".takeIf { case.given.row?.hasNew == true }
         },
         run = { case ->
             val row = case.given.row!!
@@ -207,22 +224,23 @@ private fun channelRowDriver() =
                     muted = row.muted,
                     hasDraft = false,
                     markedUnread = row.markedUnread,
+                    hasNew = row.hasNew == true,
                 )
-            val quietNumber = if (row.unread > 0) "unread" to row.unread else "threads" to row.threads
             val display =
                 rowDisplay(
                     kind =
                         when {
                             marks.loud -> "loud"
-                            marks.quietLabel != null -> "quiet"
+                            marks.quiet -> "quiet"
+                            marks.newDot -> "newDot"
                             marks.markedUnreadDot -> "markedDot"
                             else -> "none"
                         },
-                    // The pink badge shows both numbers; the grey count shows one (the unread, else the threads).
+                    // The pink badge and the grey count show the same segments.
                     segments =
                         when {
                             marks.loud -> listOf("unread" to marks.loudCount, "threads" to marks.loudThreadCount)
-                            marks.quietLabel != null -> listOf(quietNumber)
+                            marks.quiet -> listOf("unread" to marks.quietCount, "threads" to marks.quietThreadCount)
                             else -> emptyList()
                         },
                     unreadTone =
@@ -235,7 +253,7 @@ private fun channelRowDriver() =
 
 /**
  * A DM row: [homeConversationBadgeProjection] with exactly the inputs HomeSidebarDirectMessageRow
- * passes (unread, muted, marked; no mention or follow), and its row tone.
+ * passes (unread, muted, marked: a mention is not one), and its row tone, which a mention feeds.
  */
 private fun dmRowDriver() =
     UnreadCaseDriver(
@@ -261,7 +279,12 @@ private fun dmRowDriver() =
                         },
                     segments = if (badge.label != null) listOf("unread" to row.unread) else emptyList(),
                     unreadTone =
-                        homeConversationRowTone(row.muted, joined = true, selected = false, loudUnread = badge.hasUnread) ==
+                        homeConversationRowTone(
+                            row.muted,
+                            joined = true,
+                            selected = false,
+                            loudUnread = badge.hasUnread || row.mention == true,
+                        ) ==
                             RaftRowTone.Unread,
                 )
             listOfNotNull(unreadCaseStateMismatch("rowDisplay", case.expect!!.state!!.getValue("rowDisplay"), display))

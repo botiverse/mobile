@@ -625,6 +625,7 @@ internal fun SettingsNativeDetailPageContent(
     }
 
     var serverProfileName by remember { mutableStateOf("") }
+    var serverProfileNameBaseline by remember { mutableStateOf<String?>(null) }
     var languageRegionPick by remember { mutableStateOf<SettingsLanguageRegionPick?>(null) }
     var appearanceMessageFontSizeDraft by remember { mutableStateOf("md") }
     val currentServerSnapshot = settingsState.server.currentContent()
@@ -632,8 +633,15 @@ internal fun SettingsNativeDetailPageContent(
     val currentAppearanceSnapshot = settingsState.appearance.currentContent()
     val currentServerProfile = settingsState.server.currentContent()?.profile
     val currentServerName = currentServerProfile?.name ?: session?.currentServerSummary()?.name.orEmpty()
+    // The saved name moves (first load, Save, a rename elsewhere): the draft follows it only while it is
+    // untouched or already says the same, never over someone typing (a reset ends an open IME
+    // composition, #proj-mobile:#519).
     LaunchedEffect(currentServerName) {
-        serverProfileName = currentServerName
+        val baseline = serverProfileNameBaseline
+        if (baseline == null || serverProfileName == baseline || serverProfileName.trim() == currentServerName.trim()) {
+            serverProfileName = currentServerName
+        }
+        serverProfileNameBaseline = currentServerName
     }
     LaunchedEffect(currentAppearanceSnapshot?.messageBodyFontSize?.selectedKey) {
         currentAppearanceSnapshot?.let { snapshot ->

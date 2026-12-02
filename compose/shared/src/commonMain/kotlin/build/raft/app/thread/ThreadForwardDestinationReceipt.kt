@@ -83,7 +83,7 @@ internal fun ForwardMessageTarget.toThreadForwardDestinationReceipt(
         sourceServerId = sourceServerId,
         directoryGeneration = directoryGeneration,
         frozenRoutingIdentity = threadForwardRoutingIdentity(),
-        displayedTitle = title,
+        displayedTitle = forwardDestinationLabel(),
         target = this
     )
 

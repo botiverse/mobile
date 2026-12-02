@@ -944,6 +944,10 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 releaseRetainedReadRows(intent)
                 load(refresh = true, pullRefresh = true, intent = intent, fetchReason = InboxFetchReason.Manual)
             }
+            SharedActivityIntent.SilentPull -> {
+                activitySurfaceHidden = false
+                requestSilentPull()
+            }
             SharedActivityIntent.LoadMore -> load(refresh = false, intent = intent)
             SharedActivityIntent.MarkAllRead -> markAllRead()
             is SharedActivityIntent.SetFilter -> setFilter(intent.filter)
@@ -1037,6 +1041,19 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
      * realtime event (feedback bc6e392e: up to 17 s).
      */
     suspend fun applyLiveRealtime(intent: SharedActivityIntent) {
+        val event =
+            when (intent) {
+                is SharedActivityIntent.ApplyRealtimeEvent -> intent.event
+                is SharedActivityIntent.ApplyRealtimeSummaryEvent -> intent.event
+                else -> error("applyLiveRealtime only accepts realtime intents")
+            }
+        synchronized(realtimeOwnerLock) {
+            val ownerServerId = _state.value.ownerServerId?.trim()?.takeIf { it.isNotEmpty() }
+            val eventServerId = (event as? PerReceiverReadStateChanged)?.serverId?.value?.trim()?.takeIf { it.isNotEmpty() }
+            if (ownerServerId != null && (eventServerId == null || eventServerId == ownerServerId)) {
+                silentPullGate.noteRealtimeSync()
+            }
+        }
         when (intent) {
             is SharedActivityIntent.ApplyRealtimeEvent -> applyRealtimeEvent(intent)
             is SharedActivityIntent.ApplyRealtimeSummaryEvent ->
@@ -1180,16 +1197,128 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
         reduceState(intent, current.copy(retainedReadRowKeys = current.retainedReadRowKeys + item.key))
     }
 
+    private val silentPullGate =
+        RaftFreshnessGate(
+            nowMillis = ::raftForegroundGateNowMillis,
+            trackOutcome = true,
+        )
+    private var silentPullJob: Job? = null
+
     /**
      * Dispatches (or joins a fresh in-flight) [SharedActivityIntent.Refresh] and returns whether
      * that network read succeeded (`DataResult.Content` or `DataResult.Empty`). Used by
-     * [SharedHomeShellStore]'s outcome-tracked [RaftFreshnessGate] (#wg-mobile-feedback:#274).
+     * [SharedHomeShellStore]'s outcome-tracked [RaftFreshnessGate] (#wg-mobile-feedback:#274) and
+     * silent pull-to-refresh (#proj-mobile:#512).
      */
     suspend fun refreshForFreshness(): Boolean {
-        dispatch(SharedActivityIntent.Refresh)
-        val (job, outcome) = synchronized(realtimeOwnerLock) { loadJob to loadOutcome }
-        job?.join()
-        return outcome?.await() ?: false
+        val ownExternal =
+            synchronized(realtimeOwnerLock) {
+                if (!silentPullGate.isInFlight()) {
+                    silentPullGate.onExternalCatchUpStarted(_state.value.ownerServerId)
+                    true
+                } else {
+                    false
+                }
+            }
+        var succeeded = false
+        var cancelled = false
+        try {
+            dispatch(SharedActivityIntent.Refresh)
+            val (job, outcome) = synchronized(realtimeOwnerLock) { loadJob to loadOutcome }
+            job?.join()
+            succeeded = outcome?.await() ?: false
+            return succeeded
+        } catch (cancellation: CancellationException) {
+            cancelled = true
+            throw cancellation
+        } finally {
+            if (ownExternal) {
+                synchronized(realtimeOwnerLock) {
+                    silentPullGate.onCatchUpCompleted(
+                        succeeded = if (cancelled) false else succeeded,
+                        visible = false,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Silent background refresh for Activity pull-to-refresh (#proj-mobile:#512): joins an active
+     * in-flight load or starts a `Background`-priority load with `headerIndicator = false` and
+     * `backgroundRefresh = true`, so neither the pull spinner nor the header refresh spinner flashes.
+     */
+    suspend fun refreshSilentForFreshness(): Boolean {
+        val ownExternal =
+            synchronized(realtimeOwnerLock) {
+                if (!silentPullGate.isInFlight()) {
+                    silentPullGate.onExternalCatchUpStarted(_state.value.ownerServerId)
+                    true
+                } else {
+                    false
+                }
+            }
+        var succeeded = false
+        var cancelled = false
+        try {
+            val activeExisting = synchronized(realtimeOwnerLock) { loadJob?.takeIf { it.isActive } }
+            if (activeExisting == null) {
+                load(
+                    refresh = true,
+                    pullRefresh = false,
+                    backgroundRefresh = true,
+                    headerIndicator = false,
+                    intent = SharedActivityIntent.SilentPull,
+                    fetchReason = InboxFetchReason.Visibility,
+                )
+            }
+            val (job, outcome) = synchronized(realtimeOwnerLock) { loadJob to loadOutcome }
+            job?.join()
+            succeeded = outcome?.await() ?: false
+            return succeeded
+        } catch (cancellation: CancellationException) {
+            cancelled = true
+            throw cancellation
+        } finally {
+            if (ownExternal) {
+                synchronized(realtimeOwnerLock) {
+                    silentPullGate.onCatchUpCompleted(
+                        succeeded = if (cancelled) false else succeeded,
+                        visible = false,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Silent pull-to-refresh on Activity (#proj-mobile:#512): runs [refreshSilentForFreshness]
+     * under a 10 s debounce window counting realtime pushes and foreground/reconnect catch-up.
+     */
+    fun requestSilentPull() {
+        val shouldStart =
+            synchronized(realtimeOwnerLock) {
+                silentPullGate.tryStartSilentPull(_state.value.ownerServerId)
+            }
+        if (!shouldStart) return
+        silentPullJob =
+            scope.launch {
+                var succeeded = false
+                var cancelled = false
+                try {
+                    succeeded = refreshSilentForFreshness()
+                } catch (cancellation: CancellationException) {
+                    cancelled = true
+                    throw cancellation
+                } finally {
+                    synchronized(realtimeOwnerLock) {
+                        silentPullGate.onCatchUpCompleted(
+                            succeeded = if (cancelled) false else succeeded,
+                            visible = false,
+                        )
+                    }
+                }
+            }
     }
 
     fun clear() {
@@ -1198,6 +1327,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             loadGeneration += 1L
             loadJob?.cancel()
             loadJob = null
+            silentPullJob?.cancel()
+            silentPullJob = null
+            silentPullGate.reset()
             loadOutcome?.complete(false)
             loadOutcome = null
             foregroundResetLoadStartedAtMillis = null
@@ -1750,6 +1882,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                 realtimeHighWater.clear()
                 resetRealtimeCatchUpLocked()
                 resetInPlaceReconcileLocked()
+                silentPullJob?.cancel()
+                silentPullJob = null
+                silentPullGate.reset()
                 presentationStore.clear()
                 lastRowsReadAtEpochMillis = null
                 freshFilterReadAtMillis.clear()
@@ -4777,6 +4912,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 realtimeHighWater.clear()
                                 resetRealtimeCatchUpLocked()
                                 resetSelectedReadFollowupsLocked()
+                                silentPullJob?.cancel()
+                                silentPullJob = null
+                                silentPullGate.reset()
                                 presentationStore.clear()
                                 freshFilterReadAtMillis.clear()
                             }
@@ -8521,6 +8659,8 @@ sealed interface SharedActivityIntent {
     data object LoadInitial : SharedActivityIntent
     data object Refresh : SharedActivityIntent
     data object PullRefresh : SharedActivityIntent
+    /** Silent pull-to-refresh release (#proj-mobile:#512): 10 s debounced background catch-up. */
+    data object SilentPull : SharedActivityIntent
     data object LoadMore : SharedActivityIntent
     data object MarkAllRead : SharedActivityIntent
     data class SetFilter(val filter: InboxFilter) : SharedActivityIntent
@@ -8693,6 +8833,7 @@ private fun SharedActivityIntent.activitySummarySource(): String =
         SharedActivityIntent.LoadInitial -> "load_initial"
         SharedActivityIntent.Refresh -> "refresh"
         SharedActivityIntent.PullRefresh -> "pull_refresh"
+        SharedActivityIntent.SilentPull -> "silent_pull"
         SharedActivityIntent.LoadMore -> "load_more"
         SharedActivityIntent.MarkAllRead -> "mark_all_read"
         is SharedActivityIntent.SetFilter -> "set_filter:${filter.wireValue}"
@@ -8751,6 +8892,7 @@ private fun SharedActivityIntent.defaultUnreadFlipSource(): ActivityUnreadFlipSo
         SharedActivityIntent.LoadInitial,
         SharedActivityIntent.Refresh,
         SharedActivityIntent.PullRefresh,
+        SharedActivityIntent.SilentPull,
         SharedActivityIntent.LoadMore,
         is SharedActivityIntent.SetFilter,
         is SharedActivityIntent.ServerSelected -> ActivityUnreadFlipSource.ListRefresh
@@ -8798,6 +8940,7 @@ private fun SharedActivityState.showsMessage(messageId: MessageId): Boolean =
         SharedActivityIntent.LoadInitial,
         SharedActivityIntent.Refresh,
         SharedActivityIntent.PullRefresh,
+        SharedActivityIntent.SilentPull,
         SharedActivityIntent.LoadMore,
         is SharedActivityIntent.SetFilter,
         is SharedActivityIntent.ApplyReadReceiptPrediction,

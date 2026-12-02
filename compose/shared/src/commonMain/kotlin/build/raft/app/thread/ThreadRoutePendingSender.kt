@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.designsystem.haptics.RaftHaptics
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.SharedThreadComposerDraftIntent
 import build.raft.app.SharedThreadComposerDraftViewModel
@@ -27,7 +28,9 @@ import build.raft.app.threadSendExceptionErrorMessage
 import build.raft.app.threadSendFailureErrorCode
 import build.raft.app.threadSendShouldSilentlyRetry
 import kotlin.time.TimeSource
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -57,6 +60,10 @@ internal class ThreadRoutePendingSender(
     private val serverMembersStore: SharedServerMembersStore?,
     private val threadMembersServerId: ServerId?,
     private val coroutineScope: CoroutineScope,
+    /** A send the server refuses after the finger left buzzes result(false) (#proj-mobile #467). */
+    private val haptics: RaftHaptics? = null,
+    /** Where [haptics] plays: the send runs on [threadSendScope] (Default), and iOS plays only on main. */
+    private val hapticsContext: CoroutineContext = Dispatchers.Main,
 ) {
     fun sendPendingLocalMessage(
         localMessageId: String,
@@ -121,6 +128,11 @@ internal class ThreadRoutePendingSender(
                 )
                 if (startedFromComposer && sendAuthorityStillCurrent()) {
                     composerDraftViewModel.dispatch(SharedThreadComposerDraftIntent.CompleteInlineSendFailure)
+                }
+                // The failed row shows now: a refusal (blocked, no permission, a quota) buzzes, on
+                // the main thread; network trouble retries by itself and stays silent.
+                if (threadSendFailureBuzzes(errorCode) && sendAuthorityStillCurrent()) {
+                    haptics?.resultOnMain(false, hapticsContext)
                 }
             }
 

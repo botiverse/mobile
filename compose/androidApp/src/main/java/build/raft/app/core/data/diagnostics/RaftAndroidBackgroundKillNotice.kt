@@ -157,7 +157,8 @@ internal fun selectBackgroundKillForNotice(
                     description = exit.description,
                     startup = startup,
                 )
-            decision == SystemKillDecision.ReportBackground &&
+            // Counted-only low-memory kills too: the notice is about the app vanishing, not the ticket.
+            isBackgroundKillDecision(decision) &&
                 qualifiesForBackgroundKillNotice(
                     exit = exit,
                     telemetry = telemetry,

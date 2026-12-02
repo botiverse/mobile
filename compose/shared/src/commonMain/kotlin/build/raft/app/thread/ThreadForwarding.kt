@@ -27,7 +27,12 @@ import build.raft.designsystem.components.RaftTextarea
 import build.raft.app.components.raftCardSurface
 import build.raft.app.base.Utils
 import build.raft.app.buildThreadLaunchConversationIdentity
+import build.raft.app.agentLoungeTitleNow
+import build.raft.app.thread.toThreadLaunchConversationIdentity
+import build.raft.app.toThreadLaunchConversationIdentity
+import build.raft.app.data.ForwardAgentConversationSide
 import build.raft.app.data.ForwardMessageBatchExecuteRequest
+import build.raft.app.data.isAgentLoungeTarget
 import build.raft.app.data.ForwardMessageBatchResult
 import build.raft.app.data.ForwardMessageDestination
 import build.raft.app.data.ForwardMessageSendMode
@@ -438,15 +443,47 @@ internal data class ThreadForwardSuccessBanner(
 
 internal fun ForwardMessageTarget.forwardSuccessDisplayTitle(): String =
     when {
+        // An agent's DM or Lounge: "Tenny (DM)" / "Tenny's Lounge".
+        agentSide != null -> forwardDestinationLabel()
         // web `forwardDeliveryLabel`: a thread / task row's own title (`#ch › first line`).
         isForwardConversationTarget() -> title.trim()
         channelKind == ConversationKind.DirectMessage -> title.trim().ifBlank { "DM" }
         else -> title.trim().removePrefix("#").takeIf { it.isNotBlank() }?.let { "#$it" } ?: "#channel"
     }
 
+/**
+ * Where a forward to this target went, named so the person can tell an agent's two conversations
+ * apart: "{Name}'s Lounge" for a Lounge row, "{Name} (DM)" for an agent DM row marked with its side;
+ * any other row its own title (as before).
+ */
+internal fun ForwardMessageTarget.forwardDestinationLabel(): String =
+    when (agentSide) {
+        ForwardAgentConversationSide.Lounge -> agentLoungeTitleNow(title)
+        ForwardAgentConversationSide.Private ->
+            Res.string.thread_forward_target_direct_message_named.format(title.trim().removePrefix("@").trim()).resolve()
+        null -> title
+    }
+
+/** A Lounge row's conversation, opened as the Lounge (its agent's name and mark), not as a plain channel. */
+internal fun ForwardMessageTarget.agentLoungeLaunchIdentityOrNull(
+    loungeChannelId: ChannelId? = channelId
+): ThreadLaunchConversationIdentity? {
+    if (!isAgentLoungeTarget()) return null
+    val agentId = loungeAgentId?.takeIf { it.isNotBlank() } ?: return null
+    val id = loungeChannelId ?: return null
+    return build.raft.app.data.HomeChannelRow(
+        threadId = build.raft.app.model.ThreadId(id.value),
+        channelId = id,
+        channelType = "channel",
+        name = "",
+        loungeAgentId = agentId,
+    ).toThreadLaunchConversationIdentity()
+}
+
 internal fun ThreadForwardSuccessBanner.forwardSuccessConversationIdentity(): ThreadLaunchConversationIdentity? {
     val resolvedChannelId = destination.channelId.value.trim().takeIf { it.isNotBlank() }?.let(::ChannelId) ?: return null
     if (target.isForwardConversationTarget()) return forwardConversationDestinationIdentity(resolvedChannelId)
+    target.agentLoungeLaunchIdentityOrNull(resolvedChannelId)?.let { return it }
     val resolvedKind = destination.channelKind.takeUnless { it == ConversationKind.Thread } ?: ConversationKind.Channel
     if (resolvedKind == ConversationKind.DirectMessage && target.memberId == null) return null
     return buildThreadLaunchConversationIdentity(
@@ -646,26 +683,30 @@ private fun String?.threadForwardSelectionModeLabel(): String =
 internal fun ForwardMessageTarget.toRaftForwardTargetPickerItem(): RaftForwardTargetPickerItem<ForwardMessageTarget> =
     RaftForwardTargetPickerItem(
         stableKey = threadForwardSelectionKey(),
-        title = title,
+        // A Lounge row reads "{Name}'s Lounge" (its title is the agent's name, never the slug).
+        title = if (isAgentLoungeTarget()) agentLoungeTitleNow(title) else title,
         subtitle = threadForwardTargetSubtitle(),
         avatarWireValue = avatarWireValue,
         avatarLabel = avatarLabel,
         cacheMemberKind =
-            when (kind) {
-                ForwardMessageTargetKind.HumanDirectMessageCandidate -> MemberKind.Human
-                ForwardMessageTargetKind.AgentDirectMessageCandidate -> MemberKind.Agent
+            when {
+                kind == ForwardMessageTargetKind.HumanDirectMessageCandidate -> MemberKind.Human
+                kind == ForwardMessageTargetKind.AgentDirectMessageCandidate -> MemberKind.Agent
+                agentSide != null -> MemberKind.Agent
                 else -> null
             },
-        cacheMemberId = memberId?.value,
+        cacheMemberId = if (isAgentLoungeTarget()) loungeAgentId else memberId?.value,
         cacheServerId = serverId.value,
         visualKind = forwardTargetVisualKind(),
         current = current && isForwardConversationTarget(),
         payload = this,
         channelId = channelId?.value?.takeIf { forwardTargetVisualKind().channelType() != null },
+        agentSide = agentSide,
     )
 
 internal fun ForwardMessageTarget.forwardTargetVisualKind(): RaftForwardTargetVisualKind =
     when {
+        isAgentLoungeTarget() -> RaftForwardTargetVisualKind.AgentLounge
         kind == ForwardMessageTargetKind.ConversationThread -> RaftForwardTargetVisualKind.Thread
         kind == ForwardMessageTargetKind.ConversationTask -> RaftForwardTargetVisualKind.Task
         kind == ForwardMessageTargetKind.RecentDirectMessage ||
@@ -1086,8 +1127,20 @@ internal fun <T> RaftForwardTargetPicker(
     subtitleOverride: String? = null,
     // Whether the header shows the "Select Multiple" toggle when [singleTapContinues] is true.
     allowMultiSelect: Boolean = singleTapContinues,
+    // The Agent Lounge is available to the viewer here: the destination filter offers "Lounges".
+    loungeFilterAvailable: Boolean = false,
 ) {
     var multiSelect by remember(state.sessionKey) { mutableStateOf(!singleTapContinues) }
+    // Design v4 option A: the destination type filter lasts one picker session (a new open is "All").
+    var destinationFilter by remember(state.sessionKey) { mutableStateOf(RaftForwardDestinationFilter()) }
+    // Rows carry an agent side only while the Lounge is available: they show it too.
+    val loungeOffered =
+        loungeFilterAvailable ||
+            state.items.any { it.agentSide != null } ||
+            state.conversationItems.any { it.agentSide != null }
+    val filterActive = destinationFilter.isActive(loungeOffered)
+    // Search (or the Recent load) first, then the type filter; the selection is left as it is.
+    val shown = state.filteredByDestination(destinationFilter, loungeOffered)
     val userFacingErrorLabels = threadUserFacingErrorLabels()
     val loading = state.loadState == RaftForwardPickerLoadState.Loading
     // A search refinement keeps the current rows on screen (they stay non-interactive until
@@ -1098,15 +1151,20 @@ internal fun <T> RaftForwardTargetPicker(
         onIntent(RaftForwardTargetPickerIntent.Dismiss)
     }
     // The "Threads & tasks" group (its rows plus two section titles) sits before the Recent rows.
-    val recentListOffset = state.visibleConversationItems.size.let { if (it > 0) it + 2 else 0 }
-    LaunchedEffect(state.sessionKey, state.canLoadMore, state.appending, state.items.size, state.interactive, recentListOffset) {
+    val recentListOffset = shown.visibleConversationItems.size.let { if (it > 0) it + 2 else 0 }
+    LaunchedEffect(state.sessionKey, state.canLoadMore, state.appending, shown.items.size, state.interactive, recentListOffset) {
         snapshotFlow {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
             state.canLoadMore && state.interactive && !state.appending &&
-                lastVisible >= state.items.lastIndex + recentListOffset - 2
+                lastVisible >= shown.items.lastIndex + recentListOffset - 2
         }.distinctUntilChanged().collect { shouldLoadMore ->
             if (shouldLoadMore) onIntent(RaftForwardTargetPickerIntent.LoadMore)
         }
+    }
+    // The filter hid every loaded row while more pages are there: fetch on rather than say none match.
+    val filterNeedsNextPage = state.forwardFilterNeedsNextPage(shown)
+    LaunchedEffect(state.sessionKey, filterNeedsNextPage, state.items.size) {
+        if (filterNeedsNextPage) onIntent(RaftForwardTargetPickerIntent.LoadMore)
     }
     Box(
         modifier =
@@ -1172,8 +1230,14 @@ internal fun <T> RaftForwardTargetPicker(
                 focusKey = state.sessionKey,
                 onQueryChange = { onIntent(RaftForwardTargetPickerIntent.QueryChanged(it)) }
             )
-            val conversationItems = state.visibleConversationItems
-            if (state.forwardPickerTopEyebrowVisible(multiSelect && singleTapContinues)) {
+            RaftForwardDestinationFilterButton(
+                filter = destinationFilter,
+                loungeAvailable = loungeOffered,
+                enabled = searchInputInteractive,
+                onFilterChange = { destinationFilter = it },
+            )
+            val conversationItems = shown.visibleConversationItems
+            if (shown.forwardPickerTopEyebrowVisible(multiSelect && singleTapContinues)) {
                 RaftForwardPickerEyebrow(
                     text =
                         when {
@@ -1188,11 +1252,14 @@ internal fun <T> RaftForwardTargetPicker(
                 Spacer(modifier = Modifier.height(ForwardPickerBodyPadding))
             }
             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                if (state.items.isEmpty() && conversationItems.isEmpty() && loading) {
+                if (shown.items.isEmpty() && conversationItems.isEmpty() && (loading || filterNeedsNextPage)) {
                     Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                         repeat(4) { ThreadForwardSearchingSkeletonRow() }
                     }
-                } else if (state.items.isEmpty() && conversationItems.isEmpty()) {
+                } else if (shown.items.isEmpty() && conversationItems.isEmpty() && filterActive && state.errorCode == null) {
+                    // web ForwardComposerTargetList `filteredEmpty`: say so, with the way back to every row.
+                    RaftForwardDestinationFilterEmpty(onClear = { destinationFilter = destinationFilter.cleared() })
+                } else if (shown.items.isEmpty() && conversationItems.isEmpty()) {
                     ThreadModalEmptyState(
                         title =
                             when {
@@ -1253,18 +1320,20 @@ internal fun <T> RaftForwardTargetPicker(
                                     }
                                 )
                             }
-                            item(key = "forward-recent-group-title") {
-                                RaftForwardPickerEyebrow(
-                                    text = stringResource(Res.string.thread_forward_recent),
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
+                            if (shown.items.isNotEmpty()) {
+                                item(key = "forward-recent-group-title") {
+                                    RaftForwardPickerEyebrow(
+                                        text = stringResource(Res.string.thread_forward_recent),
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    )
+                                }
                             }
                         }
-                        items(state.items.size, key = { state.items[it].rowKey }) { index ->
+                        items(shown.items.size, key = { shown.items[it].rowKey }) { index ->
                             // task #803: freeze the row identity at RENDER time.
                             // Re-reading targets[index] inside onClick raced list
                             // refreshes — displayed A could select B (feedback #152).
-                            val rowTarget = state.items[index]
+                            val rowTarget = shown.items[index]
                             val rowGeneration = state.requestGeneration
                             RaftForwardPickerTargetRow(
                                 target = rowTarget,
@@ -1394,6 +1463,11 @@ private fun <T> raftForwardPickerRowTap(
 internal fun ThreadForwardNoteDialog(
     messageCount: Int,
     selectedTargetLabel: String,
+    /**
+     * A destination is an agent's DM or Lounge (the Lounge is available): one "Send to {where}"
+     * line naming which, in place of the "Destination" caption over the bare label.
+     */
+    namesSendTo: Boolean = false,
     note: TextFieldValue,
     sending: Boolean,
     onNoteChange: (TextFieldValue) -> Unit,
@@ -1414,16 +1488,23 @@ internal fun ThreadForwardNoteDialog(
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            item {
-                Text(
-                    text = stringResource(Res.string.thread_forward_destination),
-                    style = RaftType.Caption.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                    color = RaftColor.TextMutedGray
-                )
+            if (!namesSendTo) {
+                item {
+                    Text(
+                        text = stringResource(Res.string.thread_forward_destination),
+                        style = RaftType.Caption.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                        color = RaftColor.TextMutedGray
+                    )
+                }
             }
             item {
                 Text(
-                    text = selectedTargetLabel,
+                    text =
+                        if (namesSendTo) {
+                            stringResource(Res.string.thread_forward_send_to, selectedTargetLabel)
+                        } else {
+                            selectedTargetLabel
+                        },
                     style = RaftType.Body.copy(fontSize = 14.sp, lineHeight = 19.sp),
                     color = RaftColor.TextBlack,
                     maxLines = 2,

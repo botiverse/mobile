@@ -12,6 +12,8 @@ import build.raft.app.parseExternalAgentTimestampOrNull
 import build.raft.app.model.AvatarReference
 import build.raft.app.model.appAvatarWireValueOrNull
 import build.raft.app.composerMentionHandle
+import build.raft.app.externalProviderLabel
+import build.raft.app.RaftBridgeProviderSlack
 import build.raft.app.model.ChannelExternalMemberProfile
 import build.raft.app.model.ChannelId
 import build.raft.app.model.AgentAttention
@@ -1013,6 +1015,95 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     private val activeChannelMemberObservers = mutableMapOf<SharedServerChannelMembersScope, Int>()
     private var channelMembersFreshnessCoordinator: ChannelMembersLiveRefreshCoordinator? = null
     private var channelMembersFreshnessJob: Job? = null
+    private val serverMembersSilentPullGates = mutableMapOf<String, RaftFreshnessGate>()
+
+    /**
+     * Records a realtime member/presence sync on [serverId] so silent pull-to-refresh on the
+     * server Members list (#proj-mobile:#512) debounces within 10 s.
+     */
+    @RaftCoreInternalApi fun noteServerMembersRealtimeSync(serverId: String?) {
+        val clean = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        synchronized(channelMemberObserversLock) {
+            serverMembersSilentPullGates.getOrPut(clean) {
+                RaftFreshnessGate(nowMillis = ::raftForegroundGateNowMillis, trackOutcome = true)
+            }.noteRealtimeSync()
+        }
+    }
+
+    /**
+     * Silent pull-to-refresh on the server Members list (#proj-mobile:#512): debounced 10 s per
+     * server (counting realtime pushes & prior catch-ups) and executed at [DataRequestPriority.Background].
+     */
+    @RaftCoreInternalApi fun requestServerMembersSilentPull(
+        serverId: ServerId,
+        scope: CoroutineScope,
+        nowMillis: () -> Long = ::raftForegroundGateNowMillis,
+    ) {
+        val clean = serverId.value.trim().takeIf { it.isNotEmpty() } ?: return
+        val started =
+            synchronized(channelMemberObserversLock) {
+                val gate =
+                    serverMembersSilentPullGates.getOrPut(clean) {
+                        RaftFreshnessGate(nowMillis = nowMillis, trackOutcome = true)
+                    }
+                gate.tryStartSilentPull(clean)
+            }
+        if (!started) return
+        scope.launch {
+            var succeeded = false
+            var cancelled = false
+            try {
+                val result = refreshMembers(ServerId(clean), DataRequestPriority.Background, force = true)
+                succeeded = result.syncSnapshotRead() != RaftSyncSnapshotRead.Failed
+            } catch (cancellation: CancellationException) {
+                cancelled = true
+                throw cancellation
+            } finally {
+                synchronized(channelMemberObserversLock) {
+                    serverMembersSilentPullGates[clean]?.onCatchUpCompleted(
+                        succeeded = if (cancelled) false else succeeded,
+                        visible = false,
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Silent pull-to-refresh on a channel's Members page (#proj-mobile:#512): routes through the
+     * store's [ChannelMembersLiveRefreshCoordinator] (10 s debounce + `Background` priority).
+     */
+    @RaftCoreInternalApi fun noteChannelMembersRealtimeSync(serverId: String?, channelId: String?) {
+        val cleanServer = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val cleanChannel = channelId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val (coordinator, targetScopes) =
+            synchronized(channelMemberObserversLock) {
+                channelMembersFreshnessCoordinator to
+                    activeChannelMemberObservers.keys.filter {
+                        it.serverId == cleanServer && it.channelId == cleanChannel
+                    }
+            }
+        val activeCoordinator = coordinator ?: return
+        targetScopes.forEach { targetScope ->
+            activeCoordinator.noteRealtimeSync(targetScope)
+        }
+    }
+
+    @RaftCoreInternalApi fun requestChannelMembersSilentPull(serverId: String?, channelId: String?) {
+        val cleanServer = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val cleanChannel = channelId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val (coordinator, targetScopes) =
+            synchronized(channelMemberObserversLock) {
+                channelMembersFreshnessCoordinator to
+                    activeChannelMemberObservers.keys.filter {
+                        it.serverId == cleanServer && it.channelId == cleanChannel
+                    }
+            }
+        val activeCoordinator = coordinator ?: return
+        targetScopes.forEach { targetScope ->
+            activeCoordinator.requestSilentPull(targetScope)
+        }
+    }
 
     /**
      * Subscribes this store to [freshness] so actively observed channel member rosters
@@ -1102,6 +1193,8 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                 val j = channelMembersFreshnessJob
                 channelMembersFreshnessCoordinator = null
                 channelMembersFreshnessJob = null
+                serverMembersSilentPullGates.values.forEach { it.reset() }
+                serverMembersSilentPullGates.clear()
                 coord to j
             }
         job?.cancel()
@@ -2460,6 +2553,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
             durableStore?.write(binding.durableKey(), persisted, durableEpoch)
         }
         if (changed) {
+            noteServerMembersRealtimeSync(key)
             logger(
                 "shared_server_members_sync_apply serverId=$key upserts=${accepted.size} deletes=${deletes.size}"
             )
@@ -2611,6 +2705,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
             durableStore?.write(binding.durableKey(), persisted, durableEpoch)
         }
         if (changed) {
+            noteServerMembersRealtimeSync(key)
             logger("shared_server_members_profile_updated serverHash=${key.raftAvatarDiagnosticsHash()} memberHash=${userKey.raftAvatarDiagnosticsHash()}")
         }
         return changed
@@ -3342,6 +3437,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         // concurrent auth clear.
         val write = presenceWrite(serverId) ?: return
         presenceRegistry.apply(write.owner, event, write.writeGeneration)
+        noteServerMembersRealtimeSync(serverId.value)
     }
 
     /** Capture before issuing a current agent-detail request. */
@@ -3827,6 +3923,9 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
         if (accessLost) {
             durableStore?.evictServer(key, directoryBinding.accountId)
             avatarRefStore?.forgetServer(key)
+        }
+        if (publication is DataResult.Content || publication is DataResult.Empty) {
+            noteServerMembersRealtimeSync(key)
         }
         return publication
     }
@@ -5892,6 +5991,7 @@ private suspend fun applyChannelMembersUpdatedTo(
     channelId: ChannelId,
     expectedOwner: AuthenticatedRouteOwner?,
 ) {
+    stores.forEach { it.noteChannelMembersRealtimeSync(serverId.value, channelId.value) }
     val held = stores.filter { it.holdsLoadedChannel(serverId, channelId, expectedOwner) }
     if (held.isEmpty()) {
         // Through the first store that has an owner for the server (and the offline mirror).
@@ -5912,15 +6012,18 @@ private fun SharedServerChannelMembersSlice.isEligibleForSyncRefresh(): Boolean 
     isHeldForMembersUpdated() || (status == SharedServerMembersLoadStatus.Error && !accessLost)
 
 /**
- * Slack-bridge participants of the mention channel as @ suggestions (web `MessageInput.tsx`
- * `channelExternalMembers` candidates): the token web builds, the Slack badge plus workspace as the
- * description, the projection id as [SharedMembersMemberSuggestion.memberId] (the structured mention
- * id). Same `GET /channels/:id/members` answer the channel rows came from; no extra request.
+ * IM-bridge participants of the mention channel as @ suggestions (web `MessageInput.tsx`
+ * `channelExternalMembers` candidates): only those not sent `mentionable: false`, the token web
+ * builds, the member's own provider label plus workspace as the description (web
+ * `externalMemberMentionDescription`), the provider for the kind tag, the projection id as
+ * [SharedMembersMemberSuggestion.memberId] (the structured mention id). Same
+ * `GET /channels/:id/members` answer the channel rows came from; no extra request.
  */
 @RaftCoreInternalApi fun List<ChannelExternalMemberProfile>.toExternalMemberMentionSuggestions(
     localServerId: String?,
 ): List<SharedMembersMemberSuggestion> =
     mapNotNull { external ->
+        if (external.mentionable == false) return@mapNotNull null
         val id = external.id.trim().takeIf { it.isNotBlank() } ?: return@mapNotNull null
         val handle = external.composerMentionHandle() ?: return@mapNotNull null
         SharedMembersMemberSuggestion(
@@ -5938,11 +6041,16 @@ private fun SharedServerChannelMembersSlice.isEligibleForSyncRefresh(): Boolean 
             avatarWireValue = external.avatarUrl?.trim()?.takeIf { it.isNotBlank() },
             avatarLabel = external.avatarLabel,
             memberId = id,
+            externalProvider = external.mentionProvider(),
         )
     }.distinctBy { it.memberId }
 
+/** The member's provider; absent reads as Slack, as the web's @ list does (`externalProvider ?? "slack"`). */
+private fun ChannelExternalMemberProfile.mentionProvider(): String =
+    provider?.trim()?.takeIf { it.isNotEmpty() } ?: RaftBridgeProviderSlack
+
 private fun ChannelExternalMemberProfile.providerLabel(): String =
-    provider?.trim()?.takeIf { it.isNotEmpty() }?.let { if (it.equals("slack", ignoreCase = true)) "Slack" else it } ?: "Slack"
+    externalProviderLabel(mentionProvider()) ?: mentionProvider()
 
 /**
  * This person's row with the public profile of a `user:profile-updated`, mapped as a member-list row

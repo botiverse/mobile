@@ -1,5 +1,6 @@
 package build.raft.app.thread
 
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -17,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -1043,6 +1045,20 @@ internal fun ThreadVoiceDictationButton(
     val currentOnHoldEngaged by rememberUpdatedState(onHoldEngaged)
     val currentOnSessionModeSettled by rememberUpdatedState(onSessionModeSettled)
     var liveGestureMode by remember { mutableStateOf(VoiceDictationGestureMode.Idle) }
+    // Dictation haptics (Artea 12-02, Kirby 12-02, #proj-mobile #467, foundations/haptics): threshold
+    // on the frame the mic is confirmed live (Listening, the waveform shows), and again on the frame
+    // recording stops when the controller keeps it; a failed start (mic permission, mic unavailable or
+    // failing, quota) buzzes result(false).
+    val haptics = rememberRaftHaptics()
+    val dictationHaptics =
+        remember(haptics) {
+            ThreadVoiceDictationHaptics(
+                haptics,
+                initialError = state.error,
+                initialKeptRecordings = state.keptRecordings,
+                initialActive = isActive,
+            )
+        }
     val gesture =
         remember(gestureScope) {
             var gestureRef: VoiceDictationButtonGesture? = null
@@ -1074,6 +1090,11 @@ internal fun ThreadVoiceDictationButton(
         if (!isActive) {
             gesture.syncSessionInactive()
         }
+    }
+    // On the frame the UI settles: the waveform appearing or stopping, or the error banner.
+    SideEffect {
+        dictationHaptics.update(phase = state.phase, keptRecordings = state.keptRecordings)
+        dictationHaptics.errorShown(state.error)
     }
     DisposableEffect(gesture) {
         onDispose { gesture.dispose() }

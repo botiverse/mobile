@@ -539,6 +539,9 @@ internal fun MemberDetailPageContent(
     LaunchedEffect(agentWorkersStore, pageVisible) {
         agentWorkersStore?.dispatch(AgentWorkersIntent.SetPageVisible(pageVisible))
     }
+    LaunchedEffect(agentWorkerTimelineStore, pageVisible) {
+        agentWorkerTimelineStore?.dispatch(AgentWorkerTimelineIntent.SetPageVisible(pageVisible))
+    }
     LaunchedEffect(agentScreenStore, pageVisible) {
         agentScreenStore?.dispatch(AgentScreenIntent.SetHostVisible(pageVisible))
     }
@@ -1350,7 +1353,10 @@ internal fun MemberDetailPageContent(
                             )
                         )
                     }
-                    LaunchedEffect(agentWorkerTimelineStore, member.id, workersPanelEnabled) {
+                    LaunchedEffect(agentWorkerTimelineStore, current.server.id, member.id, workersPanelEnabled) {
+                        agentWorkerTimelineStore?.dispatch(
+                            AgentWorkerTimelineIntent.SetServer(current.server.id.value)
+                        )
                         val openAgentId = agentWorkerTimelineStore?.state?.value?.agentId
                         if (!workersPanelEnabled || (openAgentId != null && openAgentId != member.id)) {
                             agentWorkerTimelineStore?.dispatch(AgentWorkerTimelineIntent.Close)

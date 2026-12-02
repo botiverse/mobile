@@ -998,6 +998,8 @@
     <string name="thread_members_no_matches">Нет участников по запросу «%1$s»</string>
     <string name="thread_members_remove_name">Удалить участника %1$s</string>
     <string name="thread_members_external">Участники из Slack</string>
+    <string name="thread_members_external_feishu">Участники из Feishu</string>
+    <string name="thread_members_external_neutral">Внешние участники</string>
     <string name="thread_add_member_name_placeholder">Имя</string>
     <string name="thread_add_member_try_different_search">Попробуйте изменить запрос.</string>
     <string name="thread_add_member_no_permission">У вас нет прав на добавление участников.</string>
@@ -1087,6 +1089,8 @@
     <string name="channel_settings_members_agents_one">%1$d агент</string>
     <string name="channel_settings_members_agents_other">Агентов: %1$d</string>
     <string name="channel_settings_members_slack">Slack: %1$d</string>
+    <string name="channel_settings_members_feishu">Feishu: %1$d</string>
+    <string name="channel_settings_members_external">Внешние: %1$d</string>
     <string name="channel_settings_make_public">Сделать публичным</string>
     <string name="channel_settings_make_public_title">Сделать канал публичным</string>
     <string name="channel_settings_make_public_confirm">Все участники сервера снова получат доступ на чтение к каналу «%1$s». Люди и агенты, которые уже состоят в канале, останутся в нём.</string>
@@ -1458,6 +1462,18 @@
     <string name="thread_forward_messages_selected">Выбрано сообщений: %1$d</string>
     <string name="thread_forward_destinations_selected">Выбрано получателей: %1$d</string>
     <string name="thread_forward_remove_destination">Удалить %1$s</string>
+    <string name="thread_forward_target_hint_direct_message">Личный чат</string>
+    <string name="thread_forward_target_hint_lounge">Видно всем</string>
+    <string name="thread_forward_kind_filter">Куда</string>
+    <string name="thread_forward_kind_filter_value">Куда: %1$s</string>
+    <string name="thread_forward_kind_filter_two">%1$s, %2$s</string>
+    <string name="thread_forward_kind_private">Личные чаты</string>
+    <string name="thread_forward_kind_channel">Каналы</string>
+    <string name="thread_forward_kind_lounge">Гостиные</string>
+    <string name="thread_forward_kind_filter_empty">Нет мест под этот фильтр</string>
+    <string name="thread_forward_kind_filter_clear">Сбросить фильтр</string>
+    <string name="thread_forward_target_direct_message_named">%1$s (личный чат)</string>
+    <string name="thread_forward_send_to">Отправить: %1$s</string>
     <string name="thread_forward_add_note">Добавить комментарий</string>
     <string name="thread_forward_search_results">Результаты поиска</string>
     <string name="thread_forward_targets_unavailable">ПОЛУЧАТЕЛИ НЕДОСТУПНЫ</string>
@@ -2144,6 +2160,7 @@
     <string name="member_label_activity_only">Только активность</string>
     <string name="member_label_active">Активно</string>
     <string name="channel_bridge_provider_slack">Slack</string>
+    <string name="channel_bridge_provider_feishu">Feishu</string>
     <string name="member_label_muted">Без уведомлений</string>
     <string name="member_label_app">Приложение</string>
     <string name="member_label_app_with_app">Приложение · %1$s</string>
@@ -2527,6 +2544,9 @@
     <string name="tasks_source_list_open_no_number">Открыть задачу: %1$s</string>
     <string name="tasks_source_list_reply_count_one">1 сообщение в задаче</string>
     <string name="tasks_source_list_reply_count_many">Сообщений в задаче: %1$d</string>
+    <string name="tasks_source_list_reply_count_unread_one">1 сообщение в задаче, есть новые — вы подписаны на задачу</string>
+    <string name="tasks_source_list_reply_count_unread_many">Сообщений в задаче: %1$d, есть новые — вы подписаны на задачу</string>
+    <string name="tasks_reply_unread_only">Новые сообщения в задаче, на которую вы подписаны</string>
     <string name="tasks_source_list_done_fold">Выполнено: %1$d</string>
     <string name="task_conversation_follow">Подписаться на задачу</string>
     <string name="task_conversation_unfollow">Отписаться от задачи</string>
@@ -2983,6 +3003,7 @@
     <string name="home_action_mark_as_read">Отметить как прочитанное</string>
     <string name="home_action_mark_as_unread">Отметить как непрочитанное</string>
     <string name="home_sidebar_marked_unread">Отмечено как непрочитанное</string>
+    <string name="home_sidebar_new_messages">Новые сообщения</string>
     <string name="home_action_mark_unread_nothing">Здесь нет новых сообщений от других, которые можно отметить как непрочитанные.</string>
     <string name="home_action_mark_all_as_read">Отметить всё как прочитанное</string>
     <string name="home_action_mute">Отключить уведомления</string>

@@ -16,7 +16,6 @@ const val SERVER_FEATURE_FLAG_LAST_KNOWN_STORAGE_KEY: String = "serverFeatureFla
  * Flags whose last server evaluation is kept on disk so a cold start WITHOUT network still gates the
  * same way the last online session did (task #1133). A cold start reads their last value until the
  * evaluation lands (or fails); every other flag keeps the defaults-off-until-evaluated contract.
- * - `mobile_server_setup_v1`: offline, the setup check then fails open to Home.
  * - `mobile_activity_inplace_v1` (#triage:#244): the Activity list and its
  *   badge read by one rule from the first frame, not by today's off path until the evaluation lands
  *   and then by the flag's (the first load's rows and badge counted one way, the live patches after
@@ -27,7 +26,6 @@ const val SERVER_FEATURE_FLAG_LAST_KNOWN_STORAGE_KEY: String = "serverFeatureFla
  */
 val SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS: Set<String> =
     setOf(
-        MOBILE_SERVER_SETUP_V1_FEATURE_FLAG_KEY,
         MOBILE_ACTIVITY_INPLACE_V1_FEATURE_FLAG_KEY,
         MOBILE_WEB_CONTAINER_V1_FEATURE_FLAG_KEY,
         MOBILE_EARLY_ACCESS_VISIBLE_FEATURE_FLAG_KEY,

@@ -104,6 +104,8 @@
     <string name="push_body_mcp_agent_account_removed">%1$s님이 %4$s에서 %2$s님의 %3$s 계정을 삭제했습니다. %5$s은(는) 공유 계정이 있으면 그것을 사용합니다.</string>
     <string name="push_title_mcp_account_request_declined">%1$s님이 %2$s 계정을 %3$s에게 공유하지 않았습니다</string>
     <string name="push_body_mcp_account_request_declined">%1$s이(가) %2$s에서 요청했으며 당분간 다시 요청하지 않습니다.</string>
+    <string name="push_title_app_removed_by_maker">%1$s이(가) 제작자에 의해 제거되었습니다</string>
+    <string name="push_body_app_removed_by_maker">이 앱은 더 이상 이 서버에 접근할 수 없습니다. 로그인, 에이전트 로그인, 봇이 종료되었습니다.</string>
     <string name="notification_unread_general_channel_name">읽지 않은 메시지</string>
     <string name="notification_unread_general_channel_description">Raft의 읽지 않은 메시지에 대한 일반 알림이에요.</string>
     <string name="notification_unread_channel_channel_name">채널의 읽지 않은 메시지</string>

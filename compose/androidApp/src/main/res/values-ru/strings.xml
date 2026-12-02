@@ -106,6 +106,8 @@
     <string name="push_body_mcp_agent_account_removed">%1$s удалил(а) аккаунт %3$s пользователя %2$s на сервере %4$s. %5$s использует общий аккаунт, если он есть.</string>
     <string name="push_title_mcp_account_request_declined">%1$s не поделился(-ась) аккаунтом %2$s с %3$s</string>
     <string name="push_body_mcp_account_request_declined">%1$s запросил(а) доступ на сервере %2$s и пока не будет просить снова.</string>
+    <string name="push_title_app_removed_by_maker">%1$s удалено разработчиком</string>
+    <string name="push_body_app_removed_by_maker">У него больше нет доступа к этому серверу: входы, входы агентов и бот завершены.</string>
     <string name="notification_unread_general_channel_name">Непрочитанные сообщения</string>
     <string name="notification_unread_general_channel_description">Общие уведомления Raft о непрочитанных сообщениях.</string>
     <string name="notification_unread_channel_channel_name">Непрочитанные в каналах</string>

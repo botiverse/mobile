@@ -17,11 +17,11 @@ import kotlinx.serialization.json.jsonObject
  */
 class RaftNotificationBannerCopyTest {
     @Test
-    fun bothPlatformsDeclareKeySet6() {
+    fun bothPlatformsDeclareKeySet7() {
         // Android ships every banner key (AndroidNotificationCopyVectorTest); iOS has them in every
         // Localizable.strings (an unknown loc-key would show verbatim).
-        assertEquals(6, RaftPushProviderSpec.Fcm.previewKeySet)
-        assertEquals(6, RaftPushProviderSpec.Apns.previewKeySet)
+        assertEquals(7, RaftPushProviderSpec.Fcm.previewKeySet)
+        assertEquals(7, RaftPushProviderSpec.Apns.previewKeySet)
     }
 
     @Test

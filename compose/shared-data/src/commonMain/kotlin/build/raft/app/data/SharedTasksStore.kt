@@ -315,6 +315,8 @@ sealed interface SharedTasksRouteIntent {
      * Registers or updates store-owned freshness catch-up observation for a mounted Tasks surface
      * (#wg-mobile-feedback:#274 Phase 3). Pair with [StopObservingFreshness] on dispose.
      */
+    /** Silent pull-to-refresh release (#proj-mobile:#512): shares [RaftFreshnessGate] 10 s debounce. */
+    data object SilentPull : SharedTasksRouteIntent
     data class ObserveFreshness(val token: Any, val serverId: String?, val visible: Boolean) : SharedTasksRouteIntent
 
     /** Unregisters freshness catch-up observation when the surface disposes. */
@@ -366,13 +368,41 @@ enum class SharedTasksOperation {
 }
 
 sealed interface SharedTasksEvent {
+    /**
+     * Claims this event's one haptic (#proj-mobile #467): true for the first caller, false for every
+     * later one. [SharedTasksViewModel.uiEvents] is a broadcast that several surfaces collect at once
+     * (a thread beside the Tasks page, a task conversation's head), so each collector may ask and
+     * only one plays it.
+     */
+    fun claimHaptic(): Boolean
+
+    /**
+     * The person's own status change (an [SharedTasksRouteIntent.UpdateStatus] they made: a status
+     * menu or any completion control) was just applied to the list, before the server answers; a
+     * refusal reverts it with [OperationFailed]. Realtime changes (someone else's, or this person's
+     * own echoed back) never emit it. The page's haptics play here (#proj-mobile #467): Done ticks.
+     * Its own instance per change, never equal to another's.
+     */
+    class StatusApplied(
+        val taskId: String,
+        val status: TaskStatus,
+    ) : SharedTasksEvent {
+        private val hapticClaimed = atomic(false)
+
+        override fun claimHaptic(): Boolean = hapticClaimed.compareAndSet(false, true)
+    }
+
     data class OperationFailed(
         val code: String,
         val traceId: String? = null,
         val serverMessage: String? = null,
         val serverCode: String? = null,
         val operation: SharedTasksOperation? = null,
-    ) : SharedTasksEvent
+    ) : SharedTasksEvent {
+        private val hapticClaimed = atomic(false)
+
+        override fun claimHaptic(): Boolean = hapticClaimed.compareAndSet(false, true)
+    }
 }
 
 @RaftCoreInternalApi fun SharedTasksEvent.OperationFailed.toScreenError(): ScreenError =
@@ -781,6 +811,8 @@ sealed interface TasksPresentationIntent {
                 observeFreshness(action.token, action.serverId, action.visible)
             is SharedTasksRouteIntent.StopObservingFreshness ->
                 stopObservingFreshness(action.token)
+            SharedTasksRouteIntent.SilentPull ->
+                silentPull()
             is SharedTasksRouteIntent.UpdateStatus -> {
                 if (rejectAgainstStandIn("status", action.task.id.value)) return
                 val skipReason = state.value.taskStatusUpdateSkipReason(action.task, action.status)
@@ -947,12 +979,15 @@ sealed interface TasksPresentationIntent {
             }
             val sharedStore = sharedTasksDataStore
             if (sharedStore == null) {
+                freshnessGate.noteRealtimeSync()
                 store.accept(SharedTasksIntent.TaskStatusUpdateSucceeded(task))
                 return@launch
             }
             when (sharedStore.upsertTaskForCurrentServer(serverId, task)) {
-                SharedTaskFactFoldOutcome.Accepted ->
+                SharedTaskFactFoldOutcome.Accepted -> {
+                    freshnessGate.noteRealtimeSync()
                     store.accept(SharedTasksIntent.TaskStatusUpdateSucceeded(task))
+                }
                 SharedTaskFactFoldOutcome.StaleIgnored ->
                     diagnosticsLogger("tasks_realtime_ignore reason=stale taskId=${task.id.value} serverId=$serverId")
                 SharedTaskFactFoldOutcome.Conflict ->
@@ -1094,6 +1129,13 @@ sealed interface TasksPresentationIntent {
 
     private fun isFreshnessVisible(): Boolean =
         freshnessObservers.values.any { it.visible }
+
+    private fun silentPull() {
+        val serverId = activeFreshnessServerId()
+        if (freshnessGate.tryStartSilentPull(serverId)) {
+            startFreshnessCatchUp()
+        }
+    }
 
     private fun onFreshnessEvent(event: RaftFreshnessEvent) {
         if (freshnessObservers.isEmpty()) return
@@ -1370,6 +1412,7 @@ sealed interface TasksPresentationIntent {
             return
         }
         store.accept(SharedTasksIntent.UpdateTaskStatus(task.id.value, status))
+        events.emit(SharedTasksEvent.StatusApplied(task.id.value, status))
         try {
             when (
                 val result =
@@ -1972,6 +2015,7 @@ private fun SharedTasksRouteIntent.tasksRefreshReason(): String =
         SharedTasksRouteIntent.StartBackground -> "background_start"
         SharedTasksRouteIntent.Refresh -> "manual"
         SharedTasksRouteIntent.CatchUp -> "catch_up"
+        SharedTasksRouteIntent.SilentPull -> "silent_pull"
         is SharedTasksRouteIntent.ObserveFreshness -> "observe_freshness"
         is SharedTasksRouteIntent.StopObservingFreshness -> "stop_observing_freshness"
         is SharedTasksRouteIntent.SelectFilter -> "filter"

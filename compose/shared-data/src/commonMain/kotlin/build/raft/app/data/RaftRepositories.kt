@@ -436,6 +436,12 @@ interface ConversationRepository {
         limit: Int = 50,
         cursor: String? = null
     ): DataResult<ChannelFilesSnapshot>
+    suspend fun getChannelFiles(
+        channelId: ChannelId,
+        limit: Int = 50,
+        cursor: String? = null,
+        priority: DataRequestPriority
+    ): DataResult<ChannelFilesSnapshot> = getChannelFiles(channelId, limit, cursor)
     suspend fun sendMessage(
         channelId: ChannelId,
         body: String,
@@ -779,6 +785,12 @@ interface SavedRepository {
         serverId: ServerId,
         limit: Int = DEFAULT_PAGE_LIMIT
     ): DataResult<SavedSnapshot>
+
+    suspend fun loadInitial(
+        serverId: ServerId,
+        limit: Int = DEFAULT_PAGE_LIMIT,
+        priority: DataRequestPriority
+    ): DataResult<SavedSnapshot> = loadInitial(serverId, limit)
 
     suspend fun loadMore(
         serverId: ServerId,
