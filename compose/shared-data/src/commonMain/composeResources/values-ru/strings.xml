@@ -2536,6 +2536,9 @@
     <string name="tasks_source_list_open_no_number">Открыть задачу: %1$s</string>
     <string name="tasks_source_list_reply_count_one">1 сообщение в задаче</string>
     <string name="tasks_source_list_reply_count_many">Сообщений в задаче: %1$d</string>
+    <string name="tasks_source_list_reply_count_unread_one">1 сообщение в задаче, есть новые — вы подписаны на задачу</string>
+    <string name="tasks_source_list_reply_count_unread_many">Сообщений в задаче: %1$d, есть новые — вы подписаны на задачу</string>
+    <string name="tasks_reply_unread_only">Новые сообщения в задаче, на которую вы подписаны</string>
     <string name="tasks_source_list_done_fold">Выполнено: %1$d</string>
     <string name="task_conversation_follow">Подписаться на задачу</string>
     <string name="task_conversation_unfollow">Отписаться от задачи</string>

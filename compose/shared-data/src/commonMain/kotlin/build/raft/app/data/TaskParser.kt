@@ -62,7 +62,8 @@ fun parseSharedServerTasksPagePayload(
     val envelope = runCatching { taskParserJson.decodeFromString<TasksPageEnvelope>(body) }.getOrNull()
         ?: return null
     return SharedServerTasksPage(
-        tasks = envelope.tasks.mapNotNull { it.toTaskSummary(diagnostics) },
+        // Every caller pages (`limit` set), so each row says whether the reader follows it.
+        tasks = envelope.tasks.mapNotNull { it.toTaskSummary(diagnostics, boardPage = true) },
         nextCursor = envelope.next_cursor?.takeIf { it.isNotBlank() },
     )
 }

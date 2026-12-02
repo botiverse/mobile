@@ -55,6 +55,7 @@ import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.formatTaskConversationRef
 import build.raft.app.data.tasksSourceLabel
 import build.raft.app.model.ConversationKind
+import build.raft.designsystem.tokens.RaftUiPalette
 import build.raft.app.data.tasksAssigneeDisplayName
 import build.raft.app.localizedLabel
 import build.raft.app.members.RaftMemberAvatar
@@ -66,6 +67,7 @@ import build.raft.app.model.MillisPerDay
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.TaskStatus
 import build.raft.app.model.TaskSummary
+import build.raft.app.model.showsConversationUnread
 import build.raft.app.model.avatarWireValueForRenderedAvatar
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.resources.*
@@ -123,6 +125,7 @@ internal object SharedTasksCompactRowTags {
     const val Status = "tasks-compact-row-status"
     const val Time = "tasks-compact-row-time"
     const val Replies = "tasks-compact-row-replies"
+    const val RepliesUnread = "tasks-compact-row-replies-unread"
 }
 
 /** Leading ref for a compact row: `#channel:#N` / `dm:@peer:#N` on wide cross-channel rows, `#N` on narrow or single-channel rows. */
@@ -241,6 +244,7 @@ internal fun SharedTasksCompactRow(
     val leadingRef = task.tasksCompactLeadingRef(showChannel = showChannel, narrow = narrow, dmPeerName = dmPeerName)
     val channelTag = task.tasksCompactChannelTag(showChannel = showChannel, narrow = narrow, dmPeerName = dmPeerName)
     val replyCount = task.taskCardReplyCount() ?: 0
+    val repliesUnread = task.showsConversationUnread
     val statusLabel = task.status.localizedLabel()
     val assigneeName = task.tasksAssigneeDisplayName()
     val assignee = task.assignee?.takeIf { showAssignee && assigneeName != null }
@@ -346,9 +350,10 @@ internal fun SharedTasksCompactRow(
                         maxLines = if (wrapTitle) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (replyCount > 0) {
+                    if (replyCount > 0 || repliesUnread) {
                         SharedTasksCompactReplyCount(
                             count = replyCount,
+                            unread = repliesUnread,
                             modifier = Modifier.padding(top = 2.dp),
                         )
                     }
@@ -544,15 +549,11 @@ private fun SharedTasksCompactAssignee(
 @Composable
 private fun SharedTasksCompactReplyCount(
     count: Int,
+    unread: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = RaftTheme.colors
-    val description =
-        if (count == 1) {
-            stringResource(Res.string.tasks_source_list_reply_count_one)
-        } else {
-            stringResource(Res.string.tasks_source_list_reply_count_many, count)
-        }
+    val description = sharedTaskReplyCountDescription(count, unread)
     Row(
         modifier =
             modifier
@@ -561,15 +562,47 @@ private fun SharedTasksCompactReplyCount(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RaftGlyphIcon(RaftGlyph.Thread, size = 12.dp, color = colors.foregroundHint)
-        RaftText(
-            text = count.toString(),
-            style = RaftTheme.typography.monoMeta,
-            color = colors.foregroundHint,
-            maxLines = 1,
-            softWrap = false,
-        )
+        if (unread) SharedTaskUnreadPixel()
+        if (count > 0) {
+            RaftGlyphIcon(RaftGlyph.Thread, size = 12.dp, color = colors.foregroundHint)
+            RaftText(
+                text = count.toString(),
+                style = RaftTheme.typography.monoMeta,
+                color = colors.foregroundHint,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
+}
+
+/**
+ * The reply count's spoken form (web TaskChipList `ReplyCount` label): the count, with "new ones you
+ * follow" while [unread]; the unread alone when there is no count to say.
+ */
+@Composable
+internal fun sharedTaskReplyCountDescription(count: Int, unread: Boolean): String =
+    when {
+        count <= 0 -> stringResource(Res.string.tasks_reply_unread_only)
+        unread && count == 1 -> stringResource(Res.string.tasks_source_list_reply_count_unread_one)
+        unread -> stringResource(Res.string.tasks_source_list_reply_count_unread_many, count)
+        count == 1 -> stringResource(Res.string.tasks_source_list_reply_count_one)
+        else -> stringResource(Res.string.tasks_source_list_reply_count_many, count)
+    }
+
+/**
+ * Web TaskChipList `ReplyCount`'s unread mark (`size-1.5 bg-attention`): a 6dp square pink pixel,
+ * no radius and no edge, before the thread icon. Something new in a task conversation the reader
+ * follows. Its meaning is spoken by the reply count it sits in.
+ */
+@Composable
+internal fun SharedTaskUnreadPixel(modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .testTag(SharedTasksCompactRowTags.RepliesUnread)
+            .size(6.dp)
+            .background(RaftUiPalette.attention),
+    )
 }
 
 /**

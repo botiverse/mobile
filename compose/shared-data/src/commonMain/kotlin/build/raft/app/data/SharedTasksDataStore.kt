@@ -307,6 +307,12 @@ private fun TaskSummary.withViewerConversationFollow(incoming: TaskSummary, curr
     val senderType = knownSourceSender?.sourceSenderType ?: sourceSenderType
     val senderId = knownSourceSender?.sourceSenderId ?: sourceSenderId
     val senderReported = knownSourceSender != null
+    // The reader's conversation unread is a board page's snapshot (slock #17919), not a
+    // revision-owned fact: the newest board row says it (absent there = not followed); a copy from
+    // any other source keeps the one already known.
+    val knownUnread = listOf(incoming, current).firstOrNull { it?.conversationUnreadReported == true }
+    val unreadCount = if (knownUnread != null) knownUnread.conversationUnreadCount else conversationUnreadCount
+    val unreadReported = knownUnread != null || conversationUnreadReported
     // A task's conversation channel, pre-v2 host message, and v2 anchor are write-once / monotonic:
     // if a newer-revision `detail=summary` row arrives (omitting `conversationChannelId`,
     // `conversationAnchored`, and `hostMessageId`), carry forward what is already known so the task
@@ -353,6 +359,8 @@ private fun TaskSummary.withViewerConversationFollow(incoming: TaskSummary, curr
         }
     return if (
         conversationFollowed == followed &&
+        conversationUnreadCount == unreadCount &&
+        conversationUnreadReported == unreadReported &&
         sourceMessageId == source &&
         sourceMessageReported == reported &&
         sourceRecorded == recorded &&
@@ -370,6 +378,8 @@ private fun TaskSummary.withViewerConversationFollow(incoming: TaskSummary, curr
     } else {
         copy(
             conversationFollowed = followed,
+            conversationUnreadCount = unreadCount,
+            conversationUnreadReported = unreadReported,
             sourceMessageId = source,
             sourceMessageReported = reported,
             sourceRecorded = recorded,
@@ -1559,6 +1569,42 @@ private const val CountedReplyKeyLimit = 512
                     canonicalTaskFacts = current.canonicalTaskFacts + (taskId to bumped),
                     serverSnapshots = current.serverSnapshots.reprojectServerTask(bumped, current.taskProjectionRoutes),
                     channelSnapshots = current.channelSnapshots.reprojectChannelTask(bumped, current.taskProjectionRoutes),
+                )
+            true
+        }
+    }
+
+    /**
+     * The reader read a task conversation here ([conversationChannelId], the channel the read
+     * receipt names): the board's unread pixel on that task goes at once (slock #17919, cleared
+     * server-side by the same `POST /channels/:id/read`); the next board page carries the server's
+     * count. The task is [taskId] when the caller knows it (Activity's row for that conversation),
+     * else the one whose canonical conversation is that channel. Board pages (`detail=summary`)
+     * leave the conversation id out, and a joint channel's local copy has its own id: a read the
+     * task can't be found for is cleared by the next page read. Returns whether a task changed.
+     */
+    suspend fun markTaskConversationRead(serverId: String, conversationChannelId: ChannelId, taskId: TaskId? = null): Boolean {
+        bindCurrentOwnerIdentity()
+        if (serverId.normalizedTasksStoreId() == null) return false
+        val channelId = conversationChannelId.value.normalizedTasksStoreId() ?: return false
+        return loadMutex.withLock {
+            val current = state.value
+            val read =
+                current.canonicalTaskFacts.values
+                    .filter { fact -> (fact.id == taskId || fact.conversationChannelId?.value == channelId) && (fact.conversationUnreadCount ?: 0) > 0 }
+                    .map { fact -> fact.copy(conversationUnreadCount = 0) }
+            if (read.isEmpty()) return@withLock false
+            var serverSnapshots = current.serverSnapshots
+            var channelSnapshots = current.channelSnapshots
+            read.forEach { fact ->
+                serverSnapshots = serverSnapshots.reprojectServerTask(fact, current.taskProjectionRoutes)
+                channelSnapshots = channelSnapshots.reprojectChannelTask(fact, current.taskProjectionRoutes)
+            }
+            state.value =
+                current.copy(
+                    canonicalTaskFacts = current.canonicalTaskFacts + read.associateBy { it.id },
+                    serverSnapshots = serverSnapshots,
+                    channelSnapshots = channelSnapshots,
                 )
             true
         }

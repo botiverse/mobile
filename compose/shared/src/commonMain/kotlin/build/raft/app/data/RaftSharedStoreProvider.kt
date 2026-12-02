@@ -4521,6 +4521,22 @@ internal class RaftSharedStoreProvider private constructor(
             onPrediction = { prediction ->
                 // The user read it here: its system notification (Android) goes too.
                 RaftConversationReadHost.conversationRead(prediction.owner.serverId, prediction.channelId.value)
+                // A task conversation read here: the Tasks board's unread pixel on that task goes too
+                // (slock #17919; the same read clears the server's count).
+                threadSendScope.launch {
+                    // Board rows leave the conversation id out: Activity's row for this conversation
+                    // names its task.
+                    val taskId =
+                        homeActivityStores.entries().firstNotNullOfOrNull { (_, store) ->
+                            store.state.value
+                                .takeIf { it.ownerServerId == prediction.owner.serverId }
+                                ?.items
+                                ?.firstOrNull { it.isTaskConversation && it.threadChannelId == prediction.channelId }
+                                ?.taskConversation
+                                ?.taskId
+                        }
+                    tasksDataStore.markTaskConversationRead(prediction.owner.serverId, prediction.channelId, taskId)
+                }
                 // No summary read here: the prediction adjusts the count locally (Activity's fact) and the
                 // receipt's result ("read_result") is the mark-read's one summary read.
                 homeStores.entries().forEach { (shellScope, store) ->

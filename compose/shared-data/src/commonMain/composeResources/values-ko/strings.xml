@@ -2536,6 +2536,9 @@
     <string name="tasks_source_list_open_no_number">작업 열기: %1$s</string>
     <string name="tasks_source_list_reply_count_one">이 작업의 메시지 1개</string>
     <string name="tasks_source_list_reply_count_many">이 작업의 메시지 %1$d개</string>
+    <string name="tasks_source_list_reply_count_unread_one">이 작업에 메시지 1개, 팔로우 중인 새 메시지 있음</string>
+    <string name="tasks_source_list_reply_count_unread_many">이 작업에 메시지 %1$d개, 팔로우 중인 새 메시지 있음</string>
+    <string name="tasks_reply_unread_only">팔로우 중인 이 작업에 새 메시지 있음</string>
     <string name="tasks_source_list_done_fold">%1$d개 완료</string>
     <string name="task_conversation_follow">작업 팔로우</string>
     <string name="task_conversation_unfollow">작업 팔로우 취소</string>

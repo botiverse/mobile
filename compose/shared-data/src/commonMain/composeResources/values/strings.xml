@@ -2541,6 +2541,9 @@
     <string name="tasks_source_list_open_no_number">Open task: %1$s</string>
     <string name="tasks_source_list_reply_count_one">1 message in this task</string>
     <string name="tasks_source_list_reply_count_many">%1$d messages in this task</string>
+    <string name="tasks_source_list_reply_count_unread_one">1 message in this task, new ones you follow</string>
+    <string name="tasks_source_list_reply_count_unread_many">%1$d messages in this task, new ones you follow</string>
+    <string name="tasks_reply_unread_only">New messages in this task you follow</string>
     <string name="tasks_source_list_done_fold">%1$d completed</string>
     <string name="task_conversation_follow">Follow task</string>
     <string name="task_conversation_unfollow">Unfollow task</string>

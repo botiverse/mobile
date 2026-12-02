@@ -2536,6 +2536,9 @@
     <string name="tasks_source_list_open_no_number">開啟任務：%1$s</string>
     <string name="tasks_source_list_reply_count_one">此任務有 1 則訊息</string>
     <string name="tasks_source_list_reply_count_many">此任務有 %1$d 則訊息</string>
+    <string name="tasks_source_list_reply_count_unread_one">任務中有 1 則訊息，包括你追蹤的新訊息</string>
+    <string name="tasks_source_list_reply_count_unread_many">任務中有 %1$d 則訊息，包括你追蹤的新訊息</string>
+    <string name="tasks_reply_unread_only">你追蹤的任務中有新訊息</string>
     <string name="tasks_source_list_done_fold">%1$d 個已完成</string>
     <string name="task_conversation_follow">追蹤任務</string>
     <string name="task_conversation_unfollow">取消追蹤任務</string>
