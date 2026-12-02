@@ -2536,6 +2536,8 @@
     <string name="tasks_assignee_picker_title">Assignee</string>
     <string name="tasks_search_assignees">Search assignees</string>
     <string name="tasks_assignee_unassigned">Unassigned</string>
+    <string name="tasks_filter_created_by_me">Created by me</string>
+    <string name="tasks_filter_assigned_to_me">Assigned to me</string>
     <string name="tasks_detail_task_identifier">Task #%1$d</string>
     <string name="tasks_state_updating">Updating</string>
     <string name="tasks_status_backlog">Backlog</string>

@@ -15,9 +15,12 @@ import build.raft.app.thread.icon
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftButtonSize
+import build.raft.designsystem.components.RaftComboboxOption
+import build.raft.designsystem.components.RaftComboboxTagFilter
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import build.raft.app.components.RaftAnchoredPickerTrigger
+import build.raft.app.data.SearchScope
 import build.raft.app.data.SearchSort
 import build.raft.app.data.SearchTimeRange
 import build.raft.app.data.SettingsServerSidebarPinnedItem
@@ -215,7 +218,7 @@ private fun SharedHomeSearchEntityLeadingAvatar(
 internal fun SharedHomeSearchFilters(
     state: SharedHomeSearchPanelState,
     channelFilters: List<SearchChannelFilterItem>,
-    scopeAnchorChanged: (RaftPopoverAnchorResolver) -> Unit,
+    scopeAnchorChanged: (RaftPopoverAnchorResolver) -> Unit = {},
     senderAnchorChanged: (RaftPopoverAnchorResolver) -> Unit,
     channelAnchorChanged: (RaftPopoverAnchorResolver) -> Unit,
     timeAnchorChanged: (RaftPopoverAnchorResolver) -> Unit,
@@ -230,7 +233,9 @@ internal fun SharedHomeSearchFilters(
     scopeConversation: String? = null,
     // The popup a chip opens under itself (the sender and channel comboboxes), composed in the
     // chip's own box so it anchors to it; given the filter id.
-    chipPopover: @Composable (String) -> Unit = {}
+    chipPopover: @Composable (String) -> Unit = {},
+    scopeExpanded: Boolean? = null,
+    onScopeExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
     val hasActiveFilters =
         state.selectedScopes.isNotEmpty() ||
@@ -295,18 +300,52 @@ internal fun SharedHomeSearchFilters(
                                     )
                                     chipPopover("sender")
                                 }
-                            HomeSearchFilter.Scope ->
-                                RaftAnchoredPickerTrigger(
-                                    modifier = chipModifier.raftScrollIntoViewWhen(scopeActive, stripReveal),
-                                    label = if (scopeActive) "$scopeLabel ${state.selectedScopes.size}" else scopeLabel,
-                                    anchorIdentity = "search_filter:scope",
-                                    hasValue = scopeActive,
-                                    iconName = RaftLucideIconName.AtSign,
-                                    onAnchorChanged = scopeAnchorChanged,
-                                    onClick = { anchor ->
-                                        onOpenFilter("scope", anchor)
+                            HomeSearchFilter.Scope -> {
+                                // web SearchScopeFilter (slock#17982): TagFilter of the three fixed
+                                // scope values (no search row); tags stay in list order with × and clear.
+                                val noMatches = stringResource(Res.string.common_no_matches)
+                                val scopeOptions =
+                                    SearchScope.entries.map { scope ->
+                                        RaftComboboxOption(
+                                            value = scope,
+                                            label = scope.localizedSearchLabel(),
+                                            testTag = "search-filter-scope-${scope.key}",
+                                        )
                                     }
+                                RaftComboboxTagFilter(
+                                    name = scopeLabel,
+                                    options = scopeOptions,
+                                    values = state.selectedScopes,
+                                    onValuesChange = { next ->
+                                        if (next.isEmpty()) {
+                                            if (state.selectedScopes.isNotEmpty()) {
+                                                onIntent(SharedHomeSearchSavedIntent.ClearSearchScopes)
+                                            }
+                                        } else {
+                                            val current = state.selectedScopes
+                                            val target = next.toSet()
+                                            current.filter { it !in target }.forEach { scope ->
+                                                onIntent(SharedHomeSearchSavedIntent.ToggleSearchScope(scope))
+                                            }
+                                            next.filter { it !in current }.forEach { scope ->
+                                                onIntent(SharedHomeSearchSavedIntent.ToggleSearchScope(scope))
+                                            }
+                                        }
+                                    },
+                                    emptyText = { noMatches },
+                                    modifier =
+                                        Modifier
+                                            .raftScrollIntoViewWhen(scopeActive, stripReveal)
+                                            .testTag("search-filter-scope"),
+                                    leadingIcon = { RaftSlotIcon(RaftLucideIconName.AtSign) },
+                                    doneLabel = stringResource(Res.string.common_done),
+                                    clearLabel = stringResource(Res.string.common_clear),
+                                    searchable = false,
+                                    expanded = scopeExpanded,
+                                    onExpandedChange = onScopeExpandedChange,
+                                    triggerTestTag = "search-filter-scope-trigger",
                                 )
+                            }
                             HomeSearchFilter.Channel ->
                                 if (scopeConversation != null) {
                                     RaftBadge(

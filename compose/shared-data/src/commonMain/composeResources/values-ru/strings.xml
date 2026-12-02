@@ -2531,6 +2531,8 @@
     <string name="tasks_assignee_picker_title">Исполнитель</string>
     <string name="tasks_search_assignees">Поиск исполнителей</string>
     <string name="tasks_assignee_unassigned">Без исполнителя</string>
+    <string name="tasks_filter_created_by_me">Созданные мной</string>
+    <string name="tasks_filter_assigned_to_me">Назначенные мне</string>
     <string name="tasks_detail_task_identifier">Задача #%1$d</string>
     <string name="tasks_state_updating">Обновление…</string>
     <string name="tasks_status_backlog">Отложено</string>

@@ -25,6 +25,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.geometry.Offset
 import build.raft.app.compat.json.JSONObject
@@ -186,12 +187,13 @@ class SharedTasksQueryToolbarUiTest {
     @Config(qualifiers = "w1280dp-h900dp")
     fun channelFilterNamesChannelsAndDmsAndGroupsListUnderHeadings() = runRobolectricComposeUiTest {
         var openFilterId by mutableStateOf<String?>(null)
-        var searchText by mutableStateOf("")
         val options =
             listOf(
                 RaftFilterOption(id = "ch-design", label = "design", icon = RaftLucideIconName.Hash, group = "Channels"),
                 RaftFilterOption(id = "dm-martin", label = "@martin", icon = RaftLucideIconName.CircleUserRound, group = "Direct messages"),
             )
+        val comboboxOptions = tasksChannelComboboxOptions(options, mapOf("dm-martin" to "Martin K"))
+        val icons = options.mapNotNull { option -> option.icon?.let { option.id to it } }.toMap()
         setContent {
             val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
             CompositionLocalProvider(LocalActivity provides RaftPageActivity(pager)) {
@@ -204,21 +206,8 @@ class SharedTasksQueryToolbarUiTest {
                         onModeSelected = {},
                         openFilterId = openFilterId,
                         onFilterClick = { id -> openFilterId = if (openFilterId == id) null else id },
-                        filterPicker = { id ->
-                            if (openFilterId == "channel" && id == "channel") {
-                                RaftFilterPicker(
-                                    title = "Channels & DMs",
-                                    searchPlaceholder = "Search channels",
-                                    searchText = searchText,
-                                    onSearchChange = { searchText = it },
-                                    options = options,
-                                    selectedIds = emptySet(),
-                                    onToggle = {},
-                                    onClear = {},
-                                    onDismiss = { openFilterId = null },
-                                )
-                            }
-                        },
+                        channelOptions = comboboxOptions,
+                        channelIcons = icons,
                     )
                 }
             }
@@ -226,7 +215,7 @@ class SharedTasksQueryToolbarUiTest {
         waitForIdle()
 
         // Trigger shows the filter's full name matching the picker title (slock#17823).
-        onNodeWithTag(SharedTasksToolbarTags.Channel).assertTextContains("Channels & DMs").performClick()
+        onNodeWithTag("${SharedTasksToolbarTags.Channel}-trigger").assertTextContains("Channels & DMs").performClick()
         waitForIdle()
 
         onNodeWithText("Channels").assertIsDisplayed()
@@ -234,8 +223,8 @@ class SharedTasksQueryToolbarUiTest {
         onNodeWithText("Direct messages").assertIsDisplayed()
         onNodeWithText("@martin").assertIsDisplayed()
 
-        // Filtering away all channels drops the Channels group heading while keeping Direct messages.
-        searchText = "martin"
+        // Filtering by DM display name drops the Channels group heading while keeping Direct messages.
+        onNode(hasSetTextAction()).performTextInput("Martin K")
         waitForIdle()
         onAllNodesWithText("Channels").assertCountEquals(0)
         onNodeWithText("Direct messages").assertIsDisplayed()
@@ -249,6 +238,16 @@ private fun TasksQueryState.reducedForTest(intent: TasksQueryIntent): TasksQuery
         is TasksQueryIntent.SetSearch -> copy(searchDraft = intent.text)
         is TasksQueryIntent.ToggleStatus ->
             copy(query = query.copy(statuses = if (intent.status in query.statuses) query.statuses - intent.status else query.statuses + intent.status))
+        TasksQueryIntent.ClearStatuses -> copy(query = query.copy(statuses = emptySet()))
+        is TasksQueryIntent.ToggleChannel ->
+            copy(query = query.copy(channelIds = if (intent.channelId in query.channelIds) query.channelIds - intent.channelId else query.channelIds + intent.channelId))
+        TasksQueryIntent.ClearChannels -> copy(query = query.copy(channelIds = emptySet()))
+        is TasksQueryIntent.ToggleCreator ->
+            copy(query = query.copy(creators = if (intent.identity in query.creators) query.creators - intent.identity else query.creators + intent.identity))
+        TasksQueryIntent.ClearCreators -> copy(query = query.copy(creators = emptySet()))
+        is TasksQueryIntent.ToggleAssignee ->
+            copy(query = query.copy(assignees = if (intent.identity in query.assignees) query.assignees - intent.identity else query.assignees + intent.identity))
+        TasksQueryIntent.ClearAssignees -> copy(query = query.copy(assignees = emptySet()))
         TasksQueryIntent.ClearFilters -> copy(query = query.copy(statuses = emptySet(), channelIds = emptySet(), creators = emptySet(), assignees = emptySet()))
         else -> this
     }

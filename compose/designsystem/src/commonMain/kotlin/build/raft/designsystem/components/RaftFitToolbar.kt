@@ -149,6 +149,13 @@ class RaftFitToolbarChoice(
     val key: String = testTag ?: heading ?: text,
     val onOpen: (() -> Unit)? = null,
     val popup: (@Composable () -> Unit)? = null,
+    /**
+     * Custom filter content rendered in place of [RaftPickerTriggerButton] (such as
+     * [RaftComboboxTagFilter] / [RaftTagFilter]): receives whether the toolbar has given way to
+     * [iconsOnly], the row's [controlHeight], and [withPopup] (false during width measurement
+     * passes, true when placed so popups/sheets only compose once).
+     */
+    val custom: (@Composable (iconsOnly: Boolean, controlHeight: Dp, withPopup: Boolean) -> Unit)? = null,
 )
 
 /** One view of a [RaftFitToolbarView]: [icon] (in a 16dp box, filling it) and [label], its name. */
@@ -714,6 +721,10 @@ private fun RaftFitToolbarPicker(
     display: Boolean = false,
     onMenuOpenChange: ((Boolean) -> Unit)? = null,
 ) {
+    choice.custom?.let { render ->
+        render(iconsOnly, controlHeight, withPopup)
+        return
+    }
     var open by remember { mutableStateOf(false) }
     val setOpen: (Boolean) -> Unit = { value ->
         if (open != value) {

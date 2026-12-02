@@ -2534,6 +2534,8 @@
     <string name="tasks_assignee_picker_title">担当者を設定</string>
     <string name="tasks_search_assignees">担当者を検索</string>
     <string name="tasks_assignee_unassigned">未割り当て</string>
+    <string name="tasks_filter_created_by_me">自分が作成</string>
+    <string name="tasks_filter_assigned_to_me">自分に割り当て</string>
     <string name="tasks_detail_task_identifier">タスク #%1$d</string>
     <string name="tasks_state_updating">更新中</string>
     <string name="tasks_status_backlog">保留</string>

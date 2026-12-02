@@ -199,6 +199,7 @@ class SharedTasksQueryStore(
                 applyQuery(current.query.copy(creators = current.query.creators.toggle(intent.identity)))
             is TasksQueryIntent.ToggleAssignee ->
                 applyQuery(current.query.copy(assignees = current.query.assignees.toggle(intent.identity)))
+            TasksQueryIntent.ClearStatuses -> applyQuery(current.query.copy(statuses = emptySet()))
             TasksQueryIntent.ClearChannels -> applyQuery(current.query.copy(channelIds = emptySet()))
             TasksQueryIntent.ClearCreators -> applyQuery(current.query.copy(creators = emptySet()))
             TasksQueryIntent.ClearAssignees -> applyQuery(current.query.copy(assignees = emptySet()))
@@ -827,6 +828,7 @@ sealed interface TasksQueryIntent {
     data class ToggleChannel(val channelId: String) : TasksQueryIntent
     data class ToggleCreator(val identity: String) : TasksQueryIntent
     data class ToggleAssignee(val identity: String) : TasksQueryIntent
+    data object ClearStatuses : TasksQueryIntent
     data object ClearChannels : TasksQueryIntent
     data object ClearCreators : TasksQueryIntent
     data object ClearAssignees : TasksQueryIntent
