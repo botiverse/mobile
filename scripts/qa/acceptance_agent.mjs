@@ -17,7 +17,9 @@
 // only on a valid login record of this run. Before every screenshot and every
 // UI tree sent to the model, a login-like or unreadable screen latches the
 // record UNKNOWN and stops the run (no capture). Secret values are refused by
-// every text action and redacted from everything written.
+// every text action and redacted from everything written; a text action into a
+// password field, or one carrying a known secret, is recorded (session.jsonl,
+// steps.jsonl) as "[redacted:secret-input len=<class>]" (secret_input_mask.mjs).
 //
 // Needs PI_API_KEY/MINIMAX_API_KEY + @earendil-works/pi-ai (SLOCK_PI_AI_MODULE).
 //
@@ -45,7 +47,8 @@ import { capacityClientFromEnv, runWithModelRetries } from "./model_capacity.mjs
 import { detectForeignAndroidSystemBlocker } from "./system_blocker.mjs";
 import { serverGuardSection } from "./server_guard.mjs";
 import { adbRunAsShellArgs } from "./mobile_login_bootstrap_lib.mjs";
-import { LoginWindowError, loginLike, markUnknown, readRecord, refuseSecret, secretValues } from "./login_phase.mjs";
+import { LoginWindowError, loginLike, markUnknown, readRecord, refuseSecret } from "./login_phase.mjs";
+import { createSecretMatcher, focusedPasswordField, isSecretInput, maskDeep, maskReply, maskTextAction } from "./secret_input_mask.mjs";
 
 const argv = process.argv.slice(2);
 const arg = (f, d) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : d; };
@@ -82,9 +85,29 @@ function loadModels() {
 // Strip real secret values from anything that leaves the process (evidence,
 // logs). GitHub Actions masks secrets in job logs, but evidence artifacts and
 // verdict.json are downloadable — keep them clean at the source.
+// The workflow runs this process without the QA credentials, so the matcher
+// also takes the keyed digests the workflow hands over (QA_SECRET_MASK, see
+// secret_input_mask.mjs): a secret is recognised without being held here.
+const secretMatcher = createSecretMatcher();
 function redact(s) {
-  return secretValues().reduce((out, v) => out.split(v).join("***"), String(s));
+  return secretMatcher.mask(String(s));
 }
+
+// Whether the field a text action types into is a password field. Unreadable
+// means yes: the value is then masked, which costs only a less useful record.
+async function focusedFieldIsPassword() {
+  try {
+    if (drv) return typeof drv.probeNodes === "function" ? focusedPasswordField((await drv.probeNodes()) || []) : true;
+    const nodes = uiNodes();
+    return !nodes.length || focusedPasswordField(nodes);
+  } catch {
+    return true;
+  }
+}
+
+// The text action the model's latest reply asked for, with what the recorder
+// decided about it (set when the reply is recorded, read when it is executed).
+let pendingTextInput = null;
 
 // Android login probe (iOS: ios_driver.mjs guards its own captures). Sticky: once the
 // screen looked like a login or could not be read, no further capture happens.
@@ -273,6 +296,7 @@ function tapTextResolve(wanted) {
 // don't need them, and a typo here would execute on the device.
 async function inputText(value) {
   refuseSecret(value);
+  if (secretMatcher.matches(value)) throw new Error("refused: this driver has no safe path for a secret");
   if (drv) return drv.text(value);
   if (/[\\'"`$&|;<>(){}\[\]!*?~#]/.test(value)) throw new Error("input text contains unsupported shell metacharacters");
   adb(["shell", "input", "text", value.replace(/ /g, "%s")]);
@@ -424,7 +448,7 @@ let sessionSeq = 0;
 function recordSession(kind, payload) {
   sessionSeq++;
   try {
-    fs.appendFileSync(path.join(opts.out, "session.jsonl"), redact(JSON.stringify({ seq: sessionSeq, kind, ...payload })) + "\n");
+    fs.appendFileSync(path.join(opts.out, "session.jsonl"), redact(JSON.stringify(maskDeep({ seq: sessionSeq, kind, ...payload }, secretMatcher))) + "\n");
   } catch {}
 }
 
@@ -457,7 +481,7 @@ async function callModel(models, model, messages) {
       modelUsage.cacheRead += u.cacheRead ?? 0;
       modelUsage.cacheWrite += u.cacheWrite ?? 0;
       usageDetail.push({ call: modelUsage.calls, input: u.input ?? 0, output: u.output ?? 0, cacheRead: u.cacheRead ?? 0, cacheWrite: u.cacheWrite ?? 0 });
-      recordSession("model_reply", { usage: { input: u.input ?? 0, output: u.output ?? 0, cacheRead: u.cacheRead ?? 0 }, reply: text });
+      recordSession("model_reply", { usage: { input: u.input ?? 0, output: u.output ?? 0, cacheRead: u.cacheRead ?? 0 }, reply: await transcriptReply(text) });
       return text;
     },
     onError: async ({ attempt, maxAttempts: attempts, classification, status, requestId, retryAfterMs, retryDelayMs: delay, retryable, retryBudgetMs, retryBudgetRemainingMs, retryBudgetExceeded, message }) => {
@@ -479,6 +503,19 @@ async function callModel(models, model, messages) {
       } catch {}
     },
   });
+}
+
+// The reply as the transcript keeps it: a text action into a password field, or
+// one carrying a known secret, is recorded with the placeholder instead of the
+// value (the model's own JSON echoes the value verbatim).
+async function transcriptReply(text) {
+  pendingTextInput = null;
+  let action = null;
+  try { action = parseAction(text); } catch { return redact(text); }
+  if (action?.action !== "text") return redact(text);
+  const passwordField = await focusedFieldIsPassword();
+  pendingTextInput = { value: String(action.value ?? ""), passwordField };
+  return maskReply(text, action, { passwordField, matcher: secretMatcher });
 }
 
 function parseAction(text) {
@@ -648,7 +685,7 @@ async function main() {
   };
   const logStep = (rec) => {
     captureAppPid();
-    fs.appendFileSync(stepsPath, redact(JSON.stringify({ ts: Date.now(), ...rec })) + "\n");
+    fs.appendFileSync(stepsPath, redact(JSON.stringify(maskDeep({ ts: Date.now(), ...rec }, secretMatcher))) + "\n");
   };
 
   const messages = [{
@@ -698,7 +735,7 @@ async function main() {
           action = parseAction(reply);
           break;
         } catch {
-          logStep({ turn: turns, event: "malformed_reply", attempt, preview: redact(reply.slice(0, 200)) });
+          logStep({ turn: turns, event: "malformed_reply", attempt, preview: redact(reply).slice(0, 200) });
           if (attempt >= 3) throw new Error("model returned 3 consecutive replies with no JSON action");
         }
       }
@@ -821,8 +858,15 @@ async function main() {
     // on the CI AVD, but page transitions/network still take real time).
     await new Promise((r) => setTimeout(r, 1500));
 
-    logStep({ turn: turns, action: { ...action, value: action.action === "text" ? redact(String(action.value ?? "")) : action.value }, feedback: feedback === "ok" ? "ok" : `${feedback.length} chars` });
-    const actionKey = repeatedActionKey(action, redact);
+    // The recorded action (steps.jsonl, the action ledger's identity): a secret
+    // input carries the placeholder, never the value or a hash of it.
+    const inputMask = {
+      passwordField: action.action === "text" && (pendingTextInput?.value !== String(action.value ?? "") || pendingTextInput.passwordField),
+      matcher: secretMatcher,
+    };
+    const recordedAction = maskTextAction(action, inputMask);
+    logStep({ turn: turns, action: { ...recordedAction, value: action.action === "text" ? redact(String(recordedAction.value ?? "")) : action.value }, ...(isSecretInput(action, inputMask) ? { secret_input: true } : {}), feedback: feedback === "ok" ? "ok" : `${feedback.length} chars` });
+    const actionKey = repeatedActionKey(recordedAction, redact);
     const actionFact = {
       performed: mechanicallyPerformed && !String(feedback).startsWith("action failed:"),
       identity_sha256: createHash("sha256").update(actionKey).digest("hex"),

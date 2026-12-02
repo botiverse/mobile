@@ -340,6 +340,44 @@ test("the fake password and email appear nowhere: argv, device files, screenshot
   }
 });
 
+test("recorder: the agent types the password as in CI (no credentials, digests only): session.jsonl holds no secret and the gate passes", async () => {
+  const { encodeSecretMask } = await import("./secret_input_mask.mjs");
+  const w = fakeWorld({ focusWaits: 2, interceptConfirm: true });
+  const ev = path.join(w.root, "qa-evidence");
+  const creds = { QA_TEST_EMAIL: EMAIL, QA_TEST_PASSWORD: PASSWORD };
+  try {
+    const login = await runAsync(w, [path.join(here, "login_phase.mjs"), "login", "--platform", "android", "--password-login", "true", "--device", "emulator-5554", "--out", ev], creds);
+    assert.equal(login.status, 0, login.stdout + login.stderr);
+    const script = [
+      { action: "tap", x: 500, y: 350 }, { action: "text", value: PASSWORD }, { action: "text", value: `${EMAIL} ${PASSWORD}` },
+      { action: "finish", verdict: "pass", reason: "home visible", diagnosis: null, annotations: [] },
+    ];
+    // As the workflow runs it: `env -u` strips the plain credentials, QA_SECRET_MASK carries keyed digests.
+    const agent = await runAsync(w, [path.join(here, "acceptance_agent.mjs"), "--goal", "open #all", "--out", ev, "--max-turns", "20",
+      "--max-minutes", "10", "--no-progress-turns", "3", "--playbook", "none.md", "--device", "emulator-5554"],
+    { PI_API_KEY: "fake-key", SLOCK_PI_AI_MODULE: w.files.model, FAKE_MODEL_SCRIPT: JSON.stringify(script), QA_SECRET_MASK: encodeSecretMask([PASSWORD, EMAIL]) });
+    assert.equal(agent.status, 0, agent.stdout + agent.stderr);
+    const session = fs.readFileSync(path.join(ev, "session.jsonl"), "utf8");
+    const steps = fs.readFileSync(path.join(ev, "steps.jsonl"), "utf8");
+    for (const [name, text] of [["session.jsonl", session], ["steps.jsonl", steps], ["adb argv", fs.readFileSync(w.files.argv, "utf8")], ["agent output", agent.stdout + agent.stderr]]) {
+      assert.ok(!text.includes(PASSWORD), `password in ${name}`);
+      assert.ok(!text.includes(EMAIL), `email in ${name}`);
+    }
+    const replies = session.trim().split("\n").map((l) => JSON.parse(l)).filter((r) => r.kind === "model_reply").map((r) => JSON.parse(r.reply));
+    assert.deepEqual(replies.filter((a) => a.action === "text").map((a) => a.value),
+      ["[redacted:secret-input len=8-15]", "[redacted:secret-input len=32+]"], "the whole typed value, not only the secret inside it");
+    const typed = steps.trim().split("\n").map((l) => JSON.parse(l)).filter((r) => r.action?.action === "text");
+    assert.deepEqual(typed.map((r) => [r.action.value, r.secret_input]), [["[redacted:secret-input len=8-15]", true], ["[redacted:secret-input len=32+]", true]]);
+    // Defence in depth: the gate, holding the real values, finds nothing and keeps the evidence.
+    const result = gate.gate(ev, { ...RUN, ...creds });
+    assert.deepEqual(result, { ok: true, reason: null });
+    assert.ok(fs.existsSync(path.join(ev, "session.jsonl")));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(ev, "verdict.json"), "utf8")).verdict, "pass");
+  } finally {
+    w.close();
+  }
+});
+
 test("a failed form driver retains only the allowlisted UI summary and keeps the evidence gate closed", async () => {
   const w = fakeWorld({ screen: "form", refuseField: true, form: { email: EMAIL, password: PASSWORD } });
   const out = path.join(w.root, "qa-evidence");
