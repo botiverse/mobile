@@ -1045,16 +1045,19 @@ internal fun ThreadVoiceDictationButton(
     val currentOnHoldEngaged by rememberUpdatedState(onHoldEngaged)
     val currentOnSessionModeSettled by rememberUpdatedState(onSessionModeSettled)
     var liveGestureMode by remember { mutableStateOf(VoiceDictationGestureMode.Idle) }
-    // Push-to-talk haptics (Artea 12-02, #proj-mobile #467, foundations/haptics), from the
-    // controller's outcome: threshold once the held recording is live and one the controller keeps,
-    // and again when the controller keeps it on stop; a refused start (mic permission, quota)
-    // buzzes result(false).
+    // Dictation haptics (Artea 12-02, Kirby 12-02, #proj-mobile #467, foundations/haptics): threshold
+    // on the press-down frame (recording starts, the waveform shows), and again on the frame recording
+    // stops when the controller keeps it; a refused start (mic permission, quota) buzzes result(false).
     val haptics = rememberRaftHaptics()
-    val holdHaptics =
+    val dictationHaptics =
         remember(haptics) {
-            ThreadVoiceDictationHoldHaptics(haptics, initialError = state.error, initialKeptRecordings = state.keptRecordings)
+            ThreadVoiceDictationHaptics(
+                haptics,
+                initialError = state.error,
+                initialKeptRecordings = state.keptRecordings,
+                initialActive = isActive,
+            )
         }
-    val hapticsClock = remember { TimeSource.Monotonic.markNow() }
     val gesture =
         remember(gestureScope) {
             var gestureRef: VoiceDictationButtonGesture? = null
@@ -1087,30 +1090,10 @@ internal fun ThreadVoiceDictationButton(
             gesture.syncSessionInactive()
         }
     }
-    // On the frame the UI settles: the hold pill with a live mic, the waveform stopping, or the error banner.
-    val holdingForHaptics = liveGestureMode == VoiceDictationGestureMode.Holding
-    val hasTranscriptForHaptics = isActive && (state.lastUpdate != null || state.provisionalRange != null)
-    val updateHoldHaptics: () -> Unit = {
-        holdHaptics.update(
-            active = isActive,
-            holding = holdingForHaptics,
-            listening = isListening,
-            hasTranscript = hasTranscriptForHaptics,
-            keptRecordings = state.keptRecordings,
-            nowMs = hapticsClock.elapsedNow().inWholeMilliseconds,
-        )
-    }
+    // On the frame the UI settles: the waveform appearing or stopping, or the error banner.
     SideEffect {
-        updateHoldHaptics()
-        holdHaptics.errorShown(state.error)
-    }
-    // A held, live recording becomes one the controller keeps minRecordingMs after the mic went
-    // live: the start buzz is due then, whether or not anything recomposes at that moment.
-    val currentUpdateHoldHaptics by rememberUpdatedState(updateHoldHaptics)
-    LaunchedEffect(holdHaptics, isActive, isListening, holdingForHaptics) {
-        val wait = holdHaptics.msUntilStart(holdingForHaptics, hapticsClock.elapsedNow().inWholeMilliseconds) ?: return@LaunchedEffect
-        delay(wait)
-        currentUpdateHoldHaptics()
+        dictationHaptics.update(active = isActive, keptRecordings = state.keptRecordings)
+        dictationHaptics.errorShown(state.error)
     }
     DisposableEffect(gesture) {
         onDispose { gesture.dispose() }

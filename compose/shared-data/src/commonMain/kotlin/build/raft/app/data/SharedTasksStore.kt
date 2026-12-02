@@ -320,17 +320,8 @@ sealed interface SharedTasksRouteIntent {
     /** Unregisters freshness catch-up observation when the surface disposes. */
     data class StopObservingFreshness(val token: Any) : SharedTasksRouteIntent
     data class SelectFilter(val status: TaskStatus?) : SharedTasksRouteIntent
-    /**
-     * [reason]: a move into Backlog says what would bring the task back (optional, slock #12962).
-     * [checkedDirectly]: a direct complete control (a task row's or the head's check), not a status
-     * menu; only a direct check to Done ticks ([SharedTasksEvent.StatusApplied], #proj-mobile #467).
-     */
-    data class UpdateStatus(
-        val task: TaskSummary,
-        val status: TaskStatus,
-        val reason: String? = null,
-        val checkedDirectly: Boolean = false,
-    ) : SharedTasksRouteIntent
+    /** [reason]: a move into Backlog says what would bring the task back (optional, slock #12962). */
+    data class UpdateStatus(val task: TaskSummary, val status: TaskStatus, val reason: String? = null) : SharedTasksRouteIntent
 
     /** Assign (or, with `assignee == null`, unassign) a task, with an optional handoff [reason]. */
     data class AssignTask(val task: TaskSummary, val assignee: MemberProfile?, val reason: String? = null) : SharedTasksRouteIntent
@@ -384,15 +375,15 @@ sealed interface SharedTasksEvent {
     fun claimHaptic(): Boolean
 
     /**
-     * The person's own status change was just applied to the list (before the server answers; a
-     * refusal reverts it with [OperationFailed]). The page's haptics play here (#proj-mobile #467).
-     * [checkedDirectly]: it came from a direct complete control (a task row's or the head's check),
-     * not from a status menu; only that one ticks. Its own instance per change, never equal to another's.
+     * The person's own status change (an [SharedTasksRouteIntent.UpdateStatus] they made: a status
+     * menu or any completion control) was just applied to the list, before the server answers; a
+     * refusal reverts it with [OperationFailed]. Realtime changes (someone else's, or this person's
+     * own echoed back) never emit it. The page's haptics play here (#proj-mobile #467): Done ticks.
+     * Its own instance per change, never equal to another's.
      */
     class StatusApplied(
         val taskId: String,
         val status: TaskStatus,
-        val checkedDirectly: Boolean = false,
     ) : SharedTasksEvent {
         private val hapticClaimed = atomic(false)
 
@@ -833,7 +824,7 @@ sealed interface TasksPresentationIntent {
                 statusJob =
                     runtimeScope.launch {
                         ensureQueryRowInProjection(action.task)
-                        updateStatus(action.task, action.status, action.reason, action.checkedDirectly)
+                        updateStatus(action.task, action.status, action.reason)
                     }
             }
             is SharedTasksRouteIntent.AssignTask -> {
@@ -1361,12 +1352,7 @@ sealed interface TasksPresentationIntent {
             }
     }
 
-    private suspend fun updateStatus(
-        task: TaskSummary,
-        status: TaskStatus,
-        reason: String? = null,
-        checkedDirectly: Boolean = false,
-    ) {
+    private suspend fun updateStatus(task: TaskSummary, status: TaskStatus, reason: String? = null) {
         val skipReason = state.value.taskStatusUpdateSkipReason(task, status)
         if (skipReason != null) {
             state.value.currentTaskSummary(task.id.value)?.let { currentTask ->
@@ -1412,7 +1398,7 @@ sealed interface TasksPresentationIntent {
             return
         }
         store.accept(SharedTasksIntent.UpdateTaskStatus(task.id.value, status))
-        events.emit(SharedTasksEvent.StatusApplied(task.id.value, status, checkedDirectly))
+        events.emit(SharedTasksEvent.StatusApplied(task.id.value, status))
         try {
             when (
                 val result =

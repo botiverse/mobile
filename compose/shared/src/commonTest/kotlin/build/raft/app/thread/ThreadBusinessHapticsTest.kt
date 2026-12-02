@@ -7,6 +7,10 @@ import build.raft.app.data.ScreenError
 import build.raft.app.data.SharedTasksEvent
 import build.raft.app.data.SharedTasksOperation
 import build.raft.app.data.ThreadActionCard
+import build.raft.app.data.VOICE_DICTATION_DEFAULT_MIN_RECORDING_MS
+import build.raft.app.data.VOICE_DICTATION_HOLD_THRESHOLD_MS
+import build.raft.app.data.VoiceDictationButtonGesture
+import build.raft.app.data.VoiceDictationGestureMode
 import build.raft.app.data.VoiceDictationV2Error
 import build.raft.app.data.VoiceDictationV2PermitFailure
 import build.raft.app.model.TaskStatus
@@ -19,6 +23,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -108,19 +113,19 @@ class ThreadBusinessHapticsTest {
     }
 
     @Test
-    fun aTaskChecksOnlyThroughTheDirectControlAndARefusedWriteBuzzesFailure() {
+    fun completingATaskTicksFromTheStatusMenuAndARefusedWriteBuzzesFailure() {
         val haptics = RecordingRaftHaptics()
-        val done = SharedTasksEvent.StatusApplied("t-1", TaskStatus.Done, checkedDirectly = true)
+        // 「已完成」 picked in the status menu (Kirby 12-02: completing the task is the moment).
+        val done = SharedTasksEvent.StatusApplied("t-1", TaskStatus.Done)
         ThreadTaskHaptics.onEvent(done, haptics)
         // The same event reaching a second collector of the view model plays nothing more.
         ThreadTaskHaptics.onEvent(done, haptics)
         assertEquals(listOf("tick"), haptics.played)
 
-        // Done chosen from a status menu: menu items never vibrate.
-        ThreadTaskHaptics.onEvent(SharedTasksEvent.StatusApplied("t-3", TaskStatus.Done, checkedDirectly = false), haptics)
-        // Moving to any other status is not a check.
-        ThreadTaskHaptics.onEvent(SharedTasksEvent.StatusApplied("t-1", TaskStatus.InProgress), haptics)
-        ThreadTaskHaptics.onEvent(SharedTasksEvent.StatusApplied("t-1", TaskStatus.Todo, checkedDirectly = true), haptics)
+        // Any other status from the menu (in progress, closed, back to todo, backlog): silent.
+        for (status in TaskStatus.entries.filter { it != TaskStatus.Done }) {
+            ThreadTaskHaptics.onEvent(SharedTasksEvent.StatusApplied("t-1", status), haptics)
+        }
         assertEquals(listOf("tick"), haptics.played)
 
         ThreadTaskHaptics.onEvent(SharedTasksEvent.OperationFailed(code = "tasks_403", operation = SharedTasksOperation.UpdateStatus), haptics)
@@ -131,7 +136,7 @@ class ThreadBusinessHapticsTest {
         assertEquals(listOf("tick", "result(false)"), haptics.played)
 
         // A second Done is its own event: it ticks again.
-        ThreadTaskHaptics.onEvent(SharedTasksEvent.StatusApplied("t-2", TaskStatus.Done, checkedDirectly = true), haptics)
+        ThreadTaskHaptics.onEvent(SharedTasksEvent.StatusApplied("t-2", TaskStatus.Done), haptics)
         assertEquals(listOf("tick", "result(false)", "tick"), haptics.played)
     }
 
@@ -147,9 +152,9 @@ class ThreadBusinessHapticsTest {
             List(3) {
                 launch(start = CoroutineStart.UNDISPATCHED) { events.collect { ThreadTaskHaptics.onEvent(it, haptics) } }
             }
-        val first = SharedTasksEvent.StatusApplied("t-1", TaskStatus.Done, checkedDirectly = true)
+        val first = SharedTasksEvent.StatusApplied("t-1", TaskStatus.Done)
         val refused = SharedTasksEvent.OperationFailed(code = "tasks_403", operation = SharedTasksOperation.UpdateStatus)
-        val second = SharedTasksEvent.StatusApplied("t-2", TaskStatus.Done, checkedDirectly = true)
+        val second = SharedTasksEvent.StatusApplied("t-2", TaskStatus.Done)
         events.emit(first)
         events.emit(refused)
         events.emit(second)
@@ -158,8 +163,8 @@ class ThreadBusinessHapticsTest {
 
         // By hand, in the order that fooled the last-event check: A e1, A e2, B e1, C e2, B e2, C e1.
         val byHand = RecordingRaftHaptics()
-        val e1 = SharedTasksEvent.StatusApplied("t-4", TaskStatus.Done, checkedDirectly = true)
-        val e2 = SharedTasksEvent.StatusApplied("t-5", TaskStatus.Done, checkedDirectly = true)
+        val e1 = SharedTasksEvent.StatusApplied("t-4", TaskStatus.Done)
+        val e2 = SharedTasksEvent.StatusApplied("t-5", TaskStatus.Done)
         for (event in listOf(e1, e2, e1, e2, e2, e1)) ThreadTaskHaptics.onEvent(event, byHand)
         assertEquals(listOf("tick", "tick"), byHand.played)
         collectors.forEach { it.cancel() }
@@ -202,75 +207,134 @@ class ThreadBusinessHapticsTest {
         }
     }
 
-    @Test
-    fun pushToTalkStartsOnceTheHeldRecordingCountsAndStopsWhenTheControllerKeepsIt() {
+    /**
+     * Drives [ThreadVoiceDictationHaptics] the way the button does: the real gesture state machine on a
+     * virtual clock, with a stand-in controller whose state each frame reads (Kirby 12-02).
+     */
+    private class DictationRig(scope: kotlinx.coroutines.CoroutineScope) {
         val haptics = RecordingRaftHaptics()
-        val hold = ThreadVoiceDictationHoldHaptics(haptics, minRecordingMs = 500L)
-        fun frame(nowMs: Long, holding: Boolean = true, listening: Boolean = true, active: Boolean = true, kept: Int = 0, transcript: Boolean = false) =
-            hold.update(active = active, holding = holding, listening = listening, hasTranscript = transcript, keptRecordings = kept, nowMs = nowMs)
-        // Pressed, the mic still connecting: nothing yet.
-        frame(0L, holding = false, listening = false)
-        // The controller's mic goes live at 100 (micReadyAtMs), before the hold engages at 350.
-        frame(100L, holding = false)
-        frame(350L)
-        assertTrue(haptics.played.isEmpty())
-        assertEquals(250L, hold.msUntilStart(holding = true, nowMs = 350L))
-        // 0.5 s after the mic went live the controller keeps the recording: one threshold.
-        frame(600L)
-        frame(700L)
-        // The mic dropping and coming back under the same hold doesn't fire the start again.
-        frame(800L, listening = false)
-        frame(900L)
-        assertEquals(listOf("threshold"), haptics.played)
-        assertNull(hold.msUntilStart(holding = true, nowMs = 900L))
-        // A 0.6 s recording (released at 700 ms after the mic) the controller keeps: the stop buzz.
-        frame(950L, holding = false, listening = false, active = false, kept = 1)
-        assertEquals(listOf("threshold", "threshold"), haptics.played)
+        private val dictation = ThreadVoiceDictationHaptics(haptics)
+        var active = false
+            private set
+        var kept = 0
+            private set
+        var hasText = false
+        var startedAt = 0L
+        var now: () -> Long = { 0L }
+        val modes = mutableListOf<VoiceDictationGestureMode>()
+        val gesture =
+            VoiceDictationButtonGesture(
+                scope = scope,
+                isActive = { active },
+                onStart = {
+                    active = true
+                    startedAt = now()
+                    frame()
+                },
+                onStop = {
+                    // The controller's rule (#6306, slock#17797): a < 0.5 s stop with no text is
+                    // dropped silently (no error, kept stays); anything else is kept.
+                    val ignored = !hasText && now() - startedAt < VOICE_DICTATION_DEFAULT_MIN_RECORDING_MS
+                    active = false
+                    if (!ignored) kept += 1
+                    hasText = false
+                    frame()
+                },
+                onModeChange = {
+                    modes += it
+                    frame()
+                },
+            )
+
+        fun frame() = dictation.update(active = active, keptRecordings = kept)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aTapBuzzesOnPressDownLocksSilentlyAndBuzzesOnTheStoppingTap() = runTest {
+        val rig = DictationRig(this).apply { now = { testScheduler.currentTime } }
+        assertTrue(rig.gesture.handlePointerDown(pointerId = 1L))
+        // Press-down: recording starts and the waveform shows, with the start buzz on that frame.
+        assertEquals(listOf("threshold"), rig.haptics.played)
+        advanceTimeBy(100L)
+        rig.gesture.handlePointerUp(pointerId = 1L)
+        assertEquals(VoiceDictationGestureMode.Locked, rig.gesture.mode)
+        // Locking into continuous dictation plays nothing more.
+        assertEquals(listOf("threshold"), rig.haptics.played)
+        advanceTimeBy(3_000L)
+        rig.hasText = true
+        // The second tap stops the locked session; the controller keeps it: the stop buzz.
+        assertTrue(rig.gesture.handlePointerDown(pointerId = 2L))
+        assertEquals(listOf("threshold"), rig.haptics.played)
+        rig.gesture.handlePointerUp(pointerId = 2L)
+        assertEquals(VoiceDictationGestureMode.Idle, rig.gesture.mode)
+        assertEquals(listOf("threshold", "threshold"), rig.haptics.played)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aTwoSecondHoldWithTextBuzzesOnPressDownAndOnRelease() = runTest {
+        val rig = DictationRig(this).apply { now = { testScheduler.currentTime } }
+        assertTrue(rig.gesture.handlePointerDown(pointerId = 1L))
+        assertEquals(listOf("threshold"), rig.haptics.played)
+        // Settling into the hold at 350 ms plays nothing.
+        advanceTimeBy(VOICE_DICTATION_HOLD_THRESHOLD_MS + 1L)
+        runCurrent()
+        assertEquals(VoiceDictationGestureMode.Holding, rig.gesture.mode)
+        assertEquals(listOf("threshold"), rig.haptics.played)
+        advanceTimeBy(2_000L - VOICE_DICTATION_HOLD_THRESHOLD_MS - 1L)
+        rig.hasText = true
+        rig.gesture.handlePointerUp(pointerId = 1L)
+        assertEquals(1, rig.kept)
+        assertEquals(listOf("threshold", "threshold"), rig.haptics.played)
         // Later frames play nothing more.
-        frame(1_000L, holding = false, listening = false, active = false, kept = 1)
-        assertEquals(listOf("threshold", "threshold"), haptics.played)
+        rig.frame()
+        assertEquals(listOf("threshold", "threshold"), rig.haptics.played)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aShortNoTextHoldTheControllerDropsBuzzesOnlyAtTheStart() = runTest {
+        val rig = DictationRig(this).apply { now = { testScheduler.currentTime } }
+        assertTrue(rig.gesture.handlePointerDown(pointerId = 1L))
+        advanceTimeBy(VOICE_DICTATION_HOLD_THRESHOLD_MS + 1L)
+        runCurrent()
+        assertEquals(VoiceDictationGestureMode.Holding, rig.gesture.mode)
+        // Released at 450 ms with no text: the controller drops it (no error, nothing kept).
+        advanceTimeBy(450L - VOICE_DICTATION_HOLD_THRESHOLD_MS - 1L)
+        rig.gesture.handlePointerUp(pointerId = 1L)
+        assertEquals(0, rig.kept)
+        assertFalse(rig.active)
+        assertEquals(listOf("threshold"), rig.haptics.played)
     }
 
     @Test
-    fun anIgnoredShortTapATapLockedSessionAndACancelPlayNothing() {
-        // Held, released 0.4 s after the mic went live: the controller ignores it (kept stays 0).
-        val haptics = RecordingRaftHaptics()
-        val hold = ThreadVoiceDictationHoldHaptics(haptics, minRecordingMs = 500L)
-        hold.update(active = true, holding = true, listening = true, hasTranscript = false, keptRecordings = 0, nowMs = 1_000L)
-        hold.update(active = true, holding = true, listening = true, hasTranscript = false, keptRecordings = 0, nowMs = 1_300L)
-        hold.update(active = false, holding = false, listening = false, hasTranscript = false, keptRecordings = 0, nowMs = 1_400L)
-        assertEquals(emptyList(), haptics.played)
-
-        // A short hold with text already back: the controller keeps it, so both ends play.
-        val quick = RecordingRaftHaptics()
-        val withText = ThreadVoiceDictationHoldHaptics(quick, minRecordingMs = 500L)
-        withText.update(active = true, holding = true, listening = true, hasTranscript = false, keptRecordings = 3, nowMs = 0L)
-        withText.update(active = true, holding = true, listening = true, hasTranscript = true, keptRecordings = 3, nowMs = 200L)
-        withText.update(active = false, holding = false, listening = false, hasTranscript = false, keptRecordings = 4, nowMs = 300L)
-        assertEquals(listOf("threshold", "threshold"), quick.played)
-
-        // Tap-locked dictation never holds: no buzz at start or stop, even when kept.
-        val tapped = RecordingRaftHaptics()
-        val locked = ThreadVoiceDictationHoldHaptics(tapped, minRecordingMs = 500L)
-        locked.update(active = true, holding = false, listening = true, hasTranscript = false, keptRecordings = 0, nowMs = 0L)
-        locked.update(active = true, holding = false, listening = true, hasTranscript = false, keptRecordings = 0, nowMs = 5_000L)
-        locked.update(active = false, holding = false, listening = false, hasTranscript = false, keptRecordings = 1, nowMs = 5_100L)
-        assertEquals(emptyList(), tapped.played)
-
-        // A held session cancelled (or failed) after its start: no stop buzz.
+    fun aSessionEndingWithoutAKeptStopOrAlreadyRunningPlaysNoStopBuzz() {
+        // A session cancelled or failed after its start: no stop buzz.
         val failed = RecordingRaftHaptics()
-        val ended = ThreadVoiceDictationHoldHaptics(failed, minRecordingMs = 500L)
-        ended.update(active = true, holding = true, listening = true, hasTranscript = false, keptRecordings = 0, nowMs = 0L)
-        ended.update(active = true, holding = true, listening = true, hasTranscript = false, keptRecordings = 0, nowMs = 600L)
-        ended.update(active = false, holding = true, listening = false, hasTranscript = false, keptRecordings = 0, nowMs = 900L)
+        val ended = ThreadVoiceDictationHaptics(failed)
+        ended.update(active = true, keptRecordings = 0)
+        ended.update(active = true, keptRecordings = 0)
+        ended.update(active = false, keptRecordings = 0)
         assertEquals(listOf("threshold"), failed.played)
+
+        // A session already running when the control appeared started elsewhere: silent at both ends.
+        val elsewhere = RecordingRaftHaptics()
+        val running = ThreadVoiceDictationHaptics(elsewhere, initialKeptRecordings = 2, initialActive = true)
+        running.update(active = true, keptRecordings = 2)
+        running.update(active = false, keptRecordings = 3)
+        assertEquals(emptyList(), elsewhere.played)
+        // Its next session is this control's: both ends play.
+        running.update(active = true, keptRecordings = 3)
+        running.update(active = false, keptRecordings = 4)
+        assertEquals(listOf("threshold", "threshold"), elsewhere.played)
     }
 
     @Test
     fun aDictationRefusalBuzzesOnceAsItsBannerShows() {
         val haptics = RecordingRaftHaptics()
         // An error already showing when the control appears does not buzz again.
-        val hold = ThreadVoiceDictationHoldHaptics(haptics, initialError = VoiceDictationV2Error.PermissionDenied)
+        val hold = ThreadVoiceDictationHaptics(haptics, initialError = VoiceDictationV2Error.PermissionDenied)
         hold.errorShown(VoiceDictationV2Error.PermissionDenied)
         assertTrue(haptics.played.isEmpty())
         hold.errorShown(null)

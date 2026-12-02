@@ -3,7 +3,6 @@ package build.raft.app.thread
 import build.raft.app.data.ActionCardExecuteOutcome
 import build.raft.app.data.DataResult
 import build.raft.app.data.SharedTasksEvent
-import build.raft.app.data.VOICE_DICTATION_DEFAULT_MIN_RECORDING_MS
 import build.raft.app.data.VoiceDictationV2Error
 import build.raft.app.data.isAssignFailure
 import build.raft.app.data.isAuthSessionErrorCode
@@ -19,13 +18,15 @@ import kotlinx.coroutines.withContext
 //
 // - a reaction the person adds: tick, on the frame the pill pops ([reactionToggled]); removing one,
 //   and reactions arriving in realtime (someone else's, or this person's own echoed back), stay silent;
-// - a task checked Done through a direct complete control: tick, on the frame the row updates to
-//   done ([SharedTasksEvent.StatusApplied]; mobile has no strike-through). Done chosen from a status
-//   menu stays silent: menu items never vibrate;
+// - a task the person completes: tick, on the frame the row updates to done (the status menu closes
+//   on 「已完成」, or any completion control; [SharedTasksEvent.StatusApplied], mobile has no
+//   strike-through). Kirby 12-02: completing a task is the moment, whatever control did it. Any other
+//   status, other menu items, and someone else's change arriving in realtime stay silent;
 // - an Action Card the person decided (confirm, approve, answer): result(true) when the server
 //   confirms and the card turns submitted ([actionCardSettledHaptic]);
-// - push-to-talk dictation: threshold when the held recording is live and one the controller
-//   keeps, threshold again when the controller keeps it on stop ([ThreadVoiceDictationHoldHaptics]);
+// - dictation (hold or tap-locked): threshold on the press-down frame, as recording starts and the
+//   waveform shows; threshold again on the frame recording stops, when the controller keeps it
+//   ([ThreadVoiceDictationHaptics]);
 // - a failure that comes back after the finger left (a refused send, permission denied, a quota
 //   or limit, a reverted reaction or task check): result(false). An error shown at once beside the
 //   control, form validation, and network trouble the app retries by itself stay silent.
@@ -109,13 +110,14 @@ internal fun voiceDictationErrorBuzzes(error: VoiceDictationV2Error?): Boolean =
     error is VoiceDictationV2Error.PermissionDenied || error is VoiceDictationV2Error.PermitRefused
 
 /**
- * A task write's event: a tick when a task was checked Done through a direct complete control, a
- * failure buzz when a write was refused, else nothing (Done from a status menu included).
+ * A task write's event: a tick when the person's own change made a task Done (from the status menu
+ * or any completion control), a failure buzz when a write was refused, else nothing (any other
+ * status included).
  */
 internal fun taskEventHaptic(event: SharedTasksEvent): TaskEventHaptic? =
     when (event) {
         is SharedTasksEvent.StatusApplied ->
-            if (event.status == TaskStatus.Done && event.checkedDirectly) TaskEventHaptic.Checked else null
+            if (event.status == TaskStatus.Done) TaskEventHaptic.Checked else null
         // A signed-out session goes to sign-in instead (no failure buzz on top of it).
         is SharedTasksEvent.OperationFailed ->
             if ((event.isStatusFailure() || event.isAssignFailure()) && !event.code.isAuthSessionErrorCode()) TaskEventHaptic.Failed else null
@@ -141,76 +143,51 @@ internal object ThreadTaskHaptics {
 }
 
 /**
- * Push-to-talk dictation's two buzzes (Artea 12-02; foundations/haptics: both `threshold`), driven
- * by the controller's outcome rather than the gesture's clock:
+ * Dictation's two buzzes (Artea 12-02; foundations/haptics: both `threshold`; Kirby 12-02 on timing).
+ * Exactly one start and one stop per recording; settling into a hold or a tap lock plays nothing:
  *
- * - start: the finger is holding, the mic is live (the controller's Listening, its `micReadyAtMs`),
- *   and the recording is one the controller won't drop as a short tap: [minRecordingMs] since the mic
- *   went live, or a transcript already came back. A tap released before that, which the controller
- *   ignores, plays nothing at all;
- * - stop: only when the controller keeps the recording ([VoiceDictationV2State.keptRecordings] goes
- *   up), for a hold whose start played.
- *
- * A tap-locked session never holds, so it stays silent at both ends.
+ * - start: on the press-down frame, when the session goes active. Both modes start recording and
+ *   buffering on press-down, and the waveform appears on that same frame: the buzz means "recording
+ *   started";
+ * - stop: on the frame recording stops, when the controller keeps it ([VoiceDictationV2State.keptRecordings]
+ *   goes up): releasing a hold, or the second tap that stops a locked session. A short no-text
+ *   recording the controller discards (< 0.5 s, slock#17797) plays no stop buzz and shows no error.
  */
-internal class ThreadVoiceDictationHoldHaptics(
+internal class ThreadVoiceDictationHaptics(
     private val haptics: RaftHaptics,
-    private val minRecordingMs: Long = VOICE_DICTATION_DEFAULT_MIN_RECORDING_MS,
     /** The error already on screen when the control appeared: it buzzed then, or never concerned this view. */
     initialError: VoiceDictationV2Error? = null,
     /** The controller's kept-recording count when the control appeared. */
     initialKeptRecordings: Int = 0,
+    /** A session already running when the control appeared: its start was not on this control. */
+    initialActive: Boolean = false,
 ) {
-    /** When this session's mic went live (ms on the caller's clock); null while it isn't. */
-    private var liveSinceMs: Long? = null
+    private var wasActive = initialActive
     private var startPlayed = false
     private var keptRecordings = initialKeptRecordings
     private var lastError: VoiceDictationV2Error? = initialError
 
     /**
-     * Each change of the hold or the controller's state. [active]: a session is connecting or
-     * listening; [listening]: its mic is live; [hasTranscript]: text already came back for it;
-     * [keptRecordings]: the controller's count of stops it kept.
+     * Each frame's controller state. [active]: a session is connecting or listening (the waveform
+     * shows); [keptRecordings]: the controller's count of stops it kept.
      */
-    fun update(
-        active: Boolean,
-        holding: Boolean,
-        listening: Boolean,
-        hasTranscript: Boolean,
-        keptRecordings: Int,
-        nowMs: Long,
-    ) {
+    fun update(active: Boolean, keptRecordings: Int) {
         if (keptRecordings != this.keptRecordings) {
             val kept = keptRecordings > this.keptRecordings
             this.keptRecordings = keptRecordings
             if (kept && startPlayed) haptics.threshold()
-            endSession()
+            startPlayed = false
         }
         if (!active) {
-            endSession()
+            wasActive = false
+            startPlayed = false
             return
         }
-        if (listening && liveSinceMs == null) liveSinceMs = nowMs
-        val since = liveSinceMs ?: return
-        if (!startPlayed && holding && (hasTranscript || nowMs - since >= minRecordingMs)) {
+        if (!wasActive) {
+            wasActive = true
             startPlayed = true
             haptics.threshold()
         }
-    }
-
-    /**
-     * How long until a held, live recording becomes one the controller keeps (the start buzz is due
-     * then); null when nothing is pending.
-     */
-    fun msUntilStart(holding: Boolean, nowMs: Long): Long? {
-        val since = liveSinceMs ?: return null
-        if (startPlayed || !holding) return null
-        return (since + minRecordingMs - nowMs).coerceAtLeast(0L)
-    }
-
-    private fun endSession() {
-        liveSinceMs = null
-        startPlayed = false
     }
 
     /** The control's current error: a new refusal buzzes once, as its banner shows. */
