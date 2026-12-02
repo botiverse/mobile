@@ -5,7 +5,7 @@ import build.raft.app.data.VoiceDictationDictionaryInvalidReason
 import build.raft.app.data.VoiceDictationDictionaryTermValidation
 import build.raft.app.data.extractVoiceDictationDictionaryCandidates
 import build.raft.app.data.validateVoiceDictationDictionaryTerm
-import java.io.File
+import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
@@ -14,34 +14,26 @@ import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import org.junit.Test
 
 /**
  * Replays botiverse/slock's cross-platform personal dictionary vectors
  * (`packages/shared/src/testVectors/voiceDictationDictionaryDiff.vectors.json`, #17788: 20 term
  * validation + 32 edit-diff extraction cases) against the app's port
- * ([validateVoiceDictationDictionaryTerm], [extractVoiceDictationDictionaryCandidates]), so a term
- * the app accepts or learns is one the server and the web accept or learn. The byte-exact copy
- * lives in `src/commonTest/resources/contract-cases/voice-dictation-dictionary/` with the slock
- * commit in `SOURCE_SHA`; it is read from the JVM classpath because commonTest has no portable
- * resource reader. Re-vendor by copying the file at a newer commit and re-porting what changed.
+ * ([validateVoiceDictationDictionaryTerm], [extractVoiceDictationDictionaryCandidates]) on every
+ * target, so a term the app accepts or learns is one the server and the web accept or learn. The
+ * byte-exact copy lives in `src/commonTest/resources/contract-cases/voice-dictation-dictionary/` with
+ * the slock commit in `SOURCE_SHA`, embedded for all targets in [VOICE_DICTATION_DICTIONARY_VECTORS_JSON]
+ * (VoiceDictationDictionaryVectorCopyTest keeps the two equal). Re-vendor by copying the file at a newer
+ * commit, regenerating the embedded copy and re-porting what changed.
  */
 class VoiceDictationDictionaryVectorTest {
-    private fun resource(name: String): String {
-        val url =
-            checkNotNull(javaClass.getResource("/contract-cases/voice-dictation-dictionary/$name")) {
-                "contract-cases/voice-dictation-dictionary/$name is not on the test classpath (src/commonTest/resources)"
-            }
-        return File(url.toURI()).readText()
-    }
-
     private val vectors: JsonObject by lazy {
-        Json.parseToJsonElement(resource("voiceDictationDictionaryDiff.vectors.json")).jsonObject
+        Json.parseToJsonElement(VOICE_DICTATION_DICTIONARY_VECTORS_JSON).jsonObject
     }
 
     @Test
     fun portAndVectorsComeFromTheSameSlockCommit() {
-        assertEquals(resource("SOURCE_SHA").trim(), VOICE_DICTATION_DICTIONARY_SLOCK_SHA)
+        assertEquals(VOICE_DICTATION_DICTIONARY_VECTORS_SHA, VOICE_DICTATION_DICTIONARY_SLOCK_SHA)
     }
 
     @Test
