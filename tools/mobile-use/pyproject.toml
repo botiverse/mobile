@@ -17,6 +17,7 @@ dependencies = []
 [project.scripts]
 android-use = "android_use.cli:main"
 ios-use = "ios_use.cli:main"
+ohos-use = "ohos_use.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

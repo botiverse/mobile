@@ -7,6 +7,7 @@ The platform entrypoints are intentionally separate:
 
 - `android-use` is Android/ADB only.
 - `ios-use` is iOS/Xcode/simctl only.
+- `ohos-use` is HarmonyOS hdc/Emulator only.
 
 Only neutral lower-level helpers are shared (`device_use` command runner, SSH
 remote execution, shell quoting, and result models). Platform command semantics
@@ -23,9 +24,14 @@ extra dependencies: simctl device discovery, boot/shutdown, xcodebuild build,
 install/launch/terminate, open URL, screenshot, log capture, log analysis, and
 remote SSH wrappers.
 
+`ohos-use` covers HarmonyOS hdc target discovery, system information, Emulator
+image/instance lifecycle, JPEG screenshots, UI layout JSON, device-pixel input,
+shell, and bounded hilog capture. It uses the tools bundled with DevEco Studio;
+DevBridge is not required.
+
 The package is intentionally not tied to a single checkout. Defaults match the
-Raft Android/iOS apps, but every path and identifier can be overridden by CLI
-flags or environment variables.
+Raft apps and `/Applications/DevEco-Studio.app`, but every path and identifier
+can be overridden by CLI flags or environment variables.
 
 ## Install
 
@@ -159,17 +165,58 @@ ios-use remote-devices builder-mac.local --pretty
 ios-use remote-run builder-mac.local -- xcrun simctl list devices
 ```
 
+### HarmonyOS
+
+Inspect hdc, Emulator images, and connected targets:
+
+```bash
+ohos-use doctor --pretty
+ohos-use devices --pretty
+ohos-use emulator-images --device-type Phone --pretty
+ohos-use emulator-list --pretty
+```
+
+Create and control an isolated phone emulator:
+
+```bash
+ohos-use emulator-create --name 'Raft QA' --device-type Phone --os-version 'HarmonyOS 6.1.1(24)' --memory 2 --pretty
+ohos-use emulator-start --name 'Raft QA' --memory 2 --pretty
+ohos-use emulator-stop --name 'Raft QA' --pretty
+```
+
+Capture state, input, and bounded logs:
+
+```bash
+ohos-use sysinfo --pretty
+ohos-use state --out /tmp/ohos-use --pretty
+ohos-use tap 180 300 --pretty
+ohos-use swipe 600 2400 600 800 --velocity 1200 --pretty
+ohos-use key Home --pretty
+ohos-use hilog --duration 10 --out /tmp/ohos-use --pretty
+```
+
+`emulator-start` stays in the foreground so the caller owns its lifecycle. A
+`raft proc` job with a 4GB memory cap can stop the emulator even with a 2GB
+guest; use a bounded runtime background task for same-turn QA and stop the
+instance afterward, or ask the machine owner to adjust the cap. DevBridge is
+not required. Coordinates are device pixels, and multiple Connected targets
+require an explicit `--device`.
+
 ## Library Sketch
 
 ```python
 from android_use import AndroidConfig, AndroidDevice
 from ios_use import IosConfig, IosSimulator
+from ohos_use import OhosConfig, OhosDevice
 
 android = AndroidDevice(AndroidConfig.from_defaults())
 print(android.devices())
 
 ios = IosSimulator(IosConfig.from_defaults(workspace="compose/iosApp/iosApp.xcworkspace"))
 print(ios.devices())
+
+ohos = OhosDevice(OhosConfig.from_defaults())
+print(ohos.devices())
 ```
 
 ## Design Notes
