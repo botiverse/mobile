@@ -96,7 +96,6 @@ import build.raft.designsystem.theme.RaftTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
@@ -171,14 +170,19 @@ internal fun RuntimeFormV2Fields(
         LaunchedEffect(loaded.form.runtimeId, advancedHasValue) {
             if (advancedHasValue) currentOnAdvancedOpenChange(true)
         }
+        // Opened by an error, the group stays open until the toggle: fixing the error while typing must not
+        // take the field (and its IME composition) away from under the caret (#proj-mobile:#519).
+        var heldOpenByError by remember(loaded.form.runtimeId) { mutableStateOf(false) }
         if (advanced.isNotEmpty()) {
             AdvancedToggleButton(advancedOpen) {
                 focusManager.clearFocus(force = true)
+                heldOpenByError = false
                 onAdvancedOpenChange(!advancedOpen)
             }
             // A field with an error opens the group so the error is never hidden.
             val forcedOpen = advanced.any { it.key in errors || it.key in serverErrorKeys }
-            if (advancedOpen || forcedOpen) {
+            if (forcedOpen && !heldOpenByError) heldOpenByError = true
+            if (advancedOpen || forcedOpen || heldOpenByError) {
                 // Web: the group's fields sit behind a hairline on their left (`border-l pl-3 stack-y-3`).
                 val hairline = RaftTheme.colors.lineHairline
                 Column(
@@ -413,9 +417,8 @@ private fun RuntimeFormV2FieldRow(
                 enabled = fieldEnabled
             )
         RuntimeFormV2FieldKind.Secret -> {
-            // Masked input keeps its own TextFieldValue so the editing token survives recomposition.
-            var secret by remember(field.key) { mutableStateOf(TextFieldValue(current)) }
-            if (secret.text != current) secret = TextFieldValue(current)
+            // The field's own state (rememberRaftTextFieldState) keeps the caret and an open IME composition;
+            // a local copy reset from `current` would push each late value mid-composition (#proj-mobile:#519).
             RuntimeFormV2FieldFrame(
                 label = field.label.takeIf { it.isNotBlank() },
                 description =
@@ -427,11 +430,8 @@ private fun RuntimeFormV2FieldRow(
             ) {
                 val editor = rememberRuntimeFormV2Editor(KeyboardOptions.Default.copy(keyboardType = KeyboardType.Password))
                 RaftTextField(
-                    value = secret,
-                    onValueChange = {
-                        secret = it
-                        onChange(field.key, JsonPrimitive(it.text))
-                    },
+                    value = current,
+                    onValueChange = { onChange(field.key, JsonPrimitive(it)) },
                     modifier = Modifier.fillMaxWidth().then(editor.modifier),
                     placeholder = field.placeholder.orEmpty().ifEmpty { null },
                     keyboardOptions = editor.keyboardOptions,
@@ -456,9 +456,17 @@ private fun RuntimeFormV2FieldRow(
             // Half-typed rows (blank key) stay on screen but never reach the value.
             val external = values[field.key].stringMapValue()
             var entries by remember(field.key) { mutableStateOf(external.toList()) }
-            // Follow a value set from outside (reset, prefill) unless it is just our own half-typed rows.
-            val ownValue = entries.mapNotNull { (key, value) -> key.trim().takeIf { it.isNotEmpty() }?.let { it to value } }.toMap()
-            if (ownValue != external) entries = external.toList()
+            // What the rows sent since the value last matched them: a late one coming back is our own echo.
+            val sent = remember(field.key) { mutableListOf<Map<String, String>>() }
+            // Follow a value set from outside (reset, prefill) unless it is just our own half-typed rows, or one
+            // of our own edits coming back late (adopting it would reset a row mid IME composition, #proj-mobile:#519).
+            val ownValue = runtimeFormV2StringMapOf(entries)
+            if (ownValue == external) {
+                sent.clear()
+            } else if (external !in sent) {
+                entries = external.toList()
+                sent.clear()
+            }
             // Web RuntimeEnvVarsField: a StableField that adopts no control (`adopt={false}`): the rows keep
             // their own look when the group has an error, which takes the reserved line under them.
             RaftField(
@@ -473,9 +481,10 @@ private fun RuntimeFormV2FieldRow(
                     entries = entries,
                     onChange = { next ->
                         entries = next
-                        val map = linkedMapOf<String, JsonElement>()
-                        next.forEach { (key, value) -> key.trim().takeIf { it.isNotEmpty() }?.let { map[it] = JsonPrimitive(value) } }
-                        onChange(field.key, JsonObject(map))
+                        val map = runtimeFormV2StringMapOf(next)
+                        sent += map
+                        if (sent.size > 32) sent.removeAt(0)
+                        onChange(field.key, JsonObject(map.mapValues { (_, value) -> JsonPrimitive(value) }))
                     },
                     enabled = fieldEnabled,
                     label = field.label,
@@ -1492,4 +1501,11 @@ private fun RuntimeFormV2FieldFrame(
             )
         }
     }
+}
+
+/** The rows a StringMap field sends: keys trimmed, rows without a key left out, in row order. */
+internal fun runtimeFormV2StringMapOf(entries: List<Pair<String, String>>): Map<String, String> {
+    val map = linkedMapOf<String, String>()
+    entries.forEach { (key, value) -> key.trim().takeIf { it.isNotEmpty() }?.let { map[it] = value } }
+    return map
 }

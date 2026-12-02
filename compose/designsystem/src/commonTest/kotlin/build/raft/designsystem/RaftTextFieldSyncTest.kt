@@ -172,4 +172,47 @@ class RaftTextFieldSyncTest {
         assertEquals(Outcome.Pushed, h.reconcile(committed("ab")))
         assertEquals("ab", h.editor.text)
     }
+    @Test
+    fun anOwnerRewritingAComposingEditGetsItOnceTheSyllableIsDone() {
+        // A server slug field (web toServerSlug: lowercase, anything else a hyphen) typed in Korean 2-set.
+        fun slug(text: String) = text.lowercase().replace(Regex("[^a-z0-9-]"), "-")
+        val h = Harness(committed("abc"), compareSelection = false)
+        var owner = committed("abc")
+        listOf(composing("abcㅎ", start = 3), composing("abc하", start = 3), composing("abc한", start = 3)).forEach { marked ->
+            h.editor = marked
+            assertEquals(Outcome.Reported, h.reconcile(owner))
+            owner = committed(slug(h.reports.last().text))
+            assertEquals(Outcome.Deferred, h.reconcile(owner), "rewrite of ${marked.text} held while composing")
+            assertEquals(marked, h.editor)
+        }
+        assertEquals(emptyList(), h.writes)
+        // The IME commits the syllable: now the owner's rule applies.
+        h.editor = committed("abc한")
+        // Its answer did not move since the last edit, so it gets the one frame any answer gets.
+        assertEquals(Outcome.Recheck, h.reconcile(owner))
+        assertEquals(Outcome.Pushed, h.reconcile(owner))
+        assertEquals("abc-", h.editor.text)
+    }
+
+    @Test
+    fun aCapAtTheLimitDoesNotSplitTheLastSyllable() {
+        // At most 3 characters: "가나" + ㄷ ㅏ composes "다" at the limit, then ㄴ makes "단", then ㅏ moves
+        // ㄴ on ("다나"), which is over: the cap waits for the composition before it cuts.
+        val h = Harness(committed("가나"), compareSelection = false)
+        var owner = committed("가나")
+        listOf(composing("가나ㄷ", 2), composing("가나다", 2), composing("가나단", 2)).forEach {
+            h.editor = it
+            h.reconcile(owner)
+            owner = committed(h.reports.last().text.take(3))
+            h.reconcile(owner)
+        }
+        h.editor = TextFieldValue("가나다나", TextRange(4), composition = TextRange(3, 4))
+        assertEquals(Outcome.Reported, h.reconcile(owner))
+        owner = committed("가나다")
+        assertEquals(Outcome.Deferred, h.reconcile(owner))
+        assertEquals(emptyList(), h.writes)
+        h.editor = committed("가나다나")
+        assertEquals(Outcome.Pushed, h.reconcile(owner))
+        assertEquals("가나다", h.editor.text)
+    }
 }
