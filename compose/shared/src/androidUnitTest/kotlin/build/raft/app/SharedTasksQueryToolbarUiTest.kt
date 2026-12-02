@@ -224,7 +224,7 @@ class SharedTasksQueryToolbarUiTest {
         onNodeWithText("@martin").assertIsDisplayed()
 
         // Filtering by DM display name drops the Channels group heading while keeping Direct messages.
-        onNode(hasSetTextAction()).performTextInput("Martin K")
+        onNode(hasSetTextAction() and !hasTestTag(SharedTasksQueryToolbarTags.Search)).performTextInput("Martin K")
         waitForIdle()
         onAllNodesWithText("Channels").assertCountEquals(0)
         onNodeWithText("Direct messages").assertIsDisplayed()

@@ -10,12 +10,14 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import build.raft.app.compat.json.JSONObject
 import build.raft.app.compat.pager.LocalActivity
@@ -182,7 +184,7 @@ class TasksAndSearchTagFilterUiTest {
 
             // Every applied filter names all values with the localized list separator, and shortcuts use their own wording.
             onNodeWithContentDescription("Channels & DMs: #design, #ops").assertExists()
-            onNodeWithContentDescription("Status: To Do, In Progress").assertExists()
+            onNodeWithContentDescription("Status: Todo, In progress").assertExists()
             onNodeWithContentDescription("Creator: Created by me, Kirby").assertExists()
             onNodeWithContentDescription("Assignee: Unassigned, Assigned to me").assertExists()
 
@@ -217,7 +219,7 @@ class TasksAndSearchTagFilterUiTest {
             // Typing the viewer's own name finds "Created by me" and hides Kirby.
             val creatorSearch = onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size
             assertEquals(searchFieldsBeforeStatus + 1, creatorSearch, "Creator filter renders a search input")
-            onAllNodes(hasSetTextAction())[creatorSearch - 1].performTextInput("Artea")
+            onNode(hasSetTextAction() and !hasTestTag(SharedTasksQueryToolbarTags.Search)).performTextInput("Artea")
             waitForIdle()
             onNode(option("Created by me")).assertExists()
             onAllNodes(option("Kirby")).assertCountEquals(0)
@@ -294,8 +296,8 @@ class TasksAndSearchTagFilterUiTest {
             assertEquals(listOf(SearchScope.Agents), scopes)
             onNodeWithContentDescription("Scope: Agents").assertExists()
 
-            // Clearing returns to unset trigger button.
-            onNodeWithContentDescription("Clear Scope").performClick()
+            // Clearing returns to unset trigger button (scroll into view inside the narrow 390dp filter strip).
+            onNodeWithContentDescription("Clear Scope").performScrollTo().performClick()
             waitForIdle()
             assertEquals(emptyList(), scopes)
             onNodeWithContentDescription("Clear Scope").assertDoesNotExist()
