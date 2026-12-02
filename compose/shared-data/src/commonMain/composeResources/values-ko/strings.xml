@@ -1464,6 +1464,14 @@
     <string name="thread_forward_remove_destination">%1$s 제거</string>
     <string name="thread_forward_target_hint_direct_message">비공개 채팅</string>
     <string name="thread_forward_target_hint_lounge">모두에게 공개</string>
+    <string name="thread_forward_kind_filter">보낼 곳</string>
+    <string name="thread_forward_kind_filter_value">보낼 곳: %1$s</string>
+    <string name="thread_forward_kind_filter_two">%1$s, %2$s</string>
+    <string name="thread_forward_kind_private">비공개 채팅</string>
+    <string name="thread_forward_kind_channel">채널</string>
+    <string name="thread_forward_kind_lounge">라운지</string>
+    <string name="thread_forward_kind_filter_empty">필터에 맞는 보낼 곳이 없어요</string>
+    <string name="thread_forward_kind_filter_clear">필터 지우기</string>
     <string name="thread_forward_target_direct_message_named">%1$s (비공개 채팅)</string>
     <string name="thread_forward_send_to">%1$s에 보내기</string>
     <string name="thread_forward_add_note">메모 추가</string>

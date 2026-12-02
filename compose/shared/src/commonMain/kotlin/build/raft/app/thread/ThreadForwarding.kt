@@ -1127,8 +1127,20 @@ internal fun <T> RaftForwardTargetPicker(
     subtitleOverride: String? = null,
     // Whether the header shows the "Select Multiple" toggle when [singleTapContinues] is true.
     allowMultiSelect: Boolean = singleTapContinues,
+    // The Agent Lounge is available to the viewer here: the destination filter offers "Lounges".
+    loungeFilterAvailable: Boolean = false,
 ) {
     var multiSelect by remember(state.sessionKey) { mutableStateOf(!singleTapContinues) }
+    // Design v4 option A: the destination type filter lasts one picker session (a new open is "All").
+    var destinationFilter by remember(state.sessionKey) { mutableStateOf(RaftForwardDestinationFilter()) }
+    // Rows carry an agent side only while the Lounge is available: they show it too.
+    val loungeOffered =
+        loungeFilterAvailable ||
+            state.items.any { it.agentSide != null } ||
+            state.conversationItems.any { it.agentSide != null }
+    val filterActive = destinationFilter.isActive(loungeOffered)
+    // Search (or the Recent load) first, then the type filter; the selection is left as it is.
+    val shown = state.filteredByDestination(destinationFilter, loungeOffered)
     val userFacingErrorLabels = threadUserFacingErrorLabels()
     val loading = state.loadState == RaftForwardPickerLoadState.Loading
     // A search refinement keeps the current rows on screen (they stay non-interactive until
@@ -1139,15 +1151,20 @@ internal fun <T> RaftForwardTargetPicker(
         onIntent(RaftForwardTargetPickerIntent.Dismiss)
     }
     // The "Threads & tasks" group (its rows plus two section titles) sits before the Recent rows.
-    val recentListOffset = state.visibleConversationItems.size.let { if (it > 0) it + 2 else 0 }
-    LaunchedEffect(state.sessionKey, state.canLoadMore, state.appending, state.items.size, state.interactive, recentListOffset) {
+    val recentListOffset = shown.visibleConversationItems.size.let { if (it > 0) it + 2 else 0 }
+    LaunchedEffect(state.sessionKey, state.canLoadMore, state.appending, shown.items.size, state.interactive, recentListOffset) {
         snapshotFlow {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
             state.canLoadMore && state.interactive && !state.appending &&
-                lastVisible >= state.items.lastIndex + recentListOffset - 2
+                lastVisible >= shown.items.lastIndex + recentListOffset - 2
         }.distinctUntilChanged().collect { shouldLoadMore ->
             if (shouldLoadMore) onIntent(RaftForwardTargetPickerIntent.LoadMore)
         }
+    }
+    // The filter hid every loaded row while more pages are there: fetch on rather than say none match.
+    val filterNeedsNextPage = state.forwardFilterNeedsNextPage(shown)
+    LaunchedEffect(state.sessionKey, filterNeedsNextPage, state.items.size) {
+        if (filterNeedsNextPage) onIntent(RaftForwardTargetPickerIntent.LoadMore)
     }
     Box(
         modifier =
@@ -1213,8 +1230,14 @@ internal fun <T> RaftForwardTargetPicker(
                 focusKey = state.sessionKey,
                 onQueryChange = { onIntent(RaftForwardTargetPickerIntent.QueryChanged(it)) }
             )
-            val conversationItems = state.visibleConversationItems
-            if (state.forwardPickerTopEyebrowVisible(multiSelect && singleTapContinues)) {
+            RaftForwardDestinationFilterButton(
+                filter = destinationFilter,
+                loungeAvailable = loungeOffered,
+                enabled = searchInputInteractive,
+                onFilterChange = { destinationFilter = it },
+            )
+            val conversationItems = shown.visibleConversationItems
+            if (shown.forwardPickerTopEyebrowVisible(multiSelect && singleTapContinues)) {
                 RaftForwardPickerEyebrow(
                     text =
                         when {
@@ -1229,11 +1252,14 @@ internal fun <T> RaftForwardTargetPicker(
                 Spacer(modifier = Modifier.height(ForwardPickerBodyPadding))
             }
             Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                if (state.items.isEmpty() && conversationItems.isEmpty() && loading) {
+                if (shown.items.isEmpty() && conversationItems.isEmpty() && (loading || filterNeedsNextPage)) {
                     Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                         repeat(4) { ThreadForwardSearchingSkeletonRow() }
                     }
-                } else if (state.items.isEmpty() && conversationItems.isEmpty()) {
+                } else if (shown.items.isEmpty() && conversationItems.isEmpty() && filterActive && state.errorCode == null) {
+                    // web ForwardComposerTargetList `filteredEmpty`: say so, with the way back to every row.
+                    RaftForwardDestinationFilterEmpty(onClear = { destinationFilter = destinationFilter.cleared() })
+                } else if (shown.items.isEmpty() && conversationItems.isEmpty()) {
                     ThreadModalEmptyState(
                         title =
                             when {
@@ -1294,18 +1320,20 @@ internal fun <T> RaftForwardTargetPicker(
                                     }
                                 )
                             }
-                            item(key = "forward-recent-group-title") {
-                                RaftForwardPickerEyebrow(
-                                    text = stringResource(Res.string.thread_forward_recent),
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
+                            if (shown.items.isNotEmpty()) {
+                                item(key = "forward-recent-group-title") {
+                                    RaftForwardPickerEyebrow(
+                                        text = stringResource(Res.string.thread_forward_recent),
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    )
+                                }
                             }
                         }
-                        items(state.items.size, key = { state.items[it].rowKey }) { index ->
+                        items(shown.items.size, key = { shown.items[it].rowKey }) { index ->
                             // task #803: freeze the row identity at RENDER time.
                             // Re-reading targets[index] inside onClick raced list
                             // refreshes — displayed A could select B (feedback #152).
-                            val rowTarget = state.items[index]
+                            val rowTarget = shown.items[index]
                             val rowGeneration = state.requestGeneration
                             RaftForwardPickerTargetRow(
                                 target = rowTarget,

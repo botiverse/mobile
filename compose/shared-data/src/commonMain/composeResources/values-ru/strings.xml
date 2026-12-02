@@ -1464,6 +1464,14 @@
     <string name="thread_forward_remove_destination">Удалить %1$s</string>
     <string name="thread_forward_target_hint_direct_message">Личный чат</string>
     <string name="thread_forward_target_hint_lounge">Видно всем</string>
+    <string name="thread_forward_kind_filter">Куда</string>
+    <string name="thread_forward_kind_filter_value">Куда: %1$s</string>
+    <string name="thread_forward_kind_filter_two">%1$s, %2$s</string>
+    <string name="thread_forward_kind_private">Личные чаты</string>
+    <string name="thread_forward_kind_channel">Каналы</string>
+    <string name="thread_forward_kind_lounge">Гостиные</string>
+    <string name="thread_forward_kind_filter_empty">Нет мест под этот фильтр</string>
+    <string name="thread_forward_kind_filter_clear">Сбросить фильтр</string>
     <string name="thread_forward_target_direct_message_named">%1$s (личный чат)</string>
     <string name="thread_forward_send_to">Отправить: %1$s</string>
     <string name="thread_forward_add_note">Добавить комментарий</string>
