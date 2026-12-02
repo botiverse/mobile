@@ -532,6 +532,57 @@ class ThreadMessageMutationTest {
     }
 
     @Test
+    fun aRefusalThatEndsTheEditKeepsTheLatestBoxTextNotTheSubmittedOne() = runTest {
+        // Cody (web #17893): B is submitted, C typed while the PATCH is in flight, then read-only.
+        val h = Harness(this, createdMillis + 1_000)
+        h.host.startEdit(own())
+        advanceUntilIdle()
+        h.api.edits += MessageEditResult.Refused(MessageMutationRefusal.ChannelReadOnly)
+        h.host.submitEdit("B")
+        h.composer.text = "C"
+        advanceUntilIdle()
+        assertEquals(Triple("B", 1L, "req-1"), h.api.editRequests.single())
+        assertEquals(listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.ReadOnly("C")), h.toasts)
+        assertEquals("half a reply", h.composer.text)
+        // An ending that hands the text to the composer (expired) hands over C too.
+        val late = Harness(this, createdMillis + 1_000)
+        late.host.startEdit(own())
+        advanceUntilIdle()
+        late.api.edits += MessageEditResult.Refused(MessageMutationRefusal.WindowExpired)
+        late.host.submitEdit("B")
+        late.composer.text = "C"
+        advanceUntilIdle()
+        assertEquals("C\n\nhalf a reply", late.composer.text)
+        // An emptied box falls back to the submitted text.
+        val empty = Harness(this, createdMillis + 1_000)
+        empty.host.startEdit(own())
+        advanceUntilIdle()
+        empty.api.edits += MessageEditResult.Refused(MessageMutationRefusal.ChannelReadOnly)
+        empty.host.submitEdit("B")
+        empty.composer.text = ""
+        advanceUntilIdle()
+        assertEquals(listOf<ThreadMessageMutationToast>(ThreadMessageMutationToast.ReadOnly("B")), empty.toasts)
+    }
+
+    @Test
+    fun aDeleteEchoDuringASaveHandsTheLatestBoxTextToTheDraft() = runTest {
+        val h = Harness(this, createdMillis + 1_000)
+        h.host.startEdit(own())
+        advanceUntilIdle()
+        h.api.edits += MessageEditResult.Refused(MessageMutationRefusal.AlreadyDeleted)
+        h.host.submitEdit("B")
+        h.composer.text = "C"
+        // Deleted on another device while the PATCH is in flight.
+        h.host.onMessagesChanged { own().copy(deletedAt = created, deletedBy = ThreadMessageDeletedByAuthor) }
+        assertNull(h.host.editSession.value)
+        assertEquals("C\n\nhalf a reply", h.composer.text)
+        assertEquals(ThreadMessageComposerNotice.DeletedElsewhere, h.host.composerNotice.value)
+        // The save's late answer changes nothing.
+        advanceUntilIdle()
+        assertEquals("C\n\nhalf a reply", h.composer.text)
+    }
+
+    @Test
     fun aReadOnlySaveOffersToCopyTheChangedText() = runTest {
         val h = Harness(this, createdMillis + 1_000)
         h.host.startEdit(own())

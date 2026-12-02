@@ -159,7 +159,11 @@ internal class ThreadMessageMutationHost(
         scope.launch {
             val result = api.edit(ServerId(serverId), session.messageId, text, expected, requestId)
             val stillOpen = _editSession.value?.messageId == session.messageId
-            when (val outcome = threadMessageEditOutcome(saving, text, result)) {
+            // The box stays typeable while the save is in flight (web #17893, Cody): an edit that
+            // ends here hands over / offers to copy what the box holds NOW, the submitted text only
+            // when the box is empty. A saved edit is still the submitted text.
+            val latest = if (stillOpen) composer.currentText().takeIf(String::isNotBlank) ?: text else text
+            when (val outcome = threadMessageEditOutcome(saving, latest, result)) {
                 is ThreadMessageEditOutcome.Saved -> {
                     applyLocal(ThreadLocalMessageMutation.Edited(session.messageId, text, outcome.bodyRevision, outcome.editedAt))
                     if (stillOpen) {
