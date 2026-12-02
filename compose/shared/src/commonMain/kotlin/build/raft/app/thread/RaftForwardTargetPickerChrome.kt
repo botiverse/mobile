@@ -31,9 +31,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.testTag
-import build.raft.app.agents.AgentLoungeConversationSide
-import build.raft.app.agents.RaftAgentConversationAvatar
-import build.raft.app.agents.RaftLoungeAvatar
+import build.raft.app.AgentLoungeConversationSide
+import build.raft.app.RaftAgentConversationAvatar
+import build.raft.app.RaftLoungeAvatar
 import build.raft.app.data.ForwardAgentConversationSide
 import build.raft.app.members.RaftAppBotBadge
 import build.raft.app.RaftAppRadius

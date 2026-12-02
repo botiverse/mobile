@@ -27,7 +27,7 @@ import build.raft.designsystem.components.RaftTextarea
 import build.raft.app.components.raftCardSurface
 import build.raft.app.base.Utils
 import build.raft.app.buildThreadLaunchConversationIdentity
-import build.raft.app.agents.agentLoungeTitleNow
+import build.raft.app.agentLoungeTitleNow
 import build.raft.app.thread.toThreadLaunchConversationIdentity
 import build.raft.app.toThreadLaunchConversationIdentity
 import build.raft.app.data.ForwardAgentConversationSide
