@@ -41,7 +41,8 @@ internal const val ThreadVoiceDictionaryNoticeOpenSettingsTestTag: String = "com
  * The composer text right after the last dictation ended and the conversation it ended in, in
  * memory only. One actual send to that same conversation diffs it against the sent text once and
  * drops it; clearing the composer (abandoning) or switching it to another conversation drops it
- * too. Never persisted, never sent.
+ * too, and a dictation the composer switched away from mid-way records nothing. Never persisted,
+ * never sent.
  */
 internal class ThreadVoiceDictationDictionarySnapshot internal constructor() {
     internal var dictated: String? = null
@@ -49,10 +50,21 @@ internal class ThreadVoiceDictationDictionarySnapshot internal constructor() {
     /** A dictation is running or draining: its end has not been seen yet. */
     internal var dictating: Boolean = false
 
+    /**
+     * The conversation the running dictation started in; null once the composer moved to another
+     * conversation mid-dictation, so that dictation's end records nothing.
+     */
+    private var dictationTarget: VoiceDictationDictionaryTarget? = null
+
     internal fun onDictationBusyChanged(busy: Boolean, composerText: String, target: VoiceDictationDictionaryTarget?) {
-        if (dictating && !busy) {
-            dictated = composerText.takeIf { it.isNotBlank() && target != null }
+        if (busy && !dictating) {
+            dictationTarget = target
+        } else if (dictating && !busy) {
+            // Only the conversation the dictation started in, still the composer's, has its text.
+            val startedHere = target != null && dictationTarget == target
+            dictated = composerText.takeIf { startedHere && it.isNotBlank() }
             dictatedTarget = target.takeIf { dictated != null }
+            dictationTarget = null
         }
         dictating = busy
     }
@@ -61,9 +73,13 @@ internal class ThreadVoiceDictationDictionarySnapshot internal constructor() {
         drop()
     }
 
-    /** The composer now writes to [target]: a snapshot from another conversation goes. */
+    /**
+     * The composer now writes to [target]: a snapshot from another conversation goes, and a
+     * dictation still running from another conversation will not snapshot this one's draft.
+     */
     internal fun onTargetChanged(target: VoiceDictationDictionaryTarget?) {
         if (dictatedTarget != null && dictatedTarget != target) drop()
+        if (dictating && dictationTarget != target) dictationTarget = null
     }
 
     /**

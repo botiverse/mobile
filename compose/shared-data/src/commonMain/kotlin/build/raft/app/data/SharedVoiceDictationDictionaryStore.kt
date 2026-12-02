@@ -212,13 +212,17 @@ class SharedVoiceDictationDictionaryStore(
                     sentText = sentText,
                     existingTerms = snapshot.entries.map { it.term },
                 )
+            // The load suspended: a user switch meanwhile already purged this account's candidates.
+            if (!isCurrentUser(userId)) return@launch
             val ready = candidates.record(userId, serverId, extracted)
             logger("voice_dictionary_learn extracted=${extracted.size} ready=${ready.size}")
             for (record in ready) {
-                if (!learnSilently(userId, serverId, record)) break
+                if (!isCurrentUser(userId) || !learnSilently(userId, serverId, record)) break
             }
         }
     }
+
+    private suspend fun isCurrentUser(userId: String): Boolean = currentUserId()?.trim() == userId
 
     /**
      * `POST {term, source:"learned"}` with no UI. Any failure drops the term locally without a

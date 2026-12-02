@@ -35,7 +35,7 @@ import kotlinx.serialization.json.JsonElement
 /** `source` of an entry the user typed in Settings. */
 @RaftCoreInternalApi const val VOICE_DICTATION_DICTIONARY_SOURCE_MANUAL: String = "manual"
 
-/** `source` of an entry the user confirmed from a learned suggestion. */
+/** `source` of an entry added silently after the user corrected the same dictated term twice (artin 12-02). */
 @RaftCoreInternalApi const val VOICE_DICTATION_DICTIONARY_SOURCE_LEARNED: String = "learned"
 
 private val voiceDictationDictionaryJson =

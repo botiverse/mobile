@@ -66,6 +66,28 @@ class ThreadVoiceDictationDictionarySnapshotTest {
         stayed.onTargetChanged(channelA)
         assertEquals("scope db", stayed.takeForSend(channelA))
     }
+
+    @Test
+    fun switchingConversationMidDictationSnapshotsNeitherDraft() {
+        val snapshot = ThreadVoiceDictationDictionarySnapshot()
+        snapshot.onDictationBusyChanged(busy = true, composerText = "", target = channelA)
+        snapshot.onTargetChanged(channelB)
+        // The aborted dictation goes idle while the composer shows B's typed draft.
+        snapshot.onDictationBusyChanged(busy = false, composerText = "typed in b", target = channelB)
+        assertNull(snapshot.takeForSend(channelB), "B's draft was never dictated")
+
+        val back = ThreadVoiceDictationDictionarySnapshot()
+        back.onDictationBusyChanged(busy = true, composerText = "", target = channelA)
+        back.onTargetChanged(channelB)
+        back.onTargetChanged(channelA)
+        back.onDictationBusyChanged(busy = false, composerText = "a draft", target = channelA)
+        assertNull(back.takeForSend(channelA), "switching back mid-dictation does not make its end a snapshot")
+
+        // The next dictation, started and ended in B, is a snapshot again.
+        snapshot.onDictationBusyChanged(busy = true, composerText = "typed in b", target = channelB)
+        snapshot.onDictationBusyChanged(busy = false, composerText = "scope db", target = channelB)
+        assertEquals("scope db", snapshot.takeForSend(channelB))
+    }
 }
 
 /** Where the one-time learning notice ranks among the composer's voice banners (web, Kate/Kirby 12-02). */

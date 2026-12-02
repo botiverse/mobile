@@ -41,9 +41,11 @@ class SharedVoiceDictationDictionaryStoreTest {
     ) : VoiceDictationDictionaryApi {
         val upserts = mutableListOf<Triple<String, String, ServerId?>>()
         var loads = 0
+        var onLoad: () -> Unit = {}
 
         override suspend fun load(priority: DataRequestPriority): VoiceDictationDictionaryResult<VoiceDictationDictionarySnapshot> {
             loads++
+            onLoad()
             return VoiceDictationDictionaryResult.Ok(
                 VoiceDictationDictionarySnapshot(
                     settings = VoiceDictationDictionarySettings(enabled = true, autoLearnEnabled = autoLearn),
@@ -257,6 +259,22 @@ class SharedVoiceDictationDictionaryStoreTest {
         runCurrent()
         assertTrue(prefs.values.isEmpty())
         job.cancel()
+    }
+
+    @Test
+    fun aLearnStillLoadingWhenTheUserSwitchesRecordsNothingForTheOldUser() = runTest {
+        val prefs = MemoryPreferences()
+        val api = FakeDictionaryApi(autoLearn = true)
+        var current = "u1"
+        val store = store(api = api, prefs = prefs, userId = { current })
+        // The learn's load is in flight when someone else signs in and the purge runs.
+        api.onLoad = {
+            current = "u2"
+            VoiceDictationDictionaryCandidateStore(prefs).retainOnlyUser("u2")
+        }
+        send(store)
+        assertTrue(VoiceDictationDictionaryCandidateStore(prefs).snapshot("u1", "s1").isEmpty(), "nothing written back after the purge")
+        assertTrue(api.upserts.isEmpty())
     }
 
     @Test
