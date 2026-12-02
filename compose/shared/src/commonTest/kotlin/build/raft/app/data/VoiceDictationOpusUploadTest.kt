@@ -124,8 +124,13 @@ class VoiceDictationOpusUploadTest {
         assertEquals(VoiceDictationOpusHostStatus.Supported, cache.status(origin))
         cache.recordRefused(origin)
         cache.recordHealth(origin, setOf("pcm16", "opus"))
-        now = 1_000_000L
-        assertEquals(VoiceDictationOpusHostStatus.Refused, cache.status(origin), "a refusal sticks for the process")
+        // D5 (Tenny §10): pre-ready Opus refusal expires after 10 min (600,000 ms) so deploys auto-heal.
+        now = 1_000L + 600_000L - 1L
+        assertEquals(VoiceDictationOpusHostStatus.Refused, cache.status(origin), "refusal stays active inside 10-min TTL")
+        now = 1_000L + 600_000L
+        assertEquals(VoiceDictationOpusHostStatus.Unknown, cache.status(origin), "refusal expires after 10-min TTL")
+        cache.recordHealth(origin, setOf("pcm16", "opus"))
+        assertEquals(VoiceDictationOpusHostStatus.Supported, cache.status(origin), "health re-enables Opus after TTL")
         assertFalse(cache.encoderFailed())
         cache.recordEncoderFailure()
         assertTrue(cache.encoderFailed())
@@ -321,7 +326,7 @@ class VoiceDictationOpusUploadTest {
     }
 
     @Test
-    fun protocolErrorAfterReadyFailsSessionAndKeepsLaterSessionsOnPcm() = runTest {
+    fun protocolErrorAfterReadyFailsSessionWithoutPoisoningOriginOpusCache() = runTest {
         val harness = Harness(backgroundScope, opusAllowed = true, health = healthOpus)
         harness.start()
         harness.permitApi.release()
@@ -333,7 +338,8 @@ class VoiceDictationOpusUploadTest {
         ws.push("""{"deck":"error","code":"protocol_error","message":"invalid opus packet"}""")
         runCurrent()
         assertEquals(1, harness.sockets.size, "audio already went out: no silent redial")
-        assertEquals(VoiceDictationOpusHostStatus.Refused, harness.cache.status("wss://live-dev.holt.botiverse.build"))
+        // D4 (Tenny §10): post-ready protocol_error fails closed without marking the origin Opus-unsupported.
+        assertEquals(VoiceDictationOpusHostStatus.Supported, harness.cache.status("wss://live-dev.holt.botiverse.build"))
     }
 
     @Test

@@ -34,7 +34,7 @@ private fun ByteArray.startsWith(prefix: ByteArray): Boolean {
     return true
 }
 
-private fun ByteArray.isOpusContainerHeader(): Boolean =
+internal fun ByteArray.isOpusContainerHeader(): Boolean =
     startsWith(OGG_MAGIC) || startsWith(OPUS_HEAD_MAGIC) || startsWith(OPUS_TAGS_MAGIC)
 
 /** What one encoder output buffer is, for the wire (vector `packetClassificationCases`). */
@@ -144,30 +144,27 @@ enum class DictationOpusFramingError(val opusErrorCode: Int) {
 
 /** Result of [packDictationOpusFrames]. */
 sealed interface DictationOpusPackResult {
-    /** The `application/vnd.holt.opus-frames` body. */
+    /** The `application/vnd.holt.opus-frames` body (empty byte array when zero packets are packed). */
     class Packed(val bytes: ByteArray) : DictationOpusPackResult
-
-    /** No packets: there is nothing to upload. */
-    data object NothingToPack : DictationOpusPackResult
 
     data class Rejected(val error: DictationOpusFramingError) : DictationOpusPackResult
 }
 
 /**
  * Packs Opus packets into the `application/vnd.holt.opus-frames` body: each packet as
- * `[uint16 big-endian length][raw packet]`, back to back, no container. A packet that is empty or larger
- * than [maxPacketBytes] rejects the whole body; an empty list has nothing to pack. Container headers are
- * not checked here (the encoder side filters them).
+ * `[uint16 big-endian length][raw packet]`, back to back, no container. A packet that is empty,
+ * larger than [maxPacketBytes], or begins with a container header (`OggS`, `OpusHead`, `OpusTags`)
+ * rejects the whole body (`OPUS_INVALID_PACKET`, -4); an empty list packs to an empty byte array.
  */
 fun packDictationOpusFrames(
     packets: List<ByteArray>,
     maxPacketBytes: Int = DICTATION_HTTP_OPUS_MAX_PACKET_BYTES,
 ): DictationOpusPackResult {
     if (maxPacketBytes !in 1..0xFFFF) return DictationOpusPackResult.Rejected(DictationOpusFramingError.InvalidArgument)
-    if (packets.isEmpty()) return DictationOpusPackResult.NothingToPack
+    if (packets.isEmpty()) return DictationOpusPackResult.Packed(ByteArray(0))
     var total = 0
     for (packet in packets) {
-        if (packet.isEmpty() || packet.size > maxPacketBytes) {
+        if (packet.isEmpty() || packet.size > maxPacketBytes || packet.isOpusContainerHeader()) {
             return DictationOpusPackResult.Rejected(DictationOpusFramingError.InvalidPacket)
         }
         total += 2 + packet.size

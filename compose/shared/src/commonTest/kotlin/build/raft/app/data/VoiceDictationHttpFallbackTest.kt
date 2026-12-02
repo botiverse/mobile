@@ -255,6 +255,125 @@ class VoiceDictationHttpFallbackTest {
     }
 
     @Test
+    fun httpPermitRequestBodyIncludesValidSupersedesSessionIdAndOmitsInvalidOrWs() {
+        val validSession = "ws_session_jti_12345678"
+        val withSupersedes =
+            Json.parseToJsonElement(
+                buildVoiceDictationV2PermitRequestBody(
+                    language = "zh-CN",
+                    mode = VoiceDictationPermitModeDto.Http,
+                    supersedesSessionId = "  $validSession  ",
+                ),
+            ).jsonObject
+        assertEquals("http", withSupersedes["mode"]?.jsonPrimitive?.content)
+        assertEquals(validSession, withSupersedes["supersedesSessionId"]?.jsonPrimitive?.content)
+
+        // Omitted for malformed session ID, null, or WS mode.
+        val malformed =
+            Json.parseToJsonElement(
+                buildVoiceDictationV2PermitRequestBody(
+                    mode = VoiceDictationPermitModeDto.Http,
+                    supersedesSessionId = "short_id",
+                ),
+            ).jsonObject
+        assertNull(malformed["supersedesSessionId"])
+
+        val wsMode =
+            Json.parseToJsonElement(
+                buildVoiceDictationV2PermitRequestBody(
+                    mode = VoiceDictationPermitModeDto.Ws,
+                    supersedesSessionId = validSession,
+                ),
+            ).jsonObject
+        assertNull(wsMode["supersedesSessionId"])
+
+        // D7: Raft allowlist accepts supported languages and drops unsupported 3-letter tags like yue-HK.
+        assertEquals("zh", normalizeVoiceDictationLanguage("zh-Hans-CN"))
+        assertNull(normalizeVoiceDictationLanguage("yue-HK"))
+    }
+
+    @Test
+    fun controllerForwardsSupersedesSessionIdAndEnforcesRaftLanguageAllowlist() = runTest {
+        // Case 1: Mid-stream drop with unsupported language ("yue-HK") -> D7 allowlist drops language to null,
+        // and HTTP permit mint receives the interrupted WS session's supersedesSessionId.
+        val h1 = Harness(this)
+        h1.controller.start(serverId = "srv-1", language = "yue-HK", onComposerUpdate = {})
+        runCurrent()
+        h1.ws.pushText("""{"deck":"ready"}""")
+        runCurrent()
+        h1.recorder.emitChunk(ByteArray(3_200) { 1 })
+        h1.ws.closeFromServer()
+        runCurrent()
+        h1.controller.stop()
+        runCurrent()
+        assertEquals(listOf(null), h1.permitApi.wsLanguages)
+        assertEquals(listOf(null), h1.permitApi.httpLanguages)
+        assertEquals(listOf("ws-session-jti-0001"), h1.permitApi.httpSupersedesSessionIds)
+
+        // Case 2: Connect failure with supported language ("en-US") -> language preserved and
+        // supersedesSessionId omitted on HTTP permit mint (no established WS session).
+        val gate2 = VoiceDictationHttpFallbackGateCache().apply { record("srv-1", httpFallback = true, opusAllowed = false, nowMs = 0L) }
+        val h2 =
+            Harness(
+                this,
+                gateCache = gate2,
+                wsPermit = VoiceDictationV2PermitOutcome.Refused(VoiceDictationV2PermitFailure.Failed(code = "voice_dictation_network_error")),
+            )
+        h2.controller.start(serverId = "srv-1", language = "en-US", onComposerUpdate = {})
+        runCurrent()
+        h2.recorder.emitChunk(ByteArray(3_200) { 2 })
+        h2.controller.stop()
+        runCurrent()
+        assertEquals(listOf("en-US"), h2.permitApi.wsLanguages)
+        assertEquals(listOf("en-US"), h2.permitApi.httpLanguages)
+        assertEquals(listOf(null), h2.permitApi.httpSupersedesSessionIds)
+    }
+
+    @Test
+    fun raftPermitApiRetriesWithoutSupersedesSessionIdOnOlderServer400() = runTest {
+        val sentBodies = mutableListOf<String>()
+        val validPermitJson =
+            """
+            {"permit":"hv2.k1.http.sig","url":"https://live.holt.botiverse.build/v1/dictate",
+             "expiresAt":"2026-11-26T20:01:00.000Z","maxDurationSeconds":600,
+             "quota":{"usedSeconds":1,"limitSeconds":7200,"remainingSeconds":7199,"resetsAt":"2026-11-27T00:00:00.000Z"},
+             "clientPolicy":{"httpFallback":true}}
+            """.trimIndent()
+        val fakeNetworkClient =
+            object : RaftNetworkClient {
+                override suspend fun request(
+                    priority: DataRequestPriority,
+                    path: String,
+                    method: String,
+                    query: List<Pair<String, String>>,
+                    serverIdOverride: build.raft.app.model.ServerId?,
+                    bodyText: String?,
+                ): HomeNetworkResponse {
+                    sentBodies += bodyText.orEmpty()
+                    return if (sentBodies.size == 1) {
+                        HomeNetworkResponse(code = 400, bodyText = """{"code":"invalid_request","error":"unknown key supersedesSessionId"}""")
+                    } else {
+                        HomeNetworkResponse(code = 201, bodyText = validPermitJson)
+                    }
+                }
+            }
+        val api = RaftVoiceDictationV2PermitApi(networkClient = fakeNetworkClient)
+        val outcome =
+            api.requestHttpFallbackPermit(
+                serverId = "srv-1",
+                language = "en-US",
+                channelId = null,
+                supersedesSessionId = "ws_session_jti_12345678",
+            )
+        assertIs<VoiceDictationV2PermitOutcome.Issued>(outcome)
+        assertEquals(2, sentBodies.size)
+        val firstObj = Json.parseToJsonElement(sentBodies[0]).jsonObject
+        val secondObj = Json.parseToJsonElement(sentBodies[1]).jsonObject
+        assertEquals("ws_session_jti_12345678", firstObj["supersedesSessionId"]?.jsonPrimitive?.content)
+        assertNull(secondObj["supersedesSessionId"])
+    }
+
+    @Test
     fun httpPermitRequestAndParseUseModeHttpAndHttpsUrlOnly() {
         val body = buildVoiceDictationV2PermitRequestBody(language = "zh", mode = VoiceDictationPermitModeDto.Http)
         val obj = Json.parseToJsonElement(body).jsonObject
@@ -315,17 +434,21 @@ class VoiceDictationHttpFallbackTest {
     // ---------------------------------------------------------------------
 
     @Test
-    fun pcmRetentionCapsAtThreeMinutesAndReleaseZeroesTheAudio() {
+    fun pcmRetentionCapsAtSixMibWireLimitAndReleaseZeroesTheAudio() {
+        // D18 (Tenny §10): PCM16 retention follows the shared 6 MiB wire cap (6,291,456 bytes) with 2-byte
+        // sample alignment while preserving graceful recording-cap retention of the captured prefix.
         val retained = VoiceDictationRetainedAudio(VoiceDictationRetainedAudioFormat.Pcm16, inputSampleRateHz = 16_000, ttlMs = 180_000L)
         val second = ByteArray(32_000) { 7 }
-        repeat(180) { assertTrue(retained.appendPcm(second)) }
-        assertEquals(180_000L, retained.bufferedMs)
+        val fullSeconds = VOICE_DICTATION_HTTP_PCM_MAX_BODY_BYTES / second.size // 196
+        val remainderBytes = VOICE_DICTATION_HTTP_PCM_MAX_BODY_BYTES % second.size // 19,456
+        repeat(fullSeconds) { assertTrue(retained.appendPcm(second)) }
+        assertTrue(retained.appendPcm(ByteArray(remainderBytes) { 7 }))
+        assertEquals(VOICE_DICTATION_HTTP_PCM_MAX_BODY_BYTES, retained.keptByteCount)
         assertFalse(retained.appendPcm(ByteArray(2)))
         assertTrue(retained.capped)
         assertTrue(retained.uploadable)
         val request = assertNotNull(retained.buildRequest(VoiceDictationFallbackReason.ConnectFailed, supersedesSessionId = null))
-        assertEquals(180 * 32_000, request.body.size)
-        assertTrue(request.body.size <= VOICE_DICTATION_HTTP_PCM_MAX_BODY_BYTES)
+        assertEquals(VOICE_DICTATION_HTTP_PCM_MAX_BODY_BYTES, request.body.size)
         request.wipe()
         assertTrue(request.body.all { it == 0.toByte() })
 
@@ -1482,12 +1605,16 @@ class VoiceDictationHttpFallbackTest {
         val wsDelayMs: Long = 0L,
     ) : VoiceDictationV2PermitApi {
         var httpPermitCalls = 0
+        val wsLanguages = mutableListOf<String?>()
+        val httpLanguages = mutableListOf<String?>()
+        val httpSupersedesSessionIds = mutableListOf<String?>()
 
         override suspend fun requestPermit(
             serverId: String,
             language: String?,
             channelId: String?,
         ): VoiceDictationV2PermitOutcome {
+            wsLanguages += language
             if (wsDelayMs > 0L) delay(wsDelayMs)
             return wsOutcome
         }
@@ -1496,8 +1623,23 @@ class VoiceDictationHttpFallbackTest {
             serverId: String,
             language: String?,
             channelId: String?,
+        ): VoiceDictationV2PermitOutcome =
+            requestHttpFallbackPermit(
+                serverId = serverId,
+                language = language,
+                channelId = channelId,
+                supersedesSessionId = null,
+            )
+
+        override suspend fun requestHttpFallbackPermit(
+            serverId: String,
+            language: String?,
+            channelId: String?,
+            supersedesSessionId: String?,
         ): VoiceDictationV2PermitOutcome {
             httpPermitCalls += 1
+            httpLanguages += language
+            httpSupersedesSessionIds += supersedesSessionId
             return httpOutcome
         }
     }

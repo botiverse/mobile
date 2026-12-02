@@ -51,6 +51,24 @@ fun generateDictationSpanId(random: Random = Random.Default): String {
 }
 
 /**
+ * Builds a W3C `traceparent` value (`00-<traceId>-<spanId>-01`) when [traceId] is a valid non-zero
+ * 32-hex ID (normalized to lowercase), or returns `null` when absent or malformed.
+ */
+fun buildDictationTraceparent(
+    traceId: String?,
+    spanId: String? = null,
+): String? {
+    val validTraceId = normalizeDictationTraceId(traceId) ?: return null
+    val normalizedSpanId =
+        spanId
+            ?.trim()
+            ?.lowercase()
+            ?.takeIf { DICTATION_SPAN_ID_PATTERN.matches(it) && !DICTATION_ALL_ZERO_PATTERN.matches(it) }
+            ?: generateDictationSpanId()
+    return "00-$validTraceId-$normalizedSpanId-01"
+}
+
+/**
  * Builds the native `/v1/stream` WebSocket URL, optionally attaching `?tp=00-<traceId>-<spanId>-01`
  * for W3C trace stitching. Never appends `?permit=` (native auth always goes via
  * `Authorization: Bearer <permit>` header).
@@ -64,14 +82,7 @@ fun buildDictationStreamUrl(
     require(isValidDictationStreamUrl(baseUrl, allowInsecureLocalhost = allowInsecureLocalhost)) {
         "Invalid voice dictation stream URL"
     }
-    val validTraceId = normalizeDictationTraceId(traceId) ?: return baseUrl
-    val normalizedSpanId =
-        spanId
-            ?.trim()
-            ?.lowercase()
-            ?.takeIf { DICTATION_SPAN_ID_PATTERN.matches(it) && !DICTATION_ALL_ZERO_PATTERN.matches(it) }
-            ?: generateDictationSpanId()
-    val traceparent = "00-$validTraceId-$normalizedSpanId-01"
+    val traceparent = buildDictationTraceparent(traceId = traceId, spanId = spanId) ?: return baseUrl
     val hashIndex = baseUrl.indexOf('#')
     val beforeHash = if (hashIndex >= 0) baseUrl.substring(0, hashIndex) else baseUrl
     val fragment = if (hashIndex >= 0) baseUrl.substring(hashIndex) else ""

@@ -205,12 +205,15 @@ internal class RaftDictationPermitProvider(
 ) : DictationPermitProvider {
     override suspend fun requestPermit(request: DictationPermitRequest): DictationPermitResult {
         val tag = request.sessionTag as? RaftDictationSessionTag
+        // D7: enforce Raft's 9-language allowlist in the Raft permit adapter while keeping the original
+        // tag shape (e.g. "en-US") when allowed so downstream request builders normalize it cleanly.
+        val allowedLanguage = request.language?.takeIf { normalizeVoiceDictationLanguage(it) != null }
         val outcome =
             when (request.mode) {
                 DictationPermitMode.Ws ->
                     permitApi.requestPermit(
                         serverId = request.scopeKey,
-                        language = request.language,
+                        language = allowedLanguage,
                         channelId = tag?.owner?.channelId,
                         draftBefore = tag?.draftBefore,
                         draftAfter = tag?.draftAfter,
@@ -219,8 +222,9 @@ internal class RaftDictationPermitProvider(
                 DictationPermitMode.Http ->
                     permitApi.requestHttpFallbackPermit(
                         serverId = request.scopeKey,
-                        language = request.language,
+                        language = allowedLanguage,
                         channelId = tag?.owner?.channelId,
+                        supersedesSessionId = request.supersedesSessionId,
                     )
             }
         return when (outcome) {
@@ -354,7 +358,7 @@ internal class RaftDictationHttpTransport(
                 permit = permit,
                 request = VoiceDictationHttpFallbackRequest(contentType = contentType, headers = extra, body = body),
             )
-        return DictationHttpResponse(status = response.statusCode, bodyText = response.bodyText)
+        return DictationHttpResponse(status = response.statusCode, headers = response.headers, bodyText = response.bodyText)
     }
 
     override suspend fun get(

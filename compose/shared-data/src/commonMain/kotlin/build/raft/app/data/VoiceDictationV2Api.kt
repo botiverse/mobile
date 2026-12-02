@@ -12,11 +12,11 @@ import build.raft.app.data.generated.VoiceDictationV2PermitIssuedDto
 import build.raft.app.model.ServerId
 import build.raft.app.network.raftValidTraceIdOrNull
 import build.raft.dictation.core.DICTATION_PROTOCOL_VERSION
-import build.raft.dictation.core.DICTATION_SUPPORTED_LANGUAGES
 import build.raft.dictation.core.isValidDictationPermitToken
 import build.raft.dictation.core.isValidDictationStreamUrl
 import build.raft.dictation.core.isValidDictationWssUrl
 import build.raft.dictation.core.normalizeDictationLanguage
+import build.raft.dictation.core.normalizeDictationSessionId
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -29,6 +29,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
 
 // Composer streaming voice dictation — thin-client protocol v2 HTTP permit API (`#wg-mobile-sync:#334`).
 // Authoritative contract: `botiverse/slock/docs/contracts/voice-dictation-v2.md` (#17146 + #17149),
@@ -47,10 +48,12 @@ const val VOICE_DICTATION_PERMITS_PATH: String = "voice/dictation/permits"
 
 /**
  * ISO-639-1 language hints accepted by `POST /api/voice/dictation/permits`
- * (mirrors `VOICE_DICTATION_LANGUAGES` in `@botiverse/raft-shared`).
+ * (mirrors `VOICE_DICTATION_LANGUAGES` in `@botiverse/raft-shared`; D7: Raft allowlist lives here
+ * while `:dictation-core`'s [normalizeDictationLanguage] accepts any BCP-47 primary tag).
  */
 @RaftCoreInternalApi
-val VOICE_DICTATION_SUPPORTED_LANGUAGES: Set<String> = DICTATION_SUPPORTED_LANGUAGES
+val VOICE_DICTATION_SUPPORTED_LANGUAGES: Set<String> =
+    setOf("zh", "en", "ja", "ko", "es", "pt", "ru", "fr", "de")
 
 private val VOICE_DICTATION_UUID_REGEX =
     Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -68,7 +71,8 @@ private val voiceDictationJson = Json {
  * client omits `language` instead of triggering `400 invalid_request`.
  */
 @RaftCoreInternalApi
-fun normalizeVoiceDictationLanguage(raw: String?): String? = normalizeDictationLanguage(raw)
+fun normalizeVoiceDictationLanguage(raw: String?): String? =
+    normalizeDictationLanguage(raw)?.takeIf { it in VOICE_DICTATION_SUPPORTED_LANGUAGES }
 
 /**
  * Validates and trims an optional conversation UUID for `channelId`, returning `null` when blank or
@@ -217,8 +221,9 @@ fun hasVoiceDictationPermitCallerContext(
 
 /**
  * Encodes the strict JSON body for `POST /api/voice/dictation/permits`:
- * `{ "v": 2, "language"?: <iso639-1>, "channelId"?: <uuid>, "draftBefore"?: <string>, "draftAfter"?: <string>, "contactHints"?: [<string>, ...] }`.
- * Omits `draftBefore` / `draftAfter` when null/blank and omits `contactHints` when null/empty.
+ * `{ "v": 2, "language"?: <iso639-1>, "channelId"?: <uuid>, "draftBefore"?: <string>, "draftAfter"?: <string>, "contactHints"?: [<string>, ...], "mode"?: "http", "supersedesSessionId"?: <jti> }`.
+ * Omits `draftBefore` / `draftAfter` when null/blank, omits `contactHints` when null/empty, and
+ * emits `supersedesSessionId` only for `mode: "http"` when it is a well-formed session ID.
  */
 @RaftCoreInternalApi
 fun buildVoiceDictationV2PermitRequestBody(
@@ -228,19 +233,35 @@ fun buildVoiceDictationV2PermitRequestBody(
     draftAfter: String? = null,
     contactHints: List<String>? = null,
     mode: VoiceDictationPermitModeDto? = null,
-): String =
-    voiceDictationJson.encodeToString(
-        VoiceDictationPermitRequestDto.serializer(),
-        VoiceDictationPermitRequestDto(
-            channelId = normalizeVoiceDictationChannelId(channelId),
-            contactHints = normalizeVoiceDictationContactHints(contactHints),
-            draftAfter = normalizeVoiceDictationDraftAfter(draftAfter),
-            draftBefore = normalizeVoiceDictationDraftBefore(draftBefore),
-            language = normalizeVoiceDictationLanguage(language),
-            v = VOICE_DICTATION_PROTOCOL_VERSION.toLong(),
-            mode = mode?.takeIf { it != VoiceDictationPermitModeDto.Unknown },
-        ),
-    )
+    supersedesSessionId: String? = null,
+): String {
+    val dtoObj =
+        voiceDictationJson.encodeToJsonElement(
+            VoiceDictationPermitRequestDto.serializer(),
+            VoiceDictationPermitRequestDto(
+                channelId = normalizeVoiceDictationChannelId(channelId),
+                contactHints = normalizeVoiceDictationContactHints(contactHints),
+                draftAfter = normalizeVoiceDictationDraftAfter(draftAfter),
+                draftBefore = normalizeVoiceDictationDraftBefore(draftBefore),
+                language = normalizeVoiceDictationLanguage(language),
+                v = VOICE_DICTATION_PROTOCOL_VERSION.toLong(),
+                mode = mode?.takeIf { it != VoiceDictationPermitModeDto.Unknown },
+            ),
+        ).jsonObject
+    val validSupersedes =
+        if (mode == VoiceDictationPermitModeDto.Http) {
+            normalizeDictationSessionId(supersedesSessionId)
+        } else {
+            null
+        }
+    val payload =
+        if (validSupersedes != null) {
+            JsonObject(dtoObj + ("supersedesSessionId" to JsonPrimitive(validSupersedes)))
+        } else {
+            dtoObj
+        }
+    return voiceDictationJson.encodeToString(JsonObject.serializer(), payload)
+}
 
 /**
  * Strictly parses a v2 permit response (`201` / `200`) via OpenAPI-generated [VoiceDictationV2PermitIssuedDto],
@@ -503,6 +524,23 @@ interface VoiceDictationV2PermitApi {
         VoiceDictationV2PermitOutcome.Refused(
             VoiceDictationV2PermitFailure.Failed(statusCode = 404, code = VOICE_DICTATION_HTTP_FALLBACK_DISABLED_CODE),
         )
+
+    /**
+     * Mints a single-use `v: 2, mode: "http"` permit carrying optional [supersedesSessionId] for
+     * quota deduplication when replacing an interrupted WebSocket session. Defaults to delegating
+     * to the 3-arg overload so legacy fakes/implementations stay source-compatible.
+     */
+    suspend fun requestHttpFallbackPermit(
+        serverId: String,
+        language: String?,
+        channelId: String?,
+        supersedesSessionId: String?,
+    ): VoiceDictationV2PermitOutcome =
+        requestHttpFallbackPermit(
+            serverId = serverId,
+            language = language,
+            channelId = channelId,
+        )
 }
 
 /** `404` refusal code when `dictation_http_fallback_v0` is off: give up the upload only, keep dictation. */
@@ -741,21 +779,56 @@ class RaftVoiceDictationV2PermitApi(
         serverId: String,
         language: String?,
         channelId: String?,
+    ): VoiceDictationV2PermitOutcome =
+        requestHttpFallbackPermit(
+            serverId = serverId,
+            language = language,
+            channelId = channelId,
+            supersedesSessionId = null,
+        )
+
+    override suspend fun requestHttpFallbackPermit(
+        serverId: String,
+        language: String?,
+        channelId: String?,
+        supersedesSessionId: String?,
     ): VoiceDictationV2PermitOutcome {
         val cleanServerId = serverId.trim()
         if (cleanServerId.isEmpty()) {
             return VoiceDictationV2PermitOutcome.Refused(VoiceDictationV2PermitFailure.InvalidRequest())
         }
-        return executePermitRequest(
-            serverId = cleanServerId,
-            bodyText =
-                buildVoiceDictationV2PermitRequestBody(
-                    language = language,
-                    channelId = channelId,
-                    mode = VoiceDictationPermitModeDto.Http,
-                ),
-            mode = VoiceDictationPermitModeDto.Http,
-        )
+        val validSupersedes = normalizeDictationSessionId(supersedesSessionId)
+        val initialOutcome =
+            executePermitRequest(
+                serverId = cleanServerId,
+                bodyText =
+                    buildVoiceDictationV2PermitRequestBody(
+                        language = language,
+                        channelId = channelId,
+                        mode = VoiceDictationPermitModeDto.Http,
+                        supersedesSessionId = validSupersedes,
+                    ),
+                mode = VoiceDictationPermitModeDto.Http,
+            )
+        if (
+            validSupersedes != null &&
+            initialOutcome is VoiceDictationV2PermitOutcome.Refused &&
+            initialOutcome.failure is VoiceDictationV2PermitFailure.InvalidRequest
+        ) {
+            // Rollback compatibility: if an older server's strict schema rejects supersedesSessionId with 400,
+            // retry once without it so whole-utterance HTTP fallback keeps working.
+            return executePermitRequest(
+                serverId = cleanServerId,
+                bodyText =
+                    buildVoiceDictationV2PermitRequestBody(
+                        language = language,
+                        channelId = channelId,
+                        mode = VoiceDictationPermitModeDto.Http,
+                    ),
+                mode = VoiceDictationPermitModeDto.Http,
+            )
+        }
+        return initialOutcome
     }
 
     private suspend fun executePermitRequest(

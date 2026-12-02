@@ -149,6 +149,7 @@ class DictationEngine(
 
         // Weak-network HTTP fallback; protected by [stateLock].
         var retained: DictationRetainedAudio? = null
+        var retainedOpusInputPcmBytes: Long = 0L
         var retentionQueue: DictationRetentionPcmQueue? = null
         var retentionEncoderJob: Job? = null
         var httpFallbackGate: Boolean? = null
@@ -295,6 +296,7 @@ class DictationEngine(
         val originalReason: DictationFallbackReason,
         val initialFailureWasNetwork: Boolean,
         val wsSessionId: String?,
+        val wsTraceId: String?,
         val releasedAtMs: Long,
     ) {
         fun release() {
@@ -1267,14 +1269,24 @@ class DictationEngine(
                     } finally {
                         chunk.fill(0)
                     }
-                if (packets == null || !retained.appendOpusPackets(packets)) {
+                if (packets == null) {
                     retained.markFailed()
+                    queue.cancel()
+                    return
+                }
+                if (!retained.appendOpusPackets(packets)) {
+                    // D18: abnormal overflow already marked failed & wiped; a recording cap preserves the valid prefix.
+                    if (!retained.capped && !retained.failed) retained.markFailed()
                     queue.cancel()
                     return
                 }
             }
             val tail = encodeOff { it.flush() }
-            if (tail == null || !retained.appendOpusPackets(tail)) retained.markFailed()
+            if (tail == null) {
+                retained.markFailed()
+            } else if (!retained.appendOpusPackets(tail) && !retained.capped && !retained.failed) {
+                retained.markFailed()
+            }
         } finally {
             queue.cancel()
             runCatching { encoder.release() }
@@ -1283,13 +1295,33 @@ class DictationEngine(
 
     private fun retainAudioChunkLocked(session: Session, chunk: ByteArray): Pair<Boolean, Long?> {
         val retained = session.retained ?: return false to null
-        if (retained.appendPcm(chunk)) {
+        val accepted =
+            when (retained.format) {
+                DictationRetainedAudioFormat.Pcm16 -> retained.pushPcm16(chunk)
+                DictationRetainedAudioFormat.Opus -> {
+                    val alignedSize = chunk.size - (chunk.size % DICTATION_PCM16_BYTES_PER_SAMPLE)
+                    if (alignedSize <= 0) {
+                        true
+                    } else {
+                        val bytesPerSecond = retained.inputSampleRateHz.toLong().coerceAtLeast(1L) * DICTATION_PCM16_BYTES_PER_SAMPLE
+                        val nextInput = session.retainedOpusInputPcmBytes + alignedSize.toLong()
+                        val nextMs = nextInput * 1_000L / bytesPerSecond
+                        if (retained.recordOpusDurationMs(nextMs)) {
+                            session.retainedOpusInputPcmBytes = nextInput
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+            }
+        if (accepted) {
             var overflowBufferedMs: Long? = null
             session.retentionQueue?.let { queue ->
                 if (!queue.offer(chunk.copyOf())) {
+                    overflowBufferedMs = retained.bufferedMs
                     retained.markFailed()
                     queue.cancel()
-                    overflowBufferedMs = retained.bufferedMs
                 }
             }
             val maxMs = session.maxDurationMs
@@ -1461,6 +1493,7 @@ class DictationEngine(
                         originalReason = reason,
                         initialFailureWasNetwork = session.initialFailureWasNetwork,
                         wsSessionId = session.sessionId,
+                        wsTraceId = session.traceId,
                         releasedAtMs = releasedAt,
                     ).also {
                         session.retained = null
@@ -1630,8 +1663,9 @@ class DictationEngine(
             )
         }
         if (ctx.retained.isExpired(nowMillis())) return FallbackAttemptOutcome.Expired
+        val uploadTraceId = permit.traceId ?: ctx.wsTraceId
         val request =
-            ctx.retained.buildRequest(reason = reason, supersedesSessionId = supersedes)
+            ctx.retained.buildRequest(reason = reason, supersedesSessionId = supersedes, traceId = uploadTraceId)
                 ?: return FallbackAttemptOutcome.Final(
                     DictationError(
                         code = DictationErrorCode.ConnectionLost,
@@ -1702,7 +1736,7 @@ class DictationEngine(
                 ),
             )
         }
-        return when (val classified = classifyDictationHttpUpload(DictationHttpUploadResponse(response.status, response.bodyText))) {
+        return when (val classified = classifyDictationHttpUpload(DictationHttpUploadResponse(response.status, response.bodyText, response.headers))) {
             is DictationHttpUploadOutcome.Ok -> FallbackAttemptOutcome.Transcript(classified.transcript, bytes)
             is DictationHttpUploadOutcome.TooLong ->
                 FallbackAttemptOutcome.Final(
@@ -1733,7 +1767,27 @@ class DictationEngine(
                     serverTimeout = classified.serverTimeout,
                     networkFailure = classified.statusCode == null || classified.statusCode == 0,
                 )
-            is DictationHttpUploadOutcome.Rejected -> FallbackAttemptOutcome.Retryable(bytes)
+            is DictationHttpUploadOutcome.Rejected ->
+                if (classified.permanent) {
+                    if (classified.errorCode == DictationErrorCode.HttpFallbackDisabled) {
+                        deps.httpFallbackGateCache.recordDisabled(ctx.scopeKey, nowMillis())
+                    }
+                    FallbackAttemptOutcome.Final(
+                        DictationError(
+                            code = classified.errorCode,
+                            reason =
+                                when (classified.errorCode) {
+                                    DictationErrorCode.HttpFallbackDisabled -> "fallback_disabled"
+                                    DictationErrorCode.Disabled -> "fallback_disabled"
+                                    else -> "fallback_invalid_request"
+                                },
+                            isNetworkFailure = false,
+                        ),
+                        bytes,
+                    )
+                } else {
+                    FallbackAttemptOutcome.Retryable(bytes)
+                }
         }
     }
 
@@ -1955,10 +2009,21 @@ class DictationEngine(
     // ---- Audio capture & guards ----
 
     private fun handleAudioChunk(session: Session, bytes: ByteArray, level: Float?) {
+        val hasPositiveLevel = level != null && level.isFinite() && level > 0f
         if (level != null) {
             updateAudioLevel(session, level)
         }
-        if (bytes.isEmpty()) return
+        if (bytes.isEmpty()) {
+            // D20: platform-reported positive finite rms/level proves the mic is live even without PCM bytes.
+            if (hasPositiveLevel) {
+                synchronized(stateLock) {
+                    if (!session.aborted && !session.stopping && activeSession === session) {
+                        session.heardNonZeroAudio = true
+                    }
+                }
+            }
+            return
+        }
         val copy = bytes.copyOf()
         val sampleCount = (copy.size / DICTATION_PCM16_BYTES_PER_SAMPLE).toLong()
         val isAllZeroChunk = sampleCount > 0L && isDictationPcm16LeAllZero(copy)
@@ -1975,7 +2040,7 @@ class DictationEngine(
                 !session.heardNonZeroAudio &&
                 sampleCount > 0L
             ) {
-                if (!isAllZeroChunk) {
+                if (!isAllZeroChunk || hasPositiveLevel) {
                     session.heardNonZeroAudio = true
                 } else {
                     session.leadingZeroSamples += sampleCount
@@ -2348,7 +2413,7 @@ class DictationEngine(
                                 is DictationSocketEvent.Text -> {
                                     val frame = parseDictationV2ServerFrame(event.text) ?: return@collect
                                     when (frame) {
-                                        DictationV2ServerFrame.Ready -> {
+                                        is DictationV2ServerFrame.Ready -> {
                                             val readyAccepted = handleServerFrame(session, frame, attemptId = attemptId)
                                             if (readyAccepted) {
                                                 val timerToCancel =
@@ -2385,23 +2450,23 @@ class DictationEngine(
                                             val err = DictationError.fromStreamError(code = frame.code, message = frame.message)
                                             if (
                                                 attemptCodec == DictationAudioCodec.Opus &&
-                                                frame.code == DictationV2ErrorCode.ProtocolError
+                                                frame.code == DictationV2ErrorCode.ProtocolError &&
+                                                !wasReady
                                             ) {
-                                                // D4 (marking origin refused after ready) is deferred to a separate PR;
-                                                // before ready, redial PCM16 with a fresh permit (D2).
+                                                // D4 + D2: only pre-ready protocol_error marks the origin Opus-unsupported
+                                                // (10 min TTL, D5) and redials PCM16 with a fresh permit. Post-ready
+                                                // protocol_error fails closed without poisoning future Opus sessions.
                                                 attemptOrigin?.let(deps.opusCapabilityCache::recordRefused)
-                                                if (!wasReady) {
-                                                    synchronized(stateLock) {
-                                                        session.codecLockedPcm = true
-                                                    }
-                                                    runCatching {
-                                                        deps.logger.log(
-                                                            "voice_dictation_codec_fallback",
-                                                            linkedMapOf("reason" to DictationCodecFallbackReason.StartRefused.wire),
-                                                        )
-                                                    }
-                                                    settle(DialAttemptOutcome.RetryWithPcm)
+                                                synchronized(stateLock) {
+                                                    session.codecLockedPcm = true
                                                 }
+                                                runCatching {
+                                                    deps.logger.log(
+                                                        "voice_dictation_codec_fallback",
+                                                        linkedMapOf("reason" to DictationCodecFallbackReason.StartRefused.wire),
+                                                    )
+                                                }
+                                                settle(DialAttemptOutcome.RetryWithPcm)
                                             }
                                             // D6: recoverable upstream errors (unavailable, upstream_failed,
                                             // unknown/null code) can switch to fallbackUrl pre-ready and hand off
@@ -2722,9 +2787,11 @@ class DictationEngine(
         attemptId: Int = session.activeAttemptId,
     ): Boolean {
         when (frame) {
-            DictationV2ServerFrame.Ready -> {
+            is DictationV2ServerFrame.Ready -> {
                 var triggerStopSend = false
                 var phaseEnteredListening = false
+                var resolvedSessionId: String? = null
+                var resolvedTraceId: String? = null
                 val readyAt = nowMillis()
                 synchronized(stateLock) {
                     if (
@@ -2737,6 +2804,10 @@ class DictationEngine(
                         return false
                     }
                     session.transportReady = true
+                    frame.sessionId?.let { session.sessionId = it }
+                    frame.traceId?.let { session.traceId = it }
+                    resolvedSessionId = session.sessionId
+                    resolvedTraceId = session.traceId
                     if (session.connectedAtMs == null) {
                         session.connectedAtMs = readyAt
                     }
@@ -2764,7 +2835,14 @@ class DictationEngine(
                 if (phaseEnteredListening) {
                     emitEvent(DictationEvent.Phase(key = session.key, phase = DictationPhase.Listening))
                 }
-                emitEvent(DictationEvent.Ready(key = session.key, connectedAtMs = readyAt))
+                emitEvent(
+                    DictationEvent.Ready(
+                        key = session.key,
+                        connectedAtMs = readyAt,
+                        sessionId = resolvedSessionId,
+                        traceId = resolvedTraceId,
+                    ),
+                )
                 if (triggerStopSend) {
                     val stopDispatchJob = scope.launch { sendStopAfterSenderDrains(session) }
                     synchronized(stateLock) {

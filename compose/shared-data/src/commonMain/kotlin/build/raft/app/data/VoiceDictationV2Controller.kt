@@ -1347,8 +1347,11 @@ class VoiceDictationV2Controller(
             is DictationEvent.Ready -> {
                 synchronized(appLock) {
                     val tag = sessionsByKey[event.key]
-                    if (tag != null && tag.connectedAtMs == null) {
-                        tag.connectedAtMs = event.connectedAtMs
+                    if (tag != null) {
+                        if (tag.connectedAtMs == null) {
+                            tag.connectedAtMs = event.connectedAtMs
+                        }
+                        event.sessionId?.let { tag.sessionId = it }
                     }
                 }
             }

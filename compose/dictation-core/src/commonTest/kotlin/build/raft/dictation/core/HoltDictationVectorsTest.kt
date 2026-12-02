@@ -38,45 +38,8 @@ import kotlinx.serialization.json.long
  * fixed in follow-up PRs.
  */
 
-/** Vector case id -> design difference id. Each of these cases must currently FAIL. */
-internal val KNOWN_DIFFS: Map<String, String> =
-    mapOf(
-        // ws-v2-protocol
-        "ready-with-valid-meta-normalizes-trace-id" to "D22", // ready's session_id / trace_id are dropped
-        "post-ready-protocol-error-fails-closed" to "D4", // marks origin unsupported even after ready
-        // policy-and-urls
-        "three-letter-iso639" to "D7", // the Raft 9-language allowlist drops `yue`
-        // opus-frames
-        "empty-packet-list" to "D19", // pack([]) has nothing to pack instead of an empty body
-        "ogg-container-header-rejected" to "D19",
-        "opus-head-header-rejected" to "D19",
-        "opus-tags-header-rejected" to "D19",
-        // http-fallback
-        "opus-mid-stream-drop-with-supersede-and-trace" to "D12", // no traceparent on /v1/dictate
-        "missing-session-id-rejected" to "D14",
-        "non-boolean-refined-rejected" to "D14",
-        "non-number-duration-ms-rejected" to "D14",
-        "http-fallback-disabled-refusal-distinct-from-disabled" to "D15",
-        "status-404-in-http-fallback-context" to "D15",
-        "e-unsupported-media-type-415" to "D15",
-        "e-invalid-400" to "D15",
-        "e-busy-429-with-retry-after-header" to "D15",
-        "dictation-rate-limited-with-retry-after-header" to "D15",
-        "status-504-without-code-maps-to-timeout" to "D15",
-        "status-500-maps-to-failed" to "D15",
-        // retention-buffer
-        "ttl-strict-180s-boundary-and-non-extendable" to "D18", // DictationRetainedAudio has no clock expiry callback / wipe on expiry
-        "ttl-zero-expires-immediately" to "D18",
-        "opus-wire-cap-exact-boundary-and-overflow" to "D18", // fixed 2 MiB cap, no wipe on push overflow
-        "opus-duration-cap-10min-boundary-and-overflow" to "D18", // duration tracked via PCM bytes, no recordOpusDurationMs
-        "opus-packet-duration-accumulation-overflow" to "D18",
-        "opus-empty-packet-noop-and-container-header-overflow" to "D18", // appendOpusPackets doesn't check OggS container header
-        "pcm16-exact-cap-odd-byte-truncation-and-overflow" to "D18", // no odd-byte truncation, fixed 6 MiB cap
-        "clear-resets-state-and-cancels-ttl" to "D18", // release() is terminal rather than reusable clear()
-        "codec-mismatch-rejected-without-overflow" to "D18", // appendPcm in Opus mode counts PCM length instead of returning false
-        // capture-guards
-        "non-zero-rms-disables-dead-mic" to "D20", // dead-mic checks PCM bytes only, ignores rms > 0
-    )
+/** Vector case id -> design difference id. All client-side vector differences are now closed (0 remaining). */
+internal val KNOWN_DIFFS: Map<String, String> = emptyMap()
 
 /** `file:group` -> why the group does not run against :dictation-core. */
 internal val SKIPPED_GROUPS: Map<String, String> =
@@ -265,12 +228,15 @@ internal val RUN_GROUPS: List<Triple<String, String, CaseCheck>> =
             if (case.getValue("expectedOk").jsonPrimitive.boolean) {
                 eq("result", case.getValue("expectedResult"), parsed?.toVectorJson())
             } else {
+                val classified = classifyDictationHttpUpload(DictationHttpUploadResponse(200, body))
+                val actualCode = (classified as? DictationHttpUploadOutcome.Retryable)?.errorCode?.wire
                 firstFailure(
                     if (parsed != null) "accepted as $parsed" else null,
+                    eq("errorCode", case.str("expectedErrorCode"), actualCode),
                     eq(
                         "retainAudio",
                         case["expectedRetainAudio"]?.jsonPrimitive?.booleanOrNull ?: true,
-                        classifyDictationHttpUpload(DictationHttpUploadResponse(200, body)) is DictationHttpUploadOutcome.Retryable,
+                        classified is DictationHttpUploadOutcome.Retryable,
                     ),
                 )
             }
@@ -762,14 +728,8 @@ private fun checkFallbackUrlRetry(case: JsonObject): String? {
                         when (val c = classifyDictationHttpUpload(DictationHttpUploadResponse(st, lastOutcome.str("bodyText")))) {
                             is DictationHttpUploadOutcome.TooLong -> if (c.statusCode == 413) "too_large" else "duration_exceeded"
                             DictationHttpUploadOutcome.QuotaExceeded -> "quota_exceeded"
-                            is DictationHttpUploadOutcome.Retryable ->
-                                when {
-                                    c.serverTimeout -> "timeout"
-                                    c.statusCode == null -> "connection_lost"
-                                    c.statusCode == 429 -> "rate_limited"
-                                    else -> "unavailable"
-                                }
-                            is DictationHttpUploadOutcome.Rejected -> "unavailable"
+                            is DictationHttpUploadOutcome.Retryable -> c.errorCode.wire
+                            is DictationHttpUploadOutcome.Rejected -> c.errorCode.wire
                             is DictationHttpUploadOutcome.Ok -> null
                         }
                     }
@@ -794,29 +754,41 @@ private fun checkRetentionSequence(case: JsonObject): String? {
     val cfg = case.getValue("config").jsonObject
     val format = if (cfg.str("codec") == "opus") DictationRetainedAudioFormat.Opus else DictationRetainedAudioFormat.Pcm16
     val ttlMs = cfg["retentionTtlMs"]?.jsonPrimitive?.long ?: DICTATION_FALLBACK_RETENTION_TTL_MS
+    val maxOpusBodyBytes = cfg["maxOpusBodyBytes"]?.jsonPrimitive?.intOrNull ?: DICTATION_HTTP_OPUS_MAX_BODY_BYTES
+    val maxOpusDurationMs = cfg["maxOpusDurationMs"]?.jsonPrimitive?.long ?: DICTATION_FALLBACK_OPUS_MAX_AUDIO_MS
+    val maxPcmBodyBytes = cfg["maxPcmBodyBytes"]?.jsonPrimitive?.intOrNull ?: DICTATION_HTTP_PCM_MAX_BODY_BYTES
+    val wipeOnCapOverflow = case.str("capPolicy") == "buffer_overflow_wipe"
     var nowMs = cfg["initialClockMs"]?.jsonPrimitive?.long ?: 0L
-    val retained = DictationRetainedAudio(format = format, inputSampleRateHz = 16_000, ttlMs = ttlMs)
-    var chunkCount = 0
-    val expireCallbacks = 0
+    var expireCallbacks = 0
+    val retained =
+        DictationRetainedAudio(
+            format = format,
+            inputSampleRateHz = 16_000,
+            ttlMs = ttlMs,
+            maxOpusBodyBytes = maxOpusBodyBytes,
+            maxOpusDurationMs = maxOpusDurationMs,
+            maxPcmBodyBytes = maxPcmBodyBytes,
+            wipeOnCapOverflow = wipeOnCapOverflow,
+            onExpire = { expireCallbacks += 1 },
+        )
 
     for (stepElem in case.getValue("steps").jsonArray) {
         val step = stepElem.jsonObject
         when (val op = step.str("op")) {
             "pushPcm16" -> {
                 val bytes = b64(step.str("bytesBase64")!!)
-                val actual = retained.appendPcm(bytes)
-                if (actual && bytes.isNotEmpty()) chunkCount += 1
+                val actual = retained.pushPcm16(bytes)
                 eq("pushPcm16", step.getValue("expectedReturn").jsonPrimitive.boolean, actual)?.let { return it }
             }
             "pushOpusPacket" -> {
                 val packet = b64(step.str("bytesBase64")!!)
-                val actual = retained.appendOpusPackets(listOf(packet))
-                if (actual && packet.isNotEmpty()) chunkCount += 1
+                val durationMs = step["durationMs"]?.jsonPrimitive?.long ?: 0L
+                val actual = retained.pushOpusPacket(packet, durationMs = durationMs)
                 eq("pushOpusPacket", step.getValue("expectedReturn").jsonPrimitive.boolean, actual)?.let { return it }
             }
             "recordOpusDurationMs" -> {
-                // DictationRetainedAudio tracks Opus duration via PCM input, not recordOpusDurationMs.
-                val actual = false
+                val totalInputMs = step.getValue("totalInputMs").jsonPrimitive.long
+                val actual = retained.recordOpusDurationMs(totalInputMs)
                 eq("recordOpusDurationMs", step.getValue("expectedReturn").jsonPrimitive.boolean, actual)?.let { return it }
             }
             "armRetentionTtl" -> {
@@ -825,10 +797,10 @@ private fun checkRetentionSequence(case: JsonObject): String? {
             }
             "setClock" -> {
                 nowMs = step.getValue("nowMs").jsonPrimitive.long
+                retained.isExpired(nowMs)
             }
             "clear" -> {
-                retained.release()
-                chunkCount = 0
+                retained.clear()
             }
             "assertState" -> {
                 val exp = step.getValue("expected").jsonObject
@@ -848,7 +820,7 @@ private fun checkRetentionSequence(case: JsonObject): String? {
                     eq("bufferedMs", it, retained.bufferedMs)?.let { err -> return err }
                 }
                 exp["chunkCount"]?.jsonPrimitive?.intOrNull?.let {
-                    eq("chunkCount", it, chunkCount)?.let { err -> return err }
+                    eq("chunkCount", it, retained.chunkCount)?.let { err -> return err }
                 }
                 if ("expiresAtMs" in exp) {
                     val expectedExp = exp["expiresAtMs"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.long
@@ -864,7 +836,12 @@ private fun checkRetentionSequence(case: JsonObject): String? {
                 eq("buildPayload.ok", expectedOk, req != null)?.let { return it }
                 if (expectedOk && req != null) {
                     step.str("expectedContentType")?.let { eq("contentType", it, req.contentType)?.let { err -> return err } }
+                    step["expectedSampleRate"]?.jsonPrimitive?.intOrNull?.let {
+                        val headerRate = req.headers.firstOrNull { (k, _) -> k == DICTATION_HTTP_HEADER_SAMPLE_RATE }?.second?.toIntOrNull()
+                        eq("sampleRate", it, headerRate)?.let { err -> return err }
+                    }
                     step["expectedWireBytes"]?.jsonPrimitive?.intOrNull?.let { eq("wireBytes", it, req.body.size)?.let { err -> return err } }
+                    step["expectedBufferedMs"]?.jsonPrimitive?.long?.let { eq("bufferedMs", it, retained.bufferedMs)?.let { err -> return err } }
                     step.str("expectedBodyBase64")?.let { eq("body", it, b64(req.body))?.let { err -> return err } }
                 }
             }
@@ -1115,6 +1092,7 @@ private fun checkRequestHeaders(case: JsonObject): String? {
             reason = reason,
             supersedesSessionId = supersedes,
             pcmSampleRateHz = input["sampleRate"]?.jsonPrimitive?.intOrNull,
+            traceId = input.str("traceId"),
         )
     val sent =
         (listOf("Authorization" to "Bearer ${input.str("permit")}", "Content-Type" to contentType) + extra)
@@ -1133,38 +1111,67 @@ private fun checkRequestHeaders(case: JsonObject): String? {
 private fun checkHttpErrorClassification(case: JsonObject): String? {
     val status = case["status"]?.jsonPrimitive?.intOrNull
     val body = case["body"]?.takeUnless { it is JsonNull }?.toString()
+    val headers =
+        case["headers"]
+            ?.takeUnless { it is JsonNull }
+            ?.jsonObject
+            ?.mapValues { it.value.jsonPrimitive.content }
+            ?: emptyMap()
     val outcome =
         if (status == null) {
             DictationHttpUploadOutcome.Retryable(null)
         } else {
-            classifyDictationHttpUpload(DictationHttpUploadResponse(status, body))
+            classifyDictationHttpUpload(DictationHttpUploadResponse(status, body, headers))
         }
-    val (code, permanent) =
-        when (outcome) {
-            is DictationHttpUploadOutcome.Ok -> "ok" to false
-            is DictationHttpUploadOutcome.TooLong -> (if (outcome.statusCode == 413) "too_large" else "duration_exceeded") to true
-            DictationHttpUploadOutcome.QuotaExceeded -> "quota_exceeded" to true
-            is DictationHttpUploadOutcome.Retryable ->
-                when {
-                    outcome.serverTimeout -> "timeout"
-                    outcome.statusCode == null -> "connection_lost"
-                    outcome.statusCode == 429 -> "rate_limited"
-                    else -> "unavailable"
-                } to false
-            is DictationHttpUploadOutcome.Rejected -> "unavailable" to false
+    val code: String
+    val permanent: Boolean
+    val retryAfterSeconds: Int?
+    when (outcome) {
+        is DictationHttpUploadOutcome.Ok -> {
+            code = "ok"
+            permanent = false
+            retryAfterSeconds = null
         }
+        is DictationHttpUploadOutcome.TooLong -> {
+            code = if (outcome.statusCode == 413) "too_large" else "duration_exceeded"
+            permanent = true
+            retryAfterSeconds = null
+        }
+        DictationHttpUploadOutcome.QuotaExceeded -> {
+            code = "quota_exceeded"
+            permanent = true
+            retryAfterSeconds = null
+        }
+        is DictationHttpUploadOutcome.Retryable -> {
+            code = outcome.errorCode.wire
+            permanent = false
+            retryAfterSeconds = outcome.retryAfterSeconds
+        }
+        is DictationHttpUploadOutcome.Rejected -> {
+            code = outcome.errorCode.wire
+            permanent = outcome.permanent
+            retryAfterSeconds = null
+        }
+    }
     val expectedError = case.getValue("expectedError").jsonObject
     val hostDefined = case.str("retentionPolicy") == "host_defined"
     return firstFailure(
         eq("code", expectedError.str("code"), code),
         if (hostDefined) null else eq("permanent", case.getValue("expectedPermanentForHttpFallback").jsonPrimitive.boolean, permanent),
-        eq("retryAfterSeconds", expectedError["retryAfterSeconds"]?.jsonPrimitive?.intOrNull, null),
+        eq("retryAfterSeconds", expectedError["retryAfterSeconds"]?.jsonPrimitive?.intOrNull, retryAfterSeconds),
     )
 }
 
 private fun DictationV2ServerFrame.toVectorJson(): JsonObject =
     when (this) {
-        DictationV2ServerFrame.Ready -> JsonObject(mapOf("kind" to JsonPrimitive("ready")))
+        is DictationV2ServerFrame.Ready ->
+            JsonObject(
+                buildMap {
+                    put("kind", JsonPrimitive("ready"))
+                    sessionId?.let { put("sessionId", JsonPrimitive(it)) }
+                    traceId?.let { put("traceId", JsonPrimitive(it)) }
+                },
+            )
         is DictationV2ServerFrame.Text ->
             JsonObject(
                 buildMap {

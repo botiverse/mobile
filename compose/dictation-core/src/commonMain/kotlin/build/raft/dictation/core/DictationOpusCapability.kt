@@ -35,6 +35,9 @@ const val DICTATION_CODEC_PROBE_WAIT_MS: Long = 600L
 /** How long a `/health` answer about a stream host is trusted before it is asked again. */
 const val DICTATION_CODEC_HEALTH_TTL_MS: Long = 10L * 60L * 1_000L
 
+/** How long a stream origin that refused Opus before `ready` stays cached as Opus-unsupported (10 min; D5). */
+const val DICTATION_OPUS_UNSUPPORTED_ORIGIN_TTL_MS: Long = 10L * 60L * 1_000L
+
 /** Bound on one `GET /health` read so a hung host never holds a probe job open. */
 const val DICTATION_CODEC_HEALTH_TIMEOUT_MS: Long = 5_000L
 
@@ -163,14 +166,15 @@ class InMemoryDictationOpusCapabilityStorage : DictationOpusCapabilityStorage {
 }
 
 /**
- * Memory of which stream hosts take Opus. `/health` answers expire after [healthTtlMs] so a deploy
- * heals without a restart; a host that refused `codec:"opus"` stays PCM16 until cleared. An encoder
- * failure turns Opus off on this device for the cache's lifetime.
+ * Memory of which stream hosts take Opus. Both `/health` answers ([healthTtlMs]) and pre-ready Opus
+ * refusals ([refusedTtlMs], 10 min per shared vectors) expire so a server deploy heals without a
+ * restart. An encoder failure turns Opus off on this device for the cache's lifetime.
  */
 class DictationOpusCapabilityCache(
     private val nowMillis: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val healthTtlMs: Long = DICTATION_CODEC_HEALTH_TTL_MS,
     private val storage: DictationOpusCapabilityStorage = InMemoryDictationOpusCapabilityStorage(),
+    private val refusedTtlMs: Long = DICTATION_OPUS_UNSUPPORTED_ORIGIN_TTL_MS,
 ) {
     private val lock = SynchronizedObject()
     private var encoderFailed = false
@@ -178,7 +182,7 @@ class DictationOpusCapabilityCache(
     fun status(origin: String): DictationOpusHostStatus =
         synchronized(lock) {
             val entry = storage.get(origin) ?: return DictationOpusHostStatus.Unknown
-            if (entry.status != DictationOpusHostStatus.Refused && nowMillis() >= entry.expiresAtMs) {
+            if (nowMillis() >= entry.expiresAtMs) {
                 storage.remove(origin)
                 DictationOpusHostStatus.Unknown
             } else {
@@ -186,24 +190,30 @@ class DictationOpusCapabilityCache(
             }
         }
 
-    /** Records a `/health` answer; ignored once the host has refused Opus. `null` codecs = unreadable. */
+    /** Records a `/health` answer; ignored while a non-expired Opus refusal is cached for [origin]. `null` codecs = unreadable. */
     fun recordHealth(origin: String, codecs: Set<String>?) {
         if (codecs == null) return
         synchronized(lock) {
-            if (storage.get(origin)?.status == DictationOpusHostStatus.Refused) return
+            val now = nowMillis()
+            val existing = storage.get(origin)
+            if (existing?.status == DictationOpusHostStatus.Refused) {
+                if (now < existing.expiresAtMs) return
+                storage.remove(origin)
+            }
             val status =
                 if (DictationAudioCodec.Opus.wire in codecs) {
                     DictationOpusHostStatus.Supported
                 } else {
                     DictationOpusHostStatus.NoOpus
                 }
-            storage.put(origin, DictationOpusCapabilityEntry(status, nowMillis() + healthTtlMs))
+            storage.put(origin, DictationOpusCapabilityEntry(status, now + healthTtlMs))
         }
     }
 
     fun recordRefused(origin: String) {
         synchronized(lock) {
-            storage.put(origin, DictationOpusCapabilityEntry(DictationOpusHostStatus.Refused, Long.MAX_VALUE))
+            val now = nowMillis()
+            storage.put(origin, DictationOpusCapabilityEntry(DictationOpusHostStatus.Refused, now + refusedTtlMs))
         }
     }
 
