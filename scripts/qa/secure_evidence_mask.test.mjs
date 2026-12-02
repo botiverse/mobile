@@ -13,9 +13,11 @@ test("the gate blocks every mask key and digest the run handed out, from env and
     const agent = mergeSecretMasks([encodeSecretMask(["second-secret"]), saved]);
     fs.writeFileSync(path.join(tmp, "qa-secret-mask.json"), saved);
     fs.writeFileSync(path.join(tmp, "qa-secret-mask-agent.json"), agent);
+    const release = encodeSecretMask(["release-lane-secret"]);
+    fs.writeFileSync(path.join(tmp, "qa-secret-mask-release.json"), release);
     const values = secretMaskValues({ RUNNER_TEMP: tmp, QA_SECRET_MASK: encodeSecretMask(["third-secret"]) });
     const expected = new Set();
-    for (const text of [saved, agent]) {
+    for (const text of [saved, agent, release]) {
       for (const m of [JSON.parse(text)].flat()) { expected.add(m.key); for (const e of m.entries) expected.add(e.mac); }
     }
     for (const v of expected) assert.ok(values.includes(v));
@@ -27,3 +29,4 @@ test("missing or malformed masks add nothing", () => {
   assert.deepEqual(secretMaskValues({}), []);
   assert.deepEqual(secretMaskValues({ QA_SECRET_MASK: "not json", RUNNER_TEMP: path.join(os.tmpdir(), "does-not-exist-qa") }), []);
 });
+

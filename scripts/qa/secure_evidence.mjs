@@ -57,13 +57,13 @@ export function secretLocation(file, bytes, secrets) {
 }
 
 // Every HMAC key (base64) and digest (hex) in the masks this run handed out: env QA_SECRET_MASK and the
-// copies the workflow wrote to $RUNNER_TEMP (qa-secret-mask*.json). Missing or malformed input adds nothing.
+// copies the workflow and release_auto_login.mjs wrote to $RUNNER_TEMP (qa-secret-mask*.json). Missing or malformed input adds nothing.
 export function secretMaskValues(env = process.env) {
   const texts = [];
   if (env.QA_SECRET_MASK) texts.push(env.QA_SECRET_MASK);
   const tmp = env.RUNNER_TEMP;
   if (tmp) {
-    for (const name of ["qa-secret-mask.json", "qa-secret-mask-agent.json"]) {
+    for (const name of ["qa-secret-mask.json", "qa-secret-mask-agent.json", "qa-secret-mask-release.json"]) {
       try { texts.push(fs.readFileSync(path.join(tmp, name), "utf8")); } catch {}
     }
   }
