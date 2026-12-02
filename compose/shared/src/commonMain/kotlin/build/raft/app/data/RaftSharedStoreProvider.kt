@@ -2619,6 +2619,32 @@ internal class RaftSharedStoreProvider private constructor(
         }
     }
 
+    /**
+     * The account's personal dictation dictionary (#wg-live:#47, slock #17788): Settings › Voice
+     * dictation and the composer's local learning. Account-level, so one per process.
+     */
+    val voiceDictationDictionaryStore: SharedVoiceDictationDictionaryStore by lazy {
+        SharedVoiceDictationDictionaryStore(
+            api = VoiceDictationDictionaryNetworkApi(networkClient),
+            candidates = VoiceDictationDictionaryCandidateStore(sharedPreferenceStore),
+            featureFlags = serverFeatureFlags,
+            currentUserId = { authStore.readSession()?.user?.id },
+            scope = threadSendScope,
+            logger = sharedInfoLogger("RaftVoiceDictionary"),
+            noticeSeen = VoiceDictationDictionaryNoticeSeenStore(sharedPreferenceStore),
+        ).also { store ->
+            threadSendScope.launch {
+                authStore.authSessionEvents.collect { event ->
+                    when (event) {
+                        is AuthSessionEvent.Cleared -> store.onSignedOut()
+                        is AuthSessionEvent.Authenticated -> store.onAuthenticated(authStore.readSession()?.user?.id)
+                        else -> Unit
+                    }
+                }
+            }
+        }
+    }
+
     /** The current API environment's id: the feature-flag evaluation context. */
     private fun updateNetworkKmmRecoveryEnvironment(): String {
         val environment = apiEnvironmentStore.current()
@@ -5111,6 +5137,8 @@ internal class RaftSharedStoreProvider private constructor(
                     }
                 }
             }
+            // Learned dictation terms stay with the signed-in account even before the dictionary store exists.
+            CoroutineScope(SupervisorJob()).purgeVoiceDictationCandidatesOnAuth(sharedPreferenceStore, authStore.authSessionEvents) { authStore.readSession()?.user?.id }
             val serverFeatureFlags =
                 SharedServerFeatureFlags(
                     api = RaftFeatureFlagsNetworkApi(networkClient),

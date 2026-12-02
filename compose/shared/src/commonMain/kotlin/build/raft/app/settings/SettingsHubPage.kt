@@ -167,6 +167,8 @@ internal fun settingsHomeRowKeys(
     hasThemeServer: Boolean,
     imBridges: Boolean = false,
     labs: Boolean = false,
+    /** Voice dictation: the dictionary flag is on or the account has entries ([rememberSettingsVoiceDictationRowVisible]). */
+    voiceDictation: Boolean = false,
     releaseNotes: Boolean = settingsReleaseNotesAvailable(),
     serverPanelPages: Boolean = false,
     guest: Boolean = false,
@@ -179,6 +181,7 @@ internal fun settingsHomeRowKeys(
         SettingsNativeDetailPage.LanguageRegion.key,
         SettingsNativeDetailPage.Appearance.key,
         SettingsNativeDetailPage.Notifications.key,
+        SettingsNativeDetailPage.VoiceDictation.key.takeIf { voiceDictation },
         SettingsDestinationStorage.takeIf { storage },
         SettingsNativeDetailPage.Theme.key.takeIf { hasThemeServer },
         SettingsNativeDetailPage.ServerNotifications.key.takeIf { hasThemeServer },
@@ -223,6 +226,8 @@ internal fun appShellSettingsHomePayload(
     serverPanelPages: Boolean = false,
     /** The viewer's role on the current server: which Workspace rows they may open ([settingsHomeRowKeys]). */
     serverRole: String? = session?.currentServerSummary()?.role,
+    /** Voice dictation row ([settingsHomeRowKeys]); account-level, read here for both lists. */
+    voiceDictationVisible: Boolean = rememberSettingsVoiceDictationRowVisible(session),
 ): RaftSettingsHomePayload {
     val personalSection = stringResource(Res.string.settings_navigation_section_personal)
     val workspaceSection = stringResource(Res.string.settings_navigation_section_workspace)
@@ -259,6 +264,13 @@ internal fun appShellSettingsHomePayload(
                 title = stringResource(Res.string.settings_notifications_title),
                 subtitle = stringResource(Res.string.settings_notifications_subtitle),
                 iconName = RaftLucideIconName.Bell,
+                section = personalSection
+            ),
+            SettingsHomePageLinkPayload(
+                key = SettingsNativeDetailPage.VoiceDictation.key,
+                title = stringResource(Res.string.settings_voice_dictation_title),
+                subtitle = stringResource(Res.string.settings_voice_dictation_subtitle),
+                iconName = RaftLucideIconName.Mic,
                 section = personalSection
             ),
             SettingsHomePageLinkPayload(
@@ -373,6 +385,7 @@ internal fun appShellSettingsHomePayload(
                 hasThemeServer = themeServer != null,
                 imBridges = imBridgesEnabled,
                 labs = labsEnabled,
+                voiceDictation = voiceDictationVisible,
                 serverPanelPages = serverPanelPages,
                 guest = serverRole.equals("guest", ignoreCase = true),
                 billing = settingsHomeBillingVisible(serverRole),
