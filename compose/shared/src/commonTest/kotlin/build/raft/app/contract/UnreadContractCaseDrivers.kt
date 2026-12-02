@@ -94,12 +94,7 @@ internal val AppUnreadKnownGaps: Map<String, String> =
  * #proj-mobile:966d7abd): they run instead of being skipped. A listed case whose copy no longer has
  * an app gap fails, so the entry is dropped once slock drops the gap.
  */
-internal val AppUnreadGapsClosedAhead: Map<String, String> =
-    mapOf(
-        "R10-not-joined-has-new" to "Home channel rows show hasNew as the quiet new dot (homeChannelRowMarks newDot)",
-        "R11-dm-muted-mention" to "a mention no longer makes a muted DM loud (homeConversationBadgeProjection)",
-        "S1-muted-grey-segments" to "the grey count shows both segments (homeChannelRowMarks quietCount/quietThreadCount)",
-    )
+internal val AppUnreadGapsClosedAhead: Map<String, String> = emptyMap()
 
 /** Agreed cases no driver below can run yet, and why. A listed case that becomes drivable fails. */
 internal val AppUnreadCannotDriveYet: Map<String, String> =
