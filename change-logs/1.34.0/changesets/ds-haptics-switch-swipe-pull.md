@@ -2,6 +2,7 @@
 type: improved
 area: ui
 platforms: [android, ios]
+pull_request: 6312
 rollout: full
 ---
 
