@@ -2,6 +2,8 @@ package build.raft.dictation.core
 
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -407,5 +409,167 @@ class DictationRetainedAudio(
             opusPackets.clear()
             keptBytes = 0
         }
+    }
+}
+
+/** `transport` on `slock.composer.voice_dictation_session`. */
+enum class DictationTransport(val wire: String) {
+    Ws("ws"),
+    HttpFallback("http_fallback"),
+}
+
+/** Which attempt produced the fallback result (telemetry `fallback_attempt`). */
+enum class DictationFallbackAttempt(val wire: String) {
+    Auto("auto"),
+    NetworkBack("network_back"),
+    Manual("manual"),
+}
+
+/** How the fallback ended (telemetry `fallback_result`). */
+enum class DictationFallbackResult(val wire: String) {
+    Ok("ok"),
+    Failed("failed"),
+    Expired("expired"),
+    DiscardedUserEdited("discarded_user_edited"),
+}
+
+/** How long the last `clientPolicy.httpFallback` seen in this process is trusted (24 hours). */
+const val DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS: Long = 86_400_000L
+
+/** PCM chunks that may wait for the retention Opus encoder before retention fails closed. */
+const val DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS: Int = 64
+
+/** Released utterances that may wait for their upload or retry at once (a newer one drops the oldest). */
+const val DICTATION_MAX_PENDING_FALLBACKS: Int = 3
+
+/**
+ * Bounded hand-off of PCM chunks from the recorder to the retention Opus encoder. It never grows past
+ * [capacity] chunks: [offer] fails when the encoder falls that far behind (the caller then stops
+ * retaining). Chunks still queued at [cancel] are zeroed.
+ */
+class DictationRetentionPcmQueue(
+    val capacity: Int = DICTATION_FALLBACK_RETENTION_QUEUE_CHUNKS,
+) {
+    private val channel = Channel<ByteArray>(capacity, onUndeliveredElement = { it.fill(0) })
+
+    /** The encoder's side; each received chunk is the receiver's to zero. */
+    val chunks: ReceiveChannel<ByteArray> get() = channel
+
+    /** Takes ownership of [chunk]. Returns `false` (and zeroes it) when the queue is full or closed. */
+    fun offer(chunk: ByteArray): Boolean {
+        val sent = channel.trySend(chunk).isSuccess
+        if (!sent) chunk.fill(0)
+        return sent
+    }
+
+    /** End of input: queued chunks still drain to the encoder. */
+    fun close() {
+        channel.close()
+    }
+
+    /** Drops and zeroes every queued chunk. */
+    fun cancel() {
+        channel.cancel()
+    }
+}
+
+/** Stored gate record for one scope (server). Holds no user data. */
+data class DictationHttpFallbackGateEntry(
+    val httpFallback: Boolean,
+    val opusAllowed: Boolean,
+    val recordedAtMs: Long,
+)
+
+/** Backing storage seam for [DictationHttpFallbackGateCache] (injected by hosts; defaults to in-memory). */
+interface DictationHttpFallbackGateStorage {
+    fun get(scopeKey: String): DictationHttpFallbackGateEntry?
+
+    fun put(scopeKey: String, entry: DictationHttpFallbackGateEntry)
+
+    fun clear()
+}
+
+/** Default bounded in-memory [DictationHttpFallbackGateStorage]. */
+class InMemoryDictationHttpFallbackGateStorage(
+    private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
+) : DictationHttpFallbackGateStorage {
+    private val entries = LinkedHashMap<String, DictationHttpFallbackGateEntry>()
+
+    override fun get(scopeKey: String): DictationHttpFallbackGateEntry? = entries[scopeKey]
+
+    override fun put(scopeKey: String, entry: DictationHttpFallbackGateEntry) {
+        entries.remove(scopeKey)
+        val limit = maxEntries.coerceAtLeast(1)
+        while (entries.size >= limit) {
+            val oldest = entries.keys.firstOrNull() ?: break
+            entries.remove(oldest)
+        }
+        entries[scopeKey] = entry
+    }
+
+    override fun clear() {
+        entries.clear()
+    }
+
+    companion object {
+        const val DEFAULT_MAX_ENTRIES: Int = 32
+    }
+}
+
+/**
+ * Memory of each server's last `clientPolicy.httpFallback` and Opus permission, used to decide whether
+ * a new session retains audio at all and, when this session's permit failed (so it has no policy),
+ * whether it may fall back. A value is trusted for [maxAgeMs] after it was fetched; unknown servers
+ * and older values read `false`. Holds no user data.
+ */
+class DictationHttpFallbackGateCache(
+    private val maxAgeMs: Long = DICTATION_HTTP_FALLBACK_GATE_MAX_AGE_MS,
+    private val storage: DictationHttpFallbackGateStorage = InMemoryDictationHttpFallbackGateStorage(),
+) {
+    private val lock = SynchronizedObject()
+
+    fun record(
+        serverId: String,
+        httpFallback: Boolean,
+        opusAllowed: Boolean,
+        nowMs: Long,
+    ) {
+        synchronized(lock) {
+            storage.put(serverId, DictationHttpFallbackGateEntry(httpFallback, opusAllowed, nowMs))
+        }
+    }
+
+    /** Records a `voice_dictation_http_fallback_disabled` answer. */
+    fun recordDisabled(serverId: String, nowMs: Long) {
+        synchronized(lock) {
+            val previous = storage.get(serverId)
+            storage.put(
+                serverId,
+                DictationHttpFallbackGateEntry(
+                    httpFallback = false,
+                    opusAllowed = previous?.opusAllowed ?: false,
+                    recordedAtMs = nowMs,
+                ),
+            )
+        }
+    }
+
+    /** The server's `httpFallback` when fetched within [maxAgeMs] of [nowMs]; otherwise `false`. */
+    fun lastKnown(serverId: String, nowMs: Long): Boolean =
+        synchronized(lock) { freshLocked(serverId, nowMs)?.httpFallback ?: false }
+
+    /** The server's `opusAllowed` when fetched within [maxAgeMs] of [nowMs]; otherwise `false`. */
+    fun lastKnownOpusAllowed(serverId: String, nowMs: Long): Boolean =
+        synchronized(lock) { freshLocked(serverId, nowMs)?.opusAllowed ?: false }
+
+    private fun freshLocked(serverId: String, nowMs: Long): DictationHttpFallbackGateEntry? =
+        storage.get(serverId)?.takeIf { nowMs >= it.recordedAtMs && nowMs - it.recordedAtMs <= maxAgeMs }
+
+    fun clear() {
+        synchronized(lock) { storage.clear() }
+    }
+
+    companion object {
+        val Process: DictationHttpFallbackGateCache = DictationHttpFallbackGateCache()
     }
 }

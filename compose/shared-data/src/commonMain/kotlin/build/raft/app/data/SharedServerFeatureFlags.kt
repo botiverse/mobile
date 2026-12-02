@@ -416,6 +416,16 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
 @RaftCoreInternalApi const val VOICE_DICTATION_V1_FEATURE_FLAG_KEY: String = "voice_dictation_v1"
 
 /**
+ * Temporary one-release rollback switch for `:dictation-core` (`#wg-live:#54`): per server,
+ * default OFF (uses `:dictation-core`'s [build.raft.dictation.core.DictationEngine]). When
+ * explicitly enabled by the server, [VoiceDictationV2Controller] falls back to the frozen pre-PR2
+ * [LegacyVoiceDictationV2Controller]. Evaluated lazily in its own 1-key store only when voice
+ * dictation is enabled, keeping the 50-key [REGISTERED_SERVER_FEATURE_FLAG_KEYS] primary batch
+ * within [FEATURE_FLAG_EVALUATE_MAX_BATCH_SIZE].
+ */
+@RaftCoreInternalApi const val MOBILE_DICTATION_CORE_LEGACY_FEATURE_FLAG_KEY: String = "mobile_dictation_core_legacy_v0"
+
+/**
  * Live Markdown rendering in the expanded composer (`#wg-mobile-sync:#371`, botiverse/slock #17243
  * `COMPOSER_LIVE_MARKDOWN_FLAG_KEY`): per server, default OFF (unresolved or missing evaluates
  * false; not client-default-on and not persisted in `SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS`). When ON
@@ -813,6 +823,19 @@ class SharedServerFeatureFlags(
                 traceSampleKeys = emptyList(),
             )
         }
+    private val dictationCoreLegacyStore: SharedServerFeatureFlags? =
+        if (traceSampleKeys.isEmpty()) {
+            null
+        } else {
+            SharedServerFeatureFlags(
+                api = api,
+                keys = listOf(MOBILE_DICTATION_CORE_LEGACY_FEATURE_FLAG_KEY),
+                diagnosticsLogger = diagnosticsLogger,
+                diagnosticOverride = diagnosticOverride,
+                clientDefaultOnKeys = emptySet(),
+                traceSampleKeys = emptyList(),
+            )
+        }
     private val stateLock = SynchronizedObject()
     private val nextRequestGenerationByServer = mutableMapOf<String, Long>()
     private val acceptedGenerationByServer = mutableMapOf<String, Long>()
@@ -1040,6 +1063,33 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isVoiceDictationEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, VOICE_DICTATION_V1_FEATURE_FLAG_KEY)
+
+    /**
+     * Evaluates [MOBILE_DICTATION_CORE_LEGACY_FEATURE_FLAG_KEY] lazily in its own 1-key store
+     * without affecting the primary 50-key product batch.
+     */
+    @RaftCoreInternalApi suspend fun prefetchVoiceDictationCoreLegacy(
+        serverId: ServerId,
+        evaluationContext: String? = null,
+        forceRefresh: Boolean = false,
+    ): ServerFeatureFlagSnapshot =
+        dictationCoreLegacyStore?.prefetch(
+            serverId = serverId,
+            evaluationContext = evaluationContext,
+            forceRefresh = forceRefresh,
+        )?.also { snapshot ->
+            if (snapshot.resolved) {
+                snapshotRevisionState.value = featureFlagSnapshotRevision.incrementAndGet()
+            }
+        } ?: ServerFeatureFlagSnapshot.Unresolved
+
+    /**
+     * One-release rollback switch for `:dictation-core`: default OFF (uses [build.raft.dictation.core.DictationEngine]).
+     * Returns `true` only when `mobile_dictation_core_legacy_v0` is explicitly enabled.
+     */
+    @RaftCoreInternalApi fun isVoiceDictationCoreLegacyEnabled(serverId: ServerId?): Boolean =
+        dictationCoreLegacyStore?.isEnabled(serverId, MOBILE_DICTATION_CORE_LEGACY_FEATURE_FLAG_KEY) == true ||
+            isEnabled(serverId, MOBILE_DICTATION_CORE_LEGACY_FEATURE_FLAG_KEY)
 
     /**
      * Expanded composer live Markdown editor gate (`#wg-mobile-sync:#371`, botiverse/slock #17243
