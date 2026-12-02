@@ -299,8 +299,10 @@ fun parseVoiceDictationV2Permit(
             ?.takeIf { it.isNotBlank() && it.length <= VOICE_FEEDBACK_SESSION_ID_MAX_CHARS }
     val traceId = raftValidTraceIdOrNull(dto.traceId)
     val streamUrlSource = sanitizeVoiceStreamUrlSource(dto.streamUrlSource)
-    // The HTTP fallback never switches hosts (its permit is single-use), so an HTTP `fallbackUrl` is ignored.
-    val fallbackUrl = if (httpMode) null else dto.fallbackUrl?.takeIf(::isValidVoiceDictationWssUrl)
+    val fallbackUrl =
+        dto.fallbackUrl?.takeIf {
+            if (httpMode) isValidVoiceDictationHttpUrl(it) else isValidVoiceDictationWssUrl(it)
+        }
     val clientPolicy = resolveVoiceDictationClientPolicy(dto = dto.clientPolicy, hasFallbackUrl = fallbackUrl != null)
 
     return VoiceDictationV2Permit(

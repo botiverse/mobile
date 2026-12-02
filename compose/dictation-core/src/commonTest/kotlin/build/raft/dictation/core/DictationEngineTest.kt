@@ -422,4 +422,398 @@ class DictationEngineTest {
         advanceTimeBy(1L)
         engine.dispose()
     }
+
+    @Test
+    fun d1FallbackSwitchMintsFreshPermitAfter101OpenAndReusesBeforeOpen() = runTest {
+        val primaryUrl = "wss://accel.example.test/v1/stream"
+        val fallbackUrl = "wss://direct.example.test/v1/stream"
+        val policy = resolveDictationClientPolicy(DictationClientPolicyInput(httpFallback = false), hasFallbackUrl = true)
+
+        // Case A: primary completes 101 open, then closes before ready -> mints FreshAfterOpen permit with new token.
+        run {
+            val permitRequests = mutableListOf<DictationPermitPurpose>()
+            val dialedHeaders = mutableListOf<Pair<String, String>>()
+            val sockets = mutableListOf<FakeSocket>()
+            val audio = FakeAudioSource()
+            val engine =
+                DictationEngine(
+                    deps =
+                        DictationDeps(
+                            permitProvider = { req ->
+                                permitRequests += req.purpose
+                                val idx = permitRequests.size
+                                DictationPermitResult.Issued(
+                                    DictationPermit(
+                                        token = "hv2.k1.ws_$idx.sig",
+                                        url = primaryUrl,
+                                        fallbackUrl = fallbackUrl,
+                                        expiresAtMs = 1_000_000L,
+                                        maxDurationSeconds = 600,
+                                        sessionId = "ws_session_00000000000$idx",
+                                        policy = policy,
+                                    ),
+                                )
+                            },
+                            streamTransport = { url, headers ->
+                                dialedHeaders += url to (headers["Authorization"] ?: "<missing>")
+                                FakeSocket().also { sockets += it }
+                            },
+                            audioSourceProvider = { audio },
+                            clock = { testScheduler.currentTime },
+                            encoderDispatcher = null,
+                        ),
+                    config = DictationConfig(enableHttpFallback = false, enableCodecProbe = false, minRecordingMs = 0L, stopPostRollMs = 0L),
+                    scope = backgroundScope,
+                )
+            engine.start(DictationStartRequest(scopeKey = "srv-1"), DictationTranscriptSink { DictationApplyResult.Applied })
+            runCurrent()
+            sockets[0].closeFromServer(code = 1006, unexpected = true)
+            runCurrent()
+
+            assertEquals(listOf(DictationPermitPurpose.Initial, DictationPermitPurpose.FreshAfterOpen), permitRequests)
+            assertEquals(
+                listOf(
+                    primaryUrl to "Bearer hv2.k1.ws_1.sig",
+                    fallbackUrl to "Bearer hv2.k1.ws_2.sig",
+                ),
+                dialedHeaders,
+            )
+            sockets[1].pushText("""{"deck":"ready"}""")
+            sockets[1].pushText("""{"deck":"done"}""")
+            runCurrent()
+            assertEquals(DictationPhase.Idle, engine.state.value.phase)
+            engine.dispose()
+        }
+
+        // Case B: primary fails BEFORE 101 open -> reuses the unspent initial permit on fallbackUrl.
+        run {
+            val permitRequests = mutableListOf<DictationPermitPurpose>()
+            val dialedHeaders = mutableListOf<Pair<String, String>>()
+            val sockets = mutableListOf<FakeSocket>()
+            val audio = FakeAudioSource()
+            val engine =
+                DictationEngine(
+                    deps =
+                        DictationDeps(
+                            permitProvider = { req ->
+                                permitRequests += req.purpose
+                                DictationPermitResult.Issued(
+                                    DictationPermit(
+                                        token = "hv2.k1.ws_unspent.sig",
+                                        url = primaryUrl,
+                                        fallbackUrl = fallbackUrl,
+                                        expiresAtMs = 1_000_000L,
+                                        maxDurationSeconds = 600,
+                                        policy = policy,
+                                    ),
+                                )
+                            },
+                            streamTransport = { url, headers ->
+                                dialedHeaders += url to (headers["Authorization"] ?: "<missing>")
+                                if (dialedHeaders.size == 1) throw RuntimeException("tcp connect refused")
+                                FakeSocket().also { sockets += it }
+                            },
+                            audioSourceProvider = { audio },
+                            clock = { testScheduler.currentTime },
+                            encoderDispatcher = null,
+                        ),
+                    config = DictationConfig(enableHttpFallback = false, enableCodecProbe = false, minRecordingMs = 0L, stopPostRollMs = 0L),
+                    scope = backgroundScope,
+                )
+            engine.start(DictationStartRequest(scopeKey = "srv-1"), DictationTranscriptSink { DictationApplyResult.Applied })
+            runCurrent()
+
+            assertEquals(listOf(DictationPermitPurpose.Initial), permitRequests)
+            assertEquals(
+                listOf(
+                    primaryUrl to "Bearer hv2.k1.ws_unspent.sig",
+                    fallbackUrl to "Bearer hv2.k1.ws_unspent.sig",
+                ),
+                dialedHeaders,
+            )
+            sockets.single().pushText("""{"deck":"ready"}""")
+            sockets.single().pushText("""{"deck":"done"}""")
+            runCurrent()
+            engine.dispose()
+        }
+    }
+
+    @Test
+    fun d2AndD3PreReady4003MintsFreshPermitAndRedialsPcm16WhilePostReady4003DoesNotMarkOriginRefused() = runTest {
+        val streamUrl = "wss://opus.example.test/v1/stream"
+        val origin = dictationStreamOrigin(streamUrl)!!
+        val opusEncoder =
+            object : DictationOpusEncoder {
+                override val wireSampleRateHz: Int = 16_000
+                override fun encode(pcm16LeMono: ByteArray): List<ByteArray> = listOf(byteArrayOf(0x78, 0x01, 0x02))
+                override fun flush(): List<ByteArray> = emptyList()
+                override fun release() = Unit
+            }
+        val opusPolicy =
+            resolveDictationClientPolicy(DictationClientPolicyInput(audioCodecs = listOf("opus", "pcm16"), httpFallback = false))
+
+        // Pre-ready 4003 -> CodecFallback fresh permit, PCM16 redial, origin cached as Refused.
+        run {
+            val opusCache = DictationOpusCapabilityCache(nowMillis = { testScheduler.currentTime })
+            opusCache.recordHealth(origin, setOf("pcm16", "opus"))
+            val permitPurposes = mutableListOf<DictationPermitPurpose>()
+            val authHeaders = mutableListOf<String>()
+            val sockets = mutableListOf<FakeSocket>()
+            val audio = FakeAudioSource()
+            val engine =
+                DictationEngine(
+                    deps =
+                        DictationDeps(
+                            permitProvider = { req ->
+                                permitPurposes += req.purpose
+                                DictationPermitResult.Issued(
+                                    DictationPermit(
+                                        token = "hv2.k1.opus_${permitPurposes.size}.sig",
+                                        url = streamUrl,
+                                        expiresAtMs = 1_000_000L,
+                                        maxDurationSeconds = 600,
+                                        policy = opusPolicy,
+                                    ),
+                                )
+                            },
+                            streamTransport = { _, headers ->
+                                authHeaders += headers["Authorization"] ?: "<missing>"
+                                FakeSocket().also { sockets += it }
+                            },
+                            audioSourceProvider = { audio },
+                            opusEncoderFactoryProvider = { DictationOpusEncoderFactory { opusEncoder } },
+                            opusCapabilityCache = opusCache,
+                            clock = { testScheduler.currentTime },
+                            encoderDispatcher = null,
+                        ),
+                    config = DictationConfig(enableHttpFallback = false, enableCodecProbe = false, minRecordingMs = 0L, stopPostRollMs = 0L),
+                    scope = backgroundScope,
+                )
+            engine.start(DictationStartRequest(scopeKey = "srv-1"), DictationTranscriptSink { DictationApplyResult.Applied })
+            runCurrent()
+            assertTrue(sockets[0].sentTexts.single().contains("\"codec\":\"opus\""))
+            sockets[0].closeFromServer(code = 4003, unexpected = true)
+            runCurrent()
+
+            assertEquals(listOf(DictationPermitPurpose.Initial, DictationPermitPurpose.CodecFallback), permitPurposes)
+            assertEquals(listOf("Bearer hv2.k1.opus_1.sig", "Bearer hv2.k1.opus_2.sig"), authHeaders)
+            assertEquals(2, sockets.size)
+            assertFalse(sockets[1].sentTexts.single().contains("\"codec\""))
+            assertEquals(DictationOpusHostStatus.Refused, opusCache.status(origin))
+            sockets[1].pushText("""{"deck":"ready"}""")
+            sockets[1].pushText("""{"deck":"done"}""")
+            runCurrent()
+            engine.dispose()
+        }
+
+        // Post-ready 4003 -> does NOT redial PCM16 and does NOT mark origin Refused.
+        run {
+            val opusCache = DictationOpusCapabilityCache(nowMillis = { testScheduler.currentTime })
+            opusCache.recordHealth(origin, setOf("pcm16", "opus"))
+            val sockets = mutableListOf<FakeSocket>()
+            val audio = FakeAudioSource()
+            val engine =
+                DictationEngine(
+                    deps =
+                        DictationDeps(
+                            permitProvider = {
+                                DictationPermitResult.Issued(
+                                    DictationPermit(
+                                        token = "hv2.k1.opus_post.sig",
+                                        url = streamUrl,
+                                        expiresAtMs = 1_000_000L,
+                                        maxDurationSeconds = 600,
+                                        policy = opusPolicy,
+                                    ),
+                                )
+                            },
+                            streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
+                            audioSourceProvider = { audio },
+                            opusEncoderFactoryProvider = { DictationOpusEncoderFactory { opusEncoder } },
+                            opusCapabilityCache = opusCache,
+                            clock = { testScheduler.currentTime },
+                            encoderDispatcher = null,
+                        ),
+                    config = DictationConfig(enableHttpFallback = false, enableCodecProbe = false, minRecordingMs = 0L, stopPostRollMs = 0L),
+                    scope = backgroundScope,
+                )
+            engine.start(DictationStartRequest(scopeKey = "srv-1"), DictationTranscriptSink { DictationApplyResult.Applied })
+            runCurrent()
+            sockets.single().pushText("""{"deck":"ready"}""")
+            runCurrent()
+            sockets.single().closeFromServer(code = 4003, unexpected = true)
+            runCurrent()
+
+            assertEquals(1, sockets.size)
+            assertEquals(DictationOpusHostStatus.Supported, opusCache.status(origin))
+            assertEquals(DictationErrorCode.ConnectionLost, engine.state.value.error?.code)
+            engine.dispose()
+        }
+    }
+
+    @Test
+    fun d6PostReadyRecoverableErrorFramesKeepRecordingAndHandOffToHttpFallback() = runTest {
+        for (rawErrorFrame in listOf(
+            """{"deck":"error","code":"unavailable"}""",
+            """{"deck":"error","code":"upstream_failed"}""",
+            """{"deck":"error","code":"unknown_transient"}""",
+            """{"deck":"error"}""",
+        )) {
+            val sockets = mutableListOf<FakeSocket>()
+            val audio = FakeAudioSource()
+            val transcripts = mutableListOf<DictationTranscript>()
+            val gate = DictationHttpFallbackGateCache().apply { record("srv-1", httpFallback = true, opusAllowed = false, nowMs = 0L) }
+            var httpUploads = 0
+            val httpTransport =
+                object : DictationHttpTransport {
+                    override suspend fun post(url: String, headers: List<Pair<String, String>>, body: ByteArray, timeoutMs: Long): DictationHttpResponse {
+                        httpUploads += 1
+                        return DictationHttpResponse(200, bodyText = """{"text":"saved recording","duration_ms":200,"refined":true,"session_id":"http_sess_1234567890"}""")
+                    }
+                    override suspend fun get(url: String, timeoutMs: Long): DictationHttpResponse? = null
+                }
+            val engine =
+                DictationEngine(
+                    deps =
+                        DictationDeps(
+                            permitProvider = { req ->
+                                if (req.mode == DictationPermitMode.Http) {
+                                    DictationPermitResult.Issued(
+                                        DictationPermit(
+                                            token = "hv2.k1.http.sig",
+                                            url = "https://live.example.test/v1/dictate",
+                                            expiresAtMs = 1_000_000L,
+                                            maxDurationSeconds = 600,
+                                        ),
+                                    )
+                                } else {
+                                    DictationPermitResult.Issued(wsPermit(httpFallback = true))
+                                }
+                            },
+                            streamTransport = { _, _ -> FakeSocket().also { sockets += it } },
+                            audioSourceProvider = { audio },
+                            httpTransport = httpTransport,
+                            httpFallbackGateCache = gate,
+                            clock = { testScheduler.currentTime },
+                            encoderDispatcher = null,
+                        ),
+                    config = DictationConfig(stopPostRollMs = 0L, minRecordingMs = 0L, deadMicSilenceMs = 0L, enableCodecProbe = false),
+                    scope = backgroundScope,
+                )
+
+            engine.start(
+                DictationStartRequest(scopeKey = "srv-1"),
+                DictationTranscriptSink {
+                    transcripts += it
+                    DictationApplyResult.Applied
+                },
+            )
+            runCurrent()
+            sockets.single().pushText("""{"deck":"ready"}""")
+            runCurrent()
+            audio.emit(ByteArray(3_200) { 7 })
+            sockets.single().pushText(rawErrorFrame)
+            runCurrent()
+            // Still recording locally after post-ready recoverable error frame (never dropped!).
+            assertEquals(DictationPhase.Listening, engine.state.value.phase, rawErrorFrame)
+            audio.emit(ByteArray(3_200) { 8 })
+            engine.stop(DictationStopReason.Button)
+            runCurrent()
+
+            assertEquals(1, httpUploads, rawErrorFrame)
+            assertEquals("saved recording", transcripts.single().text, rawErrorFrame)
+            assertEquals(DictationTranscriptSource.HttpFallback, transcripts.single().source, rawErrorFrame)
+            engine.dispose()
+        }
+    }
+
+    @Test
+    fun d11FallbackUrl401PermitUsedRetainsAudioAndManualRetryMintsFreshPermit() = runTest {
+        val primaryHttpUrl = "https://accel.example.test/v1/dictate"
+        val fallbackHttpUrl = "https://direct.example.test/v1/dictate"
+        val fetched = mutableListOf<Pair<String, String>>()
+        val httpPermits = mutableListOf<DictationPermitPurpose>()
+        val transcripts = mutableListOf<String>()
+        val audio = FakeAudioSource()
+        val gate = DictationHttpFallbackGateCache().apply { record("srv-1", httpFallback = true, opusAllowed = false, nowMs = 0L) }
+        val httpTransport =
+            object : DictationHttpTransport {
+                override suspend fun post(url: String, headers: List<Pair<String, String>>, body: ByteArray, timeoutMs: Long): DictationHttpResponse {
+                    val auth = headers.firstOrNull { it.first == "Authorization" }?.second ?: "<missing>"
+                    fetched += url to auth
+                    return when (fetched.size) {
+                        1 -> throw RuntimeException("primary network drop after request reached origin")
+                        2 -> DictationHttpResponse(401, bodyText = """{"error":{"code":"E_PERMIT","message":"this permit has already been used"}}""")
+                        else -> DictationHttpResponse(200, bodyText = """{"text":"recovered on manual retry","duration_ms":300,"refined":true,"session_id":"http_sess_retry_1234"}""")
+                    }
+                }
+                override suspend fun get(url: String, timeoutMs: Long): DictationHttpResponse? = null
+            }
+        val engine =
+            DictationEngine(
+                deps =
+                    DictationDeps(
+                        permitProvider = { req ->
+                            if (req.mode == DictationPermitMode.Ws) {
+                                DictationPermitResult.Refused(
+                                    error = DictationError(DictationErrorCode.Failed, isNetworkFailure = true, fromPermit = true),
+                                    networkFailure = true,
+                                )
+                            } else {
+                                httpPermits += req.purpose
+                                DictationPermitResult.Issued(
+                                    DictationPermit(
+                                        token = "hv2.k1.http_${httpPermits.size}.sig",
+                                        url = primaryHttpUrl,
+                                        fallbackUrl = fallbackHttpUrl,
+                                        expiresAtMs = 1_000_000L,
+                                        maxDurationSeconds = 600,
+                                    ),
+                                )
+                            }
+                        },
+                        streamTransport = { _, _ -> throw RuntimeException("ws unused") },
+                        audioSourceProvider = { audio },
+                        httpTransport = httpTransport,
+                        httpFallbackGateCache = gate,
+                        clock = { testScheduler.currentTime },
+                        encoderDispatcher = null,
+                    ),
+                config = DictationConfig(stopPostRollMs = 0L, minRecordingMs = 0L, deadMicSilenceMs = 0L, enableCodecProbe = false),
+                scope = backgroundScope,
+            )
+
+        engine.start(
+            DictationStartRequest(scopeKey = "srv-1"),
+            DictationTranscriptSink {
+                transcripts += it.text
+                DictationApplyResult.Applied
+            },
+        )
+        runCurrent()
+        audio.emit(ByteArray(3_200) { 6 })
+        engine.stop(DictationStopReason.Button)
+        runCurrent()
+
+        // Primary dropped -> retried once on fallbackUrl -> 401 E_PERMIT retained audio for manual retry.
+        assertEquals(
+            listOf(
+                primaryHttpUrl to "Bearer hv2.k1.http_1.sig",
+                fallbackHttpUrl to "Bearer hv2.k1.http_1.sig",
+            ),
+            fetched,
+        )
+        assertNotNull(engine.state.value.fallbackRetry, "401 E_PERMIT must keep audio for manual retry")
+        assertTrue(transcripts.isEmpty())
+
+        // Manual retry mints a fresh HTTP permit and delivers the retained recording.
+        engine.retryFallback()
+        runCurrent()
+
+        assertEquals(listOf(DictationPermitPurpose.HttpFallback, DictationPermitPurpose.ManualRetry), httpPermits)
+        assertEquals(primaryHttpUrl to "Bearer hv2.k1.http_2.sig", fetched[2])
+        assertEquals(listOf("recovered on manual retry"), transcripts)
+        assertNull(engine.state.value.fallbackRetry)
+        engine.dispose()
+    }
 }

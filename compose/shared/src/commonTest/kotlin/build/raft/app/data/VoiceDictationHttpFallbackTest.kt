@@ -245,6 +245,7 @@ class VoiceDictationHttpFallbackTest {
         for ((url, fallbackUrl) in httpShapes) {
             val permit = assertNotNull(parseVoiceDictationV2Permit(permitJson(url, fallbackUrl), mode = VoiceDictationPermitModeDto.Http), url)
             assertEquals(url, permit.url)
+            assertEquals(fallbackUrl, permit.fallbackUrl)
         }
         // The WebSocket session id of a real permit is what an upload sends as X-Holt-Supersedes-Session.
         assertEquals(
@@ -261,16 +262,24 @@ class VoiceDictationHttpFallbackTest {
         assertEquals("2", obj["v"]?.jsonPrimitive?.content)
         assertNull(Json.parseToJsonElement(buildVoiceDictationV2PermitRequestBody()).jsonObject["mode"])
 
-        fun permitJson(url: String) =
+        fun permitJson(url: String, fallbackUrl: String = "https://direct.example/v1/dictate") =
             """
             {"permit":"hv2.k1.p.s","url":"$url","expiresAt":"2026-11-26T20:01:00.000Z","maxDurationSeconds":180,
              "quota":{"usedSeconds":1,"limitSeconds":7200,"remainingSeconds":7199,"resetsAt":"2026-11-27T00:00:00.000Z"},
-             "fallbackUrl":"https://direct.example/v1/dictate","clientPolicy":{"httpFallback":true}}
+             "fallbackUrl":"$fallbackUrl","clientPolicy":{"httpFallback":true}}
             """.trimIndent()
         val http = assertNotNull(parseVoiceDictationV2Permit(permitJson("https://live.example/v1/dictate"), mode = VoiceDictationPermitModeDto.Http))
         assertEquals("https://live.example/v1/dictate", http.url)
-        assertNull(http.fallbackUrl)
+        assertEquals("https://direct.example/v1/dictate", http.fallbackUrl)
         assertTrue(http.clientPolicy.httpFallback)
+        val httpBadFallback =
+            assertNotNull(
+                parseVoiceDictationV2Permit(
+                    permitJson("https://live.example/v1/dictate", fallbackUrl = "https://direct.example/v1/stream"),
+                    mode = VoiceDictationPermitModeDto.Http,
+                ),
+            )
+        assertNull(httpBadFallback.fallbackUrl)
         assertNull(parseVoiceDictationV2Permit(permitJson("wss://live.example/v1/stream"), mode = VoiceDictationPermitModeDto.Http))
         assertNull(parseVoiceDictationV2Permit(permitJson("https://live.example/v1/dictate")))
         assertFalse(isValidVoiceDictationHttpUrl("https://user:pw@live.example/v1/dictate"))

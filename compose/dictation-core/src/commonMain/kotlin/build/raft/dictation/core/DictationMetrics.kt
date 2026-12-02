@@ -86,7 +86,7 @@ data class DictationError(
                     DictationV2ErrorCode.Unavailable -> DictationErrorCode.Unavailable
                     DictationV2ErrorCode.InvalidPermit,
                     DictationV2ErrorCode.ProtocolError,
-                    -> DictationErrorCode.ConnectionLost
+                    -> DictationErrorCode.Failed
                     is DictationV2ErrorCode.Unknown -> {
                         val lower = code.raw.lowercase()
                         when {
@@ -106,6 +106,15 @@ data class DictationError(
         }
     }
 }
+
+/**
+ * Whether a WebSocket error code is recoverable via pre-ready `fallbackUrl` switch or whole-utterance
+ * HTTP fallback (`ws-v2-protocol.vectors.json` `constants.recoverableWsErrorsForHttpFallback`).
+ */
+internal fun isRecoverableWsError(code: DictationErrorCode): Boolean =
+    code == DictationErrorCode.ConnectionLost ||
+        code == DictationErrorCode.Unavailable ||
+        code == DictationErrorCode.Timeout
 
 /** Maps a [DictationError] to the closed 15-value [DictationSessionErrorCode] telemetry set. */
 fun dictationSessionErrorCode(error: DictationError): DictationSessionErrorCode =

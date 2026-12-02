@@ -43,19 +43,9 @@ internal val KNOWN_DIFFS: Map<String, String> =
     mapOf(
         // ws-v2-protocol
         "ready-with-valid-meta-normalizes-trace-id" to "D22", // ready's session_id / trace_id are dropped
-        "before-ready-close-after-open-mints-fresh-v2-permit" to "D1", // the switch reuses the consumed permit
-        "v2-invalid-permit" to "D6", // maps to connection_lost instead of failed
-        "v2-protocol-error" to "D6", // maps to connection_lost instead of failed
-        "v2-unavailable" to "D6", // post-ready unavailable is terminal, no HTTP fallback
-        "upstream-failed" to "D6", // unknown wire code: no pre-ready switch, no HTTP fallback
-        "unknown-code-maps-to-connection-lost" to "D6", // terminal, no pre-ready switch, no HTTP fallback
-        "null-code-maps-to-connection-lost" to "D6", // missing code ignored by parser
-        "pre-ready-4003-with-opus-falls-back-to-pcm16" to "D3", // close code 4003 not handled for Opus fallback
-        "pre-ready-protocol-error-frame-with-opus-falls-back-to-pcm16" to "D2", // PCM16 redial reuses spent permit
-        "post-ready-protocol-error-fails-closed" to "D4", // marks origin unsupported even after ready (and D6 error code)
+        "post-ready-protocol-error-fails-closed" to "D4", // marks origin unsupported even after ready
         // policy-and-urls
         "three-letter-iso639" to "D7", // the Raft 9-language allowlist drops `yue`
-        "v2-http-permit-valid" to "D11", // HTTP mode drops fallbackUrl
         // opus-frames
         "empty-packet-list" to "D19", // pack([]) has nothing to pack instead of an empty body
         "ogg-container-header-rejected" to "D19",
@@ -74,8 +64,6 @@ internal val KNOWN_DIFFS: Map<String, String> =
         "dictation-rate-limited-with-retry-after-header" to "D15",
         "status-504-without-code-maps-to-timeout" to "D15",
         "status-500-maps-to-failed" to "D15",
-        "primary-network-failure-retries-once-on-distinct-valid-fallback" to "D11", // no fallbackUrl retry on /v1/dictate
-        "primary-network-drop-fallback-401-permit-used-retains-audio" to "D11", // no fallbackUrl retry on /v1/dictate
         // retention-buffer
         "ttl-strict-180s-boundary-and-non-extendable" to "D18", // DictationRetainedAudio has no clock expiry callback / wipe on expiry
         "ttl-zero-expires-immediately" to "D18",

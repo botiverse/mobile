@@ -53,7 +53,10 @@ class DictationEngine(
         /** The host refused `codec:"opus"` before `ready`: redial the same URL once with PCM16. */
         data object RetryWithPcm : DialAttemptOutcome
 
-        data class TransportFailure(val error: DictationError) : DialAttemptOutcome
+        data class TransportFailure(
+            val error: DictationError,
+            val wsOpened: Boolean = false,
+        ) : DialAttemptOutcome
 
         data class TerminalError(val error: DictationError) : DialAttemptOutcome
     }
@@ -719,7 +722,8 @@ class DictationEngine(
                             .coerceAtMost(connectTimeoutMs)
                             .coerceAtLeast(1L)
 
-                    var attemptUrl = permit.url
+                    var currentPermit = permit
+                    var attemptUrl = currentPermit.url
                     var isFallbackAttempt = false
                     while (true) {
                         val attemptId =
@@ -748,14 +752,34 @@ class DictationEngine(
                                 session = session,
                                 attemptId = attemptId,
                                 attemptUrl = attemptUrl,
-                                permit = permit,
+                                permit = currentPermit,
                                 sampleRateHz = sampleRateHz,
                                 dialTimeoutMs = dialTimeoutMs,
                                 canSwitchOnPreReadyFailure = hasFallbackUrl && !isFallbackAttempt,
                             )
                         when (outcome) {
                             DialAttemptOutcome.Completed -> return@launch
-                            DialAttemptOutcome.RetryWithPcm -> continue
+                            DialAttemptOutcome.RetryWithPcm -> {
+                                // D2: the previous WS permit was consumed during the 101 upgrade before Opus
+                                // was refused; mint a fresh single-use permit before redialing in PCM16.
+                                val freshPermit =
+                                    mintFreshWsPermitOrTerminate(
+                                        session = session,
+                                        purpose = DictationPermitPurpose.CodecFallback,
+                                    ) ?: return@launch
+                                currentPermit = freshPermit
+                                attemptUrl =
+                                    if (isFallbackAttempt) {
+                                        freshPermit.fallbackUrl?.takeIf {
+                                            isValidDictationStreamUrl(it, allowInsecureLocalhost = config.allowInsecureLocalhost)
+                                        } ?: attemptUrl
+                                    } else {
+                                        freshPermit.url.takeIf {
+                                            isValidDictationStreamUrl(it, allowInsecureLocalhost = config.allowInsecureLocalhost)
+                                        } ?: attemptUrl
+                                    }
+                                continue
+                            }
                             is DialAttemptOutcome.TerminalError -> {
                                 failSession(
                                     session,
@@ -780,7 +804,22 @@ class DictationEngine(
                                     decision.action == DictationFallbackSwitchAction.SwitchToFallback &&
                                     validFallbackUrl != null
                                 ) {
-                                    attemptUrl = validFallbackUrl
+                                    if (outcome.wsOpened) {
+                                        // D1: primary completed HTTP 101 upgrade, consuming the single-use permit;
+                                        // mint a fresh v2 permit before dialing fallbackUrl.
+                                        val freshPermit =
+                                            mintFreshWsPermitOrTerminate(
+                                                session = session,
+                                                purpose = DictationPermitPurpose.FreshAfterOpen,
+                                            ) ?: return@launch
+                                        currentPermit = freshPermit
+                                        attemptUrl =
+                                            freshPermit.fallbackUrl?.takeIf {
+                                                isValidDictationStreamUrl(it, allowInsecureLocalhost = config.allowInsecureLocalhost)
+                                            } ?: validFallbackUrl
+                                    } else {
+                                        attemptUrl = validFallbackUrl
+                                    }
                                     isFallbackAttempt = true
                                     continue
                                 }
@@ -1607,25 +1646,60 @@ class DictationEngine(
                 "Authorization" to "Bearer ${permit.token}",
                 "Content-Type" to request.contentType,
             ) + request.headers
+        var usedFallbackUrl = false
         val response =
             try {
-                transport.post(
-                    url = permit.url,
-                    headers = headers,
-                    body = request.body,
-                    timeoutMs = config.httpUploadTimeoutMs,
-                )
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Throwable) {
-                return FallbackAttemptOutcome.Retryable(uploadedBytes = bytes, networkFailure = true)
+                try {
+                    transport.post(
+                        url = permit.url,
+                        headers = headers,
+                        body = request.body,
+                        timeoutMs = config.httpUploadTimeoutMs,
+                    )
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Throwable) {
+                    // D11: network failure before HTTP response headers means the permit jti was likely not
+                    // spent yet; retry once on a distinct valid fallbackUrl. If the server did spend it and
+                    // fallbackUrl replies 401 E_PERMIT, Rejected(401) maps to Retryable so audio stays for
+                    // manual retry with a fresh permit.
+                    val fallbackUrl =
+                        permit.fallbackUrl?.takeIf { candidate ->
+                            candidate != permit.url &&
+                                isValidDictationHttpUrl(candidate, allowInsecureLocalhost = config.allowInsecureLocalhost)
+                        }
+                    if (fallbackUrl == null) {
+                        return FallbackAttemptOutcome.Retryable(uploadedBytes = bytes, networkFailure = true)
+                    }
+                    if (ctx.retained.isExpired(nowMillis())) {
+                        return FallbackAttemptOutcome.Expired
+                    }
+                    usedFallbackUrl = true
+                    try {
+                        transport.post(
+                            url = fallbackUrl,
+                            headers = headers,
+                            body = request.body,
+                            timeoutMs = config.httpUploadTimeoutMs,
+                        )
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (_: Throwable) {
+                        return FallbackAttemptOutcome.Retryable(uploadedBytes = bytes, networkFailure = true)
+                    }
+                }
             } finally {
                 request.wipe()
             }
         runCatching {
             deps.logger.log(
                 "voice_dictation_http_fallback_upload",
-                linkedMapOf("reason" to reason.wire, "status" to response.status, "bytes" to bytes),
+                linkedMapOf(
+                    "reason" to reason.wire,
+                    "status" to response.status,
+                    "bytes" to bytes,
+                    "usedFallback" to usedFallbackUrl,
+                ),
             )
         }
         return when (val classified = classifyDictationHttpUpload(DictationHttpUploadResponse(response.status, response.bodyText))) {
@@ -2067,6 +2141,7 @@ class DictationEngine(
     ): DialAttemptOutcome =
         coroutineScope {
             var timedOut = false
+            var wsOpened = false
             var attemptOutcome: DialAttemptOutcome? = null
             var attemptSocket: DictationStreamSocket? = null
             var attemptSenderJob: Job? = null
@@ -2125,6 +2200,7 @@ class DictationEngine(
                                     ),
                                 )
                             }
+                        wsOpened = true
                         val wsConnectedAt = nowMillis()
                         synchronized(stateLock) {
                             session.wsConnectedAtMs = wsConnectedAt
@@ -2174,6 +2250,7 @@ class DictationEngine(
                                             reason = cancellation.message,
                                             isNetworkFailure = true,
                                         ),
+                                        wsOpened = wsOpened,
                                     ),
                                 )
                             } catch (error: Throwable) {
@@ -2184,6 +2261,7 @@ class DictationEngine(
                                             reason = error.message,
                                             isNetworkFailure = true,
                                         ),
+                                        wsOpened = wsOpened,
                                     ),
                                 )
                             }
@@ -2195,6 +2273,7 @@ class DictationEngine(
                                         reason = "Failed to send start frame",
                                         isNetworkFailure = true,
                                     ),
+                                    wsOpened = wsOpened,
                                 ),
                             )
                         }
@@ -2289,6 +2368,7 @@ class DictationEngine(
                                                             reason = "Timed out waiting for voice dictation ready",
                                                             isNetworkFailure = true,
                                                         ),
+                                                        wsOpened = wsOpened,
                                                     ),
                                                 )
                                             }
@@ -2307,8 +2387,8 @@ class DictationEngine(
                                                 attemptCodec == DictationAudioCodec.Opus &&
                                                 frame.code == DictationV2ErrorCode.ProtocolError
                                             ) {
-                                                // Preserves current mobile behavior (D2, D4): records refused even after ready,
-                                                // and before ready redials PCM16 reusing the same permit.
+                                                // D4 (marking origin refused after ready) is deferred to a separate PR;
+                                                // before ready, redial PCM16 with a fresh permit (D2).
                                                 attemptOrigin?.let(deps.opusCapabilityCache::recordRefused)
                                                 if (!wasReady) {
                                                     synchronized(stateLock) {
@@ -2323,8 +2403,12 @@ class DictationEngine(
                                                     settle(DialAttemptOutcome.RetryWithPcm)
                                                 }
                                             }
-                                            if (!wasReady && frame.code == DictationV2ErrorCode.Unavailable) {
-                                                settle(DialAttemptOutcome.TransportFailure(err))
+                                            // D6: recoverable upstream errors (unavailable, upstream_failed,
+                                            // unknown/null code) can switch to fallbackUrl pre-ready and hand off
+                                            // to HTTP fallback post-ready (recording or draining) instead of
+                                            // dropping the recording.
+                                            if (isRecoverableWsError(err.code)) {
+                                                settle(DialAttemptOutcome.TransportFailure(err, wsOpened = wsOpened))
                                             }
                                             settle(DialAttemptOutcome.TerminalError(err))
                                         }
@@ -2332,12 +2416,23 @@ class DictationEngine(
                                 }
                                 is DictationSocketEvent.Closed -> {
                                     var droppedWhileDraining = false
+                                    var shouldFallbackOpusToPcm = false
                                     val shouldFail =
                                         synchronized(stateLock) {
                                             if (session.aborted || !isLiveLocked(session) || session.activeAttemptId != attemptId) {
                                                 return@collect
                                             }
                                             val unexpected = event.unexpected ?: !(session.connectionClosed || sawTerminalFrame)
+                                            if (
+                                                unexpected &&
+                                                !session.transportReady &&
+                                                event.code == DICTATION_WS_CLOSE_PROTOCOL_ERROR &&
+                                                attemptCodec == DictationAudioCodec.Opus &&
+                                                !session.codecLockedPcm
+                                            ) {
+                                                session.codecLockedPcm = true
+                                                shouldFallbackOpusToPcm = true
+                                            }
                                             droppedWhileDraining =
                                                 backgroundSession === session && unexpected && session.transportReady
                                             when {
@@ -2346,6 +2441,18 @@ class DictationEngine(
                                                 else -> false
                                             }
                                         }
+                                    if (shouldFallbackOpusToPcm) {
+                                        // D3 + D2: pre-ready WS close 4003 after sending codec="opus" caches origin
+                                        // Opus-unsupported and redials in PCM16 with a fresh WS permit.
+                                        attemptOrigin?.let(deps.opusCapabilityCache::recordRefused)
+                                        runCatching {
+                                            deps.logger.log(
+                                                "voice_dictation_codec_fallback",
+                                                linkedMapOf("reason" to DictationCodecFallbackReason.StartRefused.wire),
+                                            )
+                                        }
+                                        settle(DialAttemptOutcome.RetryWithPcm)
+                                    }
                                     if (droppedWhileDraining && enterHttpFallback(session, DictationFallbackReason.MidStreamDrop)) {
                                         settle(DialAttemptOutcome.Completed)
                                     }
@@ -2357,6 +2464,7 @@ class DictationEngine(
                                                     reason = event.causeMessage,
                                                     isNetworkFailure = true,
                                                 ),
+                                                wsOpened = wsOpened,
                                             ),
                                         )
                                     }
@@ -2428,6 +2536,7 @@ class DictationEngine(
                                     reason = "Timed out waiting for voice dictation ready",
                                     isNetworkFailure = true,
                                 ),
+                                wsOpened = wsOpened,
                             )
                         stillLiveAttempt ->
                             DialAttemptOutcome.TransportFailure(
@@ -2436,6 +2545,7 @@ class DictationEngine(
                                     reason = "Voice dictation stream ended unexpectedly",
                                     isNetworkFailure = true,
                                 ),
+                                wsOpened = wsOpened,
                             )
                         else -> DialAttemptOutcome.Completed
                     }
@@ -3070,7 +3180,59 @@ class DictationEngine(
         return lastRecorderCleanup
     }
 
-    private suspend fun requestPermitSafely(session: Session): DictationPermitResult {
+    private suspend fun mintFreshWsPermitOrTerminate(
+        session: Session,
+        purpose: DictationPermitPurpose,
+    ): DictationPermit? {
+        val result = requestPermitSafely(session, purpose = purpose)
+        if (!isLive(session)) return null
+        val freshPermit =
+            when (result) {
+                is DictationPermitResult.Issued -> result.permit
+                is DictationPermitResult.Refused -> {
+                    if (enterHttpFallbackAfterPermitFailure(session, result)) return null
+                    failSession(
+                        session,
+                        error =
+                            result.error.copy(
+                                fromPermit = true,
+                                isNetworkFailure = result.networkFailure,
+                                opaqueCause = result.opaqueRefusal ?: result.error.opaqueCause,
+                            ),
+                    )
+                    return null
+                }
+            }
+        var isCurrentDisplaySession = false
+        val updated =
+            synchronized(stateLock) {
+                if (session.aborted || !isLiveLocked(session)) {
+                    false
+                } else {
+                    session.sessionId = freshPermit.sessionId
+                    session.traceId = freshPermit.traceId
+                    session.streamUrlSource = freshPermit.streamUrlSource
+                    session.metrics.streamUrlSource = freshPermit.streamUrlSource
+                    isCurrentDisplaySession =
+                        activeSession === session || (activeSession == null && backgroundSession === session)
+                    true
+                }
+            }
+        if (!updated) return null
+        emitEvent(
+            DictationEvent.PermitApplied(
+                key = session.key,
+                permit = freshPermit,
+                isCurrentDisplaySession = isCurrentDisplaySession,
+            ),
+        )
+        return freshPermit
+    }
+
+    private suspend fun requestPermitSafely(
+        session: Session,
+        purpose: DictationPermitPurpose = DictationPermitPurpose.Initial,
+    ): DictationPermitResult {
         val startedAt = nowMillis()
         synchronized(stateLock) {
             if (session.permitStartedAtMs == null) {
@@ -3082,7 +3244,7 @@ class DictationEngine(
                 deps.permitProvider.requestPermit(
                     DictationPermitRequest(
                         mode = DictationPermitMode.Ws,
-                        purpose = DictationPermitPurpose.Initial,
+                        purpose = purpose,
                         scopeKey = session.scopeKey,
                         language = session.language,
                         supersedesSessionId = null,
