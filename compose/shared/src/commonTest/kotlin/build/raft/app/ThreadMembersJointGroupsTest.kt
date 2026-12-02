@@ -48,7 +48,7 @@ class ThreadMembersJointGroupsTest {
         threadMembersRosterSections(channelKind, members, visibleMembers, slack).map { section ->
             when (section) {
                 is ThreadMembersRosterSection.Members -> section.key to section.members.map { it.id }
-                is ThreadMembersRosterSection.SlackParticipants -> section.key to section.participants.map { it.id }
+                is ThreadMembersRosterSection.ExternalParticipants -> section.key to section.participants.map { it.id }
             }
         }
 
@@ -85,5 +85,25 @@ class ThreadMembersJointGroupsTest {
         val olderServer = roster.map { it.copy(inViewerServer = null) }
         assertFalse(threadMembersGroupsByViewerServer(JointChannelKindWireValue, olderServer))
         assertEquals(unchanged, sections(JointChannelKindWireValue, olderServer, slack = listOf(sam)))
+    }
+
+    @Test
+    fun theExternalSectionIsNamedByTheWholeChannelsProviders() {
+        val lei = ChannelExternalMemberProfile(id = "feishu-lei", provider = "feishu", displayName = "Li Lei")
+        fun wording(visible: List<ChannelExternalMemberProfile>, all: List<ChannelExternalMemberProfile> = visible) =
+            threadMembersRosterSections(
+                null, roster, roster, visible, externalMembersWording(all.map { it.provider }),
+            ).filterIsInstance<ThreadMembersRosterSection.ExternalParticipants>().single().wording
+        assertEquals(ExternalMembersWording.Slack, wording(listOf(sam)))
+        assertEquals(ExternalMembersWording.Feishu, wording(listOf(lei)))
+        assertEquals(ExternalMembersWording.External, wording(listOf(sam, lei)))
+        // A search that leaves only Sam keeps the channel's neutral name (web words it from all members).
+        assertEquals(ExternalMembersWording.External, wording(visible = listOf(sam), all = listOf(sam, lei)))
+        // Without the channel's wording the visible participants decide.
+        assertEquals(
+            ExternalMembersWording.Feishu,
+            threadMembersRosterSections(null, roster, roster, listOf(lei))
+                .filterIsInstance<ThreadMembersRosterSection.ExternalParticipants>().single().wording,
+        )
     }
 }

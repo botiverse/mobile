@@ -1,6 +1,8 @@
 package build.raft.app.thread
 
+import build.raft.app.ExternalMembersWording
 import build.raft.app.JointChannelKindWireValue
+import build.raft.app.externalMembersWording
 import build.raft.app.get
 import build.raft.app.model.ChannelExternalMemberProfile
 
@@ -11,8 +13,8 @@ import build.raft.app.model.ChannelExternalMemberProfile
  * viewed server with any role, guests too; an agent whose one server is the viewed one. The
  * members page then lists "Members of {server}" before "Other servers", people before agents in
  * each, and leaves an empty group out. Without the field (an older server, any other channel) the
- * page keeps its Humans and Agents sections. Slack participants are not roster rows: in both
- * layouts they keep their own section after the others (web `channelExternalMembers`).
+ * page keeps its Humans and Agents sections. External (Slack, Feishu) participants are not roster
+ * rows: in both layouts they keep their own section after the others (web `channelExternalMembers`).
  */
 
 /** The member sections of the members page (web `MemberPageSection` kinds). */
@@ -40,9 +42,13 @@ internal sealed interface ThreadMembersRosterSection {
         override val key: String get() = "section:${group.key}"
     }
 
-    /** "Slack participants" (web `channelExternalMembers`): never inside a group, always last. */
-    data class SlackParticipants(
+    /**
+     * "Slack participants", "Feishu participants" or "External participants" by [wording] (web
+     * `channelExternalMembers`, slock #17896): never inside a group, always last.
+     */
+    data class ExternalParticipants(
         val participants: List<ChannelExternalMemberProfile>,
+        val wording: ExternalMembersWording,
     ) : ThreadMembersRosterSection {
         override val key: String get() = "section:external"
     }
@@ -79,16 +85,18 @@ internal fun threadMembersSplitByViewerServer(
 /**
  * The members page's sections after the Invited one, in order (web ChannelMembers
  * presentation="page"): a joint channel's two groups ([threadMembersSplitByViewerServer]) or
- * Humans then Agents, then Slack participants; a section with nothing to list is left out. The
- * whole roster ([members]) decides the grouping, as the web's `groupsByViewerServer(channel.type,
+ * Humans then Agents, then the external participants; a section with nothing to list is left out.
+ * The whole roster ([members]) decides the grouping, as the web's `groupsByViewerServer(channel.type,
  * channelHumans, channelAgents)`; what the search leaves ([visibleMembers],
- * [visibleSlackParticipants]) fills the sections.
+ * [visibleExternalParticipants]) fills the sections. The external section's name
+ * ([externalWording]) is the whole channel's, as the web words it from `channelExternalMembers`.
  */
 internal fun threadMembersRosterSections(
     channelKind: String?,
     members: List<RaftThreadMemberItem>,
     visibleMembers: List<RaftThreadMemberItem>,
-    visibleSlackParticipants: List<ChannelExternalMemberProfile>,
+    visibleExternalParticipants: List<ChannelExternalMemberProfile>,
+    externalWording: ExternalMembersWording = externalMembersWording(visibleExternalParticipants.map { it.provider }),
 ): List<ThreadMembersRosterSection> {
     val memberSections =
         if (threadMembersGroupsByViewerServer(channelKind, members)) {
@@ -101,7 +109,9 @@ internal fun threadMembersRosterSections(
         }
     return buildList<ThreadMembersRosterSection> {
         addAll(memberSections)
-        if (visibleSlackParticipants.isNotEmpty()) add(ThreadMembersRosterSection.SlackParticipants(visibleSlackParticipants))
+        if (visibleExternalParticipants.isNotEmpty()) {
+            add(ThreadMembersRosterSection.ExternalParticipants(visibleExternalParticipants, externalWording))
+        }
     }
 }
 

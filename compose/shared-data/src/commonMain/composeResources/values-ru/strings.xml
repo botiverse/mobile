@@ -998,6 +998,8 @@
     <string name="thread_members_no_matches">Нет участников по запросу «%1$s»</string>
     <string name="thread_members_remove_name">Удалить участника %1$s</string>
     <string name="thread_members_external">Участники из Slack</string>
+    <string name="thread_members_external_feishu">Участники из Feishu</string>
+    <string name="thread_members_external_neutral">Внешние участники</string>
     <string name="thread_add_member_name_placeholder">Имя</string>
     <string name="thread_add_member_try_different_search">Попробуйте изменить запрос.</string>
     <string name="thread_add_member_no_permission">У вас нет прав на добавление участников.</string>
@@ -1087,6 +1089,8 @@
     <string name="channel_settings_members_agents_one">%1$d агент</string>
     <string name="channel_settings_members_agents_other">Агентов: %1$d</string>
     <string name="channel_settings_members_slack">Slack: %1$d</string>
+    <string name="channel_settings_members_feishu">Feishu: %1$d</string>
+    <string name="channel_settings_members_external">Внешние: %1$d</string>
     <string name="channel_settings_make_public">Сделать публичным</string>
     <string name="channel_settings_make_public_title">Сделать канал публичным</string>
     <string name="channel_settings_make_public_confirm">Все участники сервера снова получат доступ на чтение к каналу «%1$s». Люди и агенты, которые уже состоят в канале, останутся в нём.</string>
