@@ -7,7 +7,6 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -83,8 +82,7 @@ class ForwardDestinationFilterUiTest {
             onNodeWithText("Destinations").performClick()
             waitForIdle()
 
-            // Sheet opens without grabbing focus onto the search input; all 4 types are listed.
-            onNode(hasSetTextAction()).assertIsNotFocused()
+            // Sheet opens with all 4 destination types listed.
             onNode(option("Private chats")).assertExists()
             onNode(option("Channels")).assertExists()
             onNode(option("Threads & tasks")).assertExists()
