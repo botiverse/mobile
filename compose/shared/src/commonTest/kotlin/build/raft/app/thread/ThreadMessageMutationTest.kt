@@ -538,6 +538,7 @@ class ThreadMessageMutationTest {
         h.host.startEdit(own())
         advanceUntilIdle()
         h.api.edits += MessageEditResult.Refused(MessageMutationRefusal.ChannelReadOnly)
+        h.composer.text = "B"
         h.host.submitEdit("B")
         h.composer.text = "C"
         advanceUntilIdle()
@@ -549,6 +550,7 @@ class ThreadMessageMutationTest {
         late.host.startEdit(own())
         advanceUntilIdle()
         late.api.edits += MessageEditResult.Refused(MessageMutationRefusal.WindowExpired)
+        late.composer.text = "B"
         late.host.submitEdit("B")
         late.composer.text = "C"
         advanceUntilIdle()
@@ -558,6 +560,7 @@ class ThreadMessageMutationTest {
         empty.host.startEdit(own())
         advanceUntilIdle()
         empty.api.edits += MessageEditResult.Refused(MessageMutationRefusal.ChannelReadOnly)
+        empty.composer.text = "B"
         empty.host.submitEdit("B")
         empty.composer.text = ""
         advanceUntilIdle()
@@ -570,6 +573,7 @@ class ThreadMessageMutationTest {
         h.host.startEdit(own())
         advanceUntilIdle()
         h.api.edits += MessageEditResult.Refused(MessageMutationRefusal.AlreadyDeleted)
+        h.composer.text = "B"
         h.host.submitEdit("B")
         h.composer.text = "C"
         // Deleted on another device while the PATCH is in flight.

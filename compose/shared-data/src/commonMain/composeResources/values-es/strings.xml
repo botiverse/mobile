@@ -5184,8 +5184,8 @@
     <string name="message_delete_expired_toast">Se envió hace más de %1$d minutos, así que no se puede eliminar</string>
     <string name="message_hidden_toast">Eliminado de tu lado</string>
     <string name="message_hidden_placeholder">Eliminaste este mensaje (solo para ti)</string>
-    <string name="message_delete_receipt">Eliminado · %1$d agentes lo habían leído antes de eliminarlo; recibirán un aviso.</string>
-    <string name="message_edit_receipt">Cambios guardados · %1$d agentes habían leído el texto anterior; recibirán un aviso.</string>
+    <string name="message_delete_receipt">Eliminado · %1$d agentes pudieron haberlo visto antes de eliminarlo; recibirán un aviso.</string>
+    <string name="message_edit_receipt">Cambios guardados · %1$d agentes pudieron haber visto el texto anterior; recibirán un aviso.</string>
     <string name="message_edit_expired_notice">Se envió hace más de %1$d minutos, así que ya no se puede editar. Tu texto editado está en el cuadro de mensaje; puedes enviarlo como un mensaje nuevo.</string>
     <string name="message_edit_limit_notice">Este mensaje ya se editó %1$d veces y no se puede volver a editar. Tu texto editado está en el cuadro de mensaje; puedes enviarlo como un mensaje nuevo.</string>
     <string name="message_edit_limit_toast">Este mensaje ya se editó %1$d veces y no se puede volver a editar.</string>

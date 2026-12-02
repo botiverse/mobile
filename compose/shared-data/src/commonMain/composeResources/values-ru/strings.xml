@@ -5184,8 +5184,8 @@
     <string name="message_delete_expired_toast">Отправлено более %1$d мин назад, удалить нельзя</string>
     <string name="message_hidden_toast">Удалено у вас</string>
     <string name="message_hidden_placeholder">Вы удалили это сообщение (только у себя)</string>
-    <string name="message_delete_receipt">Удалено · до удаления его прочитали агенты (%1$d); они получат уведомление.</string>
-    <string name="message_edit_receipt">Изменения сохранены · прежний текст прочитали агенты (%1$d); они получат уведомление.</string>
+    <string name="message_delete_receipt">Удалено · до удаления его могли видеть агенты (%1$d); они получат уведомление.</string>
+    <string name="message_edit_receipt">Изменения сохранены · старый текст могли видеть агенты (%1$d); они получат уведомление.</string>
     <string name="message_edit_expired_notice">Отправлено более %1$d мин назад, редактировать уже нельзя. Изменённый текст — в поле ввода, его можно отправить новым сообщением.</string>
     <string name="message_edit_limit_notice">Это сообщение уже изменяли %1$d раз, больше изменить нельзя. Изменённый текст — в поле ввода, его можно отправить новым сообщением.</string>
     <string name="message_edit_limit_toast">Это сообщение уже изменяли %1$d раз, больше изменить нельзя.</string>

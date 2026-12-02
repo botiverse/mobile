@@ -5184,8 +5184,8 @@
     <string name="message_delete_expired_toast">發出已超過 %1$d 分鐘，不能刪除</string>
     <string name="message_hidden_toast">已從你這邊刪除</string>
     <string name="message_hidden_placeholder">你刪除了這則訊息（只對你）</string>
-    <string name="message_delete_receipt">已刪除 · 刪除前已有 %1$d 個 agent 讀過，它們會收到通知。</string>
-    <string name="message_edit_receipt">已儲存修改 · 編輯前已有 %1$d 個 agent 讀過舊的文字，它們會收到通知。</string>
+    <string name="message_delete_receipt">已刪除 · 刪除前有 %1$d 個 agent 可能看過，它們會收到通知。</string>
+    <string name="message_edit_receipt">已儲存修改 · 編輯前有 %1$d 個 agent 可能看過舊的文字，它們會收到通知。</string>
     <string name="message_edit_expired_notice">發出已超過 %1$d 分鐘，不能再編輯。改好的文字放進了輸入框，可以作為新訊息發出。</string>
     <string name="message_edit_limit_notice">這則訊息已經改過 %1$d 次，不能再改。改好的文字放進了輸入框，可以作為新訊息發出。</string>
     <string name="message_edit_limit_toast">這則訊息已經改過 %1$d 次，不能再改。</string>

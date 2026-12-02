@@ -5391,8 +5391,8 @@
     <string name="message_delete_expired_toast">送信から %1$d 分以上経過したため削除できません</string>
     <string name="message_hidden_toast">あなたの画面から削除しました</string>
     <string name="message_hidden_placeholder">このメッセージを削除しました（自分だけ）</string>
-    <string name="message_delete_receipt">削除しました · 削除前に %1$d 個のエージェントが読んでいました。エージェントには通知が届きます。</string>
-    <string name="message_edit_receipt">変更を保存しました · 編集前に %1$d 個のエージェントが元の文章を読んでいました。エージェントには通知が届きます。</string>
+    <string name="message_delete_receipt">削除しました · 削除前に %1$d 個のエージェントが見た可能性があります。各エージェントに通知が届きます。</string>
+    <string name="message_edit_receipt">変更を保存しました · 編集前に %1$d 個のエージェントが古い文章を見た可能性があります。各エージェントに通知が届きます。</string>
     <string name="message_edit_expired_notice">送信から %1$d 分以上経過したため、これ以上編集できません。編集した文章は入力欄に入れました。新しいメッセージとして送信できます。</string>
     <string name="message_edit_limit_notice">このメッセージはすでに %1$d 回編集されているため、これ以上編集できません。編集した文章は入力欄に入れました。新しいメッセージとして送信できます。</string>
     <string name="message_edit_limit_toast">このメッセージはすでに %1$d 回編集されているため、これ以上編集できません。</string>
