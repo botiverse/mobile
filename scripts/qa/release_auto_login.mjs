@@ -84,6 +84,7 @@ import {
 } from "./app_identity_receipt_lib.mjs";
 import { claimTokenFile, createTestbedReleaseClient } from "./testbed_release_settings.mjs";
 import { parseReceipt as parseLoginReceipt } from "./login_phase.mjs";
+import { encodeSecretMask } from "./secret_input_mask.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -312,6 +313,8 @@ async function web(method, pathname, { token, body, serverId } = {}) {
   return { status: response.status, json };
 }
 
+// Keyed digests (no values) of the account, for the scenario's agent recorder (QA_SECRET_MASK).
+let secretMask = "";
 function credentials() {
   const file = option("credential-file", "");
   let text = "";
@@ -326,6 +329,7 @@ function credentials() {
   if (!value.email || !value.password) stop("no QA credentials: set QA_LOGIN_EMAIL / QA_LOGIN_PASSWORD or pass --credential-file");
   redact.add(value.email);
   redact.add(value.password);
+  secretMask = encodeSecretMask([value.email, value.password]);
   return value;
 }
 
@@ -655,6 +659,7 @@ async function runScenario(webSession) {
     web: authed,
     account: { userId: webSession.userId, displayName: webSession.displayName },
     releaseLogin: { exchangeAt: loginExchangeAt },
+    secretMask,
   };
   try {
     const mod = await import(path.resolve(SCENARIO));
