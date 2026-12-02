@@ -59,3 +59,5 @@
 "push.body.mcp_agent_account_removed" = "%1$@ 在 %4$@ 移除了 %2$@ 的 %3$@ 账号。%5$@ 会改用共享账号（如果有）。";
 "push.title.mcp_account_request_declined" = "%1$@ 没有把 %2$@ 账号给 %3$@ 用";
 "push.body.mcp_account_request_declined" = "%1$@ 在 %2$@ 请求过，暂时不会再问。";
+"push.title.app_removed_by_maker" = "%1$@ 已被开发者移除";
+"push.body.app_removed_by_maker" = "它已无法再访问此服务器：它的登录、Agent 登录和机器人都已失效。";

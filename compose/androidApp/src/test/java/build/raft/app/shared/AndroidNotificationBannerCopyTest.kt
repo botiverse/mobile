@@ -203,6 +203,27 @@ class AndroidNotificationBannerCopyTest {
         assertEquals("Penny asked on Acme and won’t ask them again for now.", bodyOf(declined))
     }
 
+    @Test
+    fun appRemovedByMakerNoticeRendersFromKeySet7Keys() {
+        val removed =
+            build(
+                fcm(
+                    "category" to "agent",
+                    "title" to "fallback title",
+                    "body" to "fallback body",
+                    "titleKey" to "push.title.app_removed_by_maker",
+                    "titleArgs" to """["Notion"]""",
+                    "bodyKey" to "push.body.app_removed_by_maker",
+                    "bodyArgs" to "[]"
+                )
+            )
+        assertEquals("Notion was removed by its maker", titleOf(removed))
+        assertEquals(
+            "It no longer has access to this server: its sign-ins, agent logins and bot have ended.",
+            bodyOf(removed)
+        )
+    }
+
     private fun baseFcm(): Map<String, String> =
         mapOf(
             "serverId" to "server-1",

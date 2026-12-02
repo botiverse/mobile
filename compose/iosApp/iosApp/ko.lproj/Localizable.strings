@@ -61,3 +61,5 @@
 "push.body.mcp_agent_account_removed" = "%1$@님이 %4$@에서 %2$@님의 %3$@ 계정을 삭제했습니다. %5$@은(는) 공유 계정이 있으면 그것을 사용합니다.";
 "push.title.mcp_account_request_declined" = "%1$@님이 %2$@ 계정을 %3$@에게 공유하지 않았습니다";
 "push.body.mcp_account_request_declined" = "%1$@이(가) %2$@에서 요청했으며 당분간 다시 요청하지 않습니다.";
+"push.title.app_removed_by_maker" = "%1$@이(가) 제작자에 의해 제거되었습니다";
+"push.body.app_removed_by_maker" = "이 앱은 더 이상 이 서버에 접근할 수 없습니다. 로그인, 에이전트 로그인, 봇이 종료되었습니다.";
