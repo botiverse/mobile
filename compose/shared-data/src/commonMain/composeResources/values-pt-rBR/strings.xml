@@ -7459,7 +7459,7 @@
     <string name="settings_voice_dictionary_disabled_description">O dicionário pessoal está desativado por enquanto. Você ainda pode remover os termos salvos.</string>
     <string name="settings_voice_dictionary_enabled_title">Usar dicionário pessoal</string>
     <string name="settings_voice_dictionary_auto_learn_title">Aprender com as correções</string>
-    <string name="settings_voice_dictionary_auto_learn_description">Compara suas correções com o texto ditado antes de enviar, só neste dispositivo. As palavras que você corrige duas vezes são adicionadas ao seu dicionário. Você pode removê-las aqui.</string>
+    <string name="settings_voice_dictionary_auto_learn_description">As palavras que você corrige duas vezes depois de ditar são adicionadas ao seu dicionário, em todos os seus dispositivos. Você pode removê-las aqui. Suas correções são comparadas só neste dispositivo.</string>
     <string name="settings_voice_dictionary_terms_title">Termos salvos</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
     <string name="settings_voice_dictionary_add_placeholder">Adicione um nome, projeto ou termo…</string>

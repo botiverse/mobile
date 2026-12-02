@@ -7461,7 +7461,7 @@
     <string name="settings_voice_dictionary_disabled_description">The personal dictionary is turned off for now. You can still remove saved terms.</string>
     <string name="settings_voice_dictionary_enabled_title">Use personal dictionary</string>
     <string name="settings_voice_dictionary_auto_learn_title">Learn from edits</string>
-    <string name="settings_voice_dictionary_auto_learn_description">Compares your edits to dictated text before you send, on this device only. Words you correct twice are added to your dictionary. You can remove them here.</string>
+    <string name="settings_voice_dictionary_auto_learn_description">Words you correct twice after dictating are added to your dictionary, on all your devices. You can remove them here. Your edits are compared on this device only.</string>
     <string name="settings_voice_dictionary_terms_title">Saved terms</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
     <string name="settings_voice_dictionary_add_placeholder">Add a name, project, or term…</string>

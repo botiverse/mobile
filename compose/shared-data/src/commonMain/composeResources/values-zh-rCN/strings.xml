@@ -7460,7 +7460,7 @@
     <string name="settings_voice_dictionary_disabled_description">个人词典暂时停用。你可以删除已保存的词条。</string>
     <string name="settings_voice_dictionary_enabled_title">启用个人词典</string>
     <string name="settings_voice_dictionary_auto_learn_title">根据修改自动学习</string>
-    <string name="settings_voice_dictionary_auto_learn_description">只在这台设备上比较你发送前改过的听写文字。同一个词改过两次，就会加入个人词典，可以在这里删除。</string>
+    <string name="settings_voice_dictionary_auto_learn_description">听写后同一个词改过两次，就会加入个人词典，同步到你的所有设备。可以在这里删除。改字的比对只在这台设备上进行。</string>
     <string name="settings_voice_dictionary_terms_title">已保存词条</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
     <string name="settings_voice_dictionary_add_placeholder">输入人名、项目名或术语…</string>

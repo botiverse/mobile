@@ -7459,7 +7459,7 @@
     <string name="settings_voice_dictionary_disabled_description">개인 사전은 현재 꺼져 있습니다. 저장된 단어는 삭제할 수 있습니다.</string>
     <string name="settings_voice_dictionary_enabled_title">개인 사전 사용</string>
     <string name="settings_voice_dictionary_auto_learn_title">수정 내용에서 자동 학습</string>
-    <string name="settings_voice_dictionary_auto_learn_description">보내기 전에 음성 입력 텍스트를 고친 내용을 이 기기에서만 비교합니다. 두 번 고친 단어는 사전에 추가되며, 여기에서 삭제할 수 있습니다.</string>
+    <string name="settings_voice_dictionary_auto_learn_description">음성 입력 후 두 번 고친 단어는 사전에 추가되어 모든 기기에 동기화됩니다. 여기에서 삭제할 수 있습니다. 수정 내용 비교는 이 기기에서만 이루어집니다.</string>
     <string name="settings_voice_dictionary_terms_title">저장된 단어</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
     <string name="settings_voice_dictionary_add_placeholder">이름, 프로젝트, 용어 추가…</string>

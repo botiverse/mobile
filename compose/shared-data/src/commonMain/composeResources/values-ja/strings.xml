@@ -7460,7 +7460,7 @@
     <string name="settings_voice_dictionary_disabled_description">個人辞書は現在オフになっています。保存済みの語句は削除できます。</string>
     <string name="settings_voice_dictionary_enabled_title">個人辞書を使う</string>
     <string name="settings_voice_dictionary_auto_learn_title">修正から自動で学習</string>
-    <string name="settings_voice_dictionary_auto_learn_description">送信前に音声入力の文字をどう修正したかを、この端末上でのみ比較します。2 回修正した語句は辞書に追加されます。ここで削除できます。</string>
+    <string name="settings_voice_dictionary_auto_learn_description">音声入力のあとに 2 回修正した語句は辞書に追加され、すべてのデバイスで使われます。ここで削除できます。修正内容の比較はこの端末上でのみ行われます。</string>
     <string name="settings_voice_dictionary_terms_title">保存済みの語句</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
     <string name="settings_voice_dictionary_add_placeholder">人名、プロジェクト名、用語を追加…</string>

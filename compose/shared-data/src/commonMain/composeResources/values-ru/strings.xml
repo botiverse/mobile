@@ -7459,7 +7459,7 @@
     <string name="settings_voice_dictionary_disabled_description">Личный словарь пока отключён. Сохранённые слова можно удалить.</string>
     <string name="settings_voice_dictionary_enabled_title">Использовать личный словарь</string>
     <string name="settings_voice_dictionary_auto_learn_title">Учиться на исправлениях</string>
-    <string name="settings_voice_dictionary_auto_learn_description">Сравнивает ваши правки с надиктованным текстом перед отправкой, только на этом устройстве. Слова, которые вы исправили дважды, добавляются в словарь. Удалить их можно здесь.</string>
+    <string name="settings_voice_dictionary_auto_learn_description">Слова, которые вы дважды исправили после диктовки, добавляются в словарь на всех ваших устройствах. Удалить их можно здесь. Правки сравниваются только на этом устройстве.</string>
     <string name="settings_voice_dictionary_terms_title">Сохранённые слова</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
     <string name="settings_voice_dictionary_add_placeholder">Добавьте имя, проект или термин…</string>

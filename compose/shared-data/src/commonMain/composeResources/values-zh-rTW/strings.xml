@@ -7459,7 +7459,7 @@
     <string name="settings_voice_dictionary_disabled_description">個人詞典暫時停用。你可以刪除已儲存的詞條。</string>
     <string name="settings_voice_dictionary_enabled_title">啟用個人詞典</string>
     <string name="settings_voice_dictionary_auto_learn_title">根據修改自動學習</string>
-    <string name="settings_voice_dictionary_auto_learn_description">只在這台裝置上比較你傳送前改過的語音輸入文字。同一個詞改過兩次，就會加入個人詞典，可以在這裡刪除。</string>
+    <string name="settings_voice_dictionary_auto_learn_description">語音輸入後同一個詞改過兩次，就會加入個人詞典，同步到你的所有裝置。可以在這裡刪除。修改的比對只在這台裝置上進行。</string>
     <string name="settings_voice_dictionary_terms_title">已儲存詞條</string>
     <string name="settings_voice_dictionary_count">%1$d / %2$d</string>
     <string name="settings_voice_dictionary_add_placeholder">輸入人名、專案名稱或術語…</string>
