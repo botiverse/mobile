@@ -402,10 +402,10 @@
     <string name="settings_account_two_step_authenticator_title">验证器 App</string>
     <string name="settings_account_two_step_authenticator_setup">设置</string>
     <string name="settings_account_two_step_authenticator_replace">更换</string>
-    <string name="settings_account_two_step_authenticator_replace_title">更换身份验证器</string>
-    <string name="settings_account_two_step_authenticator_step_up_setup">两步验证已开启。请先验证身份，再设置身份验证器。</string>
-    <string name="settings_account_two_step_authenticator_step_up_replace">两步验证已开启。请先验证身份，再更换身份验证器。</string>
-    <string name="settings_account_two_step_authenticator_updated_toast">身份验证器已更新</string>
+    <string name="settings_account_two_step_authenticator_replace_title">更换验证器 App</string>
+    <string name="settings_account_two_step_authenticator_step_up_setup">两步验证已开启。请先验证身份，再设置验证器 App。</string>
+    <string name="settings_account_two_step_authenticator_step_up_replace">两步验证已开启。请先验证身份，再更换验证器 App。</string>
+    <string name="settings_account_two_step_authenticator_updated_toast">验证器 App 已更新</string>
     <string name="settings_account_two_step_passkeys_description_one">%1$d 个通行密钥也可用于这一步</string>
     <string name="settings_account_two_step_passkeys_description_other">%1$d 个通行密钥也可用于这一步</string>
     <string name="settings_account_two_step_backup_codes_title">备用码</string>
@@ -419,8 +419,8 @@
     <string name="settings_account_two_step_reauth_no_password">你的账户不用密码登录。请退出登录后重新登录，并在 10 分钟内开启两步验证。</string>
     <string name="settings_account_two_step_manual_key">扫不了？改为输入这个密钥：</string>
     <string name="settings_account_two_step_copy_key">复制密钥</string>
-    <string name="settings_account_two_step_open_authenticator">在验证器应用中打开</string>
-    <string name="settings_account_two_step_qr_label">身份验证器二维码</string>
+    <string name="settings_account_two_step_open_authenticator">在验证器 App 中打开</string>
+    <string name="settings_account_two_step_qr_label">验证器 App 二维码</string>
     <string name="settings_account_two_step_signs_out_notice">开启后，你在其他浏览器上会退出登录。电脑和 raft CLI 保持连接。</string>
     <string name="settings_account_two_step_unavailable">两步验证暂时不可用。请稍后再试。</string>
     <string name="settings_account_two_step_enabled_notice">两步验证已开启。</string>
@@ -429,8 +429,8 @@
     <string name="settings_account_two_step_regenerate_title">重新生成备用码？</string>
     <string name="settings_account_two_step_regenerate_description">旧的备用码会立即失效，你在其他浏览器上也会退出登录。电脑和 raft CLI 保持连接。你会拿到 10 个新的备用码，请保存好。</string>
     <string name="settings_account_two_step_turn_off_title">关闭两步验证？</string>
-    <string name="settings_account_two_step_turn_off_description">登录时只需要密码或已连接的账户。你的验证器 App 和备用码都会失效。你在其他浏览器上会退出登录。电脑和 raft CLI 保持连接。</string>
-    <string name="settings_account_two_step_turn_off_description_passkeys">登录时只需要密码或已连接的账户。你的验证器 App 和备用码都会失效，通行密钥会保留。你在其他浏览器上会退出登录。电脑和 raft CLI 保持连接。</string>
+    <string name="settings_account_two_step_turn_off_description">登录时只需要密码或已连接的账号。你的验证器 App 和备用码都会失效。你在其他浏览器上会退出登录。电脑和 raft CLI 保持连接。</string>
+    <string name="settings_account_two_step_turn_off_description_passkeys">登录时只需要密码或已连接的账号。你的验证器 App 和备用码都会失效，通行密钥会保留。你在其他浏览器上会退出登录。电脑和 raft CLI 保持连接。</string>
     <string name="settings_account_two_step_disabled_toast">两步验证已关闭</string>
     <string name="settings_account_two_step_choose">选择</string>
     <string name="settings_account_two_step_choose_passkey_title">通行密钥</string>
@@ -4611,7 +4611,7 @@
     <string name="member_activity_overview_view_overview">概览</string>
     <string name="member_activity_overview_view_raw">原始日志</string>
     <string name="member_activity_overview_view_screen">屏幕</string>
-    <string name="agent_screen_none">还没有屏幕。智能体执行下一步后显示。</string>
+    <string name="agent_screen_none">还没有屏幕。Agent 执行下一步后显示。</string>
     <string name="agent_screen_captured_at">绘制于 %1$s</string>
     <string name="agent_screen_summary_one">第 %1$s 步 · 提示 %2$s / %3$s tokens · %4$d 个窗口</string>
     <string name="agent_screen_summary_other">第 %1$s 步 · 提示 %2$s / %3$s tokens · %4$d 个窗口</string>

@@ -7820,7 +7820,7 @@
     <string name="member_mcp_accounts_admins_pin">Apenas um administrador pode escolher qual conta da equipe %1$s usa.</string>
     <string name="member_mcp_accounts_a_member">Um membro</string>
     <string name="member_mcp_accounts_no_account">Nenhuma conta disponível</string>
-    <string name="member_mcp_accounts_signed_in_by">Conectado por %1$s</string>
+    <string name="member_mcp_accounts_signed_in_by">Login feito por %1$s</string>
     <string name="member_mcp_accounts_line">%1$s · %2$s</string>
     <!-- agent:migrate_batch (slock #17520/#17521, #wg-mobile-sync:#398) -->
     <string name="agent_migration_batch_blocked">Algumas migrações não podem ser feitas agora (marcadas abaixo). Corrija-as e atualize, ou peça ao agente um cartão novo sem elas.</string>

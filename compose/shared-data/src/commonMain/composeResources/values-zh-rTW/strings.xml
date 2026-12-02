@@ -4404,7 +4404,7 @@
     <string name="member_activity_overview_view_overview">概覽</string>
     <string name="member_activity_overview_view_raw">原始記錄</string>
     <string name="member_activity_overview_view_screen">螢幕</string>
-    <string name="agent_screen_none">還沒有螢幕畫面。智慧體執行下一步後就會顯示。</string>
+    <string name="agent_screen_none">還沒有螢幕畫面。Agent 執行下一步後就會顯示。</string>
     <string name="agent_screen_captured_at">繪製於 %1$s</string>
     <string name="agent_screen_summary_one">第 %1$s 步 · 提示 %2$s / %3$s tokens · %4$d 個視窗</string>
     <string name="agent_screen_summary_other">第 %1$s 步 · 提示 %2$s / %3$s tokens · %4$d 個視窗</string>
