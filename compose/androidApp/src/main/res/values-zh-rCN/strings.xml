@@ -68,6 +68,8 @@
     <string name="push_body_mcp_agent_account_removed">%1$s 在 %4$s 移除了 %2$s 的 %3$s 账号。%5$s 会改用共享账号（如果有）。</string>
     <string name="push_title_mcp_account_request_declined">%1$s 没有把 %2$s 账号给 %3$s 用</string>
     <string name="push_body_mcp_account_request_declined">%1$s 在 %2$s 请求过，暂时不会再问。</string>
+    <string name="push_title_app_removed_by_maker">%1$s 已被其开发者移除</string>
+    <string name="push_body_app_removed_by_maker">它已无法再访问此服务器：其登录、智能体登录和机器人均已终止。</string>
     <string name="notification_unread_dm_channel_description">未读私信通知。</string>
     <string name="notification_unread_dm_channel_name">私信</string>
     <string name="notification_unread_general_channel_description">Raft 的一般未读消息通知。</string>

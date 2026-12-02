@@ -104,6 +104,8 @@
     <string name="push_body_mcp_agent_account_removed">%1$s removeu a conta do %3$s de %2$s em %4$s. %5$s usa a conta compartilhada, se houver uma.</string>
     <string name="push_title_mcp_account_request_declined">%1$s não compartilhou a conta do %2$s com %3$s</string>
     <string name="push_body_mcp_account_request_declined">%1$s pediu em %2$s e não vai pedir de novo por enquanto.</string>
+    <string name="push_title_app_removed_by_maker">%1$s foi removido pelo criador</string>
+    <string name="push_body_app_removed_by_maker">Ele não tem mais acesso a este servidor: os logins, os logins de agentes e o bot foram encerrados.</string>
     <string name="notification_unread_general_channel_name">Mensagens não lidas</string>
     <string name="notification_unread_general_channel_description">Notificações gerais de mensagens não lidas do Raft.</string>
     <string name="notification_unread_channel_channel_name">Mensagens não lidas de canais</string>

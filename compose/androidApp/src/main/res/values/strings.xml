@@ -110,6 +110,9 @@
     <string name="push_body_mcp_agent_account_removed">%1$s removed %2$s’s %3$s account on %4$s. %5$s uses the shared account, if there is one.</string>
     <string name="push_title_mcp_account_request_declined">%1$s didn’t share their %2$s account with %3$s</string>
     <string name="push_body_mcp_account_request_declined">%1$s asked on %2$s and won’t ask them again for now.</string>
+    <!-- App removed by its maker notice (preview key set 7, slock #17634). -->
+    <string name="push_title_app_removed_by_maker">%1$s was removed by its maker</string>
+    <string name="push_body_app_removed_by_maker">It no longer has access to this server: its sign-ins, agent logins and bot have ended.</string>
     <string name="notification_unread_general_channel_name">Unread messages</string>
     <string name="notification_unread_general_channel_description">General unread Raft message notifications.</string>
     <string name="notification_unread_channel_channel_name">Channel unread messages</string>

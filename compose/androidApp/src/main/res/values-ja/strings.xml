@@ -103,6 +103,8 @@
     <string name="push_body_mcp_agent_account_removed">%1$s が %4$s で %2$s さんの %3$s アカウントを削除しました。%5$s は共有アカウントがあればそれを使います。</string>
     <string name="push_title_mcp_account_request_declined">%1$s さんは %2$s アカウントを %3$s に共有しませんでした</string>
     <string name="push_body_mcp_account_request_declined">%1$s は %2$s でリクエストしました。しばらくは再度依頼しません。</string>
+    <string name="push_title_app_removed_by_maker">%1$s は作成者によって削除されました</string>
+    <string name="push_body_app_removed_by_maker">このサーバーへのアクセス権はなくなりました。ログイン、エージェントのログイン、ボットは終了しました。</string>
     <string name="notification_unread_general_channel_name">未読メッセージ</string>
     <string name="notification_unread_general_channel_description">Raft の一般的な未読メッセージ通知。</string>
     <string name="notification_unread_channel_channel_name">チャンネルの未読メッセージ</string>
