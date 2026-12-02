@@ -8,6 +8,7 @@ import build.raft.app.model.ChannelId
 import build.raft.app.model.MemberId
 import build.raft.app.model.ServerId
 import build.raft.app.network.HEADER_AUTHORIZATION
+import build.raft.app.network.RaftAuthMeSingleFlight
 import build.raft.app.network.HEADER_SERVER_ID
 import build.raft.app.network.MultipartFile
 import build.raft.app.network.MultipartFileStreamOpener
@@ -76,6 +77,9 @@ import kotlin.time.TimeSource
     private val channelDetailCoalescer: RaftChannelDetailGetCoalescer = RaftChannelDetailGetCoalescer(),
     private val accessTokenClock: RaftAccessTokenClock = ProcessRaftAccessTokenClock,
     private val nowMillis: () -> Long = { ProcessRaftDatetimeFoundationOwner.nowEpochMillis() },
+    // Hands 6134cf15: every `GET auth/me` of one session shares one request. Production wiring passes
+    // [RaftAuthMeSingleFlight.Process] so the app's clients, the auth restore and the prewarm share it.
+    private val authMeFlight: RaftAuthMeSingleFlight = RaftAuthMeSingleFlight(),
 ) : RaftNetworkClient, AuthorityBoundRaftNetworkClient, ProgressiveAttachmentNetworkClient {
     override fun currentApiBaseUrl(): String = currentBaseUrl()
 
@@ -395,27 +399,29 @@ import kotlin.time.TimeSource
                             }
                         val effectiveTransportTimeoutMillis = perAttemptTimeoutMillis ?: totalTimeoutMillis
                         val sent =
-                            if (effectiveTransportTimeoutMillis == null) {
-                                executor.execute(
-                                    priority = priority.toNetworkPriority(),
-                                    url = requestUrl,
-                                    method = method.uppercase(),
-                                    headers = requestHeaders,
-                                    bodyText = bodyText,
-                                    jsonBody = bodyText != null
-                                )
-                            } else {
-                                // The transport enforces either the whole-call budget or the per-attempt
-                                // budget (leaving auth refresh outside the per-attempt HTTP timeout).
-                                executor.executeWithTotalTimeout(
-                                    priority = priority.toNetworkPriority(),
-                                    url = requestUrl,
-                                    method = method.uppercase(),
-                                    headers = requestHeaders,
-                                    bodyText = bodyText,
-                                    jsonBody = bodyText != null,
-                                    totalTimeoutMillis = effectiveTransportTimeoutMillis,
-                                )
+                            authMeFlight.execute(method.uppercase(), requestUrl, requestHeaders, priority.toNetworkPriority()) {
+                                if (effectiveTransportTimeoutMillis == null) {
+                                    executor.execute(
+                                        priority = priority.toNetworkPriority(),
+                                        url = requestUrl,
+                                        method = method.uppercase(),
+                                        headers = requestHeaders,
+                                        bodyText = bodyText,
+                                        jsonBody = bodyText != null
+                                    )
+                                } else {
+                                    // The transport enforces either the whole-call budget or the per-attempt
+                                    // budget (leaving auth refresh outside the per-attempt HTTP timeout).
+                                    executor.executeWithTotalTimeout(
+                                        priority = priority.toNetworkPriority(),
+                                        url = requestUrl,
+                                        method = method.uppercase(),
+                                        headers = requestHeaders,
+                                        bodyText = bodyText,
+                                        jsonBody = bodyText != null,
+                                        totalTimeoutMillis = effectiveTransportTimeoutMillis,
+                                    )
+                                }
                             }
                         val response = sent.toHomeNetworkResponse()
                         if (expectedAuthority.matchesCurrentEnvironment(currentBaseUrl())) {
@@ -488,14 +494,16 @@ import kotlin.time.TimeSource
                 reason = "raw:${method.uppercase()}"
             ) {
                 val response =
-                    executor.execute(
-                        priority = priority.toNetworkPriority(),
-                        url = url,
-                        method = method.uppercase(),
-                        headers = headers,
-                        bodyText = bodyText,
-                        jsonBody = false
-                    ).toHomeNetworkResponse()
+                    authMeFlight.execute(method.uppercase(), url, headers, priority.toNetworkPriority()) {
+                        executor.execute(
+                            priority = priority.toNetworkPriority(),
+                            url = url,
+                            method = method.uppercase(),
+                            headers = headers,
+                            bodyText = bodyText,
+                            jsonBody = false
+                        )
+                    }.toHomeNetworkResponse()
                 warningLogger(
                     "endpoint category=raw_absolute_url path=$diagnosticPath method=${method.uppercase()} " +
                         "requestBytes=${bodyText?.encodeToByteArray()?.size ?: 0} " +
@@ -1429,24 +1437,28 @@ import kotlin.time.TimeSource
                             return@authenticated routeEnvironmentChangedResponse()
                         }
                         uploadTiming?.transferStarting(RaftAttachmentUploadRouteLegacy)
+                        val multipartUrl = absoluteUrl(requestBaseUrl, path)
+                        // Avatar upload (`auth/me/avatar`) changes what `GET auth/me` answers.
                         val response =
-                            executor.executeMultipart(
-                                priority = priority.toNetworkPriority(),
-                                url = absoluteUrl(requestBaseUrl, path),
-                                fields = fields,
-                                files = files,
-                                // Auth and server binding win over a same-named extra header.
-                                headers =
-                                    extraHeaders.filterKeys { name ->
-                                        !name.equals(HEADER_AUTHORIZATION, ignoreCase = true) &&
-                                            !name.equals(HEADER_SERVER_ID, ignoreCase = true)
-                                    } +
-                                        mapOf(
-                                            HEADER_AUTHORIZATION to auth.authorization,
-                                            HEADER_SERVER_ID to auth.serverId
-                                        ),
-                                onUploadProgress = uploadTiming.observing(onUploadProgress)
-                            ).also { sent ->
+                            authMeFlight.invalidating(multipartUrl) {
+                                executor.executeMultipart(
+                                    priority = priority.toNetworkPriority(),
+                                    url = multipartUrl,
+                                    fields = fields,
+                                    files = files,
+                                    // Auth and server binding win over a same-named extra header.
+                                    headers =
+                                        extraHeaders.filterKeys { name ->
+                                            !name.equals(HEADER_AUTHORIZATION, ignoreCase = true) &&
+                                                !name.equals(HEADER_SERVER_ID, ignoreCase = true)
+                                        } +
+                                            mapOf(
+                                                HEADER_AUTHORIZATION to auth.authorization,
+                                                HEADER_SERVER_ID to auth.serverId
+                                            ),
+                                    onUploadProgress = uploadTiming.observing(onUploadProgress)
+                                )
+                            }.also { sent ->
                                 // A send after a token refresh replaces the earlier one.
                                 uploadTiming?.transferFinished(RaftAttachmentUploadRouteLegacy, sent.uploadFacts)
                             }.toHomeNetworkResponse()
@@ -1535,7 +1547,11 @@ class SharedRaftAuthTransport @RaftCoreInternalApi constructor(
     private val baseUrlProvider: () -> String,
     private val executor: RaftHttpExecutor,
     private val warningLogger: (String) -> Unit = {},
-    private val requestScheduler: RaftRequestScheduler = RaftRequestScheduler()
+    private val requestScheduler: RaftRequestScheduler = RaftRequestScheduler(),
+    // Hands 6134cf15: production transports (the convenience constructors below) pass
+    // [RaftAuthMeSingleFlight.Process], so the restore's `auth/me` shares one request with every
+    // other reader in the process. Test doubles built on an explicit executor keep their own.
+    private val authMeFlight: RaftAuthMeSingleFlight = RaftAuthMeSingleFlight(),
 ) : RaftAuthTransport {
     @RaftCoreInternalApi constructor(
         baseUrlProvider: () -> String,
@@ -1543,7 +1559,8 @@ class SharedRaftAuthTransport @RaftCoreInternalApi constructor(
     ) : this(
         baseUrlProvider = baseUrlProvider,
         executor = createPlatformRaftHttpExecutor(warningLogger),
-        warningLogger = warningLogger
+        warningLogger = warningLogger,
+        authMeFlight = RaftAuthMeSingleFlight.Process,
     )
 
     @RaftCoreInternalApi constructor(
@@ -1562,9 +1579,10 @@ class SharedRaftAuthTransport @RaftCoreInternalApi constructor(
         baseUrl: String = RAFT_API_BASE_URL,
         warningLogger: (String) -> Unit = {}
     ) : this(
-        baseUrl = baseUrl,
+        baseUrlProvider = { baseUrl },
         executor = createPlatformRaftHttpExecutor(warningLogger),
-        warningLogger = warningLogger
+        warningLogger = warningLogger,
+        authMeFlight = RaftAuthMeSingleFlight.Process,
     )
 
     override suspend fun serverVersion(): AuthNetworkResponse =
@@ -1713,18 +1731,22 @@ class SharedRaftAuthTransport @RaftCoreInternalApi constructor(
                     key = path,
                     reason = normalizedMethod
                 ) {
-                    executor.execute(
-                        priority = RaftRequestPriority.Foreground,
-                        url = "${baseUrlProvider().trimEnd('/')}/${path.trimStart('/')}",
-                        method = normalizedMethod,
-                        headers =
-                            buildMap {
-                                authorization?.let { put(HEADER_AUTHORIZATION, it) }
-                                putAll(extraHeaders)
-                            },
-                        bodyText = bodyText,
-                        jsonBody = bodyText != null
-                    )
+                    val url = "${baseUrlProvider().trimEnd('/')}/${path.trimStart('/')}"
+                    val headers =
+                        buildMap {
+                            authorization?.let { put(HEADER_AUTHORIZATION, it) }
+                            putAll(extraHeaders)
+                        }
+                    authMeFlight.execute(normalizedMethod, url, headers, RaftRequestPriority.Foreground) {
+                        executor.execute(
+                            priority = RaftRequestPriority.Foreground,
+                            url = url,
+                            method = normalizedMethod,
+                            headers = headers,
+                            bodyText = bodyText,
+                            jsonBody = bodyText != null
+                        )
+                    }
                 }
             } catch (timeout: RaftRequestTimeoutException) {
                 return timeout.toTimeoutAuthNetworkResponse(
