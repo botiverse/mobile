@@ -96,7 +96,9 @@ class RaftRatingPromptCoordinatorTest {
         runCurrent()
         assertEquals(1, h.hostCalls)
         assertEquals(
-            listOf(RaftAppRatingPromptTrigger.ActionCardApproved to RaftAppRatingPromptDistribution.GooglePlay),
+            listOf<Pair<RaftAppRatingPromptTrigger, RaftAppRatingPromptDistribution?>>(
+                RaftAppRatingPromptTrigger.ActionCardApproved to RaftAppRatingPromptDistribution.GooglePlay,
+            ),
             h.tracked,
         )
         assertTrue(h.requested)
@@ -157,7 +159,9 @@ class RaftRatingPromptCoordinatorTest {
         assertEquals(RaftRatingPromptOutcome.Requested, h.coordinator.evaluate(RaftAppRatingPromptTrigger.AgentReplyReceived))
         assertTrue(h.requested)
         assertEquals(
-            listOf(RaftAppRatingPromptTrigger.AgentReplyReceived to RaftAppRatingPromptDistribution.AppStore),
+            listOf<Pair<RaftAppRatingPromptTrigger, RaftAppRatingPromptDistribution?>>(
+                RaftAppRatingPromptTrigger.AgentReplyReceived to RaftAppRatingPromptDistribution.AppStore,
+            ),
             h.tracked,
         )
 
@@ -172,6 +176,27 @@ class RaftRatingPromptCoordinatorTest {
     }
 
     @Test
+    fun aHostThatThrowsOrNeverAnswersRecordsNothing() = runTest {
+        val h = Harness(this)
+        h.activeThreeDays()
+        h.host = RaftStoreReviewRequester { error("boom") }
+        assertEquals(
+            RaftRatingPromptOutcome.Skipped("store_flow_failed"),
+            h.coordinator.evaluate(RaftAppRatingPromptTrigger.ActionCardApproved),
+        )
+        assertFalse(h.requested)
+
+        // A platform flow that never calls back times out instead of hanging or burning the flag.
+        h.host = RaftStoreReviewRequester { }
+        assertEquals(
+            RaftRatingPromptOutcome.Skipped("store_flow_timeout"),
+            h.coordinator.evaluate(RaftAppRatingPromptTrigger.ActionCardApproved),
+        )
+        assertFalse(h.requested)
+        assertTrue(h.tracked.isEmpty())
+    }
+
+    @Test
     fun aFinishedOwnAgentTaskAsksWhenTheListShowsAgainNotWhenItOpens() = runTest {
         val h = Harness(this)
         h.activeThreeDays()
@@ -182,7 +207,9 @@ class RaftRatingPromptCoordinatorTest {
         runCurrent()
         assertEquals(1, h.hostCalls)
         assertEquals(
-            listOf(RaftAppRatingPromptTrigger.TaskResultViewed to RaftAppRatingPromptDistribution.GooglePlay),
+            listOf<Pair<RaftAppRatingPromptTrigger, RaftAppRatingPromptDistribution?>>(
+                RaftAppRatingPromptTrigger.TaskResultViewed to RaftAppRatingPromptDistribution.GooglePlay,
+            ),
             h.tracked,
         )
     }
