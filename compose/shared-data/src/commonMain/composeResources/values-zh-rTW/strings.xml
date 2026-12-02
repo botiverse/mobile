@@ -2995,6 +2995,7 @@
     <string name="home_action_mark_as_read">標示為已讀</string>
     <string name="home_action_mark_as_unread">標示為未讀</string>
     <string name="home_sidebar_marked_unread">已標示為未讀</string>
+    <string name="home_sidebar_new_messages">有新訊息</string>
     <string name="home_action_mark_unread_nothing">這裡沒有別人的新訊息可以標示為未讀。</string>
     <string name="home_action_mark_all_as_read">全部標示為已讀</string>
     <string name="home_action_mute">靜音</string>

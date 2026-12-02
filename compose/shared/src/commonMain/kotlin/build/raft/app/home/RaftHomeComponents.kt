@@ -116,6 +116,7 @@ import org.jetbrains.compose.resources.painterResource
 import build.raft.designsystem.components.raftSidebarItemIconSize
 import build.raft.designsystem.components.RaftSidebarItemMarks
 import build.raft.designsystem.components.RaftSidebarItemMeta
+import build.raft.designsystem.components.RaftSidebarItemMetaCount
 import build.raft.designsystem.components.raftSidebarItemMetaBaseline
 import build.raft.designsystem.components.RaftQuietUnreadDot
 import build.raft.designsystem.components.RaftSidebarSectionAction
@@ -433,9 +434,8 @@ internal data class HomeSidebarBadgeProjection(
 internal data class HomeConversationBadgeInput(
     val unreadCount: Int,
     val joined: Boolean = true,
+    /** Muted is the only thing that makes the count quiet; a mention or a follow does not pierce it (unread contract R11). */
     val muted: Boolean = false,
-    val mentionPierced: Boolean = false,
-    val followed: Boolean = false,
     /** Marked unread with nothing countable: unread with the quiet dot when there is no count. */
     val markedUnread: Boolean = false
 )
@@ -564,6 +564,12 @@ data class RaftHomeConversationItem(
      * with no count the row shows the quiet unread dot (web `QuietUnreadDot`); a count wins over it.
      */
     val markedUnread: Boolean = false,
+    /**
+     * A channel the person has not joined has new messages (the unread summary's `hasNew`,
+     * [build.raft.app.data.HomeSnapshot.newMessageIds]): no count, so the quiet new dot (web
+     * `showQuietNewDot`, unread contract R10).
+     */
+    val hasNew: Boolean = false,
     /**
      * Agent Lounge v0: set when this row is an agent's Lounge (web `AgentLoungeRow`), its own row
      * in Direct Messages or Pinned ([homeSidebarAgentLoungeItems]); null for every other row.
@@ -3413,6 +3419,7 @@ private fun RaftStructuralHomeShellContent(
                                                         slackSyncProblem = pinned.slackSyncProblem,
                                                         unreadCount = pinned.unreadCount,
                                                         markedUnread = pinned.markedUnread,
+                                                        hasNew = pinned.hasNew,
                                                         mentioned = pinned.mentioned,
                                                         followedThreadUnreadCount = pinned.followedThreadUnreadCount,
                                                         interactionIdentity = homeSidebarInteractionIdentity("pinned", pinnedRow.key),
@@ -3525,6 +3532,7 @@ private fun RaftStructuralHomeShellContent(
                                                     slackSyncProblem = channel.slackSyncProblem,
                                                     unreadCount = channel.unreadCount,
                                                     markedUnread = channel.markedUnread,
+                                                    hasNew = channel.hasNew,
                                                     mentioned = channel.mentioned,
                                                     followedThreadUnreadCount = channel.followedThreadUnreadCount,
                                                     interactionIdentity = homeSidebarInteractionIdentity("joint", channel.id),
@@ -3650,6 +3658,7 @@ private fun RaftStructuralHomeShellContent(
                                                     slackSyncProblem = channel.slackSyncProblem,
                                                     unreadCount = channel.unreadCount,
                                                     markedUnread = channel.markedUnread,
+                                                    hasNew = channel.hasNew,
                                                     mentioned = channel.mentioned,
                                                     followedThreadUnreadCount = channel.followedThreadUnreadCount,
                                                     interactionIdentity = homeSidebarInteractionIdentity("channel", channel.id),
@@ -3967,6 +3976,7 @@ private fun RaftStructuralHomeShellContent(
                                                         slackSyncProblem = item.slackSyncProblem,
                                                         unreadCount = item.unreadCount,
                                                         markedUnread = item.markedUnread,
+                                                        hasNew = item.hasNew,
                                                         mentioned = item.mentioned,
                                                         followedThreadUnreadCount = item.followedThreadUnreadCount,
                                                         interactionIdentity = homeSidebarInteractionIdentity("custom", customRowKey),
@@ -5544,9 +5554,8 @@ internal fun formatHomeSidebarBadgeCount(count: Long): String? =
 
 internal fun homeConversationBadgeProjection(input: HomeConversationBadgeInput): HomeSidebarBadgeProjection {
     val label = formatHomeSidebarBadgeCount(input.unreadCount)
-    val loud =
-        input.joined &&
-            (!input.muted || input.mentionPierced || input.followed)
+    // web getDmUnreadIndicatorState: muted is quiet whatever else is true (R11, artin 2026-10-29).
+    val loud = input.joined && !input.muted
     if (label == null) {
         // web SidebarPeerRowBody / getChannelUnreadIndicatorState: marked unread with no count is
         // unread (the row's menu offers Mark as Read) with the quiet dot; a count wins over it.
@@ -5568,17 +5577,13 @@ internal fun homeConversationBadgeProjection(input: HomeConversationBadgeInput):
 }
 
 internal fun RaftHomeConversationItem.homeConversationBadgeProjection(
-    muted: Boolean = activityMuted,
-    mentionPierced: Boolean = false,
-    followed: Boolean = false
+    muted: Boolean = activityMuted
 ): HomeSidebarBadgeProjection =
     homeConversationBadgeProjection(
         HomeConversationBadgeInput(
             unreadCount = unreadCount,
             joined = joined,
             muted = muted,
-            mentionPierced = mentionPierced,
-            followed = followed,
             markedUnread = markedUnread
         )
     )
@@ -7788,6 +7793,7 @@ private fun HomeServerDrawerConversationRow(
                 slackSyncProblem = item.slackSyncProblem,
                 unreadCount = item.unreadCount,
                 markedUnread = item.markedUnread,
+                hasNew = item.hasNew,
                 mentioned = item.mentioned,
                 followedThreadUnreadCount = item.followedThreadUnreadCount,
                 interactionIdentity = identity,
@@ -8699,27 +8705,37 @@ private fun homeSidebarUserContentName(name: String): AnnotatedString =
  */
 /**
  * What a Home channel row draws at its end (web Sidebar.tsx `ChannelRow` with
- * `getChannelUnreadIndicatorState`): the channel's unread and its followed threads with new
- * replies are one pink count (`N`, `N · [thread] M`, `[thread] M`) in a joined, unmuted channel,
- * and a quiet grey number in a muted or not-joined one; the @ sticker shows for a joined
- * channel with an unread mention; the draft pencil only when nothing is unread.
+ * `getChannelUnreadIndicatorState` and `getChannelUnreadSegments`): the channel's unread and its
+ * followed threads with new replies are one pink count (`N`, `N · [thread] M`, `[thread] M`) in a
+ * joined, unmuted channel, and the same segments as a grey count in a muted or not-joined one
+ * (unread contract S1); a not-joined channel with new messages and no count shows the quiet new
+ * dot (R10, the summary's `hasNew`); the @ sticker shows for a joined channel with an unread
+ * mention; the draft pencil only when nothing is unread.
  */
 internal data class HomeChannelRowMarks(
     val mention: Boolean,
     val loudCount: Int,
     val loudThreadCount: Int,
-    val quietLabel: String?,
+    /** The grey count's unread segment (0 = not shown). */
+    val quietCount: Int,
+    /** The grey count's `[thread] M` segment (0 = not shown). */
+    val quietThreadCount: Int,
     val showDraft: Boolean,
     /**
      * Marked unread with nothing counted (botiverse/slock #11795, web `showMarkedUnreadDot`): the
      * quiet unread dot where a count would be, before the draft pencil.
      */
     val markedUnreadDot: Boolean = false,
+    /** web `showQuietNewDot`: not joined, nothing counted, and the summary says there is something new. */
+    val newDot: Boolean = false,
     /** web `unreadTone`: the unread name of a loud count, or of a marked row in a joined, unmuted channel. */
     val unreadTone: Boolean = loudCount > 0 || loudThreadCount > 0,
 ) {
     val loud: Boolean
         get() = loudCount > 0 || loudThreadCount > 0
+
+    val quiet: Boolean
+        get() = quietCount > 0 || quietThreadCount > 0
 }
 
 internal fun homeChannelRowMarks(
@@ -8730,20 +8746,25 @@ internal fun homeChannelRowMarks(
     muted: Boolean,
     hasDraft: Boolean,
     markedUnread: Boolean = false,
+    hasNew: Boolean = false,
 ): HomeChannelRowMarks {
     val unread = unreadCount.coerceAtLeast(0)
     val threads = followedThreadUnreadCount.coerceAtLeast(0)
     val hasUnread = unread > 0 || threads > 0
     val loud = hasUnread && joined && !muted
     val quiet = hasUnread && !loud
-    val markedUnreadDot = !hasUnread && markedUnread
+    val newDot = !hasUnread && !joined && hasNew
+    val markedUnreadDot = !hasUnread && !newDot && markedUnread
     return HomeChannelRowMarks(
         mention = mentioned && joined,
         loudCount = if (loud) unread else 0,
         loudThreadCount = if (loud) threads else 0,
-        quietLabel = if (quiet) formatHomeSidebarBadgeCount(if (unread > 0) unread else threads) else null,
-        showDraft = hasDraft && !hasUnread && !markedUnreadDot,
+        // The grey count shows the pink count's segments (web getChannelUnreadSegments).
+        quietCount = if (quiet) unread else 0,
+        quietThreadCount = if (quiet) threads else 0,
+        showDraft = hasDraft && !hasUnread && !newDot && !markedUnreadDot,
         markedUnreadDot = markedUnreadDot,
+        newDot = newDot,
         unreadTone = loud || (markedUnreadDot && joined && !muted),
     )
 }
@@ -8780,6 +8801,7 @@ private fun HomeSidebarChannelRow(
     muted: Boolean = false,
     unreadCount: Int = 0,
     markedUnread: Boolean = false,
+    hasNew: Boolean = false,
     mentioned: Boolean = false,
     followedThreadUnreadCount: Int = 0,
     hasDraft: Boolean = false,
@@ -8799,11 +8821,11 @@ private fun HomeSidebarChannelRow(
             joined = joined,
             muted = muted,
             hasDraft = hasDraft,
-            markedUnread = markedUnread
+            markedUnread = markedUnread,
+            hasNew = hasNew
         )
     val loudCount = marks.loudCount
     val loudThreadCount = marks.loudThreadCount
-    val quietLabel = marks.quietLabel
     val showDraft = marks.showDraft
     val mutedIcon = homeConversationMutedIndicatorIcon(muted)
     val titleTrailing: (@Composable () -> Unit)? =
@@ -8823,10 +8845,15 @@ private fun HomeSidebarChannelRow(
         }
     val markedUnreadDescription =
         if (marks.markedUnreadDot) stringResource(Res.string.home_sidebar_marked_unread) else null
+    val newMessagesDescription = if (marks.newDot) stringResource(Res.string.home_sidebar_new_messages) else null
     val aside: (@Composable RowScope.() -> Unit)? =
         when {
-            quietLabel != null -> {
-                { RaftSidebarItemMeta(quietLabel) }
+            marks.quiet -> {
+                { RaftSidebarItemMetaCount(count = marks.quietCount, threadCount = marks.quietThreadCount) }
+            }
+            // web ChannelRow `showQuietNewDot`: a not-joined channel with new messages (no count).
+            marks.newDot -> {
+                { RaftQuietUnreadDot(contentDescription = newMessagesDescription) }
             }
             // web ChannelRow `showMarkedUnreadDot`: unread with no count, before the draft pencil.
             marks.markedUnreadDot -> {
@@ -9475,7 +9502,6 @@ internal fun HomeSidebarDirectMessageRow(
                 unreadCount = unreadCount,
                 muted = muted,
                 markedUnread = markedUnread,
-                mentionPierced = mentioned,
             )
         )
     val agentUnreadDisplay =
