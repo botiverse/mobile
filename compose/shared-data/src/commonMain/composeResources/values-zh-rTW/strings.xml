@@ -1466,6 +1466,7 @@
     <string name="thread_forward_target_hint_lounge">全員可見</string>
     <string name="thread_forward_kind_filter">去向</string>
     <string name="thread_forward_kind_filter_value">去向：%1$s</string>
+    <string name="thread_forward_kind_filter_two">%1$s、%2$s</string>
     <string name="thread_forward_kind_private">私訊</string>
     <string name="thread_forward_kind_channel">頻道</string>
     <string name="thread_forward_kind_lounge">會客廳</string>

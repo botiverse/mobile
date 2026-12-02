@@ -1466,6 +1466,7 @@
     <string name="thread_forward_target_hint_lounge">Visible para todos</string>
     <string name="thread_forward_kind_filter">Destinos</string>
     <string name="thread_forward_kind_filter_value">Destinos: %1$s</string>
+    <string name="thread_forward_kind_filter_two">%1$s, %2$s</string>
     <string name="thread_forward_kind_private">Chats privados</string>
     <string name="thread_forward_kind_channel">Canales</string>
     <string name="thread_forward_kind_lounge">Salones</string>

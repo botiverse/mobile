@@ -22,13 +22,14 @@ import build.raft.app.thread.forwardDestinationFilterOptions
 import build.raft.app.thread.forwardDestinationType
 import build.raft.app.thread.forwardFilterNeedsNextPage
 import build.raft.app.thread.label
+import build.raft.app.thread.render
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
-/** Forward picker destination filter (option A, 2026-12-02; web `forwardKinds.ts`, slock #17925). */
+/** Forward picker destination filter (option A, 2026-12-02; web `forwardKinds.ts` / `ForwardKindFilter`, slock #17925 / #17932). */
 class RaftForwardDestinationFilterTest {
     private val serverId = ServerId("server-1")
     private val dm = RaftForwardDestinationType.DirectMessage
@@ -139,12 +140,14 @@ class RaftForwardDestinationFilterTest {
 
     @Test
     fun labelRule() {
-        // None: the filter's name ("Destinations"); one: that type; more: how many ("Destinations 2").
+        // None: the filter's name; one or two: their names (menu order); three on: how many.
         val none = RaftForwardDestinationFilter()
         assertEquals(RaftForwardDestinationFilterLabel.All, none.label(loungeAvailable = true))
-        assertEquals(RaftForwardDestinationFilterLabel.One(channel), none.toggle(channel).label(loungeAvailable = true))
-        assertEquals(RaftForwardDestinationFilterLabel.One(lounge), none.toggle(lounge).label(loungeAvailable = true))
-        assertEquals(RaftForwardDestinationFilterLabel.Count(2), none.toggle(lounge).toggle(dm).label(loungeAvailable = true))
+        assertEquals(RaftForwardDestinationFilterLabel.Named(listOf(channel)), none.toggle(channel).label(loungeAvailable = true))
+        assertEquals(
+            RaftForwardDestinationFilterLabel.Named(listOf(dm, lounge)),
+            none.toggle(lounge).toggle(dm).label(loungeAvailable = true)
+        )
         assertEquals(
             RaftForwardDestinationFilterLabel.Count(3),
             none.toggle(dm).toggle(channel).toggle(threadOrTask).label(loungeAvailable = true)
@@ -155,15 +158,27 @@ class RaftForwardDestinationFilterTest {
         )
         // A Lounge choice does not count once the Lounge is not offered.
         assertEquals(
-            RaftForwardDestinationFilterLabel.One(dm),
+            RaftForwardDestinationFilterLabel.Named(listOf(dm)),
             none.toggle(dm).toggle(lounge).label(loungeAvailable = false)
         )
-        // Untick again: back to one name, then to the filter's name.
-        assertEquals(
-            RaftForwardDestinationFilterLabel.One(dm),
-            none.toggle(dm).toggle(channel).toggle(channel).label(loungeAvailable = true)
-        )
         assertEquals(RaftForwardDestinationFilterLabel.All, none.toggle(dm).cleared().label(loungeAvailable = true))
+    }
+
+    @Test
+    fun labelText() {
+        val en = mapOf(dm to "Private chats", channel to "Channels", threadOrTask to "Threads & tasks", lounge to "Lounges")
+        val zh = mapOf(dm to "私聊", channel to "频道", threadOrTask to "消息列和任务", lounge to "会客厅")
+        fun text(filter: RaftForwardDestinationFilter, names: Map<RaftForwardDestinationType, String>, filterName: String, separator: String) =
+            filter.label(loungeAvailable = true).render(filterName, { names.getValue(it) }, { a, b -> a + separator + b })
+        val none = RaftForwardDestinationFilter()
+        assertEquals("Destinations", text(none, en, "Destinations", ", "))
+        assertEquals("Lounges", text(none.toggle(lounge), en, "Destinations", ", "))
+        // Joined with the list separator, never "and" (a name may hold one already).
+        assertEquals("Private chats, Lounges", text(none.toggle(lounge).toggle(dm), en, "Destinations", ", "))
+        assertEquals("私聊、会客厅", text(none.toggle(lounge).toggle(dm), zh, "去向", "、"))
+        assertEquals("消息列和任务、会客厅", text(none.toggle(threadOrTask).toggle(lounge), zh, "去向", "、"))
+        assertEquals("Destinations 3", text(none.toggle(dm).toggle(channel).toggle(lounge), en, "Destinations", ", "))
+        assertEquals("去向 4", text(RaftForwardDestinationFilter(RaftForwardDestinationType.entries.toSet()), zh, "去向", "、"))
     }
 
     private fun item(id: String, kind: RaftForwardTargetVisualKind, agentSide: ForwardAgentConversationSide? = null) =

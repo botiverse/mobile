@@ -93,26 +93,44 @@ internal fun <T> RaftForwardTargetPickerUiState<T>.filteredByDestination(
 }
 
 /**
- * What the filter button says (web `ForwardKindFilter`, slock #17925; the Tasks filters' rule):
- * nothing chosen, the filter's name ("Destinations"); one, that type's name; more, the filter's
- * name and how many ("Destinations 2").
+ * What the filter button says (web `ForwardKindFilter`, slock #17932, raft-design #1578): nothing
+ * chosen, the filter's name ("Destinations"); one or two, their names in the menu's order joined
+ * with the list separator ("Private chats, Lounges"; never "and": "Threads & tasks" holds one);
+ * three or more, the filter's name and how many ("Destinations 3").
  */
 sealed interface RaftForwardDestinationFilterLabel {
     data object All : RaftForwardDestinationFilterLabel
 
-    data class One(val type: RaftForwardDestinationType) : RaftForwardDestinationFilterLabel
+    data class Named(val types: List<RaftForwardDestinationType>) : RaftForwardDestinationFilterLabel
 
     data class Count(val count: Int) : RaftForwardDestinationFilterLabel
 }
 
+/** Up to this many chosen types are named on the button; more show the count. */
+internal const val RaftForwardDestinationFilterNamedMax = 2
+
 internal fun RaftForwardDestinationFilter.label(loungeAvailable: Boolean): RaftForwardDestinationFilterLabel {
     val chosen = orderedTypes(loungeAvailable)
-    return when (chosen.size) {
-        0 -> RaftForwardDestinationFilterLabel.All
-        1 -> RaftForwardDestinationFilterLabel.One(chosen.single())
+    return when {
+        chosen.isEmpty() -> RaftForwardDestinationFilterLabel.All
+        chosen.size <= RaftForwardDestinationFilterNamedMax -> RaftForwardDestinationFilterLabel.Named(chosen)
         else -> RaftForwardDestinationFilterLabel.Count(chosen.size)
     }
 }
+
+/** [RaftForwardDestinationFilterLabel] as text, given each type's [name] and the strings it needs. */
+internal fun RaftForwardDestinationFilterLabel.render(
+    filterName: String,
+    name: (RaftForwardDestinationType) -> String,
+    two: (String, String) -> String,
+): String =
+    when (this) {
+        RaftForwardDestinationFilterLabel.All -> filterName
+        is RaftForwardDestinationFilterLabel.Named ->
+            if (types.size == 1) name(types[0]) else two(name(types[0]), name(types[1]))
+        // As the Tasks filters (web `ComboboxTriggerCount`): the filter's name and how many.
+        is RaftForwardDestinationFilterLabel.Count -> "$filterName $count"
+    }
 
 /**
  * The filter hides every row the load returned while more pages are there: the picker asks for the

@@ -44,6 +44,8 @@ import build.raft.app.RaftColor
 import build.raft.app.RaftLucideIcon
 import build.raft.app.RaftLucideIconName
 import build.raft.app.RaftContentLucideIcon
+import build.raft.app.raftChannelKindGlyph
+import build.raft.app.AgentLoungeIcon
 import build.raft.app.members.RaftMemberAvatar
 import build.raft.app.members.RaftMemberAvatarIdentity
 import build.raft.app.members.iconName
@@ -397,29 +399,42 @@ internal fun RaftForwardDestinationType.forwardFilterName(): String =
         }
     )
 
-private fun RaftForwardDestinationType.forwardFilterIcon(): RaftLucideIconName =
+/**
+ * A type's menu icon: the mark its rows carry (web slock #17932) — the private chat's lock, the
+ * channel's # from the one channel glyph chooser, the thread mark, the Lounge's sofa.
+ */
+@Composable
+private fun RaftForwardDestinationType.ForwardFilterIcon() {
+    val ink = LocalRaftContentColor.current.takeIf { it.isSpecified } ?: RaftTheme.colors.foreground
     when (this) {
-        RaftForwardDestinationType.DirectMessage -> RaftLucideIconName.Lock
-        RaftForwardDestinationType.Channel -> RaftLucideIconName.Hash
-        RaftForwardDestinationType.ThreadOrTask -> RaftLucideIconName.MessageSquare
-        RaftForwardDestinationType.Lounge -> build.raft.app.AgentLoungeIcon
+        RaftForwardDestinationType.DirectMessage -> ForwardPickerGlyph(RaftLucideIconName.Lock, 16.dp)
+        RaftForwardDestinationType.Channel ->
+            RaftChannelKindIcon(
+                raftChannelKindGlyph(RaftForwardTargetVisualKind.PublicChannel.channelType()),
+                size = 16.dp,
+                color = raftArgbHex(ink),
+            )
+        RaftForwardDestinationType.ThreadOrTask -> RaftConversationKindIcon(RaftConversationKindGlyph.Thread, size = 16.dp, color = ink)
+        RaftForwardDestinationType.Lounge -> ForwardPickerGlyph(AgentLoungeIcon, 16.dp)
     }
+}
 
-/** The filter button's text by [RaftForwardDestinationFilter.label] ("Destinations", "Lounges", "Destinations 2"). */
+/** The filter button's text by [RaftForwardDestinationFilter.label]. */
 @Composable
 internal fun RaftForwardDestinationFilterLabel.text(): String {
-    val name = stringResource(Res.string.thread_forward_kind_filter)
-    return when (this) {
-        RaftForwardDestinationFilterLabel.All -> name
-        is RaftForwardDestinationFilterLabel.One -> type.forwardFilterName()
-        // As the Tasks filters (web "Assignee 2"): the filter's name and how many.
-        is RaftForwardDestinationFilterLabel.Count -> "$name $count"
-    }
+    val filterName = stringResource(Res.string.thread_forward_kind_filter)
+    val names = RaftForwardDestinationType.entries.associateWith { it.forwardFilterName() }
+    val twoPattern = stringResource(Res.string.thread_forward_kind_filter_two)
+    return render(
+        filterName = filterName,
+        name = { names.getValue(it) },
+        two = { a, b -> twoPattern.replace("%1\$s", a).replace("%2\$s", b) },
+    )
 }
 
 /**
  * web `ForwardKindFilter` (slock #17925, raft-design #1577): one "Destinations" picker trigger
- * (the filter mark Activity's Filter wears) under the search field, the applied look once a type is chosen. It opens one dropdown
+ * (the filter mark Activity's Filter wears) under the search field; it names up to two types, the applied look once a type is chosen. It opens one dropdown
  * list, on a phone as on the wide layout (filters use a list on a phone too): the filter's name
  * with Clear while something is chosen, then the types, each with its check. Picking toggles and
  * leaves the list open; a tap outside closes it.
@@ -436,9 +451,9 @@ internal fun RaftForwardDestinationFilterButton(
     val name = stringResource(Res.string.thread_forward_kind_filter)
     val label = filter.label(loungeAvailable)
     val labelText = label.text()
-    // web aria-label "Destinations: Lounges" when one type names the button.
+    // web aria-label "Destinations: Private chats, Lounges" when the button names the types.
     val description =
-        if (label is RaftForwardDestinationFilterLabel.One) stringResource(Res.string.thread_forward_kind_filter_value, labelText) else labelText
+        if (label is RaftForwardDestinationFilterLabel.Named) stringResource(Res.string.thread_forward_kind_filter_value, labelText) else labelText
     val active = filter.isActive(loungeAvailable)
     Row(
         modifier = modifier.fillMaxWidth().padding(start = ForwardPickerBodyPadding, top = 8.dp, end = ForwardPickerBodyPadding),
@@ -481,7 +496,7 @@ internal fun RaftForwardDestinationFilterButton(
                         text = type.forwardFilterName(),
                         onClick = { onFilterChange(filter.toggle(type)) },
                         checked = type in filter.effectiveTypes(loungeAvailable),
-                        leadingIcon = { ForwardPickerGlyph(type.forwardFilterIcon(), 16.dp) },
+                        leadingIcon = { type.ForwardFilterIcon() },
                         modifier = Modifier.testTag("forward-kind-${type.name}"),
                     )
                 }

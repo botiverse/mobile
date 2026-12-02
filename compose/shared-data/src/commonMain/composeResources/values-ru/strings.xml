@@ -1466,6 +1466,7 @@
     <string name="thread_forward_target_hint_lounge">Видно всем</string>
     <string name="thread_forward_kind_filter">Куда</string>
     <string name="thread_forward_kind_filter_value">Куда: %1$s</string>
+    <string name="thread_forward_kind_filter_two">%1$s, %2$s</string>
     <string name="thread_forward_kind_private">Личные чаты</string>
     <string name="thread_forward_kind_channel">Каналы</string>
     <string name="thread_forward_kind_lounge">Гостиные</string>
