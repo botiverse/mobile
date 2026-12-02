@@ -2532,6 +2532,8 @@
     <string name="tasks_assignee_picker_title">设置负责人</string>
     <string name="tasks_search_assignees">搜索负责人</string>
     <string name="tasks_assignee_unassigned">未分配</string>
+    <string name="tasks_filter_created_by_me">我创建的</string>
+    <string name="tasks_filter_assigned_to_me">分配给我的</string>
     <string name="tasks_detail_task_identifier">任务 #%1$d</string>
     <string name="tasks_state_updating">更新中</string>
     <string name="tasks_status_backlog">暂缓</string>

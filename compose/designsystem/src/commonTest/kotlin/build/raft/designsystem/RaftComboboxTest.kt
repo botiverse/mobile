@@ -83,6 +83,39 @@ class RaftComboboxRowsTest {
     }
 
     @Test
+    fun emptyStringGroupEmitsSeparatorOnlyAfterEarlierOptions() {
+        val mixed =
+            listOf(
+                RaftComboboxOption("me", "Created by me", group = null),
+                RaftComboboxOption("unassigned", "Unassigned", group = null),
+                RaftComboboxOption("kirby", "Kirby", group = ""),
+                RaftComboboxOption("lagoon", "Lagoon", group = ""),
+            )
+        assertEquals(
+            listOf(
+                RaftComboboxRow.Option(0),
+                RaftComboboxRow.Option(1),
+                RaftComboboxRow.Separator,
+                RaftComboboxRow.Option(2),
+                RaftComboboxRow.Option(3),
+            ),
+            raftComboboxRows(mixed),
+        )
+        val peopleOnly =
+            listOf(
+                RaftComboboxOption("kirby", "Kirby", group = ""),
+                RaftComboboxOption("lagoon", "Lagoon", group = ""),
+            )
+        assertEquals(
+            listOf(
+                RaftComboboxRow.Option(0),
+                RaftComboboxRow.Option(1),
+            ),
+            raftComboboxRows(peopleOnly),
+        )
+    }
+
+    @Test
     fun theTriggerShowsTheOptionLabelOrTheValueItselfBeforeItsOptionLoads() {
         val options = listOf(RaftComboboxOption("codex", "Codex"))
         assertEquals("Codex", raftComboboxLabelOf(options, "codex"))

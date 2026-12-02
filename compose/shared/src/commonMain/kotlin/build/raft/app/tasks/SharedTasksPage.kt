@@ -15,6 +15,7 @@ import build.raft.app.thread.icon
 import build.raft.app.thread.key
 import build.raft.app.thread.localizedLabel
 import build.raft.designsystem.components.RaftButton
+import build.raft.designsystem.components.RaftComboboxOption
 import build.raft.designsystem.components.RaftPickerTriggerButton
 import build.raft.designsystem.components.RaftFitToolbar
 import build.raft.designsystem.components.RaftFitToolbarAction
@@ -692,14 +693,22 @@ private fun SharedTasksLoadedBodyContent(
             identityOptions = identityOptions
         )
     }
+    val resolvedViewerUserId = viewerUserId ?: query?.state?.viewerId
+    val resolvedViewerIdentityId = resolvedViewerUserId?.trim()?.takeIf { it.isNotBlank() }?.let { "user:$it" }
     val availableChannelIds = remember(visibleContent.channelOptions) {
         visibleContent.channelOptions.toSet()
     }
-    val availableCreatorIds = remember(visibleContent.creatorOptions) {
-        visibleContent.creatorOptions.map { it.tasksIdentityFilterId() }.toSet()
+    val availableCreatorIds = remember(visibleContent.creatorOptions, resolvedViewerIdentityId) {
+        buildSet {
+            resolvedViewerIdentityId?.let(::add)
+            visibleContent.creatorOptions.forEach { add(it.tasksIdentityFilterId()) }
+        }
     }
-    val availableAssigneeIds = remember(visibleContent.assigneeOptions) {
-        tasksAvailableAssigneeFilterIds(visibleContent.assigneeOptions)
+    val availableAssigneeIds = remember(visibleContent.assigneeOptions, resolvedViewerIdentityId) {
+        buildSet {
+            resolvedViewerIdentityId?.let(::add)
+            addAll(tasksAvailableAssigneeFilterIds(visibleContent.assigneeOptions))
+        }
     }
     // Drop stale chip selections when the underlying option pool changes (e.g. a server
     // refresh removed a channel that was checked in the popover).
@@ -965,42 +974,6 @@ private fun SharedTasksLoadedBodyContent(
             bottomContentPadding
         }
 
-    // Filter popover anchors. Resolved from each chip's live coordinates when opened.
-    // Caller-local editing snapshots for the filter search inputs. The durable
-    // filter String in presentationState is a downstream projection; the
-    // caller-local TextFieldValue is the SOLE mounted editor owner for a filter
-    // session, so CJK composition and cursor/selection are never disturbed by the
-    // reducer. Typing projects only `.text` back into the store.
-    var channelSearchValue by remember {
-        mutableStateOf(
-            TextFieldValue(presentationState.channelSearch, selection = TextRange(presentationState.channelSearch.length))
-        )
-    }
-    var creatorSearchValue by remember {
-        mutableStateOf(
-            TextFieldValue(presentationState.creatorSearch, selection = TextRange(presentationState.creatorSearch.length))
-        )
-    }
-    var assigneeSearchValue by remember {
-        mutableStateOf(
-            TextFieldValue(presentationState.assigneeSearch, selection = TextRange(presentationState.assigneeSearch.length))
-        )
-    }
-    // Seed the caller-local editor exactly once per filter session, keyed on the
-    // explicit session token `openFilterId`. SetOpenFilter opens/swaps a popover
-    // and clears the non-active search boxes, so a (re)opened box must start from
-    // the durable String rather than stale local text. Keying on openFilterId —
-    // never on the durable String — means normal typing, reducer projection echo,
-    // out-of-order/stale durable Strings and same-session recompositions never
-    // write back local selection/composition. The only other local mutations are
-    // the field's own edits (typing / its X clear) via onSearchChange. Non-active
-    // filters are reseeded when they next become the open session.
-    LaunchedEffect(presentationState.openFilterId) {
-        val openId = presentationState.openFilterId
-        raftFilterSearchSessionSeed(openId, "channel", presentationState.channelSearch)?.let { channelSearchValue = it }
-        raftFilterSearchSessionSeed(openId, "creator", presentationState.creatorSearch)?.let { creatorSearchValue = it }
-        raftFilterSearchSessionSeed(openId, "assignee", presentationState.assigneeSearch)?.let { assigneeSearchValue = it }
-    }
     var createDialogOpen by remember { mutableStateOf(false) }
     var createSubmitted by remember { mutableStateOf(false) }
     var createFailureVisible by remember { mutableStateOf(false) }
@@ -1026,6 +999,14 @@ private fun SharedTasksLoadedBodyContent(
         }
         createSubmitted = false
     }
+    val dmDisplayNamesByChannelId =
+        remember(conversationDirectory, serverId, identityOptions) {
+            tasksDmDisplayNamesByChannelId(
+                directory = conversationDirectory,
+                serverId = serverId,
+                members = identityOptions,
+            )
+        }
     val channelFilterOptions =
         remember(visibleContent.channelOptions, content.tasks, dmPeerNamesByChannelId, conversationDirectory, serverId, channelsGroupLabel, dmsGroupLabel) {
             val dmTaskByChannelName =
@@ -1060,106 +1041,45 @@ private fun SharedTasksLoadedBodyContent(
             }
             channels + dms
         }
-    val creatorFilterOptions = remember(visibleContent.creatorOptions) {
-        visibleContent.creatorOptions.map { RaftFilterOption(id = it.tasksIdentityFilterId(), label = it.displayName, icon = RaftLucideIconName.CircleUserRound) }
-    }
+    val activeChannelFilterOptions = if (query != null) queryChannelOptions else channelFilterOptions
+    val channelComboboxOptions =
+        remember(activeChannelFilterOptions, dmDisplayNamesByChannelId) {
+            tasksChannelComboboxOptions(activeChannelFilterOptions, dmDisplayNamesByChannelId)
+        }
+    val channelIconsById =
+        remember(activeChannelFilterOptions) {
+            activeChannelFilterOptions.mapNotNull { option -> option.icon?.let { option.id to it } }.toMap()
+        }
+    val createdByMeLabel = stringResource(Res.string.tasks_filter_created_by_me)
+    val assignedToMeLabel = stringResource(Res.string.tasks_filter_assigned_to_me)
     val unassignedAssigneeLabel = stringResource(Res.string.tasks_assignee_unassigned)
-    val assigneeFilterOptions = remember(visibleContent.assigneeOptions, unassignedAssigneeLabel) {
-        tasksAssigneeFilterOptions(visibleContent.assigneeOptions, unassignedAssigneeLabel)
-    }
+    val creatorComboboxOptions =
+        remember(visibleContent.creatorOptions, resolvedViewerUserId, createdByMeLabel, query != null) {
+            tasksIdentityComboboxOptions(
+                members = visibleContent.creatorOptions,
+                viewerUserId = resolvedViewerUserId,
+                selfLabel = createdByMeLabel,
+                queryOnly = query != null,
+            )
+        }
+    val assigneeComboboxOptions =
+        remember(visibleContent.assigneeOptions, resolvedViewerUserId, assignedToMeLabel, unassignedAssigneeLabel, query != null) {
+            tasksIdentityComboboxOptions(
+                members = visibleContent.assigneeOptions,
+                viewerUserId = resolvedViewerUserId,
+                selfLabel = assignedToMeLabel,
+                unassignedLabel = unassignedAssigneeLabel,
+                queryOnly = query != null,
+            )
+        }
+    val membersByIdentityId =
+        remember(visibleContent.creatorOptions, visibleContent.assigneeOptions) {
+            (visibleContent.creatorOptions + visibleContent.assigneeOptions).associateBy { it.tasksIdentityFilterId() }
+        }
     // A filter's picker closes its own session only: a late dismiss never closes the next one.
     val closeFilter: (String) -> Unit = { id ->
         if (presentationState.openFilterId == id) {
             presentationState = presentationState.reduce(TasksPresentationIntent.SetOpenFilter(null))
-        }
-    }
-    // The channel / creator / assignee filters' searchable pickers ([RaftFilterPicker]), which the
-    // toolbar composes next to each filter's trigger ([RaftFitToolbarChoice.popup]): on a wide
-    // window the Combobox popup under the chip, as the web's SelectionPopover; on a phone the
-    // bottom sheet.
-    val filterPicker: @Composable (String) -> Unit = { id ->
-        if (presentationState.openFilterId == id) {
-            when (id) {
-                "channel" ->
-                    RaftFilterPicker(
-                        title = stringResource(Res.string.tasks_filter_channel),
-                        searchPlaceholder = stringResource(Res.string.tasks_search_channels),
-                        searchText = channelSearchValue.text,
-                        onSearchChange = { channelSearchValue = TextFieldValue(it); presentationState = presentationState.reduce(TasksPresentationIntent.SetChannelSearch(it)) },
-                        options = if (query != null) queryChannelOptions else channelFilterOptions,
-                        selectedIds = queryState?.query?.channelIds ?: visibleContent.selectedChannelNames,
-                        onToggle = { channelId ->
-                            if (query != null) {
-                                query.onIntent(TasksQueryIntent.ToggleChannel(channelId))
-                            } else {
-                                presentationState = presentationState.reduce(TasksPresentationIntent.ToggleChannel(channelId))
-                            }
-                        },
-                        onClear = {
-                            if (query != null) {
-                                query.onIntent(TasksQueryIntent.ClearChannels)
-                            } else {
-                                presentationState = presentationState.reduce(TasksPresentationIntent.ClearChannels)
-                            }
-                        },
-                        onDismiss = { closeFilter("channel") }
-                    )
-                "creator" ->
-                    RaftFilterPicker(
-                        title = stringResource(Res.string.tasks_filter_creator),
-                        searchPlaceholder = stringResource(Res.string.tasks_search_creators),
-                        searchText = creatorSearchValue.text,
-                        onSearchChange = { creatorSearchValue = TextFieldValue(it); presentationState = presentationState.reduce(TasksPresentationIntent.SetCreatorSearch(it)) },
-                        // The server takes people and agents (`user:` / `agent:`).
-                        options = if (query != null) creatorFilterOptions.filter { it.id.isTasksQueryIdentity() } else creatorFilterOptions,
-                        selectedIds = queryState?.query?.creators ?: visibleContent.selectedCreatorIds,
-                        onToggle = { creatorId ->
-                            if (query != null) {
-                                query.onIntent(TasksQueryIntent.ToggleCreator(creatorId))
-                            } else {
-                                presentationState = presentationState.reduce(TasksPresentationIntent.ToggleCreator(creatorId))
-                            }
-                        },
-                        onClear = {
-                            if (query != null) {
-                                query.onIntent(TasksQueryIntent.ClearCreators)
-                            } else {
-                                presentationState = presentationState.reduce(TasksPresentationIntent.ClearCreators)
-                            }
-                        },
-                        onDismiss = { closeFilter("creator") }
-                    )
-                "assignee" ->
-                    RaftFilterPicker(
-                        title = stringResource(Res.string.tasks_filter_assignee),
-                        searchPlaceholder = stringResource(Res.string.tasks_search_assignees),
-                        searchText = assigneeSearchValue.text,
-                        onSearchChange = { assigneeSearchValue = TextFieldValue(it); presentationState = presentationState.reduce(TasksPresentationIntent.SetAssigneeSearch(it)) },
-                        options =
-                            if (query != null) {
-                                assigneeFilterOptions.filter { it.id == TasksUnassignedAssigneeFilterId || it.id.isTasksQueryIdentity() }
-                            } else {
-                                assigneeFilterOptions
-                            },
-                        selectedIds = queryState?.query?.assignees ?: visibleContent.selectedAssigneeIds,
-                        onToggle = { assigneeId ->
-                            if (query != null) {
-                                query.onIntent(TasksQueryIntent.ToggleAssignee(assigneeId))
-                            } else {
-                                presentationState = presentationState.reduce(TasksPresentationIntent.ToggleAssignee(assigneeId))
-                            }
-                        },
-                        onClear = {
-                            if (query != null) {
-                                query.onIntent(TasksQueryIntent.ClearAssignees)
-                            } else {
-                                presentationState = presentationState.reduce(TasksPresentationIntent.ClearAssignees)
-                            }
-                        },
-                        onDismiss = { closeFilter("assignee") }
-                    )
-                else -> Unit
-            }
         }
     }
     // Assignee editor (task v2 port, task #244). Per the web ruling the assignee
@@ -1312,8 +1232,15 @@ private fun SharedTasksLoadedBodyContent(
                                 )
                         },
                         horizontalPadding = surfaceInset,
-                        filterPicker = filterPicker,
                         onNewTask = onGlobalNewTask?.takeIf { !state.standIn },
+                        channelOptions = channelComboboxOptions,
+                        channelIcons = channelIconsById,
+                        creatorOptions = creatorComboboxOptions,
+                        assigneeOptions = assigneeComboboxOptions,
+                        membersByIdentityId = membersByIdentityId,
+                        viewerIdentityId = resolvedViewerIdentityId,
+                        serverId = serverId,
+                        onDismissFilter = closeFilter,
                     )
                 } else SharedTasksToolbar(
                     channelMode = !showChannelFilter,
@@ -1338,6 +1265,25 @@ private fun SharedTasksLoadedBodyContent(
                                 )
                             )
                     },
+                    onDismissFilter = closeFilter,
+                    onToggleChannel = { channelId ->
+                        presentationState = presentationState.reduce(TasksPresentationIntent.ToggleChannel(channelId))
+                    },
+                    onClearChannels = {
+                        presentationState = presentationState.reduce(TasksPresentationIntent.ClearChannels)
+                    },
+                    onToggleCreator = { creatorId ->
+                        presentationState = presentationState.reduce(TasksPresentationIntent.ToggleCreator(creatorId))
+                    },
+                    onClearCreators = {
+                        presentationState = presentationState.reduce(TasksPresentationIntent.ClearCreators)
+                    },
+                    onToggleAssignee = { assigneeId ->
+                        presentationState = presentationState.reduce(TasksPresentationIntent.ToggleAssignee(assigneeId))
+                    },
+                    onClearAssignees = {
+                        presentationState = presentationState.reduce(TasksPresentationIntent.ClearAssignees)
+                    },
                     onClearAll = {
                         presentationState = presentationState.reduce(TasksPresentationIntent.ClearAllFilters)
                     },
@@ -1351,7 +1297,13 @@ private fun SharedTasksLoadedBodyContent(
                             createDialogOpen = true
                         }
                     },
-                    filterPicker = filterPicker,
+                    channelOptions = channelComboboxOptions,
+                    channelIcons = channelIconsById,
+                    creatorOptions = creatorComboboxOptions,
+                    assigneeOptions = assigneeComboboxOptions,
+                    membersByIdentityId = membersByIdentityId,
+                    viewerIdentityId = resolvedViewerIdentityId,
+                    serverId = serverId,
                     horizontalPadding =
                         if (showChannelFilter && !narrowContainer) surfaceInset else RaftFitToolbarDefaults.HorizontalPadding
                 )
@@ -1649,7 +1601,7 @@ private fun SharedTasksLoadedBodyContent(
         // --- Overlays. Rendered in z-order: selection bar, popovers, then status menu, then create dialog.
         // Each overlay short-circuits on null state so unmounting tears down the gesture
         // capture overlay too (otherwise the dim layer would swallow taps). The filters'
-        // pickers are the toolbar's ([filterPicker]), next to their chips.
+        // Filter pickers are owned by the toolbar's RaftComboboxTagFilter controls.
 
         if (selecting) {
             SharedTasksSelectionBar(
@@ -1856,12 +1808,12 @@ internal object SharedTasksToolbarTags {
  * - A channel's Tasks (web `TasksPanel` in channel mode, [channelMode] true), one line:
  *   `[Creator] [Assignee] [Clear all] [Board | List] [⋯] [New Task]`.
  *
- * The applied filters come first and are filled; Clear all ends them while any is applied. Each
- * filter opens its searchable picker ([onFilterClick] with its id: `channel`, `creator`,
- * `assignee`), which [filterPicker] draws next to its chip (a popover under it on a wide
- * window, a sheet on a phone). As the toolbar narrows the view switch shows its icons, then the filters theirs
- * (on the page they then move to a scrolling second line with their words back), New Task becomes
- * +, and the view switch folds into ⋯.
+ * The applied filters come first as [build.raft.designsystem.components.RaftComboboxTagFilter]
+ * groups with removable tags and a clear ×; Clear all ends them while any is applied. Only one
+ * filter list opens at a time (`openFilterId`: `channel`, `creator`, `assignee`), and applied-first
+ * order + Clear all hold until it closes. As the toolbar narrows the view switch shows its icons,
+ * then the filters theirs (on the page they then move to a scrolling second line with their words
+ * back), New Task becomes +, and the view switch folds into ⋯.
  */
 @Composable
 private fun SharedTasksToolbar(
@@ -1875,11 +1827,23 @@ private fun SharedTasksToolbar(
     showCreateButton: Boolean,
     onModeSelected: (TasksViewMode) -> Unit,
     onFilterClick: (String) -> Unit,
+    onDismissFilter: (String) -> Unit,
+    onToggleChannel: (String) -> Unit,
+    onClearChannels: () -> Unit,
+    onToggleCreator: (String) -> Unit,
+    onClearCreators: () -> Unit,
+    onToggleAssignee: (String) -> Unit,
+    onClearAssignees: () -> Unit,
     onClearAll: () -> Unit,
     onCreateClick: () -> Unit,
+    channelOptions: List<RaftComboboxOption<String>> = emptyList(),
+    channelIcons: Map<String, RaftLucideIconName> = emptyMap(),
+    creatorOptions: List<RaftComboboxOption<String>> = emptyList(),
+    assigneeOptions: List<RaftComboboxOption<String>> = emptyList(),
+    membersByIdentityId: Map<String, MemberProfile> = emptyMap(),
+    viewerIdentityId: String? = null,
+    serverId: String? = null,
     horizontalPadding: Dp = RaftFitToolbarDefaults.HorizontalPadding,
-    /** A filter's picker by its id, composed next to the filter's chip ([RaftFitToolbarChoice.popup]). */
-    filterPicker: @Composable (String) -> Unit = {}
 ) {
     val anyFilterActive = selectedChannels.isNotEmpty() || selectedCreatorIds.isNotEmpty() || selectedAssigneeIds.isNotEmpty()
     // Trigger carries the filter's full name matching the picker title (web `ChannelFilterChip`, slock#17823).
@@ -1888,27 +1852,88 @@ private fun SharedTasksToolbar(
     val assigneeLabel = stringResource(Res.string.tasks_chip_assignee)
     val boardLabel = stringResource(Res.string.tasks_view_board)
     val listLabel = stringResource(Res.string.tasks_view_list)
-    // A filter's trigger: its name, and how many it has chosen once applied (web "Assignee 1").
-    fun filterChoice(id: String, label: String, icon: RaftLucideIconName, selected: Set<String>, tag: String): Pair<RaftFitToolbarChoice, Boolean> =
-        RaftFitToolbarChoice(
-            text = if (selected.isEmpty()) label else "$label ${selected.size}",
-            icon = { SharedTasksToolbarIcon(icon) },
-            options = emptyList(),
-            selectedKey = null,
-            onSelect = {},
-            // Filled while applied, and while its picker is open.
-            applied = selected.isNotEmpty() || openFilterId == id,
-            testTag = tag,
-            onOpen = { onFilterClick(id) },
-            popup = { filterPicker(id) },
-        ) to selected.isNotEmpty()
+    val channelLeading: (@Composable (RaftComboboxOption<String>) -> Unit)? =
+        if (channelIcons.isNotEmpty()) {
+            { option -> channelIcons[option.value]?.let { RaftSlotIcon(it, size = 16.dp) } }
+        } else {
+            null
+        }
+    val identityLeading: (@Composable (RaftComboboxOption<String>) -> Unit)? =
+        if (membersByIdentityId.isNotEmpty()) {
+            { option -> TasksIdentityOptionLeading(option.value, viewerIdentityId, membersByIdentityId, serverId) }
+        } else {
+            null
+        }
+    val channelFilter =
+        if (showChannelFilter) {
+            tasksTagFilterChoice(
+                name = channelLabel,
+                icon = RaftLucideIconName.Hash,
+                options = channelOptions,
+                selected = selectedChannels,
+                onToggle = onToggleChannel,
+                onClear = onClearChannels,
+                testTag = SharedTasksToolbarTags.Channel,
+                expanded = openFilterId == "channel",
+                onExpandedChange = { open ->
+                    if (open) {
+                        if (openFilterId != "channel") onFilterClick("channel")
+                    } else {
+                        onDismissFilter("channel")
+                    }
+                },
+                searchable = true,
+                searchPlaceholder = stringResource(Res.string.tasks_search_channels),
+                optionLeading = channelLeading,
+            )
+        } else {
+            null
+        }
+    val creatorFilter =
+        tasksTagFilterChoice(
+            name = creatorLabel,
+            icon = RaftLucideIconName.CircleUserRound,
+            options = creatorOptions,
+            selected = selectedCreatorIds,
+            onToggle = onToggleCreator,
+            onClear = onClearCreators,
+            testTag = SharedTasksToolbarTags.Creator,
+            expanded = openFilterId == "creator",
+            onExpandedChange = { open ->
+                if (open) {
+                    if (openFilterId != "creator") onFilterClick("creator")
+                } else {
+                    onDismissFilter("creator")
+                }
+            },
+            searchable = true,
+            searchPlaceholder = stringResource(Res.string.tasks_search_creators),
+            optionLeading = identityLeading,
+        )
+    val assigneeFilter =
+        tasksTagFilterChoice(
+            name = assigneeLabel,
+            icon = RaftLucideIconName.User,
+            options = assigneeOptions,
+            selected = selectedAssigneeIds,
+            onToggle = onToggleAssignee,
+            onClear = onClearAssignees,
+            testTag = SharedTasksToolbarTags.Assignee,
+            expanded = openFilterId == "assignee",
+            onExpandedChange = { open ->
+                if (open) {
+                    if (openFilterId != "assignee") onFilterClick("assignee")
+                } else {
+                    onDismissFilter("assignee")
+                }
+            },
+            searchable = true,
+            searchPlaceholder = stringResource(Res.string.tasks_search_assignees),
+            optionLeading = identityLeading,
+        )
     // Web: the applied filters first, so they are in view before any scrolling.
     val filters =
-        listOfNotNull(
-            if (showChannelFilter) filterChoice("channel", channelLabel, RaftLucideIconName.Hash, selectedChannels, SharedTasksToolbarTags.Channel) else null,
-            filterChoice("creator", creatorLabel, RaftLucideIconName.CircleUserRound, selectedCreatorIds, SharedTasksToolbarTags.Creator),
-            filterChoice("assignee", assigneeLabel, RaftLucideIconName.User, selectedAssigneeIds, SharedTasksToolbarTags.Assignee),
-        )
+        listOfNotNull(channelFilter, creatorFilter, assigneeFilter)
             .sortedByDescending { (_, applied) -> applied }
             .map { it.first }
     // The page lists first (web TasksPageToolbar); a channel's Tasks shows its board first (web TasksPanel).

@@ -32,6 +32,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -41,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import build.raft.designsystem.text.RaftText
@@ -129,6 +131,9 @@ fun RaftTagFilter(
     removeLabel: ((String) -> String)? = null,
     clearFilterLabel: String? = null,
     triggerFocusRequester: FocusRequester = remember { FocusRequester() },
+    iconOnly: Boolean = false,
+    minHeight: Dp = 32.dp,
+    triggerTestTag: String? = null,
     popup: @Composable () -> Unit = {},
 ) {
     val strings = RaftTheme.strings
@@ -138,24 +143,44 @@ fun RaftTagFilter(
     LaunchedEffect(refocus) {
         if (refocus > 0) triggerFocusRequester.requestFocus()
     }
+    val compactTrigger = iconOnly && leadingIcon != null
     Box(modifier) {
         if (labels.isEmpty()) {
-            RaftPickerTriggerButton(
-                text = name,
-                onClick = onOpen,
-                modifier = Modifier.focusRequester(triggerFocusRequester),
-                leadingIcon = leadingIcon,
-            )
+            val trigger: @Composable () -> Unit = {
+                RaftPickerTriggerButton(
+                    text = if (compactTrigger) "" else name,
+                    onClick = onOpen,
+                    modifier =
+                        Modifier
+                            .heightIn(min = minHeight)
+                            .focusRequester(triggerFocusRequester)
+                            .then(if (compactTrigger) Modifier.semantics { contentDescription = name } else Modifier)
+                            .then(if (triggerTestTag != null) Modifier.testTag(triggerTestTag) else Modifier),
+                    leadingIcon = leadingIcon,
+                    horizontalPadding =
+                        if (compactTrigger) RaftFitToolbarDefaults.IconPickerPadding else RaftPickerTriggerSize.Default.horizontalPadding,
+                    contentGap = if (compactTrigger) RaftFitToolbarDefaults.IconFilterGap else 6.dp,
+                )
+            }
+            if (compactTrigger) RaftTooltip(name) { trigger() } else trigger()
         } else {
             val triggerName = valueLabel ?: raftFormatString(strings.filterValues, name, strings.joinList(labels))
             val removeName = removeLabel ?: { label: String -> raftFormatString(strings.removeValue, label) }
             val clearName = clearFilterLabel ?: raftFormatString(strings.clearFilter, name)
             val currentOnRemove by rememberUpdatedState(onRemove)
             val currentOnClear by rememberUpdatedState(onClear)
+            // At a FitToolbar's filterLabels give-way step, tags fold to the first one + +N and the name gives way to its icon.
+            val effectiveMaxTagCount =
+                if (compactTrigger && maxTagCount == RaftTagFilterMaxTagCount.Responsive) {
+                    RaftTagFilterMaxTagCount.Count(1)
+                } else {
+                    maxTagCount
+                }
             RaftTagFilterGroup(
                 count = labels.size,
-                maxTagCount = maxTagCount,
+                maxTagCount = effectiveMaxTagCount,
                 clearable = clearable,
+                minHeight = minHeight,
                 trigger = {
                     RaftTagFilterTrigger(
                         name = name,
@@ -164,6 +189,9 @@ fun RaftTagFilter(
                         expanded = expanded,
                         leadingIcon = leadingIcon,
                         focusRequester = triggerFocusRequester,
+                        iconOnly = compactTrigger,
+                        minHeight = minHeight,
+                        triggerTestTag = triggerTestTag,
                     )
                 },
                 tag = { index ->
@@ -198,7 +226,10 @@ fun RaftTagFilter(
  * several [values] of [options], whose list (titled [name], with Clear while values are chosen)
  * opens from the trigger and `+N`, as a popover under the group on a wide window and a sheet with
  * [doneLabel] on a phone. A pick adds its tag at the end, keeping the order values were chosen in;
- * the list stays open while people choose. A tag's label is its option's [RaftComboboxOption.label].
+ * the list stays open while people choose. A tag's label is [tagLabelOf] if given, else its
+ * option's [RaftComboboxOption.triggerLabel] or [RaftComboboxOption.label]. Set [searchable] = false
+ * for short fixed value lists (Status, Search Scope) that need no search row. Pass [expanded] and
+ * [onExpandedChange] when a parent toolbar enforces one open filter popup at a time.
  */
 @Composable
 fun <T> RaftComboboxTagFilter(
@@ -218,37 +249,58 @@ fun <T> RaftComboboxTagFilter(
     removeLabel: ((String) -> String)? = null,
     clearFilterLabel: String? = null,
     optionLeading: (@Composable (RaftComboboxOption<T>) -> Unit)? = null,
+    searchable: Boolean = true,
+    expanded: Boolean? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
+    iconOnly: Boolean = false,
+    minHeight: Dp = 32.dp,
+    triggerTestTag: String? = null,
+    width: Dp = RaftComboboxPopoverWidth,
+    tagLabelOf: ((T) -> String)? = null,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var internalExpanded by remember { mutableStateOf(false) }
+    val isExpanded = expanded ?: internalExpanded
     var query by remember { mutableStateOf("") }
+    val setExpanded: (Boolean) -> Unit = { next ->
+        if (!next) query = ""
+        if (onExpandedChange != null) onExpandedChange(next) else internalExpanded = next
+    }
+    LaunchedEffect(isExpanded) {
+        if (!isExpanded && query.isNotEmpty()) query = ""
+    }
     val focusRequester = remember { FocusRequester() }
-    val labels = values.map { v -> options.firstOrNull { it.value == v }?.label ?: v.toString() }
+    val labels =
+        values.map { v ->
+            tagLabelOf?.invoke(v)
+                ?: options.firstOrNull { it.value == v }?.let { it.triggerLabel ?: it.label }
+                ?: v.toString()
+        }
     RaftTagFilter(
         name = name,
         labels = labels,
-        onOpen = { expanded = true },
+        onOpen = { setExpanded(!isExpanded) },
         onRemove = { index -> onValuesChange(values.filterIndexed { i, _ -> i != index }) },
         onClear = { onValuesChange(emptyList()) },
         modifier = modifier,
         leadingIcon = leadingIcon,
         maxTagCount = maxTagCount,
         clearable = clearable,
-        expanded = expanded,
+        expanded = isExpanded,
         valueLabel = valueLabel,
         removeLabel = removeLabel,
         clearFilterLabel = clearFilterLabel,
         triggerFocusRequester = focusRequester,
+        iconOnly = iconOnly,
+        minHeight = minHeight,
+        triggerTestTag = triggerTestTag,
         popup = {
             RaftMultiComboboxPicker(
-                expanded = expanded,
+                expanded = isExpanded,
                 values = values,
                 options = options,
                 // Ticking adds at the end, so the tags keep the order the values were chosen in.
                 onValuesChange = { next -> onValuesChange(values.filter { it in next } + next.filter { it !in values }) },
-                onDismissRequest = {
-                    expanded = false
-                    query = ""
-                },
+                onDismissRequest = { setExpanded(false) },
                 title = name,
                 emptyText = emptyText,
                 query = query,
@@ -256,8 +308,10 @@ fun <T> RaftComboboxTagFilter(
                 searchPlaceholder = searchPlaceholder,
                 doneLabel = doneLabel,
                 clearLabel = clearLabel,
+                width = width,
                 returnFocusTo = focusRequester,
                 optionLeading = optionLeading,
+                searchable = searchable,
             )
         },
     )
@@ -292,6 +346,7 @@ private fun RaftTagFilterGroup(
     count: Int,
     maxTagCount: RaftTagFilterMaxTagCount,
     clearable: Boolean,
+    minHeight: Dp,
     trigger: @Composable () -> Unit,
     tag: @Composable (index: Int) -> Unit,
     more: @Composable (hidden: Int) -> Unit,
@@ -309,7 +364,7 @@ private fun RaftTagFilterGroup(
         val gap = TagFilterGap.roundToPx()
         val endPadding = TagFilterEndPadding.roundToPx()
         val clearMargin = TagFilterClearMargin.roundToPx()
-        val minHeight = 32.dp.roundToPx()
+        val minHeightPx = minHeight.roundToPx()
         val room = minOf(constraints.maxWidth, RaftTagFilterMaxWidth.roundToPx())
         val loose = Constraints(maxWidth = (room - endPadding).coerceAtLeast(0))
 
@@ -375,7 +430,7 @@ private fun RaftTagFilterGroup(
                 (if (lines.size == 1) lineWidths.first() + endPadding else room)
                     .coerceIn(constraints.minWidth, constraints.maxWidth)
             val height =
-                maxOf(minHeight, padY * 2 + lineHeights.sum() + gap * (lines.size - 1))
+                maxOf(minHeightPx, padY * 2 + lineHeights.sum() + gap * (lines.size - 1))
                     .coerceIn(constraints.minHeight, constraints.maxHeight)
             layout(width, height) {
                 var y = padY
@@ -407,7 +462,7 @@ private fun RaftTagFilterGroup(
             }
             val contentWidth = placeables.sumOf { it.first.width + it.second } + gap * (placeables.size - 1)
             val width = (contentWidth + endPadding).coerceIn(constraints.minWidth, constraints.maxWidth)
-            val height = maxOf(minHeight, placeables.maxOf { it.first.height }).coerceIn(constraints.minHeight, constraints.maxHeight)
+            val height = maxOf(minHeightPx, placeables.maxOf { it.first.height }).coerceIn(constraints.minHeight, constraints.maxHeight)
             layout(width, height) {
                 var lx = 0
                 placeables.forEach { (p, margin) ->
@@ -461,64 +516,77 @@ private fun RaftTagFilterTrigger(
     expanded: Boolean,
     leadingIcon: (@Composable () -> Unit)?,
     focusRequester: FocusRequester,
+    iconOnly: Boolean = false,
+    minHeight: Dp = 32.dp,
+    triggerTestTag: String? = null,
 ) {
     val colors = RaftTheme.colors
     val source = remember { MutableInteractionSource() }
     val overlay = rememberRaftStateOverlay(source, RaftHoverTier.Medium)
     val focused = raftIsFocused(source)
     val openFill = colors.fillMedium
-    Row(
-        Modifier
-            .raftSlot("tag-filter-trigger")
-            // At least 32dp: large text grows the trigger instead of clipping its name.
-            .heightIn(min = 32.dp)
-            .raftTouchTarget(true, source, onClick)
-            .raftFocusRing(focused, RaftRadius.Control, colors)
-            .drawBehind {
-                val color = if (expanded) openFill else overlay.value
-                if (color.alpha > 0f) {
-                    val inset = 2.dp.toPx()
-                    drawRoundRect(
-                        color,
-                        topLeft = Offset(inset, inset),
-                        size = Size(size.width - inset * 2, size.height - inset * 2),
-                        cornerRadius = CornerRadius((RaftRadius.Control - 2.dp).toPx()),
-                    )
-                }
-            }
-            .raftPointerHover(source)
-            .focusRequester(focusRequester)
-            .clickable(source, indication = null, role = Role.Button, onClick = onClick)
-            .clearAndSetSemantics {
-                contentDescription = valueLabel
-                role = Role.Button
-            }
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RaftPickerTriggerContent(
-            gap = 6.dp,
-            leading =
-                leadingIcon?.let { icon ->
-                    {
-                        CompositionLocalProvider(LocalRaftContentColor provides colors.foreground) {
-                            Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) { icon() }
-                        }
+    val content: @Composable () -> Unit = {
+        Row(
+            Modifier
+                .raftSlot("tag-filter-trigger")
+                // At least control height: large text grows the trigger instead of clipping its name.
+                .heightIn(min = minHeight)
+                .raftTouchTarget(true, source, onClick)
+                .raftFocusRing(focused, RaftRadius.Control, colors)
+                .drawBehind {
+                    val color = if (expanded) openFill else overlay.value
+                    if (color.alpha > 0f) {
+                        val inset = 2.dp.toPx()
+                        drawRoundRect(
+                            color,
+                            topLeft = Offset(inset, inset),
+                            size = Size(size.width - inset * 2, size.height - inset * 2),
+                            cornerRadius = CornerRadius((RaftRadius.Control - 2.dp).toPx()),
+                        )
                     }
-                },
-            label = {
-                RaftText(
-                    name,
-                    style = RaftTheme.typography.control.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.foreground,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
+                }
+                .raftPointerHover(source)
+                .focusRequester(focusRequester)
+                .clickable(source, indication = null, role = Role.Button, onClick = onClick)
+                .then(if (triggerTestTag != null) Modifier.testTag(triggerTestTag) else Modifier)
+                .clearAndSetSemantics {
+                    contentDescription = valueLabel
+                    role = Role.Button
+                }
+                .padding(horizontal = if (iconOnly) RaftFitToolbarDefaults.IconPickerPadding else 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (iconOnly && leadingIcon != null) {
+                CompositionLocalProvider(LocalRaftContentColor provides colors.foreground) {
+                    Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) { leadingIcon() }
+                }
+            } else {
+                RaftPickerTriggerContent(
+                    gap = 6.dp,
+                    leading =
+                        leadingIcon?.let { icon ->
+                            {
+                                CompositionLocalProvider(LocalRaftContentColor provides colors.foreground) {
+                                    Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) { icon() }
+                                }
+                            }
+                        },
+                    label = {
+                        RaftText(
+                            name,
+                            style = RaftTheme.typography.control.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.foreground,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    trailing = null,
                 )
-            },
-            trailing = null,
-        )
+            }
+        }
     }
+    if (iconOnly) RaftTooltip(valueLabel) { content() } else content()
 }
 
 /**

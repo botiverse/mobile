@@ -2531,6 +2531,8 @@
     <string name="tasks_assignee_picker_title">담당자</string>
     <string name="tasks_search_assignees">담당자 검색</string>
     <string name="tasks_assignee_unassigned">담당자 없음</string>
+    <string name="tasks_filter_created_by_me">내가 만든 작업</string>
+    <string name="tasks_filter_assigned_to_me">나에게 할당된 작업</string>
     <string name="tasks_detail_task_identifier">작업 #%1$d</string>
     <string name="tasks_state_updating">업데이트 중</string>
     <string name="tasks_status_backlog">보류</string>

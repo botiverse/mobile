@@ -34,7 +34,6 @@ import build.raft.app.data.SharedHomeNotification
 import build.raft.app.data.SharedHomeNotificationIcon
 import build.raft.app.data.SharedHomeNotificationKind
 import build.raft.app.data.APP_UPDATE_HOME_NOTIFICATION_ID
-import build.raft.app.data.SearchScope
 import build.raft.app.data.SearchSort
 import build.raft.app.data.SearchTimeRange
 import build.raft.app.data.SettingsServerSidebarPinnedItem
@@ -426,12 +425,10 @@ internal fun SharedHomeSearchPanel(
     }
     var openFilterId by remember(initialOpenFilterId) { mutableStateOf<String?>(null) }
     var pendingInitialOpenFilterId by remember(initialOpenFilterId) { mutableStateOf(initialOpenFilterId) }
-    var scopeAnchor by remember { mutableStateOf<RaftPopoverAnchor?>(null) }
     var senderAnchor by remember { mutableStateOf<RaftPopoverAnchor?>(null) }
     var channelAnchor by remember { mutableStateOf<RaftPopoverAnchor?>(null) }
     var timeAnchor by remember { mutableStateOf<RaftPopoverAnchor?>(null) }
     var sortAnchor by remember { mutableStateOf<RaftPopoverAnchor?>(null) }
-    var scopeAnchorResolver by remember { mutableStateOf<RaftPopoverAnchorResolver?>(null) }
     var senderAnchorResolver by remember { mutableStateOf<RaftPopoverAnchorResolver?>(null) }
     var channelAnchorResolver by remember { mutableStateOf<RaftPopoverAnchorResolver?>(null) }
     var timeAnchorResolver by remember { mutableStateOf<RaftPopoverAnchorResolver?>(null) }
@@ -501,16 +498,19 @@ internal fun SharedHomeSearchPanel(
     }
     LaunchedEffect(
         initialOpenFilterId,
-        scopeAnchorResolver,
         senderAnchorResolver,
         channelAnchorResolver,
         timeAnchorResolver,
         sortAnchorResolver
     ) {
         val pending = pendingInitialOpenFilterId ?: return@LaunchedEffect
+        if (pending == "scope") {
+            openFilterId = "scope"
+            pendingInitialOpenFilterId = null
+            return@LaunchedEffect
+        }
         val resolved =
             when (pending) {
-                "scope" -> scopeAnchorResolver?.resolve()?.also { scopeAnchor = it }
                 "sender" -> senderAnchorResolver?.resolve()?.also { senderAnchor = it }
                 "channel" -> channelAnchorResolver?.resolve()?.also { channelAnchor = it }
                 "time" -> timeAnchorResolver?.resolve()?.also { timeAnchor = it }
@@ -546,14 +546,12 @@ internal fun SharedHomeSearchPanel(
                     state = state,
                     channelFilters = channelFilters,
                     scopeConversation = scopeConversation,
-                    scopeAnchorChanged = { scopeAnchorResolver = it },
                     senderAnchorChanged = { senderAnchorResolver = it },
                     channelAnchorChanged = { channelAnchorResolver = it },
                     timeAnchorChanged = { timeAnchorResolver = it },
                     sortAnchorChanged = { sortAnchorResolver = it },
                     onOpenFilter = { id, anchor ->
                         when (id) {
-                            "scope" -> scopeAnchor = anchor
                             "sender" -> senderAnchor = anchor
                             "channel" -> channelAnchor = anchor
                             "time" -> timeAnchor = anchor
@@ -564,6 +562,17 @@ internal fun SharedHomeSearchPanel(
                     onIntent = onIntent,
                     showSenderFilter = showSenderFilter,
                     horizontalPadding = if (overlay != null) SearchOverlayFiltersHorizontalPadding else SearchControlsHorizontalPadding,
+                    scopeExpanded = openFilterId == "scope",
+                    onScopeExpandedChange = { open ->
+                        openFilterId =
+                            if (open) {
+                                "scope"
+                            } else if (openFilterId == "scope") {
+                                null
+                            } else {
+                                openFilterId
+                            }
+                    },
                     // From and Channel open the web's Combobox popup under the chip, with search,
                     // at any number of options (artin 2026-11-02), never a sheet.
                     // Composed only while open, so a closed chip builds no option list.
@@ -617,30 +626,6 @@ internal fun SharedHomeSearchPanel(
     }
     val searchPopups: @Composable () -> Unit = {
             when (openFilterId) {
-                "scope" ->
-                    RaftFilterPopover(
-                        anchor = scopeAnchor,
-                        title = stringResource(Res.string.search_filter_scope),
-                        searchPlaceholder = "",
-                        searchText = "",
-                        onSearchChange = {},
-                        options = SearchScope.entries.map { RaftFilterOption(it.key, it.localizedSearchLabel()) },
-                        selectedIds = state.selectedScopes.mapTo(linkedSetOf()) { it.key },
-                        onToggle = { key ->
-                            SearchScope.entries.firstOrNull { it.key == key }?.let {
-                                onIntent(SharedHomeSearchSavedIntent.ToggleSearchScope(it))
-                            }
-                        },
-                        onClear = { onIntent(SharedHomeSearchSavedIntent.ClearSearchScopes) },
-                        onDismiss = { openFilterId = null },
-                        widthDp = 180f,
-                        multiSelect = true,
-                        searchable = false,
-                        surfaceBorderColor = SearchPopoverBorderColor,
-                        surfaceShadowColor = SearchPopoverShadowColor,
-                        selectedRowColor = RaftColor.SurfaceWhite,
-                        showClearWhenSelected = true
-                    )
                 "time" ->
                     RaftFilterPopover(
                         anchor = timeAnchor,

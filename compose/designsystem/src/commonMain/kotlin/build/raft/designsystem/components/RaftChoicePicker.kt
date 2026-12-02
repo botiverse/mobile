@@ -96,6 +96,7 @@ fun <T> RaftChoicePicker(
                     raftComboboxRows(options).forEachIndexed { index, row ->
                         when (row) {
                             is RaftComboboxRow.Group -> RaftChoicePickerGroupLabel(row.label, first = index == 0)
+                            RaftComboboxRow.Separator -> RaftMenuSeparator()
                             is RaftComboboxRow.Option -> {
                                 val option = options[row.index]
                                 RaftRadioRow(

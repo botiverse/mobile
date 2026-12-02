@@ -49,6 +49,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -178,6 +179,7 @@ data class RaftComboboxOption<out T>(
     val badgeAppearance: RaftBadgeAppearance = RaftBadgeAppearance.Solid,
     val badgeVariant: RaftBadgeVariant = RaftBadgeVariant.Success,
     val badgeInTrigger: Boolean = true,
+    val testTag: String? = null,
 )
 
 /**
@@ -215,24 +217,33 @@ internal fun raftComboboxCreateQuery(options: List<RaftComboboxOption<*>>, query
 /** The "Use “text”" row of a `create` combobox (raft-ui's `renderCreateLabel`). */
 val RaftComboboxDefaultCreateLabel: (String) -> String = { "Use “$it”" }
 
-/** One row of a combobox list: a group label, or the option at [Option.index] of the filtered list. */
+/** One row of a combobox list: a group label, an unlabelled group separator, or the option at [Option.index] of the filtered list. */
 internal sealed interface RaftComboboxRow {
     data class Group(val label: String) : RaftComboboxRow
+
+    data object Separator : RaftComboboxRow
 
     data class Option(val index: Int) : RaftComboboxRow
 }
 
 /**
  * The rows that list [options] (already filtered): a [RaftComboboxRow.Group] label before
- * each run of options of one group, so a group whose options all failed to match loses
- * its label too. Options without a group get no label.
+ * each run of options of one named group, or a [RaftComboboxRow.Separator] when entering an
+ * empty-string (`""`) unlabelled group after earlier options, so a group whose options all
+ * failed to match loses its label or separator too. Options without a group (`null`) get no label.
  */
 internal fun raftComboboxRows(options: List<RaftComboboxOption<*>>): List<RaftComboboxRow> {
     val rows = ArrayList<RaftComboboxRow>(options.size)
     var current: String? = null
     options.forEachIndexed { index, option ->
         val group = option.group
-        if (group != null && group != current) rows += RaftComboboxRow.Group(group)
+        if (group != null && group != current) {
+            if (group.isNotEmpty()) {
+                rows += RaftComboboxRow.Group(group)
+            } else if (index > 0) {
+                rows += RaftComboboxRow.Separator
+            }
+        }
         current = group
         rows += RaftComboboxRow.Option(index)
     }
@@ -662,11 +673,12 @@ fun <T> RaftMultiComboboxSheet(
     doneLabel: String = "Done",
     clearLabel: String? = "Clear",
     optionLeading: (@Composable (RaftComboboxOption<T>) -> Unit)? = null,
+    searchable: Boolean = true,
 ) {
     RaftSheetWindow(onDismissRequest = onDismissRequest) { surfaceModifier ->
         RaftComboboxSheetSurface(
             title = title,
-            query = query,
+            query = if (searchable) query else "",
             onQueryChange = onQueryChange,
             options = options,
             isSelected = { it in values },
@@ -682,6 +694,7 @@ fun <T> RaftMultiComboboxSheet(
             doneLabel = doneLabel,
             optionLeading = optionLeading,
             inWindow = true,
+            searchable = searchable,
         )
     }
 }
@@ -788,24 +801,26 @@ fun <T> RaftMultiComboboxPopover(
     width: Dp = RaftComboboxPopoverWidth,
     returnFocusTo: FocusRequester? = null,
     optionLeading: (@Composable (RaftComboboxOption<T>) -> Unit)? = null,
+    searchable: Boolean = true,
 ) {
     RaftComboboxPopoverFrame(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         title = title,
-        query = query,
+        query = if (searchable) query else "",
         onQueryChange = onQueryChange,
         searchPlaceholder = searchPlaceholder,
         onClear = if (clearLabel != null && values.isNotEmpty()) { { onValuesChange(emptyList()) } } else null,
         clearLabel = clearLabel ?: "",
         width = width,
         returnFocusTo = returnFocusTo,
-        options = remember(options, query) { raftComboboxFilter(options, query) },
+        options = remember(options, query, searchable) { if (searchable) raftComboboxFilter(options, query) else options },
         isSelected = { it in values },
         onPick = { option -> onValuesChange(raftComboboxToggled(values, option.value)) },
         emptyText = emptyText,
         optionLeading = optionLeading,
+        searchable = searchable,
     )
 }
 
@@ -896,6 +911,7 @@ fun <T> RaftMultiComboboxPicker(
     width: Dp = RaftComboboxPopoverWidth,
     returnFocusTo: FocusRequester? = null,
     optionLeading: (@Composable (RaftComboboxOption<T>) -> Unit)? = null,
+    searchable: Boolean = true,
 ) {
     if (raftComboboxPickerInPlace()) {
         RaftMultiComboboxPopover(
@@ -913,6 +929,7 @@ fun <T> RaftMultiComboboxPicker(
             width = width,
             returnFocusTo = returnFocusTo,
             optionLeading = optionLeading,
+            searchable = searchable,
         )
     } else if (expanded) {
         RaftMultiComboboxSheet(
@@ -928,6 +945,7 @@ fun <T> RaftMultiComboboxPicker(
             doneLabel = doneLabel,
             clearLabel = clearLabel,
             optionLeading = optionLeading,
+            searchable = searchable,
         )
     }
 }
@@ -967,6 +985,7 @@ internal fun raftComboboxPopoverItems(options: List<RaftComboboxOption<*>>, crea
         entries +=
             when (row) {
                 is RaftComboboxRow.Group -> RaftComboboxPopoverItem.Group(row.label)
+                RaftComboboxRow.Separator -> RaftComboboxPopoverItem.Separator
                 is RaftComboboxRow.Option -> RaftComboboxPopoverItem.Option(row.index)
             }
     }
@@ -1044,6 +1063,7 @@ private fun <T> RaftComboboxPopoverFrame(
     onCreate: ((String) -> Unit)? = null,
     createLabel: (String) -> String = RaftComboboxDefaultCreateLabel,
     listAction: RaftComboboxListAction? = null,
+    searchable: Boolean = true,
 ) {
     val colors = RaftTheme.colors
     val search = remember { FocusRequester() }
@@ -1062,39 +1082,46 @@ private fun <T> RaftComboboxPopoverFrame(
             width = width,
             offset = 4.dp,
             returnFocusTo = returnFocusTo,
-            initialFocus = if (focusSearch) search else null,
+            initialFocus = if (searchable && focusSearch) search else null,
             // Read only while open: a closed popup does not follow the keyboard of other fields.
-            typing = expanded && (searchFocused || keyboardUp),
-            header = {
-                Column(Modifier.fillMaxWidth()) {
-                    if (title != null) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RaftText(
-                                title,
-                                Modifier.weight(1f).semantics { heading() },
-                                style = RaftTheme.typography.caption.copy(fontWeight = FontWeight.Bold),
-                                color = colors.foregroundHint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (onClear != null) RaftComboboxClear(clearLabel, onClear)
+            typing = expanded && searchable && (searchFocused || keyboardUp),
+            header =
+                if (title != null || searchable) {
+                    {
+                        Column(Modifier.fillMaxWidth()) {
+                            if (title != null) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RaftText(
+                                        title,
+                                        Modifier.weight(1f).semantics { heading() },
+                                        style = RaftTheme.typography.caption.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.foregroundHint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (onClear != null) RaftComboboxClear(clearLabel, onClear)
+                                }
+                                Box(Modifier.fillMaxWidth().height(RaftStroke.Hairline).background(colors.lineHairline))
+                            }
+                            if (searchable) {
+                                // Not focused on open unless [focusSearch]: the keyboard comes up only on a tap.
+                                RaftSearchRow(
+                                    value = query,
+                                    onValueChange = onQueryChange,
+                                    placeholder = searchPlaceholder,
+                                    interactionSource = searchSource,
+                                    focusRequester = search,
+                                )
+                            }
                         }
-                        Box(Modifier.fillMaxWidth().height(RaftStroke.Hairline).background(colors.lineHairline))
                     }
-                    // Not focused on open unless [focusSearch]: the keyboard comes up only on a tap.
-                    RaftSearchRow(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        placeholder = searchPlaceholder,
-                        interactionSource = searchSource,
-                        focusRequester = search,
-                    )
-                }
-            },
+                } else {
+                    null
+                },
         ) {
             RaftComboboxPopoverList(
                 options = options,
@@ -1179,7 +1206,7 @@ private fun <T> RaftComboboxPopoverList(
                                 text = option.label,
                                 selected = isSelected(option.value),
                                 onClick = { onPick(option) },
-                                modifier = rowModifier,
+                                modifier = if (option.testTag != null) rowModifier.testTag(option.testTag) else rowModifier,
                                 description = option.description,
                                 enabled = option.enabled,
                                 leading = if (optionLeading != null) { { optionLeading(option) } } else null,
@@ -1600,12 +1627,14 @@ internal fun <T> RaftComboboxMenuRows(
     raftComboboxRows(options).forEach { row ->
         when (row) {
             is RaftComboboxRow.Group -> RaftMenuLabel(row.label, Modifier.semantics { heading() })
+            RaftComboboxRow.Separator -> RaftMenuSeparator()
             is RaftComboboxRow.Option -> {
                 val option = options[row.index]
                 RaftComboboxOptionRow(
                     text = option.label,
                     selected = isSelected(option.value),
                     onClick = { onPick(option) },
+                    modifier = if (option.testTag != null) Modifier.testTag(option.testTag) else Modifier,
                     description = option.description,
                     enabled = option.enabled,
                     leading = if (optionLeading != null) { { optionLeading(option) } } else null,
@@ -1775,12 +1804,14 @@ private fun <T> RaftComboboxList(
                     if (separateGroups && i > 0) RaftMenuSeparator()
                     RaftMenuLabel(row.label, Modifier.semantics { heading() })
                 }
+                RaftComboboxRow.Separator -> RaftMenuSeparator()
                 is RaftComboboxRow.Option -> {
                     val option = options[row.index]
                     RaftComboboxOptionRow(
                         text = option.label,
                         selected = isSelected(option.value),
                         onClick = { onPick(option) },
+                        modifier = if (option.testTag != null) Modifier.testTag(option.testTag) else Modifier,
                         description = option.description,
                         enabled = option.enabled,
                         leading = if (optionLeading != null) { { optionLeading(option) } } else null,

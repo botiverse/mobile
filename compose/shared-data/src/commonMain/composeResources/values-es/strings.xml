@@ -2531,6 +2531,8 @@
     <string name="tasks_assignee_picker_title">Responsable</string>
     <string name="tasks_search_assignees">Buscar responsables</string>
     <string name="tasks_assignee_unassigned">Sin asignar</string>
+    <string name="tasks_filter_created_by_me">Creadas por mí</string>
+    <string name="tasks_filter_assigned_to_me">Asignadas a mí</string>
     <string name="tasks_detail_task_identifier">Tarea #%1$d</string>
     <string name="tasks_state_updating">Actualizando</string>
     <string name="tasks_status_backlog">En espera</string>
