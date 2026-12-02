@@ -398,16 +398,23 @@ class SharedActivityStorePendingDoneCountTest {
         val initialA =
             channelA.copy(
                 latestActivitySeq = "10",
+                readStateLatestActivitySeq = "10",
                 doneFrontierSeq = "10",
                 doneFrontierSeqPresent = true,
             )
         val initialB =
             channelB.copy(
                 latestActivitySeq = "20",
+                readStateLatestActivitySeq = "20",
                 doneFrontierSeq = "20",
                 doneFrontierSeqPresent = true,
             )
-        val newerB = initialB.copy(latestActivitySeq = "21", doneFrontierSeq = "21")
+        val newerB =
+            initialB.copy(
+                latestActivitySeq = "21",
+                readStateLatestActivitySeq = "21",
+                doneFrontierSeq = "21",
+            )
         val repo =
             FakeInboxRepository(
                 initialSnapshots =
