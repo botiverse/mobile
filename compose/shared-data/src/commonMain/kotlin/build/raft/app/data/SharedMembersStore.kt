@@ -38,6 +38,8 @@ data class SharedMembersMemberSuggestion(
     val memberId: String? = null,
     /** Someone from another server ([memberOrigin]): carries `servers[].avatarUrl` for the @ badge. */
     val originServers: List<MemberServerRef> = emptyList(),
+    /** An External member's IM (`slack`, `feishu`) for the @ list's kind tag (web `externalProvider`). */
+    val externalProvider: String? = null,
 )
 
 data class SharedMembersChannelSuggestion(

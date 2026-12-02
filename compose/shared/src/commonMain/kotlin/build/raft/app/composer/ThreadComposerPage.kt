@@ -32,6 +32,8 @@ import build.raft.app.thread.threadComposerDraftKey
 import build.raft.app.thread.threadHeaderSafeTitleOrNull
 import build.raft.app.thread.threadSurfaceComposerPlaceholder
 import build.raft.app.threadComposerDraftKey
+import build.raft.app.rememberExternalProviderLabel
+import build.raft.app.RaftBridgeProviderSlack
 import kotlinx.serialization.Transient
 import build.raft.app.transfer.raftComposerUploadDisplay
 import build.raft.app.transfer.RaftTransferProgress
@@ -1621,6 +1623,8 @@ internal data class RaftComposerMemberItem(
     val memberId: String? = null,
     /** Someone from another server ([memberOrigin]): carries `servers[].avatarUrl` for the @ badge. */
     val originServers: List<MemberServerRef> = emptyList(),
+    /** An External member's IM (`slack`, `feishu`); absent reads as Slack (web `externalProvider ?? "slack"`). */
+    val externalProvider: String? = null,
 )
 
 @Serializable
@@ -5630,8 +5634,8 @@ internal fun ComposerMemberSuggestionRow(
         when (member.kind) {
             MemberKind.Human -> stringResource(Res.string.composer_mention_actor_human)
             MemberKind.Agent -> stringResource(Res.string.composer_mention_actor_agent)
-            // web `MentionCandidateBody`: a Slack participant's kind tag is the provider badge.
-            MemberKind.External -> stringResource(Res.string.channel_bridge_provider_slack)
+            // web `MentionCandidateBody`: an IM participant's kind tag is their own provider's label.
+            MemberKind.External -> rememberExternalProviderLabel(member.externalProvider ?: RaftBridgeProviderSlack)
             else -> null
         }
     val muted = !inChannel

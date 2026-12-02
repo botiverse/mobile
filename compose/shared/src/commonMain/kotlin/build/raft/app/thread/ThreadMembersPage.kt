@@ -22,6 +22,7 @@ import build.raft.designsystem.components.RaftButtonSize
 import build.raft.app.components.RaftStorePullToRefreshBox
 import build.raft.app.components.rememberRaftStorePullRefreshState
 import build.raft.app.currentRaftTimeContextProvider
+import build.raft.app.rememberExternalProviderLabel
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.data.memberOrigin
 import build.raft.app.data.memberRemovableFromChannel
@@ -1975,6 +1976,8 @@ internal fun ThreadMembersPageContent(
                                 // reads it), so the lime/cyan boundary moves on its minute tick.
                                 val now = currentRaftTimeContextProvider?.current?.nowEpochMillis ?: defaultNowMillis()
                                 val handlesLine = member.handles.joinToString(" · ") { "@${it.removePrefix("@")}" }
+                                // Web ChannelMembers: the member's own provider's label (Slack, Feishu), else as sent.
+                                val providerLabel = rememberExternalProviderLabel(member.provider)
                                 ChannelMembersRow(
                                     title = member.displayName,
                                     subtitle = handlesLine,
@@ -1985,7 +1988,7 @@ internal fun ThreadMembersPageContent(
                                         if (isExternalAgentSeenOnline(seen, now)) RaftColor.AccentLime else RaftColor.AccentCyan
                                     },
                                     badges = listOfNotNull(
-                                        member.provider?.takeIf { it.isNotBlank() }?.let { ChannelMemberBadge(it, ChannelMemberBadgeKind.Provider) }
+                                        providerLabel?.let { ChannelMemberBadge(it, ChannelMemberBadgeKind.Provider) }
                                     ),
                                     divider = index > 0,
                                     // A long press copies the handle line as shown ("@a", "@a · @b").

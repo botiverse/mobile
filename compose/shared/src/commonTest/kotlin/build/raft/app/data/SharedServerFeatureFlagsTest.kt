@@ -163,8 +163,9 @@ class SharedServerFeatureFlagsTest {
         assertEquals("slack_bridge_v0", SLACK_BRIDGE_FEATURE_FLAG_KEY)
         // slock staging ee41b3f3 packages/server/src/services/featureFlagService.ts PERSONAL_ASSISTANT_FEATURE_FLAG_KEY.
         assertEquals("personal_assistant", PERSONAL_ASSISTANT_FEATURE_FLAG_KEY)
-        // New mobile switch for server setup.
-        assertEquals("mobile_server_setup_v1", MOBILE_SERVER_SETUP_V1_FEATURE_FLAG_KEY)
+        // Retired in 1.34 (on for every server): no longer evaluated or kept as last-known.
+        assertFalse("mobile_server_setup_v1" in REGISTERED_SERVER_FEATURE_FLAG_KEYS)
+        assertFalse("mobile_server_setup_v1" in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
         // botiverse/slock packages/shared/src/featureFlags.ts SERVER_LABS_UI_FEATURE_FLAG_KEY (default off).
         assertEquals("server_labs_ui_v0", SERVER_LABS_UI_FEATURE_FLAG_KEY)
         // #wg-mobile-feedback:#276 screenshot -> quick feedback sheet allowlist (default off).
@@ -192,7 +193,6 @@ class SharedServerFeatureFlagsTest {
         assertFalse(TAB_BAR_APPS_V0_FEATURE_FLAG_KEY in SERVER_FEATURE_FLAG_LAST_KNOWN_KEYS)
         for (
             key in listOf(
-                MOBILE_SERVER_SETUP_V1_FEATURE_FLAG_KEY,
                 SLACK_BRIDGE_FEATURE_FLAG_KEY,
                 PERSONAL_ASSISTANT_FEATURE_FLAG_KEY,
                 SERVER_LABS_UI_FEATURE_FLAG_KEY,

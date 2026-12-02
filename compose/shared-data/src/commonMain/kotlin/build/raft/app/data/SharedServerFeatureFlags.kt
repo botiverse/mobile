@@ -51,11 +51,14 @@ const val MOBILE_THREAD_PAGE_SIZE_FEATURE_FLAG_KEY: String = "mobile_thread_page
 const val MOBILE_PHONE_HEADER_ACTION_FEATURE_FLAG_KEY: String = "mobile_phone_header_action_v0"
 const val MOBILE_ACTIVITY_STABLE_ORDER_FEATURE_FLAG_KEY: String = "mobile_activity_stable_order_v1"
 /**
- * App switch for the server setup (onboarding) WebView. On: setup shows when the server's
- * setup-projection says blocksChat. Off / unresolved: no setup check (see serverSetupGateEnabled).
- * New key, so builds that read the old `enable_webview_onboarding_v0` are unaffected.
+ * Feishu IM bridge (slock `packages/shared/src/featureFlags.ts` `FEISHU_BRIDGE_FEATURE_FLAG_KEY`):
+ * per server, default off. With `slack_bridge_v0` it decides the Settings IM Bridges row (web
+ * `imBridgeProviders.ts`): Feishu counts only for a member who is not a Guest.
  */
-const val MOBILE_SERVER_SETUP_V1_FEATURE_FLAG_KEY: String = "mobile_server_setup_v1"
+const val FEISHU_BRIDGE_FEATURE_FLAG_KEY: String = "feishu_bridge_v0"
+// mobile_server_setup_v1 is no longer read (1.34): it was on for every server in production
+// (100% since 2026-11-28), so the server setup check always runs and only the server's
+// setup-projection `blocksChat` decides. The server flag row can go once older app versions are gone.
 /**
  * #367 Thread first-frame render: single-paragraph light markdown path.
  * Default OFF everywhere (server-unresolved evaluates false); local A/B goes
@@ -506,7 +509,6 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     MOBILE_THREAD_PAGE_SIZE_FEATURE_FLAG_KEY,
     MOBILE_PHONE_HEADER_ACTION_FEATURE_FLAG_KEY,
     MOBILE_ACTIVITY_STABLE_ORDER_FEATURE_FLAG_KEY,
-    MOBILE_SERVER_SETUP_V1_FEATURE_FLAG_KEY,
     THREAD_MARKDOWN_SINGLE_PARAGRAPH_LIGHT_FEATURE_FLAG_KEY,
     AGENT_MIGRATION_HOSTED_FEATURE_FLAG_KEY,
     ANTIPROTON_HOSTED_RUNTIME_FEATURE_FLAG_KEY,
@@ -515,8 +517,10 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     PERSONAL_ASSISTANT_FEATURE_FLAG_KEY,
     MOBILE_NAV3_STACK_FEATURE_FLAG_KEY,
     MOBILE_IOS_NATIVE_NAV_FEATURE_FLAG_KEY,
-    // Slack Bridge (slock `SLACK_BRIDGE_FEATURE_FLAG_KEYS.master`): the Settings IM Bridges row.
+    // IM bridges, Slack (slock `SLACK_BRIDGE_FEATURE_FLAG_KEYS.master`) and Feishu
+    // (`FEISHU_BRIDGE_FEATURE_FLAG_KEY`, default OFF): the Settings IM Bridges row.
     SLACK_BRIDGE_FEATURE_FLAG_KEY,
+    FEISHU_BRIDGE_FEATURE_FLAG_KEY,
     // Server Labs UI: the Settings Labs row and page.
     SERVER_LABS_UI_FEATURE_FLAG_KEY,
     AGENT_LOUNGE_FEATURE_FLAG_KEY,

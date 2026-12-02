@@ -852,9 +852,13 @@ fun normalizeAgentExternalSenderDisplayName(displayName: String): String {
     return capped.ifEmpty { AGENT_EXTERNAL_SENDER_UNNAMED }
 }
 
-/** `slack` for Slack, `external` for every other provider (`agentExternalSenderSourceOf`). */
+/** `slack` for Slack, `feishu` for Feishu, `external` for every other provider (`agentExternalSenderSourceOf`). */
 fun agentExternalSenderSourceOf(provider: String?): AgentExternalSenderSource =
-    if (provider == "slack") AgentExternalSenderSource.Slack else AgentExternalSenderSource.External
+    when (provider) {
+        "slack" -> AgentExternalSenderSource.Slack
+        "feishu" -> AgentExternalSenderSource.Feishu
+        else -> AgentExternalSenderSource.External
+    }
 
 /** Builds a normalized [AgentExternalSender] (`toAgentExternalSender`). */
 fun toAgentExternalSender(provider: String?, displayName: String): AgentExternalSender =
@@ -1601,7 +1605,8 @@ private enum class PayloadJsonState {
     Open,
 }
 
-private const val EXTERNAL_SOURCE_PATTERN = "(?:slack|external)"
+// slock raftDeliveryParse.ts `EXTERNAL_SOURCE`: every `AGENT_EXTERNAL_SENDER_SOURCES` value.
+private const val EXTERNAL_SOURCE_PATTERN = "(?:slack|feishu|external)"
 private const val EXTERNAL_SENDER_SOURCE_PATTERN = "($EXTERNAL_SOURCE_PATTERN:\"(?:[^\"\\\\]|\\\\.)*\")"
 private const val EXTERNAL_SENDER_PLAIN_PATTERN = "@\\+($EXTERNAL_SOURCE_PATTERN:[^:]+?)"
 

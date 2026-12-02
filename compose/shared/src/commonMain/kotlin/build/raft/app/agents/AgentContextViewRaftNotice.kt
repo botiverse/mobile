@@ -82,6 +82,8 @@ private fun RaftNoticeKind.iconName(): RaftLucideIconName =
 private fun externalSenderSourceLabel(source: AgentExternalSenderSource): String =
     when (source) {
         AgentExternalSenderSource.Slack -> stringResource(Res.string.agent_context_view_notice_source_slack)
+        // Web `formatExternalProviderLabel("feishu")` (slock #17804).
+        AgentExternalSenderSource.Feishu -> stringResource(Res.string.channel_bridge_provider_feishu)
         AgentExternalSenderSource.External -> stringResource(Res.string.agent_context_view_notice_external_source)
     }
 
