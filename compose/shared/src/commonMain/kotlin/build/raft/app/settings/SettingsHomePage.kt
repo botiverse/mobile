@@ -408,7 +408,9 @@ import build.raft.app.members.LocalMembersRuntimeAccountUsageAccess
 import build.raft.app.shell.LocalRaftAppShellTabSelected
 import build.raft.app.shell.LocalRaftAppShellTopBar
 import build.raft.app.LocalRaftArtifactOpenStoreScope
+import build.raft.app.LocalRaftBridgeSyncAudience
 import build.raft.app.LocalRaftChannelKinds
+import build.raft.app.rememberRaftBridgeSyncAudienceState
 import build.raft.app.members.LocalRaftProfileDescriptionArtifacts
 import build.raft.app.shell.LocalRaftSidePanePage
 import build.raft.app.shell.LocalRaftStackShellTabs
@@ -6011,6 +6013,7 @@ private fun RaftAppShellReadyContent(
             LocalRaftWorkingNow provides workingNowSource,
             // One channel-kind glyph per channel (search, drafts, pickers): this server's Home rows.
             LocalRaftChannelKinds provides rememberRaftChannelKindsState(homeState),
+            LocalRaftBridgeSyncAudience provides rememberRaftBridgeSyncAudienceState(homeState),
             // App-shell inline surfaces (wide search, Artifacts rail page, split panes) share the shell's scope.
             LocalRaftArtifactOpenStoreScope provides storeScope,
             LocalRaftProfileDescriptionArtifacts provides shellProfileDescriptionArtifacts,

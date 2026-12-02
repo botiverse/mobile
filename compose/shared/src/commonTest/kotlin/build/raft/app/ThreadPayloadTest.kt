@@ -9,7 +9,8 @@ import build.raft.app.model.ConversationSummary
 import build.raft.app.model.ForwardMessageItem
 import build.raft.app.model.InboxItemKind
 import build.raft.app.model.Message
-import build.raft.app.model.RaftSlackSyncProblem
+import build.raft.app.model.RaftBridgeSyncProblem
+import build.raft.app.model.RaftBridgeSyncReason
 import build.raft.app.model.MessageId
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
@@ -733,11 +734,12 @@ class ThreadPayloadTest {
         assertEquals(false, payload.showSettingsAction)
     }
 
-    // task #396 / botiverse/slock #16042: a Slack-bridged channel's header draws the Slack mark in its
-    // tile and, while its sync is stopped, the warning Badge after its name (web ChatPanel
-    // `ChannelIcon`, `ChannelSlackSyncBadge`); an unbridged channel and a DM never do.
+    // task #396 / botiverse/slock #16042, #17858: a bridged channel's header draws its provider's
+    // glyph in its tile (Slack mark or Feishu chat-app glyph, with corner lock when private) and,
+    // while its sync is stopped, the warning Badge after its name (web ChatPanel `ChannelIcon`,
+    // `ChannelBridgeSyncBadge`); an unbridged channel and a DM never do.
     @Test
-    fun appShellChannelHeaderProjectionCarriesSlackBridgeProvider() {
+    fun appShellChannelHeaderProjectionCarriesSlackAndFeishuBridgeProvider() {
         val bridged =
             ConversationSummary(
                 threadId = ThreadId("channel-bridged"),
@@ -745,7 +747,19 @@ class ThreadPayloadTest {
                 kind = ConversationKind.Channel,
                 name = "slack-sync",
                 bridgeProvider = "slack",
-                slackSyncProblem = RaftSlackSyncProblem.Paused,
+                bridgeSyncProblem = RaftBridgeSyncProblem.Paused,
+                permissions = ConversationPermissions(canSend = true)
+            )
+        val feishuPrivate =
+            ConversationSummary(
+                threadId = ThreadId("channel-feishu"),
+                channelId = ChannelId("channel-feishu"),
+                channelType = "private",
+                kind = ConversationKind.Channel,
+                name = "feishu-ops",
+                bridgeProvider = "feishu",
+                bridgeSyncProblem = RaftBridgeSyncProblem.Stalled,
+                bridgeSyncReason = RaftBridgeSyncReason.FeishuStalled,
                 permissions = ConversationPermissions(canSend = true)
             )
         val plain =
@@ -753,12 +767,16 @@ class ThreadPayloadTest {
                 threadId = ThreadId("channel-plain"),
                 channelId = ChannelId("channel-plain"),
                 bridgeProvider = null,
-                slackSyncProblem = null,
+                bridgeSyncProblem = null,
+                bridgeSyncReason = null,
             )
 
         val bridgedHeader =
             buildAppShellThreadPayloadFromSummary(bridged)
                 .threadHeaderDisplayModelFromDirectory(bridged.toConversationHeaderProjection())
+        val feishuHeader =
+            buildAppShellThreadPayloadFromSummary(feishuPrivate)
+                .threadHeaderDisplayModelFromDirectory(feishuPrivate.toConversationHeaderProjection())
         val plainHeader =
             buildAppShellThreadPayloadFromSummary(plain)
                 .threadHeaderDisplayModelFromDirectory(plain.toConversationHeaderProjection())
@@ -766,10 +784,15 @@ class ThreadPayloadTest {
         assertEquals(RaftThreadSurfaceKind.Channel, bridgedHeader.surfaceKind)
         assertEquals("slack", bridgedHeader.bridgeProvider)
         assertEquals(RaftChannelKindGlyph.Slack, bridgedHeader.channelKindGlyph)
-        assertEquals(RaftSlackSyncProblem.Paused, bridgedHeader.slackSyncProblem)
+        assertEquals(RaftBridgeSyncProblem.Paused, bridgedHeader.bridgeSyncProblem)
+        assertEquals("feishu", feishuHeader.bridgeProvider)
+        assertEquals(RaftChannelKindGlyph.FeishuPrivate, feishuHeader.channelKindGlyph)
+        assertEquals(RaftBridgeSyncProblem.Stalled, feishuHeader.bridgeSyncProblem)
+        assertEquals(RaftBridgeSyncReason.FeishuStalled, feishuHeader.bridgeSyncReason)
         assertEquals(null, plainHeader.bridgeProvider)
         assertEquals(RaftChannelKindGlyph.Hash, plainHeader.channelKindGlyph)
-        assertEquals(null, plainHeader.slackSyncProblem)
+        assertEquals(null, plainHeader.bridgeSyncProblem)
+        assertEquals(null, plainHeader.bridgeSyncReason)
     }
 
     @Test

@@ -64,7 +64,8 @@ internal fun ConversationSummary.toSharedConversationDirectoryProjection(
         archived = archived,
         permissions = permissions,
         bridgeProvider = if (kind == ConversationKind.Thread) null else bridgeProvider,
-        slackSyncProblem = if (kind == ConversationKind.Thread) null else slackSyncProblem
+        bridgeSyncProblem = if (kind == ConversationKind.Thread) null else bridgeSyncProblem,
+        bridgeSyncReason = if (kind == ConversationKind.Thread) null else bridgeSyncReason,
     )
 }
 

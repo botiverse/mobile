@@ -6,6 +6,7 @@ import build.raft.app.data.generated.MarkUnreadOutcomeDto
 import build.raft.app.model.*
 import build.raft.app.network.sync.ReplyPreview
 import build.raft.app.resources.StringDesc
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonArray
@@ -450,11 +451,14 @@ sealed interface HomeConversationRow {
     val jointOverLimitGraceEndsAt: String?
     val externalFreezeAt: String?
         get() = null
-    /** task #396: external bridge provider (e.g. "slack"); only channels carry one. */
+    /** task #396: external bridge provider (e.g. "slack", "feishu"); only channels carry one. */
     val bridgeProvider: String?
         get() = null
-    /** A Slack channel's stopped sync ([RaftSlackSyncProblem], from `channel.bridge`); only channels carry one. */
-    val slackSyncProblem: RaftSlackSyncProblem?
+    /** A bridged channel's stopped sync ([RaftBridgeSyncProblem], from `channel.bridge`); only channels carry one. */
+    val bridgeSyncProblem: RaftBridgeSyncProblem?
+        get() = null
+    /** Provider-specific tooltip reason for [bridgeSyncProblem] ([RaftBridgeSyncReason]); only channels carry one. */
+    val bridgeSyncReason: RaftBridgeSyncReason?
         get() = null
     /** Channel `guestVisible` (see [HomeChannelWireDto.guestVisible]); only channels carry one. */
     val guestVisible: Boolean
@@ -525,7 +529,9 @@ data class HomeChannelRow(
     override val jointOverLimitGraceEndsAt: String? = null,
     override val externalFreezeAt: String? = null,
     override val bridgeProvider: String? = null,
-    override val slackSyncProblem: RaftSlackSyncProblem? = null,
+    @SerialName("slackSyncProblem")
+    override val bridgeSyncProblem: RaftBridgeSyncProblem? = null,
+    override val bridgeSyncReason: RaftBridgeSyncReason? = null,
     override val guestVisible: Boolean = false,
     override val hasExternalRelation: Boolean = false,
     override val hasAnnouncement: Boolean = false,
@@ -627,7 +633,8 @@ fun HomeConversationRow.toConversationSummary(): ConversationSummary =
         jointOverLimitGraceEndsAt = jointOverLimitGraceEndsAt,
         externalFreezeAt = externalFreezeAt,
         bridgeProvider = bridgeProvider,
-        slackSyncProblem = slackSyncProblem,
+        bridgeSyncProblem = bridgeSyncProblem,
+        bridgeSyncReason = bridgeSyncReason,
         guestVisible = guestVisible,
         hasExternalRelation = hasExternalRelation,
         hasAnnouncement = hasAnnouncement,
@@ -677,7 +684,8 @@ fun ConversationSummary.toHomeChannelRow(): HomeChannelRow =
         jointOverLimitGraceEndsAt = jointOverLimitGraceEndsAt,
         externalFreezeAt = externalFreezeAt,
         bridgeProvider = bridgeProvider,
-        slackSyncProblem = slackSyncProblem,
+        bridgeSyncProblem = bridgeSyncProblem,
+        bridgeSyncReason = bridgeSyncReason,
         guestVisible = guestVisible,
         hasExternalRelation = hasExternalRelation,
         hasAnnouncement = hasAnnouncement,

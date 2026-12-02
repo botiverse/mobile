@@ -28,14 +28,15 @@ import build.raft.app.settings.iconName
 
 /**
  * A channel's kind glyph: who can read what is written there (botiverse/slock 6b0965841, #16060,
- * channelKindIcon.tsx; raft-design channel.md, stdrc 2026-11-21). The glyph is the widest group
- * that can: [Hash] the whole server, [Lock] its members only, [External] people from outside
+ * #17858, channelKindIcon.tsx; raft-design channel.md, stdrc 2026-11-21). The glyph is the widest
+ * group that can: [Hash] the whole server, [Lock] its members only, [External] people from outside
  * (Guests, guest servers, an open invite: Lucide's two people), [Slack] people in Slack (the Slack
- * mark), [PublicPage] anyone on the web (Lucide's globe). The corner only ever holds the small
- * lock, for a channel private in the server whose glyph is not the lock itself:
- * [ExternalPrivate], [SlackPrivate]. [Joint] (git-branch) is a joint channel known by its type
- * alone. [symbol] is the Home sidebar's name for the glyph (`#`, else the icon's name);
- * [iconName] is the icon every surface draws, the iOS native bar's asset included.
+ * mark), [Feishu] people in Feishu (the chat-app glyph), [PublicPage] anyone on the web (Lucide's
+ * globe). The corner only ever holds the small lock, for a channel private in the server whose
+ * glyph is not the lock itself: [ExternalPrivate], [SlackPrivate], [FeishuPrivate]. [Joint]
+ * (git-branch) is a joint channel known by its type alone. [symbol] is the Home sidebar's name for
+ * the glyph (`#`, else the icon's name); [iconName] is the icon every surface draws, the iOS native
+ * bar's asset included.
  */
 enum class RaftChannelKindGlyph(val symbol: String, val iconName: RaftLucideIconName) {
     Hash("#", RaftLucideIconName.Hash),
@@ -45,18 +46,24 @@ enum class RaftChannelKindGlyph(val symbol: String, val iconName: RaftLucideIcon
     External("external-channel", RaftLucideIconName.ExternalChannel),
     ExternalPrivate("external-channel-private", RaftLucideIconName.ExternalChannelPrivate),
     Slack("slack-channel", RaftLucideIconName.SlackChannel),
-    SlackPrivate("slack-channel-private", RaftLucideIconName.SlackChannelPrivate);
+    SlackPrivate("slack-channel-private", RaftLucideIconName.SlackChannelPrivate),
+    Feishu("feishu-channel", RaftLucideIconName.FeishuChannel),
+    FeishuPrivate("feishu-channel-private", RaftLucideIconName.FeishuChannelPrivate);
 
     /** The Slack mark, with or without the corner lock. */
     val isSlack: Boolean
         get() = this == Slack || this == SlackPrivate
 
+    /** The chat-app glyph for a Feishu channel, with or without the corner lock (slock #17858). */
+    val isFeishu: Boolean
+        get() = this == Feishu || this == FeishuPrivate
+
     /**
-     * Chosen from what only the channel's record knows (people from outside, Slack): a surface that
-     * knows the channel's type alone cannot draw it, so it keeps the record's glyph.
+     * Chosen from what only the channel's record knows (people from outside, Slack, Feishu): a
+     * surface that knows the channel's type alone cannot draw it, so it keeps the record's glyph.
      */
     val needsChannelRecord: Boolean
-        get() = this == External || this == ExternalPrivate || isSlack
+        get() = this == External || this == ExternalPrivate || isSlack || isFeishu
 
     companion object {
         fun fromSymbol(symbol: String?): RaftChannelKindGlyph? = entries.firstOrNull { it.symbol == symbol }
@@ -64,19 +71,20 @@ enum class RaftChannelKindGlyph(val symbol: String, val iconName: RaftLucideIcon
 }
 
 /**
- * The one chooser of a channel's kind glyph (botiverse/slock 6b0965841, #16060,
+ * The one chooser of a channel's kind glyph (botiverse/slock 6b0965841, #16060, #17858,
  * packages/web/src/components/channel/channelKindIcon.tsx `ChannelKindIcon`): the widest group that
- * can read the channel wins, the globe over Slack over people from outside.
+ * can read the channel wins, the globe over a chat app (Slack, Feishu) over people from outside.
  *
  * - a public channel on the server's live public page ([onPublicPage], [channelOnPublicPage]):
  *   the globe;
- * - else, for a public, private or joint channel, [slack]: the Slack mark, then [external]: two
- *   people; each with the corner lock only when the channel is private;
+ * - else, for a public, private or joint channel, [slack]: the Slack mark, then [feishu]: the
+ *   chat-app glyph, then [external]: two people; each with the corner lock only when the channel is
+ *   private;
  * - else private: the lock; joint: git-branch; any other channel: `#`.
  *
  * Called with the type alone it is the web's fallback for a channel that is not loaded
  * (`<ChannelKindIcon type={type} />`): a joint channel keeps git-branch. A surface that holds the
- * channel record takes [raftChannelRecordKindGlyph], which decides [external] and [slack].
+ * channel record takes [raftChannelRecordKindGlyph], which decides [external], [slack] and [feishu].
  *
  * [channelType] is the wire type (`channel` / `private` / `joint`); null or unknown draws `#`.
  */
@@ -85,6 +93,7 @@ internal fun raftChannelKindGlyph(
     onPublicPage: Boolean = false,
     external: Boolean = false,
     slack: Boolean = false,
+    feishu: Boolean = false,
 ): RaftChannelKindGlyph {
     val type = channelType?.trim()?.lowercase()
     val isPrivate = type == "private"
@@ -92,6 +101,7 @@ internal fun raftChannelKindGlyph(
     return when {
         onPublicPage && (type == null || type == "channel") -> RaftChannelKindGlyph.PublicPage
         slack && channelKind -> if (isPrivate) RaftChannelKindGlyph.SlackPrivate else RaftChannelKindGlyph.Slack
+        feishu && channelKind -> if (isPrivate) RaftChannelKindGlyph.FeishuPrivate else RaftChannelKindGlyph.Feishu
         external && channelKind -> if (isPrivate) RaftChannelKindGlyph.ExternalPrivate else RaftChannelKindGlyph.External
         isPrivate -> RaftChannelKindGlyph.Lock
         type == JointChannelKindWireValue -> RaftChannelKindGlyph.Joint
@@ -101,10 +111,11 @@ internal fun raftChannelKindGlyph(
 
 /**
  * The one chooser for a channel whose record is known (web components/channel/channelKind.ts
- * `channelKindIconProps`), so the sidebar, the header, Activity, search, pickers and composer
- * suggestions draw the same channel the same way: External when people from outside are in it
- * ([isRaftExternalMembersChannel]: a joint channel, or one with `hasExternalRelation`), Slack when it
- * is connected to Slack ([isRaftSlackChannel], [bridgeProvider] the row's `bridge.provider`).
+ * `channelKindIconProps`, slock #17858), so the sidebar, the header, Activity, search, pickers and
+ * composer suggestions draw the same channel the same way: External when people from outside are in
+ * it ([isRaftExternalMembersChannel]: a joint channel, or one with `hasExternalRelation`), Slack
+ * when connected to Slack ([isRaftSlackChannel]), Feishu when connected to Feishu
+ * ([isRaftFeishuChannel], [bridgeProvider] the row's `bridge.provider`).
  * Otherwise [raftChannelKindGlyph].
  */
 internal fun raftChannelRecordKindGlyph(
@@ -118,6 +129,7 @@ internal fun raftChannelRecordKindGlyph(
         onPublicPage,
         external = isRaftExternalMembersChannel(channelType, hasExternalRelation),
         slack = isRaftSlackChannel(bridgeProvider),
+        feishu = isRaftFeishuChannel(bridgeProvider),
     )
 
 /** [raftChannelRecordKindGlyph] for a Home channel row (the canonical channel record). */
@@ -219,6 +231,8 @@ internal fun RaftChannelKindIcon(
             RaftChannelKindGlyph.ExternalPrivate -> stringResource(Res.string.channel_external_members_private)
             RaftChannelKindGlyph.Slack -> stringResource(Res.string.channel_slack_connected)
             RaftChannelKindGlyph.SlackPrivate -> stringResource(Res.string.channel_slack_connected_private)
+            RaftChannelKindGlyph.Feishu -> stringResource(Res.string.channel_feishu_connected)
+            RaftChannelKindGlyph.FeishuPrivate -> stringResource(Res.string.channel_feishu_connected_private)
         }
     if (label == null) {
         RaftLucideIcon(glyph.iconName, modifier.size(size), color = color)
@@ -240,7 +254,7 @@ private fun RaftMeaningfulChannelKindIcon(
     }
 }
 
-/** The kind name a host is told along with the glyph (`channel`, `private`, `joint`, `external`, `slack`). */
+/** The kind name a host is told along with the glyph (`channel`, `private`, `joint`, `external`, `slack`, `feishu`). */
 internal fun RaftChannelKindGlyph.wireChannelKind(): String =
     when (this) {
         RaftChannelKindGlyph.Hash, RaftChannelKindGlyph.PublicPage -> "channel"
@@ -248,4 +262,5 @@ internal fun RaftChannelKindGlyph.wireChannelKind(): String =
         RaftChannelKindGlyph.Joint -> JointChannelKindWireValue
         RaftChannelKindGlyph.External, RaftChannelKindGlyph.ExternalPrivate -> "external"
         RaftChannelKindGlyph.Slack, RaftChannelKindGlyph.SlackPrivate -> "slack"
+        RaftChannelKindGlyph.Feishu, RaftChannelKindGlyph.FeishuPrivate -> "feishu"
     }

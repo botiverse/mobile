@@ -10,7 +10,8 @@ import build.raft.app.messages
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.ConversationPermissions
 import build.raft.app.model.MemberKind
-import build.raft.app.model.RaftSlackSyncProblem
+import build.raft.app.model.RaftBridgeSyncProblem
+import build.raft.app.model.RaftBridgeSyncReason
 import build.raft.app.parsedThreadParentSurfaceKindOrNull
 import build.raft.app.raftChannelKindGlyph
 import build.raft.app.raftChannelRecordKindGlyph
@@ -40,10 +41,12 @@ internal data class ThreadHeaderDisplayModel(
      * A thread in the DM with a removed App Bot is read-only like the DM (botiverse/slock #11321).
      */
     val replyParentDmPeerIdentity: MemberDetailIdentity? = null,
-    // task #396: Channel-surface only; a Slack channel's header draws the Slack glyph (botiverse/slock #16042).
+    // task #396 / slock #17858: Channel-surface only; a bridged channel's header draws its provider's glyph.
     val bridgeProvider: String? = null,
-    /** Channel-surface only: a Slack channel's stopped sync, the warning Badge after its name. */
-    val slackSyncProblem: RaftSlackSyncProblem? = null,
+    /** Channel-surface only: a bridged channel's stopped sync, the warning Badge after its name. */
+    val bridgeSyncProblem: RaftBridgeSyncProblem? = null,
+    /** Channel-surface only: provider-specific tooltip reason for [bridgeSyncProblem]. */
+    val bridgeSyncReason: RaftBridgeSyncReason? = null,
     /** Channel-surface only: the directory row's `guestVisible` / archived state. */
     val channelGuestVisible: Boolean = false,
     val channelArchived: Boolean = false,
@@ -373,7 +376,8 @@ internal fun RaftThreadScreenPayload.threadHeaderDisplayModelFromDirectory(
                 surfaceKind = surfaceKind,
                 channelKind = directory.channelKind,
                 bridgeProvider = directory.bridgeProvider,
-                slackSyncProblem = directory.slackSyncProblem,
+                bridgeSyncProblem = directory.bridgeSyncProblem,
+                bridgeSyncReason = directory.bridgeSyncReason,
                 channelGuestVisible = directory.guestVisible,
                 channelHasExternalRelation = directory.hasExternalRelation,
                 channelArchived = directory.archived

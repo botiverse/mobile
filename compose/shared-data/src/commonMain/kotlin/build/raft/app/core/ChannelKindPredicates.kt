@@ -32,9 +32,17 @@ import build.raft.app.data.HomeChannelRow
     bridgeProvider?.trim()?.lowercase() == RaftBridgeProviderSlack
 
 /**
+ * Connected to a Feishu group, its messages also reaching people in Feishu (web
+ * sidebarChannelVisibility.ts `isFeishuChannel`, botiverse/slock #17858:
+ * `bridge.provider === "feishu"`). [bridgeProvider] is the row's `bridge.provider`.
+ */
+@RaftCoreInternalApi fun isRaftFeishuChannel(bridgeProvider: String?): Boolean =
+    bridgeProvider?.trim()?.lowercase() == RaftBridgeProviderFeishu
+
+/**
  * Connected to a channel of any IM, Slack or Feishu (web sidebarChannelVisibility.ts
  * `isBridgedChannel`, botiverse/slock #17777): the row has bridge metadata. [isRaftSlackChannel]
- * keeps its Slack meaning for the Slack glyph and sync badge.
+ * and [isRaftFeishuChannel] pick each provider's glyph and sync badge.
  */
 @RaftCoreInternalApi fun isRaftBridgedChannel(bridgeProvider: String?): Boolean =
     !bridgeProvider.isNullOrBlank()

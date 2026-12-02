@@ -188,7 +188,8 @@ import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.Presence
-import build.raft.app.model.RaftSlackSyncProblem
+import build.raft.app.model.RaftBridgeSyncProblem
+import build.raft.app.model.RaftBridgeSyncReason
 import build.raft.app.model.ServerId
 import build.raft.app.model.ThreadId
 import build.raft.app.model.agentAvatarFallbackWireValue
@@ -288,6 +289,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.layout
 import build.raft.app.compat.pager.LocalActivity
@@ -303,8 +305,10 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -324,6 +328,7 @@ import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.map
 import kotlin.math.roundToInt
 import kotlin.time.TimeSource
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -539,11 +544,14 @@ data class RaftHomeConversationItem(
     val archived: Boolean = false,
     val activityMuted: Boolean = false,
     val activityMuteSupported: Boolean = false,
-    // task #396: external bridge provider ("slack") from `channel.bridge.provider`: the Slack glyph and
-    // the External section ([isHomeExternalSectionChannel]).
+    // task #396 / slock #17858: external bridge provider ("slack", "feishu") from `channel.bridge.provider`:
+    // the provider's glyph and the External section ([isHomeExternalSectionChannel]).
     val bridgeProvider: String? = null,
-    /** A Slack channel's stopped sync: the warning Badge after the row's name (botiverse/slock #16042). */
-    val slackSyncProblem: RaftSlackSyncProblem? = null,
+    /** A bridged channel's stopped sync: the warning Badge at the row's end (botiverse/slock #16042, #17858). */
+    @SerialName("slackSyncProblem")
+    val bridgeSyncProblem: RaftBridgeSyncProblem? = null,
+    /** Provider-specific tooltip reason for [bridgeSyncProblem] (botiverse/slock #17858). */
+    val bridgeSyncReason: RaftBridgeSyncReason? = null,
     /** Channel `guestVisible`; combine with the server's publicPageLive via [channelOnPublicPage]. */
     val guestVisible: Boolean = false,
     /** Channel `hasExternalRelation` (a Guest or an open external invite); see [raftChannelKindGlyph]. */
@@ -3416,7 +3424,9 @@ private fun RaftStructuralHomeShellContent(
                                                         joined = pinned.joined,
                                                         hasDraft = pinned.hasDraft,
                                                         muted = pinned.activityMuted,
-                                                        slackSyncProblem = pinned.slackSyncProblem,
+                                                        bridgeProvider = pinned.bridgeProvider,
+                                                        bridgeSyncProblem = pinned.bridgeSyncProblem,
+                                                        bridgeSyncReason = pinned.bridgeSyncReason,
                                                         unreadCount = pinned.unreadCount,
                                                         markedUnread = pinned.markedUnread,
                                                         hasNew = pinned.hasNew,
@@ -3529,7 +3539,9 @@ private fun RaftStructuralHomeShellContent(
                                                     joined = channel.joined,
                                                     hasDraft = channel.hasDraft,
                                                     muted = channel.activityMuted,
-                                                    slackSyncProblem = channel.slackSyncProblem,
+                                                    bridgeProvider = channel.bridgeProvider,
+                                                    bridgeSyncProblem = channel.bridgeSyncProblem,
+                                                    bridgeSyncReason = channel.bridgeSyncReason,
                                                     unreadCount = channel.unreadCount,
                                                     markedUnread = channel.markedUnread,
                                                     hasNew = channel.hasNew,
@@ -3655,7 +3667,9 @@ private fun RaftStructuralHomeShellContent(
                                                     joined = channel.joined,
                                                     hasDraft = channel.hasDraft,
                                                     muted = channel.activityMuted,
-                                                    slackSyncProblem = channel.slackSyncProblem,
+                                                    bridgeProvider = channel.bridgeProvider,
+                                                    bridgeSyncProblem = channel.bridgeSyncProblem,
+                                                    bridgeSyncReason = channel.bridgeSyncReason,
                                                     unreadCount = channel.unreadCount,
                                                     markedUnread = channel.markedUnread,
                                                     hasNew = channel.hasNew,
@@ -3973,7 +3987,9 @@ private fun RaftStructuralHomeShellContent(
                                                         joined = item.joined,
                                                         hasDraft = item.hasDraft,
                                                         muted = item.activityMuted,
-                                                        slackSyncProblem = item.slackSyncProblem,
+                                                        bridgeProvider = item.bridgeProvider,
+                                                        bridgeSyncProblem = item.bridgeSyncProblem,
+                                                        bridgeSyncReason = item.bridgeSyncReason,
                                                         unreadCount = item.unreadCount,
                                                         markedUnread = item.markedUnread,
                                                         hasNew = item.hasNew,
@@ -7790,7 +7806,9 @@ private fun HomeServerDrawerConversationRow(
                 joined = item.joined,
                 hasDraft = item.hasDraft,
                 muted = item.activityMuted,
-                slackSyncProblem = item.slackSyncProblem,
+                bridgeProvider = item.bridgeProvider,
+                bridgeSyncProblem = item.bridgeSyncProblem,
+                bridgeSyncReason = item.bridgeSyncReason,
                 unreadCount = item.unreadCount,
                 markedUnread = item.markedUnread,
                 hasNew = item.hasNew,
@@ -8785,14 +8803,16 @@ internal fun homeConversationRowTone(
 /**
  * A channel in the Home list: raft-ui SidebarChannelItem ([RaftSidebarChannelItem]) for `#`
  * and private channels; a joint channel's `git-branch`, a public-page channel's globe, the
- * external channel's two people and the Slack mark go through the same [RaftSidebarItem] with
- * their own glyph. Right after the name (it truncates, they do not): a Slack channel's stopped
- * sync ([RaftSlackSyncBadge]; no "Slack" label, the glyph says it, botiverse/slock #16042) and the
- * muted bell. Web ChannelRow aside: the pink unread count, else the grey number of a quiet
- * (muted / not joined) unread, else the draft pencil. [menuOpen]: this row's long-press menu is open.
+ * external channel's two people, the Slack mark and the Feishu chat-app glyph go through the same
+ * [RaftSidebarItem] with their own glyph. Right after the name: the muted bell. At the row's end
+ * (in the unread count's column, botiverse/slock #17858 ChannelRow / Kirby InboxItem rule): a
+ * bridged channel's stopped sync ([RaftBridgeSyncBadge]; shrinks to its 6dp warning pixel when the
+ * full channel name and full badge don't both fit), followed by the pink unread count, else the
+ * grey number of a quiet (muted / not joined) unread, else the draft pencil. [menuOpen]: this row's
+ * long-press menu is open.
  */
 @Composable
-private fun HomeSidebarChannelRow(
+internal fun HomeSidebarChannelRow(
     name: String,
     symbol: String,
     modifier: Modifier = Modifier,
@@ -8805,7 +8825,9 @@ private fun HomeSidebarChannelRow(
     mentioned: Boolean = false,
     followedThreadUnreadCount: Int = 0,
     hasDraft: Boolean = false,
-    slackSyncProblem: RaftSlackSyncProblem? = null,
+    bridgeProvider: String? = null,
+    bridgeSyncProblem: RaftBridgeSyncProblem? = null,
+    bridgeSyncReason: RaftBridgeSyncReason? = null,
     interactionIdentity: String = "channel:$symbol:$name",
     menuOpen: Boolean = false,
     onClick: (() -> Unit)? = null,
@@ -8829,19 +8851,8 @@ private fun HomeSidebarChannelRow(
     val showDraft = marks.showDraft
     val mutedIcon = homeConversationMutedIndicatorIcon(muted)
     val titleTrailing: (@Composable () -> Unit)? =
-        if (slackSyncProblem != null || mutedIcon != null) {
-            {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(RaftAppSpacing.Xs),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Web ChannelRow `ChannelSlackSyncBadge`: the header's warning Badge.
-                    RaftSlackSyncBadge(slackSyncProblem)
-                    mutedIcon?.let { HomeSidebarLucideIcon(it, HomeSidebarMetaIconSize) }
-                }
-            }
-        } else {
-            null
+        mutedIcon?.let { icon ->
+            { HomeSidebarLucideIcon(icon, HomeSidebarMetaIconSize) }
         }
     val markedUnreadDescription =
         if (marks.markedUnreadDot) stringResource(Res.string.home_sidebar_marked_unread) else null
@@ -8864,23 +8875,37 @@ private fun HomeSidebarChannelRow(
             }
             else -> null
         }
-    // Web ChannelRow: the yellow @ sticker sits before the count (`ml-1`), whatever the count's tone.
+    // Web ChannelRow (#17858): @mention, then stopped-sync Badge at the row's end, then count / dot / pencil.
     val mentionDescription = if (marks.mention) stringResource(Res.string.activity_list_mentioned_you) else null
-    val trailing: (@Composable RowScope.() -> Unit)? =
-        if (marks.mention) {
+    val trailingForCompact: (Boolean, Boolean) -> (@Composable RowScope.() -> Unit)? = { compactSyncBadge, forMeasurement ->
+        if (marks.mention || bridgeSyncProblem != null || aside != null) {
             {
-                RaftMentionMarker(contentDescription = mentionDescription)
+                if (marks.mention) {
+                    RaftMentionMarker(contentDescription = mentionDescription)
+                }
+                if (bridgeSyncProblem != null) {
+                    RaftBridgeSyncBadge(
+                        problem = bridgeSyncProblem,
+                        bridgeProvider = bridgeProvider,
+                        reason = bridgeSyncReason,
+                        compact = compactSyncBadge,
+                        openOnLongPress = false,
+                        forMeasurement = forMeasurement,
+                    )
+                }
                 aside?.invoke(this)
             }
         } else {
-            aside
+            null
         }
+    }
     val tone = homeConversationRowTone(muted = muted, joined = joined, selected = selected, loudUnread = marks.unreadTone)
     val longClick = rememberHomeSidebarLongClick(interactionIdentity, onLongPress)
     val title = remember(name) { homeSidebarUserContentName(name) }
     val longClickLabel = longClick.onLongClick?.let { stringResource(Res.string.home_sidebar_row_menu_action) }
-    val renderItem: @Composable (Modifier) -> Unit = { itemModifier ->
+    val renderRowForCompact: @Composable (Modifier, Boolean) -> Unit = { itemModifier, compactSyncBadge ->
         val rowModifier = itemModifier.then(longClick.anchorModifier)
+        val rowTrailing = trailingForCompact(compactSyncBadge, false)
         traceMarkdownSection(RaftHomeTraceNames.CHANNEL_ROW_RENDER, name.length) {
             if (symbol == "#" || symbol == "lock") {
                 RaftSidebarChannelItem(
@@ -8892,7 +8917,7 @@ private fun HomeSidebarChannelRow(
                     isPrivate = symbol == "lock",
                     unreadCount = loudCount,
                     threadCount = loudThreadCount,
-                    trailing = trailing,
+                    trailing = rowTrailing,
                     onLongClick = longClick.onLongClick,
                     onLongClickLabel = longClickLabel,
                     menuOpen = menuOpen,
@@ -8911,9 +8936,9 @@ private fun HomeSidebarChannelRow(
                     titleTrailing = titleTrailing,
                     leading = { HomeSidebarChannelGlyph(symbol) },
                     trailing =
-                        if (trailing != null || marks.loud) {
+                        if (rowTrailing != null || marks.loud) {
                             {
-                                trailing?.invoke(this)
+                                rowTrailing?.invoke(this)
                                 RaftSidebarItemMarks(unreadCount = loudCount, threadCount = loudThreadCount, countDescription = null)
                             }
                         } else {
@@ -8923,6 +8948,69 @@ private fun HomeSidebarChannelRow(
             }
         }
     }
+    val renderItem: @Composable (Modifier) -> Unit =
+        if (bridgeSyncProblem == null) {
+            { itemModifier -> renderRowForCompact(itemModifier, false) }
+        } else {
+            { itemModifier ->
+                val wideRow = RaftTheme.controls.sidebarRowHeight
+                val fine = RaftTheme.pointerInput == RaftPointerInput.Fine
+                val restingWeight = if (wideRow != null) FontWeight.Medium else FontWeight.SemiBold
+                val titleWeight = if (selected || tone == RaftRowTone.Unread) FontWeight.Bold else restingWeight
+                val titleStyle =
+                    (if (wideRow != null) RaftTheme.typography.subhead else RaftTheme.typography.body)
+                        .copy(fontWeight = titleWeight)
+                val measurer = rememberTextMeasurer()
+                SubcomposeLayout(itemModifier) { constraints ->
+                    val compact =
+                        if (constraints.hasBoundedWidth) {
+                            val fullTitleWidth =
+                                measurer.measure(
+                                    text = title,
+                                    style = titleStyle,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                ).size.width
+                            val mutedWidth = if (mutedIcon != null) (4.dp + HomeSidebarMetaIconSize).roundToPx() else 0
+                            val fullTrailingWidth =
+                                subcompose("sync-trailing-measure") {
+                                    Box(Modifier.clearAndSetSemantics {}) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            trailingForCompact(false, true)?.invoke(this)
+                                            if (marks.loud) {
+                                                RaftSidebarItemMarks(
+                                                    unreadCount = loudCount,
+                                                    threadCount = loudThreadCount,
+                                                    countDescription = null,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }.sumOf { it.measure(Constraints()).width }
+                            val padX = if (fine) 8.dp else 12.dp
+                            val leadingWidth = if (fine && wideRow != null) 16.dp else 19.dp
+                            val chromeWidth = (padX * 2 + leadingWidth + 8.dp + 8.dp).roundToPx()
+                            fullTitleWidth + mutedWidth + fullTrailingWidth + chromeWidth > constraints.maxWidth
+                        } else {
+                            false
+                        }
+                    val placeables =
+                        subcompose("row") {
+                            renderRowForCompact(Modifier, compact)
+                        }.map { it.measure(constraints) }
+                    val width = placeables.maxOfOrNull { it.width } ?: constraints.minWidth
+                    val height = placeables.maxOfOrNull { it.height } ?: constraints.minHeight
+                    layout(width, height) {
+                        for (placeable in placeables) {
+                            placeable.placeRelative(0, 0)
+                        }
+                    }
+                }
+            }
+        }
     if (selectionChecked != null) {
         HomeSidebarSelectableRowWrapper(
             rowKey = selectionRowKey,

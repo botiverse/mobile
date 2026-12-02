@@ -629,6 +629,13 @@ class ActivityConversationListTest {
                                 channelType = "private",
                                 bridgeProvider = "slack",
                             ),
+                            HomeChannelRow(
+                                threadId = ThreadId("feishu-sync"),
+                                channelId = ChannelId("feishu-sync"),
+                                name = "feishu-sync",
+                                channelType = "private",
+                                bridgeProvider = "feishu",
+                            ),
                         ),
                 )
             }
@@ -637,9 +644,11 @@ class ActivityConversationListTest {
         // joint channel and one with outside people.
         val external = RaftChannelKindGlyph.External.symbol
         // A private channel with people from outside: two people with the corner lock; a private
-        // Slack channel: the Slack mark with it; the public page: the globe (botiverse/slock #16060).
+        // Slack channel: the Slack mark with it; a private Feishu channel: chat-app glyph with it;
+        // the public page: the globe (botiverse/slock #16060, #17858).
         val externalPrivate = RaftChannelKindGlyph.ExternalPrivate.symbol
         val slackPrivate = RaftChannelKindGlyph.SlackPrivate.symbol
+        val feishuPrivate = RaftChannelKindGlyph.FeishuPrivate.symbol
         val globe = RaftChannelKindGlyph.PublicPage.symbol
         assertEquals(
             mapOf(
@@ -649,6 +658,7 @@ class ActivityConversationListTest {
                 "lobby" to globe,
                 "vendor" to externalPrivate,
                 "partners-sync" to slackPrivate,
+                "feishu-sync" to feishuPrivate,
             ),
             homeContext.channelSymbolsByChannelId,
         )
@@ -701,9 +711,11 @@ class ActivityConversationListTest {
                 Case("external channel", channel("c:v", "vendor").copy(channelType = "private"), homeContext, externalPrivate),
                 Case("thread in an external channel", threadIn("vendor"), homeContext, externalPrivate),
                 Case("wire joint over Home External", channel("c:joint", "joint-hands").copy(channelType = "joint"), homeContext, external),
-                // The Home row's Slack mark wins over the wire type too (web ConversationAvatar `ChannelIcon`).
+                // The Home row's Slack / Feishu glyph wins over the wire type too (web ConversationAvatar `ChannelIcon`).
                 Case("Slack channel", channel("c:s", "partners-sync").copy(channelType = "private"), homeContext, slackPrivate),
                 Case("thread in a Slack channel", threadIn("partners-sync"), homeContext, slackPrivate),
+                Case("Feishu channel", channel("c:f", "feishu-sync").copy(channelType = "private"), homeContext, feishuPrivate),
+                Case("thread in a Feishu channel", threadIn("feishu-sync"), homeContext, feishuPrivate),
             )
         for (case in cases) {
             val model = case.item.activityConversationRowModel(case.context, InboxFilter.All)

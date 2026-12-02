@@ -143,6 +143,8 @@ LUCIDE_ICONS = [
     "eye",
     "eye-off",
     "feedback",
+    "feishu-channel",
+    "feishu-channel-private",
     "file",
     "file-archive",
     "file-axis-3d",
@@ -402,11 +404,16 @@ CUSTOM_ICONS = {
     #   (GLOBE_PATH, stroked);
     # - slack-channel / slack-channel-private: the Slack mark at the size of Lucide's glyphs
     #   (3 to 21), and with the corner lock (SLACK_PATH / SLACK_LOCK_PATH).
+    # - feishu-channel / feishu-channel-private: a chat-app glyph for Feishu (botiverse/slock
+    #   #17858, F6c: Lucide messages-square CHAT_APP_PATH, and outlined with the corner lock
+    #   CHAT_APP_LOCK_PATH).
     # A glyph with the corner lock keeps its size and place, the lock sits in the bottom-right
     # cell (14 to 22), the glyph cut 1.6 short of it; drawn as one filled outline path
     # (fill-rule evenodd).
     "external-channel": os.path.join(RAFT_UI_ICON_SOURCE_DIR, "external-channel.svg"),
     "external-channel-private": os.path.join(RAFT_UI_ICON_SOURCE_DIR, "external-channel-private.svg"),
+    "feishu-channel": os.path.join(RAFT_UI_ICON_SOURCE_DIR, "feishu-channel.svg"),
+    "feishu-channel-private": os.path.join(RAFT_UI_ICON_SOURCE_DIR, "feishu-channel-private.svg"),
     "public-page-channel": os.path.join(RAFT_UI_ICON_SOURCE_DIR, "public-page-channel.svg"),
     "slack-channel": os.path.join(RAFT_UI_ICON_SOURCE_DIR, "slack-channel.svg"),
     "slack-channel-private": os.path.join(RAFT_UI_ICON_SOURCE_DIR, "slack-channel-private.svg"),
