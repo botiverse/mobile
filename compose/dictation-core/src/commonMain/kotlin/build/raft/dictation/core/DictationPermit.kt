@@ -155,12 +155,13 @@ fun parseDictationPermit(
     val sessionId = root.strictString("sessionId")?.takeIf { it.isNotBlank() && it.length <= DICTATION_SESSION_ID_MAX_CHARS }
     val traceId = normalizeDictationTraceId(root.strictString("traceId"))
     val streamUrlSource = sanitizeDictationStreamUrlSource(root.strictString("streamUrlSource"))
-    // Preserves current mobile behavior (D11): HTTP mode drops fallbackUrl until D11 is fixed.
     val fallbackUrl =
-        if (httpMode) {
-            null
-        } else {
-            root.strictString("fallbackUrl")?.takeIf { isValidDictationStreamUrl(it, allowInsecureLocalhost = allowInsecureLocalhost) }
+        root.strictString("fallbackUrl")?.takeIf {
+            if (httpMode) {
+                isValidDictationHttpUrl(it, allowInsecureLocalhost = allowInsecureLocalhost)
+            } else {
+                isValidDictationStreamUrl(it, allowInsecureLocalhost = allowInsecureLocalhost)
+            }
         }
     val policy =
         resolveDictationClientPolicy(

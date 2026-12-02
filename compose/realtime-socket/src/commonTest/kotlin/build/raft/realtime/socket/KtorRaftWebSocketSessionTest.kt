@@ -181,8 +181,24 @@ class KtorRaftWebSocketSessionTest {
         assertContentEquals(byteArrayOf(1, 2, 3), second.bytes)
         val error = assertFailsWith<IllegalStateException> { wrapped.incoming.receive() }
         assertEquals("network drop", error.message)
+        assertEquals(null, wrapped.closeCode)
 
         wrapped.close(RaftWebSocketSession.NORMAL_CLOSURE, "error")
+    }
+
+    @Test
+    fun closeCodeExposesServerCloseReasonCode() = runTest {
+        val fake = FakeOkHttpLikeWebSocketSession(parentContext = coroutineContext)
+        val wrapped = KtorRaftWebSocketSession(fake)
+
+        fake.simulateServerClosingFirst(CloseReason(4003.toShort(), "protocol_error"))
+        runCurrent()
+
+        assertTrue(wrapped.incoming.receiveCatching().isClosed)
+        assertEquals(4003, wrapped.closeCode)
+
+        wrapped.close(RaftWebSocketSession.NORMAL_CLOSURE, "codec_fallback")
+        assertEquals(4003, wrapped.closeCode)
     }
 
     /**

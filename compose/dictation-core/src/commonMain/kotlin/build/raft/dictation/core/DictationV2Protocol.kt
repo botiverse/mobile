@@ -182,11 +182,10 @@ fun parseDictationV2ServerFrame(rawJson: String): DictationV2ServerFrame? {
         }
         "done" -> DictationV2ServerFrame.Done
         "error" -> {
-            val codePrimitive = root["code"] as? JsonPrimitive ?: return null
-            if (!codePrimitive.isString) return null
+            val rawCode = (root["code"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull
             val message = (root["message"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull
             DictationV2ServerFrame.Error(
-                code = DictationV2ErrorCode.fromWire(codePrimitive.content),
+                code = DictationV2ErrorCode.fromWire(rawCode),
                 message = message,
             )
         }

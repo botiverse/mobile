@@ -253,7 +253,11 @@ class VoiceDictationOpusUploadTest {
         assertTrue(refused.sentText.single().contains("\"codec\":\"opus\""))
         refused.push("""{"deck":"error","code":"protocol_error","message":"invalid control frame"}""")
         runCurrent()
+        // D2: redialing PCM16 after 101 handshake mints a fresh single-use permit.
+        harness.permitApi.release()
+        runCurrent()
 
+        assertEquals(2, harness.permitApi.requestCount, "fresh permit minted for PCM16 redial")
         assertEquals(2, harness.sockets.size, "redialled once")
         assertEquals(VOICE_DICTATION_CLOSE_REASON_CODEC_FALLBACK, refused.closeReason)
         assertTrue(refused.sentBinary.isEmpty())
@@ -282,6 +286,39 @@ class VoiceDictationOpusUploadTest {
         assertFalse(harness.sockets[2].sentText.single().contains("codec"))
         assertEquals(1, harness.probe.urls.size)
         assertEquals(1, harness.encoders.size)
+    }
+
+    @Test
+    fun close4003BeforeReadyRedialsOnceWithPcmAndFreshPermit() = runTest {
+        val harness = Harness(backgroundScope, opusAllowed = true, health = healthOpus)
+        harness.start()
+        runCurrent()
+        harness.recorder.emit(ByteArray(3_200) { 4 })
+        harness.permitApi.release()
+        runCurrent()
+
+        val refused = harness.sockets.single()
+        assertTrue(refused.sentText.single().contains("\"codec\":\"opus\""))
+        refused.closeFromServer(code = 4003)
+        runCurrent()
+        harness.permitApi.release()
+        runCurrent()
+
+        assertEquals(2, harness.permitApi.requestCount, "fresh permit minted for PCM16 redial after 4003")
+        assertEquals(2, harness.sockets.size)
+        val pcm = harness.sockets[1]
+        assertFalse("codec" in Json.parseToJsonElement(pcm.sentText.single()).jsonObject)
+        assertEquals(VoiceDictationOpusHostStatus.Refused, harness.cache.status("wss://live-dev.holt.botiverse.build"))
+        pcm.push("""{"deck":"ready"}""")
+        runCurrent()
+        assertEquals(1, pcm.sentBinary.size)
+        assertContentEquals(ByteArray(3_200) { 4 }, pcm.sentBinary.single())
+
+        harness.controller.stop(VoiceDictationStopReason.Button)
+        runCurrent()
+        pcm.push("""{"deck":"done"}""")
+        runCurrent()
+        assertEquals(VoiceDictationCodecFallbackReason.StartRefused, harness.summaries.single().codecFallback)
     }
 
     @Test
@@ -462,6 +499,8 @@ class VoiceDictationOpusUploadTest {
         private val opusAllowed: Boolean,
     ) : VoiceDictationV2PermitApi {
         private var gate = CompletableDeferred<Unit>()
+        var requestCount: Int = 0
+            private set
 
         fun release() {
             gate.complete(Unit)
@@ -472,6 +511,7 @@ class VoiceDictationOpusUploadTest {
             language: String?,
             channelId: String?,
         ): VoiceDictationV2PermitOutcome {
+            requestCount += 1
             gate.await()
             gate = CompletableDeferred()
             return VoiceDictationV2PermitOutcome.Issued(
@@ -508,6 +548,8 @@ class VoiceDictationOpusUploadTest {
     private class Socket : RaftWebSocketSession {
         private val toClient = Channel<RaftWebSocketFrame>(Channel.UNLIMITED)
         override val incoming: ReceiveChannel<RaftWebSocketFrame> = toClient
+        override var closeCode: Int? = null
+            private set
         val sentText = mutableListOf<String>()
         val sentBinary = mutableListOf<ByteArray>()
         var closeReason: String? = null
@@ -527,6 +569,11 @@ class VoiceDictationOpusUploadTest {
 
         fun push(text: String) {
             toClient.trySend(RaftWebSocketFrame.Text(text))
+        }
+
+        fun closeFromServer(code: Int? = null) {
+            closeCode = code
+            toClient.close()
         }
     }
 }

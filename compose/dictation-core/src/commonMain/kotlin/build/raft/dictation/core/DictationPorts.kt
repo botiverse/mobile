@@ -11,6 +11,9 @@ import kotlinx.coroutines.flow.Flow
 /** RFC 6455 normal WebSocket closure code (`1000`). */
 const val DICTATION_WS_NORMAL_CLOSURE: Int = 1000
 
+/** holt-live WebSocket close code for v2 protocol / unsupported codec rejection (`4003`). */
+const val DICTATION_WS_CLOSE_PROTOCOL_ERROR: Int = 4003
+
 /** Strict fail-closed pre-ready PCM chunk cap (100 * 100 ms = 10 s). */
 const val DICTATION_MAX_PRE_READY_CHUNKS: Int = 100
 

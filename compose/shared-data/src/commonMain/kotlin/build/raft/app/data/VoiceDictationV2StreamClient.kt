@@ -153,6 +153,7 @@ sealed interface VoiceDictationV2StreamEvent {
     data class Closed(
         val unexpected: Boolean,
         val causeMessage: String? = null,
+        val closeCode: Int? = null,
     ) : VoiceDictationV2StreamEvent
 }
 
@@ -343,6 +344,7 @@ private class RaftVoiceDictationV2StreamConnection(
                 VoiceDictationV2StreamEvent.Closed(
                     unexpected = !expected,
                     causeMessage = closeCause?.message,
+                    closeCode = session.closeCode,
                 ),
             )
         }

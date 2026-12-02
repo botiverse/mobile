@@ -20,6 +20,13 @@ interface RaftWebSocketSession {
      */
     val incoming: ReceiveChannel<RaftWebSocketFrame>
 
+    /**
+     * RFC 6455 close code observed when the connection closed, or `null` when unavailable (for example,
+     * an abnormal transport failure without a close frame or test fakes that do not track close codes).
+     */
+    val closeCode: Int?
+        get() = null
+
     /** Sends one text frame; throws when the connection is gone. */
     suspend fun send(text: String)
 

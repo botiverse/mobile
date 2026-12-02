@@ -7,8 +7,11 @@ import io.ktor.websocket.CloseReason
 import io.ktor.websocket.DefaultWebSocketSession
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
+import io.ktor.websocket.readReason
 import io.ktor.websocket.readText
+import kotlin.concurrent.Volatile
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
@@ -97,8 +100,14 @@ internal class KtorRaftWebSocketSession(
     private val closeMutex = Mutex()
     private var closed: Boolean = false
 
+    @Volatile
+    private var observedCloseCode: Int? = null
+
     private val incomingChannel = Channel<RaftWebSocketFrame>(Channel.BUFFERED)
     override val incoming: ReceiveChannel<RaftWebSocketFrame> = incomingChannel
+
+    override val closeCode: Int?
+        get() = observedCloseCode ?: readCompletedCloseCode()
 
     private val incomingJob: Job =
         session.launch {
@@ -108,6 +117,7 @@ internal class KtorRaftWebSocketSession(
                     when (frame) {
                         is Frame.Text -> incomingChannel.send(RaftWebSocketFrame.Text(frame.readText()))
                         is Frame.Binary -> incomingChannel.send(RaftWebSocketFrame.Binary(frame.data))
+                        is Frame.Close -> frame.readReason()?.code?.let { observedCloseCode = it.toInt() and 0xFFFF }
                         else -> Unit
                     }
                 }
@@ -116,8 +126,19 @@ internal class KtorRaftWebSocketSession(
             } catch (error: Throwable) {
                 failure = error
             } finally {
+                if (observedCloseCode == null) {
+                    observedCloseCode = readCompletedCloseCode()
+                }
                 incomingChannel.close(failure)
             }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun readCompletedCloseCode(): Int? =
+        if (session.closeReason.isCompleted && !session.closeReason.isCancelled) {
+            runCatching { session.closeReason.getCompleted()?.code?.let { it.toInt() and 0xFFFF } }.getOrNull()
+        } else {
+            null
         }
 
     override suspend fun send(text: String) {

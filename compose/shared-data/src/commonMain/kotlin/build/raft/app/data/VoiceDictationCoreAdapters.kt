@@ -267,7 +267,7 @@ private class RaftDictationStreamSocket(
                     DictationSocketEvent.Text(encodeV2ServerFrameForEngine(event.frame))
                 is VoiceDictationV2StreamEvent.Closed ->
                     DictationSocketEvent.Closed(
-                        code = null,
+                        code = event.closeCode,
                         reason = null,
                         causeMessage = event.causeMessage,
                         unexpected = event.unexpected,
