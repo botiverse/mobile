@@ -36,6 +36,7 @@ import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * Feishu channel icon (chat bubble + corner lock for private) and shared bridge sync Badge on
@@ -48,7 +49,8 @@ import org.robolectric.annotation.Config
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], qualifiers = "w390dp-h900dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w390dp-h900dp-xxhdpi")
 class FeishuBridgeChannelIconAndBadgeUiTest {
     @get:Rule
     val activities = RobolectricComposeActivityRule()
