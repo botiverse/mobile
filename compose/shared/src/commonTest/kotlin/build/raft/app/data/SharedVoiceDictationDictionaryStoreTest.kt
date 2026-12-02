@@ -72,7 +72,7 @@ class SharedVoiceDictationDictionaryStoreTest {
     private val dictated = "Please review the scope db schema changes before we ship to staging tonight."
     private val sent = "Please review the ScopeDB schema changes before we ship to staging tonight."
     private val channelA = VoiceDictationDictionaryTarget("s1", "ch-a", null)
-    private val learned = Triple("ScopeDB", VOICE_DICTATION_DICTIONARY_SOURCE_LEARNED, ServerId("s1"))
+    private val learned: Triple<String, String, ServerId?> = Triple("ScopeDB", VOICE_DICTATION_DICTIONARY_SOURCE_LEARNED, ServerId("s1"))
 
     private fun TestScope.store(
         flagOn: Boolean = true,
@@ -107,7 +107,7 @@ class SharedVoiceDictationDictionaryStoreTest {
         send(store)
         assertTrue(api.upserts.isEmpty(), "one correction is not enough")
         send(store)
-        assertEquals(listOf(learned), api.upserts)
+        assertEquals<List<Triple<String, String, ServerId?>>>(listOf(learned), api.upserts)
         assertEquals(listOf("ScopeDB"), store.state.value.snapshot?.entries?.map { it.term })
         assertTrue(VoiceDictationDictionaryCandidateStore(prefs).snapshot("u1", "s1").isEmpty(), "its local count goes")
         assertTrue(!store.state.value.adding, "a silent add does not show as the Settings add in flight")
