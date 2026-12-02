@@ -38,6 +38,7 @@ import build.raft.app.data.KeyValueAuthSessionStore
 import build.raft.app.data.RaftAppAppearanceRuntime
 import build.raft.app.data.RaftAuthSessionState
 import build.raft.app.data.RaftPushDeliveryTrace
+import build.raft.app.data.VoiceDictationPlatformPorts
 import build.raft.app.data.installAndroidAppScopeEventBus
 import build.raft.app.data.sessionOrNull
 import build.raft.app.network.installAndroidRaftAppIdentity
@@ -47,6 +48,10 @@ import build.raft.app.push.AndroidPushRegistration
 import kotlinx.coroutines.runBlocking
 
 class RaftApplication : Application() {
+    /** Native Android dictation audio source + Opus encoder factory, injected at [RaftCmpActivity]. */
+    internal var voiceDictationPlatformPorts: VoiceDictationPlatformPorts = VoiceDictationPlatformPorts.Empty
+        private set
+
     override fun attachBaseContext(base: Context) {
         installCoroutineWorkerKeepAlive()
         super.attachBaseContext(base)
@@ -74,8 +79,8 @@ class RaftApplication : Application() {
         RaftAndroidHostHooks.install(this)
         // Native LiveKit audio engine for Agent Voice calls + RECORD_AUDIO permission bridge.
         AndroidAgentVoiceCallEngine.install(this)
-        // Native PCM16 microphone recorder for composer streaming voice dictation (#wg-mobile-sync:#334).
-        AndroidVoiceDictationAudioRecorder.install(this)
+        // Native PCM16 microphone recorder + MediaCodec Opus encoder for composer streaming voice dictation (#wg-mobile-sync:#334).
+        voiceDictationPlatformPorts = AndroidVoiceDictationAudioRecorder.createPlatformPorts(this)
         // Own-origin Android WebView audio-capture permission hook (#proj-workspace:#463).
         WebContainerAndroidAudioPermissionBridge.requester = { appContext ->
             AndroidRecordAudioPermissionBridge.ensureRecordAudioPermission(appContext)

@@ -24,6 +24,8 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import androidx.compose.ui.graphics.toArgb
+import build.raft.app.RaftApplication
+import build.raft.app.data.LocalVoiceDictationPlatformPorts
 import build.raft.app.data.RAFT_EARLY_ACCESS_GUIDE_GOOGLE_PLAY_BETA
 import build.raft.app.data.RAFT_GOOGLE_PLAY_BETA_URL
 import build.raft.app.data.RaftAppAppearanceRuntime
@@ -1265,7 +1267,14 @@ internal open class RaftCmpActivity :
                     RaftWindowFocusScope(
                         coordinator = windowFocusCoordinator,
                     ) {
-                        CompositionLocalProvider(LocalRaftHostImeInsets provides hostImeInsets) {
+                        val voiceDictationPorts =
+                            remember(application) {
+                                (application as? RaftApplication)?.voiceDictationPlatformPorts
+                            }
+                        CompositionLocalProvider(
+                            LocalRaftHostImeInsets provides hostImeInsets,
+                            LocalVoiceDictationPlatformPorts provides voiceDictationPorts,
+                        ) {
                             RaftCmpToastLayer {
                                 RaftToastHostImeBottomInset()
                                 if (stack == null) {

@@ -6,8 +6,9 @@ import build.raft.app.RaftCoreInternalApi
 import build.raft.app.data.DesktopVoiceDictationAudioRecorder
 import build.raft.app.data.DesktopVoiceDictationLineFactory
 import build.raft.app.data.DesktopVoiceDictationPcmLine
-import build.raft.app.data.RaftVoiceDictationAudioRecorderRegistry
-import build.raft.app.data.VoiceDictationAudioStartResult
+import build.raft.app.data.RaftDesktopVoiceDictationRecorderHost
+import build.raft.dictation.core.DictationAudioSource
+import build.raft.dictation.core.DictationAudioStartResult
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -36,9 +37,9 @@ class DesktopVoiceDictationAudioRecorderTest {
                 lineFactory = DesktopVoiceDictationLineFactory { throw LineUnavailableException("no mic") },
                 captureDispatcher = dispatcher,
             )
-        assertEquals<VoiceDictationAudioStartResult>(
-            VoiceDictationAudioStartResult.DeviceUnavailable,
-            unavailableRecorder.start(onPcmChunk = {}, onAudioLevel = {}),
+        assertEquals<DictationAudioStartResult>(
+            DictationAudioStartResult.DeviceUnavailable,
+            unavailableRecorder.start { _, _ -> },
         )
 
         val unsupportedFormatRecorder =
@@ -46,9 +47,9 @@ class DesktopVoiceDictationAudioRecorderTest {
                 lineFactory = DesktopVoiceDictationLineFactory { throw IllegalArgumentException("unsupported format") },
                 captureDispatcher = dispatcher,
             )
-        assertEquals<VoiceDictationAudioStartResult>(
-            VoiceDictationAudioStartResult.DeviceUnavailable,
-            unsupportedFormatRecorder.start(onPcmChunk = {}, onAudioLevel = {}),
+        assertEquals<DictationAudioStartResult>(
+            DictationAudioStartResult.DeviceUnavailable,
+            unsupportedFormatRecorder.start { _, _ -> },
         )
     }
 
@@ -60,9 +61,9 @@ class DesktopVoiceDictationAudioRecorderTest {
                 lineFactory = DesktopVoiceDictationLineFactory { throw SecurityException("mic denied") },
                 captureDispatcher = dispatcher,
             )
-        assertEquals<VoiceDictationAudioStartResult>(
-            VoiceDictationAudioStartResult.PermissionDenied,
-            recorder.start(onPcmChunk = {}, onAudioLevel = {}),
+        assertEquals<DictationAudioStartResult>(
+            DictationAudioStartResult.PermissionDenied,
+            recorder.start { _, _ -> },
         )
     }
 
@@ -97,11 +98,11 @@ class DesktopVoiceDictationAudioRecorderTest {
         val chunks = mutableListOf<ByteArray>()
         val levels = mutableListOf<Float>()
         val result =
-            recorder.start(
-                onPcmChunk = { chunks += it },
-                onAudioLevel = { levels += it },
-            )
-        assertEquals<VoiceDictationAudioStartResult>(VoiceDictationAudioStartResult.Started, result)
+            recorder.start { pcm16, level ->
+                if (pcm16.isNotEmpty()) chunks += pcm16
+                if (level != null) levels += level
+            }
+        assertEquals<DictationAudioStartResult>(DictationAudioStartResult.Started, result)
         assertEquals(16_000f, capturedRate)
         assertEquals(1, capturedChannels)
         assertEquals(16, capturedSampleBits)
@@ -133,9 +134,12 @@ class DesktopVoiceDictationAudioRecorderTest {
 
         val chunks = mutableListOf<ByteArray>()
         val levels = mutableListOf<Float>()
-        assertEquals<VoiceDictationAudioStartResult>(
-            VoiceDictationAudioStartResult.Started,
-            recorder.start(onPcmChunk = { chunks += it }, onAudioLevel = { levels += it }),
+        assertEquals<DictationAudioStartResult>(
+            DictationAudioStartResult.Started,
+            recorder.start { pcm16, level ->
+                if (pcm16.isNotEmpty()) chunks += pcm16
+                if (level != null) levels += level
+            },
         )
         advanceUntilIdle()
 
@@ -198,9 +202,12 @@ class DesktopVoiceDictationAudioRecorderTest {
 
         val chunks = CopyOnWriteArrayList<ByteArray>()
         val levels = CopyOnWriteArrayList<Float>()
-        assertEquals<VoiceDictationAudioStartResult>(
-            VoiceDictationAudioStartResult.Started,
-            recorder.start(onPcmChunk = { chunks += it }, onAudioLevel = { levels += it }),
+        assertEquals<DictationAudioStartResult>(
+            DictationAudioStartResult.Started,
+            recorder.start { pcm16, level ->
+                if (pcm16.isNotEmpty()) chunks += pcm16
+                if (level != null) levels += level
+            },
         )
         assertTrue(blockingReadEntered.await(2, TimeUnit.SECONDS))
         assertEquals(1, chunks.size)
@@ -255,9 +262,9 @@ class DesktopVoiceDictationAudioRecorderTest {
             )
 
         val chunks = CopyOnWriteArrayList<ByteArray>()
-        assertEquals<VoiceDictationAudioStartResult>(
-            VoiceDictationAudioStartResult.Started,
-            recorder.start(onPcmChunk = { chunks += it }, onAudioLevel = {}),
+        assertEquals<DictationAudioStartResult>(
+            DictationAudioStartResult.Started,
+            recorder.start { pcm16, _ -> if (pcm16.isNotEmpty()) chunks += pcm16 },
         )
         assertTrue(blockingReadEntered.await(2, TimeUnit.SECONDS))
 
@@ -323,15 +330,15 @@ class DesktopVoiceDictationAudioRecorderTest {
 
         val firstChunks = CopyOnWriteArrayList<ByteArray>()
         val secondChunks = CopyOnWriteArrayList<ByteArray>()
-        assertEquals<VoiceDictationAudioStartResult>(
-            VoiceDictationAudioStartResult.Started,
-            recorder.start(onPcmChunk = { firstChunks += it }, onAudioLevel = {}),
+        assertEquals<DictationAudioStartResult>(
+            DictationAudioStartResult.Started,
+            recorder.start { pcm16, _ -> if (pcm16.isNotEmpty()) firstChunks += pcm16 },
         )
         assertTrue(firstReadBlocked.await(2, TimeUnit.SECONDS))
 
-        assertEquals<VoiceDictationAudioStartResult>(
-            VoiceDictationAudioStartResult.Started,
-            recorder.start(onPcmChunk = { secondChunks += it }, onAudioLevel = {}),
+        assertEquals<DictationAudioStartResult>(
+            DictationAudioStartResult.Started,
+            recorder.start { pcm16, _ -> if (pcm16.isNotEmpty()) secondChunks += pcm16 },
         )
         assertTrue(secondReadDone.await(2, TimeUnit.SECONDS))
         recorder.stop()
@@ -342,20 +349,12 @@ class DesktopVoiceDictationAudioRecorderTest {
     }
 
     @Test
-    fun registryReportsSupportedAfterRegister() {
-        val previous = RaftVoiceDictationAudioRecorderRegistry.currentOrNull()
-        try {
-            val recorder = DesktopVoiceDictationAudioRecorder()
-            RaftVoiceDictationAudioRecorderRegistry.register(recorder)
-            assertTrue(RaftVoiceDictationAudioRecorderRegistry.isSupported())
-            assertEquals(recorder, RaftVoiceDictationAudioRecorderRegistry.currentOrNull())
-        } finally {
-            if (previous != null) {
-                RaftVoiceDictationAudioRecorderRegistry.register(previous)
-            } else {
-                RaftVoiceDictationAudioRecorderRegistry.unregister()
-            }
-        }
+    fun hostCreatesDirectDictationAudioSourcePlatformPortsWithoutOpusEncoder() {
+        val ports = RaftDesktopVoiceDictationRecorderHost.createPlatformPorts()
+        val source: DictationAudioSource? = ports.audioSourceProvider()
+        assertTrue(source is DesktopVoiceDictationAudioRecorder)
+        assertEquals(source, ports.audioSourceProvider())
+        assertEquals(null, ports.opusEncoderFactoryProvider())
     }
 
     private fun pcm16LeChunk(sample: Short, byteSize: Int): ByteArray {

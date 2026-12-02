@@ -6,10 +6,16 @@
 
 package build.raft.app.data
 
+import build.raft.dictation.core.DICTATION_DEFAULT_SAMPLE_RATE_HZ
+import build.raft.dictation.core.DictationAudioSource
+import build.raft.dictation.core.DictationAudioStartResult
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.test.runTest
@@ -19,7 +25,6 @@ import platform.Foundation.create
 class IosVoiceDictationAudioRecorderBridgeIosTest {
     @Test
     fun stopDeliversSynchronousTailChunkBeforeInvalidatingGenerationAndDropsPostStopCallbacks() = runTest {
-        val previous = RaftVoiceDictationAudioRecorderRegistry.currentOrNull()
         val liveBytes = byteArrayOf(1, 2, 3, 4)
         val tailBytes = byteArrayOf(5, 6, 7, 8)
         val lateBytes = byteArrayOf(9, 10)
@@ -27,7 +32,7 @@ class IosVoiceDictationAudioRecorderBridgeIosTest {
         var activeListener: RaftIosVoiceDictationRecorderListener? = null
         val fakeNative =
             object : RaftIosVoiceDictationNativeRecorder {
-                override val sampleRateHz: Int = VOICE_DICTATION_DEFAULT_SAMPLE_RATE_HZ
+                override val sampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ
 
                 override fun startCapture(listener: RaftIosVoiceDictationRecorderListener) {
                     activeListener = listener
@@ -41,22 +46,27 @@ class IosVoiceDictationAudioRecorderBridgeIosTest {
 
         try {
             RaftIosVoiceDictationRecorderHost.install(fakeNative)
-            val recorder = assertNotNull(RaftVoiceDictationAudioRecorderRegistry.currentOrNull())
+            assertTrue(RaftIosVoiceDictationRecorderHost.isInstalled())
+            assertEquals(DICTATION_DEFAULT_SAMPLE_RATE_HZ, RaftIosVoiceDictationRecorderHost.currentSampleRateHz())
+
+            val ports = defaultVoiceDictationPlatformPorts()
+            assertNull(ports.opusEncoderFactoryProvider())
+            val audioSource: DictationAudioSource = assertNotNull(ports.audioSourceProvider())
 
             val receivedChunks = mutableListOf<ByteArray>()
             val receivedLevels = mutableListOf<Float>()
             val startResult =
-                recorder.start(
-                    onPcmChunk = { receivedChunks += it },
-                    onAudioLevel = { receivedLevels += it },
-                )
-            assertEquals<VoiceDictationAudioStartResult>(VoiceDictationAudioStartResult.Started, startResult)
+                audioSource.start { pcm16, level ->
+                    if (pcm16.isNotEmpty()) receivedChunks += pcm16
+                    if (level != null) receivedLevels += level
+                }
+            assertEquals<DictationAudioStartResult>(DictationAudioStartResult.Started, startResult)
 
             activeListener?.onPcmChunk(liveBytes.toNsData(), 0.6f)
             assertEquals(1, receivedChunks.size)
             assertContentEquals(liveBytes, receivedChunks[0])
 
-            recorder.stop()
+            audioSource.stop()
             assertEquals(2, receivedChunks.size)
             assertContentEquals(tailBytes, receivedChunks[1])
             assertEquals(listOf(0.6f, 0.45f), receivedLevels)
@@ -65,12 +75,33 @@ class IosVoiceDictationAudioRecorderBridgeIosTest {
             activeListener?.onPcmChunk(lateBytes.toNsData(), 0.8f)
             assertEquals(2, receivedChunks.size)
         } finally {
-            if (previous != null) {
-                RaftVoiceDictationAudioRecorderRegistry.register(previous)
-            } else {
-                RaftVoiceDictationAudioRecorderRegistry.unregister()
-            }
+            RaftIosVoiceDictationRecorderHost.unregister()
+            assertFalse(RaftIosVoiceDictationRecorderHost.isInstalled())
+            assertNull(defaultVoiceDictationPlatformPorts().audioSourceProvider())
         }
+    }
+
+    @Test
+    fun createIosVoiceDictationAudioSourceWrapsNativeRecorderDirectlyWithoutHostState() = runTest {
+        RaftIosVoiceDictationRecorderHost.unregister()
+        val fakeNative =
+            object : RaftIosVoiceDictationNativeRecorder {
+                override val sampleRateHz: Int = DICTATION_DEFAULT_SAMPLE_RATE_HZ
+
+                override fun startCapture(listener: RaftIosVoiceDictationRecorderListener) {
+                    listener.onStarted(RaftIosVoiceDictationStartStatus.PERMISSION_DENIED, null)
+                }
+
+                override fun stopCapture() = Unit
+            }
+
+        val source = createIosVoiceDictationAudioSource(fakeNative)
+        assertFalse(RaftIosVoiceDictationRecorderHost.isInstalled())
+        assertEquals(DICTATION_DEFAULT_SAMPLE_RATE_HZ, source.sampleRateHz)
+        assertEquals<DictationAudioStartResult>(
+            DictationAudioStartResult.PermissionDenied,
+            source.start { _, _ -> },
+        )
     }
 
     private fun ByteArray.toNsData(): NSData =

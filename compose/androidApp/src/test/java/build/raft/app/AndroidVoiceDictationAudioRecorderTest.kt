@@ -1,11 +1,10 @@
-@file:OptIn(RaftCoreInternalApi::class)
-
 package build.raft.app
 
-import build.raft.app.data.RaftVoiceDictationAudioRecorderRegistry
-import build.raft.app.data.VoiceDictationAudioStartResult
-import build.raft.app.data.computeVoiceDictationPcm16LeLevel
-import build.raft.app.data.voiceDictationChunkByteSize
+import build.raft.app.data.VoiceDictationPlatformPorts
+import build.raft.dictation.core.DictationAudioSource
+import build.raft.dictation.core.DictationAudioStartResult
+import build.raft.dictation.core.computeDictationPcm16LeLevel
+import build.raft.dictation.core.dictationChunkByteSize
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -40,8 +39,8 @@ class AndroidVoiceDictationAudioRecorderTest {
                 logWarning = {},
             )
 
-        val result = recorder.start(onPcmChunk = {}, onAudioLevel = {})
-        assertEquals(VoiceDictationAudioStartResult.PermissionDenied, result)
+        val result = recorder.start { _, _ -> }
+        assertEquals(DictationAudioStartResult.PermissionDenied, result)
         assertFalse(sourceCreated)
     }
 
@@ -60,8 +59,8 @@ class AndroidVoiceDictationAudioRecorderTest {
                 logWarning = {},
             )
 
-        val result = recorder.start(onPcmChunk = {}, onAudioLevel = {})
-        assertEquals(VoiceDictationAudioStartResult.DeviceUnavailable, result)
+        val result = recorder.start { _, _ -> }
+        assertEquals(DictationAudioStartResult.DeviceUnavailable, result)
         assertFalse(sourceCreated)
     }
 
@@ -76,14 +75,14 @@ class AndroidVoiceDictationAudioRecorderTest {
                 logWarning = {},
             )
 
-        val result = recorder.start(onPcmChunk = {}, onAudioLevel = {})
-        assertEquals(VoiceDictationAudioStartResult.DeviceUnavailable, result)
+        val result = recorder.start { _, _ -> }
+        assertEquals(DictationAudioStartResult.DeviceUnavailable, result)
     }
 
     @Test
     fun accumulatesPartialReadsInto100msChunksComputesRmsLevelsAndReleasesOnceOnIdempotentStop() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val chunkBytes = voiceDictationChunkByteSize(sampleRateHz = 16_000, durationMs = 100)
+        val chunkBytes = dictationChunkByteSize(sampleRateHz = 16_000, durationMs = 100)
         assertEquals(3_200, chunkBytes)
 
         // Feed partial reads (1,000 + 1,000 + 1,200 = 3,200 bytes for chunk 1, plus 600-byte tail).
@@ -114,11 +113,11 @@ class AndroidVoiceDictationAudioRecorderTest {
         val levels = mutableListOf<Float>()
 
         val result =
-            recorder.start(
-                onPcmChunk = { chunks += it },
-                onAudioLevel = { levels += it },
-            )
-        assertEquals(VoiceDictationAudioStartResult.Started, result)
+            recorder.start { pcm16, level ->
+                if (pcm16.isNotEmpty()) chunks += pcm16
+                if (level != null) levels += level
+            }
+        assertEquals(DictationAudioStartResult.Started, result)
 
         advanceUntilIdle()
 
@@ -165,11 +164,11 @@ class AndroidVoiceDictationAudioRecorderTest {
         val emittedChunks = mutableListOf<ByteArray>()
         val emittedLevels = mutableListOf<Float>()
         val result =
-            recorder.start(
-                onPcmChunk = { emittedChunks += it },
-                onAudioLevel = { emittedLevels += it },
-            )
-        assertEquals(VoiceDictationAudioStartResult.Started, result)
+            recorder.start { pcm16, level ->
+                if (pcm16.isNotEmpty()) emittedChunks += pcm16
+                if (level != null) emittedLevels += level
+            }
+        assertEquals(DictationAudioStartResult.Started, result)
         advanceUntilIdle()
 
         assertEquals(inputChunks.size, emittedChunks.size)
@@ -245,11 +244,11 @@ class AndroidVoiceDictationAudioRecorderTest {
         val chunks = CopyOnWriteArrayList<ByteArray>()
         val levels = CopyOnWriteArrayList<Float>()
         val result =
-            recorder.start(
-                onPcmChunk = { chunks += it },
-                onAudioLevel = { levels += it },
-            )
-        assertEquals(VoiceDictationAudioStartResult.Started, result)
+            recorder.start { pcm16, level ->
+                if (pcm16.isNotEmpty()) chunks += pcm16
+                if (level != null) levels += level
+            }
+        assertEquals(DictationAudioStartResult.Started, result)
         assertTrue(blockingReadEntered.await(2, TimeUnit.SECONDS))
         assertEquals(1, chunks.size)
 
@@ -309,8 +308,8 @@ class AndroidVoiceDictationAudioRecorderTest {
 
         val chunks = CopyOnWriteArrayList<ByteArray>()
         assertEquals(
-            VoiceDictationAudioStartResult.Started,
-            recorder.start(onPcmChunk = { chunks += it }, onAudioLevel = {}),
+            DictationAudioStartResult.Started,
+            recorder.start { pcm16, _ -> if (pcm16.isNotEmpty()) chunks += pcm16 },
         )
         assertTrue(blockingReadEntered.await(2, TimeUnit.SECONDS))
 
@@ -379,14 +378,14 @@ class AndroidVoiceDictationAudioRecorderTest {
         val firstChunks = CopyOnWriteArrayList<ByteArray>()
         val secondChunks = CopyOnWriteArrayList<ByteArray>()
         assertEquals(
-            VoiceDictationAudioStartResult.Started,
-            recorder.start(onPcmChunk = { firstChunks += it }, onAudioLevel = {}),
+            DictationAudioStartResult.Started,
+            recorder.start { pcm16, _ -> if (pcm16.isNotEmpty()) firstChunks += pcm16 },
         )
         assertTrue(firstReadBlocked.await(2, TimeUnit.SECONDS))
 
         assertEquals(
-            VoiceDictationAudioStartResult.Started,
-            recorder.start(onPcmChunk = { secondChunks += it }, onAudioLevel = {}),
+            DictationAudioStartResult.Started,
+            recorder.start { pcm16, _ -> if (pcm16.isNotEmpty()) secondChunks += pcm16 },
         )
         assertTrue(secondReadDone.await(2, TimeUnit.SECONDS))
         recorder.stop()
@@ -398,22 +397,22 @@ class AndroidVoiceDictationAudioRecorderTest {
 
     @Test
     fun pcmLevelMatchesZeroForSilenceAndRoomNoiseAndNonZeroForHandheldSpeech() {
-        assertEquals(0f, computeVoiceDictationPcm16LeLevel(ByteArray(3_200)), 0.0001f)
-        assertEquals(0f, computeVoiceDictationPcm16LeLevel(pcm16LeChunk(sample = 100, byteSize = 3_200)), 0.0001f)
+        assertEquals(0f, computeDictationPcm16LeLevel(ByteArray(3_200)), 0.0001f)
+        assertEquals(0f, computeDictationPcm16LeLevel(pcm16LeChunk(sample = 100, byteSize = 3_200)), 0.0001f)
         val speech = pcm16LeChunk(sample = 700, byteSize = 3_200)
-        val level = computeVoiceDictationPcm16LeLevel(speech)
+        val level = computeDictationPcm16LeLevel(speech)
         assertTrue("expected mid-range handheld speech level, got $level", level > 0.35f && level < 1f)
     }
 
     @Test
-    fun hasRecordAudioPermissionDefaultsFalseDelegatesToProviderAndFailsClosedOnThrow() {
+    fun hasPermissionDefaultsFalseDelegatesToProviderAndFailsClosedOnThrow() {
         val defaultRecorder =
             AndroidVoiceDictationAudioRecorder(
                 permissionRequester = { AndroidRecordAudioPermissionOutcome.Granted },
                 sourceFactory = { _, _ -> null },
                 logWarning = {},
             )
-        assertFalse(defaultRecorder.hasRecordAudioPermission())
+        assertFalse(defaultRecorder.hasPermission())
 
         var granted = false
         val dynamicRecorder =
@@ -423,9 +422,9 @@ class AndroidVoiceDictationAudioRecorderTest {
                 logWarning = {},
                 hasRecordAudioPermissionProvider = { granted },
             )
-        assertFalse(dynamicRecorder.hasRecordAudioPermission())
+        assertFalse(dynamicRecorder.hasPermission())
         granted = true
-        assertTrue(dynamicRecorder.hasRecordAudioPermission())
+        assertTrue(dynamicRecorder.hasPermission())
 
         val throwingRecorder =
             AndroidVoiceDictationAudioRecorder(
@@ -434,29 +433,19 @@ class AndroidVoiceDictationAudioRecorderTest {
                 logWarning = {},
                 hasRecordAudioPermissionProvider = { throw SecurityException("denied") },
             )
-        assertFalse(throwingRecorder.hasRecordAudioPermission())
+        assertFalse(throwingRecorder.hasPermission())
     }
 
     @Test
-    fun registryReportsSupportedWhenAndroidRecorderRegistered() {
-        val previous = RaftVoiceDictationAudioRecorderRegistry.currentOrNull()
-        try {
-            val recorder =
-                AndroidVoiceDictationAudioRecorder(
-                    permissionRequester = { AndroidRecordAudioPermissionOutcome.Granted },
-                    sourceFactory = { _, _ -> null },
-                    logWarning = {},
-                )
-            RaftVoiceDictationAudioRecorderRegistry.register(recorder)
-            assertTrue(RaftVoiceDictationAudioRecorderRegistry.isSupported())
-            assertEquals(recorder, RaftVoiceDictationAudioRecorderRegistry.currentOrNull())
-        } finally {
-            if (previous != null) {
-                RaftVoiceDictationAudioRecorderRegistry.register(previous)
-            } else {
-                RaftVoiceDictationAudioRecorderRegistry.unregister()
-            }
-        }
+    fun androidRecorderImplementsDictationAudioSourceDirectlyForPlatformPorts() {
+        val recorder: DictationAudioSource =
+            AndroidVoiceDictationAudioRecorder(
+                permissionRequester = { AndroidRecordAudioPermissionOutcome.Granted },
+                sourceFactory = { _, _ -> null },
+                logWarning = {},
+            )
+        val ports = VoiceDictationPlatformPorts(audioSourceProvider = { recorder })
+        assertEquals(recorder, ports.audioSourceProvider())
     }
 
     private fun pcm16LeChunk(sample: Short, byteSize: Int): ByteArray {

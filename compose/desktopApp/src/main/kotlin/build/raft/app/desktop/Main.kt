@@ -2,6 +2,7 @@ package build.raft.app.desktop
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.runtime.remember
@@ -22,6 +23,7 @@ import androidx.compose.ui.window.rememberWindowState
 import build.raft.app.RaftWindowFocusScope
 import build.raft.app.cmp.RaftCmpRouter
 import build.raft.app.compat.pager.RaftPageRegistry
+import build.raft.app.data.LocalVoiceDictationPlatformPorts
 import build.raft.app.data.RaftAppAppearanceRuntime
 import build.raft.app.data.RaftDesktopComposerTemporaryFiles
 import build.raft.app.data.RaftDesktopVoiceDictationRecorderHost
@@ -58,7 +60,7 @@ fun main(args: Array<String>) {
     // Pasted images: retired by the composer after send / removal; stale ones swept here.
     RaftDesktopComposerTemporaryFiles.install()
     // Native JVM PCM16 microphone recorder for composer streaming voice dictation (#wg-mobile-sync:#334).
-    RaftDesktopVoiceDictationRecorderHost.install()
+    val voiceDictationPlatformPorts = RaftDesktopVoiceDictationRecorderHost.createPlatformPorts()
 
     application {
         RaftDesktopUpdater.registerExitApplication(::exitApplication)
@@ -112,10 +114,12 @@ fun main(args: Array<String>) {
                 RaftDesktopTitleBarProvider(titleBar, fullscreen = windowState.placement == WindowPlacement.Fullscreen) { hitTest ->
                     Box(Modifier.fillMaxSize().then(hitTest)) {
                         RaftDesktopHostLifecycle {
-                            RaftDesktopHost(
-                                navigator = navigator,
-                                fallbackWindowSize = { windowState.size },
-                            )
+                            CompositionLocalProvider(LocalVoiceDictationPlatformPorts provides voiceDictationPlatformPorts) {
+                                RaftDesktopHost(
+                                    navigator = navigator,
+                                    fallbackWindowSize = { windowState.size },
+                                )
+                            }
                         }
                     }
                 }

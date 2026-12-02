@@ -55,7 +55,6 @@ class VoiceDictationV2Test {
 
     @AfterTest
     fun tearDownRegistry() {
-        RaftVoiceDictationAudioRecorderRegistry.unregister()
         VoiceDictationCallerContextFallbackCache.clear()
     }
 
@@ -1630,16 +1629,25 @@ class VoiceDictationV2Test {
     }
 
     @Test
-    fun audioRecorderRegistryTracksSupportAndUnregistersCleanly() {
-        assertFalse(RaftVoiceDictationAudioRecorderRegistry.isSupported())
-        val recorder = FakeDictationAudioRecorder()
-        RaftVoiceDictationAudioRecorderRegistry.register(recorder)
-        assertTrue(RaftVoiceDictationAudioRecorderRegistry.isSupported())
-        assertEquals(recorder, RaftVoiceDictationAudioRecorderRegistry.currentOrNull())
+    fun controllerDefaultsToNoAudioSourceWithoutGlobalRegistry() = runTest {
+        val wsSession = FakeDictationWebSocketSession()
+        val controller =
+            VoiceDictationV2Controller(
+                permitApi = FakeDictationPermitApi(defaultPermitOutcome()),
+                streamConnector = VoiceDictationV2StreamClient { _, _ -> wsSession },
+                scope = backgroundScope,
+            )
 
-        RaftVoiceDictationAudioRecorderRegistry.unregister()
-        assertFalse(RaftVoiceDictationAudioRecorderRegistry.isSupported())
-        assertNull(RaftVoiceDictationAudioRecorderRegistry.currentOrNull())
+        controller.start(
+            serverId = "srv-no-audio",
+            channelId = validChannelUuid,
+            baseText = "",
+            onComposerUpdate = {},
+        )
+        runCurrent()
+
+        assertEquals(VoiceDictationV2Phase.Idle, controller.state.value.phase)
+        assertEquals(VoiceDictationV2Error.DeviceUnavailable, controller.state.value.error)
     }
 
     @Test

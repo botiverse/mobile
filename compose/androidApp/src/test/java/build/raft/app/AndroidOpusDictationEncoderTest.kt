@@ -1,9 +1,9 @@
-@file:OptIn(RaftCoreInternalApi::class)
-
 package build.raft.app
 
 import android.app.Application
-import build.raft.app.data.VoiceDictationAudioCodec
+import build.raft.dictation.core.DictationAudioCodec
+import build.raft.dictation.core.DictationOpusEncoder
+import build.raft.dictation.core.DictationOpusEncoderFactory
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -31,8 +31,8 @@ class AndroidOpusDictationEncoderTest {
                         ),
                     ),
             )
-        val encoder = AndroidOpusDictationEncoder(port = port, wireSampleRateHz = 16_000)
-        assertEquals(VoiceDictationAudioCodec.Opus, encoder.codec)
+        val encoder: DictationOpusEncoder = AndroidOpusDictationEncoder(port = port, wireSampleRateHz = 16_000)
+        assertEquals(DictationAudioCodec.Opus, encoder.codec)
 
         val packets = encoder.encode(ByteArray(3_200) { 3 })
 
@@ -128,11 +128,12 @@ class AndroidOpusDictationEncoderRobolectricTest {
             )
         assertNull(throwing.createOpusEncoder(16_000))
         assertEquals(listOf("dictation_opus_encoder_unavailable error=IllegalStateException"), warnings)
-        val ok =
+        val factory: DictationOpusEncoderFactory =
             AndroidMediaCodecOpusEncoderFactory(
                 findEncoderName = { "c2.android.opus.encoder" },
                 createPort = { _, _ -> NoopPort },
-            ).createOpusEncoder(16_000)
+            )
+        val ok = factory.createOpusEncoder(16_000)
         assertEquals(16_000, ok?.wireSampleRateHz)
         ok?.release()
     }

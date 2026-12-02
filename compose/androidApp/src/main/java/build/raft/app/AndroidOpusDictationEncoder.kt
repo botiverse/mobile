@@ -1,20 +1,19 @@
-@file:OptIn(RaftCoreInternalApi::class)
-
 package build.raft.app
 
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaCodecList
 import android.media.MediaFormat
-import build.raft.app.data.VOICE_DICTATION_OPUS_BITRATE_BPS
-import build.raft.app.data.VOICE_DICTATION_OPUS_FRAME_DURATION_MS
-import build.raft.app.data.VOICE_DICTATION_OPUS_SAMPLE_RATES_HZ
-import build.raft.app.data.VoiceDictationAudioCodec
-import build.raft.app.data.VoiceDictationAudioEncoder
-import build.raft.app.data.VoiceDictationAudioEncoderFactory
-import build.raft.app.data.VoiceDictationPcmFrameAccumulator
-import build.raft.app.data.isVoiceDictationOpusPacketSendable
-import build.raft.app.data.voiceDictationOpusFrameByteSize
+import build.raft.dictation.core.DICTATION_OPUS_BITRATE_BPS
+import build.raft.dictation.core.DICTATION_OPUS_FRAME_DURATION_MS
+import build.raft.dictation.core.DICTATION_OPUS_SAMPLE_RATES_HZ
+import build.raft.dictation.core.DictationAudioCodec
+import build.raft.dictation.core.DictationOpusEncoder
+import build.raft.dictation.core.DictationOpusEncoderFactory
+import build.raft.dictation.core.DictationOpusPacketClass
+import build.raft.dictation.core.DictationPcmFrameAccumulator
+import build.raft.dictation.core.classifyDictationOpusPacket
+import build.raft.dictation.core.dictationOpusFrameByteSize
 
 /**
  * The few `MediaCodec` calls [AndroidOpusDictationEncoder] needs, so packet framing is unit-testable
@@ -47,10 +46,10 @@ internal class AndroidOpusDictationEncoder(
     private val outputWaitUs: Long = DEFAULT_OUTPUT_WAIT_US,
     private val maxInputStalls: Int = DEFAULT_MAX_INPUT_STALLS,
     private val maxEndOfStreamPolls: Int = DEFAULT_MAX_END_OF_STREAM_POLLS,
-) : VoiceDictationAudioEncoder {
-    override val codec: VoiceDictationAudioCodec = VoiceDictationAudioCodec.Opus
+) : DictationOpusEncoder {
+    override val codec: DictationAudioCodec = DictationAudioCodec.Opus
 
-    private val accumulator = VoiceDictationPcmFrameAccumulator(voiceDictationOpusFrameByteSize(wireSampleRateHz))
+    private val accumulator = DictationPcmFrameAccumulator(dictationOpusFrameByteSize(wireSampleRateHz))
     private var framesQueued = 0L
     private var endOfStreamQueued = false
     private var released = false
@@ -95,7 +94,7 @@ internal class AndroidOpusDictationEncoder(
         endOfStream: Boolean,
         packets: MutableList<ByteArray>,
     ) {
-        val ptsUs = framesQueued * VOICE_DICTATION_OPUS_FRAME_DURATION_MS * 1_000L
+        val ptsUs = framesQueued * DICTATION_OPUS_FRAME_DURATION_MS * 1_000L
         var stalls = 0
         while (!port.queueInput(frame, ptsUs, endOfStream)) {
             // Every input buffer is busy: pull finished packets out so the codec can take more.
@@ -123,7 +122,7 @@ internal class AndroidOpusDictationEncoder(
         output: AndroidOpusCodecPort.Output,
         packets: MutableList<ByteArray>,
     ) {
-        if (isVoiceDictationOpusPacketSendable(output.bytes, isCodecConfig = output.isCodecConfig)) {
+        if (!output.isCodecConfig && classifyDictationOpusPacket(output.bytes) == DictationOpusPacketClass.Valid) {
             packets += output.bytes
         }
     }
@@ -216,9 +215,9 @@ internal class AndroidMediaCodecOpusEncoderFactory(
         MediaCodecOpusPort(codec)
     },
     private val logWarning: (String) -> Unit = {},
-) : VoiceDictationAudioEncoderFactory {
-    override fun createOpusEncoder(inputSampleRateHz: Int): VoiceDictationAudioEncoder? {
-        if (inputSampleRateHz !in VOICE_DICTATION_OPUS_SAMPLE_RATES_HZ) return null
+) : DictationOpusEncoderFactory {
+    override fun createOpusEncoder(inputSampleRateHz: Int): DictationOpusEncoder? {
+        if (inputSampleRateHz !in DICTATION_OPUS_SAMPLE_RATES_HZ) return null
         return try {
             val format = opusEncoderFormat(inputSampleRateHz)
             val name = findEncoderName(format) ?: return null
@@ -233,7 +232,7 @@ internal class AndroidMediaCodecOpusEncoderFactory(
         /** Mono 16-bit PCM in, VOIP-rate Opus out; 4 KiB input buffers comfortably hold one 20 ms frame. */
         fun opusEncoderFormat(sampleRateHz: Int): MediaFormat =
             MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, sampleRateHz, 1).apply {
-                setInteger(MediaFormat.KEY_BIT_RATE, VOICE_DICTATION_OPUS_BITRATE_BPS)
+                setInteger(MediaFormat.KEY_BIT_RATE, DICTATION_OPUS_BITRATE_BPS)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_INPUT_BYTES)
                 setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
             }
