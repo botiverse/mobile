@@ -42,6 +42,20 @@ export function linesAfter(text, loginEnd) {
   }).join("\n");
 }
 
+// Where in a JSON Lines file the secret sits: line number, the record's "kind" and the top-level key
+// (all chosen by our own writers, never by the value). Nothing of the value itself is reported.
+export function secretLocation(file, bytes, secrets) {
+  if (!/\.(jsonl|ndjson)$/i.test(file)) return "";
+  const lines = bytes.toString("utf8").split("\n");
+  const i = lines.findIndex((line) => secrets.some((v) => line.includes(v)));
+  if (i < 0) return "";
+  let rec;
+  try { rec = JSON.parse(lines[i]); } catch { return ` (line ${i + 1})`; }
+  const safe = (v) => (typeof v === "string" && /^[A-Za-z0-9_.-]{1,40}$/.test(v) && !secrets.some((x) => v.includes(x)) ? v : "?");
+  const key = rec && typeof rec === "object" ? Object.keys(rec).find((k) => secrets.some((v) => JSON.stringify(rec[k]).includes(v))) : undefined;
+  return ` (line ${i + 1}, kind ${safe(rec?.kind)}, field ${safe(key)})`;
+}
+
 export function gate(dir, env = process.env) {
   fs.mkdirSync(dir, { recursive: true });
   const { ok, record, reason } = readRecord(dir, env);
@@ -72,7 +86,7 @@ export function gate(dir, env = process.env) {
   for (const f of why ? [] : publishableFiles()) {
     if (!fs.statSync(f).isFile()) continue;
     const bytes = fs.readFileSync(f);
-    if (passwords.some((password) => bytes.includes(password))) { why = `secret value in ${path.basename(f)}`; break; }
+    if (passwords.some((password) => bytes.includes(password))) { why = `secret value in ${path.basename(f)}${secretLocation(f, bytes, passwords)}`; break; }
     if (emails.length && TEXT_FILE.test(f)) {
       let text = null;
       for (const email of emails) {
