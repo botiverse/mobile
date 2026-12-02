@@ -169,8 +169,11 @@ object RaftProductEvents {
     }
 
     /** See [RaftProductEventsRecorder.appRatingPromptRequested]. */
-    fun appRatingPromptRequested(trigger: RaftAppRatingPromptTrigger) {
-        recorder.appRatingPromptRequested(trigger)
+    fun appRatingPromptRequested(
+        trigger: RaftAppRatingPromptTrigger,
+        distribution: RaftAppRatingPromptDistribution? = null,
+    ) {
+        recorder.appRatingPromptRequested(trigger, distribution)
     }
 
     /** See [RaftProductEventsRecorder.appSettingChanged]. */

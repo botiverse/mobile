@@ -900,6 +900,36 @@ private fun rememberThreadPageContentScaffoldSlotsContent(
     val composerKeyboardUp by remember(threadInstanceKey) {
         derivedStateOf { composerKeyboardInsetDpState.value > 0f }
     }
+    // #proj-seo:#1: trigger in-app store rating evaluation when a live reply from an agent arrives
+    // in the active foreground conversation while the person is not typing or viewing a modal.
+    // Reads draft/keyboard/modal inside LaunchedEffect so IME or typing never recomposes here.
+    val latestThreadMessageForRating = payload.messages.lastOrNull()
+    val ratingPromptReplyCursor = remember(threadInstanceKey) { ThreadRatingPromptReplyCursor() }
+    LaunchedEffect(threadInstanceKey, payload.status, payload.canLoadMoreAfter, latestThreadMessageForRating?.id) {
+        if (payload.status != "content") return@LaunchedEffect
+        val latestId = latestThreadMessageForRating?.id.orEmpty()
+        if (!ratingPromptReplyCursor.seeded) {
+            ratingPromptReplyCursor.seeded = true
+            ratingPromptReplyCursor.lastSeenMessageId = latestId
+            return@LaunchedEffect
+        }
+        val previousId = ratingPromptReplyCursor.lastSeenMessageId
+        ratingPromptReplyCursor.lastSeenMessageId = latestId
+        if (
+            shouldTriggerAgentReplyRatingPrompt(
+                routeActive = routeActive,
+                hostForeground = hostForeground,
+                canLoadMoreAfter = payload.canLoadMoreAfter,
+                composerKeyboardUp = composerKeyboardInsetDpState.value > 0f,
+                composerDraftBlank = composerDraftViewModel.state.value.seedText.isBlank(),
+                activeModalOpen = activeModalState.value != null,
+                previousLatestMessageId = previousId,
+                latestMessage = latestThreadMessageForRating,
+            )
+        ) {
+            build.raft.app.data.RaftRatingPrompt.onAgentReplyReceived()
+        }
+    }
     val isReplyThread = payload.surfaceKind == RaftThreadSurfaceKind.ReplyThread && !payload.isTaskConversationSurface()
     val originalPullController =
         rememberThreadOriginalPullController(
@@ -2185,3 +2215,41 @@ private fun localizedThreadJoinLabel(value: String): String =
     } else {
         value
     }
+
+private class ThreadRatingPromptReplyCursor {
+    var seeded: Boolean = false
+    var lastSeenMessageId: String = ""
+}
+
+/**
+ * Pure gate for the `agent_reply_received` in-app rating trigger (`#proj-seo:#1`): fires only when
+ * a brand-new server-confirmed chat message from an agent arrives at the live tail while the
+ * conversation is active in the foreground and the person is neither typing nor in a modal.
+ */
+internal fun shouldTriggerAgentReplyRatingPrompt(
+    routeActive: Boolean,
+    hostForeground: Boolean,
+    canLoadMoreAfter: Boolean,
+    composerKeyboardUp: Boolean,
+    composerDraftBlank: Boolean,
+    activeModalOpen: Boolean,
+    previousLatestMessageId: String?,
+    latestMessage: RaftThreadMessageItem?,
+): Boolean {
+    if (
+        !routeActive ||
+        !hostForeground ||
+        canLoadMoreAfter ||
+        composerKeyboardUp ||
+        !composerDraftBlank ||
+        activeModalOpen
+    ) {
+        return false
+    }
+    if (previousLatestMessageId == null || latestMessage == null) return false
+    if (latestMessage.id.isBlank() || latestMessage.id == previousLatestMessageId) return false
+    if (latestMessage.isOwn || latestMessage.deletedAt != null) return false
+    if ((latestMessage.seq ?: 0L) <= 0L) return false
+    if (!latestMessage.messageType.equals("Chat", ignoreCase = true)) return false
+    return latestMessage.authorKind.equals("agent", ignoreCase = true)
+}

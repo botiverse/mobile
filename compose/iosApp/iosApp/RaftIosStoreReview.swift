@@ -7,7 +7,7 @@ import shared
 /// - Excludes DEBUG, Simulator, TestFlight (`sandboxReceipt` and iOS 16+ StoreKit 2
 ///   `AppTransaction.shared` non-`.production` environments) without burning `requested = true`.
 /// - Requests StoreKit review over the foreground-active window scene and invokes
-///   `callback.onRequested()`, or `callback.onSkipped(reason:)` when
+///   `callback.onRequested(distributionWire: "app_store")`, or `callback.onSkipped(reason:)` when
 ///   excluded or no scene is active. Whether iOS shows anything is iOS's decision.
 final class RaftIosStoreReview: NSObject, RaftStoreReviewRequester {
     /// At launch (RaftIosAppDelegate).
@@ -40,7 +40,7 @@ final class RaftIosStoreReview: NSObject, RaftStoreReviewRequester {
                     return
                 }
                 AppStore.requestReview(in: scene)
-                callback.onRequested()
+                callback.onRequested(distributionWire: "app_store")
             }
         } else {
             MainActor.assumeIsolated {
@@ -49,7 +49,7 @@ final class RaftIosStoreReview: NSObject, RaftStoreReviewRequester {
                     return
                 }
                 SKStoreReviewController.requestReview(in: scene)
-                callback.onRequested()
+                callback.onRequested(distributionWire: "app_store")
             }
         }
         #endif

@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import build.raft.app.core.data.diagnostics.RaftAppLog
+import build.raft.app.data.RaftAppRatingPromptDistribution
 import build.raft.app.data.RaftStoreReviewCallback
 import build.raft.app.data.RaftStoreReviewHost
 import build.raft.app.data.RaftStoreReviewRequester
@@ -23,7 +24,7 @@ import java.lang.ref.WeakReference
  * 1. Verifies the app was actually installed by Google Play (`com.android.vending`), rejecting
  *    sideloaded `play` APKs with `excluded_distribution` without burning `requested = true`.
  * 2. Waits for `manager.requestReviewFlow()` to succeed and verifies an activity is still resumed
- *    before launching `launchReviewFlow(...)` and calling `callback.onRequested()`.
+ *    before launching `launchReviewFlow(...)` and calling `callback.onRequested("google_play")`.
  *    Failures report `store_flow_failed` / `host_unavailable` so a later eligible moment can retry.
  */
 internal object RaftAndroidStoreReview {
@@ -126,7 +127,7 @@ internal object RaftAndroidStoreReview {
                 return@addOnCompleteListener
             }
             RaftAppLog.d(LOG_TAG, "store_review_flow_launched")
-            callback.onRequested()
+            callback.onRequested(RaftAppRatingPromptDistribution.GooglePlay.wire)
         }
     }
 }

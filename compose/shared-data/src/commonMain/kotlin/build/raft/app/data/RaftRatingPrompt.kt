@@ -31,7 +31,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  *  - only when this device first opened the app at least 2 local days ago, the app was active on
  *    at least 3 distinct local days (so 3 consecutive calendar days qualify), and the current
  *    server has at least one Computer;
- *  - only after one of two triggers ([RaftAppRatingPromptTrigger]), never right after a failed
+ *  - only after one of three triggers ([RaftAppRatingPromptTrigger]), never right after a failed
  *    server request, while typing, or at launch.
  * No custom dialog, no "rate us" link, no Settings entry.
  */
@@ -43,8 +43,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * interop stays clean under strict Swift concurrency.
  */
 interface RaftStoreReviewCallback {
-    /** The platform accepted / launched the store review request on a genuine store install. */
-    fun onRequested()
+    /** The platform accepted the store review request (optionally naming [distributionWire], e.g. `app_store` / `google_play`). */
+    fun onRequested(distributionWire: String? = null)
 
     /** The platform could not or should not request review (`host_unavailable`, `excluded_distribution`, `store_flow_failed`). */
     fun onSkipped(reason: String)
@@ -219,14 +219,14 @@ class RaftRatingPromptCoordinator(
     private val environmentKey: () -> String,
     private val recentServerError: () -> Boolean,
     private val requester: () -> RaftStoreReviewRequester?,
-    private val track: (RaftAppRatingPromptTrigger) -> Unit,
+    private val track: (RaftAppRatingPromptTrigger, RaftAppRatingPromptDistribution?) -> Unit,
     private val scope: CoroutineScope,
     private val requestContext: CoroutineContext,
     private val log: (String) -> Unit = {},
     private val requestTimeoutMs: Long = DefaultStoreReviewRequestTimeoutMs,
 ) {
     private sealed interface StoreReviewCompletion {
-        data object Requested : StoreReviewCompletion
+        data class Requested(val distribution: RaftAppRatingPromptDistribution?) : StoreReviewCompletion
 
         data class Skipped(val reason: String) : StoreReviewCompletion
     }
@@ -286,6 +286,11 @@ class RaftRatingPromptCoordinator(
         launchEvaluation(RaftAppRatingPromptTrigger.ActionCardApproved) { true }
     }
 
+    /** A live agent reply arrived in the active conversation while the person was not typing (#proj-seo:#1). */
+    fun onAgentReplyReceived() {
+        launchEvaluation(RaftAppRatingPromptTrigger.AgentReplyReceived) { true }
+    }
+
     private fun canEverAsk(): Boolean =
         requester() != null && repository()?.let { runCatching { it.read().requested }.getOrDefault(true) } == false
 
@@ -328,10 +333,11 @@ class RaftRatingPromptCoordinator(
             if (completion is StoreReviewCompletion.Skipped) {
                 return skipped(trigger, completion.reason)
             }
+            val distribution = (completion as StoreReviewCompletion.Requested).distribution
             // The system API accepted the request on a genuine store install: never again on this device.
             records.markRequested()
-            track(trigger)
-            log("rating_prompt_requested trigger=${trigger.wire}")
+            track(trigger, distribution)
+            log("rating_prompt_requested trigger=${trigger.wire} distribution=${distribution?.wire.orEmpty()}")
             return RaftRatingPromptOutcome.Requested
         } finally {
             evaluation.unlock()
@@ -358,8 +364,12 @@ class RaftRatingPromptCoordinator(
                     }
                     val callback =
                         object : RaftStoreReviewCallback {
-                            override fun onRequested() {
-                                finish(StoreReviewCompletion.Requested)
+                            override fun onRequested(distributionWire: String?) {
+                                finish(
+                                    StoreReviewCompletion.Requested(
+                                        RaftAppRatingPromptDistribution.fromWireOrNull(distributionWire)
+                                    )
+                                )
                             }
 
                             override fun onSkipped(reason: String) {
@@ -393,7 +403,7 @@ object RaftRatingPrompt {
             environmentKey = { runCatching { RaftAppScopeApiEnvironment.store().current().key }.getOrDefault("") },
             recentServerError = { RaftFailedRequestTraceIds.recent() != null },
             requester = { RaftStoreReviewHost.requester },
-            track = RaftProductEvents::appRatingPromptRequested,
+            track = { trigger, distribution -> RaftProductEvents.appRatingPromptRequested(trigger, distribution) },
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
             requestContext = Dispatchers.Main,
             log = { message -> build.raft.app.raftLogInfo("RaftRatingPrompt", message) },
@@ -418,6 +428,10 @@ object RaftRatingPrompt {
 
     fun onActionCardApproved() {
         coordinator.onActionCardApproved()
+    }
+
+    fun onAgentReplyReceived() {
+        coordinator.onAgentReplyReceived()
     }
 }
 
