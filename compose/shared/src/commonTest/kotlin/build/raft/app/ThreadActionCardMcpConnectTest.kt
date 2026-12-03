@@ -171,11 +171,10 @@ class ThreadActionCardMcpConnectTest {
     }
 
     @Test
-    fun specRenderGateHonorsMcpPersonalAccountsFlagAndStripsLoginNotice() {
+    fun connectMcpRendersFromSpecAndStripsLoginNotice() {
         val card = connectCard()
-        assertNull(card.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, mcpConnectNative = false))
-
-        val rendered = assertNotNull(card.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, mcpConnectNative = true))
+        // D5: integration:connect_mcp always renders from its presentation.card spec (no mcp_personal_accounts gate).
+        val rendered = assertNotNull(card.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
         assertTrue("notice" in rendered.spec.elements)
 
         val stripped = rendered.spec.withoutMcpConnectLoginNotice()
@@ -183,22 +182,24 @@ class ThreadActionCardMcpConnectTest {
         assertTrue("app" in stripped.elements)
         assertTrue(stripped.elements.values.none { it is ActionCardSpecDisplayElement.Notice && it.text.key == ACTION_CARD_MCP_LOGIN_REQUIRED_NOTICE_KEY })
 
-        // Missing mcpServerId or agentId falls back cleanly to typed card ("Open on the web").
-        assertNull(connectCard(mcpServerId = null).actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, mcpConnectNative = true))
-        assertNull(connectCard(agentId = null).actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, mcpConnectNative = true))
+        // Even with missing mcpServerId or agentId, the spec renders (footer handles fallback to Open on the web).
+        assertNotNull(connectCard(mcpServerId = null).actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
+        assertNotNull(connectCard(agentId = null).actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
 
-        // Fallback from metadataItems enables native rendering.
+        // Without a readable presentation.card spec, actionCardSpecToRender returns null (view-only fallback).
+        assertNull(card.copy(presentationCardJson = null).actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
+
+        // Fallback from metadataItems resolves mcpServerId cleanly.
         val fromMeta =
             connectCard(
                 mcpServerId = null,
                 metadataItems = listOf(ThreadActionCardMetadataItem("mcpServerId", "app-from-meta")),
             )
-        assertNotNull(fromMeta.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, mcpConnectNative = true))
+        assertNotNull(fromMeta.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
 
-        // Install marketplace app renders from its presentation.card spec regardless of mcpConnectNative (slock #13189).
+        // Install marketplace app renders from its presentation.card spec (slock #13189).
         val install = ThreadActionCard(type = InstallMarketplaceAppActionCardType, presentationCardJson = connectSpecJson(includeNotice = false))
-        assertNotNull(install.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, mcpConnectNative = false))
-        assertNotNull(install.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, mcpConnectNative = true))
+        assertNotNull(install.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
     }
 
     @Test

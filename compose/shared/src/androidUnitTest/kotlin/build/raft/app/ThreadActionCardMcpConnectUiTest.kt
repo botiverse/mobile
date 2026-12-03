@@ -74,6 +74,8 @@ import build.raft.app.thread.ThreadActionCardMcpConnectOAuthOpenTag
 import build.raft.app.thread.ThreadActionCardMcpConnectOAuthWaitingTag
 import build.raft.app.thread.ThreadActionCardMcpConnectOpenWebTag
 import build.raft.app.thread.ThreadActionCardMcpConnectReconfirmTag
+import build.raft.app.thread.ThreadActionCardMcpModelCardSeamOpenTag
+import build.raft.app.thread.ThreadActionCardMcpModelCardSeamTag
 import build.raft.app.thread.ThreadActionCardNameLookup
 import build.raft.app.thread.ThreadActionCardSpecHost
 import build.raft.app.thread.ThreadActionCardSpecState
@@ -236,7 +238,8 @@ class ThreadActionCardMcpConnectUiTest {
     private fun ComposeUiTest.mountMcpCard(
         cardState: () -> ThreadActionCard,
         messageIdState: () -> String = { "m-mcp" },
-        flagEnabled: () -> Boolean = { true },
+        mcpAccountModelEnabled: () -> Boolean = { false },
+        onOpenMcpAppAccounts: (String?) -> Unit = {},
         hostState: () -> ThreadMcpConnectCardHost?,
         viewerServerId: String = "srv-host",
         commitEnabled: () -> Boolean = { true },
@@ -247,9 +250,9 @@ class ThreadActionCardMcpConnectUiTest {
         setContent {
             val current = cardState()
             val messageId = messageIdState()
-            val enabled = flagEnabled()
+            val accountModel = mcpAccountModelEnabled()
             val host = hostState()
-            val spec = current.actionCardSpecToRender(capabilities = RAFT_APP_ACTION_CARD_CAPABILITIES, mcpConnectNative = enabled)
+            val spec = current.actionCardSpecToRender(capabilities = RAFT_APP_ACTION_CARD_CAPABILITIES)
             RaftTheme(appearance = RaftAppearance.Light) {
                 CompositionLocalProvider(
                     LocalThreadActionCardSpecHost provides
@@ -258,7 +261,8 @@ class ThreadActionCardMcpConnectUiTest {
                             onIntent = store?.let { it::dispatch } ?: {},
                             openInWeb = onOpenInWeb,
                             viewerUserId = "u-ada",
-                            mcpPersonalAccountsEnabled = enabled,
+                            mcpAccountModelEnabled = accountModel,
+                            onOpenMcpAppAccounts = onOpenMcpAppAccounts,
                             mcpConnectCardHost = host,
                         ),
                     LocalThreadViewerServerId provides viewerServerId,
@@ -279,11 +283,7 @@ class ThreadActionCardMcpConnectUiTest {
                         } else {
                             ThreadActionCardView(
                                 card = current,
-                                pending = false,
-                                commitEnabled = commitEnabled(),
                                 executedTimeLabel = null,
-                                onOpenInWeb = { onOpenInWeb(messageId) },
-                                onCommit = {},
                             )
                         }
                     }
@@ -293,23 +293,47 @@ class ThreadActionCardMcpConnectUiTest {
     }
 
     @Test
-    fun flagOffFallsBackToLegacyOpenOnWebCard() = runRobolectricComposeUiTest {
-        val current by mutableStateOf(
-            connectCard().copy(
-                metadataItems =
-                    listOf(
-                        build.raft.app.data.ThreadActionCardMetadataItem(key = "mcpServerId", value = "app-notion"),
-                        build.raft.app.data.ThreadActionCardMetadataItem(key = "agentId", value = "ag-scout"),
-                    )
-            )
-        )
-        assertNull(current.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, mcpConnectNative = false))
-        mountMcpCard(cardState = { current }, flagEnabled = { false }, hostState = { null })
+    fun connectMcpRendersFromSpecAndFallsBackToOpenOnWebWhenHostMissing() = runRobolectricComposeUiTest {
+        val current by mutableStateOf(connectCard())
+        val openedWeb = mutableListOf<String>()
+        // D5: integration:connect_mcp always renders from its spec (no mcp_personal_accounts gate).
+        mountMcpCard(cardState = { current }, hostState = { null }, onOpenInWeb = { openedWeb += it })
         waitForIdle()
-        onNodeWithText("Open on the web").assertExists()
+        onNodeWithText("Authorize Notion for Scout").assertExists()
+        onNodeWithText("Open on web to connect Notion.").assertDoesNotExist()
+        onNodeWithTag(ThreadActionCardMcpConnectOpenWebTag).assertExists()
+        onNodeWithText("Open on the web").performClick()
+        assertEquals(listOf("m-mcp"), openedWeb)
         onNodeWithTag(ThreadActionCardMcpConnectAccountsTag).assertDoesNotExist()
-        onNodeWithText("Mcp Server Id").assertDoesNotExist()
-        onNodeWithText("Agent Id").assertDoesNotExist()
+    }
+
+    @Test
+    fun mcpAccountModelShowsRetiredSeamWithoutLoadingAuthorizationAndOpensAppAccounts() = runRobolectricComposeUiTest {
+        var loadCalls = 0
+        val host =
+            FakeMcpHost(
+                onLoad = {
+                    loadCalls++
+                    DataResult.Error(ScreenError(code = "should_not_be_called"))
+                },
+            )
+        val openedApps = mutableListOf<String?>()
+        val current by mutableStateOf(connectCard())
+        mountMcpCard(
+            cardState = { current },
+            mcpAccountModelEnabled = { true },
+            onOpenMcpAppAccounts = { openedApps += it },
+            hostState = { host },
+        )
+        waitForIdle()
+        // Never calls loadAuthorization when mcp_account_model is on.
+        assertEquals(0, loadCalls)
+        onNodeWithTag(ThreadActionCardMcpModelCardSeamTag).assertExists()
+        onNodeWithText("This setting moved to the App's Accounts").assertExists()
+        onNodeWithTag(ThreadActionCardMcpConnectLoadingTag).assertDoesNotExist()
+        onNodeWithTag(ThreadActionCardMcpConnectAccountsTag).assertDoesNotExist()
+        onNodeWithTag(ThreadActionCardMcpModelCardSeamOpenTag).performClick()
+        assertEquals(listOf<String?>("app-notion"), openedApps)
     }
 
     @Test

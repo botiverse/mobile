@@ -1201,7 +1201,6 @@
     <string name="thread_action_card_expired_line_own">Срок истёк %1$s. Отправьте новый запрос.</string>
     <string name="thread_action_card_expired_line_from_person">Срок истёк %1$s. Попросите %2$s отправить новый запрос.</string>
     <string name="thread_action_card_seats_expired_line">Ни один владелец не ответил в течение 7 дней; ничего не изменилось.</string>
-    <string name="thread_action_card_plan_trial_mobile_line">You can try Pro for free. Start it from Raft on your computer.</string>
     <string name="thread_action_card_reconfirm">Подтвердить снова</string>
     <string name="thread_action_card_reconfirm_failed">Не удалось подтвердить повторно</string>
     <string name="thread_action_card_blocked_target_server">Этой карточкой могут пользоваться только участники сервера %1$s.</string>
@@ -1227,6 +1226,9 @@
     <string name="thread_action_card_toggle_details">Показать или скрыть подробности</string>
     <string name="thread_action_card_no_description">Нет описания</string>
     <string name="thread_action_card_view_only">Только просмотр</string>
+    <string name="thread_action_card_unknown_title">Карточка действия</string>
+    <string name="thread_action_card_unknown_retired">Этот тип запроса больше недоступен. Попросите агента отправить новый запрос.</string>
+    <string name="thread_action_card_unknown_update">Обновите приложение, чтобы увидеть этот запрос.</string>
     <string name="thread_action_card_permissions">Разрешения (%1$d)</string>
     <string name="thread_action_card_permissions_label">Разрешения</string>
     <string name="thread_action_card_hidden_value">Скрыто для безопасности</string>
@@ -7443,6 +7445,8 @@
     <string name="conversation_worker_combined">{count} Worker занимаются этим</string>
     <string name="conversation_worker_popover_title">Worker в этом диалоге</string>
     <string name="thread_action_card_mcp_locked">Подключить это приложение должен тот, кто может управлять этим агентом.</string>
+    <string name="thread_action_card_mcp_model_legacy_retired">Эта настройка перенесена в «Аккаунты» приложения</string>
+    <string name="thread_action_card_mcp_model_legacy_retired_open">Открыть аккаунты</string>
     <string name="thread_action_card_mcp_accounts_heading">Какой аккаунт использует агент %1$s</string>
     <string name="thread_action_card_mcp_accounts_your_account">Ваш аккаунт</string>
     <string name="thread_action_card_mcp_accounts_shared_account">Командный аккаунт</string>

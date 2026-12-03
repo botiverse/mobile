@@ -10,12 +10,11 @@ import build.raft.app.settings.raftUpgradeCardGate
 import build.raft.app.settings.settingsBillingOffersUpgrade
 import build.raft.app.settle
 import build.raft.app.traceId
-import org.jetbrains.compose.resources.StringResource
 import build.raft.app.data.ActionCardCloseOutcome
 import build.raft.app.data.AgentMigrateActionCardType
 import build.raft.app.data.AgentMigrateBatchActionCardType
+import build.raft.app.data.ChannelInviteExternalActionCardType
 import build.raft.app.data.ExternalInviteAddressesOutcome
-import build.raft.app.data.PlanTrialActionCardType
 import build.raft.app.data.PlanUpgradeActionCardType
 import build.raft.app.data.ProPricing
 import build.raft.app.data.ActionCardExecuteOutcome
@@ -39,21 +38,19 @@ import build.raft.app.data.ActionCardSpecNavigateTarget
 import build.raft.app.data.ActionCardSpecMsg
 import build.raft.app.data.ActionCardSpecTree
 import build.raft.app.data.CardStack
-import build.raft.app.data.ConnectMcpActionCardType
 import build.raft.app.data.DataResult
 import build.raft.app.data.ExecuteActionFormBody
 import build.raft.app.data.FeedbackSubmitActionCardType
 import build.raft.app.data.ThreadActionCard
+import build.raft.app.data.actionCardHttpStatusOrNull
 import build.raft.app.data.defaultNowMillis
 import build.raft.app.data.expiredAsOf
 import build.raft.app.data.isActionCardExpiredRefusal
 import build.raft.app.data.isConnectMcpAction
-import build.raft.app.data.isMcpAccountRequestAction
 import build.raft.app.data.markedExpired
 import build.raft.app.data.isFeedbackSubmitAction
 import build.raft.app.data.isInstallMarketplaceAppAction
 import build.raft.app.data.isInviteExternalAction
-import build.raft.app.data.resolvedMcpServerId
 import build.raft.app.data.seatRequestEffectiveSeatsShort
 import build.raft.app.data.seatsAddPurposeTenths
 import build.raft.app.data.stripActionCardSpec
@@ -65,7 +62,6 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.ServerId
 import build.raft.app.parseConversationKindOrNull
 import build.raft.app.settings.raftFeedbackCardEntryEnabled
-import build.raft.app.raftPlatformHasFinePointer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -79,50 +75,21 @@ import kotlinx.coroutines.launch
 // Which card renders (task #39, A4).
 
 /**
- * Types that keep their typed card (web `TYPED_CARD_ONLY_ACTION_TYPES`, gone on the web since
- * slock #13189): only the MCP connect card when `mcp_personal_accounts` is off, whose spec has no
- * button because the web mounts its connection picker under it (the App's typed card opens it on
- * the web, titled from its spec, slock #13298). `integration:install_marketplace_app` now renders
- * from its `presentation.card` spec and routes its execute/open_form button to
- * [ThreadInstallAppActionDialog] by card type (slock #13189 / #13217).
- */
-internal val ThreadActionCardTypedOnlyTypes: Set<String> = setOf(ConnectMcpActionCardType)
-
-/**
- * The one line a phone shows instead of [this] card, or null to draw the card. `plan:trial` (Cindy's
- * Pro free trial in the owner's DM) is started from Raft on a computer, so by design a phone shows
- * no buttons or fields for it, only "You can try Pro for free. Start it from Raft on your computer."
- * (the web's mobile layout, catalog key `actionCard.trial.onComputer`, botiverse/slock #15450).
- * Keyed on the type, never the spec: its card (an `upgrade_dialog` button) is not drawn. The Compose desktop app ([desktopHost], `raftPlatformHasFinePointer`)
- * draws the card as the web on a computer does; so does every other type, known or not.
- */
-internal fun ThreadActionCard.actionCardMobileLine(desktopHost: Boolean = raftPlatformHasFinePointer()): StringResource? =
-    if (!desktopHost && type.equals(PlanTrialActionCardType, ignoreCase = true)) Res.string.thread_action_card_plan_trial_mobile_line else null
-
-/**
  * The spec card to draw for [this] card (web `ActionCard` + `readActionCardSpec`), or null for the
- * typed / legacy card: the card has no `presentation.card` this App can read (A1's read parse; an unknown catalog or
- * a card that fails it is already null), or its type keeps its typed card
- * ([ThreadActionCardTypedOnlyTypes]). Otherwise the card stripped to [capabilities]: every
- * button this App cannot run is "Open in web". A result's "View in Settings"
- * (`open feedback_ticket`) stays only when [feedbackTicketVisible] ([showsFeedbackTicket]);
- * otherwise it is removed, and the viewer sees the summary alone (S0.3: hidden, not "Open in web").
+ * view-only fallback ([ThreadActionCardView], matching web `UnknownActionCard`): the card has no
+ * `presentation.card` this App can read (A1's read parse; an unknown catalog or a card that fails
+ * it is already null). Every card with a readable spec renders from it (including
+ * `integration:connect_mcp`, whose native picker or account-model seam mounts underneath regardless
+ * of `mcp_personal_accounts`, D5 cleanup). Stripped to [capabilities], every button this App cannot
+ * run becomes "Open in web". A result's "View in Settings" (`open feedback_ticket`) stays only when
+ * [feedbackTicketVisible] ([showsFeedbackTicket]); otherwise it is removed, and the viewer sees the
+ * summary alone (S0.3: hidden, not "Open in web").
  */
 internal fun ThreadActionCard.actionCardSpecToRender(
     capabilities: Collection<String>,
     feedbackTicketVisible: Boolean = false,
     offersUpgrade: Boolean = settingsBillingOffersUpgrade(),
-    mcpConnectNative: Boolean = false,
 ): ActionCardSpecCard? {
-    if (type in ThreadActionCardTypedOnlyTypes) {
-        val renderNativeMcpConnect =
-            isMcpAccountRequestAction ||
-                (mcpConnectNative &&
-                    isConnectMcpAction() &&
-                    !resolvedMcpServerId.isNullOrBlank() &&
-                    !agentId.isNullOrBlank())
-        if (!renderNativeMcpConnect) return null
-    }
     val read = presentationCard ?: return null
     // iOS view-only Billing: a seat request's Add Seats or a Pro request's Upgrade would strip to
     // "Open in web", a way to buy in the browser. They are kept as "View your plan" instead
@@ -131,7 +98,7 @@ internal fun ThreadActionCard.actionCardSpecToRender(
         actionCardSpecCapabilitiesFor(capabilities) +
             if (offersUpgrade) emptyList() else ActionCardSpecUpgradeIntents.map { it.capability }
     val stripped = stripActionCardSpec(read, cardCapabilities) ?: return null
-    return if (feedbackTicketVisible) stripped else stripped.withoutResultIntentButtons()
+    return if (feedbackTicketVisible) stripped else stripped.withoutFeedbackTicketButtons()
 }
 
 /**
@@ -151,14 +118,17 @@ internal fun ThreadActionCard.showsFeedbackTicket(viewerUserId: String?, clientO
 }
 
 /**
- * [this] without the result buttons that `open` a result intent (`feedback_ticket`): removed from
- * the elements and from every Stack's children. A result whose root was such a button is dropped.
+ * [this] without the result buttons that `open` `feedback_ticket`: removed from the elements and
+ * from every Stack's children. A result whose root was such a button is dropped. Other result
+ * intents (such as `migrate_agent_batch_progress`) are gated by their own viewer access check in
+ * [ThreadActionCardSpecView].
  */
-internal fun ActionCardSpecCard.withoutResultIntentButtons(): ActionCardSpecCard {
+internal fun ActionCardSpecCard.withoutFeedbackTicketButtons(): ActionCardSpecCard {
     val tree = result ?: return this
     val removed =
         tree.elements.filterValues { node ->
-            node is ActionCardSpecButton && (node.action as? ActionCardSpecAction.Open)?.intent?.resultOnly == true
+            node is ActionCardSpecButton &&
+                (node.action as? ActionCardSpecAction.Open)?.intent == ActionCardSpecIntent.FeedbackTicket
         }.keys
     if (removed.isEmpty()) return this
     if (tree.root in removed) return copy(result = null)
@@ -168,6 +138,10 @@ internal fun ActionCardSpecCard.withoutResultIntentButtons(): ActionCardSpecCard
         }
     return copy(result = ActionCardSpecTree(tree.root, elements))
 }
+
+/** Whether [this] tree contains any Button matching [predicate] (web `treeHasButton`, schemaVersion 11). */
+internal fun ActionCardSpecTree.hasButton(predicate: (ActionCardSpecAction) -> Boolean): Boolean =
+    elements.values.any { node -> node is ActionCardSpecButton && predicate(node.action) }
 
 /** The `open` intents that lead to buying: the upgrade dialog and a seat request's Add Seats. */
 internal val ActionCardSpecUpgradeIntents: Set<ActionCardSpecIntent> = setOf(ActionCardSpecIntent.UpgradeDialog, ActionCardSpecIntent.AddSeats)
@@ -211,6 +185,8 @@ internal fun ActionCardSpecIntent.typedActionType(): String? =
         ActionCardSpecIntent.AddSeats -> SeatsAddActionCardType
         ActionCardSpecIntent.MigrateAgent -> AgentMigrateActionCardType
         ActionCardSpecIntent.MigrateAgentBatch -> AgentMigrateBatchActionCardType
+        ActionCardSpecIntent.MigrateAgentBatchProgress -> AgentMigrateBatchActionCardType
+        ActionCardSpecIntent.InviteExternal -> ChannelInviteExternalActionCardType
         ActionCardSpecIntent.UpgradeDialog -> PlanUpgradeActionCardType
     }
 
@@ -274,6 +250,12 @@ internal sealed interface ThreadActionCardSpecPress {
      * `result.ticketId`; null (none, or not a UUID) opens the feedback list.
      */
     data class OpenFeedbackTicket(val ticketId: String?) : ThreadActionCardSpecPress
+
+    /**
+     * `open migrate_agent_batch_progress` (schemaVersion 11): opens the running batch's live
+     * progress dialog from `action.batchId`.
+     */
+    data object OpenMigrateAgentBatch : ThreadActionCardSpecPress
 }
 
 private val FEEDBACK_TICKET_UUID = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -303,7 +285,13 @@ internal fun threadActionCardSpecPress(
     // that changes the card is gone. Only on the card type it belongs to.
     if (buttonAction is ActionCardSpecAction.Open && buttonAction.intent.resultOnly) {
         return if (card.isExecuted && buttonAction.intent.typedActionType()?.equals(card.type, ignoreCase = true) == true) {
-            ThreadActionCardSpecPress.OpenFeedbackTicket(feedbackTicketIdOrNull(card.resultTicketId))
+            when (buttonAction.intent) {
+                ActionCardSpecIntent.FeedbackTicket ->
+                    ThreadActionCardSpecPress.OpenFeedbackTicket(feedbackTicketIdOrNull(card.resultTicketId))
+                ActionCardSpecIntent.MigrateAgentBatchProgress ->
+                    ThreadActionCardSpecPress.OpenMigrateAgentBatch
+                else -> ThreadActionCardSpecPress.OpenInWeb
+            }
         } else {
             ThreadActionCardSpecPress.OpenInWeb
         }
@@ -317,6 +305,12 @@ internal fun threadActionCardSpecPress(
             }
         is ActionCardSpecAction.NavigateUrl -> ThreadActionCardSpecPress.OpenUrl(action.url)
         ActionCardSpecAction.OpenInWeb, is ActionCardSpecAction.Unsupported -> ThreadActionCardSpecPress.OpenInWeb
+        ActionCardSpecAction.Close ->
+            if (card.isExecuted || card.isFrozen || card.hasEnded || card.needsReconfirmation) {
+                ThreadActionCardSpecPress.Ignore
+            } else {
+                ThreadActionCardSpecPress.Store
+            }
         is ActionCardSpecAction.Execute, is ActionCardSpecAction.OpenForm, is ActionCardSpecAction.Open ->
             when {
                 // An ended card (expired, by state or past `expiresAt`; withdrawn) runs nothing and opens no dialog.
@@ -337,6 +331,12 @@ internal fun threadActionCardSpecPress(
                     ThreadActionCardSpecPress.Typed
                 action is ActionCardSpecAction.Open && action.intent == ActionCardSpecIntent.AddSeats ->
                     if (card.type.equals(SeatsAddActionCardType, ignoreCase = true)) {
+                        ThreadActionCardSpecPress.Store
+                    } else {
+                        ThreadActionCardSpecPress.OpenInWeb
+                    }
+                action is ActionCardSpecAction.Open && action.intent == ActionCardSpecIntent.InviteExternal ->
+                    if (card.type.equals(ChannelInviteExternalActionCardType, ignoreCase = true)) {
                         ThreadActionCardSpecPress.Store
                     } else {
                         ThreadActionCardSpecPress.OpenInWeb
@@ -567,6 +567,8 @@ internal data class ThreadActionCardSpecState(
     val inlineValues: Map<String, Map<String, ActionCardFormValue>> = emptyMap(),
     /** The server's 422 `FORM_INVALID` issues of a card's inline answer, and that 422's trace id, by message. */
     val inlineIssues: Map<String, ThreadActionCardInlineIssues> = emptyMap(),
+    /** Cards where `POST /actions/:id/close` answered 403 for this viewer: the spec `close` button is hidden. */
+    val closeRefused: Set<String> = emptySet(),
 ) {
     /** The Button the frame shows busy: the store's run, else the typed path's while it is pending. */
     fun busyElement(messageId: String, typedPending: Boolean): String? =
@@ -581,6 +583,7 @@ internal data class ThreadActionCardSpecState(
             inlineValues = inlineValues[messageId],
             inlineIssues = inlineIssues[messageId]?.issues.orEmpty(),
             inlineIssuesTraceId = inlineIssues[messageId]?.traceId,
+            closeRefused = messageId in closeRefused,
         )
 }
 
@@ -608,6 +611,8 @@ internal data class ThreadActionCardSpecCardSlice(
     val inlineIssues: List<ActionCardFormIssue> = emptyList(),
     /** The trace id of the 422 that gave [inlineIssues], while any of them shows. */
     val inlineIssuesTraceId: String? = null,
+    /** True after the server answered 403 to a spec `close` on this card: stop offering close. */
+    val closeRefused: Boolean = false,
 ) {
     fun busyElement(typedPending: Boolean): String? = busy ?: typedPress?.takeIf { typedPending }
 }
@@ -736,6 +741,10 @@ internal class ThreadActionCardSpecStore(
     private val closeQuestion: suspend (messageId: String, card: ThreadActionCard) -> DataResult<ActionCardCloseOutcome> = { _, _ ->
         DataResult.Error(ScreenError(code = "action_card_actions_api_missing", retryable = false))
     },
+    /** Spec `close.v1` (`POST /actions/:id/close`, no body, schemaVersion 11). */
+    private val closeActionCard: suspend (messageId: String, card: ThreadActionCard) -> DataResult<ActionCardCloseOutcome> = closeQuestion,
+    /** Re-reads the card (`GET /messages/context/:id?before=0&after=0`, web `rereadActionCard`) after a 409 close refusal. */
+    private val rereadActionCard: suspend (messageId: String) -> ThreadActionCard? = { null },
     /** Pre-payment check (`GET /actions/:id/seat-request`, slock #16449, #16453) on a `seats:add` card. */
     private val checkSeatRequest: suspend (messageId: String, card: ThreadActionCard) -> DataResult<SeatRequestCheckOutcome> = { _, _ ->
         DataResult.Content(SeatRequestCheckOutcome.Unsupported)
@@ -892,10 +901,88 @@ internal class ThreadActionCardSpecStore(
                     )
             }
             is ActionCardSpecAction.Open ->
-                if (action.intent == ActionCardSpecIntent.AddSeats) {
-                    startSeatRequest(intent.messageId, intent.elementId, intent.card)
+                when (action.intent) {
+                    ActionCardSpecIntent.AddSeats -> startSeatRequest(intent.messageId, intent.elementId, intent.card)
+                    ActionCardSpecIntent.InviteExternal -> startInviteExternal(intent.messageId, intent.elementId, intent.card)
+                    else -> Unit
                 }
+            ActionCardSpecAction.Close -> runClose(intent.messageId, intent.elementId, intent.card)
             else -> Unit
+        }
+    }
+
+    /**
+     * Spec `close.v1` press (schemaVersion 11, web `actionCardSpecClose.ts`, Tenny `#proj-apps:#144`):
+     * posts `POST /actions/:id/close` immediately (background-safe, no dropped timer flush).
+     * - 200: always draws the returned card regardless of `alreadyEnded`; never shows a local
+     *   "closed" toast.
+     * - 409 `ALREADY_EXECUTED` (older servers with metadata): applies the returned card with no error.
+     * - 403: shows the server's sentence and stops offering the close button on this card.
+     * - 409 (frozen / non-closable): shows the server's sentence and re-reads the card via
+     *   `GET /messages/context/:id?before=0&after=0`, applying the fresh card when returned.
+     */
+    private fun runClose(messageId: String, elementId: String, rawCard: ThreadActionCard) {
+        if (messageId in _state.value.busy) return
+        val card = rawCard.expiredAsOf(nowMillis())
+        if (card.actionCardSpecStatus() != RaftActionCardStatus.Prepared) {
+            if (card.hasEnded && !rawCard.hasEnded) applyCard(messageId, card)
+            return
+        }
+        update { it.copy(busy = it.busy + (messageId to elementId), errors = it.errors - messageId) }
+        scope.launch {
+            val result = closeActionCard(messageId, card)
+            var refused403 = false
+            var shouldReread = false
+            var expiredRefusal = false
+            val error =
+                when (result) {
+                    is DataResult.Content ->
+                        when (val outcome = result.data) {
+                            is ActionCardCloseOutcome.Closed -> {
+                                outcome.card?.let { applyCard(messageId, it) }
+                                null
+                            }
+                            is ActionCardCloseOutcome.AlreadyExecuted -> {
+                                outcome.card?.let { applyCard(messageId, it) }
+                                null
+                            }
+                        }
+                    is DataResult.Empty -> ThreadActionCardSpecError.Failed()
+                    is DataResult.Error -> {
+                        val httpStatus = result.error.actionCardHttpStatusOrNull()
+                        if (httpStatus == 403) refused403 = true
+                        if (httpStatus == 409) shouldReread = true
+                        expiredRefusal = result.error.isActionCardExpiredRefusal()
+                        ThreadActionCardSpecError.Failed(
+                            result.error.serverMessage?.takeIf { it.isNotBlank() },
+                            result.error.traceId,
+                        )
+                    }
+                    is DataResult.NoPermission ->
+                        if (onNoPermission(result)) {
+                            null
+                        } else {
+                            ThreadActionCardSpecError.Failed(
+                                result.blocker.serverMessage?.takeIf { it.isNotBlank() },
+                                result.blocker.traceId,
+                            )
+                        }
+                }
+            update {
+                it.copy(
+                    busy = it.busy - messageId,
+                    errors = if (error != null) it.errors + (messageId to error) else it.errors - messageId,
+                    closeRefused = if (refused403) it.closeRefused + messageId else it.closeRefused,
+                )
+            }
+            if (shouldReread) {
+                val refreshed = runCatching { rereadActionCard(messageId) }.getOrNull()
+                if (refreshed != null) {
+                    applyCard(messageId, refreshed)
+                } else if (expiredRefusal) {
+                    applyCard(messageId, card.markedExpired())
+                }
+            }
         }
     }
 
@@ -1167,16 +1254,19 @@ internal class ThreadActionCardSpecStore(
      * (leaving Decline usable).
      */
     private fun openInviteExternal(intent: ThreadActionCardSpecIntent.OpenInviteExternal) {
-        val messageId = intent.messageId
+        startInviteExternal(intent.messageId, ACTION_CARD_INVITE_EXTERNAL_OPEN_ELEMENT_ID, intent.card)
+    }
+
+    private fun startInviteExternal(messageId: String, elementId: String, rawCard: ThreadActionCard) {
         val current = _state.value
         if (messageId in current.busy || current.confirm != null || current.form != null || current.seatRequest != null || current.inviteExternal != null) return
-        val card = intent.card.expiredAsOf(nowMillis())
+        val card = rawCard.expiredAsOf(nowMillis())
         if (!card.isInviteExternalAction() || card.actionCardSpecStatus() != RaftActionCardStatus.Prepared) {
-            if (card.hasEnded && !intent.card.hasEnded) applyCard(messageId, card)
+            if (card.hasEnded && !rawCard.hasEnded) applyCard(messageId, card)
             return
         }
         markedInviteExternalMessageId = null
-        update { it.copy(busy = it.busy + (messageId to ACTION_CARD_INVITE_EXTERNAL_OPEN_ELEMENT_ID), errors = it.errors - messageId) }
+        update { it.copy(busy = it.busy + (messageId to elementId), errors = it.errors - messageId) }
         scope.launch {
             val result = readExternalInviteAddresses(messageId, card)
             when (result) {

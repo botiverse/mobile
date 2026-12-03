@@ -181,8 +181,6 @@ class ThreadActionCardHandledByUiTest {
             RaftTheme(appearance = RaftAppearance.Light) {
                 ThreadActionCardView(
                     card = current,
-                    pending = false,
-                    onCommit = {},
                 )
             }
         }

@@ -1201,7 +1201,6 @@
     <string name="thread_action_card_expired_line_own">Expirou em %1$s. Envie uma nova solicitação.</string>
     <string name="thread_action_card_expired_line_from_person">Expirou em %1$s. Peça a %2$s para enviar uma nova solicitação.</string>
     <string name="thread_action_card_seats_expired_line">Nenhum proprietário respondeu em 7 dias; nada foi alterado.</string>
-    <string name="thread_action_card_plan_trial_mobile_line">You can try Pro for free. Start it from Raft on your computer.</string>
     <string name="thread_action_card_reconfirm">Reconfirmar</string>
     <string name="thread_action_card_reconfirm_failed">Não foi possível reconfirmar</string>
     <string name="thread_action_card_blocked_target_server">Só membros de %1$s podem usar este cartão.</string>
@@ -1227,6 +1226,9 @@
     <string name="thread_action_card_toggle_details">Mostrar ou ocultar detalhes</string>
     <string name="thread_action_card_no_description">Sem descrição</string>
     <string name="thread_action_card_view_only">Somente visualização</string>
+    <string name="thread_action_card_unknown_title">Cartão de ação</string>
+    <string name="thread_action_card_unknown_retired">Este tipo de solicitação não está mais disponível. Peça ao agente para enviar uma nova solicitação.</string>
+    <string name="thread_action_card_unknown_update">Atualize o app para ver esta solicitação.</string>
     <string name="thread_action_card_permissions">Permissões (%1$d)</string>
     <string name="thread_action_card_permissions_label">Permissões</string>
     <string name="thread_action_card_hidden_value">Oculto por segurança</string>
@@ -7443,6 +7445,8 @@
     <string name="conversation_worker_combined">{count} Workers estão cuidando disso</string>
     <string name="conversation_worker_popover_title">Workers cuidando desta conversa</string>
     <string name="thread_action_card_mcp_locked">Alguém que possa gerenciar este agente precisa conectar este app.</string>
+    <string name="thread_action_card_mcp_model_legacy_retired">Esta configuração foi movida para Contas do App</string>
+    <string name="thread_action_card_mcp_model_legacy_retired_open">Abrir contas</string>
     <string name="thread_action_card_mcp_accounts_heading">Qual conta %1$s usa</string>
     <string name="thread_action_card_mcp_accounts_your_account">Sua conta</string>
     <string name="thread_action_card_mcp_accounts_shared_account">Conta da equipe</string>

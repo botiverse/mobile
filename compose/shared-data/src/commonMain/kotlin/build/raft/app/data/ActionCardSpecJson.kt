@@ -180,6 +180,7 @@ private fun ActionCardSpecAction.toJsonObject(): JsonObject =
                 put("kind", "navigate")
                 put("url", action.url)
             }
+            ActionCardSpecAction.Close -> put("kind", "close")
             is ActionCardSpecAction.Unsupported -> {
                 put("kind", "unsupported")
                 put("originalKind", action.originalKind)

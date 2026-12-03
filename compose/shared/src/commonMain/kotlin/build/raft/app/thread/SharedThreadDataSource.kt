@@ -1279,6 +1279,16 @@ internal class SharedThreadDataSource(
         card: ThreadActionCard,
     ): DataResult<build.raft.app.data.ActionCardCloseOutcome> = actionCardCommands.closeQuestionActionCard(messageId, card)
 
+    suspend fun closeActionCard(
+        messageId: String,
+        card: ThreadActionCard,
+    ): DataResult<build.raft.app.data.ActionCardCloseOutcome> = actionCardCommands.closeActionCard(messageId, card)
+
+    suspend fun rereadActionCard(
+        messageId: String,
+        channelId: String? = null,
+    ): ThreadActionCard? = actionCardCommands.rereadActionCard(messageId, channelId)
+
     suspend fun readExternalInviteCardAddresses(
         messageId: String,
         card: ThreadActionCard,

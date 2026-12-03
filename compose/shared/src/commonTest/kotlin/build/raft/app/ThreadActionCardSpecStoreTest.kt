@@ -10,10 +10,10 @@ import build.raft.app.data.ActionCardSpecCard
 import build.raft.app.data.ActionCardSpecIntent
 import build.raft.app.data.ActionCardSpecMsg
 import build.raft.app.data.ActionCardSpecNavigateTarget
+import build.raft.app.data.ConnectMcpActionCardType
 import build.raft.app.data.DataResult
 import build.raft.app.data.ExecuteActionFormBody
 import build.raft.app.data.InstallMarketplaceAppActionCardType
-import build.raft.app.data.PlanTrialActionCardType
 import build.raft.app.data.PlanUpgradeActionCardType
 import build.raft.app.data.RAFT_APP_ACTION_CARD_CAPABILITIES
 import build.raft.app.data.ScreenError
@@ -38,7 +38,6 @@ import build.raft.app.thread.ThreadActionCardSpecIntent
 import build.raft.app.thread.ThreadActionCardSpecPress
 import build.raft.app.thread.ThreadActionCardSpecStore
 import build.raft.app.thread.RecordingRaftHaptics
-import build.raft.app.thread.ThreadActionCardTypedOnlyTypes
 import build.raft.app.thread.actionCardFormDraftKey
 import build.raft.app.thread.actionCardSpecLinkNavigable
 import build.raft.app.thread.actionCardSpecToRender
@@ -130,14 +129,14 @@ class ThreadActionCardSpecStoreTest {
         val up = rendered.spec.element("up") as ActionCardSpecButton
         assertEquals(ActionCardSpecAction.OpenInWeb to ACTION_CARD_OPEN_IN_WEB_LABEL, up.action to up.label)
         assertEquals(ActionCardSpecAction.Execute(), (rendered.spec.element("go") as ActionCardSpecButton).action)
-        // No spec, an unreadable one, or a type whose typed card shows more: the legacy card.
+        // No spec or an unreadable one: view-only fallback (UnknownActionCard).
         assertNull(card().actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
         assertNull(card(spec = cardJson("go" to execute).replace("action-card.v1", "action-card.v9")).actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
-        for (type in ThreadActionCardTypedOnlyTypes) {
-            assertNull(card(type = type, spec = cardJson("go" to execute)).actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES), type)
-        }
-        // slock #13189: integration:install_marketplace_app renders from its presentation.card spec.
-        assertTrue(InstallMarketplaceAppActionCardType !in ThreadActionCardTypedOnlyTypes)
+        // D5: every type with a readable spec renders from its spec, including integration:connect_mcp and install_marketplace_app.
+        assertNotNull(
+            card(type = ConnectMcpActionCardType, spec = cardJson("go" to execute))
+                .actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES),
+        )
         assertNotNull(
             card(type = InstallMarketplaceAppActionCardType, spec = cardJson("install" to confirmed))
                 .actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES),
@@ -609,8 +608,8 @@ class ThreadActionCardSpecStoreTest {
             threadActionCardSpecPress(upgradeCard, relabelledIos, "up", viewerServerId = "s-1", offersUpgrade = false),
         )
 
-        // Non-plan:upgrade cards (e.g. channel:create, plan:trial) still strip intent.upgrade_dialog to OpenInWeb.
-        for (otherType in listOf("channel:create", PlanTrialActionCardType)) {
+        // Non-plan:upgrade cards still strip intent.upgrade_dialog to OpenInWeb.
+        for (otherType in listOf("channel:create", "agent:create")) {
             val other = card(type = otherType, spec = cardJson("up" to historyUpgrade))
             val stripped = assertNotNull(other.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, offersUpgrade = true))
             val strippedBtn = stripped.spec.element("up") as ActionCardSpecButton

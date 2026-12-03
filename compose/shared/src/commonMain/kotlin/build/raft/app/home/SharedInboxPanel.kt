@@ -841,15 +841,7 @@ internal fun SharedHomeActivityScreen(
                 try {
                     when (val result = toAnswerActionsApi.closeQuestionActionCard(MessageId(messageId))) {
                         is DataResult.Content ->
-                            when (val outcome = result.data) {
-                                is ActionCardCloseOutcome.Closed ->
-                                    sharedStores.toAnswerStore.endRow(messageId, ToAnswerEnded(state = "closed"))
-                                is ActionCardCloseOutcome.AlreadyExecuted ->
-                                    sharedStores.toAnswerStore.endRow(
-                                        messageId,
-                                        ToAnswerEnded(state = "executed", byName = outcome.card?.executedByUserName),
-                                    )
-                            }
+                            sharedStores.toAnswerStore.endRow(messageId, toAnswerEndedFromCloseOutcome(result.data))
                         is DataResult.NoPermission ->
                             bridge.toast(result.blocker.serverMessage?.takeIf { it.isNotBlank() } ?: closeCardFailedMessage)
                         is DataResult.Error ->
@@ -4392,4 +4384,34 @@ private fun InboxItem.launchConversationKind(): ConversationKind =
         InboxItemKind.MentionAction -> channelKind ?: ConversationKind.Channel
         InboxItemKind.System, InboxItemKind.Object -> ConversationKind.System
         InboxItemKind.Channel -> parentChannelKind ?: ConversationKind.Channel
+    }
+
+/**
+ * Resolves the To-Answer row's ended state from a `POST /actions/:id/close` outcome
+ * (web `ToAnswerList.tsx`, botiverse/slock #18196, Tenny `#proj-apps:#144`):
+ * when 200 carries `alreadyEnded = true`, the row reflects how the returned card actually ended
+ * (e.g. `executed` + `executedByUserName`, `withdrawn`, `expired`) rather than marking it "Closed"
+ * as if this press had ended it.
+ */
+internal fun toAnswerEndedFromCloseOutcome(outcome: ActionCardCloseOutcome): ToAnswerEnded =
+    when (outcome) {
+        is ActionCardCloseOutcome.AlreadyExecuted ->
+            ToAnswerEnded(
+                state = "executed",
+                byName = outcome.card?.executedByUserName?.trim()?.takeIf { it.isNotEmpty() },
+            )
+        is ActionCardCloseOutcome.Closed -> {
+            val ended = outcome.card?.takeIf { outcome.alreadyEnded }
+            if (ended != null && !ended.isClosed) {
+                val byName =
+                    if (ended.isExecuted) {
+                        ended.executedByUserName?.trim()?.takeIf { it.isNotEmpty() }
+                    } else {
+                        null
+                    }
+                ToAnswerEnded(state = ended.state, byName = byName)
+            } else {
+                ToAnswerEnded(state = "closed")
+            }
+        }
     }

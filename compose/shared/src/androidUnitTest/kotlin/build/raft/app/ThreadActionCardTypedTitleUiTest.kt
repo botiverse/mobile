@@ -23,7 +23,6 @@ import build.raft.app.data.stringDescLocaleType
 import build.raft.app.resources.StringDesc
 import build.raft.app.thread.LocalThreadActionCardNames
 import build.raft.app.thread.ThreadActionCardEntityKind
-import build.raft.app.thread.ThreadActionCardFlatPermissionsTag
 import build.raft.app.thread.ThreadActionCardNameLookup
 import build.raft.app.thread.ThreadActionCardView
 import build.raft.app.thread.ThreadInstallAppActionDialogState
@@ -79,224 +78,93 @@ class ThreadActionCardTypedTitleUiTest {
         StringDesc.localeType = previousLocale
     }
 
-    /**
-     * botiverse/slock origin/staging f2c1ab9f3, shared `actionCardSpecBuilder.test.ts.snap`
-     * "integration:connect_mcp prepared" (its ids), as the wire carries a Msg: the catalog text of
-     * `ACTION_CARD_MESSAGES["actionCard.title.connectMcp"]` (en, ja) and the agent reference.
-     */
-    private fun connectSpec(agentId: String, fallback: String) =
-        """
-        {"catalog":"action-card.v1","icon":"plug",
-         "title":{"key":"actionCard.title.connectMcp","text":{"en":"Authorize {app} for {agent}","ja":"{agent} の {app} 接続を認可"},"params":{"app":"Notion","agent":{"kind":"agent","id":"$agentId","fallback":"$fallback"}}},
-         "spec":{"root":"root","elements":{"root":{"type":"Stack","props":{"direction":"column","wrap":false},"children":[]}}}}
-        """.trimIndent()
-
-    /** The legacy fields as shared `buildActionCardPresentation` writes them (snapshot "integration:connect_mcp"). */
-    private fun connectCard(agentId: String, spec: String?) =
-        ThreadActionCard(
-            type = "integration:connect_mcp",
-            agentId = agentId,
-            metadataItems =
-                listOf(
-                    ThreadActionCardMetadataItem("mcpServerId", MCP_SERVER_ID),
-                    ThreadActionCardMetadataItem("agentId", agentId),
-                    ThreadActionCardMetadataItem("reason", "login_required"),
-                    ThreadActionCardMetadataItem("revision", "3"),
-                ),
-            presentationTitle = LEGACY_TITLE,
-            presentationConfirmLabel = "Authorize",
-            presentationWarning = LEGACY_WARNING,
-            presentationCardJson = spec,
-        )
-
-    private val names = ThreadActionCardNameLookup { kind, id -> if (kind == ThreadActionCardEntityKind.Agent && id == SCOUT_ID) "Kai" else null }
-
     @Test
-    fun aConnectCardNamesTheAppAndTheAgentWithoutTheNoticeAndANewAgentHasNoAt() = runRobolectricComposeUiTest {
-        setContent {
-            RaftTheme(appearance = RaftAppearance.Light) {
-                CompositionLocalProvider(LocalThreadActionCardNames provides names) {
-                    Column {
-                        ThreadActionCardView(card = connectCard(SCOUT_ID, connectSpec(SCOUT_ID, "scout")), pending = false, onCommit = {})
-                        ThreadActionCardView(card = connectCard(OTHER_AGENT_ID, connectSpec(OTHER_AGENT_ID, "Ivy")), pending = false, onCommit = {})
-                        ThreadActionCardView(card = connectCard(SCOUT_ID, spec = null), pending = false, onCommit = {})
-                        ThreadActionCardView(card = ThreadActionCard(type = "agent:create", name = "@Scribe"), pending = false, onCommit = {})
-                    }
-                }
-            }
-        }
-        onAllNodesWithText("Authorize Notion for Kai").assertCountEquals(1)
-        // An agent this lookup doesn't know: the name the server had when it prepared the card.
-        onAllNodesWithText("Authorize Notion for Ivy").assertCountEquals(1)
-        // No spec this App reads: the legacy title, still without the notice.
-        onAllNodesWithText(LEGACY_TITLE).assertCountEquals(1)
-        onAllNodesWithText(LEGACY_WARNING).assertCountEquals(0)
-        // The App can't grant here: Open on the web, never a pink Grant access.
-        onAllNodesWithText("Open on the web").assertCountEquals(3)
-        onAllNodesWithText("Create agent Scribe").assertCountEquals(1)
-        onAllNodesWithText("Create Agent @Scribe").assertCountEquals(0)
-    }
-
-    @Test
-    fun approveLoginCardOmitsServiceAgentRowsAndRendersFlatPlainPermissions() = runRobolectricComposeUiTest {
-        var commits = 0
-        val card =
+    fun unreadableSpecFallbackIsViewOnlyForKnownAndUnknownTypes() = runRobolectricComposeUiTest {
+        val knownCard =
             ThreadActionCard(
-                type = "integration:approve_agent_login",
-                clientName = "Linear",
-                agentName = "@lumen",
-                scopes = listOf("openid", "profile", "agent:notification:write", "custom:scope"),
+                type = "integration:register_app",
+                presentationTitle = "Create Raft app Build Monitor",
+                presentationWarning = "Legacy warning notice",
+                metadataItems =
+                    listOf(
+                        ThreadActionCardMetadataItem("App", "Build Monitor"),
+                        ThreadActionCardMetadataItem("Secret", "top-secret", redacted = true),
+                    ),
             )
-        setContent {
-            RaftTheme(appearance = RaftAppearance.Light) {
-                ThreadActionCardView(card = card, pending = false, onCommit = { commits += 1 })
-            }
-        }
-        waitForIdle()
-        onNodeWithText("Approve Linear for lumen", useUnmergedTree = true).assertIsDisplayed()
-        onNodeWithTag(ThreadActionCardFlatPermissionsTag, useUnmergedTree = true).assertIsDisplayed()
-        // No duplicate Service / Agent rows and no collapsed "Permissions (N)" header.
-        onAllNodesWithText("Service", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("Agent", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("@lumen", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("Permissions (4)", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodes(hasText("Permissions (", substring = true), useUnmergedTree = true).assertCountEquals(0)
-        // Known scopes render in plain language without raw scope tokens; unknown scopes stay visible.
-        onNodeWithText(
-            "Signs you in with Raft and issues a stable identity token. Authentication only.",
-            useUnmergedTree = true,
-        ).assertIsDisplayed()
-        onNodeWithText(
-            "Reads your basic profile fields, such as display name. No access to messages, files, or agents.",
-            useUnmergedTree = true,
-        ).assertIsDisplayed()
-        onNodeWithText(
-            "Sends notification messages to the one agent you authorize.",
-            useUnmergedTree = true,
-        ).assertIsDisplayed()
-        onAllNodesWithText("openid", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("profile", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("agent:notification:write", useUnmergedTree = true).assertCountEquals(0)
-        onNodeWithText("custom:scope", useUnmergedTree = true).assertIsDisplayed()
-        onNodeWithText("Raft has no description for this scope.", useUnmergedTree = true).assertIsDisplayed()
-        // Agent-inbound scope notices (web ActionCardScopeNotices).
-        onNodeWithText("Will send to: lumen", useUnmergedTree = true).assertIsDisplayed()
-        onNodeWithText(
-            "Cannot send chat as you, speak as the agent, read messages, or take actions.",
-            useUnmergedTree = true,
-        ).assertIsDisplayed()
-        onNode(hasText("Approve login") and hasClickAction()).performClick()
-        waitForIdle()
-        assertEquals(1, commits)
-    }
-
-    @Test
-    fun installMarketplaceAppCardUsesAddCopyOmitsServiceAgentRowsAndRendersFlatPermissions() = runRobolectricComposeUiTest {
-        var commits = 0
-        val namedCard =
+        val unknownCard =
             ThreadActionCard(
-                type = "integration:install_marketplace_app",
-                clientName = "Notion",
-                agentName = "scout",
-                scopes = listOf("openid", "agent:read"),
-                installScopes = listOf("openid", "agent:read"),
-                installGroups = listOf("agent"),
-            )
-        val unnamedCard =
-            ThreadActionCard(
-                type = "integration:install_marketplace_app",
-                clientName = null,
-                agentName = "scout",
-                scopes = emptyList(),
-                installScopes = emptyList(),
-                installGroups = emptyList(),
+                type = "future:new_kind",
+                presentationTitle = null,
             )
         setContent {
             RaftTheme(appearance = RaftAppearance.Light) {
                 Column {
-                    ThreadActionCardView(card = namedCard, pending = false, onCommit = { commits += 1 })
-                    ThreadActionCardView(card = unnamedCard, pending = false, onCommit = {})
+                    ThreadActionCardView(card = knownCard)
+                    ThreadActionCardView(card = unknownCard)
                 }
             }
         }
         waitForIdle()
-        onNodeWithText("Add Notion for scout", useUnmergedTree = true).assertIsDisplayed()
-        onNodeWithText("Add Notion", useUnmergedTree = true).assertIsDisplayed()
-        onNodeWithText("Add app", useUnmergedTree = true).assertIsDisplayed()
-        onAllNodesWithText("Install app", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("Service", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("Agent", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodes(hasText("Permissions (", substring = true), useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("openid", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("agent:read", useUnmergedTree = true).assertCountEquals(0)
+        // Known type -> "no longer available"; unknown type -> "update to see it".
+        onNodeWithText("Create Raft app Build Monitor", useUnmergedTree = true).assertIsDisplayed()
         onNodeWithText(
-            "Signs you in with Raft and issues a stable identity token. Authentication only.",
+            "This kind of request is no longer available. Ask the agent to send a new request.",
             useUnmergedTree = true,
         ).assertIsDisplayed()
-        onNodeWithText(
-            "Read the IDs, handles, display names and avatars of agents in the Server you authorize. This permission does not allow sending messages or reading conversations, activity or unread counts.",
-            useUnmergedTree = true,
-        ).assertIsDisplayed()
-        onNode(hasText("Add Notion") and hasClickAction()).performClick()
+        onNodeWithText("Action card", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Update the app to see this request.", useUnmergedTree = true).assertIsDisplayed()
+        onAllNodesWithText("View only", useUnmergedTree = true).assertCountEquals(2)
+        // Collapsed by default; zero commit / open-on-web buttons exist.
+        onAllNodesWithText("Legacy warning notice", useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithText("Build Monitor", useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithText("Create Raft app", useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithText("Approve action", useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithText("Open on the web", useUnmergedTree = true).assertCountEquals(0)
+
+        // Expanding reveals presentation.warning and displayItems (with redacted values hidden), still no buttons.
+        onAllNodes(hasClickAction())[0].performClick()
         waitForIdle()
-        assertEquals(1, commits)
+        onNodeWithText("Legacy warning notice", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("App", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Build Monitor", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Secret", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Hidden for security", useUnmergedTree = true).assertIsDisplayed()
+        onAllNodesWithText("top-secret", useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithText("Create Raft app", useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithText("Open on the web", useUnmergedTree = true).assertCountEquals(0)
     }
 
     @Test
-    fun registerAppCardOmitsRedirectUriClientKeyRowsAndRendersFlatPermissions() = runRobolectricComposeUiTest {
-        var commits = 0
-        val card =
+    fun unreadableSpecFallbackShowsExecutedAndFrozenStatesWithoutButtons() = runRobolectricComposeUiTest {
+        val executedCard =
             ThreadActionCard(
-                type = "integration:register_app",
-                name = "Build Monitor",
-                metadataItems =
-                    listOf(
-                        ThreadActionCardMetadataItem("name", "Build Monitor"),
-                        ThreadActionCardMetadataItem("service", "Build Monitor"),
-                        ThreadActionCardMetadataItem("agent", "@release"),
-                        ThreadActionCardMetadataItem("clientKey", "build-monitor"),
-                        ThreadActionCardMetadataItem("clientId", "cid-123"),
-                        ThreadActionCardMetadataItem("returnUrl", "https://build.example/oauth/callback"),
-                        ThreadActionCardMetadataItem("redirectUri", "https://build.example/cb"),
-                        ThreadActionCardMetadataItem("scopes", "identity, profile"),
-                    ),
-                presentationWarning = "The requesting agent becomes the initial app owner. No client secret is stored in this card.",
-                genericApprovalAllowed = true,
+                type = "integration:approve_agent_login",
+                state = "executed",
+                presentationTitle = "Approve Linear for lumen",
+                executedByUserName = "Ada",
+            )
+        val frozenCard =
+            ThreadActionCard(
+                type = "channel:create",
+                state = "frozen",
+                presentationTitle = "Create #launch",
             )
         setContent {
             RaftTheme(appearance = RaftAppearance.Light) {
-                ThreadActionCardView(card = card, pending = false, onCommit = { commits += 1 })
+                Column {
+                    ThreadActionCardView(card = executedCard, executedTimeLabel = "10:42")
+                    ThreadActionCardView(card = frozenCard)
+                }
             }
         }
         waitForIdle()
-        onNodeWithText("Create Raft app Build Monitor", useUnmergedTree = true).assertIsDisplayed()
-        onNodeWithText("Create Raft app", useUnmergedTree = true).assertIsDisplayed()
-        onAllNodesWithText("Register app", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("Service", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("Agent", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("Client key", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("Client ID", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("build-monitor", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("cid-123", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("Return URL", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("Redirect URI", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("https://build.example/oauth/callback", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("https://build.example/cb", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("Scopes", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodes(hasText("Permissions (", substring = true), useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("identity", useUnmergedTree = true).assertCountEquals(0)
-        onAllNodesWithText("profile", useUnmergedTree = true).assertCountEquals(0)
-        onNodeWithText(
-            "Reads who you are — human or agent, your Raft subject, and which server/principal you are acting as. No content access.",
-            useUnmergedTree = true,
-        ).assertIsDisplayed()
-        onNodeWithText(
-            "Reads your basic profile fields, such as display name. No access to messages, files, or agents.",
-            useUnmergedTree = true,
-        ).assertIsDisplayed()
-        onNode(hasText("Create Raft app") and hasClickAction()).performClick()
-        waitForIdle()
-        assertEquals(1, commits)
+        onNodeWithText("Approve Linear for lumen", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Committed by Ada · 10:42", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Done", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Create #launch", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Frozen", useUnmergedTree = true).assertIsDisplayed()
+        onAllNodesWithText("Approve login", useUnmergedTree = true).assertCountEquals(0)
+        onAllNodesWithText("Create channel", useUnmergedTree = true).assertCountEquals(0)
     }
 
     @Test
@@ -539,33 +407,9 @@ class ThreadActionCardTypedTitleUiTest {
         assertEquals<List<ThreadInstallAppActionIntent>>(listOf(ThreadInstallAppActionIntent.RetryRecordLoad), intents)
     }
 
-    @Test
-    fun executedApproveLoginCardResultOmitsAtPrefix() = runRobolectricComposeUiTest {
-        val card =
-            ThreadActionCard(
-                type = "integration:approve_agent_login",
-                state = "executed",
-                clientName = "Linear",
-                agentName = "@lumen",
-                resultKind = "agent-integration-login",
-                resultName = "Linear",
-            )
-        setContent {
-            RaftTheme(appearance = RaftAppearance.Light) {
-                ThreadActionCardView(card = card, pending = false, onCommit = {})
-            }
-        }
-        waitForIdle()
-        onNodeWithText("Result: Linear approved for lumen", useUnmergedTree = true).assertIsDisplayed()
-        onAllNodes(hasText("@lumen", substring = true), useUnmergedTree = true).assertCountEquals(0)
-    }
+    private val names = ThreadActionCardNameLookup { kind, id -> if (kind == ThreadActionCardEntityKind.Agent && id == SCOUT_ID) "Kai" else null }
 
     private companion object {
         const val SCOUT_ID = "2d3a9e6a-3f4c-4b8d-9e5f-7a9b0c1d2e3f"
-        const val OTHER_AGENT_ID = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b"
-        const val MCP_SERVER_ID = "8d9a5e2a-9f0c-4b4d-9e1f-3a5b6c7d8e9f"
-        const val LEGACY_TITLE = "Authorize an MCP connection"
-        const val LEGACY_WARNING =
-            "An agent tried to use this MCP server and has no authorized connection. Choose a connection to grant, or authorize a new one."
     }
 }

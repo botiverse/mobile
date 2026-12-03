@@ -35,7 +35,6 @@ import build.raft.app.thread.ThreadActionCardSpecEffect
 import build.raft.app.thread.ThreadActionCardSpecError
 import build.raft.app.thread.ThreadActionCardSpecIntent
 import build.raft.app.thread.ThreadActionCardSpecStore
-import build.raft.app.thread.actionCardIconName
 import build.raft.app.thread.dispatch
 import build.raft.app.thread.evaluateInviteExternalCardAccess
 import kotlin.test.Test
@@ -120,7 +119,6 @@ class ThreadActionCardInviteExternalTest {
         assertEquals(2, prepared.externalInviteAddresses)
         assertEquals("Partner kickoff", prepared.draftHint)
         assertFalse(prepared.isGenericInlineCommitAction())
-        assertEquals(RaftLucideIconName.UserPlus, prepared.actionCardIconName())
         assertEquals(prepared, actionCardFromMessageMetadata(prepared.toMessageMetadata()))
 
         val connectOnly =

@@ -432,8 +432,34 @@ private val threadActionCardJson = Json {
     return url.takeIf(isSafeUrl)
 }
 
-/** Cindy's Pro free trial offer in the owner's DM (wire `action.type`); a phone shows it as one line. */
-@RaftCoreInternalApi const val PlanTrialActionCardType = "plan:trial"
+/**
+ * Every action card type this build knows (mirror of `botiverse/slock` `packages/shared/src/actionCards.ts`
+ * `STORED_ACTION_CARD_ACTION_TYPES`). Used by the view-only unreadable-spec fallback (`ThreadActionCardView`)
+ * to tell a known retired/unbuildable type ("no longer available") apart from a newer unknown type
+ * ("update to see it").
+ */
+@RaftCoreInternalApi val STORED_ACTION_CARD_ACTION_TYPES: Set<String> =
+    setOf(
+        "channel:create",
+        "agent:create",
+        "channel:add_member",
+        "integration:approve_agent_login",
+        "integration:install_marketplace_app",
+        "integration:register_app",
+        "integration:update_app_registration",
+        "integration:recover_app_owner",
+        "integration:connect_mcp",
+        "feedback:submit",
+        "plan:upgrade",
+        "channel:invite_external",
+        "agent:migrate",
+        "agent:migrate_batch",
+        "question:ask",
+        "seats:add",
+        "agent:approve_call",
+        "assistant:owner_action",
+        "request:prepare",
+    )
 
 /** [ThreadActionCard.expiresAt] as epoch millis; null when absent or unreadable. */
 @RaftCoreInternalApi fun ThreadActionCard.expiresAtEpochMillis(): Long? = parseRaftTimestampEpochMillisOrNull(expiresAt)

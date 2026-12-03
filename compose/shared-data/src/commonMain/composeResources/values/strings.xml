@@ -1201,8 +1201,6 @@
     <string name="thread_action_card_expired_line_own">Expired on %1$s. Send a new request.</string>
     <string name="thread_action_card_expired_line_from_person">Expired on %1$s. Ask %2$s to send a new request.</string>
     <string name="thread_action_card_seats_expired_line">No owner answered within 7 days; nothing changed.</string>
-    <!-- Web actionCard.trial.onComputer (botiverse/slock #15450). -->
-    <string name="thread_action_card_plan_trial_mobile_line">You can try Pro for free. Start it from Raft on your computer.</string>
     <string name="thread_action_card_reconfirm">Reconfirm</string>
     <string name="thread_action_card_reconfirm_failed">Reconfirmation failed</string>
     <string name="thread_action_card_blocked_target_server">Only members of %1$s can use this card.</string>
@@ -1228,6 +1226,9 @@
     <string name="thread_action_card_toggle_details">Show or hide details</string>
     <string name="thread_action_card_no_description">No description</string>
     <string name="thread_action_card_view_only">View only</string>
+    <string name="thread_action_card_unknown_title">Action card</string>
+    <string name="thread_action_card_unknown_retired">This kind of request is no longer available. Ask the agent to send a new request.</string>
+    <string name="thread_action_card_unknown_update">Update the app to see this request.</string>
     <string name="thread_action_card_permissions">Permissions (%1$d)</string>
     <string name="thread_action_card_permissions_label">Permissions</string>
     <string name="thread_action_card_hidden_value">Hidden for security</string>
@@ -7446,6 +7447,8 @@
     <string name="conversation_worker_combined">{count} Workers are handling this</string>
     <string name="conversation_worker_popover_title">Workers handling this conversation</string>
     <string name="thread_action_card_mcp_locked">Someone who can manage this Agent needs to connect this App.</string>
+    <string name="thread_action_card_mcp_model_legacy_retired">This setting moved to the App's Accounts</string>
+    <string name="thread_action_card_mcp_model_legacy_retired_open">Open accounts</string>
     <string name="thread_action_card_mcp_accounts_heading">Which account %1$s uses</string>
     <string name="thread_action_card_mcp_accounts_your_account">Your account</string>
     <string name="thread_action_card_mcp_accounts_shared_account">Team account</string>

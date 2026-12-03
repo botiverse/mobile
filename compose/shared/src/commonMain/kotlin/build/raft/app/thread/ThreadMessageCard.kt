@@ -1818,32 +1818,20 @@ private fun ThreadMessageCardContent(
                                 // no dialog (the server's 409 stays final).
                                 val actionCardNowMillis = currentRaftTimeContextProvider?.current?.nowEpochMillis ?: defaultNowMillis()
                                 val shownActionCard = actionCard.expiredAsOf(actionCardNowMillis)
-                                // A4: the spec card; for every card without a spec, the typed card.
+                                // A4 / D5: every card with a readable spec draws from it; without one,
+                                // view-only UnknownActionCard fallback (ThreadActionCardView).
                                 val specHost = LocalThreadActionCardSpecHost.current
-                                // A card a phone shows as one line (plan:trial, web mobile): no card at all.
-                                val mobileLine = shownActionCard.actionCardMobileLine()
                                 val viewerServerId = LocalThreadViewerServerId.current
                                 val feedbackTicketVisible =
                                     shownActionCard.showsFeedbackTicket(specHost.viewerUserId, specHost.clientOs)
                                 val specCard =
-                                    remember(shownActionCard, specHost.capabilities, feedbackTicketVisible, specHost.mcpPersonalAccountsEnabled) {
-                                        if (mobileLine != null) {
-                                            null
-                                        } else {
-                                            shownActionCard.actionCardSpecToRender(
-                                                capabilities = specHost.capabilities,
-                                                feedbackTicketVisible = feedbackTicketVisible,
-                                                mcpConnectNative = specHost.mcpPersonalAccountsEnabled,
-                                            )
-                                        }
+                                    remember(shownActionCard, specHost.capabilities, feedbackTicketVisible) {
+                                        shownActionCard.actionCardSpecToRender(
+                                            capabilities = specHost.capabilities,
+                                            feedbackTicketVisible = feedbackTicketVisible,
+                                        )
                                     }
-                                if (mobileLine != null) {
-                                    ThreadActionCardMobileLineView(
-                                        line = mobileLine,
-                                        textStyle = messageBodyTextStyle,
-                                        modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
-                                    )
-                                } else if (specCard != null) {
+                                if (specCard != null) {
                                     ThreadActionCardSpecView(
                                         messageId = message.id,
                                         card = shownActionCard,
@@ -1868,6 +1856,8 @@ private fun ThreadMessageCardContent(
                                                 is ThreadActionCardSpecPress.OpenUpgradeDialog ->
                                                     specHost.openUpgradeDialog(message.id, shownActionCard, press.gate)
                                                 is ThreadActionCardSpecPress.OpenFeedbackTicket -> specHost.openFeedbackTicket(press.ticketId)
+                                                ThreadActionCardSpecPress.OpenMigrateAgentBatch ->
+                                                    specHost.onOpenMigrateAgentBatch(message.id, shownActionCard)
                                                 is ThreadActionCardSpecPress.OpenUrl -> onOpenMarkdownUrl(press.url)
                                                 is ThreadActionCardSpecPress.Navigate ->
                                                     openActionCardSpecTarget(
@@ -1887,14 +1877,8 @@ private fun ThreadMessageCardContent(
                                 } else {
                                     ThreadActionCardView(
                                         card = shownActionCard,
-                                        pending = message.id in pendingActionCardIds,
-                                        commitEnabled = writeActionsEnabled,
                                         executedTimeLabel = data.actionCardExecutedTimeLabel,
                                         modifier = Modifier.threadMessageContentWidth(messageMaxWidthFraction),
-                                        onOpenInWeb = { specHost.openUnsupportedInWeb(message.id, shownActionCard.type) },
-                                        onOpenExternalUrl = specHost.openExternalUrl,
-                                        onOpenMember = callbacks.onOpenMember,
-                                        onCommit = { onCommitActionCard(message.id) }
                                     )
                                 }
                             } else if (messageCard != null) {

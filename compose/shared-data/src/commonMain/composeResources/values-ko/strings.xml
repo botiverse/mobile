@@ -1201,7 +1201,6 @@
     <string name="thread_action_card_expired_line_own">%1$s에 만료됐어요. 새 요청을 보내 주세요.</string>
     <string name="thread_action_card_expired_line_from_person">%1$s에 만료됐어요. %2$s님에게 새 요청을 보내 달라고 하세요.</string>
     <string name="thread_action_card_seats_expired_line">7일 안에 응답한 소유자가 없어서 아무것도 변경되지 않았어요.</string>
-    <string name="thread_action_card_plan_trial_mobile_line">You can try Pro for free. Start it from Raft on your computer.</string>
     <string name="thread_action_card_reconfirm">다시 확인</string>
     <string name="thread_action_card_reconfirm_failed">다시 확인하지 못했어요</string>
     <string name="thread_action_card_blocked_target_server">%1$s 서버의 멤버만 이 카드를 사용할 수 있어요.</string>
@@ -1227,6 +1226,9 @@
     <string name="thread_action_card_toggle_details">세부 정보 표시/숨기기</string>
     <string name="thread_action_card_no_description">설명 없음</string>
     <string name="thread_action_card_view_only">보기 전용</string>
+    <string name="thread_action_card_unknown_title">액션 카드</string>
+    <string name="thread_action_card_unknown_retired">이 유형의 요청은 더 이상 사용할 수 없습니다. 에이전트에게 새 요청을 보내도록 부탁하세요.</string>
+    <string name="thread_action_card_unknown_update">이 요청을 보려면 앱을 업데이트하세요.</string>
     <string name="thread_action_card_permissions">권한 (%1$d)</string>
     <string name="thread_action_card_permissions_label">권한</string>
     <string name="thread_action_card_hidden_value">보안을 위해 숨김</string>
@@ -7443,6 +7445,8 @@
     <string name="conversation_worker_combined">Worker {count}개가 처리 중</string>
     <string name="conversation_worker_popover_title">이 대화를 처리 중인 Worker</string>
     <string name="thread_action_card_mcp_locked">이 에이전트를 관리할 수 있는 사람이 이 앱을 연결해야 해요.</string>
+    <string name="thread_action_card_mcp_model_legacy_retired">이 설정은 앱의 계정으로 이동되었습니다</string>
+    <string name="thread_action_card_mcp_model_legacy_retired_open">계정 열기</string>
     <string name="thread_action_card_mcp_accounts_heading">%1$s 에이전트가 사용할 계정</string>
     <string name="thread_action_card_mcp_accounts_your_account">내 계정</string>
     <string name="thread_action_card_mcp_accounts_shared_account">팀 계정</string>

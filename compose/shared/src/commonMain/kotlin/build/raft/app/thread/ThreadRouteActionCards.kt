@@ -43,6 +43,7 @@ import build.raft.app.settings.openRaftOwnWebPage
 import build.raft.app.settings.openRaftUpgradeDialog
 import build.raft.app.settings.openSettingsBillingPage
 import build.raft.app.settings.openSettingsFeedbackPage
+import build.raft.app.settings.openSettingsMarketplacePage
 import build.raft.app.settings.resolveUpgradeCardLaunch
 import build.raft.app.raftOwnWebUrlForLog
 import build.raft.app.raftPlatformFollowsAppStoreBillingRules
@@ -146,15 +147,27 @@ internal fun rememberThreadRouteActionCards(
         }
     val installAppDialogStateHolder = installAppDialogStore.state.collectAsState()
 
-    // A4: spec card Buttons that run the card (execute, its confirm, a form) go through this store
-    // to SharedThreadDataSource.executeActionCardSpec; links and the typed path don't
-    // (threadActionCardSpecPress).
+    val latestActionCardThread by rememberUpdatedState(renderedThread)
+    val latestReplyMetadataByParentId by rememberUpdatedState(replyMetadataByParentId)
+    val latestOnOpenThreadPayload by rememberUpdatedState(onOpenThreadPayload)
+    val latestActionCardServerSlug by rememberUpdatedState(currentServerSlug)
+    // A4: spec card Buttons that run the card (execute, its confirm, a form, close, invite_external)
+    // go through this store; links and the typed path don't (threadActionCardSpecPress).
     val actionCardSpecStore =
         remember(threadInstanceKey) {
             ThreadActionCardSpecStore(
                 scope = coroutineScope,
                 execute = { messageId, card, form -> dataSource.executeActionCardSpec(messageId, card, form) },
                 closeQuestion = { messageId, card -> dataSource.closeQuestionActionCard(messageId, card) },
+                closeActionCard = { messageId, card -> dataSource.closeActionCard(messageId, card) },
+                rereadActionCard = { messageId ->
+                    val rereadChannelId =
+                        latestActionCardThread.sourceThreadId?.takeIf { it.isNotBlank() }
+                            ?: latestActionCardThread.streamChannelId?.takeIf { it.isNotBlank() }
+                            ?: latestActionCardThread.parentChannelId?.takeIf { it.isNotBlank() }
+                            ?: ""
+                    dataSource.rereadActionCard(messageId, rereadChannelId)
+                },
                 checkSeatRequest = { messageId, card -> dataSource.checkSeatRequest(messageId, card) },
                 completeSeatRequest = { messageId, card -> dataSource.completeSeatRequest(messageId, card) },
                 readExternalInviteAddresses = { messageId, card -> dataSource.readExternalInviteCardAddresses(messageId, card) },
@@ -193,10 +206,6 @@ internal fun rememberThreadRouteActionCards(
         stringResource(Res.string.thread_action_card_already_executed_by, ThreadLocalizedFeedbackPlaceholder)
     val actionCardOpenInWebFailedLabel = stringResource(Res.string.thread_action_card_open_in_web_failed)
     val actionCardFrozenClosedLabel = stringResource(Res.string.thread_action_card_frozen_closed)
-    val latestActionCardThread by rememberUpdatedState(renderedThread)
-    val latestReplyMetadataByParentId by rememberUpdatedState(replyMetadataByParentId)
-    val latestOnOpenThreadPayload by rememberUpdatedState(onOpenThreadPayload)
-    val latestActionCardServerSlug by rememberUpdatedState(currentServerSlug)
     LaunchedEffect(actionCardSpecStore) {
         actionCardSpecStore.effects.collect { effect ->
             when (effect) {
@@ -231,9 +240,9 @@ internal fun rememberThreadRouteActionCards(
     val evaluateInviteExternalAccess =
         rememberThreadActionCardInviteExternalAccess(currentSession, currentServerId, sharedHomeState)
     val featureFlagRevision by sharedStores.serverFeatureFlags.snapshotRevision.collectAsState()
-    val mcpPersonalAccountsEnabled =
+    val mcpAccountModelEnabled =
         remember(sharedStores, currentServerId, featureFlagRevision) {
-            sharedStores.serverFeatureFlags.isMcpPersonalAccountsEnabled(currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId))
+            sharedStores.serverFeatureFlags.isMcpAccountModelEnabled(currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId))
         }
     val mcpConnectCardHost =
         remember(sharedStores, storeScope, threadInstanceKey, dataSource, threadViewModel, bridge) {
@@ -376,7 +385,7 @@ internal fun rememberThreadRouteActionCards(
             evaluateMigrateAgentAccess,
             evaluateInviteExternalAccess,
             evaluateCardAccess,
-            mcpPersonalAccountsEnabled,
+            mcpAccountModelEnabled,
             mcpConnectCardHost,
             coroutineScope,
             channelActionDialogStates,
@@ -424,7 +433,10 @@ internal fun rememberThreadRouteActionCards(
                 evaluateMigrateAgentAccess = evaluateMigrateAgentAccess,
                 evaluateInviteExternalAccess = evaluateInviteExternalAccess,
                 evaluateCardAccess = evaluateCardAccess,
-                mcpPersonalAccountsEnabled = mcpPersonalAccountsEnabled,
+                mcpAccountModelEnabled = mcpAccountModelEnabled,
+                onOpenMcpAppAccounts = { appId ->
+                    pager.openSettingsMarketplacePage(storeScope = storeScope, installedAppId = appId)
+                },
                 mcpConnectCardHost = mcpConnectCardHost,
                 coroutineScope = coroutineScope,
                 onShowToast = { message -> bridge.toast(message) },
