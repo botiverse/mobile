@@ -59,6 +59,11 @@ import build.raft.app.markdown.raftTaskStatusOutline
 import build.raft.app.markdown.raftTaskStatusPixelStyle
 import build.raft.app.data.KeyValueTasksViewPreferenceRepository
 import build.raft.app.data.ScreenLoadState
+import build.raft.app.data.RaftAgentLounge
+import build.raft.app.data.RaftAgentLounges
+import build.raft.app.data.isAgentLoungeSlug
+import build.raft.app.data.loungeSlugAgent
+import build.raft.app.model.avatarWireValueForRenderedAvatar
 import build.raft.app.data.SharedConversationDirectoryState
 import build.raft.app.data.SharedTasksRouteIntent
 import build.raft.app.data.taskStatusChoices
@@ -114,6 +119,7 @@ import build.raft.app.model.TaskSummary
 import build.raft.app.model.showsConversationUnread
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -221,6 +227,7 @@ internal fun SharedTasksScreen(
     /** Active server id + conversation directory for resolving DM peer names and Channels & DMs filter options (slock #17709). */
     serverId: String? = null,
     conversationDirectory: SharedConversationDirectoryState = SharedConversationDirectoryState(),
+    loungesEnabled: Boolean = false,
 ) {
     CompositionLocalProvider(
         LocalSharedTasksOpenTaskId provides openTaskId,
@@ -250,6 +257,7 @@ internal fun SharedTasksScreen(
         selectionHostActive = selectionHostActive,
         onGlobalNewTask = onGlobalNewTask,
         conversationDirectory = conversationDirectory,
+        loungesEnabled = loungesEnabled,
     )
     }
 }
@@ -306,6 +314,7 @@ internal fun SharedTasksPanel(
     selectionHostActive: Boolean = true,
     onGlobalNewTask: (() -> Unit)? = null,
     conversationDirectory: SharedConversationDirectoryState = SharedConversationDirectoryState(),
+    loungesEnabled: Boolean = false,
 ) {
     val resolvedServerId = serverId ?: folds?.serverId
     var lastContent by remember { mutableStateOf<TasksContent?>(null) }
@@ -353,6 +362,7 @@ internal fun SharedTasksPanel(
                 selectionHostActive = selectionHostActive,
                 onGlobalNewTask = onGlobalNewTask,
                 conversationDirectory = conversationDirectory,
+                loungesEnabled = loungesEnabled,
             )
         } else when (val loadState = displayState) {
             ScreenLoadState.Loading -> {
@@ -391,6 +401,7 @@ internal fun SharedTasksPanel(
                     selectionHostActive = selectionHostActive,
                     onGlobalNewTask = onGlobalNewTask,
                     conversationDirectory = conversationDirectory,
+                    loungesEnabled = loungesEnabled,
                 )
             is ScreenLoadState.Empty -> {
                 val showEmptyToolbar = sharedTasksEmptyToolbarVisible(createTasksChannelId) || (onGlobalNewTask != null && !state.standIn)
@@ -425,6 +436,7 @@ internal fun SharedTasksPanel(
                         selectionHostActive = selectionHostActive,
                         onGlobalNewTask = onGlobalNewTask,
                         conversationDirectory = conversationDirectory,
+                        loungesEnabled = loungesEnabled,
                     )
                 } else {
                     if (showHeader) {
@@ -576,6 +588,7 @@ private fun SharedTasksLoadedBody(
     selectionHostActive: Boolean = true,
     onGlobalNewTask: (() -> Unit)? = null,
     conversationDirectory: SharedConversationDirectoryState = SharedConversationDirectoryState(),
+    loungesEnabled: Boolean = false,
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         SharedTasksLoadedBodyContent(
@@ -606,6 +619,7 @@ private fun SharedTasksLoadedBody(
             selectionHostActive = selectionHostActive,
             onGlobalNewTask = onGlobalNewTask,
             conversationDirectory = conversationDirectory,
+            loungesEnabled = loungesEnabled,
         )
     }
 }
@@ -661,6 +675,7 @@ private fun SharedTasksLoadedBodyContent(
     selectionHostActive: Boolean,
     onGlobalNewTask: (() -> Unit)?,
     conversationDirectory: SharedConversationDirectoryState,
+    loungesEnabled: Boolean,
 ) {
     val narrowContainer = availableWidth < SharedTasksCompactNarrowBreakpoint
     val surfaceInset = sharedTasksSurfaceInset(availableWidth)
@@ -855,11 +870,17 @@ private fun SharedTasksLoadedBodyContent(
         remember(dmPeerNamesByChannelId) {
             { channelId -> channelId?.let { dmPeerNamesByChannelId[it] } }
         }
-    // The channel filter's choices on the page (web `ChannelFilterChip`, slock #17709 / #17823):
+    // The channel filter's choices on the page (web `ChannelFilterChip`, slock #17709 / #17823 / #18141):
     // channels first (`#name`) under "Channels", then the viewer's own DMs (`@peer`) under
-    // "Direct messages", plus any additional channel/DM ids carried on loaded tasks.
+    // "Direct messages", then Lounges (from loaded tasks / active selection) under "Lounges".
     val channelsGroupLabel = stringResource(Res.string.tasks_filter_channel_group_channels)
     val dmsGroupLabel = stringResource(Res.string.tasks_filter_channel_group_dms)
+    val loungesGroupLabel = stringResource(Res.string.tasks_filter_channel_group_lounges)
+    val knownLoungesByServer by RaftAgentLounges.lounges.collectAsState()
+    val knownLounges =
+        remember(knownLoungesByServer, serverId) {
+            serverId?.let { knownLoungesByServer[it]?.values?.toList() }.orEmpty()
+        }
     val queryChannelOptions =
         remember(
             conversationDirectory,
@@ -868,8 +889,12 @@ private fun SharedTasksLoadedBodyContent(
             dmPeerNamesByChannelId,
             content.tasks,
             queryState?.tasks,
+            queryState?.query?.channelIds,
             channelsGroupLabel,
             dmsGroupLabel,
+            loungesGroupLabel,
+            loungesEnabled,
+            knownLounges,
         ) {
             tasksQueryChannelFilterOptions(
                 directory = conversationDirectory,
@@ -879,6 +904,10 @@ private fun SharedTasksLoadedBodyContent(
                 tasks = content.tasks.asSequence() + queryState?.tasks?.values.orEmpty().asSequence(),
                 channelsGroupLabel = channelsGroupLabel,
                 dmsGroupLabel = dmsGroupLabel,
+                selectedChannelIds = queryState?.query?.channelIds.orEmpty(),
+                loungesEnabled = loungesEnabled,
+                knownLounges = knownLounges,
+                loungesGroupLabel = loungesGroupLabel,
             )
         }
 
@@ -1008,13 +1037,32 @@ private fun SharedTasksLoadedBodyContent(
             )
         }
     val channelFilterOptions =
-        remember(visibleContent.channelOptions, content.tasks, dmPeerNamesByChannelId, conversationDirectory, serverId, channelsGroupLabel, dmsGroupLabel) {
+        remember(
+            visibleContent.channelOptions,
+            content.tasks,
+            dmPeerNamesByChannelId,
+            conversationDirectory,
+            serverId,
+            identityOptions,
+            channelsGroupLabel,
+            dmsGroupLabel,
+            loungesGroupLabel,
+            loungesEnabled,
+            knownLounges,
+        ) {
             val dmTaskByChannelName =
                 content.tasks
                     .filter { parseConversationKindOrNull(it.channelType) == ConversationKind.DirectMessage && !it.channelName.isNullOrBlank() }
                     .associateBy { it.channelName!! }
+            val taskByChannelName =
+                content.tasks
+                    .filter { !it.channelName.isNullOrBlank() }
+                    .associateBy { it.channelName!! }
+            val knownLoungeByChannelId = knownLounges.associateBy { it.channelId.value }
+            val membersById = identityOptions.associateBy { it.id.value }
             val channels = mutableListOf<RaftFilterOption>()
             val dms = mutableListOf<RaftFilterOption>()
+            val rawLounges = mutableListOf<Triple<String, String?, String>>()
             visibleContent.channelOptions.forEach { name ->
                 val dmTask = dmTaskByChannelName[name]
                 if (dmTask != null) {
@@ -1036,10 +1084,50 @@ private fun SharedTasksLoadedBodyContent(
                             group = dmsGroupLabel,
                         )
                 } else {
-                    channels += RaftFilterOption(id = name, label = name, icon = RaftLucideIconName.Hash, group = channelsGroupLabel)
+                    val sampleTask = taskByChannelName[name]
+                    val channelId = sampleTask?.channelId?.value
+                    val projection =
+                        channelId?.let { conversationDirectory.resolve(it) }?.takeIf { serverId == null || it.serverId == serverId }
+                    val heldLounge = channelId?.let { knownLoungeByChannelId[it] }
+                    val slugMatch = loungeSlugAgent(name, identityOptions)
+                    val loungeAgentId =
+                        heldLounge?.agentId?.takeIf { it.isNotBlank() }
+                            ?: projection?.loungeAgentId?.takeIf { it.isNotBlank() }
+                            ?: slugMatch?.agentId
+                    if (heldLounge != null || !projection?.loungeAgentId.isNullOrBlank() || slugMatch != null) {
+                        if (loungesEnabled) {
+                            val displayName =
+                                loungeAgentId?.let { membersById[it]?.displayName?.trim()?.takeIf(String::isNotEmpty) }
+                                    ?: heldLounge?.displayAgentName
+                                    ?: slugMatch?.slugName
+                            rawLounges += Triple(name, loungeAgentId, agentLoungeTitleNow(displayName))
+                        }
+                    } else {
+                        channels += RaftFilterOption(id = name, label = name, icon = RaftLucideIconName.Hash, group = channelsGroupLabel)
+                    }
                 }
             }
-            channels + dms
+            val loungeLabelCounts = rawLounges.groupingBy { it.third }.eachCount()
+            val lounges =
+                rawLounges
+                    .map { (optionId, agentId, baseLabel) ->
+                        val shortId = taskByChannelName[optionId]?.channelId?.value?.take(4) ?: optionId.take(4)
+                        val label =
+                            if ((loungeLabelCounts[baseLabel] ?: 0) > 1) {
+                                tasksFilterLoungeTwinNow(baseLabel, shortId)
+                            } else {
+                                baseLabel
+                            }
+                        RaftFilterOption(
+                            id = optionId,
+                            label = label,
+                            group = loungesGroupLabel,
+                            isLounge = true,
+                            loungeAgentId = agentId,
+                        )
+                    }
+                    .sortedWith(compareBy<RaftFilterOption> { it.label.lowercase() }.thenBy { it.id })
+            channels + dms + lounges
         }
     val activeChannelFilterOptions = if (query != null) queryChannelOptions else channelFilterOptions
     val channelComboboxOptions =
@@ -1049,6 +1137,10 @@ private fun SharedTasksLoadedBodyContent(
     val channelIconsById =
         remember(activeChannelFilterOptions) {
             activeChannelFilterOptions.mapNotNull { option -> option.icon?.let { option.id to it } }.toMap()
+        }
+    val channelLoungeAgentIdsById =
+        remember(activeChannelFilterOptions) {
+            activeChannelFilterOptions.filter { it.isLounge }.associate { it.id to it.loungeAgentId }
         }
     val createdByMeLabel = stringResource(Res.string.tasks_filter_created_by_me)
     val assignedToMeLabel = stringResource(Res.string.tasks_filter_assigned_to_me)
@@ -1235,6 +1327,7 @@ private fun SharedTasksLoadedBodyContent(
                         onNewTask = onGlobalNewTask?.takeIf { !state.standIn },
                         channelOptions = channelComboboxOptions,
                         channelIcons = channelIconsById,
+                        channelLoungeAgentIds = channelLoungeAgentIdsById,
                         creatorOptions = creatorComboboxOptions,
                         assigneeOptions = assigneeComboboxOptions,
                         membersByIdentityId = membersByIdentityId,
@@ -1299,6 +1392,7 @@ private fun SharedTasksLoadedBodyContent(
                     },
                     channelOptions = channelComboboxOptions,
                     channelIcons = channelIconsById,
+                    channelLoungeAgentIds = channelLoungeAgentIdsById,
                     creatorOptions = creatorComboboxOptions,
                     assigneeOptions = assigneeComboboxOptions,
                     membersByIdentityId = membersByIdentityId,
@@ -1838,6 +1932,7 @@ private fun SharedTasksToolbar(
     onCreateClick: () -> Unit,
     channelOptions: List<RaftComboboxOption<String>> = emptyList(),
     channelIcons: Map<String, RaftLucideIconName> = emptyMap(),
+    channelLoungeAgentIds: Map<String, String?> = emptyMap(),
     creatorOptions: List<RaftComboboxOption<String>> = emptyList(),
     assigneeOptions: List<RaftComboboxOption<String>> = emptyList(),
     membersByIdentityId: Map<String, MemberProfile> = emptyMap(),
@@ -1853,8 +1948,22 @@ private fun SharedTasksToolbar(
     val boardLabel = stringResource(Res.string.tasks_view_board)
     val listLabel = stringResource(Res.string.tasks_view_list)
     val channelLeading: (@Composable (RaftComboboxOption<String>) -> Unit)? =
-        if (channelIcons.isNotEmpty()) {
-            { option -> channelIcons[option.value]?.let { RaftSlotIcon(it, size = 16.dp) } }
+        if (channelIcons.isNotEmpty() || channelLoungeAgentIds.isNotEmpty()) {
+            { option ->
+                if (option.value in channelLoungeAgentIds) {
+                    val agentId = channelLoungeAgentIds[option.value]
+                    val member = agentId?.let { membersByIdentityId["agent:$it"] }
+                    RaftLoungeAvatar(
+                        agentId = agentId,
+                        avatarWireValue = member?.avatarWireValueForRenderedAvatar(),
+                        label = member?.displayName ?: option.label,
+                        cacheServerId = serverId,
+                        avatarSize = 18.dp,
+                    )
+                } else {
+                    channelIcons[option.value]?.let { RaftSlotIcon(it, size = 16.dp) }
+                }
+            }
         } else {
             null
         }
@@ -3037,10 +3146,13 @@ internal fun tasksDmPeerNamesByChannelId(
 }
 
 /**
- * Builds the Tasks page "Channels & DMs" filter options (web `ChannelFilterChip`, `slock#17709`):
- * regular/private/joint channels sorted alphabetically first (`#`), then the viewer's own DMs
- * sorted alphabetically by peer (`@peer`), plus any additional channel/DM ids carried by loaded
- * [tasks] not yet in [directory].
+ * Builds the Tasks page "Channels & DMs" filter options (web `ChannelFilterChip`, `slock#17709` /
+ * `slock#18141`):
+ * - regular/private/joint channels sorted alphabetically first (`#`),
+ * - the viewer's own DMs sorted alphabetically by peer (`@peer`),
+ * - Agent Lounges carried by loaded [tasks] or active [selectedChannelIds] (when [loungesEnabled]),
+ *   named from their agent or reserved `_lounge-...` slug (never raw slug), disambiguating
+ *   duplicate labels with the first 4 chars of their channel id.
  */
 internal fun tasksQueryChannelFilterOptions(
     directory: SharedConversationDirectoryState,
@@ -3050,18 +3162,42 @@ internal fun tasksQueryChannelFilterOptions(
     tasks: Sequence<TaskSummary>,
     channelsGroupLabel: String? = null,
     dmsGroupLabel: String? = null,
+    selectedChannelIds: Set<String> = emptySet(),
+    loungesEnabled: Boolean = false,
+    knownLounges: Collection<RaftAgentLounge> = emptyList(),
+    loungesGroupLabel: String? = null,
+    formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
+    formatLoungeTwin: (String, String) -> String = ::tasksFilterLoungeTwinNow,
 ): List<RaftFilterOption> {
     val membersById = members.associateBy { it.id }
+    val membersByIdValue = members.associateBy { it.id.value }
     val seenIds = linkedSetOf<String>()
     val channels = mutableListOf<RaftFilterOption>()
     val dms = mutableListOf<RaftFilterOption>()
+    val knownLoungeByChannelId = linkedMapOf<String, RaftAgentLounge>()
+    knownLounges.forEach { lounge ->
+        val id = lounge.channelId.value.trim()
+        if (id.isNotEmpty()) knownLoungeByChannelId[id] = lounge
+    }
+    val directoryLoungeAgentByChannelId = linkedMapOf<String, String>()
 
     directory.projectionsByCanonicalId.values.forEach { projection ->
         if (serverId != null && projection.serverId != serverId) return@forEach
         when (projection.conversationKind) {
             ConversationKind.Channel,
             ConversationKind.Joint -> {
-                if (!projection.loungeAgentId.isNullOrBlank() || projection.archived) return@forEach
+                val loungeAgentId = projection.loungeAgentId?.trim()?.takeIf { it.isNotEmpty() }
+                if (loungeAgentId != null) {
+                    directoryLoungeAgentByChannelId[projection.canonicalChannelId] = loungeAgentId
+                    return@forEach
+                }
+                if (
+                    knownLoungeByChannelId.containsKey(projection.canonicalChannelId) ||
+                    isAgentLoungeSlug(projection.title)
+                ) {
+                    return@forEach
+                }
+                if (projection.archived) return@forEach
                 val cleanName =
                     projection.title.trim().removePrefix("#").ifBlank { projection.canonicalChannelId }
                 if (seenIds.add(projection.canonicalChannelId)) {
@@ -3091,13 +3227,28 @@ internal fun tasksQueryChannelFilterOptions(
         }
     }
 
+    val loungeChannelNames = linkedMapOf<String, String>()
     tasks.forEach { task ->
         val id = task.channelId?.value?.takeIf { it.isNotBlank() } ?: return@forEach
+        val rawChannelName = task.channelName?.trim().orEmpty()
+        val isKnownLounge =
+            knownLoungeByChannelId.containsKey(id) ||
+                directoryLoungeAgentByChannelId.containsKey(id) ||
+                isAgentLoungeSlug(rawChannelName)
+        if (isKnownLounge) {
+            if (loungesEnabled && !seenIds.contains(id)) {
+                val existing = loungeChannelNames[id]
+                if (existing == null || (existing.isBlank() && rawChannelName.isNotBlank())) {
+                    loungeChannelNames[id] = rawChannelName
+                }
+            }
+            return@forEach
+        }
         if (!seenIds.add(id)) return@forEach
         if (parseConversationKindOrNull(task.channelType) == ConversationKind.DirectMessage) {
             val peer =
                 dmPeerNamesByChannelId[ChannelId(id)]
-                    ?: task.channelName?.trim()?.removePrefix("@")?.removePrefix("#")?.takeIf { it.isNotBlank() }
+                    ?: rawChannelName.removePrefix("@").removePrefix("#").takeIf { it.isNotBlank() }
                     ?: id
             dms += RaftFilterOption(
                 id = id,
@@ -3106,7 +3257,7 @@ internal fun tasksQueryChannelFilterOptions(
                 group = dmsGroupLabel,
             )
         } else {
-            val cleanName = task.channelName?.trim()?.removePrefix("#")?.takeIf { it.isNotBlank() } ?: id
+            val cleanName = rawChannelName.removePrefix("#").takeIf { it.isNotBlank() } ?: id
             channels += RaftFilterOption(
                 id = id,
                 label = cleanName,
@@ -3116,7 +3267,58 @@ internal fun tasksQueryChannelFilterOptions(
         }
     }
 
+    if (loungesEnabled) {
+        selectedChannelIds.forEach { selectedId ->
+            val id = selectedId.trim()
+            if (id.isEmpty() || seenIds.contains(id) || loungeChannelNames.containsKey(id)) return@forEach
+            val held = knownLoungeByChannelId[id]
+            val dirAgentId = directoryLoungeAgentByChannelId[id]
+            if (held != null || dirAgentId != null) {
+                loungeChannelNames[id] = held?.channelName.orEmpty()
+            }
+        }
+    }
+
+    val lounges =
+        if (!loungesEnabled || loungeChannelNames.isEmpty()) {
+            emptyList()
+        } else {
+            val rawLounges =
+                loungeChannelNames.entries.map { (id, rawName) ->
+                    val held = knownLoungeByChannelId[id]
+                    val slugSource = rawName.ifBlank { held?.channelName.orEmpty() }
+                    val slugMatch = loungeSlugAgent(slugSource, members)
+                    val agentId =
+                        held?.agentId?.takeIf { it.isNotBlank() }
+                            ?: directoryLoungeAgentByChannelId[id]
+                            ?: slugMatch?.agentId
+                    val displayName =
+                        agentId?.let { membersByIdValue[it]?.displayName?.trim()?.takeIf(String::isNotEmpty) }
+                            ?: held?.displayAgentName
+                            ?: slugMatch?.slugName
+                    Triple(id, agentId, formatLoungeTitle(displayName))
+                }
+            val labelCounts = rawLounges.groupingBy { it.third }.eachCount()
+            rawLounges
+                .map { (id, agentId, baseLabel) ->
+                    val label =
+                        if ((labelCounts[baseLabel] ?: 0) > 1) {
+                            formatLoungeTwin(baseLabel, id.take(4))
+                        } else {
+                            baseLabel
+                        }
+                    RaftFilterOption(
+                        id = id,
+                        label = label,
+                        group = loungesGroupLabel,
+                        isLounge = true,
+                        loungeAgentId = agentId,
+                    )
+                }
+                .sortedWith(compareBy<RaftFilterOption> { it.label.lowercase() }.thenBy { it.id })
+        }
+
     channels.sortWith(compareBy<RaftFilterOption> { it.label.lowercase() }.thenBy { it.id })
     dms.sortWith(compareBy<RaftFilterOption> { it.label.removePrefix("@").lowercase() }.thenBy { it.id })
-    return channels + dms
+    return channels + dms + lounges
 }

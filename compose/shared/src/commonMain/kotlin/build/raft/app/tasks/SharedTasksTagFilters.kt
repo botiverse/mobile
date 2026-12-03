@@ -68,28 +68,38 @@ internal fun tasksChannelComboboxOptions(
     dmDisplayNamesByChannelId: Map<String, String> = emptyMap(),
 ): List<RaftComboboxOption<String>> =
     options.map { option ->
-        if (option.icon == RaftLucideIconName.Hash) {
-            val cleanName = option.label.removePrefix("#")
-            val prefixed = "#$cleanName"
-            RaftComboboxOption(
-                value = option.id,
-                label = cleanName,
-                group = option.group,
-                keywords = listOf(prefixed),
-                triggerLabel = prefixed,
-            )
-        } else {
-            val cleanPeer = option.label.removePrefix("@")
-            val displayName =
-                dmDisplayNamesByChannelId[option.id]
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() && !it.equals(cleanPeer, ignoreCase = true) }
-            RaftComboboxOption(
-                value = option.id,
-                label = option.label,
-                group = option.group,
-                keywords = listOfNotNull(cleanPeer.takeIf { it.isNotBlank() }, displayName).distinct(),
-            )
+        when {
+            option.isLounge ->
+                RaftComboboxOption(
+                    value = option.id,
+                    label = option.label,
+                    group = option.group,
+                    triggerLabel = option.label,
+                )
+            option.icon == RaftLucideIconName.Hash -> {
+                val cleanName = option.label.removePrefix("#")
+                val prefixed = "#$cleanName"
+                RaftComboboxOption(
+                    value = option.id,
+                    label = cleanName,
+                    group = option.group,
+                    keywords = listOf(prefixed),
+                    triggerLabel = prefixed,
+                )
+            }
+            else -> {
+                val cleanPeer = option.label.removePrefix("@")
+                val displayName =
+                    dmDisplayNamesByChannelId[option.id]
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() && !it.equals(cleanPeer, ignoreCase = true) }
+                RaftComboboxOption(
+                    value = option.id,
+                    label = option.label,
+                    group = option.group,
+                    keywords = listOfNotNull(cleanPeer.takeIf { it.isNotBlank() }, displayName).distinct(),
+                )
+            }
         }
     }
 

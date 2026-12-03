@@ -4,6 +4,8 @@ import build.raft.app.RaftCoreInternalApi
 
 import build.raft.app.model.ChannelActivityNotificationPreference
 import build.raft.app.model.ChannelId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
 import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
 import build.raft.app.model.ThreadId
@@ -80,6 +82,85 @@ fun agentOffersLounge(deleted: Boolean, personalAssistant: Boolean, remoteProfil
  * Lounge's channel name: that is a reserved slug fixed at creation, which does not follow a rename.
  */
 fun loungeAgentDisplayName(agentName: String?): String? = agentName?.trim()?.takeIf { it.isNotEmpty() }
+
+/** Reserved channel name prefix for Agent Lounges (web `AGENT_LOUNGE_SLUG_PREFIX`, slock #16272). */
+const val AGENT_LOUNGE_SLUG_PREFIX: String = "_lounge-"
+const val AGENT_LOUNGE_SLUG_MAX_LENGTH: Int = 32
+
+/**
+ * Builds the reserved channel slug `_lounge-<agent>-<id>` (web `agentLoungeSlug`,
+ * `packages/shared/src/agentLoungeSlug.ts`). Uses `Char.isLetterOrDigit()` for KMP/Native parity
+ * with JS `[^\p{L}\p{N}_-]+`.
+ */
+fun agentLoungeSlug(agentName: String, agentId: String, idChars: Int = 4): String {
+    val cleanId = agentId.replace("-", "").take(idChars.coerceAtLeast(0)).lowercase()
+    val room = (AGENT_LOUNGE_SLUG_MAX_LENGTH - AGENT_LOUNGE_SLUG_PREFIX.length - 1 - cleanId.length).coerceAtLeast(1)
+    val lowered = agentName.lowercase()
+    val sanitized =
+        buildString(lowered.length) {
+            var inRun = false
+            for (ch in lowered) {
+                if (ch.isLetterOrDigit() || ch == '_' || ch == '-') {
+                    append(ch)
+                    inRun = false
+                } else if (!inRun) {
+                    append('-')
+                    inRun = true
+                }
+            }
+        }
+    val base =
+        sanitized
+            .take(room)
+            .trim { it == '-' || it == '_' }
+            .ifEmpty { "agent" }
+    return "$AGENT_LOUNGE_SLUG_PREFIX$base-$cleanId"
+}
+
+/** Whether [name] is a reserved Lounge channel slug (`_lounge-...`, web `isAgentLoungeSlug`). */
+fun isAgentLoungeSlug(name: String?): Boolean =
+    name?.trim()?.lowercase()?.startsWith(AGENT_LOUNGE_SLUG_PREFIX) == true
+
+/** Parsed agent identity and fallback name recovered from a reserved `_lounge-...` slug. */
+data class LoungeSlugAgentMatch(
+    val agentId: String?,
+    val slugName: String?,
+)
+
+/**
+ * Resolves a reserved `_lounge-<name>-<id>` channel slug back to its agent (web `loungeSlugAgent`,
+ * `loungeTargets.ts`, slock #18141). Returns null when [slug] is not a Lounge slug.
+ */
+fun loungeSlugAgent(slug: String?, agents: List<MemberProfile>): LoungeSlugAgentMatch? {
+    val cleanSlug = slug?.trim()?.lowercase() ?: return null
+    if (!cleanSlug.startsWith(AGENT_LOUNGE_SLUG_PREFIX)) return null
+    val rest = cleanSlug.removePrefix(AGENT_LOUNGE_SLUG_PREFIX)
+    val dash = rest.lastIndexOf('-')
+    val idPart = if (dash >= 0) rest.substring(dash + 1) else ""
+    val slugName = if (dash > 0) rest.substring(0, dash).takeIf { it.isNotBlank() } else null
+    val agentProfiles = agents.filter { it.kind == MemberKind.Agent }
+    val idLen = idPart.length.coerceAtLeast(1)
+    val exact =
+        agentProfiles.filter { agent ->
+            val candidateName = agent.handle.trim().removePrefix("@").ifBlank { agent.displayName.trim() }
+            agentLoungeSlug(candidateName, agent.id.value, idLen) == cleanSlug ||
+                (agent.displayName.trim().isNotEmpty() &&
+                    agentLoungeSlug(agent.displayName.trim(), agent.id.value, idLen) == cleanSlug)
+        }
+    val byId =
+        if (idPart.isNotEmpty()) {
+            agentProfiles.filter { agent -> agent.id.value.replace("-", "").lowercase().startsWith(idPart) }
+        } else {
+            emptyList()
+        }
+    val matched =
+        when {
+            exact.size == 1 -> exact.first()
+            byId.size == 1 -> byId.first()
+            else -> null
+        }
+    return LoungeSlugAgentMatch(agentId = matched?.id?.value, slugName = slugName)
+}
 
 /** A Lounge the client knows: opened (POST /agents/:id/lounge), loaded by id, or carried on its agent's DM row. */
 data class RaftAgentLounge(

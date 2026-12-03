@@ -883,6 +883,10 @@ internal fun agentLoungeTitleNow(agentName: String?): String {
     return if (name != null) Res.string.agent_lounge_title.format(name).resolve() else Res.string.agent_lounge_label.desc().resolve()
 }
 
+/** Disambiguates duplicate Lounge labels in the Tasks channel filter (web `task.filter.channels.loungeTwin`, slock #18141). */
+internal fun tasksFilterLoungeTwinNow(title: String, idPrefix: String): String =
+    Res.string.tasks_filter_channel_lounge_twin.format(title, idPrefix).resolve()
+
 /** The server has Lounges on and this person is not a Guest; recomposes when the flag resolves. */
 @Composable
 internal fun rememberAgentLoungeEnabled(

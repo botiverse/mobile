@@ -4,7 +4,9 @@ import build.raft.app.resources.*
 import build.raft.app.isSafeOAuthReturnUrl
 import build.raft.app.MemberDetailIdentity
 import build.raft.app.model.MemberId
+import build.raft.app.agentLoungeTitleNow
 import build.raft.app.model.MemberKind
+import build.raft.app.model.avatarWireValueForRenderedAvatar
 import build.raft.app.model.ServerId
 import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.settings.settingsBillingOffersUpgrade
@@ -1285,9 +1287,20 @@ internal fun threadActionCardFormCandidates(
     serverMembers: List<MemberProfile>,
     channelMembers: List<MemberProfile>,
     channels: List<HomeChannelRow>,
+    loungesEnabled: Boolean = false,
+    knownLounges: Collection<build.raft.app.data.RaftAgentLounge> = emptyList(),
+    serverId: String? = null,
+    formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
 ): ActionCardFormCandidates {
     val rows =
-        channels.filter { it.kind == ConversationKind.Channel || it.kind == ConversationKind.Joint }.map { row ->
+        channels
+            .filter {
+                (it.kind == ConversationKind.Channel || it.kind == ConversationKind.Joint) &&
+                    !it.archived &&
+                    it.loungeAgentId.isNullOrBlank() &&
+                    !build.raft.app.data.isAgentLoungeSlug(it.name)
+            }
+            .map { row ->
             row.joined to
                 RaftForwardTargetPickerItem(
                     stableKey = row.channelId.value,
@@ -1302,11 +1315,41 @@ internal fun threadActionCardFormCandidates(
                     payload = row.channelId.value,
                 )
         }
+    val loungeRows =
+        if (!loungesEnabled || knownLounges.isEmpty()) {
+            emptyList()
+        } else {
+            val membersById = serverMembers.associateBy { it.id.value }
+            knownLounges
+                .asSequence()
+                .filter { !it.archived && it.channelId.value.isNotBlank() && it.agentId.isNotBlank() }
+                .distinctBy { it.channelId.value }
+                .map { lounge ->
+                    val member = membersById[lounge.agentId]
+                    val agentName =
+                        member?.displayName?.trim()?.takeIf { it.isNotEmpty() } ?: lounge.displayAgentName
+                    val title = formatLoungeTitle(agentName)
+                    lounge.postable to
+                        RaftForwardTargetPickerItem(
+                            stableKey = lounge.channelId.value,
+                            title = title,
+                            subtitle = "",
+                            visualKind = RaftForwardTargetVisualKind.AgentLounge,
+                            avatarWireValue = member?.avatarWireValueForRenderedAvatar(),
+                            cacheMemberKind = MemberKind.Agent,
+                            cacheMemberId = lounge.agentId,
+                            cacheServerId = serverId,
+                            payload = lounge.channelId.value,
+                        )
+                }
+                .sortedWith(compareBy<Pair<Boolean, RaftForwardTargetPickerItem<String>>> { it.second.title.lowercase() }.thenBy { it.second.stableKey })
+                .toList()
+        }
     return ActionCardFormCandidates(
         serverMembers = serverMembers,
         channelMembers = channelMembers,
-        joinedChannels = rows.filter { it.first }.map { it.second },
-        visibleChannels = rows.map { it.second },
+        joinedChannels = rows.filter { it.first }.map { it.second } + loungeRows.filter { it.first }.map { it.second },
+        visibleChannels = rows.map { it.second } + loungeRows.map { it.second },
     )
 }
 

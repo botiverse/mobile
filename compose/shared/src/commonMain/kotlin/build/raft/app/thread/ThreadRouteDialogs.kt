@@ -357,11 +357,28 @@ internal fun ThreadRouteDialogs(
     }
     actionCardSpecState.form?.let { formState ->
         // Pickers choose from what this device already holds (spec §3.4): the server's and
-        // this channel's members, and the Home sidebar's channels.
-        val homeChannels =
-            (sharedHomeState.content as? SharedHomeContentState.Content)?.baseSnapshot?.channels.orEmpty()
+        // this channel's members, the Home sidebar's channels, and held Lounges (slock #18141).
+        val formSharedStores = remember(bridge) { RaftSharedStoreRegistry.get(bridge) }
+        val homeContent = sharedHomeState.content as? SharedHomeContentState.Content
+        val homeSnapshot = homeContent?.baseSnapshot
+        val homeChannels = homeSnapshot?.channels.orEmpty()
+        val formServerId = threadMembersServerId?.value ?: currentServerId
+        val formServerRole =
+            homeContent?.session?.servers?.firstOrNull { it.id == formServerId }?.role
+                ?: homeSnapshot?.server?.takeIf { formServerId == null || it.id.value == formServerId }?.role
+        val formLoungesEnabled =
+            build.raft.app.rememberAgentLoungeEnabled(
+                flags = formSharedStores.serverFeatureFlags,
+                serverId = formServerId,
+                serverRole = formServerRole,
+            )
+        val knownLoungesByServer by build.raft.app.data.RaftAgentLounges.lounges.collectAsState()
+        val formKnownLounges =
+            remember(knownLoungesByServer, formServerId) {
+                formServerId?.let { knownLoungesByServer[it]?.values?.toList() }.orEmpty()
+            }
         val candidates =
-            remember(formState.messageId, threadServerMembersEntry, homeChannels) {
+            remember(formState.messageId, threadServerMembersEntry, homeChannels, formLoungesEnabled, formKnownLounges, formServerId) {
                 threadActionCardFormCandidates(
                     serverMembers =
                         threadMembersServerId?.let { serverMembersStore?.currentServerMembers(it) }.orEmpty(),
@@ -370,6 +387,9 @@ internal fun ThreadRouteDialogs(
                             threadMembersChannelId?.let { channelId -> serverMembersStore?.currentChannelMembers(serverId, channelId) }
                         }.orEmpty(),
                     channels = homeChannels,
+                    loungesEnabled = formLoungesEnabled,
+                    knownLounges = formKnownLounges,
+                    serverId = formServerId,
                 )
             }
         val isQuestion = formState.card.type.equals(QuestionAskActionCardType, ignoreCase = true)

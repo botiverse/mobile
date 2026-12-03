@@ -53,6 +53,7 @@ import build.raft.app.toRaftAdaptiveDetailIdentity
 import build.raft.app.shell.toRaftAdaptiveDetailOpenRequestOrNull
 import build.raft.app.shell.toRaftAdaptiveDetailPreparedOrNull
 import build.raft.app.shell.toRaftAdaptiveNativeCommitResultOrNull
+import build.raft.app.rememberAgentLoungeEnabled
 import build.raft.app.toSharedThreadComposerDraftProjection
 import build.raft.app.toThreadLaunchConversationIdentity
 import build.raft.app.traceId
@@ -7221,9 +7222,20 @@ private fun RaftAppShellReadyContent(
                             onDispose { tasksQueryStore?.setVisible(false) }
                         }
                         val tasksQueryState = tasksQueryStore?.let { store -> store.state.collectAsState().value }
+                        val tasksLoungesEnabled =
+                            rememberAgentLoungeEnabled(
+                                flags = sharedStores.serverFeatureFlags,
+                                serverId = readyServerId,
+                                serverRole = appPermissionUpdatesRole,
+                            )
                         val taskCreateMessageFlow = remember(readyServerId) { TaskCreateMessageFlow() }
                         val writableTaskCreateChannels =
-                            rememberWritableTaskCreateChannels(homeConversationDirectory, readyServerId)
+                            rememberWritableTaskCreateChannels(
+                                directory = homeConversationDirectory,
+                                serverId = readyServerId,
+                                loungesEnabled = tasksLoungesEnabled,
+                                members = tasksServerMembersEntry.members,
+                            )
                         val openTasksTabTask: (TaskSummary) -> Unit = { task ->
                             prewarmAdmissionGate.invalidate("tasks_open_task")
                             val serverId = readyServerId?.takeIf { it.isNotBlank() }
@@ -7337,6 +7349,7 @@ private fun RaftAppShellReadyContent(
                             onOpenTask = openTasksTabTask,
                             serverId = readyServerId,
                             conversationDirectory = appShellConversationDirectory,
+                            loungesEnabled = tasksLoungesEnabled,
                         )
                         TaskCreateMessageDialogHost(
                             flow = taskCreateMessageFlow,

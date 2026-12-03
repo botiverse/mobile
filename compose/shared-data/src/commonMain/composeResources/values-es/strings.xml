@@ -2530,6 +2530,8 @@
     <string name="tasks_filter_channel">Canales y mensajes directos</string>
     <string name="tasks_filter_channel_group_channels">Canales</string>
     <string name="tasks_filter_channel_group_dms">Mensajes directos</string>
+    <string name="tasks_filter_channel_group_lounges">Salones</string>
+    <string name="tasks_filter_channel_lounge_twin">%1$s (%2$s)</string>
     <string name="tasks_filter_assignee">Filtrar por responsable</string>
     <string name="tasks_search_channels">Buscar canales</string>
     <string name="tasks_search_creators">Buscar creadores</string>

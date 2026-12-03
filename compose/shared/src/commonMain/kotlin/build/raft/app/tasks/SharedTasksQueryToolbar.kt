@@ -24,6 +24,7 @@ import build.raft.app.data.TasksViewMode
 import build.raft.app.localizedLabel
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.TaskStatus
+import build.raft.app.model.avatarWireValueForRenderedAvatar
 import build.raft.app.resources.*
 import build.raft.app.thread.icon
 import build.raft.app.thread.key
@@ -84,6 +85,7 @@ internal fun SharedTasksQueryToolbar(
     onNewTask: (() -> Unit)? = null,
     channelOptions: List<RaftComboboxOption<String>> = emptyList(),
     channelIcons: Map<String, RaftLucideIconName> = emptyMap(),
+    channelLoungeAgentIds: Map<String, String?> = emptyMap(),
     creatorOptions: List<RaftComboboxOption<String>> = emptyList(),
     assigneeOptions: List<RaftComboboxOption<String>> = emptyList(),
     membersByIdentityId: Map<String, MemberProfile> = emptyMap(),
@@ -126,8 +128,22 @@ internal fun SharedTasksQueryToolbar(
             )
         }
     val channelLeading: (@Composable (RaftComboboxOption<String>) -> Unit)? =
-        if (channelIcons.isNotEmpty()) {
-            { option -> channelIcons[option.value]?.let { RaftSlotIcon(it, size = 16.dp) } }
+        if (channelIcons.isNotEmpty() || channelLoungeAgentIds.isNotEmpty()) {
+            { option ->
+                if (option.value in channelLoungeAgentIds) {
+                    val agentId = channelLoungeAgentIds[option.value]
+                    val member = agentId?.let { membersByIdentityId["agent:$it"] }
+                    RaftLoungeAvatar(
+                        agentId = agentId,
+                        avatarWireValue = member?.avatarWireValueForRenderedAvatar(),
+                        label = member?.displayName ?: option.label,
+                        cacheServerId = serverId,
+                        avatarSize = 18.dp,
+                    )
+                } else {
+                    channelIcons[option.value]?.let { RaftSlotIcon(it, size = 16.dp) }
+                }
+            }
         } else {
             null
         }

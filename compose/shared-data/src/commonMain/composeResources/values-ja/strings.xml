@@ -2533,6 +2533,8 @@
     <string name="tasks_filter_channel">チャンネルと DM</string>
     <string name="tasks_filter_channel_group_channels">チャンネル</string>
     <string name="tasks_filter_channel_group_dms">ダイレクトメッセージ</string>
+    <string name="tasks_filter_channel_group_lounges">ラウンジ</string>
+    <string name="tasks_filter_channel_lounge_twin">%1$s（%2$s）</string>
     <string name="tasks_filter_assignee">担当者で絞り込み</string>
     <string name="tasks_search_channels">チャンネルを検索</string>
     <string name="tasks_search_creators">作成者を検索</string>

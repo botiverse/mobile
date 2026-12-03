@@ -2530,6 +2530,8 @@
     <string name="tasks_filter_channel">頻道和私訊</string>
     <string name="tasks_filter_channel_group_channels">頻道</string>
     <string name="tasks_filter_channel_group_dms">私訊</string>
+    <string name="tasks_filter_channel_group_lounges">會客廳</string>
+    <string name="tasks_filter_channel_lounge_twin">%1$s（%2$s）</string>
     <string name="tasks_filter_assignee">依負責人篩選</string>
     <string name="tasks_search_channels">搜尋頻道</string>
     <string name="tasks_search_creators">搜尋建立者</string>
