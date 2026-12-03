@@ -15,10 +15,13 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import build.raft.app.base.BridgeModule
 import build.raft.app.compat.json.JSONObject
+import build.raft.app.compat.module.IModuleCreator
 import build.raft.app.compat.pager.LocalActivity
 import build.raft.app.compat.pager.PageData
 import build.raft.app.compat.pager.Pager
+import build.raft.app.compat.pager.PagerManager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.HomeNetworkResponse
@@ -41,6 +44,8 @@ import build.raft.app.thread.threadQuoteReplyBareStatusTestTag
 import build.raft.app.thread.threadQuoteReplyCardTestTag
 import build.raft.app.thread.threadQuoteReplyChipTestTag
 import build.raft.app.thread.threadQuoteReplyStatusTestTag
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -71,6 +76,20 @@ class ThreadQuoteReplyCardUiTest {
     @get:Rule
     val activities = RobolectricComposeActivityRule()
 
+    // Fenced code blocks in Markdown look up BridgeModule via PagerManager for the copy button.
+    private val livePager =
+        object : Pager() {}.apply {
+            pagerId = "thread-quote-reply-card-ui-test"
+            pageData = PageData(JSONObject())
+            registerModule(BridgeModule.MODULE_NAME, IModuleCreator { BridgeModule() })
+        }
+
+    @BeforeTest
+    fun registerPager() = PagerManager.register(livePager)
+
+    @AfterTest
+    fun unregisterPager() = PagerManager.unregister(livePager)
+
     private fun reply(
         resolvedQuotes: Map<String, ResolvedInlineQuote>?,
         quoteStatuses: Map<String, QuoteBlockStatus>? = null,
@@ -99,7 +118,6 @@ class ThreadQuoteReplyCardUiTest {
         // Compose string resources read the app context through the shared SQLDelight holder.
         build.raft.app.data.RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
         setContent {
-            val pager = remember { object : Pager() {}.apply { pageData = PageData(JSONObject()) } }
             val host =
                 remember(avatarLookup, onJump) {
                     ThreadQuoteReplyHost(
@@ -108,7 +126,7 @@ class ThreadQuoteReplyCardUiTest {
                     )
                 }
             CompositionLocalProvider(
-                LocalActivity provides RaftPageActivity(pager),
+                LocalActivity provides RaftPageActivity(livePager),
                 LocalThreadQuoteReplyHost provides host,
                 LocalThreadResolvedQuotesStore provides resolvedQuotesStore,
                 LocalThreadViewerServerId provides viewerServerId,
@@ -231,89 +249,93 @@ class ThreadQuoteReplyCardUiTest {
         }
 
     @Test
-    fun quoteStatusesRenderLocalizedLinesSuppressClickAndKeepEditedJumpInLightAndDark() {
-        for (forceDark in listOf(false, true)) {
-            runRobolectricComposeUiTest {
-                val jumps = mutableListOf<String>()
-                val editedQuote =
-                    ResolvedInlineQuote(
-                        messageId = QuotedId2,
-                        shortId = "99bbccdd",
-                        authorName = "Sage",
-                        authorType = "agent",
-                        createdAt = "2026-11-22T08:00:00.000Z",
-                        isPartial = true,
-                    )
-                val body =
-                    listOf(
-                        "> (quoted message deleted)",
-                        "> msg=54a733de",
-                        "",
-                        "> (quoted text was edited)",
-                        "> msg=99bbccdd",
-                        "",
-                        "> (quoted message unavailable)",
-                        "> msg=0badc0de",
-                        "",
-                        "> (quoted message deleted)",
-                        "> msg=7c3a2e5f",
-                        "",
-                        "> a status naming another message",
-                        "> msg=1234abcd",
-                        "",
-                        "> msg=feedface",
-                        "",
-                        "```",
-                        "> msg=c0ffee00",
-                        "```",
-                        "",
-                        "My reply.",
-                    ).joinToString("\n")
-                val statuses =
-                    mapOf(
-                        "0" to QuoteBlockStatus(0, "54a733de", QuoteBlockStatusKind.Deleted),
-                        "1" to QuoteBlockStatus(1, "99bbccdd", QuoteBlockStatusKind.Edited),
-                        "2" to QuoteBlockStatus(2, "0badc0de", QuoteBlockStatusKind.Unavailable),
-                        // Server `hidden` maps to Deleted during decode and renders identically.
-                        "3" to QuoteBlockStatus(3, "7c3a2e5f", QuoteBlockStatusKind.Deleted),
-                        "4" to QuoteBlockStatus(4, "ffff0000", QuoteBlockStatusKind.Deleted),
-                    )
-                showRow(
-                    message = reply(resolvedQuotes = mapOf("1" to editedQuote), quoteStatuses = statuses, body = body),
-                    onJump = { jumps += it },
-                    forceDark = forceDark,
+    fun quoteStatusesRenderLocalizedLinesSuppressClickAndKeepEditedJumpLight() =
+        verifyQuoteStatusesRender(forceDark = false)
+
+    @Test
+    fun quoteStatusesRenderLocalizedLinesSuppressClickAndKeepEditedJumpDark() =
+        verifyQuoteStatusesRender(forceDark = true)
+
+    private fun verifyQuoteStatusesRender(forceDark: Boolean) =
+        runRobolectricComposeUiTest {
+            val jumps = mutableListOf<String>()
+            val editedQuote =
+                ResolvedInlineQuote(
+                    messageId = QuotedId2,
+                    shortId = "99bbccdd",
+                    authorName = "Sage",
+                    authorType = "agent",
+                    createdAt = "2026-11-22T08:00:00.000Z",
+                    isPartial = true,
                 )
+            val body =
+                listOf(
+                    "> (quoted message deleted)",
+                    "> msg=54a733de",
+                    "",
+                    "> (quoted text was edited)",
+                    "> msg=99bbccdd",
+                    "",
+                    "> (quoted message unavailable)",
+                    "> msg=0badc0de",
+                    "",
+                    "> (quoted message deleted)",
+                    "> msg=7c3a2e5f",
+                    "",
+                    "> a status naming another message",
+                    "> msg=1234abcd",
+                    "",
+                    "> msg=feedface",
+                    "",
+                    "```",
+                    "> msg=c0ffee00",
+                    "```",
+                    "",
+                    "My reply.",
+                ).joinToString("\n")
+            val statuses =
+                mapOf(
+                    "0" to QuoteBlockStatus(0, "54a733de", QuoteBlockStatusKind.Deleted),
+                    "1" to QuoteBlockStatus(1, "99bbccdd", QuoteBlockStatusKind.Edited),
+                    "2" to QuoteBlockStatus(2, "0badc0de", QuoteBlockStatusKind.Unavailable),
+                    // Server `hidden` maps to Deleted during decode and renders identically.
+                    "3" to QuoteBlockStatus(3, "7c3a2e5f", QuoteBlockStatusKind.Deleted),
+                    "4" to QuoteBlockStatus(4, "ffff0000", QuoteBlockStatusKind.Deleted),
+                )
+            showRow(
+                message = reply(resolvedQuotes = mapOf("1" to editedQuote), quoteStatuses = statuses, body = body),
+                onJump = { jumps += it },
+                forceDark = forceDark,
+            )
 
-                val texts = shownTexts()
-                assertTrue(texts.any { it == "This message was deleted" }, "deleted status line (dark=$forceDark): $texts")
-                assertTrue(texts.any { it == "You can't view this message" }, "unavailable status line (dark=$forceDark): $texts")
-                assertTrue(texts.any { it == "Sage" }, "edited quote keeps author (dark=$forceDark): $texts")
-                assertTrue(texts.any { it == "The quoted text was edited" }, "edited quote shows edited note without ellipsis (dark=$forceDark): $texts")
-                assertTrue(texts.none { it == "…The quoted text was edited" }, "edited note has no leading ellipsis: $texts")
-                assertTrue(texts.none { "(quoted" in it }, "raw server placeholders must never render: $texts")
-                assertTrue(texts.none { "msg=feedface" in it }, "bare msg= ref must never render: $texts")
-                assertTrue(texts.none { "a status naming another message" in it }, "mismatched status hides excerpt: $texts")
-                assertTrue(texts.any { "msg=c0ffee00" in it }, "fenced code stays verbatim: $texts")
-                assertTrue(texts.any { "My reply." in it }, "reply body renders: $texts")
+            val texts = shownTexts()
+            assertTrue(texts.any { it == "This message was deleted" }, "deleted status line (dark=$forceDark): $texts")
+            assertTrue(texts.any { it == "You can't view this message" }, "unavailable status line (dark=$forceDark): $texts")
+            assertTrue(texts.any { it == "Sage" }, "edited quote keeps author (dark=$forceDark): $texts")
+            assertTrue(texts.any { it == "The quoted text was edited" }, "edited quote shows edited note without ellipsis (dark=$forceDark): $texts")
+            assertTrue(texts.none { it == "…The quoted text was edited" }, "edited note has no leading ellipsis: $texts")
+            assertTrue(texts.none { "(quoted" in it }, "raw server placeholders must never render: $texts")
+            assertTrue(texts.none { "msg=feedface" in it }, "bare msg= ref must never render: $texts")
+            assertTrue(texts.none { "a status naming another message" in it }, "mismatched status hides excerpt: $texts")
+            assertTrue(texts.any { "msg=c0ffee00" in it }, "fenced code stays verbatim: $texts")
+            assertTrue(texts.any { "My reply." in it }, "reply body renders: $texts")
 
-                // Deleted, hidden, unavailable, mismatched, and bare-ref status lines are NOT clickable.
-                for (tag in listOf(
-                    threadQuoteReplyStatusTestTag(0),
-                    threadQuoteReplyStatusTestTag(2),
-                    threadQuoteReplyStatusTestTag(3),
-                    threadQuoteReplyStatusTestTag(4),
-                    threadQuoteReplyBareStatusTestTag(5),
-                )) {
-                    assertStatusNotClickable(tag)
-                }
-
-                // Edited quote chip still jumps to the quoted message.
-                onNodeWithTag(threadQuoteReplyChipTestTag(1), useUnmergedTree = true).performClick()
-                waitForIdle()
-                assertEquals(listOf(QuotedId2), jumps)
+            // Deleted, hidden, unavailable, mismatched, and bare-ref status lines are NOT clickable.
+            for (tag in listOf(
+                threadQuoteReplyStatusTestTag(0),
+                threadQuoteReplyStatusTestTag(2),
+                threadQuoteReplyStatusTestTag(3),
+                threadQuoteReplyStatusTestTag(4),
+                threadQuoteReplyBareStatusTestTag(5),
+            )) {
+                assertStatusNotClickable(tag)
             }
+
+            // Edited quote chip still jumps to the quoted message.
+            onNodeWithTag(threadQuoteReplyChipTestTag(1), useUnmergedTree = true).performClick()
+            waitForIdle()
+            assertEquals(listOf(QuotedId2), jumps)
         }
-    }
 
     @Test
     fun deletedPlaceholderWithoutStatusesStillSuppressesRawPlaceholderAndMsgRef() =

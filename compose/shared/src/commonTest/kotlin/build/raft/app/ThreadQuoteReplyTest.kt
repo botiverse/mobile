@@ -3,7 +3,6 @@ package build.raft.app
 import build.raft.app.SharedThreadStoreTest.Companion.basePayload
 import build.raft.app.SharedThreadStoreTest.Companion.sampleSession
 import build.raft.app.SharedThreadStoreTest.FakeThreadApi
-import build.raft.app.SharedThreadStoreTestFixtures.cachePayloadForTest
 import build.raft.app.data.HomeNetworkResponse
 import build.raft.app.data.InMemoryRaftAuthSessionStore
 import build.raft.app.data.MessageQuoteSegment
@@ -23,7 +22,6 @@ import build.raft.app.model.QuoteBlockStatusKind
 import build.raft.app.model.ResolvedInlineQuote
 import build.raft.app.thread.QuoteChipAuthorAvatar
 import build.raft.app.thread.RaftThreadMessageItem
-import build.raft.app.thread.RaftThreadScreenPayload
 import build.raft.app.thread.SharedThreadIntent
 import build.raft.app.thread.SharedThreadStore
 import build.raft.app.thread.ThreadLocalMessageMutation
@@ -46,6 +44,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -324,6 +323,7 @@ class ThreadQuoteReplyTest {
         )
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun realtimeAndLocalEditOrDeleteRefreshLoadedRepliesQuotingChangedMessage() =
         runTest {
@@ -338,53 +338,22 @@ class ThreadQuoteReplyTest {
                         }
                     }
                 val resolvedQuotesStore = SharedResolvedQuotesStore(api = quotesApi, scope = scope)
-                val dataSource =
-                    testSharedThreadDataSource(
-                        storeScope = backgroundScope,
-                        networkApi = FakeThreadApi(),
-                        sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
-                        cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
-                    )
                 val targetId = "54a733de-0001-4000-8000-000000000001"
                 val replyId = "91c2b8aa-2222-4222-8222-222222222222"
                 val unrelatedId = "aa11bb22-3333-4333-8333-333333333333"
-                val cachedPayload =
-                    RaftThreadScreenPayload(
-                        instanceId = "thread-channel-1",
-                        sourceThreadId = "channel-1",
-                        streamChannelId = "channel-1",
-                        status = "content",
-                        messages =
-                            listOf(
-                                RaftThreadMessageItem(
-                                    id = targetId,
-                                    seq = 1L,
-                                    authorId = "u-alice",
-                                    authorName = "Alice",
-                                    authorKind = "human",
-                                    body = "Original message",
-                                ),
-                                RaftThreadMessageItem(
-                                    id = replyId,
-                                    seq = 2L,
-                                    authorId = "u-bob",
-                                    authorName = "Bob",
-                                    authorKind = "human",
-                                    body = "> Original message\n> msg=54a733de\n\nMy reply.",
-                                    resolvedQuotes = mapOf("0" to quoted),
-                                    quoteStatuses = emptyMap(),
-                                ),
-                                RaftThreadMessageItem(
-                                    id = unrelatedId,
-                                    seq = 3L,
-                                    authorId = "u-bob",
-                                    authorName = "Bob",
-                                    authorKind = "human",
-                                    body = "No quotes here.",
-                                ),
-                            ),
+                val initialPageJson =
+                    """{"messages":[""" +
+                        """{"id":"$targetId","seq":1,"channelId":"channel-1","senderType":"user","senderId":"u-alice","senderName":"Alice","messageType":"chat","content":"Original message","createdAt":"2026-11-22T08:00:00.000Z"},""" +
+                        """{"id":"$replyId","seq":2,"channelId":"channel-1","senderType":"user","senderId":"u-bob","senderName":"Bob","messageType":"chat","content":"> Original message\n> msg=54a733de\n\nMy reply.","createdAt":"2026-11-22T08:01:00.000Z","resolvedQuotes":{"0":{"messageId":"$targetId","shortId":"54a733de","author":{"name":"Alice","type":"user"},"createdAt":"2026-11-22T08:00:00.000Z","isPartial":false}},"quoteStatuses":{}},""" +
+                        """{"id":"$unrelatedId","seq":3,"channelId":"channel-1","senderType":"user","senderId":"u-bob","senderName":"Bob","messageType":"chat","content":"No quotes here.","createdAt":"2026-11-22T08:02:00.000Z"}""" +
+                        """],"historyLimited":false}"""
+                val dataSource =
+                    testSharedThreadDataSource(
+                        storeScope = backgroundScope,
+                        networkApi = FakeThreadApi(bodyText = initialPageJson),
+                        sessionStore = InMemoryRaftAuthSessionStore(sampleSession()),
+                        cacheEnvironmentIdProvider = { TestThreadEnvironmentId },
                     )
-                dataSource.cachePayloadForTest(cachedPayload)
                 val threadStore =
                     SharedThreadStore(
                         dataSource = dataSource,
@@ -393,6 +362,7 @@ class ThreadQuoteReplyTest {
                     )
                 threadStore.accept(SharedThreadIntent.Start(basePayload()))
                 runCurrent()
+                assertEquals(3, threadStore.state.value.payload.messages.size)
                 assertTrue(calls.isEmpty())
 
                 // Realtime delete of the quoted message refreshes replyId and nothing else.
