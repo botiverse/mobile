@@ -108,13 +108,12 @@ private fun ThreadActionCardsVisualContent() {
                     type = "channel:create",
                     name = "release-review",
                     visibility = "private",
+                    presentationTitle = "Create private channel #release-review",
                     description = "Coordinate the final release review.",
                     initialHumans = listOf("Ada", "Will"),
                     initialAgents = listOf("Atlas"),
                     draftHint = "You asked for a private space for the release review.",
                 ),
-            pending = false,
-            onCommit = {},
         )
         ThreadActionCardView(
             card =
@@ -122,63 +121,25 @@ private fun ThreadActionCardsVisualContent() {
                     type = "agent:create",
                     state = "executed",
                     name = "Folio",
+                    presentationTitle = "Create agent Folio",
                     description = "Documentation DRI: owns how Raft's written docs are shaped and kept current.",
                     draftHint = "For stdrc: a dedicated agent for writing docs and designing doc frameworks.",
                     executedByUserName = "RC",
                     resultKind = "agent",
                     resultName = "Folio",
                 ),
-            pending = false,
             executedTimeLabel = "10/20 23:09",
-            onCommit = {},
         )
         ThreadActionCardView(
             card =
                 ThreadActionCard(
-                    type = "integration:approve_agent_login",
-                    clientName = "Linear",
-                    agentName = "lumen",
-                    scopes = listOf("openid", "profile", "identity"),
+                    type = "future:new_kind",
+                    presentationTitle = "New action request",
                 ),
-            pending = false,
-            onCommit = {},
         )
         ThreadActionCardView(
-            card =
-                ThreadActionCard(
-                    type = "channel:add_member",
-                    channel = "general",
-                    humans = listOf("Ada", "Will"),
-                    agents = listOf("Lumen"),
-                ),
-            pending = false,
-            commitEnabled = false,
-            onCommit = {},
+            card = ThreadActionCard(type = "channel:create", name = "launch", visibility = "public", state = "frozen", presentationTitle = "Create public channel #launch"),
         )
-        ThreadActionCardView(
-            card = ThreadActionCard(type = "channel:create", name = "launch", visibility = "public", state = "frozen"),
-            pending = false,
-            onCommit = {},
-        )
-        ThreadActionCardView(
-            card = ThreadActionCard(type = "channel:create", name = "launch", visibility = "public", state = "reconfirm_required"),
-            pending = false,
-            onCommit = {},
-        )
-        // Prepared on a joint channel's peer server: read-only here, says where it runs.
-        CompositionLocalProvider(LocalThreadViewerServerId provides "server-b") {
-            ThreadActionCardView(
-                card =
-                    ThreadActionCard(
-                        type = "agent:create",
-                        name = "Scout",
-                        sourceServerId = "server-a",
-                        targetServerName = "Raft HQ",
-                    ),
-                pending = false,
-                onCommit = {},
-            )
-        }
     }
 }
 
@@ -219,19 +180,16 @@ private fun ThreadActionCardsExpiredVisualContent() {
                         state = "expired",
                         name = "release-review",
                         visibility = "private",
+                        presentationTitle = "Create private channel #release-review",
                         description = "Coordinate the final release review.",
                         expiresAt = "2026-10-30T01:30:00.000Z",
                     ),
-                pending = false,
-                onCommit = {},
             )
             // Still `prepared` on the wire, past its `expiresAt` on this clock.
             ThreadActionCardView(
                 card =
-                    ThreadActionCard(type = "agent:create", name = "Scout", expiresAt = "2026-11-05T05:10:00.000Z")
+                    ThreadActionCard(type = "agent:create", name = "Scout", presentationTitle = "Create agent Scout", expiresAt = "2026-11-05T05:10:00.000Z")
                         .expiredAsOf(timeContext.nowEpochMillis!!),
-                pending = false,
-                onCommit = {},
             )
             RaftActionCardView(
                 card = spec,
@@ -246,8 +204,7 @@ private fun ThreadActionCardsExpiredVisualContent() {
             )
             ThreadActionCardView(
                 card = ThreadActionCard(type = "seats:add", state = "expired", presentationTitle = "Add 1 seat", requesterUserId = "u-ada"),
-                pending = false,
-                onCommit = {},
+            )
             )
         }
     }

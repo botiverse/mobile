@@ -138,9 +138,11 @@ internal data class ThreadActionCardSpecHost(
     val evaluateInviteExternalAccess: (ThreadActionCard) -> InviteExternalCardAccess? = { null },
     /** Unified permission/read-only gate evaluation for live action cards (web `useActionCardAccess`). */
     val evaluateCardAccess: (ThreadActionCard) -> ThreadActionCardBlockedReason? = DefaultThreadActionCardAccessEvaluator,
-    /** Server feature flag `mcp_personal_accounts` (`#wg-mobile-sync:#228`): mounts native Connect card account choice. */
-    val mcpPersonalAccountsEnabled: Boolean = false,
-    /** Collaborator driving `integration:connect_mcp` native account choice when [mcpPersonalAccountsEnabled] is true. */
+    /** Server feature flag `mcp_account_model`: replaces legacy `integration:connect_mcp` picker with the App's Accounts seam. */
+    val mcpAccountModelEnabled: Boolean = false,
+    /** Opens the installed App's Accounts detail page from the `mcp_account_model` seam (null opens Apps list). */
+    val onOpenMcpAppAccounts: (appId: String?) -> Unit = {},
+    /** Collaborator driving `integration:connect_mcp` native account choice. */
     val mcpConnectCardHost: ThreadMcpConnectCardHost? = null,
     /** Thread-scoped coroutine scope for flush-on-leave card actions (e.g. MCP account-request Not now undo flush). */
     val coroutineScope: CoroutineScope? = null,
@@ -528,31 +530,63 @@ internal fun ThreadActionCardSpecView(
             onOpenInWeb = { host.openInWeb(messageId) },
             onShowToast = host.onShowToast,
         )
+    val isBatchExecuted = effectiveCard.isAgentMigrateBatchAction() && effectiveCard.isExecuted
+    val batchRunning = isBatchExecuted && effectiveCard.resultBatchState == "running"
+    val batchBlockedReason = if (isBatchExecuted) host.evaluateCardAccess(effectiveCard) else null
+    val canOperateBatch =
+        isBatchExecuted &&
+            commitEnabled &&
+            batchBlockedReason == null &&
+            !(effectiveCard.sourceServerId != null && viewerServerId != null && effectiveCard.sourceServerId != viewerServerId)
+    val canOpenRunningBatch = batchRunning && canOperateBatch
+    // SchemaVersion 11: frame draws invite / decline / batch-progress buttons only while the spec has none.
+    val specInvites = remember(rendered) { rendered.spec.hasButton { it is ActionCardSpecAction.Open && it.intent == ActionCardSpecIntent.InviteExternal } }
+    val specCloses = remember(rendered) { rendered.spec.hasButton { it is ActionCardSpecAction.Close } }
+    val resultHasProgress = remember(rendered) { rendered.result?.hasButton { it is ActionCardSpecAction.Open && it.intent == ActionCardSpecIntent.MigrateAgentBatchProgress } == true }
     val hideZeroExternalInviteResult =
         effectiveCard.isInviteExternalAction() &&
             effectiveCard.resultKind == "external-invites" &&
             effectiveCard.resultAddresses == 0
     val stripAddressedButtons = (isPreparedRequest || isQuestion) && !canOperate
     val stripUpgradeAndSeatsButtons = !canOperate
+    val stripCloseButtons = !canOperate || slice.closeRefused
+    val stripInviteExternalButtons = !canOperate
+    val stripBatchProgressButtons = !canOperateBatch
     val showMcpConnectFooter =
         effectiveCard.isConnectMcpAction() &&
             canOperate &&
             !effectiveCard.isExecuted &&
             !effectiveCard.hasEnded &&
-            ((!isMcpAccountRequest && host.mcpPersonalAccountsEnabled) ||
-                (isMcpAccountRequest && (effectiveCard.needsReconfirmation || effectiveCard.isFrozen)))
+            (!isMcpAccountRequest || effectiveCard.needsReconfirmation || effectiveCard.isFrozen)
     val stripMcpConnectLines = effectiveCard.isConnectMcpAction()
     val questionReason = remember(rendered, questionLayout) { if (questionLayout != null) rendered.spec.questionReasonContent() else null }
     val shown =
-        remember(rendered, inline, questionLayout, singleQuestion, stripAddressedButtons, stripUpgradeAndSeatsButtons, hideZeroExternalInviteResult, pastFree != null, stripMcpConnectLines) {
+        remember(
+            rendered,
+            inline,
+            questionLayout,
+            singleQuestion,
+            stripAddressedButtons,
+            stripUpgradeAndSeatsButtons,
+            stripCloseButtons,
+            stripInviteExternalButtons,
+            stripBatchProgressButtons,
+            hideZeroExternalInviteResult,
+            pastFree != null,
+            stripMcpConnectLines,
+        ) {
             val body = if (inline == null) rendered.spec else rendered.spec.withoutInlineQuestions(inline)
             val layoutBody = if (questionLayout != null) body.withoutQuestionFrameRows(singleQuestion) else body
             val withoutAddressed = if (stripAddressedButtons) layoutBody.withoutAddressedCardActionButtons() else layoutBody
             val withoutBillingActions = if (stripUpgradeAndSeatsButtons) withoutAddressed.withoutUpgradeAndSeatsButtons() else withoutAddressed
-            val finalSpec = if (stripMcpConnectLines) withoutBillingActions.withoutMcpConnectCardLines() else withoutBillingActions
+            val withoutClose = if (stripCloseButtons) withoutBillingActions.withoutSpecCloseButtons() else withoutBillingActions
+            val withoutInvite = if (stripInviteExternalButtons) withoutClose.withoutInviteExternalButtons() else withoutClose
+            val finalSpec = if (stripMcpConnectLines) withoutInvite.withoutMcpConnectCardLines() else withoutInvite
+            val baseResult = if (hideZeroExternalInviteResult || pastFree != null) null else rendered.result
+            val finalResult = if (baseResult != null && stripBatchProgressButtons) baseResult.withoutBatchProgressButtons() else baseResult
             rendered.copy(
                 spec = finalSpec,
-                result = if (hideZeroExternalInviteResult || pastFree != null) null else rendered.result,
+                result = finalResult,
             )
         }
     val currentCard by rememberUpdatedState(effectiveCard)
@@ -615,14 +649,6 @@ internal fun ThreadActionCardSpecView(
         )
         return
     }
-    val isBatchExecuted = effectiveCard.isAgentMigrateBatchAction() && effectiveCard.isExecuted
-    val batchRunning = isBatchExecuted && effectiveCard.resultBatchState == "running"
-    val batchBlockedReason = if (batchRunning) host.evaluateCardAccess(effectiveCard) else null
-    val canOpenRunningBatch =
-        batchRunning &&
-            commitEnabled &&
-            batchBlockedReason == null &&
-            !(effectiveCard.sourceServerId != null && viewerServerId != null && effectiveCard.sourceServerId != viewerServerId)
     val batchStatusLabel =
         when {
             batchRunning -> stringResource(Res.string.agent_migration_batch_status_running)
@@ -720,7 +746,11 @@ internal fun ThreadActionCardSpecView(
                         )
                     }
                 }
-                effectiveCard.isInviteExternalAction() && canOperate && !effectiveCard.isExecuted && !effectiveCard.hasEnded -> {
+                effectiveCard.isInviteExternalAction() &&
+                    canOperate &&
+                    !effectiveCard.isExecuted &&
+                    !effectiveCard.hasEnded &&
+                    !(specInvites && (specCloses || effectiveCard.needsReconfirmation)) -> {
                     {
                         ThreadInviteExternalActionCardButtons(
                             card = effectiveCard,
@@ -728,6 +758,8 @@ internal fun ThreadActionCardSpecView(
                             onOpen = { host.onIntent(ThreadActionCardSpecIntent.OpenInviteExternal(messageId, currentCard)) },
                             onDecline = { host.onIntent(ThreadActionCardSpecIntent.DeclineInviteExternal(messageId, currentCard)) },
                             onReconfirm = { host.onIntent(ThreadActionCardSpecIntent.ReconfirmInviteExternal(messageId, currentCard)) },
+                            showInvite = !specInvites,
+                            showDecline = !specCloses,
                         )
                     }
                 }
@@ -741,6 +773,8 @@ internal fun ThreadActionCardSpecView(
                             host = host.mcpConnectCardHost,
                             onReconfirm = { host.onIntent(ThreadActionCardSpecIntent.ReconfirmMcpConnect(messageId, currentCard)) },
                             onOpenInWeb = { host.openInWeb(messageId) },
+                            mcpAccountModelEnabled = host.mcpAccountModelEnabled,
+                            onOpenAppAccounts = host.onOpenMcpAppAccounts,
                         )
                     }
                 }
@@ -749,7 +783,7 @@ internal fun ThreadActionCardSpecView(
                         ThreadActionCardContinueSetup(onClick = { host.openExternalUrl(continueSetupUrl) })
                     }
                 }
-                canOpenRunningBatch -> {
+                canOpenRunningBatch && !resultHasProgress -> {
                     {
                         ThreadActionCardViewProgressButton(
                             onClick = { host.onOpenMigrateAgentBatch(messageId, currentCard) },
@@ -939,6 +973,26 @@ internal fun ActionCardSpecTree.withoutUpgradeAndSeatsButtons(): ActionCardSpecT
         val openAction = (node as? ActionCardSpecButton)?.action as? ActionCardSpecAction.Open
         openAction != null &&
             (openAction.intent == ActionCardSpecIntent.UpgradeDialog || openAction.intent == ActionCardSpecIntent.AddSeats)
+    }
+
+/** Drops spec `close` buttons when the viewer cannot operate the card or after a 403 refusal. */
+internal fun ActionCardSpecTree.withoutSpecCloseButtons(): ActionCardSpecTree =
+    withoutElements { _, node ->
+        node is ActionCardSpecButton && node.action is ActionCardSpecAction.Close
+    }
+
+/** Drops `open invite_external` buttons when the viewer cannot operate the card. */
+internal fun ActionCardSpecTree.withoutInviteExternalButtons(): ActionCardSpecTree =
+    withoutElements { _, node ->
+        val openAction = (node as? ActionCardSpecButton)?.action as? ActionCardSpecAction.Open
+        openAction?.intent == ActionCardSpecIntent.InviteExternal
+    }
+
+/** Drops `open migrate_agent_batch_progress` result buttons when the viewer cannot operate the batch card. */
+internal fun ActionCardSpecTree.withoutBatchProgressButtons(): ActionCardSpecTree =
+    withoutElements { _, node ->
+        val openAction = (node as? ActionCardSpecButton)?.action as? ActionCardSpecAction.Open
+        openAction?.intent == ActionCardSpecIntent.MigrateAgentBatchProgress
     }
 
 @Composable

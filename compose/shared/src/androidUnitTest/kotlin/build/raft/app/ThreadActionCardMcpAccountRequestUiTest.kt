@@ -266,7 +266,7 @@ class ThreadActionCardMcpAccountRequestUiTest {
         onOpenInWeb: () -> Unit = {},
         onToast: (String) -> Unit = {},
     ) {
-        val spec = requireNotNull(card.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, mcpConnectNative = false))
+        val spec = requireNotNull(card.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
         val timeContext =
             RaftTimeContext(
                 nowEpochMillis = nowMillis,
@@ -278,7 +278,6 @@ class ThreadActionCardMcpAccountRequestUiTest {
                 state = MutableStateFlow(ThreadActionCardSpecState()),
                 viewerUserId = viewerUserId,
                 evaluateCardAccess = { blockedReason },
-                mcpPersonalAccountsEnabled = false,
                 mcpConnectCardHost = host,
                 openInWeb = { onOpenInWeb() },
                 onShowToast = onToast,

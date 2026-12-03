@@ -1,7 +1,6 @@
 package build.raft.app
 
 import build.raft.app.resources.*
-import build.raft.app.thread.actionCardIconName
 import build.raft.app.thread.icon
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column

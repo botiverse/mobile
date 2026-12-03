@@ -169,6 +169,8 @@ internal fun ThreadInviteExternalActionCardButtons(
     onOpen: () -> Unit,
     onDecline: () -> Unit,
     onReconfirm: () -> Unit,
+    showInvite: Boolean = true,
+    showDecline: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val workingLabel = stringResource(Res.string.thread_action_card_busy_working)
@@ -177,6 +179,7 @@ internal fun ThreadInviteExternalActionCardButtons(
     val declineBusy = busyElementKey == ACTION_CARD_INVITE_EXTERNAL_DECLINE_ELEMENT_ID
     val reconfirmBusy = busyElementKey == ACTION_CARD_INVITE_EXTERNAL_RECONFIRM_ELEMENT_ID
     val disabled = card.isFrozen || anyBusy
+    if (!card.needsReconfirmation && !showInvite && !showDecline) return
     RaftMessageActionCardActions(modifier = modifier) {
         if (card.needsReconfirmation) {
             RaftButton(
@@ -190,32 +193,36 @@ internal fun ThreadInviteExternalActionCardButtons(
                 modifier = Modifier.testTag(ThreadActionCardInviteExternalReconfirmTag),
             )
         } else {
-            val connectOnly = (card.externalInviteAddresses ?: 0) == 0
-            RaftButton(
-                text =
-                    if (connectOnly) {
-                        stringResource(Res.string.thread_action_card_verb_connect_own_servers)
-                    } else {
-                        stringResource(Res.string.thread_action_card_verb_invite_external)
-                    },
-                onClick = onOpen,
-                variant = RaftButtonVariant.Default,
-                size = RaftButtonSize.Md,
-                enabled = !disabled,
-                loading = openBusy,
-                loadingLabel = workingLabel,
-                modifier = Modifier.testTag(ThreadActionCardInviteExternalOpenTag),
-            )
-            RaftButton(
-                text = stringResource(Res.string.thread_action_card_verb_decline_invite),
-                onClick = onDecline,
-                variant = RaftButtonVariant.Default,
-                size = RaftButtonSize.Md,
-                enabled = !disabled,
-                loading = declineBusy,
-                loadingLabel = workingLabel,
-                modifier = Modifier.testTag(ThreadActionCardInviteExternalDeclineTag),
-            )
+            if (showInvite) {
+                val connectOnly = (card.externalInviteAddresses ?: 0) == 0
+                RaftButton(
+                    text =
+                        if (connectOnly) {
+                            stringResource(Res.string.thread_action_card_verb_connect_own_servers)
+                        } else {
+                            stringResource(Res.string.thread_action_card_verb_invite_external)
+                        },
+                    onClick = onOpen,
+                    variant = RaftButtonVariant.Default,
+                    size = RaftButtonSize.Md,
+                    enabled = !disabled,
+                    loading = openBusy,
+                    loadingLabel = workingLabel,
+                    modifier = Modifier.testTag(ThreadActionCardInviteExternalOpenTag),
+                )
+            }
+            if (showDecline) {
+                RaftButton(
+                    text = stringResource(Res.string.thread_action_card_verb_decline_invite),
+                    onClick = onDecline,
+                    variant = RaftButtonVariant.Default,
+                    size = RaftButtonSize.Md,
+                    enabled = !disabled,
+                    loading = declineBusy,
+                    loadingLabel = workingLabel,
+                    modifier = Modifier.testTag(ThreadActionCardInviteExternalDeclineTag),
+                )
+            }
         }
     }
 }
@@ -390,7 +397,7 @@ internal fun ThreadInviteExternalActionDialogHost(
     val serverName = currentServer?.name.orEmpty()
     val viewerEmail = session?.user?.email?.trim()?.takeIf { it.isNotEmpty() }
     val memberConnectAccount = remember(session, resolvedServerId) { session?.memberConnectAccount(resolvedServerId) }
-    val connectOnly = (dialogState.card.externalInviteAddresses ?: 0) == 0
+    val connectOnly = (dialogState.card.externalInviteAddresses ?: 0) == 0 || dialogState.emails.isEmpty()
     val initialEmails = remember(dialogState.messageId, dialogState.emails) { dialogState.emails.joinToString(", ") }
     val doneOnce = remember(dialogState.messageId) { InviteExternalDoneOnce() }
     val latestOnMarkExecuted by rememberUpdatedState(onMarkExecuted)

@@ -397,13 +397,22 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
 @RaftCoreInternalApi const val TO_ANSWER_LIST_FEATURE_FLAG_KEY: String = "to_answer_list"
 
 /**
- * Per-member personal MCP accounts and native Connect card account choice (botiverse/slock
- * `packages/shared/src/featureFlags.ts` `MCP_PERSONAL_ACCOUNTS_FEATURE_FLAG_KEY`, #15635 /
- * #16087 / #16241 / #16986, `#wg-mobile-sync:#228`): per server, default OFF (unresolved or
- * missing evaluates false). When ON, `integration:connect_mcp` action cards mount the native
- * account picker slot (`ThreadMcpConnectCardSlot`); when OFF, cards keep the fallback view.
+ * Per-member personal MCP accounts (botiverse/slock `packages/shared/src/featureFlags.ts`
+ * `MCP_PERSONAL_ACCOUNTS_FEATURE_FLAG_KEY`, #15635 / #16087 / #16241 / #16986): per server,
+ * default OFF (unresolved or missing evaluates false). Connect action cards now always render
+ * from their spec plus the native slot regardless of this flag (D5 cleanup); this key stays
+ * registered for surfaces that still check personal-account rollout.
  */
 @RaftCoreInternalApi const val MCP_PERSONAL_ACCOUNTS_FEATURE_FLAG_KEY: String = "mcp_personal_accounts"
+
+/**
+ * MCP account model (botiverse/slock `packages/shared/src/featureFlags.ts`
+ * `MCP_ACCOUNT_MODEL_FEATURE_FLAG_KEY`, web `McpModelCardSeam.tsx`): per server, default OFF
+ * (unresolved or missing evaluates false; non-last-known). When ON, legacy `integration:connect_mcp`
+ * action cards show the "accounts are given in the App's Accounts" seam instead of mounting the
+ * legacy account-picker slot.
+ */
+@RaftCoreInternalApi const val MCP_ACCOUNT_MODEL_FEATURE_FLAG_KEY: String = "mcp_account_model"
 
 /**
  * Composer streaming voice dictation (`#wg-mobile-sync:#334`, botiverse/slock
@@ -591,8 +600,10 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     TASK_WAITING_ON_YOU_FEATURE_FLAG_KEY,
     // Activity "To answer" filter (botiverse/slock #17252 / #17261, default OFF).
     TO_ANSWER_LIST_FEATURE_FLAG_KEY,
-    // Personal MCP accounts & native Connect card account choice (#wg-mobile-sync:#228, default OFF).
+    // Personal MCP accounts (#wg-mobile-sync:#228, default OFF).
     MCP_PERSONAL_ACCOUNTS_FEATURE_FLAG_KEY,
+    // MCP account model seam on legacy integration:connect_mcp cards (default OFF).
+    MCP_ACCOUNT_MODEL_FEATURE_FLAG_KEY,
     // Composer streaming voice dictation (#wg-mobile-sync:#334, default OFF).
     VOICE_DICTATION_V1_FEATURE_FLAG_KEY,
     // Live Markdown editor in the expanded composer (#wg-mobile-sync:#371, slock #17243, default OFF).
@@ -1013,6 +1024,13 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isMcpPersonalAccountsEnabled(serverId: ServerId?): Boolean =
         isEnabled(serverId, MCP_PERSONAL_ACCOUNTS_FEATURE_FLAG_KEY)
+
+    /**
+     * MCP account model gate (botiverse/slock `MCP_ACCOUNT_MODEL_FEATURE_FLAG_KEY`): per server,
+     * default OFF (unresolved or missing evaluates false).
+     */
+    @RaftCoreInternalApi fun isMcpAccountModelEnabled(serverId: ServerId?): Boolean =
+        isEnabled(serverId, MCP_ACCOUNT_MODEL_FEATURE_FLAG_KEY)
 
     /**
      * App prompt-text consent gate (botiverse/slock `APP_PROMPT_TEXT_CONSENT_FEATURE_FLAG_KEY`):

@@ -18,7 +18,9 @@ import kotlinx.serialization.json.put
  * Contract: botiverse/slock c157e404 (S0 #11226, S0.1 #11232, S0.2 #11234, S0.3 #11381, schemaVersion 6 #11668,
  * schemaVersion 7 #11937, schemaVersion 8 question cards: Choice, form steps and placement, too_few, the raw Msg,
  * schemaVersion 9 #14018: the open intent migrate_agent,
- * schemaVersion 10 #17520: the open intent migrate_agent_batch)
+ * schemaVersion 10 #17520: the open intent migrate_agent_batch,
+ * schemaVersion 11 #18191: button action kind close (close.v1), open intent invite_external,
+ * result intent migrate_agent_batch_progress)
  * `packages/shared/src/actionCardSpec.ts`, pinned by
  * the vendored `actionCard.v1.vector.json` (scripts/check_action_card_v1_vector.sh). An action
  * card keeps its durable row, `confirmationVersion`, state machine and `/api/actions` endpoints;
@@ -53,6 +55,7 @@ val ACTION_CARD_SPEC_CAPABILITIES: List<String> =
         "field.agent_picker", "field.choice",
         "intent.create_channel", "intent.add_members", "intent.create_agent", "intent.feedback_form", "intent.upgrade_dialog",
         "intent.feedback_ticket", "intent.add_seats", "intent.migrate_agent", "intent.migrate_agent_batch",
+        "close.v1", "intent.invite_external", "intent.migrate_agent_batch_progress",
     )
 
 /**
@@ -84,7 +87,10 @@ val ACTION_CARD_SPEC_CAPABILITIES: List<String> =
 // server marks the card executed on confirm. #proj-mobile:#531: intent.upgrade_dialog opens the
 // native RaftUpgradeDialog on Android/Compose Desktop for `plan:upgrade` cards (iOS keeps its
 // view-only "View your plan" relabeling to Plan & Billing); non-`plan:upgrade` cards strip it to
-// "Open in web" via `actionCardSpecCapabilitiesFor`.
+// "Open in web" via `actionCardSpecCapabilitiesFor`. schemaVersion 11 (slock #18191, #proj-apps:#144):
+// close.v1 (spec Button `{ kind: "close" }` calling `POST /api/actions/:messageId/close`),
+// intent.invite_external (fetches addresses on press and opens external invite / connect servers),
+// and intent.migrate_agent_batch_progress (result button opening the running batch's progress sheet).
 val RAFT_APP_ACTION_CARD_CAPABILITIES: List<String> =
     listOf(
         "card.v1", "confirm.v1", "form.v1",
@@ -92,6 +98,7 @@ val RAFT_APP_ACTION_CARD_CAPABILITIES: List<String> =
         "field.agent_picker", "field.choice",
         "intent.create_channel", "intent.add_members", "intent.create_agent", "intent.feedback_form", "intent.upgrade_dialog",
         "intent.feedback_ticket", "intent.add_seats", "intent.migrate_agent", "intent.migrate_agent_batch",
+        "close.v1", "intent.invite_external", "intent.migrate_agent_batch_progress",
     )
 
 /**
@@ -180,10 +187,22 @@ enum class ActionCardSpecIntent(val wire: String) {
 
     /**
      * An agent:migrate_batch card's Check and confirm (schemaVersion 10, botiverse/slock #17520):
-     * opens the batch migration confirm page on the web. Not declared in
-     * [RAFT_APP_ACTION_CARD_CAPABILITIES], so strip turns it into "Open in web".
+     * opens the batch migration confirm page.
      */
     MigrateAgentBatch("migrate_agent_batch"),
+
+    /**
+     * A channel:invite_external card's Invite people / Connect servers (schemaVersion 11,
+     * botiverse/slock #18191): reads addresses on press (`GET /actions/:id/external-invite-addresses`)
+     * and opens the external-invite dialog, or Connect your servers when there are 0 addresses.
+     */
+    InviteExternal("invite_external"),
+
+    /**
+     * A running agent:migrate_batch card's View progress in its result tree (schemaVersion 11,
+     * botiverse/slock #18191): opens the batch progress dialog from `action.batchId`.
+     */
+    MigrateAgentBatchProgress("migrate_agent_batch_progress"),
     ;
 
     /** `intent.<wire>`. */
@@ -193,7 +212,7 @@ enum class ActionCardSpecIntent(val wire: String) {
      * One of `ACTION_CARD_SPEC_RESULT_INTENTS`: it views what a done card's `metadata.result`
      * names, so it is the only `open` a result tree may hold, and the card body refuses it.
      */
-    val resultOnly: Boolean get() = this == FeedbackTicket
+    val resultOnly: Boolean get() = this == FeedbackTicket || this == MigrateAgentBatchProgress
 }
 
 // ---------------------------------------------------------------------------
@@ -557,6 +576,13 @@ sealed interface ActionCardSpecAction {
     /** A public HTTPS URL ([isCardPublicUrl]), opened outside Raft with noopener/noreferrer. */
     data class NavigateUrl(val url: String) : ActionCardSpecAction
 
+    /**
+     * End the card without doing what it asks, in the words of the Button's required `label`
+     * (schemaVersion 11, capability `close.v1`): `POST /api/actions/:messageId/close` with no body.
+     * Allowed in `spec` only (never in a result, never destructive).
+     */
+    data object Close : ActionCardSpecAction
+
     data class Unsupported(val originalKind: String, val originalIntent: String? = null) : ActionCardSpecAction
 
     data object OpenInWeb : ActionCardSpecAction
@@ -852,7 +878,7 @@ private val FIELD_NAME = Regex("^[a-z][a-zA-Z0-9_]{0,31}$")
 private val OPTION_VALUE = Regex("^[A-Za-z0-9_.:-]{1,64}$")
 
 /** `open_web` comes only from strip, and `unsupported` only from a read; neither may arrive. */
-private val KNOWN_ACTION_KINDS = setOf("execute", "open_form", "open", "navigate", "open_web", "unsupported")
+private val KNOWN_ACTION_KINDS = setOf("execute", "open_form", "open", "navigate", "close", "open_web", "unsupported")
 
 /** The keys each action kind takes (`ACTION_KEYS`); a read takes one with any other key as unsupported (leniency 7). */
 private val ACTION_KEYS: Map<String, Set<String>> =
@@ -861,6 +887,7 @@ private val ACTION_KEYS: Map<String, Set<String>> =
         "open_form" to setOf("kind", "form"),
         "open" to setOf("kind", "intent", "gate"),
         "navigate" to setOf("kind", "target", "url"),
+        "close" to setOf("kind"),
     )
 private val BUTTON_PROPS = setOf("label", "emphasis", "action", "disabledReason")
 private val CONFIRM_KEYS = setOf("title", "confirmLabel", "spec")
@@ -947,6 +974,7 @@ private object ActionCardSpecReader {
             is ActionCardSpecAction.Execute -> ActionCardSpecAction.Unsupported("execute")
             is ActionCardSpecAction.OpenForm -> ActionCardSpecAction.Unsupported("open_form")
             is ActionCardSpecAction.Navigate, is ActionCardSpecAction.NavigateUrl -> ActionCardSpecAction.Unsupported("navigate")
+            ActionCardSpecAction.Close -> ActionCardSpecAction.Unsupported("close")
             ActionCardSpecAction.OpenInWeb -> invalid("open_web never arrives")
         }
 
@@ -1122,6 +1150,10 @@ private object ActionCardSpecReader {
                     if (url.length > 2000 || !isCardPublicUrl(url)) invalid("$what.url: expected a public HTTPS URL")
                     ActionCardSpecAction.NavigateUrl(url)
                 }
+            "close" -> {
+                obj.strict(what, "kind")
+                ActionCardSpecAction.Close
+            }
             else ->
                 if (kind != null && kind !in KNOWN_ACTION_KINDS && ACTION_ID.matches(kind)) {
                     ActionCardSpecAction.Unsupported(kind)
@@ -1541,6 +1573,7 @@ fun stripActionCardSpec(
             }
             is ActionCardSpecAction.Open -> action.intent.capability in capabilities
             is ActionCardSpecAction.Navigate, is ActionCardSpecAction.NavigateUrl -> true
+            ActionCardSpecAction.Close -> "close.v1" in capabilities
             is ActionCardSpecAction.Unsupported, ActionCardSpecAction.OpenInWeb -> false
         }
     fun strip(tree: ActionCardSpecTree): ActionCardSpecTree =

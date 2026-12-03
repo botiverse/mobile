@@ -195,11 +195,13 @@ internal fun actionCardFrameButtonState(
             button.action is ActionCardSpecAction.NavigateUrl ||
             button.action == ActionCardSpecAction.OpenInWeb ||
             (button.action as? ActionCardSpecAction.Open)?.intent?.resultOnly == true
+    val isClose = button.action is ActionCardSpecAction.Close
     return when {
         inSpecOfExecutedCard -> RaftCardButtonState.Hidden
         link -> if (linkNavigable) RaftCardButtonState.Enabled else RaftCardButtonState.Disabled
         state.readOnly || state.status == RaftActionCardStatus.Executed || state.status.ended -> RaftCardButtonState.Hidden
         elementId == state.busyElementKey -> RaftCardButtonState.Busy
+        isClose && state.status == RaftActionCardStatus.ReconfirmRequired -> RaftCardButtonState.Disabled
         state.busyElementKey != null || state.status == RaftActionCardStatus.Frozen || state.blockedReason != null || state.waitingOnName != null || state.controlsDisabled -> RaftCardButtonState.Disabled
         else -> RaftCardButtonState.Enabled
     }

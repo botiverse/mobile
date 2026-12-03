@@ -298,7 +298,7 @@ internal class ThreadActionCardCommands(
             is DataResult.Content -> {
                 val outcome = result.data
                 if (outcome is ActionCardCloseOutcome.Closed && outcome.card == null) {
-                    DataResult.Content(ActionCardCloseOutcome.Closed(card.copy(state = "closed")))
+                    DataResult.Content(ActionCardCloseOutcome.Closed(card.copy(state = "closed"), alreadyEnded = outcome.alreadyEnded))
                 } else {
                     result
                 }
@@ -307,6 +307,47 @@ internal class ThreadActionCardCommands(
             is DataResult.Error -> result
             is DataResult.NoPermission -> result
         }
+    }
+
+    /**
+     * Spec `close.v1` (`POST /api/actions/:messageId/close`, no body, schemaVersion 11): ends
+     * an open action card without acting, leaving card-type rules and permission checks to the
+     * server. Answers 200 with the card (and `alreadyEnded` when already ended), 403 when this
+     * viewer may not close it, or 409 when frozen or non-closable.
+     */
+    suspend fun closeActionCard(
+        messageId: String,
+        card: ThreadActionCard,
+    ): DataResult<ActionCardCloseOutcome> {
+        val actionsApi =
+            actionCardsApiClient
+                ?: return DataResult.Error(ScreenError(code = "action_card_actions_api_missing", retryable = false))
+        return when (val result = actionsApi.closeQuestionActionCard(MessageId(messageId))) {
+            is DataResult.Content -> {
+                val outcome = result.data
+                if (outcome is ActionCardCloseOutcome.Closed && outcome.card == null) {
+                    DataResult.Content(ActionCardCloseOutcome.Closed(card.copy(state = "closed"), alreadyEnded = outcome.alreadyEnded))
+                } else {
+                    result
+                }
+            }
+            is DataResult.Empty -> DataResult.Error(ScreenError(code = "action_card_close_empty", retryable = true))
+            is DataResult.Error -> result
+            is DataResult.NoPermission -> result
+        }
+    }
+
+    /**
+     * Re-reads a single action card (`GET /api/messages/context/:messageId?channelId=&before=0&after=0`,
+     * web `rereadActionCard`) after a 409 refusal on `close.v1`.
+     */
+    suspend fun rereadActionCard(
+        messageId: String,
+        channelId: String? = null,
+    ): ThreadActionCard? {
+        val actionsApi = actionCardsApiClient ?: return null
+        val cleanChannelId = channelId?.trim()?.takeIf { it.isNotEmpty() }
+        return actionsApi.rereadActionCard(MessageId(messageId), cleanChannelId)
     }
 
     /**
@@ -346,7 +387,7 @@ internal class ThreadActionCardCommands(
             is DataResult.Content -> {
                 val outcome = result.data
                 if (outcome is ActionCardCloseOutcome.Closed && outcome.card == null) {
-                    DataResult.Content(ActionCardCloseOutcome.Closed(card.copy(state = "closed")))
+                    DataResult.Content(ActionCardCloseOutcome.Closed(card.copy(state = "closed"), alreadyEnded = outcome.alreadyEnded))
                 } else {
                     result
                 }

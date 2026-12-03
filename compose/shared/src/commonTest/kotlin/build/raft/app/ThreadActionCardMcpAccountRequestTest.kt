@@ -143,8 +143,8 @@ class ThreadActionCardMcpAccountRequestTest {
                 questionAddresseeUserId = avaUserId,
                 presentationCardJson = accountRequestSpecJson(includeAskedOf = true, includeLegacyNotice = true),
             )
-        // Renders spec even when mcpConnectNative is false (no client flag gate).
-        val rendered = assertNotNull(card.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, mcpConnectNative = false))
+        // Renders spec directly (no client flag gate).
+        val rendered = assertNotNull(card.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES))
         val served = mcpAccountRequestServedNames(rendered)
         assertEquals("Scout", served.agent)
         assertEquals("Notion", served.app)

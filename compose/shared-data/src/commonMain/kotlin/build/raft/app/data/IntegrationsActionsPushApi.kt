@@ -88,8 +88,11 @@ private val integrationsActionsPushJson = Json {
         HomeNetworkResponse(code = 501, bodyText = null)
 
     suspend fun executeAction(messageId: MessageId, body: String): HomeNetworkResponse
-    /** `POST /api/actions/:messageId/close` (botiverse/slock #16473, #16530): closes a question card or declines a `channel:invite_external` card. */
+    /** `POST /api/actions/:messageId/close` (botiverse/slock #16473, #16530, #18191): ends a card without acting. */
     suspend fun closeQuestionAction(messageId: MessageId): HomeNetworkResponse =
+        HomeNetworkResponse(code = 501, bodyText = null)
+    /** `GET /api/messages/context/:messageId?channelId=&before=0&after=0` (botiverse/slock #18196): re-reads a card after a 409 close refusal. */
+    suspend fun rereadActionCardMessage(messageId: MessageId, channelId: String? = null): HomeNetworkResponse =
         HomeNetworkResponse(code = 501, bodyText = null)
     /** `GET /api/actions/:messageId/external-invite-addresses` (botiverse/slock #16530): reads an open `channel:invite_external` card's email list on click. */
     suspend fun externalInviteCardAddresses(messageId: MessageId): HomeNetworkResponse =
@@ -165,6 +168,18 @@ private val integrationsActionsPushJson = Json {
 
     override suspend fun closeQuestionAction(messageId: MessageId): HomeNetworkResponse =
         networkClient.request(DataRequestPriority.Foreground, "actions/${messageId.value}/close", method = "POST")
+
+    override suspend fun rereadActionCardMessage(messageId: MessageId, channelId: String?): HomeNetworkResponse =
+        networkClient.request(
+            priority = DataRequestPriority.Foreground,
+            path = "messages/context/${messageId.value}",
+            query =
+                buildList {
+                    channelId?.trim()?.takeIf { it.isNotEmpty() }?.let { add("channelId" to it) }
+                    add("before" to "0")
+                    add("after" to "0")
+                },
+        )
 
     override suspend fun externalInviteCardAddresses(messageId: MessageId): HomeNetworkResponse =
         networkClient.request(DataRequestPriority.Foreground, "actions/${messageId.value}/external-invite-addresses")
@@ -352,11 +367,11 @@ private val integrationsActionsPushJson = Json {
     }
 
     /**
-     * POST /api/actions/:messageId/close (botiverse/slock #16473, routes/actions.ts): a person who
-     * may answer a `question:ask` card closes it without answering. 200 carries `{ messageId,
-     * metadata }` with the closed card (`state: "expired"` + `closedBy`/`closedAt`, or `state:
-     * "closed"`); 409 `ALREADY_EXECUTED` carries the answered card in `metadata`; any other refusal
-     * stays an error with the server's message, code and trace id.
+     * POST /api/actions/:messageId/close (botiverse/slock #16473, #18191, routes/actions.ts): ends
+     * a card without acting. 200 carries `{ messageId, metadata, alreadyEnded? }` with the card as
+     * it now stands (`alreadyEnded: true` when it had already ended); 409 `ALREADY_EXECUTED` on
+     * older servers carries the answered card in `metadata`; any other refusal (403, 409 frozen /
+     * non-closable, etc.) stays an error with the server's message, code, HTTP status, and trace id.
      */
     suspend fun closeQuestionActionCard(messageId: MessageId): DataResult<ActionCardCloseOutcome> {
         val response = transport.closeQuestionAction(messageId)
@@ -367,11 +382,30 @@ private val integrationsActionsPushJson = Json {
             }
         }
         return when (val result = response.mapActionCard("action_close_contract_mismatch")) {
-            is DataResult.Content -> DataResult.Content(ActionCardCloseOutcome.Closed(result.data.actionCard))
+            is DataResult.Content ->
+                DataResult.Content(ActionCardCloseOutcome.Closed(result.data.actionCard, alreadyEnded = result.data.alreadyEnded))
             is DataResult.Empty -> result
             is DataResult.Error -> result
             is DataResult.NoPermission -> result
         }
+    }
+
+    /**
+     * Re-reads an action card from `GET /api/messages/context/:messageId?channelId=&before=0&after=0`
+     * (web `rereadActionCard`, botiverse/slock #18196). Returns null when the message is missing or
+     * carries no action card.
+     */
+    suspend fun rereadActionCard(messageId: MessageId, channelId: String? = null): ThreadActionCard? {
+        val response = transport.rereadActionCardMessage(messageId, channelId)
+        if (!response.isSuccessful) return null
+        val body = response.bodyText?.takeIf { it.isNotBlank() } ?: return null
+        val dto =
+            runCatching {
+                integrationsActionsPushJson.decodeFromString(ActionCardMessageContextDto.serializer(), body)
+            }.getOrNull() ?: return null
+        val targetId = dto.targetMessageId?.takeIf { it.isNotBlank() } ?: messageId.value
+        val target = dto.messages.firstOrNull { it.id == targetId } ?: return null
+        return target.actionMetadata.toThreadActionCard()
     }
 
     /**
@@ -562,10 +596,16 @@ sealed interface AgentAppGrantRevokeFailure {
             loadState = if (items.isEmpty()) AgentAppLoginLoadState.Empty else AgentAppLoginLoadState.Content
         )
 }
+@RaftCoreInternalApi const val ACTION_CARD_HTTP_STATUS_SERVER_FIELD: String = "http_status"
+
+@RaftCoreInternalApi fun ScreenError.actionCardHttpStatusOrNull(): Int? =
+    serverFields[ACTION_CARD_HTTP_STATUS_SERVER_FIELD]?.toIntOrNull()
+
 @RaftCoreInternalApi data class ActionCardResult(
     val messageId: String,
     val metadataPresent: Boolean,
-    val actionCard: ThreadActionCard? = null
+    val actionCard: ThreadActionCard? = null,
+    val alreadyEnded: Boolean = false,
 )
 /** What an execute from a spec card came to ([RaftIntegrationsActionsPushApiClient.executeActionCardSpec]). */
 @RaftCoreInternalApi sealed interface ActionCardExecuteOutcome {
@@ -585,12 +625,16 @@ sealed interface AgentAppGrantRevokeFailure {
     data class AlreadyExecuted(val card: ThreadActionCard?, val serverMessage: String?) : ActionCardExecuteOutcome
 }
 
-/** What `POST /api/actions/:messageId/close` came to ([RaftIntegrationsActionsPushApiClient.closeQuestionActionCard], slock #16473). */
+/** What `POST /api/actions/:messageId/close` came to ([RaftIntegrationsActionsPushApiClient.closeQuestionActionCard], slock #16473, #18191). */
 @RaftCoreInternalApi sealed interface ActionCardCloseOutcome {
-    /** 200: closed without answering; [card] is the closed card returned by the server. */
-    data class Closed(val card: ThreadActionCard?) : ActionCardCloseOutcome
+    /**
+     * 200: card ended without acting; [card] is the card returned by the server. When [alreadyEnded]
+     * is true, the card had already ended (by anyone, any way): always draw [card], and skip any
+     * local "closed" toast/Undo or "Closed" To-Answer marker.
+     */
+    data class Closed(val card: ThreadActionCard?, val alreadyEnded: Boolean = false) : ActionCardCloseOutcome
 
-    /** 409 `ALREADY_EXECUTED`: answered first; [card] is the answered card returned by the server. */
+    /** 409 `ALREADY_EXECUTED` (older servers before schemaVersion 11): answered first; [card] is the answered card returned by the server. */
     data class AlreadyExecuted(val card: ThreadActionCard?, val serverMessage: String?) : ActionCardCloseOutcome
 }
 
@@ -677,6 +721,8 @@ private fun HomeNetworkResponse.mapActionError(contractCode: String): DataResult
             retryAfterSeconds = if (code == 429) retryAfterHeaderSeconds() else null,
             serverFields =
                 buildMap {
+                    // HTTP status carried for action-card callers (e.g. close.v1 distinguishes 403 vs 409).
+                    if (code > 0) put(ACTION_CARD_HTTP_STATUS_SERVER_FIELD, code.toString())
                     // An install refused for a newer prompt-text revision (web appTextChangedCurrent).
                     envelope?.currentTextRevisionId?.takeIf { it.isNotBlank() }?.let { put("current_text_revision_id", it) }
                 },
@@ -693,7 +739,12 @@ private fun HomeNetworkResponse.mapActionCard(contractCode: String): DataResult<
     return mapApiBody(contractCode, ActionCardResponseDto.serializer()) { wire ->
         val id = wire.messageId.takeIf { it.isNotBlank() } ?: return@mapApiBody null
         val card = wire.metadata.toThreadActionCard()
-        ActionCardResult(messageId = id, metadataPresent = wire.metadata != null, actionCard = card)
+        ActionCardResult(
+            messageId = id,
+            metadataPresent = wire.metadata != null,
+            actionCard = card,
+            alreadyEnded = wire.alreadyEnded,
+        )
     }
 }
 
@@ -1019,6 +1070,19 @@ private data class IntegrationRequestDto(
 private data class ActionCardResponseDto(
     val messageId: String,
     val metadata: WireActionCardMetadata? = null,
+    val alreadyEnded: Boolean = false,
+)
+
+@Serializable
+private data class ActionCardMessageContextDto(
+    val targetMessageId: String? = null,
+    val messages: List<ActionCardContextMessageDto> = emptyList(),
+)
+
+@Serializable
+private data class ActionCardContextMessageDto(
+    val id: String? = null,
+    val actionMetadata: WireActionCardMetadata? = null,
 )
 
 @Serializable

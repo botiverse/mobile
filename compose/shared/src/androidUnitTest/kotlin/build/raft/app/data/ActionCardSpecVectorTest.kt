@@ -12,7 +12,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
- * Runs every case of the vendored shared action-card.v1 vector (botiverse/slock c157e404, schemaVersion 10 (migrate_agent_batch)
+ * Runs every case of the vendored shared action-card.v1 vector (botiverse/slock 5b781f6c, schemaVersion 11 (close.v1 + invite_external + migrate_agent_batch_progress)
  * `packages/shared/src/actionCard.v1.vector.json`, pinned by scripts/check_action_card_v1_vector.sh)
  * through the Kotlin read parse, strip, Msg rendering and client form checks. Compared as JSON
  * values: key order is irrelevant, an absent key differs from a null one. Emit-mode verdicts are
@@ -30,6 +30,9 @@ class ActionCardSpecVectorTest {
         assertEquals(ACTION_CARD_SPEC_CAPABILITIES, capabilitySets.getValue("all"))
         assertTrue(ACTION_CARD_SPEC_CAPABILITIES.containsAll(RAFT_APP_ACTION_CARD_CAPABILITIES))
         assertTrue("card.v1" in RAFT_APP_ACTION_CARD_CAPABILITIES)
+        assertTrue("close.v1" in RAFT_APP_ACTION_CARD_CAPABILITIES)
+        assertTrue("intent.invite_external" in RAFT_APP_ACTION_CARD_CAPABILITIES)
+        assertTrue("intent.migrate_agent_batch_progress" in RAFT_APP_ACTION_CARD_CAPABILITIES)
     }
 
     @Test
@@ -61,7 +64,7 @@ class ActionCardSpecVectorTest {
             }
         }
         assertEquals(emptyList(), failures)
-        assertEquals(listOf(103, 156), listOf(accepted, rejected))
+        assertEquals(listOf(107, 159), listOf(accepted, rejected))
         assertEquals(vector.getValue("cards").jsonArray.sumOf { it.jsonObject["strip"]?.jsonObject?.size ?: 0 }, strips)
     }
 

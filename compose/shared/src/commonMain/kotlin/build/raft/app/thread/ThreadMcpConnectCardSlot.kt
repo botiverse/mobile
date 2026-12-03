@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import build.raft.app.RaftTraceIdNote
@@ -78,6 +79,8 @@ internal const val MCP_OAUTH_POLL_TIMEOUT_MILLIS: Long = 10L * 60L * 1_000L
 private const val MCP_ALSO_USED_BY_MAX_NAMES: Int = 3
 
 internal const val ThreadActionCardMcpConnectLoadingTag: String = "mcp-connect-card-loading"
+internal const val ThreadActionCardMcpModelCardSeamTag: String = "mcp-model-card-seam"
+internal const val ThreadActionCardMcpModelCardSeamOpenTag: String = "mcp-model-card-seam-open"
 internal const val ThreadActionCardMcpConnectLoadFailedTag: String = "mcp-connect-card-load-failed"
 internal const val ThreadActionCardMcpConnectLockedTag: String = "mcp-connect-card-locked"
 internal const val ThreadActionCardMcpConnectOpenWebTag: String = "mcp-connect-card-open-web"
@@ -425,6 +428,8 @@ internal fun ThreadMcpConnectCardFooter(
     host: ThreadMcpConnectCardHost?,
     onReconfirm: () -> Unit,
     onOpenInWeb: () -> Unit,
+    mcpAccountModelEnabled: Boolean = false,
+    onOpenAppAccounts: (appId: String?) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val workingLabel = stringResource(Res.string.thread_action_card_busy_working)
@@ -455,6 +460,25 @@ internal fun ThreadMcpConnectCardFooter(
                     modifier = Modifier.testTag(ThreadActionCardMcpConnectAllowTag),
                 )
             }
+        }
+        mcpAccountModelEnabled -> {
+            val appId = card.resolvedMcpServerId
+            RaftBanner(
+                description = AnnotatedString(stringResource(Res.string.thread_action_card_mcp_model_legacy_retired)),
+                status = RaftBannerStatus.Info,
+                size = RaftBannerSize.Sm,
+                live = false,
+                action = {
+                    RaftButton(
+                        text = stringResource(Res.string.thread_action_card_mcp_model_legacy_retired_open),
+                        onClick = { onOpenAppAccounts(appId) },
+                        variant = RaftButtonVariant.Default,
+                        size = RaftButtonSize.Md,
+                        modifier = Modifier.testTag(ThreadActionCardMcpModelCardSeamOpenTag),
+                    )
+                },
+                modifier = modifier.fillMaxWidth().testTag(ThreadActionCardMcpModelCardSeamTag),
+            )
         }
         host == null -> {
             RaftMessageActionCardActions(modifier = modifier) {

@@ -1201,7 +1201,6 @@
     <string name="thread_action_card_expired_line_own">已於 %1$s 過期。請重新傳送請求。</string>
     <string name="thread_action_card_expired_line_from_person">已於 %1$s 過期。請讓 %2$s 重新傳送請求。</string>
     <string name="thread_action_card_seats_expired_line">沒有任何擁有者在 7 天內回應，因此未做任何變更。</string>
-    <string name="thread_action_card_plan_trial_mobile_line">You can try Pro for free. Start it from Raft on your computer.</string>
     <string name="thread_action_card_reconfirm">重新確認</string>
     <string name="thread_action_card_reconfirm_failed">重新確認失敗</string>
     <string name="thread_action_card_blocked_target_server">只有 %1$s 的成員可以使用這張卡片。</string>
@@ -1227,6 +1226,9 @@
     <string name="thread_action_card_toggle_details">顯示或隱藏詳細資料</string>
     <string name="thread_action_card_no_description">沒有說明</string>
     <string name="thread_action_card_view_only">僅供檢視</string>
+    <string name="thread_action_card_unknown_title">操作卡片</string>
+    <string name="thread_action_card_unknown_retired">這類請求已無法使用。請讓 Agent 重新傳送請求。</string>
+    <string name="thread_action_card_unknown_update">更新應用程式即可查看這個請求。</string>
     <string name="thread_action_card_permissions">權限（%1$d）</string>
     <string name="thread_action_card_permissions_label">權限</string>
     <string name="thread_action_card_hidden_value">基於安全考量已隱藏</string>
@@ -7439,6 +7441,8 @@
     <string name="conversation_worker_combined">{count} 個 Worker 正在處理</string>
     <string name="conversation_worker_popover_title">正在處理此對話的 Worker</string>
     <string name="thread_action_card_mcp_locked">需要由能管理這個 Agent 的人為此應用程式建立連線。</string>
+    <string name="thread_action_card_mcp_model_legacy_retired">這個設定已經移到 App 詳情 › 帳號</string>
+    <string name="thread_action_card_mcp_model_legacy_retired_open">打開帳號</string>
     <string name="thread_action_card_mcp_accounts_heading">%1$s 使用哪個帳號</string>
     <string name="thread_action_card_mcp_accounts_your_account">你的帳號</string>
     <string name="thread_action_card_mcp_accounts_shared_account">團隊帳號</string>
