@@ -4262,6 +4262,7 @@
     <string name="runtime_form_v2_upgrade_hint_owner_can_upgrade">這台電腦的擁有者可以升級。</string>
     <string name="runtime_form_v2_upgrade_hint_update_on_computer">請在這台電腦上更新。</string>
     <string name="runtime_form_v2_upgrade_hint_failed">升級未完成。</string>
+    <string name="runtime_form_v2_upgrade_hint_failed_broken">升級沒有完成，且 %1$s 已無法執行；請在這台電腦上重新安裝 %1$s。</string>
     <string name="runtime_form_v2_upgrade_hint_failed_offline">升級未完成：這台電腦已離線。</string>
     <string name="runtime_form_v2_upgrade_hint_failed_timeout">升級未完成：這台電腦未能及時回應。</string>
     <string name="runtime_form_v2_upgrade_hint_failed_rate_limited">升級未完成：操作過於頻繁，請稍後再試。</string>
@@ -6912,6 +6913,7 @@
     <string name="settings_computers_runtime_upgrade_current">%1$s 已經是最新版本。</string>
     <string name="settings_computers_runtime_upgrade_unchanged">更新程式已執行，但 %1$s 的版本沒有變化。請在這台電腦上更新它。</string>
     <string name="settings_computers_runtime_upgrade_failed">%1$s 的更新程式失敗了。請在這台電腦上更新它。</string>
+    <string name="settings_computers_runtime_upgrade_broken">%1$s 的更新程式失敗了，且 %1$s 已無法執行。請在這台電腦上重新安裝 %1$s。</string>
     <string name="settings_computers_runtime_upgrade_unsupported_installation">這份 %1$s 無法在這裡升級。請在這台電腦上更新它。</string>
     <string name="settings_computers_runtime_upgrade_requires_terminal">%1$s 的更新程式需要終端機。請在這台電腦上更新它。</string>
     <string name="settings_computers_runtime_upgrade_in_progress">這台電腦上的 %1$s 已經在升級中。</string>

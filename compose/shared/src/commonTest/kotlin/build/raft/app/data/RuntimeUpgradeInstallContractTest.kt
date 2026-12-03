@@ -156,6 +156,8 @@ class RuntimeUpgradeInstallContractTest {
             """{"kind":"unchanged","version":"1.0.0-beta.3"}""" to RuntimeUpgradeResult.Unchanged("1.0.0-beta.3"),
             """{"kind":"failed","exitCode":1}""" to RuntimeUpgradeResult.Failed(1),
             """{"kind":"failed","exitCode":null}""" to RuntimeUpgradeResult.Failed(null),
+            """{"kind":"broken","exitCode":1}""" to RuntimeUpgradeResult.Broken(1),
+            """{"kind":"broken","exitCode":null}""" to RuntimeUpgradeResult.Broken(null),
             """{"kind":"unsupported","reason":"requires_terminal"}""" to RuntimeUpgradeResult.Unsupported(RuntimeUpgradeUnsupportedReason.RequiresTerminal),
             """{"kind":"not_installed"}""" to RuntimeUpgradeResult.NotInstalled,
             """{"kind":"error","code":"in_progress"}""" to RuntimeUpgradeResult.Error(RuntimeOperationErrorCode.InProgress),
@@ -325,9 +327,10 @@ class RuntimeUpgradeInstallContractTest {
             client.runtimeInstallPlan(ServerId("s1"), "m1", RuntimeAuthRuntime.Codex),
         )
         assertEquals(RuntimeAuthCall.Done(RuntimeInstallResult.Installed("0.1.9")), client.installRuntime(ServerId("s1"), "m1", RuntimeAuthRuntime.Kimi))
+        assertEquals(13 * 60_000L, RUNTIME_UPGRADE_RELAY_BUDGET_MILLIS)
         assertEquals(
             listOf(
-                """POST servers/s1/machines/m1/runtimes/claude/upgrade {"respondAsync":true}""",
+                """POST servers/s1/machines/m1/runtimes/claude/upgrade {"respondAsync":true,"brokenOutcome":true}""",
                 "GET servers/s1/machine-operations/$OP",
                 """POST servers/s1/machines/m1/runtimes/codex/install-plan {"respondAsync":true}""",
                 // Kimi Code installs by its sign-in id, opting into OAR failureReason (#17210) and redacted outputTail (#17305).
@@ -335,6 +338,88 @@ class RuntimeUpgradeInstallContractTest {
             ),
             api.calls,
         )
+    }
+
+    /**
+     * botiverse/slock #18017: `upgradeRuntime` sends `brokenOutcome: true`, records `kind: "broken"`
+     * per `(owner, serverId, machineId)`, reconciles automatically when `runtimeAuthView` sees the
+     * runtime recover (non-`unavailable`), clears on successful reinstall/upgrade, and isolates
+     * across machines/servers/sign-out.
+     */
+    @Test
+    fun storeTracksBrokenUpgradesPerComputerAndClearsOnRecoveryOrReinstall() = runTest {
+        var upgradeReply = """{"result":{"kind":"broken","exitCode":null}}"""
+        var authViewReply = """{"canAct":true,"availability":"ok","status":{"runtimes":{"claude":{"kind":"unavailable","reason":"not_installed"}}}}"""
+        val api =
+            FakeRuntimeOperationApi(
+                answer = { operation ->
+                    when (operation) {
+                        "upgrade" -> ok(upgradeReply)
+                        else -> ok("""{"result":{"kind":"installed","version":"2.1.0"}}""")
+                    }
+                },
+                runtimeAuthAnswer = { ok(authViewReply) },
+            )
+        val owner = SharedComputersOwner(environmentId = "https://raft.example", accountId = "user-1", sessionGeneration = "gen-1")
+        val otherOwner = owner.copy(accountId = "user-2")
+        val store = SharedRuntimeAccountUsageStore(client = RaftComputersApiClient(api), currentIdentity = { owner }, detachedScope = backgroundScope)
+
+        // Broken upgrade is recorded for (owner, s1, m1) only.
+        assertEquals(
+            RuntimeAuthCall.Done(RuntimeUpgradeResult.Broken(null)),
+            store.upgradeRuntime(owner, serverId = "s1", machineId = "m1", runtime = RuntimeAuthRuntime.Claude),
+        )
+        assertEquals(
+            listOf(BrokenRuntimeUpgradeEntry(RuntimeAuthRuntime.Claude, RuntimeUpgradeResult.Broken(null))),
+            store.brokenUpgradesOf(owner, "s1", "m1"),
+        )
+        assertEquals(emptyList(), store.brokenUpgradesOf(owner, "s1", "m2"))
+        assertEquals(emptyList(), store.brokenUpgradesOf(owner, "s2", "m1"))
+        assertEquals(emptyList(), store.brokenUpgradesOf(otherOwner, "s1", "m1"))
+
+        // Still unavailable after rescan -> broken entry stays.
+        assertNotNull(store.runtimeAuthView(owner, "s1", "m1", force = true))
+        assertEquals(1, store.brokenUpgradesOf(owner, "s1", "m1").size)
+
+        // Runtime recovers to logged_in -> broken entry reconciles away.
+        authViewReply = """{"canAct":true,"availability":"ok","status":{"runtimes":{"claude":{"kind":"logged_in"}}}}"""
+        assertNotNull(store.runtimeAuthView(owner, "s1", "m1", force = true))
+        assertEquals(emptyList(), store.brokenUpgradesOf(owner, "s1", "m1"))
+
+        // Broken again -> cleared by successful reinstall.
+        assertEquals(
+            RuntimeAuthCall.Done(RuntimeUpgradeResult.Broken(null)),
+            store.upgradeRuntime(owner, serverId = "s1", machineId = "m1", runtime = RuntimeAuthRuntime.Claude),
+        )
+        assertEquals(1, store.brokenUpgradesOf(owner, "s1", "m1").size)
+        assertEquals(
+            RuntimeAuthCall.Done(RuntimeInstallResult.Installed("2.1.0")),
+            store.installRuntime(owner, serverId = "s1", machineId = "m1", runtime = RuntimeAuthRuntime.Claude),
+        )
+        assertEquals(emptyList(), store.brokenUpgradesOf(owner, "s1", "m1"))
+
+        // Broken again -> cleared by successful upgrade.
+        assertEquals(
+            RuntimeAuthCall.Done(RuntimeUpgradeResult.Broken(null)),
+            store.upgradeRuntime(owner, serverId = "s1", machineId = "m1", runtime = RuntimeAuthRuntime.Claude),
+        )
+        assertEquals(1, store.brokenUpgradesOf(owner, "s1", "m1").size)
+        upgradeReply = """{"result":{"kind":"upgraded","from":"2.0.1","to":"2.1.0"}}"""
+        assertEquals(
+            RuntimeAuthCall.Done(RuntimeUpgradeResult.Upgraded("2.0.1", "2.1.0")),
+            store.upgradeRuntime(owner, serverId = "s1", machineId = "m1", runtime = RuntimeAuthRuntime.Claude),
+        )
+        assertEquals(emptyList(), store.brokenUpgradesOf(owner, "s1", "m1"))
+
+        // Broken again -> dropServerSync and clearSync drop it cleanly.
+        upgradeReply = """{"result":{"kind":"broken","exitCode":1}}"""
+        store.upgradeRuntime(owner, serverId = "s1", machineId = "m1", runtime = RuntimeAuthRuntime.Claude)
+        store.upgradeRuntime(owner, serverId = "s2", machineId = "m1", runtime = RuntimeAuthRuntime.Codex)
+        store.dropServerSync("s1")
+        assertEquals(emptyList(), store.brokenUpgradesOf(owner, "s1", "m1"))
+        assertEquals(1, store.brokenUpgradesOf(owner, "s2", "m1").size)
+        store.clearSync()
+        assertEquals(emptyList(), store.brokenUpgradesOf(owner, "s2", "m1"))
     }
 
     @Test
@@ -391,8 +476,14 @@ class RuntimeUpgradeInstallContractTest {
     private class FakeRuntimeOperationApi(
         private val answer: (operation: String) -> HomeNetworkResponse,
         private val operation: () -> HomeNetworkResponse = { error("no machine-operation read expected") },
+        private val runtimeAuthAnswer: () -> HomeNetworkResponse = { error("no runtime-auth read expected") },
     ) : RaftComputersApi {
         val calls = mutableListOf<String>()
+
+        override suspend fun runtimeAuth(serverId: ServerId, machineId: String): HomeNetworkResponse {
+            calls += "GET servers/${serverId.value}/machines/$machineId/runtime-auth"
+            return runtimeAuthAnswer()
+        }
 
         override suspend fun runtimeOperation(serverId: ServerId, machineId: String, runtime: String, operation: String, body: String): HomeNetworkResponse {
             calls += "POST servers/${serverId.value}/machines/$machineId/runtimes/$runtime/$operation $body"

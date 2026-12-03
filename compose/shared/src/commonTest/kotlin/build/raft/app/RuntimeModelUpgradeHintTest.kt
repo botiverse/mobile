@@ -162,6 +162,7 @@ class RuntimeModelUpgradeHintTest {
         assertFalse(isRuntimeUpgradeSuccess(ComputerRuntimeUpgradeState.Idle))
         assertFalse(isRuntimeUpgradeSuccess(ComputerRuntimeUpgradeState.Running))
         assertFalse(isRuntimeUpgradeSuccess(ComputerRuntimeUpgradeState.Done(RuntimeUpgradeResult.Failed(1))))
+        assertFalse(isRuntimeUpgradeSuccess(ComputerRuntimeUpgradeState.Done(RuntimeUpgradeResult.Broken(null))))
 
         assertNull(runtimeModelUpgradeFailureCopy(ComputerRuntimeUpgradeState.Idle))
         assertNull(runtimeModelUpgradeFailureCopy(ComputerRuntimeUpgradeState.Running))
@@ -195,6 +196,14 @@ class RuntimeModelUpgradeHintTest {
         assertEquals(
             RuntimeModelUpgradeFailureCopy(Res.string.runtime_form_v2_upgrade_hint_failed, retryable = true),
             runtimeModelUpgradeFailureCopy(ComputerRuntimeUpgradeState.Done(RuntimeUpgradeResult.Failed(1))),
+        )
+        assertEquals(
+            RuntimeModelUpgradeFailureCopy(
+                Res.string.runtime_form_v2_upgrade_hint_failed_broken,
+                retryable = false,
+                includesRuntimeName = true,
+            ),
+            runtimeModelUpgradeFailureCopy(ComputerRuntimeUpgradeState.Done(RuntimeUpgradeResult.Broken(null))),
         )
         assertEquals(
             RuntimeModelUpgradeFailureCopy(Res.string.runtime_form_v2_upgrade_hint_failed_requires_terminal, retryable = false),

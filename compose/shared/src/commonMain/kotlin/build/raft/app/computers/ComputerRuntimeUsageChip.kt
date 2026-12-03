@@ -2479,9 +2479,16 @@ private fun ComputerRuntimeVersionLine(runtimeVersion: String?, auth: ComputerRu
     val updateCheck = if (upgrade != null) auth.updateCheckCopy(runtimeVersion) else null
     val outcome = upgrade?.let { computerRuntimeUpgradeCopy(it.state) }
     val running = upgrade?.state == ComputerRuntimeUpgradeState.Running
+    val offered = upgrade != null && upgrade.offered
     val offerUpgrade =
         upgrade != null &&
-            if (outcome != null) computerRuntimeUpgradeAgainAfter(upgrade.state) else auth?.upgradeButtonShown == true
+            (
+                running ||
+                    (
+                        offered &&
+                            if (outcome != null) computerRuntimeUpgradeAgainAfter(upgrade.state) else auth?.upgradeButtonShown == true
+                    )
+            )
     if (outcome == null && updateCheck == null && version == null && !offerUpgrade) return
     val colors = RaftTheme.colors
     val typography = RaftTheme.typography
@@ -2492,7 +2499,12 @@ private fun ComputerRuntimeVersionLine(runtimeVersion: String?, auth: ComputerRu
     ) {
         if (outcome != null) {
             RaftText(
-                stringResource(outcome.message, auth?.let { build.raft.app.data.observeRuntimeCatalogDisplayName(it.raftRuntimeId) }.orEmpty(), *outcome.args.toTypedArray()),
+                outcome.serverMessage
+                    ?: stringResource(
+                        outcome.message,
+                        auth?.let { build.raft.app.data.observeRuntimeCatalogDisplayName(it.raftRuntimeId) }.orEmpty(),
+                        *outcome.args.toTypedArray(),
+                    ),
                 modifier = Modifier.testTag(COMPUTER_RUNTIME_OPERATION_OUTCOME_TAG),
                 style = typography.caption,
                 color = if (outcome.success) colors.foreground else colors.warningStrong,

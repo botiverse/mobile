@@ -4262,6 +4262,7 @@
     <string name="runtime_form_v2_upgrade_hint_owner_can_upgrade">Владелец компьютера может обновить его.</string>
     <string name="runtime_form_v2_upgrade_hint_update_on_computer">Обновите его на компьютере.</string>
     <string name="runtime_form_v2_upgrade_hint_failed">Обновление не завершилось.</string>
+    <string name="runtime_form_v2_upgrade_hint_failed_broken">Обновление не завершено, и %1$s больше не запускается; переустановите %1$s на этом компьютере.</string>
     <string name="runtime_form_v2_upgrade_hint_failed_offline">Обновление не завершилось: этот компьютер не в сети.</string>
     <string name="runtime_form_v2_upgrade_hint_failed_timeout">Обновление не завершилось: этот компьютер не ответил вовремя.</string>
     <string name="runtime_form_v2_upgrade_hint_failed_rate_limited">Обновление не завершилось: слишком много попыток, подождите немного.</string>
@@ -6912,6 +6913,7 @@
     <string name="settings_computers_runtime_upgrade_current">%1$s — уже последняя версия.</string>
     <string name="settings_computers_runtime_upgrade_unchanged">Программа обновления отработала, но версия %1$s не изменилась. Обновите его на компьютере.</string>
     <string name="settings_computers_runtime_upgrade_failed">Программа обновления %1$s завершилась с ошибкой. Обновите его на компьютере.</string>
+    <string name="settings_computers_runtime_upgrade_broken">Программа обновления %1$s завершилась с ошибкой, и %1$s больше не запускается. Переустановите %1$s на этом компьютере.</string>
     <string name="settings_computers_runtime_upgrade_unsupported_installation">Эту копию %1$s нельзя обновить отсюда. Обновите её на компьютере.</string>
     <string name="settings_computers_runtime_upgrade_requires_terminal">Программе обновления %1$s нужен терминал. Обновите его на компьютере.</string>
     <string name="settings_computers_runtime_upgrade_in_progress">%1$s уже обновляется на этом компьютере.</string>

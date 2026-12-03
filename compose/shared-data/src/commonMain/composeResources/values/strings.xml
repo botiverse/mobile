@@ -3787,6 +3787,7 @@
     <string name="settings_computers_runtime_upgrade_current">%1$s is already the latest version.</string>
     <string name="settings_computers_runtime_upgrade_unchanged">The updater ran, but %1$s's version did not change. Update it on the Computer.</string>
     <string name="settings_computers_runtime_upgrade_failed">%1$s's updater failed. Update it on the Computer.</string>
+    <string name="settings_computers_runtime_upgrade_broken">%1$s's updater failed and %1$s can no longer run. Reinstall %1$s on this Computer.</string>
     <string name="settings_computers_runtime_upgrade_unsupported_installation">This copy of %1$s can't be upgraded from here. Update it on the Computer.</string>
     <string name="settings_computers_runtime_upgrade_requires_terminal">%1$s's updater needs a terminal. Update it on the Computer.</string>
     <string name="settings_computers_runtime_upgrade_in_progress">%1$s is already being upgraded on this Computer.</string>
@@ -4471,6 +4472,7 @@
     <string name="runtime_form_v2_upgrade_hint_owner_can_upgrade">The Computer's owner can upgrade it.</string>
     <string name="runtime_form_v2_upgrade_hint_update_on_computer">Update it on the Computer.</string>
     <string name="runtime_form_v2_upgrade_hint_failed">Upgrade didn't finish.</string>
+    <string name="runtime_form_v2_upgrade_hint_failed_broken">Upgrade didn't finish and %1$s can no longer run; reinstall %1$s on this Computer.</string>
     <string name="runtime_form_v2_upgrade_hint_failed_offline">Upgrade didn't finish: this Computer is offline.</string>
     <string name="runtime_form_v2_upgrade_hint_failed_timeout">Upgrade didn't finish: this Computer didn't answer in time.</string>
     <string name="runtime_form_v2_upgrade_hint_failed_rate_limited">Upgrade didn't finish: too many attempts, wait a moment.</string>

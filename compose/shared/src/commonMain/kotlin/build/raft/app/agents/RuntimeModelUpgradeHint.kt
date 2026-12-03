@@ -253,6 +253,8 @@ internal fun isRuntimeUpgradeSuccess(state: ComputerRuntimeUpgradeState): Boolea
 internal data class RuntimeModelUpgradeFailureCopy(
     val message: StringResource,
     val retryable: Boolean,
+    /** Whether [message] formats with the runtime display name (`%1$s`). */
+    val includesRuntimeName: Boolean = false,
 )
 
 /** Specific inline failure copy & retryability for model-field CLI upgrades (`slock #17086`). */
@@ -279,6 +281,12 @@ internal fun runtimeModelUpgradeFailureCopy(state: ComputerRuntimeUpgradeState):
                     RuntimeModelUpgradeFailureCopy(Res.string.runtime_form_v2_upgrade_hint_failed_unchanged, retryable = true)
                 is RuntimeUpgradeResult.Failed ->
                     RuntimeModelUpgradeFailureCopy(Res.string.runtime_form_v2_upgrade_hint_failed, retryable = true)
+                is RuntimeUpgradeResult.Broken ->
+                    RuntimeModelUpgradeFailureCopy(
+                        Res.string.runtime_form_v2_upgrade_hint_failed_broken,
+                        retryable = false,
+                        includesRuntimeName = true,
+                    )
                 is RuntimeUpgradeResult.Unsupported ->
                     if (result.reason == RuntimeUpgradeUnsupportedReason.RequiresTerminal) {
                         RuntimeModelUpgradeFailureCopy(Res.string.runtime_form_v2_upgrade_hint_failed_requires_terminal, retryable = false)

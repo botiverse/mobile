@@ -3,6 +3,7 @@ package build.raft.app
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import build.raft.app.data.BrokenRuntimeUpgradeEntry
 import build.raft.app.data.RUNTIME_INSTALL_TIMEOUT_MILLIS
 import build.raft.app.data.ResolvedServerRefusal
 import build.raft.app.data.RuntimeAuthCall
@@ -145,6 +146,7 @@ internal fun computerRuntimeUpgradeCopy(state: ComputerRuntimeUpgradeState): Com
                 }
                 is RuntimeUpgradeResult.Unchanged -> ComputerRuntimeOperationCopy(Res.string.settings_computers_runtime_upgrade_unchanged, success = false)
                 is RuntimeUpgradeResult.Failed -> ComputerRuntimeOperationCopy(Res.string.settings_computers_runtime_upgrade_failed, success = false)
+                is RuntimeUpgradeResult.Broken -> ComputerRuntimeOperationCopy(Res.string.settings_computers_runtime_upgrade_broken, success = false)
                 is RuntimeUpgradeResult.Unsupported ->
                     ComputerRuntimeOperationCopy(
                         if (result.reason == RuntimeUpgradeUnsupportedReason.RequiresTerminal) {
@@ -168,11 +170,12 @@ internal fun computerRuntimeUpgradeCopy(state: ComputerRuntimeUpgradeState): Com
     }
 
 /**
- * Web `upgradeAgainAfter` (slock #15482, RuntimeVersionLine.tsx): Upgrade is offered again after an
- * outcome only after a failure a second press may fix (the request failed, the Computer was offline,
- * an error other than one already running); never after it upgraded or found the latest, nor where
- * pressing again would not help (a timeout, too many upgrades, a Computer too old for it, an
- * installation it can't upgrade, a run that failed or left the version unchanged).
+ * Web `upgradeAgainAfter` (slock #15482, #18017, RuntimeVersionLine.tsx): Upgrade is offered again
+ * after an outcome only after a failure a second press may fix (the request failed, the Computer
+ * was offline, an error other than one already running); never after it upgraded or found the
+ * latest, nor where pressing again would not help (a timeout, too many upgrades, a Computer too
+ * old for it, an installation it can't upgrade, a run that failed, left the version unchanged, or
+ * broke the CLI so it must be reinstalled).
  */
 internal fun computerRuntimeUpgradeAgainAfter(state: ComputerRuntimeUpgradeState): Boolean =
     when (state) {
@@ -182,11 +185,35 @@ internal fun computerRuntimeUpgradeAgainAfter(state: ComputerRuntimeUpgradeState
         else -> false
     }
 
-/** Upgrade on a runtime's card, where the server offers it (web `SurfaceAuth.upgrade`): the last press's state and the press. */
+/**
+ * Upgrade on a runtime's card (web `SurfaceAuth.upgrade`, slock #15117 / #18017): the last press's
+ * state, the press, and whether Upgrade is still [offered] by the server (false keeps a running or
+ * settled outcome visible after rescan drops the runtime from `upgradableRuntimes` without leaving
+ * retry/Upgrade buttons clickable).
+ */
 internal data class ComputerRuntimeUpgradeOffer(
     val state: ComputerRuntimeUpgradeState,
     val onUpgrade: () -> Unit,
+    val offered: Boolean = true,
 )
+
+/**
+ * Web `MachineRuntimeChips` (`missingBrokenUpgrades`, botiverse/slock #18017): broken upgrade
+ * warnings whose runtime is no longer in the Computer's detected [detectedRuntimeIds] (so its card
+ * unmounted and the chips area keeps showing the reinstall guidance until it returns).
+ */
+internal fun missingBrokenRuntimeUpgrades(
+    brokenUpgrades: List<BrokenRuntimeUpgradeEntry>,
+    detectedRuntimeIds: List<String>,
+): List<BrokenRuntimeUpgradeEntry> {
+    if (brokenUpgrades.isEmpty()) return emptyList()
+    val detectedAuthRuntimes = detectedRuntimeIds.mapNotNullTo(mutableSetOf()) { RuntimeAuthRuntime.forRaftRuntime(it) }
+    return brokenUpgrades.filter { it.runtime !in detectedAuthRuntimes }
+}
+
+/** Raft runtime catalog id corresponding to this sign-in runtime (`kimi` -> `kimi-sdk`, all others match `wire`). */
+internal val RuntimeAuthRuntime.defaultRaftRuntimeId: String
+    get() = if (this == RuntimeAuthRuntime.Kimi) "kimi-sdk" else wire
 
 /** The card's update-check line: [message] formatted with [args], each a version drawn in the version line's mono. */
 internal data class ComputerRuntimeUpdateCheckCopy(

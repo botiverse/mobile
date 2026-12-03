@@ -1079,9 +1079,21 @@ internal class ComputerRuntimeAuthController(
         private set
     private var readSeq = 0
 
-    /** Upgrade where the server offers it for this runtime (web `useOfferedRuntimeUpgrade`); null otherwise. */
+    /**
+     * Upgrade where the server offers it for this runtime (web `useOfferedRuntimeUpgrade`,
+     * botiverse/slock #18017): keeps a running or settled outcome visible even if the post-upgrade
+     * rescan drops this runtime from `upgradableRuntimes` (e.g. a `broken` outcome); callers gate
+     * retry/Upgrade actions on [ComputerRuntimeUpgradeOffer.offered].
+     */
     val upgradeOffer: ComputerRuntimeUpgradeOffer?
-        get() = if (view?.upgradeOffered(runtime) == true) ComputerRuntimeUpgradeOffer(upgrade, ::startUpgrade) else null
+        get() {
+            val offered = view?.upgradeOffered(runtime) == true
+            return if (offered || upgrade != ComputerRuntimeUpgradeState.Idle) {
+                ComputerRuntimeUpgradeOffer(upgrade, ::startUpgrade, offered = offered)
+            } else {
+                null
+            }
+        }
 
     /**
      * The Computer's update check for this runtime where Upgrade is offered and the check is under a

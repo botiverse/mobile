@@ -3677,19 +3677,31 @@ private fun RaftComputerDetailBody(
                     Item(stringResource(Res.string.settings_computers_label_runtimes)) {
                         val chips = raftComputerRuntimeChips(computer.runtimes, runtimeCatalog)
                         val hasNotInstalled = chips.any { it.availability == RaftComputerRuntimeAvailability.NotInstalled }
+                        val hasDetectedCard =
+                            chips.any { chip ->
+                                chip.availability == RaftComputerRuntimeAvailability.Detected &&
+                                    (RuntimeAccountUsageProvider.forRuntime(chip.id) != null || computerRuntimeCardAuthRuntime(chip.id) != null)
+                            }
                         var showAllRuntimes by remember(machineId) { mutableStateOf(false) }
-                        // Install (slock #15214): offered by the runtime-auth read, read only once the
-                        // not-installed chips are shown to a person who may see the Computer's runtimes.
-                        // The shell access is resolved only then too (a page that never shows them needs no
-                        // shell), and stays once resolved so hiding the chips keeps an Install in progress.
+                        // Install (slock #15214) & broken-CLI upgrade warnings (slock #18017): resolve
+                        // runtime access once needed (a detected runtime chip, expanded not-installed
+                        // chips, or provided by the host) and keep it resolved for this Computer so
+                        // hiding not-installed chips or a post-failure rescan removing the broken
+                        // runtime keeps Install progress and broken-CLI reinstall guidance visible.
                         var installShown by remember(machineId) { mutableStateOf(false) }
                         if (showAllRuntimes) installShown = true
-                        val installAccess =
-                            if (canEdit && hasNotInstalled && installShown) {
-                                LocalMembersRuntimeAccountUsageAccess.current ?: rememberShellRuntimeAccountUsageAccess()
+                        var runtimeAccessResolved by remember(machineId) { mutableStateOf(false) }
+                        val providedRuntimeAccess = LocalMembersRuntimeAccountUsageAccess.current
+                        if (canEdit && (hasDetectedCard || (hasNotInstalled && installShown) || providedRuntimeAccess != null)) {
+                            runtimeAccessResolved = true
+                        }
+                        val runtimeAccess =
+                            if (canEdit && runtimeAccessResolved) {
+                                providedRuntimeAccess ?: rememberShellRuntimeAccountUsageAccess()
                             } else {
                                 null
                             }
+                        val installAccess = if (canEdit && hasNotInstalled && installShown) runtimeAccess else null
                         val install = rememberComputerRuntimeInstallController(installAccess, machineId, readNow = showAllRuntimes)
                         // #587 site 4 (slock #16477): pending or incomplete runtime detection above the chips.
                         ComputerRuntimeDetectionLine(
@@ -3739,6 +3751,14 @@ private fun RaftComputerDetailBody(
                             )
                         }
                         if (install != null) ComputerRuntimeInstallStatus(install, computer.name, installAccess?.auth?.openUrl ?: {})
+                        if (runtimeAccess != null) {
+                            ComputerRuntimeBrokenUpgradeOutcomes(
+                                access = runtimeAccess,
+                                machineId = machineId,
+                                detectedRuntimeIds = computer.runtimes,
+                                runtimeCatalog = runtimeCatalog,
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(8.dp))

@@ -1057,7 +1057,10 @@ private fun RuntimeFormV2InlineUpgradeLine(
     }
 
     val offered = authRuntime != null && target.ops != null && authView?.upgradeOffered(authRuntime) == true
-    if (!offered) {
+    // Keep a running or settled upgrade visible even if the post-upgrade rescan drops this
+    // runtime from `upgradableRuntimes` (e.g. a `broken` outcome, botiverse/slock #18017);
+    // retry links below gate on `offered`.
+    if (!offered && upgradeState is ComputerRuntimeUpgradeState.Idle) {
         fallbackContent()
         return
     }
@@ -1081,6 +1084,12 @@ private fun RuntimeFormV2InlineUpgradeLine(
                     upgradeState = next
                     if (isRuntimeUpgradeSuccess(next)) {
                         currentOnRetry?.invoke()
+                    }
+                    if (next !is ComputerRuntimeUpgradeState.Idle) {
+                        val refreshedView = ops.view(force = true)
+                        if (currentSubjectTokenState.value === callToken && refreshedView != null) {
+                            authView = refreshedView
+                        }
                     }
                 }
             }
@@ -1154,12 +1163,17 @@ private fun RuntimeFormV2InlineUpgradeLine(
 
     val failure = runtimeModelUpgradeFailureCopy(upgradeState)
     if (failure != null) {
-        val failureText = stringResource(failure.message)
+        val failureText =
+            if (failure.includesRuntimeName) {
+                stringResource(failure.message, runtimeName)
+            } else {
+                stringResource(failure.message)
+            }
         val retryLabel = stringResource(Res.string.common_retry)
         val line =
             buildAnnotatedString {
                 append(failureText)
-                if (failure.retryable) {
+                if (failure.retryable && offered) {
                     append(inlineActionGap(failureText))
                     appendRaftTextLink(retryLabel, onClick = startUpgrade)
                 }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,8 +28,11 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import build.raft.app.data.BundledRuntimeCatalog
 import build.raft.app.data.RuntimeAuthRuntime
 import build.raft.app.data.RuntimeInstallResult
+import build.raft.app.data.ServerRuntimeCatalog
+import build.raft.app.data.observeRuntimeCatalogDisplayName
 import build.raft.app.members.MembersRuntimeAccountUsageAccess
 import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftBadge
@@ -272,6 +276,47 @@ internal fun ComputerRuntimeInstallStatus(controller: ComputerRuntimeInstallCont
                 openUrl = openUrl,
             )
         ComputerRuntimeInstallState.Idle -> Unit
+    }
+}
+
+/**
+ * Web `MachineRuntimeChips`'s broken-upgrade warnings (botiverse/slock #18017): keeps showing
+ * reinstall guidance under the Computer's runtime chips when a post-failure rescan removes a
+ * broken runtime from [detectedRuntimeIds] and unmounts its hover card / sheet. Clears
+ * automatically once the runtime returns in [detectedRuntimeIds] or recovers in the store.
+ */
+@Composable
+internal fun ComputerRuntimeBrokenUpgradeOutcomes(
+    access: MembersRuntimeAccountUsageAccess?,
+    machineId: String,
+    detectedRuntimeIds: List<String>,
+    runtimeCatalog: ServerRuntimeCatalog = BundledRuntimeCatalog,
+    modifier: Modifier = Modifier,
+) {
+    val owner = access?.owner ?: return
+    val serverId = access.serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+    if (machineId.isBlank()) return
+    val brokenUpgrades by
+        remember(access.store, owner, serverId, machineId) {
+            access.store.observeBrokenUpgrades(owner, serverId, machineId)
+        }.collectAsState(initial = access.store.brokenUpgradesOf(owner, serverId, machineId))
+    val missingBroken =
+        missingBrokenRuntimeUpgrades(
+            brokenUpgrades = brokenUpgrades,
+            detectedRuntimeIds = detectedRuntimeIds,
+        )
+    if (missingBroken.isEmpty()) return
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        missingBroken.forEach { entry ->
+            val raftRuntimeId = entry.runtime.defaultRaftRuntimeId
+            val runtimeName =
+                runtimeCatalog.entry(raftRuntimeId)?.displayName
+                    ?: observeRuntimeCatalogDisplayName(raftRuntimeId, serverId)
+            ComputerRuntimeOperationOutcome(
+                copy = computerRuntimeUpgradeCopy(ComputerRuntimeUpgradeState.Done(entry.result)),
+                runtimeName = runtimeName,
+            )
+        }
     }
 }
 

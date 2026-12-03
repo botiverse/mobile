@@ -3785,6 +3785,7 @@
     <string name="settings_computers_runtime_upgrade_current">%1$s はすでに最新バージョンです。</string>
     <string name="settings_computers_runtime_upgrade_unchanged">アップデーターは実行されましたが、%1$s のバージョンは変わりませんでした。コンピューター上で更新してください。</string>
     <string name="settings_computers_runtime_upgrade_failed">%1$s のアップデーターが失敗しました。コンピューター上で更新してください。</string>
+    <string name="settings_computers_runtime_upgrade_broken">%1$s のアップデーターが失敗し、%1$s を実行できなくなりました。このコンピューターに %1$s を再インストールしてください。</string>
     <string name="settings_computers_runtime_upgrade_unsupported_installation">この %1$s はここからはアップグレードできません。コンピューター上で更新してください。</string>
     <string name="settings_computers_runtime_upgrade_requires_terminal">%1$s のアップデーターにはターミナルが必要です。コンピューター上で更新してください。</string>
     <string name="settings_computers_runtime_upgrade_in_progress">このコンピューターの %1$s はすでにアップグレード中です。</string>
@@ -4469,6 +4470,7 @@
     <string name="runtime_form_v2_upgrade_hint_owner_can_upgrade">コンピューターの所有者がアップグレードできます。</string>
     <string name="runtime_form_v2_upgrade_hint_update_on_computer">コンピューター上で更新してください。</string>
     <string name="runtime_form_v2_upgrade_hint_failed">アップグレードを完了できませんでした。</string>
+    <string name="runtime_form_v2_upgrade_hint_failed_broken">アップグレードが完了せず、%1$s を実行できなくなりました。このコンピューターに %1$s を再インストールしてください。</string>
     <string name="runtime_form_v2_upgrade_hint_failed_offline">アップグレードを完了できませんでした：このコンピューターはオフラインです。</string>
     <string name="runtime_form_v2_upgrade_hint_failed_timeout">アップグレードを完了できませんでした：このコンピューターが時間内に応答しませんでした。</string>
     <string name="runtime_form_v2_upgrade_hint_failed_rate_limited">アップグレードを完了できませんでした：試行回数が多すぎます。しばらくお待ちください。</string>

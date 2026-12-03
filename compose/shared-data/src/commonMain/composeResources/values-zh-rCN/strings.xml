@@ -3785,6 +3785,7 @@
     <string name="settings_computers_runtime_upgrade_current">%1$s 已经是最新版本。</string>
     <string name="settings_computers_runtime_upgrade_unchanged">更新程序已运行，但 %1$s 的版本没有变化。请在这台 Computer 上更新它。</string>
     <string name="settings_computers_runtime_upgrade_failed">%1$s 的更新程序失败了。请在这台 Computer 上更新它。</string>
+    <string name="settings_computers_runtime_upgrade_broken">%1$s 的更新程序失败了，且 %1$s 已无法运行。请在这台 Computer 上重新安装 %1$s。</string>
     <string name="settings_computers_runtime_upgrade_unsupported_installation">这份 %1$s 无法在这里升级。请在这台 Computer 上更新它。</string>
     <string name="settings_computers_runtime_upgrade_requires_terminal">%1$s 的更新程序需要终端。请在这台 Computer 上更新它。</string>
     <string name="settings_computers_runtime_upgrade_in_progress">这台 Computer 上的 %1$s 已经在升级中。</string>
@@ -4469,6 +4470,7 @@
     <string name="runtime_form_v2_upgrade_hint_owner_can_upgrade">Computer 的所有者可以升级。</string>
     <string name="runtime_form_v2_upgrade_hint_update_on_computer">请在 Computer 上更新。</string>
     <string name="runtime_form_v2_upgrade_hint_failed">升级没有完成。</string>
+    <string name="runtime_form_v2_upgrade_hint_failed_broken">升级没有完成，且 %1$s 已无法运行；请在这台 Computer 上重新安装 %1$s。</string>
     <string name="runtime_form_v2_upgrade_hint_failed_offline">升级没有完成：此 Computer 已离线。</string>
     <string name="runtime_form_v2_upgrade_hint_failed_timeout">升级没有完成：此 Computer 未能及时响应。</string>
     <string name="runtime_form_v2_upgrade_hint_failed_rate_limited">升级没有完成：操作过于频繁，请稍后再试。</string>
