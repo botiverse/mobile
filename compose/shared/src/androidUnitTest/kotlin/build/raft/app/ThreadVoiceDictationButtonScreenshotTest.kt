@@ -45,7 +45,7 @@ import org.robolectric.annotation.GraphicsMode
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "w390dp-h600dp-xxhdpi")
+@Config(sdk = [34], qualifiers = "w390dp-h680dp-xxhdpi")
 class ThreadVoiceDictationButtonScreenshotTest {
     @get:org.junit.Rule
     val activities = RobolectricComposeActivityRule()
