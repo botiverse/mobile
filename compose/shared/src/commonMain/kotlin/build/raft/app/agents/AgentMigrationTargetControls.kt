@@ -88,7 +88,10 @@ internal object AgentMigrationTargetTestTags {
     fun reason(machineId: String): String = "agent-migration-target-reason-$machineId"
     fun warning(machineId: String): String = "agent-migration-target-warning-$machineId"
     fun info(machineId: String): String = "agent-migration-target-info-$machineId"
+    fun infoSeparator(machineId: String): String = "agent-migration-target-info-sep-$machineId"
     fun runtimeMarks(machineId: String): String = "agent-migration-target-runtimes-$machineId"
+    fun runtimeMarkItem(machineId: String, markKey: String): String = "agent-migration-target-runtime-mark-$machineId-$markKey"
+    fun runtimeMarksMore(machineId: String): String = "agent-migration-target-runtimes-more-$machineId"
     fun groupHeading(group: AgentMigrationTargetGroup): String = "agent-migration-target-group-${group.name.lowercase()}"
 }
 
@@ -427,20 +430,63 @@ internal fun AgentMigrationTargetRuntimeFilter(
     }
 }
 
+/** Maximum distinct brand marks shown on one target computer row before collapsing the rest into `"+N"`. */
+internal const val AGENT_MIGRATION_MAX_ROW_RUNTIME_MARKS = 5
+
+/** Deduplicated visible marks and `"+N"` overflow count for a target computer row. */
+internal data class AgentMigrationTargetRuntimeMarksLayout(
+    val visible: List<AgentMigrationTargetRuntimeMarkState>,
+    val overflowCount: Int,
+)
+
 /**
- * Web `TargetRuntimeMarks` (`TargetComputerList.tsx`, slock #17635): inline row of runtime brand
- * marks for a Computer, with a diagonal 45° strike-through on any runtime whose readiness says
- * it needs sign-in.
+ * Collapses [runtimes] to one mark per product brand (web `TargetRuntimeMarks`, slock #17762):
+ * `pi` / `pi-sdk` / `builtin` share Pi's mark, `kimi` / `kimi-sdk` share Kimi's, and runtimes
+ * without a brand mark keep their own terminal icon. The signed-out slash shows only when every
+ * runtime sharing a mark is signed out. At most [maxVisible] deduplicated marks are rendered; any
+ * remaining deduplicated marks are counted in [AgentMigrationTargetRuntimeMarksLayout.overflowCount].
+ */
+internal fun collapseAgentMigrationTargetRuntimeMarks(
+    runtimes: List<AgentMigrationTargetRuntimeMarkState>,
+    maxVisible: Int = AGENT_MIGRATION_MAX_ROW_RUNTIME_MARKS,
+): AgentMigrationTargetRuntimeMarksLayout {
+    if (runtimes.isEmpty()) return AgentMigrationTargetRuntimeMarksLayout(emptyList(), 0)
+    val collapsed = mutableListOf<AgentMigrationTargetRuntimeMarkState>()
+    val indexByKey = HashMap<String, Int>()
+    for (item in runtimes) {
+        val key = RaftRuntimeMarks.markGroupKey(item.runtime)
+        val existingIndex = indexByKey[key]
+        if (existingIndex != null) {
+            val existing = collapsed[existingIndex]
+            collapsed[existingIndex] = existing.copy(signedOut = existing.signedOut && item.signedOut)
+        } else {
+            indexByKey[key] = collapsed.size
+            collapsed += item
+        }
+    }
+    val limit = maxVisible.coerceAtLeast(0)
+    val visible = collapsed.take(limit)
+    val overflow = (collapsed.size - visible.size).coerceAtLeast(0)
+    return AgentMigrationTargetRuntimeMarksLayout(visible = visible, overflowCount = overflow)
+}
+
+/**
+ * Web `TargetRuntimeMarks` (`TargetComputerList.tsx`, slock #17635 / #17762): inline row of
+ * deduplicated runtime brand marks for a Computer (capped at [AGENT_MIGRATION_MAX_ROW_RUNTIME_MARKS]
+ * plus `"+N"`), with a diagonal 45° strike-through only when every runtime sharing a mark is
+ * signed out. The spoken description still names every runtime in [runtimes].
  */
 @Composable
 internal fun AgentMigrationTargetRuntimeMarks(
+    machineId: String,
     runtimes: List<AgentMigrationTargetRuntimeMarkState>,
     color: Color,
-    testTag: String,
+    testTag: String = AgentMigrationTargetTestTags.runtimeMarks(machineId),
     modifier: Modifier = Modifier,
 ) {
     if (runtimes.isEmpty()) return
     val haloColor = RaftTheme.colors.layerCard
+    val typography = RaftTheme.typography
     val names =
         runtimes.map { item ->
             val display = observeRuntimeCatalogDisplayName(item.runtime)
@@ -451,6 +497,7 @@ internal fun AgentMigrationTargetRuntimeMarks(
             }
         }
     val spoken = names.joinToString(", ")
+    val marksLayout = remember(runtimes) { collapseAgentMigrationTargetRuntimeMarks(runtimes) }
     Row(
         modifier =
             modifier
@@ -459,11 +506,13 @@ internal fun AgentMigrationTargetRuntimeMarks(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        runtimes.forEach { item ->
+        marksLayout.visible.forEach { item ->
+            val markKey = RaftRuntimeMarks.markGroupKey(item.runtime)
             Box(
                 modifier =
                     Modifier
                         .size(14.dp)
+                        .testTag(AgentMigrationTargetTestTags.runtimeMarkItem(machineId, markKey))
                         .then(
                             if (item.signedOut) {
                                 Modifier.drawWithContent {
@@ -494,6 +543,18 @@ internal fun AgentMigrationTargetRuntimeMarks(
             ) {
                 RaftRuntimeMark(runtimeId = item.runtime, color = color, size = 14.dp)
             }
+        }
+        if (marksLayout.overflowCount > 0) {
+            RaftText(
+                text = "+${marksLayout.overflowCount}",
+                style = typography.footnote.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
+                color = color,
+                maxLines = 1,
+                modifier =
+                    Modifier.clearAndSetSemantics {
+                        this.testTag = AgentMigrationTargetTestTags.runtimeMarksMore(machineId)
+                    },
+            )
         }
     }
 }

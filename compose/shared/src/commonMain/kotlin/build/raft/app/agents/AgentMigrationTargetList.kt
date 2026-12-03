@@ -36,8 +36,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -45,6 +47,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import build.raft.app.data.AgentMigrationTargetEligibility
 import build.raft.app.data.AgentMigrationTargetSort
@@ -60,6 +65,7 @@ import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.avatarWireValueForAvatarSlot
+import build.raft.app.model.isRuntimeDeprecated
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.designsystem.components.RaftAvatarGroupCount
 import build.raft.designsystem.components.RaftAvatarSize
@@ -388,6 +394,27 @@ internal fun rememberAgentMigrationTargetReasonCopy(): AgentMigrationTargetReaso
     }
 }
 
+/**
+ * Selects the runtime marks shown on a Move Agent target row (web `TargetComputerList`,
+ * #proj-mobile:#533): hides deprecated runtimes (`isRuntimeDeprecated`: Kimi CLI, Copilot CLI,
+ * Gemini CLI, Pi SDK) unless the migrating agent itself runs on that runtime, so people can
+ * still verify whether a target supports an agent running on a deprecated runtime.
+ */
+internal fun filterAgentMigrationTargetRowRuntimes(
+    runtimes: List<String>,
+    agentRuntime: String?,
+): List<String> {
+    val activeAgentRuntime = agentRuntime?.trim()?.takeIf { it.isNotEmpty() }
+    return runtimes.mapNotNull { runtimeId ->
+        val trimmed = runtimeId.trim()
+        val keep =
+            trimmed.isNotEmpty() &&
+                (!isRuntimeDeprecated(trimmed.lowercase()) ||
+                    (activeAgentRuntime != null && trimmed.equals(activeAgentRuntime, ignoreCase = true)))
+        if (keep) trimmed else null
+    }
+}
+
 /** One option in the grouped Move Agent target picker (web `TargetOption`, slock #17635). */
 internal data class AgentMigrationTargetOption(
     val value: String,
@@ -540,7 +567,7 @@ internal fun rememberAgentMigrationTargetPickerModel(
                     else -> computer.ownerName?.trim()?.takeIf { it.isNotEmpty() }
                 }
             val runtimeMarks =
-                computer.runtimes.map { runtimeId ->
+                filterAgentMigrationTargetRowRuntimes(computer.runtimes, agentRuntime).map { runtimeId ->
                     AgentMigrationTargetRuntimeMarkState(
                         runtime = runtimeId,
                         signedOut = agentMigrationTargetRuntimeSignedOut(computer.readiness, runtimeId),
@@ -1008,6 +1035,78 @@ private fun AgentMigrationTargetToolbarLayout(
     }
 }
 
+/**
+ * Lays out a target row's runtime [marks] and computer [info] line (`agents · RAM · Disk`):
+ * keeps `[marks] · [info]` on one row when the whole [info] line fits beside [marks], and
+ * otherwise omits [separator] and drops the entire [info] block onto a second line at full width
+ * so memory and disk are never truncated or split across the first line (#proj-mobile:#533).
+ */
+@Composable
+private fun AgentMigrationTargetMetaRowLayout(
+    marks: @Composable () -> Unit,
+    separator: @Composable () -> Unit,
+    info: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Layout(
+        modifier = modifier,
+        content = {
+            marks()
+            separator()
+            info()
+        },
+    ) { measurables, constraints ->
+        val gapPx = 4.dp.roundToPx()
+        val rowGapPx = 2.dp.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val marksPlaceable = measurables[0].measure(loose)
+        val sepPlaceable = measurables[1].measure(loose)
+        val infoSingleLineWidth = measurables[2].maxIntrinsicWidth(Constraints.Infinity)
+        val inlinePrefixWidth = marksPlaceable.width + gapPx + sepPlaceable.width + gapPx
+        val fitsInline =
+            !constraints.hasBoundedWidth ||
+                (inlinePrefixWidth <= constraints.maxWidth && infoSingleLineWidth + 1 <= constraints.maxWidth - inlinePrefixWidth)
+        if (fitsInline) {
+            val remainingWidth =
+                if (constraints.hasBoundedWidth) {
+                    (constraints.maxWidth - inlinePrefixWidth).coerceAtLeast(0)
+                } else {
+                    Constraints.Infinity
+                }
+            val infoPlaceable = measurables[2].measure(loose.copy(maxWidth = remainingWidth))
+            val width =
+                constraints.constrainWidth(
+                    if (constraints.hasBoundedWidth) {
+                        constraints.maxWidth
+                    } else {
+                        inlinePrefixWidth + infoPlaceable.width
+                    },
+                )
+            val height = constraints.constrainHeight(maxOf(marksPlaceable.height, sepPlaceable.height, infoPlaceable.height))
+            layout(width, height) {
+                marksPlaceable.placeRelative(0, (height - marksPlaceable.height) / 2)
+                sepPlaceable.placeRelative(marksPlaceable.width + gapPx, (height - sepPlaceable.height) / 2)
+                infoPlaceable.placeRelative(inlinePrefixWidth, (height - infoPlaceable.height) / 2)
+            }
+        } else {
+            val infoPlaceable = measurables[2].measure(loose.copy(maxWidth = constraints.maxWidth))
+            val width =
+                constraints.constrainWidth(
+                    if (constraints.hasBoundedWidth) {
+                        constraints.maxWidth
+                    } else {
+                        maxOf(marksPlaceable.width, infoPlaceable.width)
+                    },
+                )
+            val height = constraints.constrainHeight(marksPlaceable.height + rowGapPx + infoPlaceable.height)
+            layout(width, height) {
+                marksPlaceable.placeRelative(0, 0)
+                infoPlaceable.placeRelative(0, marksPlaceable.height + rowGapPx)
+            }
+        }
+    }
+}
+
 @Composable
 private fun AgentMigrationGroupedTargetRow(
     row: AgentMigrationTargetOption,
@@ -1116,40 +1215,57 @@ private fun AgentMigrationGroupedTargetRow(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (row.runtimes.isNotEmpty() || row.infoLine != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (row.runtimes.isNotEmpty()) {
-                                AgentMigrationTargetRuntimeMarks(
-                                    runtimes = row.runtimes,
-                                    color = metaColor,
-                                    testTag = AgentMigrationTargetTestTags.runtimeMarks(row.value),
-                                )
-                            }
-                            if (row.runtimes.isNotEmpty() && row.infoLine != null) {
-                                RaftText(
-                                    text = "·",
-                                    style = typography.footnote,
-                                    color = metaColor,
-                                    maxLines = 1,
-                                )
-                            }
-                            row.infoLine?.let { infoText ->
-                                RaftText(
-                                    text = infoText,
-                                    style = typography.footnote,
-                                    color = metaColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier =
-                                        Modifier
-                                            .weight(1f, fill = false)
-                                            .testTag(AgentMigrationTargetTestTags.info(row.value)),
-                                )
-                            }
+                    val infoText = row.infoLine
+                    when {
+                        row.runtimes.isNotEmpty() && infoText != null -> {
+                            AgentMigrationTargetMetaRowLayout(
+                                modifier = Modifier.fillMaxWidth(),
+                                marks = {
+                                    AgentMigrationTargetRuntimeMarks(
+                                        machineId = row.value,
+                                        runtimes = row.runtimes,
+                                        color = metaColor,
+                                    )
+                                },
+                                separator = {
+                                    RaftText(
+                                        text = "·",
+                                        style = typography.footnote,
+                                        color = metaColor,
+                                        maxLines = 1,
+                                        modifier =
+                                            Modifier.clearAndSetSemantics {
+                                                testTag = AgentMigrationTargetTestTags.infoSeparator(row.value)
+                                            },
+                                    )
+                                },
+                                info = {
+                                    RaftText(
+                                        text = infoText,
+                                        style = typography.footnote,
+                                        color = metaColor,
+                                        modifier = Modifier.testTag(AgentMigrationTargetTestTags.info(row.value)),
+                                    )
+                                },
+                            )
+                        }
+                        row.runtimes.isNotEmpty() -> {
+                            AgentMigrationTargetRuntimeMarks(
+                                machineId = row.value,
+                                runtimes = row.runtimes,
+                                color = metaColor,
+                            )
+                        }
+                        infoText != null -> {
+                            RaftText(
+                                text = infoText,
+                                style = typography.footnote,
+                                color = metaColor,
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .testTag(AgentMigrationTargetTestTags.info(row.value)),
+                            )
                         }
                     }
                 }
