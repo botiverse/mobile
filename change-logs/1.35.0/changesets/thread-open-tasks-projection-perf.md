@@ -3,7 +3,7 @@ type: improved
 area: thread
 platforms: [android, ios, desktop]
 rollout: full
-pull_request: 0
+pull_request: 6388
 ---
 
 ## zh-CN
