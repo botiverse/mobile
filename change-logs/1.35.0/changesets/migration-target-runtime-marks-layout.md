@@ -3,6 +3,7 @@ type: fixed
 area: agents
 platforms: [android, ios, desktop]
 rollout: full
+pull_request: 6380
 ---
 
 ## zh-CN
