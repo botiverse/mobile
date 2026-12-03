@@ -8078,4 +8078,11 @@
     <string name="thread_failed_turn_action_copy_details">Скопировать детали</string>
     <string name="thread_failed_turn_reset_confirm_title">Сбросить сессию?</string>
     <string name="thread_failed_turn_reset_confirm_body">Начать новую сессию для {agent}? Недавний контекст переписки будет очищен.</string>
+    <string name="settings_storage_clear_local_cache">Очистить локальный кэш</string>
+    <string name="settings_storage_feedback_local_cache_cleared">Локальный кэш очищен. Неотправленные сообщения сохранены.</string>
+    <string name="settings_account_logout_clear_local_data">Также очистить локальные данные</string>
+    <string name="preserved_outbox_relogin_title">Неотправленные сообщения</string>
+    <string name="preserved_outbox_relogin_message">У вас есть неотправленные сообщения (%1$s), сохранённые до выхода. Отправить их сейчас или удалить?</string>
+    <string name="preserved_outbox_relogin_send">Отправить</string>
+    <string name="preserved_outbox_relogin_discard">Удалить</string>
 </resources>

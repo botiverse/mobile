@@ -106,6 +106,7 @@ internal fun LazyListScope.threadMessageItems(
     showReplyLoadingSkeleton: Boolean,
     showReplyEmptyState: Boolean,
     replyLoadingSkeletonVisible: Boolean,
+    suppressOriginLoadingPlaceholder: Boolean = false,
     olderBoundaryStatusSpec: ThreadHistoryStatusSpec?,
     visibleBoundaryLoadingSlot: ThreadBoundaryLoadingSlot?,
     bottomSpacerAndAnchorTrailingHeight: Dp,
@@ -308,7 +309,8 @@ internal fun LazyListScope.threadMessageItems(
                     }
                     } else {
                         null
-                    }
+                    },
+                suppressOriginLoadingPlaceholder = suppressOriginLoadingPlaceholder,
             )
         }
     }
@@ -380,7 +382,7 @@ internal fun LazyListScope.threadMessageItems(
     threadListSegments += {
     if (showReplyLoadingSkeleton) {
         item(key = ThreadReplyLoadingListItemKey) {
-            if (renderPayload.loadingIndicatorRevealed) {
+            if (replyLoadingSkeletonVisible) {
                 ThreadLoadingState()
             }
         }

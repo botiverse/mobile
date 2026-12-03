@@ -8078,4 +8078,11 @@
     <string name="thread_failed_turn_action_copy_details">Copiar detalhes</string>
     <string name="thread_failed_turn_reset_confirm_title">Redefinir sessão?</string>
     <string name="thread_failed_turn_reset_confirm_body">Iniciar uma nova sessão para {agent}? O contexto recente da conversa será limpo.</string>
+    <string name="settings_storage_clear_local_cache">Limpar cache local</string>
+    <string name="settings_storage_feedback_local_cache_cleared">Cache local limpo. As mensagens pendentes ainda não enviadas foram mantidas.</string>
+    <string name="settings_account_logout_clear_local_data">Também limpar dados locais</string>
+    <string name="preserved_outbox_relogin_title">Mensagens não enviadas</string>
+    <string name="preserved_outbox_relogin_message">Você tem %1$s mensagem(ns) não enviada(s) salva(s) antes de sair. Enviar agora ou descartar?</string>
+    <string name="preserved_outbox_relogin_send">Enviar</string>
+    <string name="preserved_outbox_relogin_discard">Descartar</string>
 </resources>

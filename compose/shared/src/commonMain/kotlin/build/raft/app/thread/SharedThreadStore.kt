@@ -1427,6 +1427,14 @@ internal class SharedThreadStore(
         // Offline cache read entry (task #1123 / Phase 2d): when no in-memory candidate exists, or
         // an anchored open's in-memory cache lacks the target message, read the bounded durable window
         // (newest page or stored island around focusedMessageId).
+        val unifiedMessageStoreEnabled =
+            dataSource.isUnifiedMessageStoreEnabledFor(producerContext?.provenance?.serverId)
+        val activitySeedKnownReplyCount =
+            if (unifiedMessageStoreEnabled && producerContext != null) {
+                dataSource.activityOpenSeedKnownReplyCountIfCurrent(routeIdentity, producerContext)
+            } else {
+                null
+            }
         val needsDurableAnchoredLookup =
             cached != null && routeContextPayload.focusedMessageId?.isNotBlank() == true && cached.lacksFocusedAnchor()
         val durableLastKnownResult =
@@ -1437,6 +1445,7 @@ internal class SharedThreadStore(
                         routeIdentity = routeIdentity,
                         context = context,
                         allowNewestFallbackForMissingAnchor = !needsDurableAnchoredLookup,
+                        fallbackKnownReplyCount = activitySeedKnownReplyCount,
                     )
                 }
             } else {
@@ -1709,6 +1718,39 @@ internal class SharedThreadStore(
                 }
             val visiblePayload =
                 anchoredFirstFrame.let { candidate ->
+                    if (!unifiedMessageStoreEnabled) {
+                        candidate
+                    } else {
+                        val isReplyThread = candidate.surfaceKind == RaftThreadSurfaceKind.ReplyThread
+                        val originReady = !isReplyThread || (candidate.originMessage != null && candidate.originStatus == "loaded")
+                        val effectiveKnownReplyCount =
+                            listOfNotNull(
+                                activitySeedKnownReplyCount?.takeIf { it > 0 },
+                                candidate.originMessage?.replyCount?.takeIf { it > 0 },
+                            ).maxOrNull()
+                        val focusedAtLatest =
+                            candidate.focusedMessageId?.trim()?.takeIf { it.isNotEmpty() }?.let { anchor ->
+                                candidate.messages.lastOrNull()?.id == anchor
+                            } == true
+                        val silentCalibration =
+                            candidate.silentFirstFrameCalibration ||
+                                shouldUseSilentFirstFrameCalibration(
+                                    unifiedMessageStoreEnabled = true,
+                                    durableLastKnown = candidate.durableLastKnown,
+                                    durableReachedOldest = candidate.durableReachedOldest,
+                                    mainLoadFailed = candidate.mainLoadFailed,
+                                    localReplyCount = candidate.messages.size,
+                                    knownReplyCount = effectiveKnownReplyCount,
+                                    hasTruncatedLocalReply = candidate.messages.any { it.activityPreviewTruncated },
+                                    originReady = originReady,
+                                    focusedAtLatestReply = focusedAtLatest,
+                                )
+                        candidate.copy(
+                            silentFirstFrameCalibration = silentCalibration,
+                            unifiedMessageStoreEnabled = true,
+                        )
+                    }
+                }.let { candidate ->
                     rememberedAccessFailure?.let { failure ->
                         candidate
                             .asRefreshFailed(failure.code)
@@ -4427,4 +4469,12 @@ private fun RaftThreadScreenPayload.withDurableTimelineOverlay(
             } else {
                 originErrorCode
             },
+        originNeedsSilentHydration =
+            if (durable.originMessage != null) {
+                durable.originNeedsSilentHydration
+            } else {
+                originNeedsSilentHydration
+            },
+        silentFirstFrameCalibration = durable.silentFirstFrameCalibration,
+        unifiedMessageStoreEnabled = durable.unifiedMessageStoreEnabled || unifiedMessageStoreEnabled,
     ).withOriginReplyCountAtLeastLoadedReplies()

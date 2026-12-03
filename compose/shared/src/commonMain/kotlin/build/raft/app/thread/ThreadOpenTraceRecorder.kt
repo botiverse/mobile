@@ -104,6 +104,7 @@ internal fun ThreadMessagesListOpenTrace(
     openKey: String,
     slice: ThreadTimelineSlice,
     backgroundRefreshing: Boolean,
+    visibleLoadingPlaceholderCount: Int = 0,
     listState: ThreadListViewport,
     flags: SharedServerFeatureFlags,
     /** The shell's server, read until the page knows the viewer's (the first frames of a cold open). */
@@ -153,6 +154,8 @@ internal fun ThreadMessagesListOpenTrace(
         inputs.durableLastKnown = slice.durableLastKnown
         inputs.backgroundRefreshing = backgroundRefreshing
         inputs.mainLoadFailed = slice.mainLoadFailed
+        inputs.visibleLoadingPlaceholderCount = visibleLoadingPlaceholderCount
+        inputs.hasOriginContent = slice.originMessage != null
     }
 }
 

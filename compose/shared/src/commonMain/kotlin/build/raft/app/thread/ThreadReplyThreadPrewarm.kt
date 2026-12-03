@@ -71,6 +71,8 @@ internal class ThreadReplyThreadPrewarm(
         ) -> FocusedInitialContextOutcome,
     private val persistReplyThreadPrewarmPage:
         suspend (RaftThreadScreenPayload, ReplyCacheProducerContext, String?, RawMessagePage?, Long, Long?, Long?) -> Unit,
+    /** RFC v8 §7.1: delete stale preview rows stored under an earlier fallback threadId when materialized. */
+    private val onReplyThreadMaterialized: ((ReplyCacheProvenance, oldThreadId: String, resolvedThreadId: String) -> Unit)? = null,
 ) {
     private val replyCacheProvenanceLock: SynchronizedObject get() = provenanceOwner.replyCacheProvenanceLock
     private val replyCacheProvenance: StateFlow<ReplyCacheProvenance?> get() = provenanceOwner.replyCacheProvenanceState
@@ -473,15 +475,26 @@ internal class ThreadReplyThreadPrewarm(
             }
         return when (actionResult) {
             is DataResult.Content -> {
+                val resolvedThreadId = actionResult.data.threadChannelId.value
                 if (!cacheReplyThreadResolution(
                         replyResolutionScope.provenance,
                         parentChannelId,
                         parentMessageId,
-                        actionResult.data.threadChannelId.value
+                        resolvedThreadId
                     )
                 ) {
                     return DataResult.Error(
                         ScreenError(code = "thread_reply_access_authority_changed", retryable = true)
+                    )
+                }
+                val previousThreadId =
+                    basePayload.sourceThreadId?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: basePayload.streamChannelId?.trim()?.takeIf { it.isNotEmpty() }
+                if (previousThreadId != null && previousThreadId != resolvedThreadId.trim()) {
+                    onReplyThreadMaterialized?.invoke(
+                        replyResolutionScope.provenance,
+                        previousThreadId,
+                        resolvedThreadId.trim(),
                     )
                 }
                 DataResult.Content(basePayload.withResolvedReplyThreadAction(actionResult.data))

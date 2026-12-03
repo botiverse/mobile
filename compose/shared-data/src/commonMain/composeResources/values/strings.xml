@@ -8081,4 +8081,11 @@
     <string name="thread_failed_turn_action_copy_details">Copy details</string>
     <string name="thread_failed_turn_reset_confirm_title">Reset session?</string>
     <string name="thread_failed_turn_reset_confirm_body">Start a fresh session for {agent}? Recent conversation context will be cleared.</string>
+    <string name="settings_storage_clear_local_cache">Clear local cache</string>
+    <string name="settings_storage_feedback_local_cache_cleared">Local cache cleared. Pending unsent messages were kept.</string>
+    <string name="settings_account_logout_clear_local_data">Also clear local data</string>
+    <string name="preserved_outbox_relogin_title">Unsent messages</string>
+    <string name="preserved_outbox_relogin_message">You have %1$s unsent message(s) saved from before you signed out. Send them now or discard them?</string>
+    <string name="preserved_outbox_relogin_send">Send</string>
+    <string name="preserved_outbox_relogin_discard">Discard</string>
 </resources>

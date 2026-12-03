@@ -213,6 +213,27 @@ internal data class RaftThreadScreenPayload(
     val replySummariesAuthority: build.raft.app.data.ThreadReplySummariesAuthority =
         build.raft.app.data.ThreadReplySummariesAuthority.Unavailable,
     /**
+     * Unified Message Sync Engine Phase 1b (RFC v8 §1.1 & §5): UI-only flag indicating that local
+     * non-truncated facts/previews already cover the known thread reply count (`knownReplyCount`),
+     * so background network calibration runs silently with ZERO visible loading placeholders.
+     * NEVER persisted to `messageSegmentEntity.reachesOldest` and NEVER skips background refresh.
+     */
+    @Transient
+    val silentFirstFrameCalibration: Boolean = false,
+    /**
+     * Unified Message Sync Engine Phase 1b: true when [originMessage] was hydrated from an isolated
+     * `messagePreviewEntity` stub (eliminating `"Refreshing original message…"`) and still needs a
+     * silent background canonical parent fetch to upgrade attachments/reactions/metadata.
+     */
+    @Transient
+    val originNeedsSilentHydration: Boolean = false,
+    /**
+     * Unified Message Sync Engine Phase 1b: whether `mobile_unified_message_store_v0` was enabled
+     * when this payload was built (gates unified single-loader arbitration in [ThreadMessagesList]).
+     */
+    @Transient
+    val unifiedMessageStoreEnabled: Boolean = false,
+    /**
      * In-process access provenance: false when the canonical snapshot came from an endpoint that
      * does not attest membership (a synthetic `type = "thread"` detail or a task conversation
      * whose parent detail fetch failed). Never overwrite already-known membership or render Join

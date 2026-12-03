@@ -170,6 +170,12 @@ data class SharedSettingsNavItem(
     val productVisible: Boolean = true
 )
 
+const val SETTINGS_STORAGE_TARGET_LOCAL_CACHE: String = "database"
+const val SETTINGS_STORAGE_ROW_LOCAL_CACHE_DETAIL: String =
+    "Messages, task metadata, and server snapshots stored on this device."
+const val SETTINGS_STORAGE_FEEDBACK_LOCAL_CACHE_CLEARED: String =
+    "Local cache cleared."
+
 const val SETTINGS_STORAGE_TARGET_IN_APP_BROWSER: String = "inAppBrowser"
 const val SETTINGS_STORAGE_ROW_IN_APP_BROWSER_DETAIL: String =
     "Cached web pages and cookies from websites opened in Raft."
@@ -553,6 +559,8 @@ sealed interface SharedSettingsIntent {
     data object CatchUpComputers : SharedSettingsIntent
     data class ScanComputerWorkspaces(val machineId: String) : SharedSettingsIntent
     data object Logout : SharedSettingsIntent
+    /** Sign out and also clear the signed-out account's local SQLite cache & MMKV outbox (RFC v9 §6.3 Guardrail 2b). */
+    data object LogoutAndClearLocalData : SharedSettingsIntent
     data object RequestNotificationPermission : SharedSettingsIntent
     data object OpenNotificationSettings : SharedSettingsIntent
     data object SendTestNotification : SharedSettingsIntent
@@ -746,6 +754,8 @@ sealed interface SharedSettingsIntent {
 
 sealed interface SharedSettingsEffect {
     data object Logout : SharedSettingsEffect
+    /** Sign out after wiping the active account's local cache & MMKV outbox partition (RFC v9 §6.3 Guardrail 2b). */
+    data object LogoutAndClearLocalData : SharedSettingsEffect
     data class ApiEnvironmentChanged(val message: String) : SharedSettingsEffect
     data class OpenUrl(val url: String) : SharedSettingsEffect
     data object RequestNotificationPermission : SharedSettingsEffect
@@ -901,6 +911,11 @@ class SharedSettingsDataSource(
      * #proj-mobile:#396). Null where the host does not expose embedded WebView clearing.
      */
     private val clearInAppBrowserStorage: (suspend () -> Boolean)? = null,
+    /**
+     * User-initiated Settings › Storage action ("Clear local cache", RFC v9 §6.3 Guardrail 2a):
+     * clears the active account's SQLite cache partition while preserving MMKV `slockPendingOutbox`.
+     */
+    private val clearLocalCache: (suspend () -> Boolean)? = null,
     /**
      * Transport factory used to send best-effort `POST /api/auth/logout` against `before.apiBaseUrl`
      * before persisting a new API environment and clearing local tokens.
@@ -1765,9 +1780,29 @@ class SharedSettingsDataSource(
     }
 
     suspend fun loadStorage(): DataResult<SharedSettingsStorageSnapshot> =
-        platformCapabilities.loadStorage().withInAppBrowserRowIfAvailable()
+        platformCapabilities.loadStorage()
+            .withLocalCacheClearActionIfAvailable()
+            .withInAppBrowserRowIfAvailable()
 
     suspend fun clearStorage(target: String): DataResult<SharedSettingsStorageSnapshot> {
+        if (target == SETTINGS_STORAGE_TARGET_LOCAL_CACHE && clearLocalCache != null) {
+            val cleared =
+                runCatchingPreservingCancellation { clearLocalCache.invoke() }
+                    .getOrElse { false }
+            if (!cleared) {
+                return DataResult.Error(ScreenError("settings_storage_clear_failed", retryable = true))
+            }
+            return when (val refreshed = loadStorage()) {
+                is DataResult.Content ->
+                    DataResult.Content(
+                        refreshed.data.copy(
+                            feedback = SETTINGS_STORAGE_FEEDBACK_LOCAL_CACHE_CLEARED,
+                            feedbackError = null,
+                        ),
+                    )
+                else -> refreshed
+            }
+        }
         if (target == SETTINGS_STORAGE_TARGET_IN_APP_BROWSER) {
             val clearHook =
                 clearInAppBrowserStorage
@@ -1791,7 +1826,9 @@ class SharedSettingsDataSource(
         }
         val runtime = avatarCacheRuntime
         if (target != "imageCache" || runtime == null) {
-            return platformCapabilities.clearStorage(target).withInAppBrowserRowIfAvailable()
+            return platformCapabilities.clearStorage(target)
+                .withLocalCacheClearActionIfAvailable()
+                .withInAppBrowserRowIfAvailable()
         }
         var nativeResult: DataResult<SharedSettingsStorageSnapshot>? = null
         val receipt =
@@ -1802,7 +1839,9 @@ class SharedSettingsDataSource(
             }
         val result = nativeResult
             ?: return DataResult.Error(ScreenError("settings_storage_clear_failed", retryable = true))
-        if (receipt is RaftAvatarCacheClearReceipt.Success) return result.withInAppBrowserRowIfAvailable()
+        if (receipt is RaftAvatarCacheClearReceipt.Success) {
+            return result.withLocalCacheClearActionIfAvailable().withInAppBrowserRowIfAvailable()
+        }
         diagnosticsLogger?.invoke(
             "avatar_cache_clear result=failure stages=" +
                 (receipt as RaftAvatarCacheClearReceipt.Failed).stages.joinToString(",") { it.name.lowercase() }
@@ -1814,6 +1853,30 @@ class SharedSettingsDataSource(
             is DataResult.Error -> DataResult.Error(result.error)
             is DataResult.NoPermission -> DataResult.NoPermission(result.blocker)
         }
+    }
+
+    private fun DataResult<SharedSettingsStorageSnapshot>.withLocalCacheClearActionIfAvailable(): DataResult<SharedSettingsStorageSnapshot> {
+        if (this !is DataResult.Content) return this
+        if (clearLocalCache == null) return this
+        val hasDatabaseRow = data.rows.any { it.target == SETTINGS_STORAGE_TARGET_LOCAL_CACHE }
+        val updatedRows =
+            if (hasDatabaseRow) {
+                data.rows.map { row ->
+                    if (row.target == SETTINGS_STORAGE_TARGET_LOCAL_CACHE) row.copy(clearEnabled = true) else row
+                }
+            } else {
+                listOf(
+                    SharedSettingsStorageRow(
+                        target = SETTINGS_STORAGE_TARGET_LOCAL_CACHE,
+                        title = "Local database",
+                        detail = SETTINGS_STORAGE_ROW_LOCAL_CACHE_DETAIL,
+                        sizeLabel = "",
+                        clearEnabled = true,
+                        sizeBytes = null,
+                    ),
+                ) + data.rows
+            }
+        return DataResult.Content(data.copy(rows = updatedRows))
     }
 
     private fun DataResult<SharedSettingsStorageSnapshot>.withInAppBrowserRowIfAvailable(): DataResult<SharedSettingsStorageSnapshot> {
@@ -2791,6 +2854,12 @@ class SharedSettingsStore(
                     _state.value.copy(
                         actionState = SharedSettingsActionState("logout", inProgress = true),
                         effect = SharedSettingsEffect.Logout
+                    )
+            SharedSettingsIntent.LogoutAndClearLocalData ->
+                _state.value =
+                    _state.value.copy(
+                        actionState = SharedSettingsActionState("logout", inProgress = true),
+                        effect = SharedSettingsEffect.LogoutAndClearLocalData
                     )
             SharedSettingsIntent.RequestNotificationPermission ->
                 _state.value =
@@ -5341,6 +5410,7 @@ private val SharedSettingsIntent.loadsSettingsContent: Boolean
             SharedSettingsIntent.CatchUpComputers,
             SharedSettingsIntent.RefreshStorage -> true
             SharedSettingsIntent.Logout,
+            SharedSettingsIntent.LogoutAndClearLocalData,
             SharedSettingsIntent.RequestNotificationPermission,
             SharedSettingsIntent.OpenNotificationSettings,
             SharedSettingsIntent.SendTestNotification,

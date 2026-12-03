@@ -1,3 +1,5 @@
+@file:OptIn(build.raft.app.RaftCoreInternalApi::class)
+
 package build.raft.app.thread
 
 import androidx.compose.runtime.Immutable
@@ -623,6 +625,15 @@ private fun ThreadMessagesListContent(
             backgroundRefreshing = renderConfig.backgroundRefreshing,
             mainLoadFailed = renderPayload.mainLoadFailed
         )
+    val unifiedMessageStoreEnabled =
+        renderPayload.unifiedMessageStoreEnabled ||
+            adaptiveSharedStores.serverFeatureFlags.isUnifiedMessageStoreEnabledForAccount(
+                preferredServerId =
+                    (LocalThreadViewerServerId.current ?: adaptiveStoreScope.initialServerId)
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let(build.raft.app.model::ServerId),
+            )
     val showReplyLoadingSkeleton =
         renderPayload.messages.isEmpty() &&
             (
@@ -635,15 +646,13 @@ private fun ThreadMessagesListContent(
             )
     val showReplyEmptyState =
         renderPayload.messages.isEmpty() && renderPayload.originStatus != "none" && !showReplyLoadingSkeleton
-    val replyLoadingSkeletonVisible = showReplyLoadingSkeleton && renderPayload.loadingIndicatorRevealed
-    // #proj-mobile:#390: Older and newer paging stay parallel in SharedThreadStore while the
-    // timeline UI renders at most one boundary loading indicator at any moment. Covers both
-    // older-loading branches (canLoadMoreBefore && olderMessagesStatus == "loading" and durable
-    // stand-in loading where spec.loading == true) and newer loading (canLoadMoreAfter &&
-    // newerMessagesStatus == "loading"). Note: showReplyLoadingSkeleton only runs when
-    // messages.isEmpty() (mutually exclusive with older boundary items and store-driven loadNewer),
-    // and originStatus == "loading" in ThreadOriginCard is a plain-text parent placeholder (no
-    // spinner) rather than a timeline boundary loader.
+    val rawReplyLoadingSkeletonVisible = showReplyLoadingSkeleton && renderPayload.loadingIndicatorRevealed
+    // Unified Message Sync Engine Phase 1b (RFC v8 §5) + #proj-mobile:#390:
+    // Unifies originStatus, replyLoadingSkeleton, older, and newer into one single loading state
+    // arbiter. When unifiedMessageStoreEnabled is ON:
+    // - local facts/previews covering knownReplyCount -> silentFirstFrameCalibration -> 0 loaders;
+    // - true cold miss -> at most 1 visible loading placeholder (<= 1, never 2 or 3).
+    // When OFF, preserves legacy #390 boundary arbitration untouched.
     val olderBoundaryStatusSpec =
         if (renderPayload.hasThreadHistoryBoundaryItem()) {
             threadOlderMessagesStatusSpec(renderPayload)
@@ -655,15 +664,26 @@ private fun ThreadMessagesListContent(
             !(renderPayload.canLoadMoreBefore && renderPayload.olderMessagesStatus == "error") &&
             (renderPayload.canLoadMoreBefore || historyPaywall == null)
     val newerBoundaryLoading =
-        !replyLoadingSkeletonVisible &&
+        !rawReplyLoadingSkeletonVisible &&
             renderPayload.canLoadMoreAfter &&
             renderPayload.newerMessagesStatus == "loading"
-    val visibleBoundaryLoadingSlot =
-        rememberVisibleThreadBoundaryLoadingSlot(
+    val originLoading =
+        renderPayload.hasThreadOriginItem() &&
+            renderPayload.originStatus == "loading" &&
+            renderPayload.originMessage == null
+    val unifiedLoadingDecision =
+        rememberThreadUnifiedLoadingDecision(
             threadInstanceKey = threadInstanceKey,
+            unifiedMessageStoreEnabled = unifiedMessageStoreEnabled,
+            silentFirstFrameCalibration = renderPayload.silentFirstFrameCalibration,
+            originLoading = originLoading,
+            replySkeletonLoading = rawReplyLoadingSkeletonVisible,
             olderLoading = olderBoundaryLoading,
             newerLoading = newerBoundaryLoading,
         )
+    val replyLoadingSkeletonVisible = unifiedLoadingDecision.showReplyLoadingSkeleton
+    val visibleBoundaryLoadingSlot = unifiedLoadingDecision.visibleBoundaryLoadingSlot
+    val suppressOriginLoadingPlaceholder = originLoading && !unifiedLoadingDecision.showOriginLoadingPlaceholder
     val lazyItemCount =
         threadMessagesLazyItemCount(
             originStatus = renderPayload.originStatus,
@@ -1505,6 +1525,7 @@ private fun ThreadMessagesListContent(
         openKey = threadInstanceKey,
         slice = renderPayload,
         backgroundRefreshing = renderConfig.backgroundRefreshing,
+        visibleLoadingPlaceholderCount = unifiedLoadingDecision.visibleLoadingPlaceholderCount,
         listState = listState,
         flags = adaptiveSharedStores.serverFeatureFlags,
         initialServerId = adaptiveStoreScope.initialServerId,
@@ -2643,6 +2664,7 @@ private fun ThreadMessagesListContent(
                 showReplyLoadingSkeleton = showReplyLoadingSkeleton,
                 showReplyEmptyState = showReplyEmptyState,
                 replyLoadingSkeletonVisible = replyLoadingSkeletonVisible,
+                suppressOriginLoadingPlaceholder = suppressOriginLoadingPlaceholder,
                 olderBoundaryStatusSpec = olderBoundaryStatusSpec,
                 visibleBoundaryLoadingSlot = visibleBoundaryLoadingSlot,
                 bottomSpacerAndAnchorTrailingHeight = bottomSpacerAndAnchorTrailingHeight,

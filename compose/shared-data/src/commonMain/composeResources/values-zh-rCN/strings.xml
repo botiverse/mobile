@@ -8079,4 +8079,11 @@
     <string name="thread_failed_turn_action_copy_details">复制详情</string>
     <string name="thread_failed_turn_reset_confirm_title">重置会话？</string>
     <string name="thread_failed_turn_reset_confirm_body">为 {agent} 开启新会话？当前会话上下文将被清空。</string>
+    <string name="settings_storage_clear_local_cache">清除本机缓存</string>
+    <string name="settings_storage_feedback_local_cache_cleared">本机缓存已清除，未发送的待发消息已保留。</string>
+    <string name="settings_account_logout_clear_local_data">同时清除本机数据</string>
+    <string name="preserved_outbox_relogin_title">未发送的消息</string>
+    <string name="preserved_outbox_relogin_message">退出登录前还有 %1$s 条未发送的消息保存在本机。要现在发送还是丢弃？</string>
+    <string name="preserved_outbox_relogin_send">发送</string>
+    <string name="preserved_outbox_relogin_discard">丢弃</string>
 </resources>

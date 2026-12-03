@@ -205,6 +205,14 @@ internal class SharedThreadDataSource(
      * [SharedThreadStore] never runs synchronous SQLite transactions on `viewModelScope` / Main.
      */
     private val durableDbDispatcher: CoroutineDispatcher = RaftMessageDbDispatcher,
+    /** Unified Message Sync Engine Phase 1b: user-scoped `mobile_unified_message_store_v0` gate. */
+    private val isUnifiedMessageStoreEnabled: (serverId: String?) -> Boolean = { false },
+    /** RFC v9 §6.3 Guardrail 3: blocks cached display on same-account re-login before channel-list reconciliation. */
+    private val isDurableReadBlockedByReLoginReconcile: (environmentId: String, serverId: String, principalId: String) -> Boolean = { _, _, _ -> false },
+    /** Unified Message Sync Engine Phase 1b: ingests accepted channel thread summary previews off-Main. */
+    private val onIngestChannelSummaries: ((ReplyCacheProvenance, Collection<ThreadRepliesAcceptedProjection>) -> Unit)? = null,
+    /** RFC v8 §7.1: atomically deletes stale preview rows under an earlier fallback threadId when materialized. */
+    private val onReplyThreadMaterialized: ((ReplyCacheProvenance, oldThreadId: String, resolvedThreadId: String) -> Unit)? = null,
 ) {
     /**
      * Public accessor for the [build.raft.app.data.SharedCreateAgentCoordinator]
@@ -305,6 +313,10 @@ internal class SharedThreadDataSource(
         activityOpenSeedSource: (() -> ThreadActivityOpenSeedSource?)? = null,
         threadParseDispatcher: CoroutineDispatcher = RaftJsonParseDispatcher,
         durableDbDispatcher: CoroutineDispatcher = RaftMessageDbDispatcher,
+        isUnifiedMessageStoreEnabled: (serverId: String?) -> Boolean = { false },
+        isDurableReadBlockedByReLoginReconcile: (environmentId: String, serverId: String, principalId: String) -> Boolean = { _, _, _ -> false },
+        onIngestChannelSummaries: ((ReplyCacheProvenance, Collection<ThreadRepliesAcceptedProjection>) -> Unit)? = null,
+        onReplyThreadMaterialized: ((ReplyCacheProvenance, oldThreadId: String, resolvedThreadId: String) -> Unit)? = null,
     ) : this(
         api = RaftThreadApiClient(networkApi, diagnosticsLogger, threadParseDispatcher),
         sessionStore = sessionStore,
@@ -341,6 +353,10 @@ internal class SharedThreadDataSource(
         createAgentCoordinator = createAgentCoordinator,
         activityOpenSeedSource = activityOpenSeedSource,
         durableDbDispatcher = durableDbDispatcher,
+        isUnifiedMessageStoreEnabled = isUnifiedMessageStoreEnabled,
+        isDurableReadBlockedByReLoginReconcile = isDurableReadBlockedByReLoginReconcile,
+        onIngestChannelSummaries = onIngestChannelSummaries,
+        onReplyThreadMaterialized = onReplyThreadMaterialized,
     )
 
     /**
@@ -432,6 +448,9 @@ internal class SharedThreadDataSource(
             diagnosticsLogger = diagnosticsLogger,
             readReplyResolutionScope = ::readReplyResolutionScope,
             threadPageSize = ::threadPageSize,
+            isUnifiedMessageStoreEnabled = isUnifiedMessageStoreEnabled,
+            isDurableReadBlockedByReLoginReconcile = isDurableReadBlockedByReLoginReconcile,
+            onIngestChannelSummaries = onIngestChannelSummaries,
         )
     /** Reply-count facts and the cached parent-conversation updates; see [ThreadReplyCountProjection]. */
     private val replyCountProjection =
@@ -474,6 +493,7 @@ internal class SharedThreadDataSource(
                 )
             },
             persistReplyThreadPrewarmPage = durableCacheGateway::persistReplyThreadPrewarmPageIfCurrent,
+            onReplyThreadMaterialized = onReplyThreadMaterialized,
         )
     /** Who may read and write a conversation when it opens, and the Home row behind it; see [ThreadConversationAccessResolution]. */
     private val conversationAccessResolution: ThreadConversationAccessResolution =
@@ -886,17 +906,40 @@ internal class SharedThreadDataSource(
             allowNewestFallbackForMissingAnchor,
         )
 
+    internal fun isUnifiedMessageStoreEnabledFor(serverId: String?): Boolean =
+        isUnifiedMessageStoreEnabled(serverId)
+
+    internal fun activityOpenSeedKnownReplyCountIfCurrent(
+        routeIdentity: ThreadRouteIdentity,
+        context: ReplyCacheProducerContext,
+    ): Int? {
+        if (routeIdentity.surfaceKind != RaftThreadSurfaceKind.ReplyThread) return null
+        val source = activityOpenSeedSource?.invoke() ?: return null
+        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        if (source.ownerServerId != context.provenance.serverId) return null
+        if (source.ownerUserId != null && source.ownerUserId != context.provenance.principalId) return null
+        val stream = routeIdentity.timelineChannelId ?: return null
+        return source.items
+            .asSequence()
+            .filter { it.kind == build.raft.app.model.InboxItemKind.Thread && it.threadChannelId?.value == stream }
+            .map { it.replyCount }
+            .filter { it > 0 }
+            .maxOrNull()
+    }
+
     internal suspend fun durableLastKnownResultIfCurrent(
         routePayload: RaftThreadScreenPayload,
         routeIdentity: ThreadRouteIdentity,
         context: ReplyCacheProducerContext,
         allowNewestFallbackForMissingAnchor: Boolean = true,
+        fallbackKnownReplyCount: Int? = null,
     ): SharedThreadDurableLastKnownResult? =
         durableCacheGateway.durableLastKnownResultIfCurrent(
             routePayload,
             routeIdentity,
             context,
             allowNewestFallbackForMissingAnchor,
+            fallbackKnownReplyCount,
         )
 
     internal suspend fun durableOlderPageIfCurrent(

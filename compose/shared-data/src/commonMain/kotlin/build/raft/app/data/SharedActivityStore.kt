@@ -542,6 +542,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
     private val taskWaitingOnYouEnabled: (serverId: String) -> Boolean = { false },
     /** Mints `X-Raft-Client-Request-Id` for own Activity writes (slock `#17040`/`#17064`); injectable for tests. */
     private val activityClientRequestIdGenerator: () -> String = ::randomActivityClientRequestId,
+    /**
+     * Unified Message Sync Engine Phase 1b (RFC v7 §5/§7): receives fresh server-served [InboxItem]s
+     * so isolated preview ingestion (`messagePreviewEntity` + `syncCursorEntity.knownReplyCount`)
+     * runs strictly when `mobile_unified_message_store_v0` is enabled. Never invoked on offline
+     * persisted snapshots.
+     */
+    private val onIngestActivityPreviews: ((serverId: String, accountId: String, items: List<InboxItem>) -> Unit)? = null,
 ) {
     private val _state = raftStoreState(SharedActivityState(), "SharedActivityStore")
     val state: StateFlow<SharedActivityState> = _state.asStateFlow()
@@ -3610,8 +3617,13 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
             val applicable = asked.filter { (_, entry) -> rowPositionOn || entry.insertRetries != null }
             when {
                 applicable.isEmpty() -> Unit
-                result is DataResult.Content ->
+                result is DataResult.Content -> {
+                    val ownerUserId = _state.value.ownerUserId
+                    if (ownerUserId != null && result.data.items.isNotEmpty() && result.data.staleReason == null) {
+                        onIngestActivityPreviews?.invoke(read.serverId, ownerUserId, result.data.items)
+                    }
                     applyRowAnswerLocked(applicable, result.data.items, backend, read.readMark.takeIf { result.data.staleReason == null })?.let(jobs::add)
+                }
                 result is DataResult.Empty -> applyRowAnswerLocked(applicable, emptyList(), backend, null)?.let(jobs::add)
                 // A failed row read falls back to the list read (an audit is not judged).
                 read.audit -> applicable.forEach { (_, entry) -> recordAuditNotJudgedLocked(entry, ActivityAuditNotJudgedCause.RequestFailed) }
@@ -5120,6 +5132,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                             return@launch
                         }
                         loadSucceeded = result is DataResult.Content || result is DataResult.Empty
+                        if (result is DataResult.Content && result.data.items.isNotEmpty() && result.data.staleReason == null) {
+                            onIngestActivityPreviews?.invoke(serverId.value, userId, result.data.items)
+                        }
                         if (readySenderProfiles == null) {
                             applyLateSenderProfiles(intent, serverId, userId, senderProfilesLoad)
                         }
@@ -7589,6 +7604,9 @@ class SharedActivityStore @RaftCoreInternalApi constructor(
                                 continue
                             }
                             settled += change.id
+                            current.ownerUserId?.let { ownerUserId ->
+                                onIngestActivityPreviews?.invoke(serverId, ownerUserId, listOf(parsed))
+                            }
                             // The store's read and Done holds, as for a row re-read's answer.
                             val served =
                                 listOf(parsed)

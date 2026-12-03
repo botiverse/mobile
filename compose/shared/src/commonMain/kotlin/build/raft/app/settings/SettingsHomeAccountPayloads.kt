@@ -213,6 +213,7 @@ private fun SharedSettingsStorageRow.toStoragePayloadRow(clearInProgress: Boolea
         clearLabel =
             if (clearEnabled) {
                 when (target) {
+                    "database" -> stringResource(Res.string.settings_storage_clear_local_cache)
                     "imageCache" -> stringResource(Res.string.settings_storage_clear_image_cache)
                     "attachmentDownloads" -> stringResource(Res.string.settings_storage_clear_downloaded_files)
                     "temporaryAndLogs" -> stringResource(Res.string.settings_storage_clear_temp_files)
@@ -258,6 +259,7 @@ private fun localizedSettingsStorageRowDetail(detail: String): String =
 @Composable
 private fun localizedSettingsStorageFeedback(feedback: String): String =
     when (feedback) {
+        "Local cache cleared." -> stringResource(Res.string.settings_storage_feedback_local_cache_cleared)
         "Image cache cleared." -> stringResource(Res.string.settings_storage_feedback_image_cleared)
         "Downloaded files cleared.",
         "Attachment cache cleared. Public exports were not removed.",

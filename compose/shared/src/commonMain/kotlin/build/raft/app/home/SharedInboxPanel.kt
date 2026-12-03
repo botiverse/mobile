@@ -379,7 +379,11 @@ internal fun SharedHomeActivityScreen(
                 threadPageSizeProvider = { serverId ->
                     sharedStores.serverFeatureFlags.snapshotFor(serverId).mobileThreadPageSize()
                 },
-                diagnosticsLogger = { message -> bridge.log("shared_activity_thread_prewarm $message") }
+                diagnosticsLogger = { message -> bridge.log("shared_activity_thread_prewarm $message") },
+                isUnifiedMessageStoreEnabled = sharedStores::isUnifiedMessageStoreEnabled,
+                isDurableReadBlockedByReLoginReconcile = sharedStores::isDurableReadBlockedByReLoginReconcile,
+                onIngestChannelSummaries = sharedStores::ingestChannelSummaryPreviewsAsync,
+                onReplyThreadMaterialized = sharedStores::clearStaleThreadPreviewsOnMaterializedIdAsync,
             )
         }
     // task #436: this call site left the store's diagnostics logger at its no-op

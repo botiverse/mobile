@@ -17,6 +17,23 @@ import kotlinx.serialization.json.Json
  */
 const val RAFT_PENDING_OUTBOX_MMKV_NAMESPACE: String = "slockPendingOutbox"
 
+/**
+ * Status set on pending sends preserved across sign-out (RFC v9 §6.3 Guardrail 4):
+ * prevents [ThreadPendingSendDrainer] from ever auto-sending stale outbox messages upon re-login;
+ * the user must explicitly confirm Send or Discard in the re-login prompt.
+ */
+@RaftCoreInternalApi
+const val PENDING_SEND_STATUS_AWAITING_RELOGIN_CONFIRMATION: String = "awaiting_relogin_confirmation"
+
+@RaftCoreInternalApi
+data class PreservedOutboxEntrySummary(
+    val localId: String,
+    val serverId: String,
+    val channelId: String,
+    val createdAtMs: Long,
+    val fromThreadPendingSend: Boolean,
+)
+
 @RaftCoreInternalApi
 @Serializable
 data class PendingOutboxMessageRecord(
@@ -414,6 +431,133 @@ class RaftPendingOutboxStore(
             writePartitionIndexLocked(index)
         }
     }
+
+    /**
+     * RFC v9 §6.3 Guardrail 4: on sign-out (when "Also clear local data" is unchecked), preserve
+     * pending sends in MMKV `slockPendingOutbox` and mark them [PENDING_SEND_STATUS_AWAITING_RELOGIN_CONFIRMATION]
+     * so they are NEVER silently auto-sent upon same-account re-login.
+     */
+    fun markPendingSendsAwaitingReLoginConfirmation(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long? = null,
+    ): Int =
+        synchronized(lock) {
+            val rows = readPendingSendsLocked(environmentId, principalId)
+            if (rows.isEmpty()) return@synchronized 0
+            var marked = 0
+            val updated = rows.map { row ->
+                if (
+                    (authGeneration == null || row.authGeneration == authGeneration) &&
+                    row.status != PENDING_SEND_STATUS_AWAITING_RELOGIN_CONFIRMATION
+                ) {
+                    marked += 1
+                    row.copy(status = PENDING_SEND_STATUS_AWAITING_RELOGIN_CONFIRMATION)
+                } else {
+                    row
+                }
+            }
+            if (marked > 0) {
+                writePendingSendsLocked(environmentId, principalId, updated)
+            }
+            marked
+        }
+
+    /**
+     * Lists preserved pending sends & outbox entries for `(environmentId, principalId)` that require
+     * explicit user Send/Discard confirmation on re-login (rows marked awaiting confirmation or
+     * carried over from an earlier `authGeneration`, plus any preserved generic outbox messages).
+     */
+    fun listPreservedOutboxForReLogin(
+        environmentId: String,
+        principalId: String,
+        currentAuthGeneration: Long,
+    ): List<PreservedOutboxEntrySummary> =
+        synchronized(lock) {
+            val threadRows =
+                readPendingSendsLocked(environmentId, principalId)
+                    .filter { row ->
+                        row.status == PENDING_SEND_STATUS_AWAITING_RELOGIN_CONFIRMATION ||
+                            row.authGeneration < currentAuthGeneration
+                    }
+                    .sortedWith(PENDING_SEND_ORDER)
+                    .map { row ->
+                        PreservedOutboxEntrySummary(
+                            localId = row.localId,
+                            serverId = row.serverId,
+                            channelId = row.routeTimelineKey ?: row.routeInstanceKey,
+                            createdAtMs = row.createdAtMs,
+                            fromThreadPendingSend = true,
+                        )
+                    }
+            val outboxRows =
+                readOutboxMessagesLocked(environmentId, principalId)
+                    .map { row ->
+                        PreservedOutboxEntrySummary(
+                            localId = row.localId,
+                            serverId = row.serverId,
+                            channelId = row.channelId,
+                            createdAtMs = row.createdAtMs,
+                            fromThreadPendingSend = false,
+                        )
+                    }
+            (threadRows + outboxRows).sortedBy { it.createdAtMs }
+        }
+
+    /**
+     * Explicitly releases preserved pending sends after the user taps **Send** in the re-login
+     * prompt: rehomes rows into [targetAuthGeneration] with retryable `"failed"` status so the
+     * drainer / thread UI can send them cleanly. Never called automatically on login.
+     */
+    fun confirmSendPreservedPendingSends(
+        environmentId: String,
+        principalId: String,
+        targetAuthGeneration: Long,
+        ownerScopeIdForServer: (serverId: String) -> String,
+    ): Int =
+        synchronized(lock) {
+            val rows = readPendingSendsLocked(environmentId, principalId)
+            if (rows.isEmpty()) return@synchronized 0
+            var released = 0
+            val updated = rows.map { row ->
+                if (
+                    row.status == PENDING_SEND_STATUS_AWAITING_RELOGIN_CONFIRMATION ||
+                    row.authGeneration < targetAuthGeneration
+                ) {
+                    released += 1
+                    row.copy(
+                        authGeneration = targetAuthGeneration,
+                        ownerScopeId = ownerScopeIdForServer(row.serverId),
+                        status = "failed",
+                        lastErrorCode = null,
+                        lastErrorMessage = null,
+                    )
+                } else {
+                    row
+                }
+            }
+            if (released > 0) {
+                writePendingSendsLocked(environmentId, principalId, updated)
+            }
+            released
+        }
+
+    /**
+     * Permanently discards all preserved pending sends & outbox messages for `(environmentId, principalId)`
+     * (used when user clicks **Discard** in the re-login prompt OR checks "Also clear local data" at sign-out).
+     */
+    fun clearPartition(
+        environmentId: String,
+        principalId: String,
+    ): Int =
+        synchronized(lock) {
+            val pendingCount = readPendingSendsLocked(environmentId, principalId).size
+            val outboxCount = readOutboxMessagesLocked(environmentId, principalId).size
+            keyValueStore.putString(pendingSendsStorageKey(environmentId, principalId), null)
+            keyValueStore.putString(outboxMessagesStorageKey(environmentId, principalId), null)
+            prunePartitionIndexEntryIfEmptyLocked(environmentId, principalId)
+            pendingCount + outboxCount
+        }
 
     // -------------------------------------------------------------------------
     // Generic outbox message rows (partitioned by environmentId + principalId)

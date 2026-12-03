@@ -442,6 +442,7 @@ private fun authSettingsDataSource(
         diagnosticsLogger = { message -> bridge.log("compose_auth_developer $message") },
         authRuntimeCapabilityStore = sharedStores.authRuntimeCapabilityStore,
         clearInAppBrowserStorage = { raftClearInAppBrowserStorage() },
+        clearLocalCache = { sharedStores.clearLocalCacheForActiveAccount() },
     ).withAvatarCacheRuntime(
         runtime = sharedStores.avatarCacheRuntime,
         nativeCache = avatarNativeCache

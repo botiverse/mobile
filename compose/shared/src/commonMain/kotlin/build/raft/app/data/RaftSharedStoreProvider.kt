@@ -99,7 +99,9 @@ import build.raft.app.network.sync.ThreadDurablePageExtender
 import build.raft.app.network.sync.CanonicalMessageV2GenerationEngine
 import build.raft.app.network.sync.CanonicalMessageV2ProductionCanary
 import build.raft.app.network.sync.DurablePartitionKey
+import build.raft.app.network.sync.MessagePreviewIngestionCoordinator
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
+import build.raft.app.network.sync.ThreadRepliesAcceptedProjection
 import build.raft.app.network.sync.CanonicalMessageV2SnapshotCommitObserver
 import build.raft.app.network.sync.LegacyRealtimeDedupKey
 import build.raft.app.network.sync.PreparedCurrentGrantMessageCommitDisposition
@@ -567,6 +569,12 @@ internal class RaftSharedStoreProvider private constructor(
     /** Lost-access eviction (data-layer plan, Tenny rule 2) for the same V2 partition. */
     internal val threadDurableAccessEvictor: ThreadDurableAccessEvictor,
     internal val threadPendingSendJournal: ThreadPendingSendJournal,
+    internal val pendingOutboxStore: RaftPendingOutboxStore,
+    internal val accountReLoginReconciliationGate: AccountReLoginReconciliationGate,
+    internal val preservedOutboxReLoginCoordinator: PreservedOutboxReLoginCoordinator,
+    private val signOutClearedLocalDataBindingsLock: SynchronizedObject,
+    private val signOutClearedLocalDataBindings: MutableSet<Pair<String, String>>,
+    private val lastRetiredAuthBindingRef: MutableStateFlow<ProcessPresenceAuthContext?>,
     val channelSettingsSnapshotCache: ChannelSettingsSnapshotCache,
     /** The header's `GET channels/{id}` detail as an offline resource (stand-in on a cold / offline open). */
     internal val storedConversationDetails: StoredConversationDetails,
@@ -1176,7 +1184,181 @@ internal class RaftSharedStoreProvider private constructor(
             artifactsHomeFilters = artifactsHomeFilterRepository,
             artifactsHomeSettledSeen = artifactsHomeSettledSeenRepository,
             mobilePhoneTabCount = mobilePhoneTabCountStore,
+            pendingOutboxStore = pendingOutboxStore,
+            reLoginReconciliationGate = accountReLoginReconciliationGate,
         )
+
+    /**
+     * Unified Message Sync Engine Phase 1b preview ingestion coordinator (`mobile_unified_message_store_v0`
+     * gated): writes Activity & Channel summary previews into isolated `messagePreviewEntity`.
+     */
+    internal val messagePreviewIngestionCoordinator =
+        MessagePreviewIngestionCoordinator(
+            engine = canonicalMessageV2GenerationEngine,
+            nowMillis = ::defaultNowMillis,
+            diagnosticsLogger = sharedInfoLogger("MessageSyncEngine", "message_sync_engine"),
+        )
+
+    /**
+     * User-scoped `mobile_unified_message_store_v0` check across all servers for the active account.
+     */
+    internal fun isUnifiedMessageStoreEnabled(serverId: String? = null): Boolean {
+        val preferred = serverId?.trim()?.takeIf { it.isNotEmpty() }?.let(::ServerId)
+        return serverFeatureFlags.isUnifiedMessageStoreEnabledForAccount(preferred)
+    }
+
+    /**
+     * RFC v9 §6.3 Guardrail 3: returns true while `(environmentId, serverId, principalId)` is
+     * awaiting post-re-login authoritative channel-list reconciliation before showing cached rows.
+     */
+    internal fun isDurableReadBlockedByReLoginReconcile(
+        environmentId: String,
+        serverId: String,
+        principalId: String,
+    ): Boolean = accountReLoginReconciliationGate.isReconciliationRequired(environmentId, serverId, principalId)
+
+    /**
+     * Ingests fresh server Activity (`InboxItem`) previews into isolated `messagePreviewEntity`
+     * when `mobile_unified_message_store_v0` is enabled. Performs zero SQLite work when disabled.
+     */
+    internal fun ingestActivityPreviewsAsync(
+        serverId: String,
+        accountId: String,
+        items: List<InboxItem>,
+    ) {
+        if (items.isEmpty()) return
+        if (!isUnifiedMessageStoreEnabled(serverId)) return
+        val environmentId = apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
+        if (environmentId.isEmpty() || serverId.isBlank() || accountId.isBlank()) return
+        val partition =
+            DurablePartitionKey(
+                environmentId = environmentId,
+                serverId = serverId.trim(),
+                principalId = accountId.trim(),
+                consumerId = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
+            )
+        threadSendScope.launch {
+            runCatchingPreservingCancellation {
+                val expectedGen = canonicalMessageV2GenerationEngine.partitionGeneration(partition)
+                messagePreviewIngestionCoordinator.ingestActivityItems(
+                    partition = partition,
+                    items = items,
+                    expectedPartitionGeneration = expectedGen,
+                    unifiedMessageStoreEnabled = isUnifiedMessageStoreEnabled(serverId),
+                )
+            }
+        }
+    }
+
+    /**
+     * Ingests fresh Channel thread summary (`ThreadSummary.latestReplies`) previews into isolated
+     * `messagePreviewEntity` when `mobile_unified_message_store_v0` is enabled.
+     */
+    internal fun ingestChannelSummaryPreviewsAsync(
+        provenance: ReplyCacheProvenance,
+        projections: Collection<ThreadRepliesAcceptedProjection>,
+    ) {
+        if (projections.isEmpty()) return
+        if (!isUnifiedMessageStoreEnabled(provenance.serverId)) return
+        val environmentId = provenance.environmentId.trim().trimEnd('/')
+        val serverId = provenance.serverId.trim()
+        val principalId = provenance.accountId.trim()
+        if (environmentId.isEmpty() || serverId.isEmpty() || principalId.isEmpty()) return
+        val partition =
+            DurablePartitionKey(
+                environmentId = environmentId,
+                serverId = serverId,
+                principalId = principalId,
+                consumerId = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
+            )
+        threadSendScope.launch {
+            runCatchingPreservingCancellation {
+                val expectedGen = canonicalMessageV2GenerationEngine.partitionGeneration(partition)
+                messagePreviewIngestionCoordinator.ingestChannelThreadSummaries(
+                    partition = partition,
+                    projections = projections,
+                    expectedPartitionGeneration = expectedGen,
+                    unifiedMessageStoreEnabled = isUnifiedMessageStoreEnabled(serverId),
+                )
+            }
+        }
+    }
+
+    /**
+     * RFC v8 §7.1: when a reply thread resolves its materialized `localThreadChannelId` and it
+     * differs from an earlier fallback `threadId`, atomically delete stale preview rows stored
+     * under the old `threadId`.
+     */
+    internal fun clearStaleThreadPreviewsOnMaterializedIdAsync(
+        provenance: ReplyCacheProvenance,
+        oldThreadId: String,
+        resolvedThreadId: String,
+    ) {
+        val staleScopeId =
+            build.raft.messagesync.core.staleThreadPreviewScopeIdToDelete(
+                previousThreadId = oldThreadId,
+                resolvedLocalThreadId = resolvedThreadId,
+            ) ?: return
+        val environmentId = provenance.environmentId.trim().trimEnd('/')
+        val serverId = provenance.serverId.trim()
+        val principalId = provenance.accountId.trim()
+        if (environmentId.isEmpty() || serverId.isEmpty() || principalId.isEmpty()) return
+        val partition =
+            DurablePartitionKey(
+                environmentId = environmentId,
+                serverId = serverId,
+                principalId = principalId,
+                consumerId = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
+            )
+        threadSendScope.launch {
+            runCatchingPreservingCancellation {
+                canonicalMessageV2GenerationEngine.clearStaleThreadPreviewsOnMaterializedId(
+                    partition = partition,
+                    oldThreadId = staleScopeId,
+                    resolvedThreadId = resolvedThreadId.trim(),
+                )
+            }
+        }
+    }
+
+    /**
+     * RFC v9 §6.3 Guardrail 2a (Settings › Storage › "Clear local cache"):
+     * Clears the active account's SQLite cache partitions while **preserving** MMKV `slockPendingOutbox`.
+     */
+    internal suspend fun clearLocalCacheForActiveAccount(): Boolean {
+        val session = authStore.readSession()
+        val binding = currentAccountBindingOrNull()
+        val environmentId = binding?.first ?: apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
+        val accountId = binding?.second ?: session?.user?.id?.trim().orEmpty()
+        if (environmentId.isBlank() || accountId.isBlank()) return false
+        val serverIds = session?.servers?.mapNotNull { it.id.value.trim().takeIf { id -> id.isNotEmpty() } }.orEmpty()
+        return accountLocalData.clearLocalCacheForAccount(
+            environmentId = environmentId,
+            accountId = accountId,
+            serverIds = serverIds,
+        )
+    }
+
+    /**
+     * RFC v9 §6.3 Guardrail 2b (Sign-out confirmation dialog with checked "Also clear local data"):
+     * Wipes the signing-out account's SQLite partitions AND MMKV `slockPendingOutbox` before logout.
+     */
+    internal suspend fun clearAccountLocalDataForSignOut(sessionOverride: StoredAuthSession? = null): Boolean {
+        val session = sessionOverride ?: authStore.readSession()
+        val binding = currentAccountBindingOrNull()
+        val environmentId = binding?.first ?: apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
+        val accountId = binding?.second ?: session?.user?.id?.trim().orEmpty()
+        if (environmentId.isBlank() || accountId.isBlank()) return false
+        synchronized(signOutClearedLocalDataBindingsLock) {
+            signOutClearedLocalDataBindings += (environmentId to accountId)
+        }
+        val serverIds = session?.servers?.mapNotNull { it.id.value.trim().takeIf { id -> id.isNotEmpty() } }.orEmpty()
+        return accountLocalData.clearAccountLocalDataOnSignOut(
+            environmentId = environmentId,
+            accountId = accountId,
+            serverIds = serverIds,
+        )
+    }
 
     /**
      * The process auth binding (environment, account) right now, for synchronous first-frame cache
@@ -2869,6 +3051,7 @@ internal class RaftSharedStoreProvider private constructor(
                     (homeIdentityPersistSlice as? RaftScrollDeferredPersistControl)?.discardPending()
                     (homeRowHintPersistSlice as? RaftScrollDeferredPersistControl)?.discardPending()
                     accountLocalData.onSignOut()
+                    preservedOutboxReLoginCoordinator.clearPrompt()
                     // The signed-out account's attachment uploads and pending Download Center taps stop with it.
                     composerDraftUploads.cancelAll()
                     build.raft.app.RaftDownloadCenterLaunchInbox.Process.clear()
@@ -2894,6 +3077,13 @@ internal class RaftSharedStoreProvider private constructor(
                     store.dispatch(PeerReadReceiptIntent.BindOwner(null))
                 }
                 clearActiveServerSelectionsIfUnchanged(selectionReceipts)
+                val retiredBinding = lastRetiredAuthBindingRef.value
+                runCatchingPreservingCancellation {
+                    accountLocalData.fencePartitionsOnSignOut(
+                        environmentId = retiredBinding?.environmentId,
+                        accountId = retiredBinding?.accountId,
+                    )
+                }
                 runCatchingPreservingCancellation { build.raft.app.raftClearWebViewAuthStorage() }
             }
         }
@@ -4367,6 +4557,15 @@ internal class RaftSharedStoreProvider private constructor(
                 },
                 // Identity first: the hint slice attaches to the durable content it restores.
                 persistSlices = listOf(homeIdentityPersistSlice, homeRowHintPersistSlice),
+                shouldSuppressCachedPersistRestore = { accountId, serverId ->
+                    val environmentId = apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
+                    environmentId.isNotBlank() &&
+                        accountReLoginReconciliationGate.isReconciliationRequired(
+                            environmentId = environmentId,
+                            serverId = serverId,
+                            principalId = accountId,
+                        )
+                },
                 onAuthoritativeHomeSnapshot = { accountId, snapshot ->
                     val environmentId = apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
                     val context = replyCacheAuthContext.value
@@ -4384,6 +4583,11 @@ internal class RaftSharedStoreProvider private constructor(
                         val evicted = threadDurableAccessEvictor.reconcileServerVisibleScopes(
                             partition = partition,
                             authoritativeVisibleScopeIds = snapshot.authoritativeVisibleScopeIds(),
+                        )
+                        accountReLoginReconciliationGate.markServerReconciled(
+                            environmentId = environmentId,
+                            serverId = snapshot.server.id.value,
+                            principalId = accountId,
                         )
                         if (evicted.isNotEmpty()) {
                             val ownerScopeId = context?.let {
@@ -4536,6 +4740,7 @@ internal class RaftSharedStoreProvider private constructor(
                 },
                 unreadFlipSink = RaftClientTraceEvents::emitActivityUnreadStateFlipped,
                 taskWaitingOnYouEnabled = ::taskWaitingOnYouEnabled,
+                onIngestActivityPreviews = ::ingestActivityPreviewsAsync,
                 scope =
                     homeActivityStoreScopes.getOrPut(scope) {
                         if (scope == RaftShellStoreScope.Legacy) homeActivityStoreScope else RaftStoreThreading.newScope()
@@ -5402,7 +5607,17 @@ internal class RaftSharedStoreProvider private constructor(
                     store = canonicalMessageV2Store,
                     logger = sharedInfoLogger("ThreadDurableLastKnown", "thread_durable_last_known"),
                     replyWindowCache = threadReplyWindowCache,
+                    previewKnownReplyCountFallback = canonicalMessageV2GenerationEngine::cachedPreviewKnownReplyCount,
                 )
+            val accountReLoginReconciliationGate = AccountReLoginReconciliationGate(sharedPreferenceStore)
+            val preservedOutboxReLoginCoordinator =
+                PreservedOutboxReLoginCoordinator(
+                    journal = threadPendingSendJournal,
+                    logger = syncEngineMetricsLogger,
+                )
+            val signOutClearedLocalDataBindingsLock = SynchronizedObject()
+            val signOutClearedLocalDataBindings = LinkedHashSet<Pair<String, String>>()
+            val lastRetiredAuthBindingRef = MutableStateFlow<ProcessPresenceAuthContext?>(null)
             // Parallel on purpose: sends, realtime ingest/decode and authority work are not store-state
             // writes. Only the stores built on RaftStoreThreading.newScope() (home, activity, translation,
             // font size) run on the serial store dispatcher; their dispatch() hops intents onto it.
@@ -5470,6 +5685,20 @@ internal class RaftSharedStoreProvider private constructor(
                                 apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
                             },
                             diagnosticsLogger = realtimeAuthorityDiagnosticsLogger,
+                            onPreservedOutboxDetected = preservedOutboxReLoginCoordinator::onPreservedEntriesDetected,
+                            onBindingRetiredExtra = { retired ->
+                                lastRetiredAuthBindingRef.value = retired
+                                val wasClearedOnSignOut =
+                                    synchronized(signOutClearedLocalDataBindingsLock) {
+                                        signOutClearedLocalDataBindings.remove(retired.environmentId to retired.accountId)
+                                    }
+                                if (!wasClearedOnSignOut) {
+                                    accountReLoginReconciliationGate.markSignedOut(
+                                        environmentId = retired.environmentId,
+                                        principalId = retired.accountId,
+                                    )
+                                }
+                            },
                         ),
                 )
             // Pixel-avatar runtime table (task #352): apply the MMKV-cached document
@@ -5870,6 +6099,12 @@ internal class RaftSharedStoreProvider private constructor(
                         logger = sharedInfoLogger("CanonicalMessageV2Store", "canonical_v2_access_evict"),
                     ),
                 threadPendingSendJournal = threadPendingSendJournal,
+                pendingOutboxStore = pendingOutboxStore,
+                accountReLoginReconciliationGate = accountReLoginReconciliationGate,
+                preservedOutboxReLoginCoordinator = preservedOutboxReLoginCoordinator,
+                signOutClearedLocalDataBindingsLock = signOutClearedLocalDataBindingsLock,
+                signOutClearedLocalDataBindings = signOutClearedLocalDataBindings,
+                lastRetiredAuthBindingRef = lastRetiredAuthBindingRef,
                 channelSettingsSnapshotCache =
                     ChannelSettingsSnapshotCache(
                         stored = offlineResourceCache.resource(ChannelSettingsResourceSpec),

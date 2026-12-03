@@ -15,6 +15,7 @@ import build.raft.app.serverSetupGateEnabled
 import build.raft.app.settings.iconName
 import build.raft.app.settings.localizedMessage
 import build.raft.app.settingsComputerRouteIdentity
+import build.raft.app.shell.PreservedOutboxReLoginDialog
 import build.raft.app.shell.settingsWideAttentionRowKeys
 import build.raft.app.shell.settleRaftAdaptiveDetailOpen
 import build.raft.app.sharedActivityStoreDiagnosticsLogger
@@ -1529,7 +1530,11 @@ private fun RaftAppShellReadyContent(
                 threadPageSizeProvider = { serverId ->
                     sharedStores.serverFeatureFlags.snapshotFor(serverId).mobileThreadPageSize()
                 },
-                diagnosticsLogger = raftLogger("SlockHomeActivity", "shared_home_activity_thread_prewarm")
+                diagnosticsLogger = raftLogger("SlockHomeActivity", "shared_home_activity_thread_prewarm"),
+                isUnifiedMessageStoreEnabled = sharedStores::isUnifiedMessageStoreEnabled,
+                isDurableReadBlockedByReLoginReconcile = sharedStores::isDurableReadBlockedByReLoginReconcile,
+                onIngestChannelSummaries = sharedStores::ingestChannelSummaryPreviewsAsync,
+                onReplyThreadMaterialized = sharedStores::clearStaleThreadPreviewsOnMaterializedIdAsync,
             )
         }
     val homeActivityStore =
@@ -8486,11 +8491,19 @@ private fun RaftAppShellReadyContent(
                         }
                     )
                 }
+                val preservedOutboxPrompt by sharedStores.preservedOutboxReLoginCoordinator.prompt.collectAsState()
+                preservedOutboxPrompt?.let { outboxPrompt ->
+                    PreservedOutboxReLoginDialog(
+                        prompt = outboxPrompt,
+                        onConfirmSend = { sharedStores.preservedOutboxReLoginCoordinator.confirmSendAll() },
+                        onDiscard = { sharedStores.preservedOutboxReLoginCoordinator.discardAll() },
+                    )
+                }
                 val minBuildGateDecision by RaftMinBuildGate.decision.collectAsState()
                 val announcementPromptSlot =
                     arbitrateRaftAppModalPrompt(
                         minBuildGateBlocking = minBuildGateDecision is RaftMinBuildGateDecision.Block,
-                        userDialogActive = createChannelDialogOpen || sendPromptHostState.activeRequest != null,
+                        userDialogActive = createChannelDialogOpen || sendPromptHostState.activeRequest != null || preservedOutboxPrompt != null,
                         announcementReady = true,
                         appUpdateStrongPromptReady = false,
                     )

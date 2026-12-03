@@ -8079,4 +8079,11 @@
     <string name="thread_failed_turn_action_copy_details">詳細をコピー</string>
     <string name="thread_failed_turn_reset_confirm_title">セッションをリセットしますか？</string>
     <string name="thread_failed_turn_reset_confirm_body">{agent} の新しいセッションを開始しますか？直近の会話コンテキストはクリアされます。</string>
+    <string name="settings_storage_clear_local_cache">ローカルキャッシュを削除</string>
+    <string name="settings_storage_feedback_local_cache_cleared">ローカルキャッシュを削除しました。未送信のメッセージは保持されます。</string>
+    <string name="settings_account_logout_clear_local_data">ローカルデータも削除する</string>
+    <string name="preserved_outbox_relogin_title">未送信のメッセージ</string>
+    <string name="preserved_outbox_relogin_message">ログアウト前に保存された未送信のメッセージが %1$s 件あります。今すぐ送信しますか、それとも破棄しますか？</string>
+    <string name="preserved_outbox_relogin_send">送信</string>
+    <string name="preserved_outbox_relogin_discard">破棄</string>
 </resources>

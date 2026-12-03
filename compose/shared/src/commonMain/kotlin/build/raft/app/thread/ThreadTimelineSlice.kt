@@ -107,6 +107,10 @@ internal data class ThreadTimelineSlice(
      * tool), while existing threads still open from their replies badge and inline replies.
      */
     val hideThreadReplyStart: Boolean = false,
+    /** Unified Message Sync Engine Phase 1b: UI-only silent first-frame calibration flag (0 loaders). */
+    val silentFirstFrameCalibration: Boolean = false,
+    /** Unified Message Sync Engine Phase 1b: gates unified single-loader arbitration (`<= 1` loader). */
+    val unifiedMessageStoreEnabled: Boolean = false,
 ) {
     /** Derived from [surfaceKind] and [channelKind]; gates thread replies badges, inline replies, and follow. */
     val showReplyActions: Boolean get() = RaftThreadSurfaceKind.allowsReplyInThread(surfaceKind, channelKind)
@@ -174,6 +178,8 @@ internal fun RaftThreadScreenPayload.toThreadTimelineSlice(): ThreadTimelineSlic
         joined = joined,
         originHiddenTarget = threadOriginHiddenTargetOrNull(),
         historyStartFocusRequest = historyStartFocusRequest,
+        silentFirstFrameCalibration = silentFirstFrameCalibration,
+        unifiedMessageStoreEnabled = unifiedMessageStoreEnabled,
         directMessageSurface =
             surfaceKind == RaftThreadSurfaceKind.DirectMessage ||
                 channelKind.equals("dm", ignoreCase = true) ||

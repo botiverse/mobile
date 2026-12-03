@@ -155,6 +155,26 @@ internal interface ThreadPendingSendBackend {
         environmentId: String,
         principalId: String,
     )
+    fun markPendingSendsAwaitingReLoginConfirmation(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long?,
+    ): Int = 0
+    fun listPreservedOutboxForReLogin(
+        environmentId: String,
+        principalId: String,
+        currentAuthGeneration: Long,
+    ): List<PreservedOutboxEntrySummary> = emptyList()
+    fun confirmSendPreservedPendingSends(
+        environmentId: String,
+        principalId: String,
+        targetAuthGeneration: Long,
+        ownerScopeIdForServer: (serverId: String) -> String,
+    ): Int = 0
+    fun clearPartition(
+        environmentId: String,
+        principalId: String,
+    ): Int = 0
 }
 
 private class MmkvPendingSendBackend(
@@ -395,6 +415,37 @@ private class MmkvPendingSendBackend(
             principalId = principalId,
         )
     }
+
+    override fun markPendingSendsAwaitingReLoginConfirmation(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long?,
+    ): Int = store.markPendingSendsAwaitingReLoginConfirmation(environmentId, principalId, authGeneration)
+
+    override fun listPreservedOutboxForReLogin(
+        environmentId: String,
+        principalId: String,
+        currentAuthGeneration: Long,
+    ): List<PreservedOutboxEntrySummary> =
+        store.listPreservedOutboxForReLogin(environmentId, principalId, currentAuthGeneration)
+
+    override fun confirmSendPreservedPendingSends(
+        environmentId: String,
+        principalId: String,
+        targetAuthGeneration: Long,
+        ownerScopeIdForServer: (serverId: String) -> String,
+    ): Int =
+        store.confirmSendPreservedPendingSends(
+            environmentId = environmentId,
+            principalId = principalId,
+            targetAuthGeneration = targetAuthGeneration,
+            ownerScopeIdForServer = ownerScopeIdForServer,
+        )
+
+    override fun clearPartition(
+        environmentId: String,
+        principalId: String,
+    ): Int = store.clearPartition(environmentId, principalId)
 
     private fun ThreadPendingSendRow.toRecord(): PersistedThreadPendingSendRecord =
         PersistedThreadPendingSendRecord(
@@ -1110,6 +1161,84 @@ internal class ThreadPendingSendJournal private constructor(
                 authGeneration = authGeneration,
             )
         }.isSuccess
+    }
+
+    /**
+     * RFC v9 §6.3 Guardrail 4: on sign-out (when "Also clear local data" is unchecked), preserve
+     * pending sends in MMKV `slockPendingOutbox` marked `awaiting_relogin_confirmation` so they
+     * survive sign-out without ever being auto-sent on re-login.
+     */
+    fun preserveForSignOut(
+        environmentId: String,
+        principalId: String,
+        authGeneration: Long,
+    ): Int = synchronized(lock) {
+        if (environmentId.isBlank() || principalId.isBlank() || authGeneration < 0L) return@synchronized 0
+        runCatching {
+            backend.markPendingSendsAwaitingReLoginConfirmation(
+                environmentId = environmentId,
+                principalId = principalId,
+                authGeneration = authGeneration,
+            )
+        }.getOrDefault(0)
+    }
+
+    /** Lists preserved MMKV `slockPendingOutbox` entries requiring user Send/Discard confirmation on re-login. */
+    fun listPreservedForReLogin(
+        environmentId: String,
+        principalId: String,
+        currentAuthGeneration: Long,
+    ): List<PreservedOutboxEntrySummary> = synchronized(lock) {
+        if (environmentId.isBlank() || principalId.isBlank() || currentAuthGeneration < 0L) {
+            return@synchronized emptyList()
+        }
+        runCatching {
+            backend.listPreservedOutboxForReLogin(
+                environmentId = environmentId,
+                principalId = principalId,
+                currentAuthGeneration = currentAuthGeneration,
+            )
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Explicitly releases preserved pending sends into [currentAuthGeneration] after the user taps
+     * **Send** in the re-login confirmation prompt. Never invoked automatically on sign-in.
+     */
+    fun confirmSendPreservedForReLogin(
+        environmentId: String,
+        principalId: String,
+        currentAuthGeneration: Long,
+        selectionGeneration: Long = 1L,
+    ): Int = synchronized(lock) {
+        if (environmentId.isBlank() || principalId.isBlank() || currentAuthGeneration <= 0L) {
+            return@synchronized 0
+        }
+        runCatching {
+            backend.confirmSendPreservedPendingSends(
+                environmentId = environmentId,
+                principalId = principalId,
+                targetAuthGeneration = currentAuthGeneration,
+                ownerScopeIdForServer = { serverId ->
+                    listOf(
+                        environmentId,
+                        principalId,
+                        serverId,
+                        currentAuthGeneration.toString(),
+                        selectionGeneration.toString(),
+                    ).joinToString("\u001f")
+                },
+            )
+        }.getOrDefault(0)
+    }
+
+    /** Discards all preserved outbox entries for `(environmentId, principalId)`. */
+    fun discardPreservedForReLogin(
+        environmentId: String,
+        principalId: String,
+    ): Int = synchronized(lock) {
+        if (environmentId.isBlank() || principalId.isBlank()) return@synchronized 0
+        runCatching { backend.clearPartition(environmentId, principalId) }.getOrDefault(0)
     }
 
     fun recoverAfterUnreadableSession(

@@ -8078,4 +8078,11 @@
     <string name="thread_failed_turn_action_copy_details">세부 정보 복사</string>
     <string name="thread_failed_turn_reset_confirm_title">세션을 초기화할까요?</string>
     <string name="thread_failed_turn_reset_confirm_body">{agent}의 새 세션을 시작할까요? 최근 대화 컨텍스트가 지워집니다.</string>
+    <string name="settings_storage_clear_local_cache">로컬 캐시 지우기</string>
+    <string name="settings_storage_feedback_local_cache_cleared">로컬 캐시를 지웠습니다. 전송 대기 중인 메시지는 유지됩니다.</string>
+    <string name="settings_account_logout_clear_local_data">로컬 데이터도 함께 삭제</string>
+    <string name="preserved_outbox_relogin_title">전송되지 않은 메시지</string>
+    <string name="preserved_outbox_relogin_message">로그아웃 전에 저장된 미전송 메시지가 %1$s개 있습니다. 지금 보내시겠습니까, 아니면 삭제하시겠습니까?</string>
+    <string name="preserved_outbox_relogin_send">보내기</string>
+    <string name="preserved_outbox_relogin_discard">삭제</string>
 </resources>

@@ -1138,6 +1138,10 @@ private fun ThreadPageScreen(
                 activityOpenSeedSource = {
                     sharedStores.homeActivityStoreOrNull(storeScope)?.state?.value?.toThreadActivityOpenSeedSource()
                 },
+                isUnifiedMessageStoreEnabled = sharedStores::isUnifiedMessageStoreEnabled,
+                isDurableReadBlockedByReLoginReconcile = sharedStores::isDurableReadBlockedByReLoginReconcile,
+                onIngestChannelSummaries = sharedStores::ingestChannelSummaryPreviewsAsync,
+                onReplyThreadMaterialized = sharedStores::clearStaleThreadPreviewsOnMaterializedIdAsync,
             )
         }
     val tasksDataSource =

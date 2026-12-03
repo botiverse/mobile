@@ -18,6 +18,8 @@ on:
       # this job on its own PR, not only after it lands (LiBai, #2327 review).
       - "compose/shared-data/src/commonMain/composeResources/values*/strings.xml"
       - "scripts/ci/check_source_constraints.py"
+      - "scripts/ci/check_message_sync_core_boundary.py"
+      - "compose/message-sync-core/build.gradle.kts"
       - "scripts/ci/check_jvm_method_size.py"
       # check_no_production_run_blocking (#3823) scans every non-test Kotlin source set.
       - "compose/**/src/**/*.kt"
@@ -149,3 +151,10 @@ jobs:
       # OpenAPI -> Kotlin DTO generator self-test (#raft-feature-flag:#37).
       - name: Self-test OpenAPI Kotlin DTO generator
         run: python3 scripts/openapi/test_gen_kotlin_dtos.py
+
+      # :message-sync-core pure-common boundary guard (RFC v9): zero platform/app/SQLite/UI deps.
+      - name: Self-test :message-sync-core boundary guard
+        run: python3 scripts/ci/check_message_sync_core_boundary.py --self-test
+
+      - name: Enforce :message-sync-core boundary guard
+        run: python3 scripts/ci/check_message_sync_core_boundary.py

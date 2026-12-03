@@ -362,6 +362,9 @@ internal fun SettingsNativeDetailScreen() {
         onSyncHomeSessionServers = {
             sharedStores.sharedHomeStore(environment.storeScope)?.dispatch(SharedHomeIntent.SyncSessionServers)
         },
+        onClearAccountLocalDataForSignOut = { targetSession ->
+            sharedStores.clearAccountLocalDataForSignOut(targetSession)
+        },
     )
     }
     }
@@ -487,6 +490,8 @@ internal fun SettingsNativeDetailPageContent(
     earlyAccessChannel: String = DEFAULT_MOBILE_EARLY_ACCESS_CHANNEL,
     /** Propagates updated server metadata (avatar/name) from stored auth session to Home switcher & titlebar. */
     onSyncHomeSessionServers: () -> Unit = {},
+    /** RFC v9 §6.3 Guardrail 2b: wipes the signing-out account's SQLite partitions & MMKV outbox before logout. */
+    onClearAccountLocalDataForSignOut: suspend (StoredAuthSession?) -> Boolean = { false },
     onLogout: () -> Unit
 ) {
     val diagnosticsSnapshot =
@@ -519,6 +524,15 @@ internal fun SettingsNativeDetailPageContent(
         when (effect) {
             SharedSettingsEffect.Logout -> {
                 val clearedSession = session
+                runCatchingPreservingCancellation { authDataSource.logout() }
+                if (clearedSession != null) {
+                    onSessionCleared(clearedSession)
+                }
+                onLogout()
+            }
+            SharedSettingsEffect.LogoutAndClearLocalData -> {
+                val clearedSession = session
+                runCatchingPreservingCancellation { onClearAccountLocalDataForSignOut(clearedSession) }
                 runCatchingPreservingCancellation { authDataSource.logout() }
                 if (clearedSession != null) {
                     onSessionCleared(clearedSession)

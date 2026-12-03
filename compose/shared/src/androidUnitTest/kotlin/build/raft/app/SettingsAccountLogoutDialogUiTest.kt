@@ -19,6 +19,7 @@ import build.raft.app.settings.RaftSettingsAccountPayload
 import build.raft.app.settings.SettingsLogoutAction
 import build.raft.app.settings.SettingsLogoutButtonTag
 import build.raft.app.settings.SettingsLogoutCancelTag
+import build.raft.app.settings.SettingsLogoutClearLocalDataTag
 import build.raft.app.settings.SettingsLogoutConfirmTag
 import build.raft.app.settings.SettingsLogoutDialogTag
 import kotlin.test.AfterTest
@@ -107,5 +108,36 @@ class SettingsAccountLogoutDialogUiTest {
             onNodeWithTag(SettingsLogoutConfirmTag).performClick()
             waitForIdle()
             assertEquals(1, signOuts, "a second confirm tap must not sign out again")
+        }
+
+    @Test
+    fun clearLocalDataCheckboxDefaultsUncheckedAndPassesSelectionOnConfirm() =
+        runRobolectricComposeUiTest {
+            val confirmedFlags = mutableListOf<Boolean>()
+            setContent {
+                RaftDesignSystemTheme {
+                    Column(Modifier.fillMaxSize()) {
+                        SettingsLogoutAction(
+                            payload = RaftSettingsAccountPayload(),
+                            onConfirmLogoutWithClearLocalData = { clearLocalData ->
+                                confirmedFlags += clearLocalData
+                            },
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+
+            onNodeWithTag(SettingsLogoutButtonTag).performClick()
+            waitForIdle()
+            onNodeWithTag(SettingsLogoutClearLocalDataTag).assertIsDisplayed()
+            onNodeWithText("Also clear local data").assertIsDisplayed()
+
+            // Toggle the checkbox on, then confirm sign-out -> clearLocalData = true.
+            onNodeWithTag(SettingsLogoutClearLocalDataTag).performClick()
+            waitForIdle()
+            onNodeWithTag(SettingsLogoutConfirmTag).performClick()
+            waitForIdle()
+            assertEquals(listOf(true), confirmedFlags)
         }
 }
