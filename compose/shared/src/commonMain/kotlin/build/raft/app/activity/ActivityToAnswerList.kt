@@ -739,7 +739,7 @@ private fun ToAnswerWhereIcon(conversationType: String) {
         "dm" -> RaftConversationKindIcon(RaftConversationKindGlyph.DirectMessage, size = 12.dp)
         "thread" -> RaftConversationKindIcon(RaftConversationKindGlyph.Thread, size = 12.dp)
         "task" -> RaftContentLucideIcon(RaftLucideIconName.ListTodo, size = 12.dp)
-        "private" -> RaftContentLucideIcon(RaftLucideIconName.Lock, size = 12.dp)
+        "private" -> RaftContentLucideIcon(RaftLucideIconName.Private, size = 12.dp)
         else -> RaftContentLucideIcon(RaftLucideIconName.Hash, size = 12.dp)
     }
 }

@@ -399,7 +399,7 @@ internal fun RaftForwardDestinationType.forwardFilterName(): String =
 private fun RaftForwardDestinationType.ForwardFilterIcon() {
     val ink = LocalRaftContentColor.current.takeIf { it.isSpecified } ?: RaftTheme.colors.foreground
     when (this) {
-        RaftForwardDestinationType.DirectMessage -> ForwardPickerGlyph(RaftLucideIconName.Lock, 16.dp)
+        RaftForwardDestinationType.DirectMessage -> ForwardPickerGlyph(RaftLucideIconName.Private, 16.dp)
         RaftForwardDestinationType.Channel ->
             RaftChannelKindIcon(
                 raftChannelKindGlyph(RaftForwardTargetVisualKind.PublicChannel.channelType()),

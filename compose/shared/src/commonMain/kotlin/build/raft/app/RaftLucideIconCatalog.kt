@@ -246,6 +246,7 @@ enum class RaftLucideIconName(val wireName: String) {
     Plug("plug"),
     Plus("plus"),
     Presentation("presentation"),
+    Private("private"),
     PublicPageChannel("public-page-channel"),
     Quote("quote"),
     RefreshCw("refresh-cw"),

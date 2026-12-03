@@ -9034,7 +9034,7 @@ internal fun HomeSidebarChannelRow(
 internal fun HomeSidebarChannelGlyph(symbol: String, size: Dp = raftSidebarItemIconSize(), modifier: Modifier = Modifier) {
     when (symbol) {
         "#" -> RaftGlyphIcon(RaftGlyph.Hash, modifier = modifier, size = size)
-        "lock" -> RaftGlyphIcon(RaftGlyph.Lock, modifier = modifier, size = size)
+        "lock" -> RaftGlyphIcon(RaftGlyph.Private, modifier = modifier, size = size)
         else ->
             RaftChannelKindGlyph.fromSymbol(symbol)?.let { glyph ->
                 RaftChannelKindIcon(glyph, size = size, color = raftArgbHex(LocalRaftContentColor.current), modifier = modifier)
@@ -9773,7 +9773,7 @@ private fun HomeSidebarAgentSideCount(
     contentDescription: String,
     modifier: Modifier = Modifier,
 ) {
-    val icon = if (side == AgentLoungeConversationSide.Private) RaftLucideIconName.Lock else AgentLoungeIcon
+    val icon = if (side == AgentLoungeConversationSide.Private) RaftLucideIconName.Private else AgentLoungeIcon
     val tag =
         if (side == AgentLoungeConversationSide.Private) {
             AgentLoungeTestTags.SidebarAgentUnreadPrivate

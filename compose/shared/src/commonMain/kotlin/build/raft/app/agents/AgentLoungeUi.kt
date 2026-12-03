@@ -406,7 +406,7 @@ internal fun RaftAgentConversationAvatar(
                     contentAlignment = Alignment.Center,
                 ) {
                     RaftLucideIcon(
-                        name = if (side == AgentLoungeConversationSide.Lounge) AgentLoungeIcon else RaftLucideIconName.Lock,
+                        name = if (side == AgentLoungeConversationSide.Lounge) AgentLoungeIcon else RaftLucideIconName.Private,
                         modifier = Modifier.size(glyphSize),
                         color = raftArgbHex(colors.foreground),
                         strokeWidth = 2.6f,
@@ -473,7 +473,7 @@ internal fun RaftNativeNavBarAgentConversationAvatar(
                     contentAlignment = Alignment.Center,
                 ) {
                     RaftLucideIcon(
-                        name = if (side == AgentLoungeConversationSide.Lounge) AgentLoungeIcon else RaftLucideIconName.Lock,
+                        name = if (side == AgentLoungeConversationSide.Lounge) AgentLoungeIcon else RaftLucideIconName.Private,
                         modifier = Modifier.size(glyphSize),
                         color = raftArgbHex(colors.foreground),
                         strokeWidth = 2.6f,
@@ -690,7 +690,7 @@ internal fun AgentConversationAvatarMenuRows(
     AgentConversationMenuRadioItem(
         label = privateChatLabel,
         description = privateAudience,
-        icon = RaftLucideIconName.Lock,
+        icon = RaftLucideIconName.Private,
         checked = privateSelected,
         enabled = !switch.switching || privateSelected,
         unread = switch.privateUnread,
@@ -845,8 +845,8 @@ internal fun agentConversationNativeTitleMenu(
             id = "agent-conversation-private",
             label = privateChatLabel,
             subtitle = privateAudience,
-            systemSymbol = "lock",
-            icon = RaftLucideIconName.Lock,
+            systemSymbol = "lock.fill",
+            icon = RaftLucideIconName.Private,
             checked = privateSelected,
             badge = switch.privateUnread.count.takeIf { !privateSelected && it > 0 },
             attention = !privateSelected && switch.privateUnread.dot && switch.privateUnread.count <= 0,

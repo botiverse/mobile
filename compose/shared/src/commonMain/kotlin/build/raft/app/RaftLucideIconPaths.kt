@@ -2259,6 +2259,13 @@ internal object RaftLucideIconPaths {
                         RaftLucidePathSpec("m7 21 5-5 5 5"),
                     ),
                 )
+            RaftLucideIconName.Private ->
+                RaftLucideIconSpec(
+                    "private",
+                    listOf(
+                        RaftLucidePathSpec("M6 9V7a6 6 0 0 1 12 0v2h-2V7a4 4 0 0 0-8 0v2ZM5 9h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3v-8a3 3 0 0 1 3-3ZM11 16.73V19a1 1 0 0 0 2 0v-2.27A2 2 0 1 0 11 16.73Z", fillPaint = "currentColor", strokePaint = null),
+                    ),
+                )
             RaftLucideIconName.PublicPageChannel ->
                 RaftLucideIconSpec(
                     "public-page-channel",
