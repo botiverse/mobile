@@ -475,6 +475,11 @@ class ActionCardGatesAndDialogsTest {
                 carrierIsDirectMessage = false,
                 carrierIsLounge = false,
                 carrierChannelName = "general",
+                canMigrateAgent = null,
+                migrateAgentName = null,
+                canFederateChannels = null,
+                preparedRequestAddressedToViewer = true,
+                preparedRequestAddresseeName = null,
             ),
         )
 
