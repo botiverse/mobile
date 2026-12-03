@@ -125,7 +125,7 @@ internal fun raftPullToRefreshPointerScrolling(
     }
 
 /**
- * The pull → refresh → settle state machine behind [RaftPullToRefreshBox]. Drags arrive through
+ * The pull → refresh → settle state machine behind [RaftPullToRefresh]. Drags arrive through
  * [nestedScrollConnection] (user input only: programmatic scrolls and flings never move it), the
  * refresh signal arrives from the caller's store through [onStoreRefreshingChanged]; nothing here
  * waits on a timer. Offsets are snapshot state read in the layer/draw phase.
