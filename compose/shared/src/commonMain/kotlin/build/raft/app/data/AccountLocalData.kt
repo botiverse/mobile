@@ -1,3 +1,5 @@
+@file:OptIn(build.raft.app.RaftCoreInternalApi::class)
+
 package build.raft.app.data
 
 import build.raft.app.ProcessAttachmentAuthScopes
@@ -59,9 +61,21 @@ internal class AccountLocalData(
     private val artifactsHomeSettledSeen: ArtifactsHomeSettledSeenRepository? = null,
     /** Persisted phone tab count per (account, server): dropped with the server. */
     private val mobilePhoneTabCount: build.raft.app.shell.MobilePhoneTabCountStore? = null,
+    /** Dedicated MMKV `slockPendingOutbox` store (preserved by Settings clear cache; wiped only on opt-in sign-out clear). */
+    private val pendingOutboxStore: RaftPendingOutboxStore? = null,
+    /** Tracks accounts needing post-re-login channel-list reconciliation before showing cached content (RFC v9 §6.3 Guardrail 3). */
+    private val reLoginReconciliationGate: AccountReLoginReconciliationGate? = null,
 ) {
-    /** Sign-out. Runs inside the auth terminal-revision gate: synchronous, no suspension. */
-    fun onSignOut() {
+    /**
+     * Sign-out. Runs inside the auth terminal-revision gate: synchronous, no suspension.
+     * Keeps the signed-out account's SQLite partition & MMKV `slockPendingOutbox` on disk unless
+     * [clearAccountLocalDataOnSignOut] was explicitly invoked via the opt-in sign-out checkbox.
+     */
+    fun onSignOut(
+        environmentId: String? = null,
+        accountId: String? = null,
+        clearLocalData: Boolean = false,
+    ) {
         ProcessAttachmentAuthScopes.retireAccount()
         homeSavedStateCache.clear()
         offlineResourceCache.fenceInFlightWrites()
@@ -76,6 +90,87 @@ internal class AccountLocalData(
         mobilePhoneTabCount?.clearMemory()
         // Agent Lounge v0: Lounges are known per server only; another account must not see this one's.
         RaftAgentLounges.clear()
+        if (!clearLocalData && !environmentId.isNullOrBlank() && !accountId.isNullOrBlank()) {
+            reLoginReconciliationGate?.markSignedOut(environmentId, accountId)
+        }
+    }
+
+    /**
+     * RFC v9 §6.3 Guardrail 1: bumps partition generations on sign-out WITHOUT deleting SQLite
+     * rows on disk, guaranteeing zero post-logout writes to the signed-out account's partition.
+     */
+    suspend fun fencePartitionsOnSignOut(
+        environmentId: String? = null,
+        accountId: String? = null,
+    ) {
+        messageEngine.fencePrincipalPartitionsOnSignOut(environmentId, accountId)
+    }
+
+    /**
+     * RFC v9 §6.3 Guardrail 2a (Settings › Storage › "Clear local cache"):
+     * Clears the active account's SQLite cache partitions (`messageEntity`, `messagePreviewEntity`,
+     * `messageSegmentEntity`, `syncCursorEntity`, `messageViewerOverlayEntity`) and in-memory
+     * message caches while **explicitly preserving** MMKV `slockPendingOutbox` and auth tokens.
+     */
+    suspend fun clearLocalCacheForAccount(
+        environmentId: String,
+        accountId: String,
+        serverIds: Collection<String> = emptyList(),
+    ): Boolean {
+        val cleanEnv = environmentId.trim()
+        val cleanAccount = accountId.trim()
+        if (cleanEnv.isEmpty() || cleanAccount.isEmpty()) return false
+        val clearedPartitions =
+            messageEngine.clearPrincipalPartitions(
+                environmentId = cleanEnv,
+                principalId = cleanAccount,
+                extraServerIds = serverIds,
+            )
+        homeSavedStateCache.clear()
+        threadPayloadStore.clearAll()
+        replyWindowCache?.clearMemory()
+        serverIds.forEach { serverId ->
+            val cleanServer = serverId.trim()
+            if (cleanServer.isNotEmpty()) {
+                offlineResourceCache.wipeServer(cleanServer, cleanAccount)
+                homeRowHints.dropServer(cleanServer, cleanAccount)
+                activityFirstPages.dropServer(cleanServer, cleanAccount)
+                replyWindowCache?.dropServer(cleanServer, cleanAccount)
+            }
+        }
+        clearViewerMemoryCaches()
+        logger("account_local_cache_cleared account=$cleanAccount partitions=$clearedPartitions outboxPreserved=true")
+        return true
+    }
+
+    /**
+     * RFC v9 §6.3 Guardrail 2b (Sign-out confirmation dialog with checked "Also clear local data"):
+     * Clears the signing-out account's SQLite cache partitions, per-server caches, AND its MMKV
+     * `slockPendingOutbox` partition cleanly without touching other accounts.
+     */
+    suspend fun clearAccountLocalDataOnSignOut(
+        environmentId: String,
+        accountId: String,
+        serverIds: Collection<String> = emptyList(),
+    ): Boolean {
+        val cleanEnv = environmentId.trim()
+        val cleanAccount = accountId.trim()
+        if (cleanEnv.isEmpty() || cleanAccount.isEmpty()) return false
+        val cacheCleared = clearLocalCacheForAccount(cleanEnv, cleanAccount, serverIds)
+        val outboxCleared = pendingOutboxStore?.clearPartition(cleanEnv, cleanAccount) ?: 0
+        serverIds.forEach { serverId ->
+            val cleanServer = serverId.trim()
+            if (cleanServer.isNotEmpty()) {
+                notificationPreferences.dropServer(cleanServer, cleanAccount)
+                besideMemory?.dropServer(cleanServer, cleanAccount)
+                artifactsHomeFilters?.dropServer(cleanServer, cleanAccount)
+                artifactsHomeSettledSeen?.dropServer(cleanServer, cleanAccount)
+                mobilePhoneTabCount?.dropServer(cleanServer, cleanAccount)
+            }
+        }
+        reLoginReconciliationGate?.clearForAccount(cleanEnv, cleanAccount)
+        logger("account_signout_local_data_cleared account=$cleanAccount cacheCleared=$cacheCleared outboxCleared=$outboxCleared")
+        return cacheCleared
     }
 
     /**

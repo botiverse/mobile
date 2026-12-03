@@ -1,3 +1,5 @@
+@file:OptIn(build.raft.app.RaftCoreInternalApi::class)
+
 package build.raft.app.thread
 
 import build.raft.app.RaftThreadSurfaceKind
@@ -296,9 +298,11 @@ internal class ThreadSecondaryHydration(
         staleToken: MviStaleToken
     ) {
         val currentPayload = storeState.value.payload
+        val needsOriginHydration =
+            currentPayload.originStatus == "loading" || currentPayload.originNeedsSilentHydration
         if (
             currentPayload.surfaceKind != RaftThreadSurfaceKind.ReplyThread ||
-            currentPayload.originStatus != "loading" ||
+            !needsOriginHydration ||
             currentPayload.parentChannelId.isNullOrBlank() ||
             (currentPayload.parentMessageId.isNullOrBlank() && currentPayload.originParentMessageId.isNullOrBlank())
         ) {
@@ -373,28 +377,49 @@ internal class ThreadSecondaryHydration(
                                 payload
                             } else {
                                 when (resolution) {
-                                    is SharedThreadOriginResolution.Loaded ->
+                                    is SharedThreadOriginResolution.Loaded -> {
+                                        if (originMessageAtStart != null && originMessageAtStart.activityPreviewSeed) {
+                                            build.raft.app.network.sync.MessageSyncEngineMetrics.recordPreviewRefetchResult(
+                                                previousCanonicalBody = originMessageAtStart.body,
+                                                refetchedCanonicalBody = resolution.message.body,
+                                                scopeKind = "channel",
+                                                scopeId = parentChannelId,
+                                                messageId = parentMessageId,
+                                            )
+                                        }
                                         payload.copy(
                                             originMessage = resolution.message,
                                             originParentMessageId = parentMessageId,
                                             originStatus = "loaded",
-                                            originErrorCode = null
+                                            originErrorCode = null,
+                                            originNeedsSilentHydration = false,
                                         )
+                                    }
                                     SharedThreadOriginResolution.Missing ->
-                                        payload.copy(
-                                            originMessage = null,
-                                            originParentMessageId = parentMessageId,
-                                            originStatus = "missing",
-                                            originErrorCode = null
-                                        )
+                                        if (originMessageAtStart != null) {
+                                            payload.copy(originNeedsSilentHydration = false)
+                                        } else {
+                                            payload.copy(
+                                                originMessage = null,
+                                                originParentMessageId = parentMessageId,
+                                                originStatus = "missing",
+                                                originErrorCode = null,
+                                                originNeedsSilentHydration = false,
+                                            )
+                                        }
                                     is SharedThreadOriginResolution.Error ->
-                                        payload.copy(
-                                            originMessage = null,
-                                            originParentMessageId = parentMessageId,
-                                            originStatus = "error",
-                                            originErrorCode = resolution.code,
-                                            originHiddenTarget = resolution.hiddenTarget
-                                        )
+                                        if (originMessageAtStart != null) {
+                                            payload.copy(originNeedsSilentHydration = false)
+                                        } else {
+                                            payload.copy(
+                                                originMessage = null,
+                                                originParentMessageId = parentMessageId,
+                                                originStatus = "error",
+                                                originErrorCode = resolution.code,
+                                                originHiddenTarget = resolution.hiddenTarget,
+                                                originNeedsSilentHydration = false,
+                                            )
+                                        }
                                 }
                             }
                         val nextState = currentState.copy(payload = nextPayload).withSynchronizedTimelineSlice()

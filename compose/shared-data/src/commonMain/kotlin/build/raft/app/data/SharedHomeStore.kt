@@ -241,6 +241,13 @@ private data class HomeNotificationAuthority(
      * reply threads are evicted from durable storage before any UI can render them.
      */
     private val onAuthoritativeHomeSnapshot: (suspend (accountId: String, snapshot: HomeSnapshot) -> Unit)? = null,
+    /**
+     * Unified Message Sync Engine Phase 1b (RFC v9 §6.3 Guardrail 3):
+     * When true for `(accountId, serverId)` (same-account re-login before authoritative channel
+     * list reconciliation completes), suppresses restoring persisted cached Home content so revoked
+     * channels are evicted BEFORE anything cached can be displayed.
+     */
+    private val shouldSuppressCachedPersistRestore: ((accountId: String, serverId: String) -> Boolean)? = null,
 ) : SharedConversationIdentityProvider {
     private val _state = raftStoreState(SharedHomeState(), "SharedHomeStore")
     val state: StateFlow<SharedHomeState> = _state.asStateFlow()
@@ -6052,8 +6059,22 @@ private data class HomeNotificationAuthority(
             if (intent == null || persistSlices.isEmpty()) {
                 nextState
             } else {
-                persistSlices.fold(nextState) { state, slice ->
-                    slice.reduce(previous = previousState, intent = intent, reduced = state)
+                val suppressRestore =
+                    shouldSuppressCachedPersistRestore?.let { predicate ->
+                        val session = nextState.content.homeSessionOrNull() ?: previousState.content.homeSessionOrNull()
+                        val accountId = session?.user?.id?.trim()?.takeIf { it.isNotEmpty() }
+                        val serverId =
+                            (nextState.content.homeServerIdOrNull()
+                                ?: previousState.content.homeServerIdOrNull()
+                                ?: session?.currentServerId?.let(::ServerId))?.value?.trim()?.takeIf { it.isNotEmpty() }
+                        accountId != null && serverId != null && predicate(accountId, serverId)
+                    } == true
+                if (suppressRestore && nextState.content !is SharedHomeContentState.Content) {
+                    nextState
+                } else {
+                    persistSlices.fold(nextState) { state, slice ->
+                        slice.reduce(previous = previousState, intent = intent, reduced = state)
+                    }
                 }
             }
         val finalState =

@@ -208,6 +208,44 @@ import kotlinx.coroutines.CancellationException
     ): List<CanonicalMessageV2FactLocation> = emptyList()
 
     /**
+     * Unified Message Sync Engine Phase 1b: read a single stored canonical fact inside [scope] by ID
+     * (used after [locateMessage] to hydrate a reply thread's parent message across scopes).
+     */
+    suspend fun readFactById(
+        scope: SyncScopeKey,
+        factId: String,
+    ): CanonicalMessageV2SingleFact? = null
+
+    /**
+     * Unified Message Sync Engine Phase 1b: read isolated preview stubs for [scope].
+     * Strictly gated on `mobile_unified_message_store_v0`: performs ZERO SQLite reads when disabled.
+     */
+    suspend fun readPreviews(
+        scope: SyncScopeKey,
+        unifiedMessageStoreEnabled: Boolean,
+    ): List<MessagePreviewRecord> = emptyList()
+
+    /**
+     * Unified Message Sync Engine Phase 1b: look up isolated preview stubs for [messageId] across
+     * [partition] (fallback when [locateMessage] misses). Strictly gated on
+     * `mobile_unified_message_store_v0`: performs ZERO SQLite reads when disabled.
+     */
+    suspend fun readPreviewById(
+        partition: DurablePartitionKey,
+        messageId: String,
+        unifiedMessageStoreEnabled: Boolean,
+    ): List<ScopedMessagePreviewCandidate> = emptyList()
+
+    /**
+     * Unified Message Sync Engine Phase 1b: read the nullable soft `knownReplyCount` hint for
+     * [scope]. Strictly gated on `mobile_unified_message_store_v0`: returns null when disabled.
+     */
+    suspend fun readKnownReplyCount(
+        scope: SyncScopeKey,
+        unifiedMessageStoreEnabled: Boolean,
+    ): Int? = null
+
+    /**
      * Phase 2d: best-effort user-access touch for [scope] (and its parent when [scope] is a reply thread).
      * Intended for callers that pass `touchUserAccess = false` on Main-thread first-frame reads and dispatch
      * the access write asynchronously off-Main after provenance/surface checks pass.
@@ -271,6 +309,7 @@ const val CANONICAL_MESSAGE_V2_TASK_SCOPE_KIND: String = "task"
     private val store: CanonicalMessageV2Store,
     private val logger: (String) -> Unit = {},
     override val replyWindowCache: RaftThreadReplyWindowCache? = null,
+    private val previewKnownReplyCountFallback: ((SyncScopeKey) -> Int?)? = null,
 ) : ThreadDurableLastKnownReader {
     override val supportsTimelineReads: Boolean = true
 
@@ -369,6 +408,44 @@ const val CANONICAL_MESSAGE_V2_TASK_SCOPE_KIND: String = "task"
         require(partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
         if (messageId.isBlank() || messageId != messageId.trim()) return emptyList()
         return store.locateFact(partition, messageId)
+    }
+
+    override suspend fun readFactById(
+        scope: SyncScopeKey,
+        factId: String,
+    ): CanonicalMessageV2SingleFact? {
+        require(scope.partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+        if (factId.isBlank() || factId != factId.trim()) return null
+        return store.readFactById(scope, factId)
+    }
+
+    override suspend fun readPreviews(
+        scope: SyncScopeKey,
+        unifiedMessageStoreEnabled: Boolean,
+    ): List<MessagePreviewRecord> {
+        require(scope.partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+        if (!unifiedMessageStoreEnabled) return emptyList()
+        return store.readPreviews(scope)
+    }
+
+    override suspend fun readPreviewById(
+        partition: DurablePartitionKey,
+        messageId: String,
+        unifiedMessageStoreEnabled: Boolean,
+    ): List<ScopedMessagePreviewCandidate> {
+        require(partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+        if (!unifiedMessageStoreEnabled) return emptyList()
+        if (messageId.isBlank() || messageId != messageId.trim()) return emptyList()
+        return store.readPreviewById(partition, messageId)
+    }
+
+    override suspend fun readKnownReplyCount(
+        scope: SyncScopeKey,
+        unifiedMessageStoreEnabled: Boolean,
+    ): Int? {
+        require(scope.partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+        if (!unifiedMessageStoreEnabled) return null
+        return store.readKnownReplyCount(scope) ?: previewKnownReplyCountFallback?.invoke(scope)
     }
 
     override suspend fun touchUserAccess(scope: SyncScopeKey) {

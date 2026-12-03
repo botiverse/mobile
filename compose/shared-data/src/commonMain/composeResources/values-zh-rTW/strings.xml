@@ -8081,4 +8081,11 @@
     <string name="thread_failed_turn_action_copy_details">複製詳情</string>
     <string name="thread_failed_turn_reset_confirm_title">重設工作階段？</string>
     <string name="thread_failed_turn_reset_confirm_body">為 {agent} 開啟新工作階段？目前對話內容將會清除。</string>
+    <string name="settings_storage_clear_local_cache">清除本機快取</string>
+    <string name="settings_storage_feedback_local_cache_cleared">本機快取已清除，未傳送的待發訊息已保留。</string>
+    <string name="settings_account_logout_clear_local_data">同時清除本機資料</string>
+    <string name="preserved_outbox_relogin_title">未傳送的訊息</string>
+    <string name="preserved_outbox_relogin_message">登出前還有 %1$s 則未傳送的訊息儲存在本機。要現在傳送還是捨棄？</string>
+    <string name="preserved_outbox_relogin_send">傳送</string>
+    <string name="preserved_outbox_relogin_discard">捨棄</string>
 </resources>

@@ -1,0 +1,396 @@
+{
+  "schemaVersion": 1,
+  "description": "Language-agnostic test vectors for :message-sync-core (Unified Message Sync Engine RFC v9 Phase 1b)",
+  "loadingArbiterCases": [
+    {
+      "id": "one-reply-thread-flag-on-zero-loaders",
+      "description": "1-reply thread opened from Activity/Channel with flag ON and local parent + reply covering knownReplyCount -> 0 visible loaders",
+      "input": {
+        "unifiedMessageStoreEnabled": true,
+        "durableLastKnown": true,
+        "durableReachedOldest": false,
+        "mainLoadFailed": false,
+        "localReplyCount": 1,
+        "knownReplyCount": 1,
+        "hasTruncatedLocalReply": false,
+        "originReady": true,
+        "originLoading": false,
+        "replySkeletonLoading": false,
+        "olderLoading": true,
+        "newerLoading": false
+      },
+      "expected": {
+        "silentFirstFrameCalibration": true,
+        "activeSlot": null,
+        "visibleLoadingPlaceholderCount": 0,
+        "showOriginLoadingPlaceholder": false,
+        "showReplyLoadingSkeleton": false,
+        "showOlderLoadingIndicator": false,
+        "showNewerLoadingIndicator": false
+      }
+    },
+    {
+      "id": "one-reply-thread-flag-off-legacy-multiple-loaders",
+      "description": "Same 1-reply thread with flag OFF (legacy baseline) -> origin + older loaders both appear (2 loaders)",
+      "input": {
+        "unifiedMessageStoreEnabled": false,
+        "durableLastKnown": true,
+        "durableReachedOldest": false,
+        "mainLoadFailed": false,
+        "localReplyCount": 1,
+        "knownReplyCount": 1,
+        "hasTruncatedLocalReply": false,
+        "originReady": false,
+        "originLoading": true,
+        "replySkeletonLoading": false,
+        "olderLoading": true,
+        "newerLoading": false
+      },
+      "expected": {
+        "silentFirstFrameCalibration": false,
+        "activeSlot": "older",
+        "visibleLoadingPlaceholderCount": 2,
+        "showOriginLoadingPlaceholder": true,
+        "showReplyLoadingSkeleton": false,
+        "showOlderLoadingIndicator": true,
+        "showNewerLoadingIndicator": false
+      }
+    },
+    {
+      "id": "true-cold-miss-flag-on-at-most-one-loader",
+      "description": "True cold miss (no local parent or replies) with flag ON -> ReplySkeleton wins and suppresses Origin/Older/Newer (exact count 1)",
+      "input": {
+        "unifiedMessageStoreEnabled": true,
+        "durableLastKnown": false,
+        "durableReachedOldest": false,
+        "mainLoadFailed": false,
+        "localReplyCount": 0,
+        "knownReplyCount": null,
+        "hasTruncatedLocalReply": false,
+        "originReady": false,
+        "originLoading": true,
+        "replySkeletonLoading": true,
+        "olderLoading": true,
+        "newerLoading": true
+      },
+      "expected": {
+        "silentFirstFrameCalibration": false,
+        "activeSlot": "reply_skeleton",
+        "visibleLoadingPlaceholderCount": 1,
+        "showOriginLoadingPlaceholder": false,
+        "showReplyLoadingSkeleton": true,
+        "showOlderLoadingIndicator": false,
+        "showNewerLoadingIndicator": false
+      }
+    },
+    {
+      "id": "true-cold-miss-flag-off-legacy-two-loaders",
+      "description": "Same cold miss with flag OFF -> both Origin and ReplySkeleton render simultaneously (2 loaders)",
+      "input": {
+        "unifiedMessageStoreEnabled": false,
+        "durableLastKnown": false,
+        "durableReachedOldest": false,
+        "mainLoadFailed": false,
+        "localReplyCount": 0,
+        "knownReplyCount": null,
+        "hasTruncatedLocalReply": false,
+        "originReady": false,
+        "originLoading": true,
+        "replySkeletonLoading": true,
+        "olderLoading": false,
+        "newerLoading": false
+      },
+      "expected": {
+        "silentFirstFrameCalibration": false,
+        "activeSlot": "reply_skeleton",
+        "visibleLoadingPlaceholderCount": 2,
+        "showOriginLoadingPlaceholder": true,
+        "showReplyLoadingSkeleton": true,
+        "showOlderLoadingIndicator": false,
+        "showNewerLoadingIndicator": false
+      }
+    },
+    {
+      "id": "partial-local-replies-below-known-count-shows-single-older-loader",
+      "description": "Only 1 local reply cached out of knownReplyCount=5 -> silent calibration is false, single Older loader shown",
+      "input": {
+        "unifiedMessageStoreEnabled": true,
+        "durableLastKnown": true,
+        "durableReachedOldest": false,
+        "mainLoadFailed": false,
+        "localReplyCount": 1,
+        "knownReplyCount": 5,
+        "hasTruncatedLocalReply": false,
+        "originReady": true,
+        "originLoading": false,
+        "replySkeletonLoading": false,
+        "olderLoading": true,
+        "newerLoading": true
+      },
+      "expected": {
+        "silentFirstFrameCalibration": false,
+        "activeSlot": "older",
+        "visibleLoadingPlaceholderCount": 1,
+        "showOriginLoadingPlaceholder": false,
+        "showReplyLoadingSkeleton": false,
+        "showOlderLoadingIndicator": true,
+        "showNewerLoadingIndicator": false
+      }
+    },
+    {
+      "id": "staggered-newer-then-older-preserves-newer-without-flicker",
+      "description": "Staggered load: newer already active when older starts -> preserves newer slot (<= 1 loader)",
+      "input": {
+        "unifiedMessageStoreEnabled": true,
+        "durableLastKnown": false,
+        "durableReachedOldest": false,
+        "mainLoadFailed": false,
+        "localReplyCount": 3,
+        "knownReplyCount": 10,
+        "hasTruncatedLocalReply": false,
+        "originReady": true,
+        "originLoading": false,
+        "replySkeletonLoading": false,
+        "olderLoading": true,
+        "newerLoading": true,
+        "previousActiveSlot": "newer"
+      },
+      "expected": {
+        "silentFirstFrameCalibration": false,
+        "activeSlot": "newer",
+        "visibleLoadingPlaceholderCount": 1,
+        "showOriginLoadingPlaceholder": false,
+        "showReplyLoadingSkeleton": false,
+        "showOlderLoadingIndicator": false,
+        "showNewerLoadingIndicator": true
+      }
+    }
+  ],
+  "versionFirstMergeCases": [
+    {
+      "id": "tombstone-wins-forever-against-newer-body-revision",
+      "stored": {
+        "deletedAt": "2026-12-03T10:00:00Z",
+        "bodyRevision": "2",
+        "content": "",
+        "completeness": "CanonicalFull"
+      },
+      "incoming": {
+        "bodyRevision": "99",
+        "content": "Zombie body",
+        "completeness": "CanonicalFull"
+      },
+      "expectedDecision": "KeepStored"
+    },
+    {
+      "id": "case-a-bigint-body-revision-10-beats-9",
+      "stored": {
+        "bodyRevision": "9",
+        "content": "Old body",
+        "completeness": "CanonicalFull"
+      },
+      "incoming": {
+        "bodyRevision": "10",
+        "content": "Edited body",
+        "completeness": "PreviewStub"
+      },
+      "expectedDecision": "ReplaceDisplayedBodyWithPreviewAndHydrate"
+    },
+    {
+      "id": "case-b1-non-body-updated-at-bump-keeps-canonical-body-marks-hydration",
+      "stored": {
+        "bodyRevision": "1",
+        "updatedAt": "2026-12-03T10:00:00Z",
+        "content": "Line 1\nLine 2 action card",
+        "completeness": "CanonicalFull"
+      },
+      "incoming": {
+        "updatedAt": "2026-12-03T10:05:00Z",
+        "content": "Line 1 Line 2 action card",
+        "completeness": "PreviewStub",
+        "truncated": false
+      },
+      "expectedDecision": "KeepStoredBodyMarkNeedsFullHydration"
+    },
+    {
+      "id": "case-b1-body-edit-with-text-diff-replaces-displayed-body-and-hydrates",
+      "stored": {
+        "bodyRevision": "1",
+        "updatedAt": "2026-12-03T10:00:00Z",
+        "content": "Original sentence",
+        "completeness": "CanonicalFull"
+      },
+      "incoming": {
+        "updatedAt": "2026-12-03T10:05:00Z",
+        "content": "Updated sentence",
+        "completeness": "PreviewStub",
+        "truncated": false
+      },
+      "expectedDecision": "ReplaceDisplayedBodyWithPreviewAndHydrate"
+    },
+    {
+      "id": "case-b1-truncated-preview-matching-prefix-keeps-canonical-body",
+      "stored": {
+        "bodyRevision": "1",
+        "updatedAt": "2026-12-03T10:00:00Z",
+        "content": "Hello world this is a long canonical message body",
+        "completeness": "CanonicalFull"
+      },
+      "incoming": {
+        "updatedAt": "2026-12-03T10:05:00Z",
+        "content": "Hello world this is\u2026",
+        "completeness": "PreviewStub",
+        "truncated": true
+      },
+      "expectedDecision": "KeepStoredBodyMarkNeedsFullHydration"
+    },
+    {
+      "id": "case-b2-canonical-with-revision-promotes-and-deletes-preview",
+      "stored": {
+        "updatedAt": "2026-12-03T10:00:00Z",
+        "content": "Short preview",
+        "completeness": "PreviewStub"
+      },
+      "incoming": {
+        "bodyRevision": "1",
+        "updatedAt": "2026-12-03T10:00:00Z",
+        "content": "Short preview",
+        "completeness": "CanonicalFull"
+      },
+      "expectedDecision": "AcceptIncoming",
+      "expectedDeletePreview": true,
+      "expectedNeedsFullHydration": false
+    }
+  ],
+  "inboxRevisionIsolationCases": [
+    {
+      "id": "latest-activity-revision-never-bound-to-parent-message",
+      "description": "parentMessageBodyRevision binds ONLY to parentMessageId; latestActivityBodyRevision binds ONLY to latestActivityMessageId",
+      "input": {
+        "isThreadRow": true,
+        "isChannelOrDmRow": false,
+        "threadChannelId": "thread-1",
+        "parentChannelId": "chan-1",
+        "parentScopeKind": "channel",
+        "parentMessageId": "msg-parent",
+        "parentMessagePreview": "Parent question",
+        "parentMessageBodyRevision": "2",
+        "latestActivityMessageId": "msg-reply-1",
+        "latestActivityPreview": "Latest reply text",
+        "latestActivityBodyRevision": "7",
+        "latestReplies": [
+          {
+            "messageId": "msg-reply-1",
+            "content": "Latest reply text",
+            "bodyRevision": "7",
+            "truncated": false
+          }
+        ]
+      },
+      "expectedPreviews": [
+        {
+          "scopeKind": "channel",
+          "scopeId": "chan-1",
+          "id": "msg-parent",
+          "bodyRevision": "2",
+          "content": "Parent question"
+        },
+        {
+          "scopeKind": "thread",
+          "scopeId": "thread-1",
+          "id": "msg-reply-1",
+          "bodyRevision": "7",
+          "content": "Latest reply text"
+        }
+      ]
+    },
+    {
+      "id": "attachment-only-reply-parent-text-fallback-ignored-for-latest-activity",
+      "description": "When latestActivityPreview mirrors parentMessagePreview (attachment-only reply fallback), do NOT ingest parent text under latestActivityMessageId",
+      "input": {
+        "isThreadRow": true,
+        "isChannelOrDmRow": false,
+        "threadChannelId": "thread-2",
+        "parentChannelId": "chan-1",
+        "parentScopeKind": "channel",
+        "parentMessageId": "msg-parent-2",
+        "parentMessagePreview": "Parent text only",
+        "parentMessageBodyRevision": "1",
+        "latestActivityMessageId": "msg-reply-img",
+        "latestActivityPreview": "Parent text only",
+        "latestActivityBodyRevision": "3",
+        "latestReplies": []
+      },
+      "expectedPreviews": [
+        {
+          "scopeKind": "channel",
+          "scopeId": "chan-1",
+          "id": "msg-parent-2",
+          "bodyRevision": "1",
+          "content": "Parent text only"
+        }
+      ]
+    }
+  ],
+  "threadIdEvolutionCases": [
+    {
+      "id": "canonical-fallback-to-materialized-local-thread-id-non-body-update",
+      "storedThreadId": "canonical-thread-100",
+      "incomingThreadId": "local-thread-200",
+      "expectedEffectiveThreadId": "local-thread-200",
+      "expectedStalePreviewThreadIdToDelete": "canonical-thread-100",
+      "expectedNeedsFullHydration": false
+    },
+    {
+      "id": "same-thread-id-no-cleanup",
+      "storedThreadId": "local-thread-200",
+      "incomingThreadId": "local-thread-200",
+      "expectedEffectiveThreadId": "local-thread-200",
+      "expectedStalePreviewThreadIdToDelete": null,
+      "expectedNeedsFullHydration": false
+    }
+  ],
+  "scopeEvictionCases": [
+    {
+      "id": "server-b-revoked-channel-cascades-child-threads-without-touching-server-a",
+      "reconcileServerId": "server-b",
+      "storedScopes": [
+        { "serverId": "server-a", "scopeKind": "channel", "scopeId": "chan-shared-a" },
+        { "serverId": "server-a", "scopeKind": "thread", "scopeId": "thread-shared-a", "parentScopeId": "chan-shared-a" },
+        { "serverId": "server-b", "scopeKind": "channel", "scopeId": "chan-keep-b" },
+        { "serverId": "server-b", "scopeKind": "channel", "scopeId": "chan-revoked-b" },
+        { "serverId": "server-b", "scopeKind": "thread", "scopeId": "thread-revoked-b", "parentScopeId": "chan-revoked-b" }
+      ],
+      "authoritativeVisibleScopeIds": ["chan-keep-b"],
+      "expectedEvictedScopeIds": ["chan-revoked-b", "thread-revoked-b"]
+    }
+  ],
+  "historyWindowCases": [
+    {
+      "id": "free-plan-history-limited-never-sets-reaches-oldest",
+      "direction": "latest",
+      "coveredAfterSeq": 0,
+      "coveredThroughSeq": 50,
+      "completeThroughLatest": true,
+      "historyLimited": true,
+      "serverHistoryCutoffIso": "2026-11-03T00:00:00Z",
+      "messageCreatedAtIso": "2026-10-15T12:00:00Z",
+      "expectedReachesOldest": false,
+      "expectedHeadAtVerify": true,
+      "expectedBehindServerCutoff": true
+    },
+    {
+      "id": "pro-plan-unlimited-history-proves-reaches-oldest",
+      "direction": "latest",
+      "coveredAfterSeq": 0,
+      "coveredThroughSeq": 50,
+      "completeThroughLatest": true,
+      "historyLimited": false,
+      "serverHistoryCutoffIso": null,
+      "messageCreatedAtIso": "2026-10-15T12:00:00Z",
+      "expectedReachesOldest": true,
+      "expectedHeadAtVerify": true,
+      "expectedBehindServerCutoff": false
+    }
+  ]
+}

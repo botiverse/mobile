@@ -1,3 +1,5 @@
+@file:OptIn(build.raft.app.RaftCoreInternalApi::class)
+
 package build.raft.app.thread
 
 import build.raft.app.data.MOBILE_THREAD_OPEN_TRACE_NAME
@@ -167,6 +169,10 @@ internal class ThreadOpenFrameInputs {
     var durableLastKnown: Boolean = false
     var backgroundRefreshing: Boolean = false
     var mainLoadFailed: Boolean = false
+    /** Unified Message Sync Engine Phase 1b: count of simultaneously visible loading placeholders on this frame. */
+    var visibleLoadingPlaceholderCount: Int = 0
+    /** Unified Message Sync Engine Phase 1b: true once the reply thread's origin parent message is rendered. */
+    var hasOriginContent: Boolean = false
 }
 
 /** One process-wide monotonic clock for every session, so reopen gaps compare. */
@@ -267,6 +273,16 @@ internal class ThreadOpenTraceSession(
     var shiftsAfterPositioned = 0
         private set
 
+    // Unified Message Sync Engine Phase 1b metrics (RFC v8 §5):
+    // TTFC (`first_content_ms`) and visible loading placeholder counts.
+    var firstContentMs: Long? = null
+        private set
+    var firstFrameLoadingPlaceholderCount: Int = 0
+        private set
+    var maxVisibleLoadingPlaceholderCount: Int = 0
+        private set
+    private var observedFirstFrame = false
+
     // The first [ThreadOpenMaxShiftRecords] shifts.
     private val shiftT = IntArray(ThreadOpenMaxShiftRecords)
     private val shiftDelta = FloatArray(ThreadOpenMaxShiftRecords)
@@ -334,6 +350,17 @@ internal class ThreadOpenTraceSession(
 
     /** Cache first frame and network answer, from the payload the list renders. */
     private fun observeContent(inputs: ThreadOpenFrameInputs, t: Long) {
+        val placeholders = inputs.visibleLoadingPlaceholderCount.coerceAtLeast(0)
+        if (!observedFirstFrame) {
+            observedFirstFrame = true
+            firstFrameLoadingPlaceholderCount = placeholders
+        }
+        if (placeholders > maxVisibleLoadingPlaceholderCount) {
+            maxVisibleLoadingPlaceholderCount = placeholders
+        }
+        if (firstContentMs == null && (inputs.messageRows > 0 || inputs.hasOriginContent)) {
+            firstContentMs = t
+        }
         val loading = inputs.status == "loading"
         if (cache.isEmpty() && inputs.messageRows > 0) {
             cache =
@@ -564,6 +591,12 @@ internal class ThreadOpenTraceSession(
             put("shifts_after_positioned", shiftsAfterPositioned)
             put("shifts_recorded", recordedShifts)
             timeToStableMs?.let { put("time_to_stable_ms", it) }
+            firstContentMs?.let { put("first_content_ms", it) }
+            put("visible_loading_placeholder_count", maxVisibleLoadingPlaceholderCount)
+            put("first_frame_loading_placeholder_count", firstFrameLoadingPlaceholderCount)
+            put("preview_refetch_body_diff_changed", build.raft.app.network.sync.MessageSyncEngineMetrics.previewRefetchBodyDiffChangedCount)
+            put("preview_refetch_body_diff_unchanged", build.raft.app.network.sync.MessageSyncEngineMetrics.previewRefetchBodyDiffUnchangedCount)
+            put("db_auto_reset_count", build.raft.app.network.sync.MessageSyncEngineMetrics.dbAutoResetCount)
             reopenSameViewWithinMs?.let { put("reopen_same_view_within_ms", it) }
             put("sample_rate", sampleRate)
             put("record_condition", recordCondition)

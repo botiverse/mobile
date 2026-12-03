@@ -8,6 +8,7 @@ import build.raft.app.shared.data.local.MessageEntity
 import build.raft.app.shared.data.local.MessagePreviewEntity
 import build.raft.app.shared.data.local.SelectCanonicalFactInScope
 import build.raft.app.shared.data.local.SyncCursorEntity
+import build.raft.messagesync.core.MessageVersionMergeDecision
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.NonCancellable
@@ -123,6 +124,16 @@ data class CanonicalMessageV2FactLocation(
     val scopeKind: String,
     val scopeId: SyncScopeId,
     val seq: Long,
+)
+
+/**
+ * Unified Message Sync Engine Phase 1b: a single decoded canonical fact looked up directly by ID
+ * via [CanonicalMessageV2Store.readFactById] (used for cross-scope reply parent resolution).
+ */
+@RaftCoreInternalApi data class CanonicalMessageV2SingleFact(
+    val scope: SyncScopeKey,
+    val envelope: CanonicalMessageEnvelopeV2,
+    val unknownFields: Set<MessageAggregateField> = emptySet(),
 )
 
 interface CanonicalMessageV2Store {
@@ -302,6 +313,15 @@ interface CanonicalMessageV2Store {
     ): List<CanonicalMessageV2FactLocation> = emptyList()
 
     /**
+     * Unified Message Sync Engine Phase 1b: read a single stored canonical fact by primary key
+     * inside [scope] without scanning the full scope. Returns null when absent or undecodable.
+     */
+    suspend fun readFactById(
+        scope: SyncScopeKey,
+        factId: String,
+    ): CanonicalMessageV2SingleFact? = null
+
+    /**
      * Phase 2d (design §5): move [scope]'s `lastUserAccessAtMs` (and `updatedAtMs`) when read.
      * Best-effort: a scope without a header row is a no-op.
      */
@@ -339,6 +359,18 @@ interface CanonicalMessageV2Store {
         partition: DurablePartitionKey,
         authoritativeVisibleScopeIds: Set<SyncScopeId>,
     ): Set<SyncScopeKey> = emptySet()
+
+    /**
+     * Joint Channel §7.1: when a reply thread resolves to its materialized `localThreadChannelId`
+     * ([newThreadScopeId]) on this server, delete any stale preview rows stored under an older
+     * canonical fallback `threadId` ([oldThreadScopeId]) in a single SQLite transaction so no
+     * orphan previews remain.
+     */
+    suspend fun clearStaleThreadPreviewsOnMaterializedId(
+        partition: DurablePartitionKey,
+        oldThreadScopeId: SyncScopeId,
+        newThreadScopeId: SyncScopeId,
+    ): Int = 0
 }
 
 /** Outcome of writing preview stubs into isolated `messagePreviewEntity`. */
@@ -410,6 +442,12 @@ class CanonicalMessageV2GenerationEngine(
     private val partitionGenerationByKey = mutableMapOf<DurablePartitionKey, Long>()
     private val stateLock = SynchronizedObject()
     private val cursorByScope = mutableMapOf<SyncScopeKey, PersistedCursor>()
+    /**
+     * Phase 1b: soft `knownReplyCount` hints observed via [upsertPreviews] for scopes that may not
+     * yet have a committed `syncCursorEntity` baseline row (cleared on scope/partition eviction or
+     * when cleared for the principal). Never mutates `messageSegmentEntity.reachesOldest`.
+     */
+    private val previewKnownReplyCountByScope = mutableMapOf<SyncScopeKey, Int>()
     /**
      * Task #14b: per-scope commit generation, bumped (under [stateLock]) by every store write of the scope —
      * snapshot, incremental (enter, paging, gap catch-up, realtime, prewarm) and scope clear. Monotonic for
@@ -717,8 +755,110 @@ class CanonicalMessageV2GenerationEngine(
             coordinator.invalidate(partition)
             val observers = synchronized(stateLock) {
                 cursorByScope.keys.removeAll { it.partition == partition }
+                previewKnownReplyCountByScope.keys.removeAll { it.partition == partition }
                 partitionRevocationObservers.toList()
             }
+            observers.forEach { observer -> observer(partition) }
+        }
+    }
+
+    /**
+     * Unified Message Sync Engine Phase 1b (§6.3 Guardrails 1 & 2): clears every SQLite cache
+     * partition belonging to `(environmentId, principalId)` across all servers (including
+     * `messageEntity`, `messagePreviewEntity`, `messageSegmentEntity`, `syncCursorEntity`, and
+     * `messageViewerOverlayEntity`), bumping every partition generation so in-flight responses for
+     * the cleared account cannot repopulate it. NEVER touches other accounts or MMKV `slockPendingOutbox`.
+     */
+    @RaftCoreInternalApi suspend fun clearPrincipalPartitions(
+        environmentId: String,
+        principalId: String,
+        extraServerIds: Collection<String> = emptyList(),
+    ): Int {
+        val cleanEnv = environmentId.trim()
+        val cleanPrincipal = principalId.trim()
+        if (cleanEnv.isEmpty() || cleanPrincipal.isEmpty()) return 0
+        val matchingPartitions = LinkedHashSet<DurablePartitionKey>()
+        store.knownPartitions()
+            .filter { it.environmentId == cleanEnv && it.principalId == cleanPrincipal && it.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID }
+            .forEach { matchingPartitions += it }
+        synchronized(stateLock) {
+            cursorByScope.keys
+                .asSequence()
+                .map { it.partition }
+                .filter { it.environmentId == cleanEnv && it.principalId == cleanPrincipal }
+                .forEach { matchingPartitions += it }
+            previewKnownReplyCountByScope.keys
+                .asSequence()
+                .map { it.partition }
+                .filter { it.environmentId == cleanEnv && it.principalId == cleanPrincipal }
+                .forEach { matchingPartitions += it }
+        }
+        extraServerIds
+            .asSequence()
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .forEach { serverId ->
+                matchingPartitions += DurablePartitionKey(
+                    environmentId = cleanEnv,
+                    serverId = serverId,
+                    principalId = cleanPrincipal,
+                    consumerId = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
+                )
+            }
+        matchingPartitions.forEach { partition -> clearPartition(partition) }
+        return matchingPartitions.size
+    }
+
+    /**
+     * Unified Message Sync Engine Phase 1b (§6.3 Guardrail 1): bumps partition generations and
+     * clears in-memory state for `(environmentId, principalId)` on sign-out WITHOUT deleting
+     * on-disk SQLite rows, guaranteeing zero post-logout writes to that account's partition.
+     */
+    @RaftCoreInternalApi suspend fun fencePrincipalPartitionsOnSignOut(
+        environmentId: String? = null,
+        principalId: String? = null,
+    ) {
+        val cleanEnv = environmentId?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanPrincipal = principalId?.trim()?.takeIf { it.isNotEmpty() }
+        val targetPartitions = LinkedHashSet<DurablePartitionKey>()
+        partitionRegistryMutex.withLock {
+            partitionGenerationByKey.keys
+                .filter { key ->
+                    (cleanEnv == null || key.environmentId == cleanEnv) &&
+                        (cleanPrincipal == null || key.principalId == cleanPrincipal)
+                }
+                .forEach { targetPartitions += it }
+            synchronized(stateLock) {
+                cursorByScope.keys
+                    .asSequence()
+                    .map { it.partition }
+                    .filter { key ->
+                        (cleanEnv == null || key.environmentId == cleanEnv) &&
+                            (cleanPrincipal == null || key.principalId == cleanPrincipal)
+                    }
+                    .forEach { targetPartitions += it }
+                previewKnownReplyCountByScope.keys
+                    .asSequence()
+                    .map { it.partition }
+                    .filter { key ->
+                        (cleanEnv == null || key.environmentId == cleanEnv) &&
+                            (cleanPrincipal == null || key.principalId == cleanPrincipal)
+                    }
+                    .forEach { targetPartitions += it }
+            }
+            targetPartitions.forEach { partition ->
+                partitionGenerationByKey[partition] = (partitionGenerationByKey[partition] ?: 0L) + 1L
+            }
+        }
+        val observers = synchronized(stateLock) {
+            targetPartitions.forEach { partition ->
+                cursorByScope.keys.removeAll { it.partition == partition }
+                previewKnownReplyCountByScope.keys.removeAll { it.partition == partition }
+            }
+            partitionRevocationObservers.toList()
+        }
+        targetPartitions.forEach { partition ->
+            coordinator.invalidate(partition)
             observers.forEach { observer -> observer(partition) }
         }
     }
@@ -757,6 +897,11 @@ class CanonicalMessageV2GenerationEngine(
             return@withPartitionMutation CanonicalMessageV2PreviewCommitResult.PartitionRevoked
         }
         val write = store.upsertPreviews(scope, previews, knownReplyCount)
+        if (knownReplyCount != null && knownReplyCount >= 0) {
+            synchronized(stateLock) {
+                previewKnownReplyCountByScope[scope] = knownReplyCount
+            }
+        }
         invalidateEvictedScopes(write.evictedScopes)
         CanonicalMessageV2PreviewCommitResult.Committed(write)
     }
@@ -795,7 +940,20 @@ class CanonicalMessageV2GenerationEngine(
     ): Int? {
         requireV2Scope(scope)
         if (!unifiedMessageStoreEnabled) return null
-        return store.readKnownReplyCount(scope)
+        return store.readKnownReplyCount(scope) ?: cachedPreviewKnownReplyCount(scope)
+    }
+
+    /** In-memory soft `knownReplyCount` hint observed via [upsertPreviews] for unbaselined scopes. */
+    @RaftCoreInternalApi fun cachedPreviewKnownReplyCount(scope: SyncScopeKey): Int? =
+        synchronized(stateLock) { previewKnownReplyCountByScope[scope] }
+
+    /** Pass-through of [CanonicalMessageV2Store.readFactById]; reads only, no coordinator effect. */
+    @RaftCoreInternalApi suspend fun readFactById(
+        scope: SyncScopeKey,
+        factId: String,
+    ): CanonicalMessageV2SingleFact? {
+        requireV2Scope(scope)
+        return store.readFactById(scope, factId)
     }
 
     /**
@@ -816,6 +974,30 @@ class CanonicalMessageV2GenerationEngine(
         evicted.forEach(::bumpScopeCommitGeneration)
         invalidateEvictedScopes(evicted)
         evicted
+    }
+
+    /**
+     * Joint Channel §7.1: atomically removes stale `messagePreviewEntity` rows stored under an old
+     * canonical fallback [oldThreadScopeId] once the server returns the materialized local
+     * [newThreadScopeId]. Provenance-fenced by [expectedPartitionGeneration].
+     */
+    @RaftCoreInternalApi suspend fun clearStaleThreadPreviewsOnMaterializedId(
+        partition: DurablePartitionKey,
+        oldThreadScopeId: SyncScopeId,
+        newThreadScopeId: SyncScopeId,
+        expectedPartitionGeneration: Long? = null,
+    ): Int = withPartitionMutation(partition) {
+        require(partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+        val cleanOld = oldThreadScopeId.trim()
+        val cleanNew = newThreadScopeId.trim()
+        if (cleanOld.isEmpty() || cleanNew.isEmpty() || cleanOld == cleanNew) return@withPartitionMutation 0
+        if (!isCurrentGeneration(partition, expectedPartitionGeneration)) return@withPartitionMutation 0
+        val removed = store.clearStaleThreadPreviewsOnMaterializedId(partition, cleanOld, cleanNew)
+        val oldScope = SyncScopeKey(partition = partition, scopeId = cleanOld, scopeKind = "thread")
+        synchronized(stateLock) {
+            previewKnownReplyCountByScope.remove(oldScope)
+        }
+        removed
     }
 
     private suspend fun <T> withPartitionMutation(
@@ -849,6 +1031,7 @@ class CanonicalMessageV2GenerationEngine(
         scopes.forEach(coordinator::invalidate)
         val observers = synchronized(stateLock) {
             scopes.forEach(cursorByScope::remove)
+            scopes.forEach(previewKnownReplyCountByScope::remove)
             scopeInvalidationObservers.toList()
         }
         observers.forEach { observer -> observer(scopes) }
@@ -1467,6 +1650,24 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         }
     }
 
+    override suspend fun readFactById(
+        scope: SyncScopeKey,
+        factId: String,
+    ): CanonicalMessageV2SingleFact? {
+        requireV2Scope(scope)
+        if (factId.isBlank() || factId != factId.trim()) return null
+        val row = selectStoredFactInsideTransaction(scope, factId) ?: return null
+        return runCatching {
+            val envelope = decodeStoredFact(scope, factId, row.canonicalFactJson)
+            val unknown = decodeUnknownFields(scope, factId, row.unknownFields)
+            CanonicalMessageV2SingleFact(
+                scope = scope,
+                envelope = envelope,
+                unknownFields = unknown,
+            )
+        }.getOrNull()
+    }
+
     override suspend fun touchUserAccess(scope: SyncScopeKey) {
         requireV2Scope(scope)
         database.transaction {
@@ -2040,6 +2241,38 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
             }
         }
         return evictedScopes
+    }
+
+    override suspend fun clearStaleThreadPreviewsOnMaterializedId(
+        partition: DurablePartitionKey,
+        oldThreadScopeId: SyncScopeId,
+        newThreadScopeId: SyncScopeId,
+    ): Int {
+        require(partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+        if (oldThreadScopeId.isBlank() || newThreadScopeId.isBlank() || oldThreadScopeId == newThreadScopeId) return 0
+        var deletedCount = 0
+        database.transaction {
+            val existing = queries.selectMessagePreviewsForScope(
+                environmentId = partition.environmentId,
+                serverId = partition.serverId,
+                principalId = partition.principalId,
+                consumerId = partition.consumerId,
+                scopeKind = "thread",
+                scopeId = oldThreadScopeId,
+            ).executeAsList()
+            deletedCount = existing.size
+            if (deletedCount > 0) {
+                queries.clearMessagePreviewsForScope(
+                    environmentId = partition.environmentId,
+                    serverId = partition.serverId,
+                    principalId = partition.principalId,
+                    consumerId = partition.consumerId,
+                    scopeKind = "thread",
+                    scopeId = oldThreadScopeId,
+                )
+            }
+        }
+        return deletedCount
     }
 
     private fun upsertPreviewRowInsideTransaction(scope: SyncScopeKey, preview: MessagePreviewRecord) {

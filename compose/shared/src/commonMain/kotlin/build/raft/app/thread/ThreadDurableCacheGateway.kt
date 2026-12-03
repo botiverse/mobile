@@ -59,6 +59,9 @@ internal class ThreadDurableCacheGateway(
     private val diagnosticsLogger: (String) -> Unit,
     private val readReplyResolutionScope: suspend () -> ReplyResolutionScope?,
     private val threadPageSize: (String?) -> Int,
+    private val isUnifiedMessageStoreEnabled: (serverId: String?) -> Boolean = { false },
+    private val isDurableReadBlockedByReLoginReconcile: (environmentId: String, serverId: String, principalId: String) -> Boolean = { _, _, _ -> false },
+    private val onIngestChannelSummaries: ((ReplyCacheProvenance, Collection<ThreadRepliesAcceptedProjection>) -> Unit)? = null,
 ) {
     private val replyCacheProvenanceLock: SynchronizedObject get() = provenanceOwner.replyCacheProvenanceLock
     private val replyCacheProvenance: StateFlow<ReplyCacheProvenance?> get() = provenanceOwner.replyCacheProvenanceState
@@ -439,6 +442,9 @@ internal class ThreadDurableCacheGateway(
                     projection.identity.page.serverId == provenance.serverId
             }
         cache.record(current)
+        if (current.isNotEmpty() && isUnifiedMessageStoreEnabled(provenance.serverId)) {
+            onIngestChannelSummaries?.invoke(provenance, current)
+        }
     }
 
     internal suspend fun touchDurableUserAccess(scope: SyncScopeKey) {
@@ -466,6 +472,7 @@ internal class ThreadDurableCacheGateway(
         routeIdentity: ThreadRouteIdentity,
         context: ReplyCacheProducerContext,
         allowNewestFallbackForMissingAnchor: Boolean = true,
+        fallbackKnownReplyCount: Int? = null,
     ): SharedThreadDurableLastKnownResult? {
         val reader = durableLastKnownReader ?: return null
         if (!routeIdentity.canRenderTimelineCandidates) return null
@@ -476,6 +483,60 @@ internal class ThreadDurableCacheGateway(
             context.provenance.durableMessagePartitionOrNull(SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
                 ?: return null
         if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        // RFC v9 §6.3 Guardrail 3: on same-account re-login, block cached conversation display
+        // until the server's authoritative channel list reconciles & evicts revoked scopes.
+        if (isDurableReadBlockedByReLoginReconcile(partition.environmentId, partition.serverId, partition.principalId)) {
+            diagnosticsLogger(
+                "thread_durable_last_known threadId=$channelId outcome=blocked_relogin_reconcile server=${partition.serverId}"
+            )
+            return null
+        }
+        val unifiedEnabled = isUnifiedMessageStoreEnabled(partition.serverId)
+        val canonicalResult =
+            readCanonicalDurableLastKnownResultIfCurrent(
+                reader = reader,
+                routePayload = routePayload,
+                routeIdentity = routeIdentity,
+                admission = admission,
+                allowedScopeKinds = allowedScopeKinds,
+                channelId = channelId,
+                partition = partition,
+                context = context,
+                allowNewestFallbackForMissingAnchor = allowNewestFallbackForMissingAnchor,
+            )
+        if (!unifiedEnabled) {
+            return canonicalResult
+        }
+        val unifiedPayload =
+            applyUnifiedLocalThreadOpen(
+                routePayload = routePayload,
+                baseDurablePayload = canonicalResult?.payload,
+                reader = reader,
+                partition = partition,
+                threadChannelId = channelId,
+                currentUserId = context.provenance.principalId,
+                unifiedMessageStoreEnabled = true,
+                fallbackKnownReplyCount = fallbackKnownReplyCount,
+                diagnostics = diagnosticsLogger,
+            ) ?: return null
+        if (!isCurrentReplyCacheProvenance(context.provenance)) return null
+        return SharedThreadDurableLastKnownResult(
+            payload = unifiedPayload,
+            scope = canonicalResult?.scope,
+        )
+    }
+
+    private suspend fun readCanonicalDurableLastKnownResultIfCurrent(
+        reader: ThreadDurableLastKnownReader,
+        routePayload: RaftThreadScreenPayload,
+        routeIdentity: ThreadRouteIdentity,
+        admission: DurableScopeAdmission,
+        allowedScopeKinds: Set<String>,
+        channelId: String,
+        partition: build.raft.app.network.sync.DurablePartitionKey,
+        context: ReplyCacheProducerContext,
+        allowNewestFallbackForMissingAnchor: Boolean,
+    ): SharedThreadDurableLastKnownResult? {
         val pageSize = threadPageSize(partition.serverId)
         val focusedId = routePayload.focusedMessageId?.trim()?.takeIf { it.isNotEmpty() }
         // Phase 2d: prefer bounded SQLite timeline reads (newest page or anchored island window),

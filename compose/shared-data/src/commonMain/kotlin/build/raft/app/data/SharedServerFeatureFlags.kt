@@ -512,10 +512,13 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
 @RaftCoreInternalApi const val FAILED_TURN_NOTICE_FEATURE_FLAG_KEY: String = "failed_turn_notice"
 
 /**
- * Unified Message Sync Engine (`#proj-mobile:#538`, RFC v2): per server, default OFF (unresolved or
- * missing evaluates false; non-last-known; remotely killable without an app release). When OFF,
- * `messagePreviewEntity` is never read and all legacy read paths remain untouched. Local QA switch:
- * Diagnostics "Local Feature Overrides" ForceOn/ForceOff latch
+ * Unified Message Sync Engine (`#proj-mobile:#538`, RFC v5): **user-scoped (account-wide)**,
+ * default OFF (unresolved or missing evaluates false; non-last-known; remotely killable without
+ * an app release). Because `slock_cache_v4.db` is per account across all joined servers and
+ * `POST /api/feature-flags/evaluate` always evaluates with `userId: req.userId!`, every server
+ * returns the same boolean for the signed-in account. When OFF, `messagePreviewEntity` is never
+ * read or written and all legacy read paths remain untouched. Local QA switch: Diagnostics
+ * "Local Feature Overrides" ForceOn/ForceOff latch
  * ([build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry]).
  */
 const val MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY: String = "mobile_unified_message_store_v0"
@@ -1165,11 +1168,52 @@ class SharedServerFeatureFlags(
         serverId != null && isEnabled(serverId, MESSAGE_EDIT_DELETE_V0_FEATURE_FLAG_KEY)
 
     /**
-     * Unified Message Sync Engine gate (`#proj-mobile:#538`, RFC v2, `mobile_unified_message_store_v0`):
-     * per server, default OFF (unresolved or missing evaluates false; non-last-known).
+     * Unified Message Sync Engine gate (`#proj-mobile:#538`, RFC v5, `mobile_unified_message_store_v0`):
+     * **user-scoped (account-wide)**, default OFF (unresolved or missing evaluates false; non-last-known).
+     * Delegates to [isUnifiedMessageStoreEnabledForAccount] with [serverId] as preferred snapshot so
+     * every server and cross-server surface (Activity / Inbox / Thread) reads one consistent boolean
+     * for the signed-in account.
      */
-    @RaftCoreInternalApi fun isUnifiedMessageStoreEnabled(serverId: ServerId?): Boolean =
-        serverId != null && isEnabled(serverId, MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY)
+    @RaftCoreInternalApi fun isUnifiedMessageStoreEnabled(serverId: ServerId? = null): Boolean =
+        isUnifiedMessageStoreEnabledForAccount(preferredServerId = serverId)
+
+    /**
+     * Account-level Unified Message Sync Engine gate (`#proj-mobile:#538`, RFC v5):
+     * `mobile_unified_message_store_v0` is a user-scoped FFA flag (`slock_cache_v4.db` is per account
+     * across all servers; `POST /api/feature-flags/evaluate` evaluates with `userId: req.userId!`).
+     *
+     * Resolution order:
+     * 1. Local QA diagnostic override (ForceOn -> true, ForceOff -> false) via [diagnosticOverride].
+     * 2. [preferredServerId]'s resolved online snapshot if present.
+     * 3. Any resolved online snapshot for the signed-in account (all servers return the same user-scoped value).
+     * 4. Default OFF (`false`) when unresolved or missing (non-last-known).
+     */
+    @RaftCoreInternalApi fun isUnifiedMessageStoreEnabledForAccount(
+        preferredServerId: ServerId? = null,
+    ): Boolean {
+        val currentSnapshots = snapshots
+        val preferredResolved =
+            preferredServerId
+                ?.value
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { currentSnapshots[it] }
+                ?.takeIf { it.resolved }
+        val serverDefault =
+            when {
+                preferredResolved != null ->
+                    preferredResolved.isEnabled(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY)
+                else ->
+                    currentSnapshots.values.any { snap ->
+                        snap.resolved && snap.isEnabled(MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY)
+                    }
+            }
+        return applyDiagnosticOverride(
+            preferredServerId,
+            MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY,
+            serverDefault,
+        )
+    }
 
     /**
      * Resolves the account-wide Early access policy across [serverIds] (`#proj-mobile:e48030bc`,

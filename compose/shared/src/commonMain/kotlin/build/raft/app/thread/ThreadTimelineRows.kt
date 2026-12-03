@@ -724,7 +724,13 @@ internal fun ThreadOriginCard(
     /** web MessageItem `data-popup-open`: the parent's menu or quick reactions are open. */
     popupOpen: Boolean = false,
     /** The parent's hover toolbar (web MessageHoverToolbar, no Reply in Thread in a thread). */
-    hoverToolbar: ThreadMessageHoverToolbarActions? = null
+    hoverToolbar: ThreadMessageHoverToolbarActions? = null,
+    /**
+     * Unified Message Sync Engine Phase 1b: when another loading slot (e.g. reply skeleton) already
+     * owns the single visible loading indicator, suppress `"Refreshing original message…"` so cold
+     * opens never render 2+ simultaneous loading placeholders.
+     */
+    suppressOriginLoadingPlaceholder: Boolean = false,
 ) {
     val userFacingErrorLabels = threadUserFacingErrorLabels()
     Column(
@@ -733,12 +739,14 @@ internal fun ThreadOriginCard(
     ) {
         when (timelineSlice.originStatus) {
             "loading" -> {
-                Text(
-                    text = stringResource(Res.string.thread_state_refreshing_original),
-                    style = RaftType.Caption.copy(color = RaftColor.TextMutedGray),
-                    color = RaftColor.TextMutedGray,
-                    modifier = Modifier.fillMaxWidth().raftSafeAreaHorizontalPadding().padding(horizontal = RaftAppSpacing.Md, vertical = RaftAppSpacing.Sm)
-                )
+                if (!suppressOriginLoadingPlaceholder) {
+                    Text(
+                        text = stringResource(Res.string.thread_state_refreshing_original),
+                        style = RaftType.Caption.copy(color = RaftColor.TextMutedGray),
+                        color = RaftColor.TextMutedGray,
+                        modifier = Modifier.fillMaxWidth().raftSafeAreaHorizontalPadding().padding(horizontal = RaftAppSpacing.Md, vertical = RaftAppSpacing.Sm)
+                    )
+                }
             }
             "missing" -> {
                 Column(

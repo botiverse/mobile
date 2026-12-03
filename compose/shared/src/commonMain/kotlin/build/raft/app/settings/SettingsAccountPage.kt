@@ -589,7 +589,14 @@ private fun handleStandaloneAccountAction(
     fallbackEvent: (String, String?) -> Unit
 ) {
     when (action) {
-        "logout" -> dispatch(SharedSettingsIntent.Logout)
+        "logout" ->
+            dispatch(
+                if (value == "true") {
+                    SharedSettingsIntent.LogoutAndClearLocalData
+                } else {
+                    SharedSettingsIntent.Logout
+                },
+            )
         "uploadAvatar" -> dispatch(SharedSettingsIntent.RequestAccountAvatarUpload)
         SETTINGS_ACCOUNT_ACTION_SET_SHARE_USAGE_DATA ->
             value?.toBooleanStrictOrNull()?.let { enabled ->
@@ -759,7 +766,12 @@ internal fun SettingsAccountContent(
                         .testTag(SettingsAccountSessionSectionTag)
                         .settingsSearchAnchor("sign-out", SettingsSearchSectionShape)
                 ) {
-                    SettingsLogoutAction(localizedPayload) { onEvent("logout", null) }
+                    SettingsLogoutAction(
+                        payload = localizedPayload,
+                        onConfirmLogoutWithClearLocalData = { clearLocalData ->
+                            onEvent("logout", if (clearLocalData) "true" else null)
+                        },
+                    )
                 }
             }
             // Web DeleteAccountSection: its own Danger zone group, the last thing on the page,
@@ -1536,6 +1548,7 @@ internal const val SettingsLogoutButtonTag = "settings-account-logout"
 internal const val SettingsLogoutDialogTag = "settings-account-logout-dialog"
 internal const val SettingsLogoutConfirmTag = "settings-account-logout-confirm"
 internal const val SettingsLogoutCancelTag = "settings-account-logout-cancel"
+internal const val SettingsLogoutClearLocalDataTag = "settings-account-logout-clear-local-data"
 
 /**
  * Web `AccountSignOutSection`: the Session header over a `ListRowGroup` whose plain `ListRow` is
@@ -1544,6 +1557,14 @@ internal const val SettingsLogoutCancelTag = "settings-account-logout-cancel"
  */
 @Composable
 internal fun SettingsLogoutAction(payload: RaftSettingsAccountPayload, onConfirmLogout: () -> Unit) {
+    SettingsLogoutAction(payload = payload, onConfirmLogoutWithClearLocalData = { onConfirmLogout() })
+}
+
+@Composable
+internal fun SettingsLogoutAction(
+    payload: RaftSettingsAccountPayload,
+    onConfirmLogoutWithClearLocalData: (clearLocalData: Boolean) -> Unit,
+) {
     val confirming = remember { mutableStateOf(false) }
     SettingsFormSection(iconName = RaftLucideIconName.LogOut, title = stringResource(Res.string.settings_account_session)) {
         RaftListRowGroup(Modifier.fillMaxWidth()) {
@@ -1567,27 +1588,42 @@ internal fun SettingsLogoutAction(payload: RaftSettingsAccountPayload, onConfirm
     if (confirming.value) {
         SettingsLogoutConfirmDialog(
             payload = payload,
-            onConfirm = onConfirmLogout,
+            onConfirmWithClearLocalData = onConfirmLogoutWithClearLocalData,
             onDismiss = { confirming.value = false }
         )
     }
 }
 
 /**
- * Web `AccountSignOutSection`'s `ConfirmDialog` (`settings.session.confirm*`): "Sign out?" over
- * the one sentence (plain body text: a warning-variant confirm carries no danger banner), Cancel
- * (ghost) then the orange Sign out. Confirm signs out and shows "Signing out…" until the page
- * leaves; while it runs, Cancel, × and Back do nothing. A tap on the scrim never closes it
- * (web `disablePointerDismissal`).
+ * Web `AccountSignOutSection`'s `ConfirmDialog` (`settings.session.confirm*`) with RFC v9 §6.3
+ * Guardrail 2b: includes an unchecked-by-default `"Also clear local data"` checkbox. Leaving it
+ * unchecked preserves the account's partitioned SQLite cache & MMKV `slockPendingOutbox`; checking
+ * it clears that account's local partition cleanly on sign-out.
  */
 @Composable
 internal fun SettingsLogoutConfirmDialog(
     payload: RaftSettingsAccountPayload,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    initiallySigningOut: Boolean = false,
+) {
+    SettingsLogoutConfirmDialog(
+        payload = payload,
+        onConfirmWithClearLocalData = { onConfirm() },
+        onDismiss = onDismiss,
+        initiallySigningOut = initiallySigningOut,
+    )
+}
+
+@Composable
+internal fun SettingsLogoutConfirmDialog(
+    payload: RaftSettingsAccountPayload,
+    onConfirmWithClearLocalData: (clearLocalData: Boolean) -> Unit,
+    onDismiss: () -> Unit,
     initiallySigningOut: Boolean = false
 ) {
     var signingOut by remember { mutableStateOf(initiallySigningOut) }
+    var clearLocalData by remember { mutableStateOf(false) }
     val dismiss = { if (!signingOut) onDismiss() }
     RaftDialog(
         onDismissRequest = dismiss,
@@ -1610,7 +1646,7 @@ internal fun SettingsLogoutConfirmDialog(
                 onClick = {
                     if (!signingOut) {
                         signingOut = true
-                        onConfirm()
+                        onConfirmWithClearLocalData(clearLocalData)
                     }
                 },
                 modifier = Modifier.testTag(SettingsLogoutConfirmTag),
@@ -1621,7 +1657,16 @@ internal fun SettingsLogoutConfirmDialog(
             )
         }
     ) {
-        RaftText(payload.logoutConfirmMessage, style = RaftTheme.typography.subhead, color = RaftTheme.colors.foreground)
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            RaftText(payload.logoutConfirmMessage, style = RaftTheme.typography.subhead, color = RaftTheme.colors.foreground)
+            build.raft.designsystem.components.RaftCheckboxRow(
+                label = stringResource(Res.string.settings_account_logout_clear_local_data),
+                checked = clearLocalData,
+                onCheckedChange = { clearLocalData = it },
+                modifier = Modifier.testTag(SettingsLogoutClearLocalDataTag),
+                enabled = !signingOut,
+            )
+        }
     }
 }
 

@@ -71,6 +71,8 @@ internal data class StandaloneSettingsEnvironment(
     val serverAppearanceRepository: ServerAppearanceRepository,
     /** Leave server's confirmation: what leaving takes offline (slock #13547). */
     val memberRemovalImpactRepository: MemberRemovalImpactRepository? = null,
+    /** RFC v9 §6.3 Guardrail 2b: wipes the signing-out account's SQLite partitions & MMKV outbox before logout. */
+    val onClearAccountLocalDataForSignOut: suspend () -> Boolean = { false },
 )
 
 /**
@@ -191,6 +193,7 @@ internal fun rememberStandaloneSettingsEnvironment(
                 diagnosticsLogger = { message -> bridge.log("settings_standalone $message") },
                 pushPreviewModePreferenceStore = KeyValuePushPreviewModePreferenceStore(sharedPreferenceStore),
                 clearInAppBrowserStorage = { raftClearInAppBrowserStorage() },
+                clearLocalCache = { sharedStores.clearLocalCacheForActiveAccount() },
             ).withAvatarCacheRuntime(
                 runtime = sharedStores.avatarCacheRuntime,
                 nativeCache = avatarNativeCache
@@ -229,6 +232,7 @@ internal fun rememberStandaloneSettingsEnvironment(
             serverPublicVisibilityRepository = serverPublicVisibilityRepository,
             serverAppearanceRepository = serverAppearanceRepository,
             memberRemovalImpactRepository = memberRemovalImpactRepository,
+            onClearAccountLocalDataForSignOut = { sharedStores.clearAccountLocalDataForSignOut() },
         )
     }
 }
@@ -256,6 +260,10 @@ internal fun StandaloneSettingsEffectHandler(
         val effect = state.effect ?: return@LaunchedEffect
         when (effect) {
             SharedSettingsEffect.Logout -> pager.performStandaloneSettingsLogout(environment.authDataSource)
+            SharedSettingsEffect.LogoutAndClearLocalData -> {
+                runCatchingPreservingCancellation { environment.onClearAccountLocalDataForSignOut() }
+                pager.performStandaloneSettingsLogout(environment.authDataSource)
+            }
             is SharedSettingsEffect.ApiEnvironmentChanged -> {
                 environment.settingsCapabilities.bridgeToast(effect.message)
                 // SharedSettingsDataSource.applyApiEnvironmentChange already revoked the prior

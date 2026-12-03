@@ -76,6 +76,7 @@ KNOWN_MODULES = (
     "core",
     "realtime-socket",
     "dictation-core",
+    "message-sync-core",
     "designsystem",
     "ui-cmp",
     "web-container",
@@ -89,6 +90,7 @@ INDEXED_PROD_MODULES = (
     "core",
     "realtime-socket",
     "dictation-core",
+    "message-sync-core",
     "designsystem",
     "ui-cmp",
     "shared-data",
@@ -670,6 +672,7 @@ def select_tests(
             "run_core_tests": True,
             "run_realtime_socket_tests": True,
             "run_dictation_core_tests": True,
+            "run_message_sync_core_tests": True,
             "run_ui_cmp_tests": True,
             "run_web_container_tests": True,
             "run_shared_tests": True,
@@ -1102,6 +1105,7 @@ def select_tests(
     run_core = "core" in impacted_modules
     run_realtime = "realtime-socket" in impacted_modules
     run_dictation_core = "dictation-core" in impacted_modules
+    run_message_sync_core = "message-sync-core" in impacted_modules
     run_ui_cmp = "ui-cmp" in impacted_modules
     run_web_container = "web-container" in impacted_modules
     run_shared_tests = bool(final_selected["shared"])
@@ -1114,6 +1118,7 @@ def select_tests(
         "run_core_tests": run_core,
         "run_realtime_socket_tests": run_realtime,
         "run_dictation_core_tests": run_dictation_core,
+        "run_message_sync_core_tests": run_message_sync_core,
         "run_ui_cmp_tests": run_ui_cmp,
         "run_web_container_tests": run_web_container,
         "run_shared_tests": run_shared_tests,
@@ -1205,6 +1210,7 @@ def write_outputs(result: dict, output_dir: pathlib.Path, github_output: pathlib
         "run_core_tests": str(result.get("run_core_tests", True)).lower(),
         "run_realtime_socket_tests": str(result.get("run_realtime_socket_tests", True)).lower(),
         "run_dictation_core_tests": str(result.get("run_dictation_core_tests", True)).lower(),
+        "run_message_sync_core_tests": str(result.get("run_message_sync_core_tests", True)).lower(),
         "run_ui_cmp_tests": str(result.get("run_ui_cmp_tests", True)).lower(),
         "run_web_container_tests": str(result.get("run_web_container_tests", True)).lower(),
         "run_shared_tests": str(result.get("run_shared_tests", True)).lower(),
@@ -2017,7 +2023,7 @@ def main() -> int:
             "stats": res["stats"],
             "run_modules": {
                 k: res.get(k) for k in (
-                    "run_core_tests", "run_realtime_socket_tests", "run_dictation_core_tests", "run_ui_cmp_tests",
+                    "run_core_tests", "run_realtime_socket_tests", "run_dictation_core_tests", "run_message_sync_core_tests", "run_ui_cmp_tests",
                     "run_web_container_tests", "run_shared_tests", "run_android_app_tests",
                     "need_socketio_server",
                 )
@@ -2080,6 +2086,7 @@ def main() -> int:
         f"skipped_screenshots={skipped_scr_total} "
         f"modules=[core={result.get('run_core_tests', True)},realtime={result.get('run_realtime_socket_tests', True)},"
         f"dictation_core={result.get('run_dictation_core_tests', True)},"
+        f"message_sync_core={result.get('run_message_sync_core_tests', True)},"
         f"ui_cmp={result.get('run_ui_cmp_tests', True)},web_container={result.get('run_web_container_tests', True)}] "
         f"socketio={result.get('need_socketio_server', True)}"
     )
