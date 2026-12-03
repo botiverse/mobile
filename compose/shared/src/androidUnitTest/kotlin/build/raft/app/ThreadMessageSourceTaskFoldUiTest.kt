@@ -195,7 +195,7 @@ class ThreadMessageSourceTaskFoldUiTest {
                     authorId = "user-viewer",
                     authorName = "Artin",
                     authorKind = "human",
-                    isOwnMessage = true,
+                    isOwn = true,
                     body = "Tracking these in our DM.",
                     timestampLabel = "2026-12-03T10:35:00Z",
                 )

@@ -2,6 +2,7 @@
 type: improved
 area: tasks
 platforms: [android, ios, desktop]
+pull_request: 6372
 rollout: full
 ---
 
