@@ -33,13 +33,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.semantics
@@ -73,6 +71,8 @@ import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.components.raftDrawerDragArea
 import build.raft.designsystem.components.raftDrawerNestedScroll
+import build.raft.designsystem.haptics.RaftHaptics
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import build.raft.designsystem.motion.rememberRaftReducedMotion
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -354,6 +354,8 @@ internal fun ThreadMessageActionSheet(
     onDeleteMessage: (() -> Unit)? = null,
     initialMode: ThreadMessageSheetMode = ThreadMessageSheetMode.Actions,
     initialDetent: ThreadMessageSheetDetent = ThreadMessageSheetDetent.Compact,
+    /** Where the sheet's one buzz (Copy's result) plays; tests pass a recorder. */
+    haptics: RaftHaptics = rememberRaftHaptics(),
 ) {
     val reactionAtlasImage = LocalThreadReactionAtlasImage.current
     val selectionHost = LocalThreadInPlaceTextSelectionHost.current
@@ -540,10 +542,10 @@ internal fun ThreadMessageActionSheet(
     val showAddReaction = showReactionActions && showAddReactionAction
 
     RaftDesignSystemTheme {
-        val haptic = LocalHapticFeedback.current
-        fun performTapHaptic() {
-            runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-        }
+        // Choosing a menu item doesn't vibrate (the long press that opened the sheet did), apart
+        // from Copy: result(true) as "Copied" appears, on the frame the copy runs. A reaction's tick
+        // is the business layer's, as its pill pops (ThreadBusinessHaptics).
+        // https://raft-design.botiverse.build/design/foundations/haptics#where-raft-vibrates
 
         val reducedMotion = rememberRaftReducedMotion()
         // The row whose tap is being confirmed (web `heldRow`): it keeps its press until the sheet is gone.
@@ -565,16 +567,17 @@ internal fun ThreadMessageActionSheet(
             action: () -> Unit,
             row: Any? = null,
             immediate: Boolean = false,
+            copies: Boolean = false,
         ) {
             if (dismissActionDispatched) return
             val marksDismiss = dismissOnSelect && !staysInSheet
             if (marksDismiss) {
                 dismissActionDispatched = true
             }
-            performTapHaptic()
             val run = {
                 try {
                     action()
+                    if (copies) haptics.result(true)
                 } catch (t: Throwable) {
                     if (marksDismiss) {
                         dismissActionDispatched = false
@@ -671,7 +674,6 @@ internal fun ThreadMessageActionSheet(
                                         if (showAddReaction) {
                                             {
                                                 if (!dismissActionDispatched) {
-                                                    performTapHaptic()
                                                     openEmojiPicker()
                                                 }
                                             }
@@ -725,6 +727,7 @@ internal fun ThreadMessageActionSheet(
                                                 staysInSheet = false,
                                                 action = item.onClick,
                                                 row = rowKey,
+                                                copies = item.action == ThreadMessageLinkMenuAction.CopyLink,
                                             )
                                         },
                                         modifier = Modifier.onGloballyPositioned { fit.rows[rowKey] = it },
@@ -764,6 +767,10 @@ internal fun ThreadMessageActionSheet(
                                             action = action.onClick,
                                             row = rowKey,
                                             immediate = focusesField,
+                                            copies =
+                                                action.onClick === onCopy ||
+                                                    action.onClick === onCopyLink ||
+                                                    action.onClick === onCopySelection,
                                         )
                                     },
                                     modifier =
@@ -859,9 +866,9 @@ internal fun ThreadMessageActionSheet(
                                         }
                                     ),
                                 onClick = {
-                                    performTapHaptic()
                                     val picked = press.take(selection::selectedText)
                                     onCopyCustomText(threadSelectTextSheetSource(picked, message.body))
+                                    haptics.result(true)
                                 },
                                 modifier = Modifier.weight(1f).sheetSelectTextPressSnapshot(press, selection),
                                 variant = if (hasSelection) RaftButtonVariant.Primary else RaftButtonVariant.Default,
@@ -879,7 +886,6 @@ internal fun ThreadMessageActionSheet(
                                             }
                                         ),
                                     onClick = {
-                                        performTapHaptic()
                                         val picked = press.take(selection::selectedText)
                                         onQuoteChosen()
                                         onDismiss()
@@ -928,7 +934,6 @@ internal fun ThreadMessageActionSheet(
                             preferences = emojiPickerPreferences,
                             catalog = RaftEmojiCatalog.Default,
                             onSelect = { emoji ->
-                                performTapHaptic()
                                 onReact(emoji)
                             },
                             modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
