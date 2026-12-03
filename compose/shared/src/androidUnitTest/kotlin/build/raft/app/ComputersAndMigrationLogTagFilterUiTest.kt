@@ -11,11 +11,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import build.raft.app.compat.json.JSONObject
@@ -205,7 +206,8 @@ class ComputersAndMigrationLogTagFilterUiTest {
             var state by mutableStateOf(
                 AgentMigrationLogState(
                     load = AgentMigrationLogLoad.Loaded(AgentMigrationLog(entries, truncated = false)),
-                    view = AgentMigrationLogView.Chart,
+                    // Table view avoids Robolectric JDK 17 PathIterator/java.nio restrictions in AgentMigrationChord.
+                    view = AgentMigrationLogView.Table,
                 ),
             )
 
@@ -236,10 +238,11 @@ class ComputersAndMigrationLogTagFilterUiTest {
             }
             waitForIdle()
 
-            // Result (Outcome) has three fixed values and NO search row (slock#17961).
+            // Result (Outcome) has three fixed values and NO search row (slock#17961): table search stays the only text field.
+            val textFieldsBefore = onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size
             onNodeWithTag("${AgentMigrationLogTags.OutcomeFilter}-trigger").performClick()
             waitForIdle()
-            assertEquals(0, onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size, "Result filter has no search input")
+            assertEquals(textFieldsBefore, onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size, "Result filter has no search input")
             onNodeWithTag("${AgentMigrationLogTags.OutcomeFilter}-completed").performClick()
             waitForIdle()
             onNodeWithTag("${AgentMigrationLogTags.OutcomeFilter}-failed").performClick()
@@ -255,7 +258,7 @@ class ComputersAndMigrationLogTagFilterUiTest {
             // Agents keeps its search row, shows removable tags, and clears via named button.
             onNodeWithTag("${AgentMigrationLogTags.AgentsFilter}-trigger").performClick()
             waitForIdle()
-            assertEquals(1, onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size, "Agents filter renders a search input")
+            assertEquals(textFieldsBefore + 1, onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size, "Agents filter renders a search input")
             onNodeWithTag("${AgentMigrationLogTags.AgentsFilter}-a-kirby").performClick()
             waitForIdle()
             onNodeWithTag("${AgentMigrationLogTags.AgentsFilter}-a-atlas").performClick()
@@ -273,8 +276,8 @@ class ComputersAndMigrationLogTagFilterUiTest {
             waitForIdle()
             onNodeWithContentDescription("Computers: $hx1Full, $studioFull").assertExists()
             onAllNodes(hasTestTag(AgentMigrationLogTags.ComputersFilter)).assertCountEquals(1)
-            onNodeWithText(hx1.code, useUnmergedTree = true).assertExists()
-            onNodeWithText(studio.code, useUnmergedTree = true).assertExists()
+            onNode(hasText(hx1.code) and hasAnyAncestor(hasTestTag(AgentMigrationLogTags.ComputersFilter)), useUnmergedTree = true).assertExists()
+            onNode(hasText(studio.code) and hasAnyAncestor(hasTestTag(AgentMigrationLogTags.ComputersFilter)), useUnmergedTree = true).assertExists()
             onNodeWithContentDescription("Remove $hx1Full").performClick()
             waitForIdle()
             assertEquals(listOf("mig-studio"), state.filters.computers)
