@@ -13,4 +13,4 @@ pull_request: 6388
 - Made opening channels and reply threads smoother in servers with many tasks by reducing repeated task-status work during page transitions and avoiding unnecessary redraws of messages without task references or mentions.
 
 ## ja
-- タスク数が多いサーバーでチャンネルや返信スレッドを開く際の動きを滑らかにしました。画面遷移中のタスク状態の再計算を抑え、タスク参照やメンションを含まないメッセージの不要な再描画を防ぎます。
+- タスク数が多いサーバーでチャンネルや返信スレッドを開く際の動きを滑らかにしました。画面遷移中のタスクステータスの再計算を抑え、タスク参照やメンションを含まないメッセージの不要な再描画を防ぎます。
