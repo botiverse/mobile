@@ -53,6 +53,10 @@ on:
       # check_raw_clickables.py: clickable UI in compose/shared goes through raftClickable / DS (#wg-mobile-sync:#268).
       - "scripts/ci/check_raw_clickables.py"
       - "scripts/ci/raw_clickables_baseline.txt"
+      # check_ds_bypass.py: haptics and press feedback outside compose/designsystem go through RaftHaptics /
+      # raftClickable / DS components (#proj-mobile:#539; Kotlin sources are covered by compose/**/src above).
+      - "scripts/ci/check_ds_bypass.py"
+      - "scripts/ci/ds_bypass_baseline.txt"
       # objc_entry_points.py --check: the iOS framework's Objective-C export list must name every
       # Kotlin API the Swift/Objective-C app uses (Kotlin sources are covered by compose/**/src above).
       - "compose/iosApp/**/*.swift"
@@ -125,6 +129,15 @@ jobs:
 
       - name: Enforce raw clickable check
         run: python3 scripts/ci/check_raw_clickables.py
+
+      # Haptics and press feedback through the design system: no LocalHapticFeedback /
+      # performHapticFeedback and no custom `indication =` outside compose/designsystem; older sites
+      # are counted in ds_bypass_baseline.txt (#proj-mobile:#539).
+      - name: Self-test design-system bypass check
+        run: python3 scripts/ci/check_ds_bypass.py --self-test
+
+      - name: Enforce design-system bypass check
+        run: python3 scripts/ci/check_ds_bypass.py
 
       # compose/shared/build.gradle.kts exports to Objective-C only what this list names
       # (objcExportEntryPointsPath, #wg-mobile-sync:#220). A Swift change that starts using new Kotlin

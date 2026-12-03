@@ -341,7 +341,22 @@ enum class RaftPressSurface {
     Sticker,
     Frame,
     InkSticker,
+
+    /**
+     * A dark or media surface whatever the theme: a translucent black key over a video or an
+     * image, a dark media HUD. An ink overlay would vanish there, so the press lightens instead
+     * ([RaftOnMediaPressed], 10% white). For a control over a photo or video, and only there:
+     * paper, stickers and the frame keep their own tiers.
+     */
+    OnMedia,
 }
+
+/**
+ * The [RaftPressSurface.OnMedia] press and medium tier: 10% white, the medium tiers' alpha
+ * (`sticker-medium`, `fill-frame-medium`) in light ink. raft-ui has no media surface yet; this is
+ * mobile's (Material 3's state layer is the content colour at 10% when pressed).
+ */
+internal val RaftOnMediaPressed: Color = RaftUiPalette.white.copy(alpha = 0.1f) // raft-color: lighten press on media
 
 internal fun raftPressOverlayColor(surface: RaftPressSurface, colors: RaftUiThemeColors): Color =
     when (surface) {
@@ -349,6 +364,7 @@ internal fun raftPressOverlayColor(surface: RaftPressSurface, colors: RaftUiThem
         RaftPressSurface.Sticker -> RaftUiPalette.stickerMedium
         RaftPressSurface.Frame -> colors.fillFrameMedium
         RaftPressSurface.InkSticker -> RaftUiPalette.stickerInkMedium
+        RaftPressSurface.OnMedia -> RaftOnMediaPressed
     }
 
 /** Colours of a navigation item that can become the active sticker. */

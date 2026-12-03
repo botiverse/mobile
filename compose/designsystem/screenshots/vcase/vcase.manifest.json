@@ -557,7 +557,7 @@
     {
       "id": "ds.hover.raft-clickable",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/RaftClickableCases.kt:44",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/RaftClickableCases.kt:51",
       "fixture": null,
       "axes": {},
       "parity": [],
@@ -1182,6 +1182,15 @@
       "id": "ds.radio.gallery",
       "kind": "component",
       "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/InteractiveComponentCases.kt:453",
+      "fixture": null,
+      "axes": {},
+      "parity": [],
+      "divergences": []
+    },
+    {
+      "id": "ds.raft-clickable.shapes",
+      "kind": "component",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/RaftClickableCases.kt:142",
       "fixture": null,
       "axes": {},
       "parity": [],

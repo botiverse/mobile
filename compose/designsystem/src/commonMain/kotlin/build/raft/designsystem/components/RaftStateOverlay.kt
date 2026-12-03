@@ -84,6 +84,7 @@ internal fun raftMediumOverlayColor(surface: RaftPressSurface, colors: RaftUiThe
         RaftPressSurface.Sticker -> RaftUiPalette.stickerMedium
         RaftPressSurface.Frame -> colors.fillFrameMedium
         RaftPressSurface.InkSticker -> RaftUiPalette.stickerInkMedium
+        RaftPressSurface.OnMedia -> RaftOnMediaPressed
     }
 
 /** The overlays [tier] lays on [surface] in [colors]. Pure: the tiers in one place. */

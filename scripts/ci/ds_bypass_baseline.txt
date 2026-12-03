@@ -1,0 +1,6 @@
+# Direct haptics (performHapticFeedback / LocalHapticFeedback) and custom indications outside
+# compose/designsystem that predate scripts/ci/check_ds_bypass.py (#proj-mobile:#539). `<count> <path>`.
+# Migrate them to RaftHaptics / Modifier.raftClickable / a DS component, then regenerate:
+# python3 scripts/ci/check_ds_bypass.py --write-baseline
+# Total: 2 site(s) in 1 file(s).
+2 compose/shared/src/commonMain/kotlin/build/raft/app/RaftWebContainerJsbHost.kt
