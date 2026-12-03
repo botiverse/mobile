@@ -435,7 +435,9 @@ internal fun RaftForwardDestinationFilterButton(
             )
         }
     Row(
-        modifier = modifier.fillMaxWidth().padding(start = ForwardPickerBodyPadding, top = 8.dp, end = ForwardPickerBodyPadding),
+        // 12dp under the search field, as the web's phone picker (visual-testing 2026-12-03:
+        // components.thread.forward-modal, the filter sat 4dp higher than the web's).
+        modifier = modifier.fillMaxWidth().padding(start = ForwardPickerBodyPadding, top = 12.dp, end = ForwardPickerBodyPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RaftComboboxTagFilter(
