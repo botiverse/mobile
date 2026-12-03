@@ -9344,10 +9344,10 @@ private fun rememberAppShellAuxRepositories(
 
 @Composable
 private fun rememberHomeActivityReplyThreadPrewarmDataSource(
-    shellAuthStore: RaftAuthSessionStore,
-    appShellNetworkClient: RaftNetworkClient,
-    selectedServerStore: SelectedServerStore,
-    conversationRepository: ConversationRepository,
+    shellAuthStore: build.raft.app.data.RaftAuthSessionStore,
+    appShellNetworkClient: build.raft.app.data.RaftNetworkClient,
+    selectedServerStore: build.raft.app.data.SelectedServerStore,
+    conversationRepository: build.raft.app.data.ConversationRepository,
     sharedStores: RaftSharedStoreProvider,
     storeScope: RaftShellStoreScope,
 ): SharedThreadDataSource =
