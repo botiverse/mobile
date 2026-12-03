@@ -2,7 +2,6 @@ package build.raft.app
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -52,7 +51,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -68,8 +66,10 @@ import build.raft.app.components.RaftSlotIcon
 import build.raft.app.resources.*
 import build.raft.designsystem.components.RaftButtonVariant
 import build.raft.designsystem.components.RaftIconButton
+import build.raft.designsystem.components.RaftPressSurface
 import build.raft.designsystem.components.RaftSpinner
 import build.raft.designsystem.components.RaftSpinnerSize
+import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.gesture.LocalRaftScrollInProgress
 import build.raft.designsystem.gesture.raftClaimsHorizontalDragFirst
 import build.raft.designsystem.gesture.raftKeepsBackSwipe
@@ -503,11 +503,15 @@ internal fun RaftAndroidVideoControlsOverlay(
                             Box(
                                 modifier =
                                     Modifier
-                                        .clip(RoundedCornerShape(RaftRadius.Chip))
-                                        .clickable(role = Role.Button) {
-                                            interactionNonce += 1
-                                            latestActions.cycleRate()
-                                        }
+                                        // On the dark scrim: the press lightens (DS OnMedia), in the chip's shape.
+                                        .raftClickable(
+                                            onClick = {
+                                                interactionNonce += 1
+                                                latestActions.cycleRate()
+                                            },
+                                            shape = RoundedCornerShape(RaftRadius.Chip),
+                                            surface = RaftPressSurface.OnMedia,
+                                        )
                                         .semantics { contentDescription = speedDescription }
                                         .padding(horizontal = 8.dp, vertical = 6.dp),
                                 contentAlignment = Alignment.Center,
@@ -703,12 +707,16 @@ internal fun RaftAndroidVideoControlsOverlay(
                                     }
                                 }
                                 .size(centerButtonSize)
-                                .clip(CircleShape)
-                                .background(RaftUiPalette.black.copy(alpha = 0.56f)) // raft-color: translucent center play pill
-                                .clickable(role = Role.Button) {
-                                    interactionNonce += 1
-                                    if (state.hasError) latestActions.retryAfterError() else latestActions.togglePlayOrReplay()
-                                }
+                                .background(RaftUiPalette.black.copy(alpha = 0.56f), CircleShape) // raft-color: translucent center play pill
+                                // A round key on the video: the press lightens (DS OnMedia) inside the circle.
+                                .raftClickable(
+                                    onClick = {
+                                        interactionNonce += 1
+                                        if (state.hasError) latestActions.retryAfterError() else latestActions.togglePlayOrReplay()
+                                    },
+                                    shape = CircleShape,
+                                    surface = RaftPressSurface.OnMedia,
+                                )
                                 .testTag(RaftAndroidVideoCenterButtonTestTag)
                                 .semantics { contentDescription = centerLabel },
                         contentAlignment = Alignment.Center,
