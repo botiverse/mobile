@@ -24,8 +24,11 @@ import build.raft.app.data.SecondFactorStepUpIntent
 import build.raft.app.data.SecondFactorStepUpResult
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.actionCardFormIssue
+import build.raft.app.data.expiredAsOf
+import build.raft.app.data.isQuestionCardPastDeadline
 import build.raft.app.data.parseActionCardSpec
 import build.raft.app.data.stripActionCardSpec
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.thread.ActionCardFormDraft
 import build.raft.app.thread.RaftMessageLink
@@ -49,6 +52,7 @@ import build.raft.app.thread.withUpgradeButtonsLabelled
 import build.raft.app.thread.writeActionCardFormDraft
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -617,6 +621,101 @@ class ThreadActionCardSpecStoreTest {
                 threadActionCardSpecPress(other, renderedDesktopOrAndroid, "up", viewerServerId = "s-1", offersUpgrade = true),
                 otherType,
             )
+        }
+    }
+
+    /** Soft expiry (slock #18039 / #triage:#763): prepared `question:ask` past `expiresAt` stays answerable and keeps its draft. */
+    @Test
+    fun softExpiredQuestionCardStaysAnswerableWhileStoredExpiredAndNonQuestionCardsStayBlocked() = runTest {
+        forgetActionCardFormDrafts()
+        try {
+            val deadline = "2026-12-05T10:00:00.000Z"
+            val after = assertNotNull(parseRaftTimestampEpochMillisOrNull(deadline)) + 60_000L
+            val calls = mutableListOf<Triple<String, Int?, ExecuteActionFormBody?>>()
+            val answers = ArrayDeque<DataResult<ActionCardExecuteOutcome>>()
+            val applied = mutableListOf<Pair<String, ThreadActionCard>>()
+            val store =
+                ThreadActionCardSpecStore(
+                    scope = backgroundScope,
+                    execute = { messageId, card, form ->
+                        calls += Triple(messageId, card.confirmationVersion, form)
+                        answers.removeFirst()
+                    },
+                    applyCard = { messageId, card -> applied += messageId to card },
+                    nowMillis = { after },
+                )
+
+            val questionSpec = spec("fill" to form)
+            val softExpiredQuestion =
+                ThreadActionCard(
+                    type = "question:ask",
+                    state = "prepared",
+                    confirmationVersion = 3,
+                    expiresAt = deadline,
+                )
+            assertTrue(softExpiredQuestion.isQuestionCardPastDeadline(after))
+            assertEquals(
+                ThreadActionCardSpecPress.Store,
+                threadActionCardSpecPress(softExpiredQuestion.expiredAsOf(after), questionSpec, "fill", viewerServerId = "s-1"),
+            )
+
+            // 1. Soft-expired question:ask keeps inline draft and submits inline form normally.
+            val inlineChoice = mapOf<String, ActionCardFormValue>("db" to ActionCardFormValue.Choice(listOf("postgres")))
+            store.dispatch(ThreadActionCardSpecIntent.InlineValuesChanged("m-q-inline", inlineChoice))
+            assertEquals(inlineChoice, store.state.value.slice("m-q-inline").inlineValues)
+            val answered = softExpiredQuestion.copy(state = "executed")
+            answers += DataResult.Content(ActionCardExecuteOutcome.Executed(answered))
+            store.dispatch(ThreadActionCardSpecIntent.SubmitInlineForm("m-q-inline", softExpiredQuestion, "answers", "fill", inlineChoice))
+            runCurrent()
+            assertEquals(1, calls.size)
+            assertEquals(ExecuteActionFormBody("answers", inlineChoice), calls.single().third)
+            assertEquals(listOf("m-q-inline" to answered), applied)
+
+            // 2. Soft-expired question:ask opens form sheet and submits without dropping its form draft prematurely.
+            val draftKey = assertNotNull(actionCardFormDraftKey("user-1", "m-q-sheet", "details"))
+            writeActionCardFormDraft(draftKey, ActionCardFormDraft(page = 0, values = mapOf("title" to ActionCardFormValue.Text("Late answer"))))
+            store.dispatch(ThreadActionCardSpecIntent.Press("m-q-sheet", "fill", softExpiredQuestion, questionSpec))
+            assertNotNull(store.state.value.form)
+            assertNotNull(readActionCardFormDraft(draftKey))
+            answers += DataResult.Content(ActionCardExecuteOutcome.Executed(answered))
+            store.dispatch(ThreadActionCardSpecIntent.SubmitForm(mapOf("title" to ActionCardFormValue.Text("Late answer"))))
+            runCurrent()
+            assertEquals(2, calls.size)
+            assertNull(store.state.value.form)
+            assertNull(readActionCardFormDraft(draftKey))
+
+            // 3. Stored state == "expired" question:ask is still hard-ended: press ignored, inline submit blocked and draft cleared.
+            val hardExpiredQuestion = softExpiredQuestion.copy(state = "expired")
+            assertFalse(hardExpiredQuestion.isQuestionCardPastDeadline(after))
+            assertEquals(
+                ThreadActionCardSpecPress.Ignore,
+                threadActionCardSpecPress(hardExpiredQuestion.expiredAsOf(after), questionSpec, "fill", viewerServerId = "s-1"),
+            )
+            store.dispatch(ThreadActionCardSpecIntent.InlineValuesChanged("m-q-hard", inlineChoice))
+            store.dispatch(ThreadActionCardSpecIntent.Press("m-q-hard", "fill", hardExpiredQuestion, questionSpec))
+            assertNull(store.state.value.form)
+            store.dispatch(ThreadActionCardSpecIntent.SubmitInlineForm("m-q-hard", hardExpiredQuestion, "answers", "fill", inlineChoice))
+            runCurrent()
+            assertEquals(2, calls.size)
+            assertNull(store.state.value.slice("m-q-hard").inlineValues)
+
+            // 4. Non-question:ask card past expiresAt is still hard-ended: press ignored and submit blocked.
+            val expiredChannel =
+                ThreadActionCard(
+                    type = "channel:create",
+                    state = "prepared",
+                    confirmationVersion = 3,
+                    expiresAt = deadline,
+                )
+            assertEquals(
+                ThreadActionCardSpecPress.Ignore,
+                threadActionCardSpecPress(expiredChannel.expiredAsOf(after), questionSpec, "fill", viewerServerId = "s-1"),
+            )
+            store.dispatch(ThreadActionCardSpecIntent.Press("m-ch", "fill", expiredChannel, questionSpec))
+            assertNull(store.state.value.form)
+            assertEquals(2, calls.size)
+        } finally {
+            forgetActionCardFormDrafts()
         }
     }
 }

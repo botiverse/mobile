@@ -15,6 +15,7 @@ import build.raft.app.data.actionCardFromMessageMetadata
 import build.raft.app.data.expiredAsOf
 import build.raft.app.data.isActionCardExpiredRefusal
 import build.raft.app.data.isPastExpiry
+import build.raft.app.data.isQuestionCardPastDeadline
 import build.raft.app.data.markedExpired
 import build.raft.app.data.parseActionCardSpec
 import build.raft.app.data.stripActionCardSpec
@@ -119,6 +120,36 @@ class ThreadActionCardExpiryTest {
         assertEquals("withdrawn", card(type = "question:ask", state = "withdrawn").expiredAsOf(after).state)
         // An unreadable deadline is no deadline.
         assertEquals("prepared", card(expiresAt = "soon").expiredAsOf(after).state)
+
+        // Soft expiry (slock #18039 / #triage:#763): a prepared question:ask card past its deadline
+        // stays prepared and answerable (isPastExpiry false, isQuestionCardPastDeadline true), while
+        // a stored expired question:ask card and non-question cards past deadline remain hard-ended.
+        val question = card(type = "question:ask")
+        assertFalse(question.isPastExpiry(before))
+        assertFalse(question.isPastExpiry(after))
+        assertFalse(question.isQuestionCardPastDeadline(before))
+        assertTrue(question.isQuestionCardPastDeadline(after))
+        assertEquals("prepared", question.expiredAsOf(after).state)
+        assertFalse(question.expiredAsOf(after).hasEnded)
+        assertEquals(RaftActionCardStatus.Prepared, question.expiredAsOf(after).actionCardSpecStatus())
+        assertFalse(threadActionCardCommitBlockedByEnd(question, after))
+
+        val storedExpiredQuestion = card(type = "question:ask", state = "expired")
+        assertFalse(storedExpiredQuestion.isQuestionCardPastDeadline(after))
+        assertTrue(storedExpiredQuestion.isExpired)
+        assertTrue(storedExpiredQuestion.hasEnded)
+        assertEquals(RaftActionCardStatus.Expired, storedExpiredQuestion.expiredAsOf(after).actionCardSpecStatus())
+        assertTrue(threadActionCardCommitBlockedByEnd(storedExpiredQuestion, after))
+
+        // Non-question cards (including request:prepare, seats:add, agent:create) still hard-end past expiresAt.
+        for (nonQuestion in listOf("channel:create", "agent:create", "request:prepare", "seats:add", "plan:upgrade")) {
+            val other = card(type = nonQuestion)
+            assertTrue(other.isPastExpiry(after), nonQuestion)
+            assertFalse(other.isQuestionCardPastDeadline(after), nonQuestion)
+            assertEquals("expired", other.expiredAsOf(after).state, nonQuestion)
+            assertTrue(other.expiredAsOf(after).hasEnded, nonQuestion)
+            assertTrue(threadActionCardCommitBlockedByEnd(other, after), nonQuestion)
+        }
     }
 
     @Test

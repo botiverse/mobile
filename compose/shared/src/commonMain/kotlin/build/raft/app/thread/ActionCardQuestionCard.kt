@@ -82,6 +82,9 @@ import build.raft.designsystem.components.RaftIconButtonSize
 import build.raft.designsystem.components.RaftMessageActionCardDefaults
 import build.raft.designsystem.components.RaftGlyph
 import build.raft.designsystem.components.RaftGlyphIcon
+import build.raft.designsystem.components.RaftStatusDot
+import build.raft.designsystem.components.RaftStatusSize
+import build.raft.designsystem.components.RaftStatusVariant
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 
@@ -194,9 +197,9 @@ internal fun ThreadActionCard.preparedRequestAddressedToViewer(viewerUserId: Str
 
 /**
  * Whether this viewer is shown the answerer close (`×`) control on [this] card (web
- * `useQuestionCardClose`, slock #16473): a `question:ask` card whose server serves
- * `answererCanClose`, while still `prepared` and not past its `expiresAt`, and this viewer may
- * answer it ([canAnswer]).
+ * `useQuestionCardClose`, slock #16473, #18039): a `question:ask` card whose server serves
+ * `answererCanClose`, while still `prepared` (past its `expiresAt` too, since question expiry is
+ * soft), and this viewer may answer it ([canAnswer]).
  */
 internal fun ThreadActionCard.questionAnswererCanClose(
     canAnswer: Boolean,
@@ -209,6 +212,8 @@ internal fun ThreadActionCard.questionAnswererCanClose(
 
 internal const val ACTION_CARD_QUESTION_CLOSE_BUTTON_TAG = "action_card_question_close_button"
 internal const val ACTION_CARD_QUESTION_CLOSE_UNDO_ROW_TAG = "action_card_question_close_undo_row"
+internal const val ACTION_CARD_QUESTION_PAST_DEADLINE_TAG = "action_card_question_past_deadline"
+internal const val ACTION_CARD_QUESTION_STATUS_TAG = "action_card_question_status"
 
 /**
  * The `×` at the end of a question card's header that closes it without answering (web
@@ -707,13 +712,17 @@ internal fun ActionCardQuestionButtonRow(
     onWaitingChange: ((Boolean) -> Unit)? = null,
     endedLine: AnnotatedString? = null,
     description: String? = null,
+    /** Soft-expired status label ("Expired", slock #18039) shown beside the question while still answerable. */
+    statusLabel: String? = null,
+    /** Soft-expired note ("No answer within 1 day. It can still be answered, and Scout will get the answer."). */
+    pastDeadlineLine: String? = null,
 ) {
     RaftDesignSystemTheme {
         Column(
             modifier.fillMaxWidth().widthIn(max = RaftMessageActionCardDefaults.MaxWidth),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (headerTrailing != null) {
+            if (statusLabel != null || headerTrailing != null) {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -725,7 +734,22 @@ internal fun ActionCardQuestionButtonRow(
                         style = RaftTheme.typography.body.copy(fontWeight = FontWeight.SemiBold),
                         color = RaftTheme.colors.foreground,
                     )
-                    headerTrailing()
+                    if (statusLabel != null) {
+                        Row(
+                            modifier = Modifier.padding(top = 4.dp).testTag(ACTION_CARD_QUESTION_STATUS_TAG),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RaftStatusDot(variant = RaftStatusVariant.Muted, size = RaftStatusSize.Md)
+                            RaftText(
+                                text = statusLabel,
+                                style = RaftTheme.typography.caption.copy(fontWeight = FontWeight.SemiBold),
+                                color = RaftTheme.colors.foregroundMuted,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    headerTrailing?.invoke()
                 }
             } else {
                 RaftText(question, style = RaftTheme.typography.body.copy(fontWeight = FontWeight.SemiBold), color = RaftTheme.colors.foreground)
@@ -747,6 +771,7 @@ internal fun ActionCardQuestionButtonRow(
                         canSubmit = canSubmit,
                         submitting = submitting,
                         hint = hint,
+                        pastDeadlineLine = pastDeadlineLine,
                         displayLocale = displayLocale,
                         onSend = onSend,
                         onWaitingChange = onWaitingChange,
@@ -798,13 +823,13 @@ internal fun questionAnsweredText(answerer: String, answer: String): AnnotatedSt
 }
 
 @Composable
-private fun QuestionHint(text: String) {
-    RaftText(text, style = RaftTheme.typography.footnote, color = RaftTheme.colors.foregroundMuted)
+private fun QuestionHint(text: String, modifier: Modifier = Modifier) {
+    RaftText(text, modifier = modifier, style = RaftTheme.typography.footnote, color = RaftTheme.colors.foregroundMuted)
 }
 
 @Composable
-private fun QuestionHint(text: AnnotatedString) {
-    RaftText(text, style = RaftTheme.typography.footnote, color = RaftTheme.colors.foregroundMuted)
+private fun QuestionHint(text: AnnotatedString, modifier: Modifier = Modifier) {
+    RaftText(text, modifier = modifier, style = RaftTheme.typography.footnote, color = RaftTheme.colors.foregroundMuted)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -819,6 +844,7 @@ private fun QuestionButtons(
     canSubmit: Boolean,
     submitting: Boolean,
     hint: String?,
+    pastDeadlineLine: String?,
     displayLocale: String,
     onSend: (Map<String, ActionCardFormValue>) -> Unit,
     onWaitingChange: ((Boolean) -> Unit)? = null,
@@ -975,8 +1001,9 @@ private fun QuestionButtons(
             RaftText(stringResource(Res.string.action_card_question_submitted), style = RaftTheme.typography.callout, color = RaftTheme.colors.foregroundMuted)
             AgentStatusRowActionButton(text = stringResource(Res.string.action_card_question_undo), onClick = { undoable.undo() })
         }
-    } else if (hint != null) {
-        QuestionHint(hint)
+    } else {
+        if (hint != null) QuestionHint(hint)
+        if (pastDeadlineLine != null) QuestionHint(pastDeadlineLine, modifier = Modifier.testTag(ACTION_CARD_QUESTION_PAST_DEADLINE_TAG))
     }
 }
 

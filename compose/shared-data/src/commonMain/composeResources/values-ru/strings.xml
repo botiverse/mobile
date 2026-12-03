@@ -5878,6 +5878,7 @@
     <string name="action_card_question_hours_left_one">Остался %1$d час</string>
     <string name="action_card_question_hours_left_other">Осталось часов: %1$d</string>
     <string name="action_card_question_under_an_hour">Осталось меньше часа</string>
+    <string name="action_card_question_past_deadline_line">За %1$s ответа не было. Ответить ещё можно — агент %2$s получит ответ.</string>
     <string name="action_card_question_asking_you">%1$s спрашивает вас</string>
     <string name="action_card_question_waiting_for">Ждём ответа: %1$s</string>
     <string name="action_card_question_waiting_for_your_answer">%1$s ждёт вашего ответа</string>

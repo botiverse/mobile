@@ -152,8 +152,9 @@ private val threadActionCardJson = Json {
      * slock #13254): on every `prepared` card, prepared + 30 days or the type's own deadline (a
      * question card, a seat request, a human-started plan upgrade); absent without one. A 30-day
      * card past it is served `expired` and still carries it: it dates the "Expired on" line. Past
-     * it on the client clock the App draws the card expired too ([expiredAsOf]); the server's 409
-     * is final.
+     * it on the client clock the App draws non-question cards expired too ([expiredAsOf]); a
+     * `prepared` `question:ask` card's expiry is soft ([isQuestionCardPastDeadline], slock #18039),
+     * drawn Expired while staying answerable and closeable. The server's 409 is final.
      */
     val expiresAt: String? = null,
     /**
@@ -437,18 +438,34 @@ private val threadActionCardJson = Json {
 /** [ThreadActionCard.expiresAt] as epoch millis; null when absent or unreadable. */
 @RaftCoreInternalApi fun ThreadActionCard.expiresAtEpochMillis(): Long? = parseRaftTimestampEpochMillisOrNull(expiresAt)
 
-/**
- * Whether the client clock ([nowMillis]) is past a `prepared` card's [ThreadActionCard.expiresAt]
- * (web `isActionCardShownExpired`). The client clock decides only whether buttons show and dialogs
- * open; the server's 409 is final.
- */
-@RaftCoreInternalApi fun ThreadActionCard.isPastExpiry(nowMillis: Long): Boolean {
+/** Whether the client clock ([nowMillis]) is past a `prepared` card's [ThreadActionCard.expiresAt]. */
+private fun ThreadActionCard.isPastServedDeadline(nowMillis: Long): Boolean {
     if (!state.equals("prepared", ignoreCase = true)) return false
     val deadline = expiresAtEpochMillis() ?: return false
     return nowMillis > deadline
 }
 
-/** [this] as it is drawn at [nowMillis]: `expired` once past [ThreadActionCard.expiresAt], else unchanged. */
+/**
+ * Whether [this] is a `question:ask` card still `prepared` past its [ThreadActionCard.expiresAt]
+ * (web `isQuestionCardPastDeadline`, slock #18039 / #triage:#763): its expiry is soft, so the
+ * header shows Expired and the card says it can still be answered, while keeping its answer and
+ * close controls active.
+ */
+@RaftCoreInternalApi fun ThreadActionCard.isQuestionCardPastDeadline(nowMillis: Long): Boolean =
+    type.equals(QuestionAskActionCardType, ignoreCase = true) && isPastServedDeadline(nowMillis)
+
+/**
+ * Whether the client clock ([nowMillis]) hard-ends a `prepared` card past its
+ * [ThreadActionCard.expiresAt] (web `isActionCardShownExpired`). Never true for a `question:ask`
+ * card still `prepared`: its expiry is soft ([isQuestionCardPastDeadline], slock #18039). The
+ * client clock decides only whether buttons show and dialogs open; the server's 409 is final.
+ */
+@RaftCoreInternalApi fun ThreadActionCard.isPastExpiry(nowMillis: Long): Boolean {
+    if (type.equals(QuestionAskActionCardType, ignoreCase = true)) return false
+    return isPastServedDeadline(nowMillis)
+}
+
+/** [this] as it is drawn at [nowMillis]: `expired` once past [ThreadActionCard.expiresAt] (never a `prepared` `question:ask` card, whose expiry is soft), else unchanged. */
 @RaftCoreInternalApi fun ThreadActionCard.expiredAsOf(nowMillis: Long): ThreadActionCard =
     if (isPastExpiry(nowMillis)) copy(state = "expired") else this
 

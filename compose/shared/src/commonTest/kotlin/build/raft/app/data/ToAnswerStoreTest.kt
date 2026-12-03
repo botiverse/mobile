@@ -380,12 +380,18 @@ class ToAnswerStoreTest {
     }
 
     @Test
-    fun deadlineExpiryEndsRowWithoutSocketEventAndFailedRereadKeepsLoadedRows() = runTest {
+    fun deadlineExpiryEndsRequestRowsOnlyAndKeepsSoftExpiredQuestions() = runTest {
         val api = FakeToAnswerApi()
         api.enqueue(
             ToAnswerListResponse(
-                items = listOf(item("m1", kind = ToAnswerCardKind.Request, expiresAt = "2026-11-27T10:06:00.000Z"), item("m2")),
-                count = 2,
+                items =
+                    listOf(
+                        item("m1", kind = ToAnswerCardKind.Request, expiresAt = "2026-11-27T10:06:00.000Z"),
+                        item("m2"),
+                        item("m3", kind = ToAnswerCardKind.Question, expiresAt = "2026-11-27T10:06:00.000Z"),
+                        item("m4", kind = ToAnswerCardKind.Confirm, expiresAt = "2026-11-27T10:06:00.000Z"),
+                    ),
+                count = 4,
             )
         )
         api.enqueueError("network")
@@ -401,17 +407,20 @@ class ToAnswerStoreTest {
         advanceTimeBy(60_000L)
         runCurrent()
 
+        // Request card expires locally; question and confirm cards stay open (soft expiry, slock #18039).
         assertEquals(mapOf("m1" to ToAnswerEnded(state = "expired")), store.state.value.ended)
-        assertEquals(1, store.state.value.count)
+        assertEquals(3, store.state.value.count)
 
         // Failed re-read keeps loaded rows.
         store.loadNow("srv-1")
         assertEquals(ToAnswerStatus.Loaded, store.state.value.status)
         assertTrue(store.state.value.items.any { it.messageId == "m2" })
+        assertTrue(store.state.value.items.any { it.messageId == "m3" })
+        assertTrue(store.state.value.items.any { it.messageId == "m4" })
 
         advanceTimeBy(TO_ANSWER_ENDED_LINGER_MS)
         runCurrent()
-        assertEquals(listOf("m2"), store.state.value.items.map { it.messageId })
+        assertEquals(listOf("m2", "m3", "m4"), store.state.value.items.map { it.messageId })
 
         // Failed first read after reset reports Failed.
         store.clear()

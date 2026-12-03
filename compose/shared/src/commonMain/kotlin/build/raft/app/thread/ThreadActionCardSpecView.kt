@@ -81,6 +81,7 @@ import build.raft.app.data.isConnectMcpAction
 import build.raft.app.data.isMcpAccountRequestAction
 import build.raft.app.data.isPreparedRequestAction
 import build.raft.app.data.isInviteExternalAction
+import build.raft.app.data.isQuestionCardPastDeadline
 import build.raft.app.data.mcpAccountRequestAsksViewer
 import build.raft.app.data.upgradeCardPastFreeLine
 import build.raft.app.model.ConversationKind
@@ -357,6 +358,7 @@ internal fun ThreadActionCardSpecView(
     val displayLocale = rememberActionCardDisplayLocale()
     val nowMillis = currentRaftTimeContextProvider?.current?.nowEpochMillis ?: defaultNowMillis()
     val effectiveCard = card.expiredAsOf(nowMillis)
+    val questionPastDeadline = effectiveCard.isQuestionCardPastDeadline(nowMillis)
     // An ended card's local form drafts go (web `EndedCardFormDrafts`).
     LaunchedEffect(messageId, effectiveCard.isExecuted, effectiveCard.hasEnded) {
         if (effectiveCard.isExecuted || effectiveCard.hasEnded) clearActionCardFormDrafts(messageId)
@@ -608,6 +610,8 @@ internal fun ThreadActionCardSpecView(
             onWaitingChange = { answerWaiting = it },
             endedLine = if (!effectiveCard.isExecuted) question.endedLine else null,
             description = remember(rendered, effectiveCard, inline, displayLocale) { effectiveCard.buttonRowDescription(rendered, inline, displayLocale) },
+            statusLabel = if (questionPastDeadline) stringResource(Res.string.thread_action_card_status_expired) else null,
+            pastDeadlineLine = question.pastDeadlineLine,
         )
         return
     }
@@ -669,6 +673,7 @@ internal fun ThreadActionCardSpecView(
             titleOverride = accountRequest?.titleOverride,
             hideFoldedResult = accountRequest != null,
             keepUnfolded = batchRunning,
+            questionPastDeadline = questionPastDeadline,
         )
     RaftActionCardView(
         card = shown,
@@ -686,6 +691,7 @@ internal fun ThreadActionCardSpecView(
                 RaftActionCardSlim(
                     title = it.slimTitle,
                     description = it.slimDescription,
+                    pastDeadlineLine = it.pastDeadlineLine,
                     statusLine = if (effectiveCard.isExecuted) it.answeredLine else it.endedLine,
                     statusCheck = effectiveCard.isExecuted,
                     reason = questionReason,
@@ -907,6 +913,8 @@ internal data class QuestionCardWords(
     val answeredLine: AnnotatedString?,
     val slimTitle: String?,
     val slimDescription: String?,
+    /** Soft-expired question card note ("No answer within 1 day. It can still be answered, and Scout will get the answer.", slock #18039). */
+    val pastDeadlineLine: String? = null,
     /** Ended without an answer: the one line where the question's options (C) or the card (B, folded) were. */
     val endedLine: AnnotatedString?,
 )
@@ -1030,6 +1038,13 @@ private fun rememberQuestionCardWords(
     val nowMillis = currentRaftTimeContextProvider?.current?.nowEpochMillis ?: defaultNowMillis()
     val timeLeft = questionTimeLeft(card.expiresAtEpochMillis(), nowMillis)?.let { questionTimeLeftText(it) }
     val waiting = card.actionCardSpecStatus() == RaftActionCardStatus.Prepared || card.isFrozen
+    val pastDeadlineLine =
+        if (waiting && card.isQuestionCardPastDeadline(nowMillis)) {
+            val duration = questionWaitText(questionWait(card.questionExpiresInMinutes))
+            stringResource(Res.string.action_card_question_past_deadline_line, duration, asker)
+        } else {
+            null
+        }
     val answerer = card.executedByUserName?.takeIf { it.isNotBlank() } ?: addressee
     val answer = spec.questionAnswerText(displayLocale)
     val questionRecord = if (card.isExecuted) spec.result?.questionRecordLine() else null
@@ -1102,6 +1117,7 @@ private fun rememberQuestionCardWords(
                 headerNamesPerson -> timeLeft
                 else -> questionLineWithTimeLeft(stringResource(Res.string.action_card_question_waiting_for, addressee), timeLeft)
             },
+        pastDeadlineLine = pastDeadlineLine,
         endedLine = endedLine,
     )
 }

@@ -5277,6 +5277,7 @@
     <string name="action_card_question_hours_left_one">Resta %1$d hora</string>
     <string name="action_card_question_hours_left_other">Restam %1$d horas</string>
     <string name="action_card_question_under_an_hour">Resta menos de uma hora</string>
+    <string name="action_card_question_past_deadline_line">Sem resposta em %1$s. Ainda é possível responder, e %2$s receberá a resposta.</string>
     <string name="action_card_question_asking_you">%1$s está perguntando a você</string>
     <string name="action_card_question_waiting_for">Aguardando %1$s</string>
     <string name="action_card_question_waiting_for_your_answer">%1$s está aguardando sua resposta</string>

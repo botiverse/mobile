@@ -205,10 +205,10 @@ class ThreadActionCardQuestionCloseUiTest {
         waitForIdle()
         onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_BUTTON_TAG).assertDoesNotExist()
 
-        // Past deadline -> no ×.
+        // Past deadline -> still closable (soft expiry, slock #18039).
         current = buttonRowCard(expiresAt = pastExpiresAt)
         waitForIdle()
-        onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_BUTTON_TAG).assertDoesNotExist()
+        onNodeWithTag(ACTION_CARD_QUESTION_CLOSE_BUTTON_TAG).assertExists().assertIsEnabled()
 
         // Non-prepared states -> no ×.
         for (state in listOf("executed", "closed", "withdrawn", "expired", "frozen", "reconfirm_required")) {

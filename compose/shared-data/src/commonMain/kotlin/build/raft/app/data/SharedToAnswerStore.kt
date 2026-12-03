@@ -649,7 +649,10 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
             }
     }
 
-    /** Ends any listed rows past their deadline and schedules the next deadline check cleanly. */
+    /**
+     * Ends any listed request rows past their deadline and schedules the next deadline check cleanly.
+     * Question/confirm cards never expire locally: their expiry is soft (slock #18039 / #triage:#763).
+     */
     private fun scheduleExpiryLocked() {
         expiryJob?.cancel()
         expiryJob = null
@@ -659,7 +662,7 @@ private const val TO_ANSWER_MAX_EXPIRY_TIMER_MS: Long = 2_147_483_647L
         var nextAt: Long? = null
         val expiredIds = mutableListOf<String>()
         for (item in current.items) {
-            if (item.messageId in current.ended) continue
+            if (item.messageId in current.ended || item.kind != ToAnswerCardKind.Request) continue
             val expiresRaw = item.expiresAt ?: continue
             val at = parseRaftTimestampEpochMillisOrNull(expiresRaw) ?: continue
             if (at <= now) {

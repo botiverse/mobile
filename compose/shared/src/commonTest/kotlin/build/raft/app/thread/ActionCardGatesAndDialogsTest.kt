@@ -15,7 +15,10 @@ import build.raft.app.data.WireActionCardMetadata
 import build.raft.app.data.actionCardFromMessageMetadata
 import build.raft.app.data.buildCreateAgentBody
 import build.raft.app.data.evaluateThreadActionCardAccess
+import build.raft.app.data.expiredAsOf
 import build.raft.app.data.isActionCardOperableFromPeerServer
+import build.raft.app.data.isPastExpiry
+import build.raft.app.data.isQuestionCardPastDeadline
 import build.raft.app.data.isOutsideActionCardCarrier
 import build.raft.app.data.isPeerServerCarrierEligible
 import build.raft.app.data.toMessageMetadata
@@ -23,6 +26,7 @@ import build.raft.app.data.toThreadActionCard
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
+import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.Test
@@ -439,5 +443,58 @@ class ActionCardGatesAndDialogsTest {
             )
         assertEquals(listOf(MemberKind.Agent to "a-1", MemberKind.Human to "u-1"), candidates.map { it.kind to it.id })
         assertEquals(listOf("Reef", "Alice"), candidates.map { it.displayName })
+    }
+
+    @Test
+    fun softExpiredQuestionCardKeepsAccessAndFrameStatusOpenWhileNonQuestionHardEnds() {
+        val deadline = "2026-12-05T10:00:00.000Z"
+        val after = requireNotNull(parseRaftTimestampEpochMillisOrNull(deadline)) + 60_000L
+
+        val softExpiredQuestion =
+            ThreadActionCard(
+                type = "question:ask",
+                state = "prepared",
+                expiresAt = deadline,
+                questionAddresseeUserId = "u-viewer",
+                answererCanClose = true,
+            )
+        val effectiveQuestion = softExpiredQuestion.expiredAsOf(after)
+        assertTrue(softExpiredQuestion.isQuestionCardPastDeadline(after))
+        assertFalse(softExpiredQuestion.isPastExpiry(after))
+        assertFalse(effectiveQuestion.hasEnded)
+        assertEquals(RaftActionCardStatus.Prepared, effectiveQuestion.actionCardSpecStatus())
+        assertTrue(effectiveQuestion.questionAnswererCanClose(canAnswer = true, nowMillis = after))
+        assertNull(
+            evaluateThreadActionCardAccess(
+                card = effectiveQuestion,
+                viewerServerId = "srv-1",
+                viewerUserId = "u-viewer",
+                viewerServerRole = "member",
+                carrierArchived = false,
+                carrierJoined = true,
+                carrierIsDirectMessage = false,
+                carrierIsLounge = false,
+                carrierChannelName = "general",
+            ),
+        )
+
+        // Stored state == "expired" question:ask is still hard-ended.
+        val storedExpiredQuestion = softExpiredQuestion.copy(state = "expired")
+        assertFalse(storedExpiredQuestion.isQuestionCardPastDeadline(after))
+        assertTrue(storedExpiredQuestion.expiredAsOf(after).hasEnded)
+        assertEquals(RaftActionCardStatus.Expired, storedExpiredQuestion.expiredAsOf(after).actionCardSpecStatus())
+        assertFalse(storedExpiredQuestion.questionAnswererCanClose(canAnswer = true, nowMillis = after))
+
+        // Non-question card past expiresAt hard-ends immediately as before.
+        val expiredApproval =
+            ThreadActionCard(
+                type = "channel:create",
+                state = "prepared",
+                expiresAt = deadline,
+            )
+        assertTrue(expiredApproval.isPastExpiry(after))
+        assertFalse(expiredApproval.isQuestionCardPastDeadline(after))
+        assertTrue(expiredApproval.expiredAsOf(after).hasEnded)
+        assertEquals(RaftActionCardStatus.Expired, expiredApproval.expiredAsOf(after).actionCardSpecStatus())
     }
 }
