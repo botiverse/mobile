@@ -9,8 +9,11 @@ import build.raft.app.model.ServerSummary
 import build.raft.app.model.ThreadId
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 
 /**
@@ -160,6 +163,197 @@ class ForwardAgentLoungeTargetsTest {
         assertNull(result.data[2].agentSide)
     }
 
+    @Test
+    fun searchSynthesizesUnheldLoungeForEligibleAgentAndSkipsIneligibleOrNonPostableOnes() {
+        val nova =
+            ForwardMessageTarget(
+                serverId = serverId,
+                kind = ForwardMessageTargetKind.AgentDirectMessageCandidate,
+                id = "agent-nova",
+                title = "Nova",
+                memberId = MemberId("agent-nova"),
+                peerKind = "agent",
+                requiredAction = ForwardMessageTargetRequiredAction.CreateDirectMessage,
+            )
+        val assistant =
+            ForwardMessageTarget(
+                serverId = serverId,
+                kind = ForwardMessageTargetKind.AgentDirectMessageCandidate,
+                id = "agent-helper",
+                title = "Helper",
+                memberId = MemberId("agent-helper"),
+                peerKind = "agent",
+            )
+        val deleted =
+            ForwardMessageTarget(
+                serverId = serverId,
+                kind = ForwardMessageTargetKind.AgentDirectMessageCandidate,
+                id = "agent-old",
+                title = "OldBot",
+                memberId = MemberId("agent-old"),
+                peerKind = "agent",
+            )
+        val archivedHeld =
+            ForwardMessageTarget(
+                serverId = serverId,
+                kind = ForwardMessageTargetKind.RecentDirectMessage,
+                id = "dm-tenny",
+                title = "Tenny",
+                channelId = ChannelId("dm-tenny"),
+                memberId = MemberId("agent-tenny"),
+                peerKind = "agent",
+            )
+        val remote =
+            ForwardMessageTarget(
+                serverId = ServerId("server-remote"),
+                kind = ForwardMessageTargetKind.AgentDirectMessageCandidate,
+                id = "agent-remote",
+                title = "Remote",
+                memberId = MemberId("agent-remote"),
+                peerKind = "agent",
+            )
+        val members =
+            listOf(
+                MemberProfile(id = MemberId("agent-nova"), displayName = "Nova Live", handle = "nova", kind = MemberKind.Agent),
+                MemberProfile(
+                    id = MemberId("agent-helper"),
+                    displayName = "Helper",
+                    handle = "helper",
+                    kind = MemberKind.Agent,
+                    assistantOwnerUserId = "user-1",
+                ),
+                MemberProfile(
+                    id = MemberId("agent-old"),
+                    displayName = "OldBot",
+                    handle = "old",
+                    kind = MemberKind.Agent,
+                    agentDeletedAt = "2026-12-01T00:00:00Z",
+                ),
+            )
+        val archivedCandidates =
+            listOf(
+                ForwardLoungeCandidate(
+                    channelId = ChannelId("lounge-tenny"),
+                    agentId = "agent-tenny",
+                    agentName = "Tenny",
+                    listed = true,
+                    postable = false,
+                )
+            )
+
+        val rows =
+            listOf(nova, assistant, deleted, archivedHeld, remote).withAgentLoungeTargets(
+                enabled = true,
+                serverId = serverId,
+                candidates = archivedCandidates,
+                query = "a",
+                serverMembers = members,
+                deletedAgentIds = setOf("agent-gone"),
+            )
+
+        val goneTarget =
+            ForwardMessageTarget(
+                serverId = serverId,
+                kind = ForwardMessageTargetKind.AgentDirectMessageCandidate,
+                id = "agent-gone",
+                title = "Gone",
+                memberId = MemberId("agent-gone"),
+                peerKind = "agent",
+            )
+        val goneRows =
+            listOf(goneTarget).withAgentLoungeTargets(
+                enabled = true,
+                serverId = serverId,
+                candidates = emptyList(),
+                query = "gon",
+                deletedAgentIds = setOf("agent-gone"),
+            )
+        assertEquals(listOf("agent-gone"), goneRows.map { it.id })
+
+        assertEquals(
+            listOf("agent-nova", "lounge-agent:agent-nova", "agent-helper", "agent-old", "dm-tenny", "agent-remote"),
+            rows.map { it.id },
+        )
+        val unresolved = rows[1]
+        assertEquals("Nova Live", unresolved.title)
+        assertNull(unresolved.channelId)
+        assertEquals(MemberId("agent-nova"), unresolved.memberId)
+        assertEquals("agent-nova", unresolved.loungeAgentId)
+        assertEquals(ForwardAgentConversationSide.Lounge, unresolved.agentSide)
+        assertEquals(ForwardMessageTargetRequiredAction.OpenAgentLounge, unresolved.requiredAction)
+        assertFalse(unresolved.canForwardNow)
+
+        // Blank query never synthesizes unheld Lounges.
+        val blankRows =
+            listOf(nova).withAgentLoungeTargets(
+                enabled = true,
+                serverId = serverId,
+                candidates = emptyList(),
+                query = "",
+                serverMembers = members,
+            )
+        assertEquals(listOf("agent-nova"), blankRows.map { it.id })
+    }
+
+    @Test
+    fun resolveTargetChannelOpensUnheldLoungeAndRejectsReadOnlyOrArchivedOnes() = runTest {
+        RaftAgentLounges.clear()
+        val openBody =
+            """
+            {
+              "channel": {"id": "lounge-nova", "name": "_lounge-nova-0001", "type": "channel", "joined": true, "loungeAgentId": "agent-nova"},
+              "joined": true,
+              "canPost": true,
+              "listed": false
+            }
+            """.trimIndent()
+        val target =
+            ForwardMessageTarget(
+                serverId = serverId,
+                kind = ForwardMessageTargetKind.RecentChannel,
+                id = "lounge-agent:agent-nova",
+                title = "Nova",
+                channelId = null,
+                memberId = MemberId("agent-nova"),
+                canForwardNow = false,
+                requiredAction = ForwardMessageTargetRequiredAction.OpenAgentLounge,
+                agentSide = ForwardAgentConversationSide.Lounge,
+                loungeAgentId = "agent-nova",
+            )
+
+        val okRepo = repository(flag = true, role = "member", openLoungeBody = openBody)
+        val resolved = assertIs<DataResult.Content<ForwardMessageDestination>>(okRepo.resolveTargetChannel(serverId, target))
+        assertEquals(ChannelId("lounge-nova"), resolved.data.channelId)
+        assertEquals(MemberId("agent-nova"), resolved.data.resolvedMemberId)
+        assertNotNull(RaftAgentLounges.lounge(serverId.value, "lounge-nova"))
+
+        val readOnlyBody =
+            """
+            {
+              "channel": {"id": "lounge-ro", "name": "_lounge-ro-0002", "type": "channel", "joined": true, "loungeAgentId": "agent-nova"},
+              "joined": true,
+              "canPost": false
+            }
+            """.trimIndent()
+        val roRepo = repository(flag = true, role = "member", openLoungeBody = readOnlyBody)
+        val roResult = assertIs<DataResult.Error>(roRepo.resolveTargetChannel(serverId, target))
+        assertEquals("forward_target_unavailable", roResult.error.code)
+        assertTrue(!roResult.error.retryable)
+
+        val archivedBody =
+            """
+            {
+              "channel": {"id": "lounge-arch", "name": "_lounge-arch-0003", "type": "channel", "joined": true, "loungeAgentId": "agent-nova", "archivedAt": "2026-12-01T00:00:00Z"},
+              "joined": true,
+              "canPost": true
+            }
+            """.trimIndent()
+        val archRepo = repository(flag = true, role = "member", openLoungeBody = archivedBody)
+        val archResult = assertIs<DataResult.Error>(archRepo.resolveTargetChannel(serverId, target))
+        assertEquals("forward_target_unavailable", archResult.error.code)
+        RaftAgentLounges.clear()
+    }
+
     private suspend fun directory(repository: RealForwardMessageTargetRepository): List<ForwardMessageTarget> =
         assertIs<DataResult.Content<ForwardMessageTargetDirectoryPage>>(
             repository.directoryTargets(serverId, sessionId = "s", pageSize = 30)
@@ -171,6 +365,7 @@ class ForwardAgentLoungeTargetsTest {
         snapshot: HomeSnapshot? = homeSnapshot(),
         known: List<RaftAgentLounge> = emptyList(),
         searchBody: String = """{"targets":[]}""",
+        openLoungeBody: String? = null,
     ): RealForwardMessageTargetRepository {
         val store =
             InMemoryRaftAuthSessionStore(
@@ -182,7 +377,7 @@ class ForwardAgentLoungeTargetsTest {
                     servers = listOf(StoredAuthServer(id = serverId.value, name = "HQ", role = role)),
                 )
             )
-        val network = SearchOnlyNetworkClient(searchBody)
+        val network = SearchOnlyNetworkClient(searchBody, openLoungeBody)
         return RealForwardMessageTargetRepository(
             sessionStore = store,
             networkClient = network,
@@ -203,7 +398,10 @@ class ForwardAgentLoungeTargetsTest {
             unreadTotal = 0,
         )
 
-    private class SearchOnlyNetworkClient(private val searchBody: String) : RaftNetworkClient {
+    private class SearchOnlyNetworkClient(
+        private val searchBody: String,
+        private val openLoungeBody: String? = null,
+    ) : RaftNetworkClient {
         override suspend fun request(
             priority: DataRequestPriority,
             path: String,
@@ -212,10 +410,11 @@ class ForwardAgentLoungeTargetsTest {
             serverIdOverride: ServerId?,
             bodyText: String?,
         ): HomeNetworkResponse =
-            if (path == ForwardTargetSearchPath) {
-                HomeNetworkResponse(code = 200, bodyText = searchBody)
-            } else {
-                HomeNetworkResponse(code = 404, bodyText = "{}")
+            when {
+                path == ForwardTargetSearchPath -> HomeNetworkResponse(code = 200, bodyText = searchBody)
+                method == "POST" && path.startsWith("agents/") && path.endsWith("/lounge") && openLoungeBody != null ->
+                    HomeNetworkResponse(code = 200, bodyText = openLoungeBody)
+                else -> HomeNetworkResponse(code = 404, bodyText = "{}")
             }
     }
 }

@@ -67,7 +67,8 @@ enum class ForwardMessageTargetKind {
 enum class ForwardMessageTargetRequiredAction(val wireValue: String?) {
     None(null),
     JoinChannel("join_channel"),
-    CreateDirectMessage("create_dm")
+    CreateDirectMessage("create_dm"),
+    OpenAgentLounge("open_agent_lounge")
 }
 
 enum class ForwardMessageSendMode(val wireValue: String) {
@@ -374,7 +375,11 @@ class RealForwardMessageTargetRepository(
     /** The Lounges this client knows in a server (default: [RaftAgentLounges]). */
     private val knownLounges: (ServerId) -> Collection<RaftAgentLounge> = { serverId ->
         RaftAgentLounges.lounges.value[serverId.value]?.values.orEmpty()
-    }
+    },
+    /** Already-in-memory server roster for unresolved Lounge eligibility checks (never fetches). */
+    private val serverMembersProvider: (ServerId) -> List<MemberProfile> = { emptyList() },
+    /** Already-known deleted agent ids in a server so search never synthesizes their Lounge. */
+    private val deletedAgentIdsProvider: (ServerId) -> Set<String> = { emptySet() }
 ) : ForwardMessageTargetRepository {
     private var nextDirectorySnapshotId = 0L
     private val directorySnapshots = mutableMapOf<String, ForwardMessageTargetDirectorySnapshot>()
@@ -763,7 +768,11 @@ class RealForwardMessageTargetRepository(
             return DataResult.Error(ScreenError(code = "forward_target_server_unauthorized", retryable = false))
         }
         val directChannelId = target.channelId
-        if (directChannelId != null && target.requiredAction != ForwardMessageTargetRequiredAction.JoinChannel) {
+        if (
+            directChannelId != null &&
+            target.requiredAction != ForwardMessageTargetRequiredAction.JoinChannel &&
+            target.requiredAction != ForwardMessageTargetRequiredAction.OpenAgentLounge
+        ) {
             return resolveForwardDestination(
                 sourceServerId = sourceServerId,
                 target = target,
@@ -815,6 +824,43 @@ class RealForwardMessageTargetRepository(
                         channelKind = ConversationKind.DirectMessage,
                         resolvedMemberId = memberId
                     )
+                }
+            }
+            ForwardMessageTargetRequiredAction.OpenAgentLounge -> {
+                if (target.serverId != sourceServerId || session.currentServerId != target.serverId.value) {
+                    return DataResult.Error(ScreenError(code = "forward_target_server_not_selected", retryable = false))
+                }
+                val agentId =
+                    target.loungeAgentId?.trim()?.takeIf { it.isNotBlank() }
+                        ?: target.memberId?.value?.trim()?.takeIf { it.isNotBlank() }
+                        ?: return DataResult.Error(ScreenError(code = "forward_target_missing_member", retryable = false))
+                when (val open = AgentLoungeApi(networkClient).openLounge(target.serverId, agentId)) {
+                    is DataResult.Content -> {
+                        val row = open.data.channel
+                        RaftAgentLounges.rememberRow(
+                            serverId = target.serverId.value,
+                            row = row,
+                            canPost = open.data.canPost,
+                            agentName = loungeAgentDisplayName(target.title),
+                            listed = open.data.listed,
+                        )
+                        if (!open.data.canPost || row.archived) {
+                            DataResult.Error(ScreenError(code = "forward_target_unavailable", retryable = false))
+                        } else {
+                            DataResult.Content(
+                                ForwardMessageDestination(
+                                    serverId = target.serverId,
+                                    channelId = row.channelId,
+                                    channelKind = ConversationKind.Channel,
+                                    resolvedMemberId = MemberId(agentId),
+                                )
+                            )
+                        }
+                    }
+                    is DataResult.Empty ->
+                        DataResult.Error(ScreenError(code = "forward_target_unavailable", retryable = false))
+                    is DataResult.Error -> open
+                    is DataResult.NoPermission -> open
                 }
             }
         }
@@ -999,11 +1045,14 @@ class RealForwardMessageTargetRepository(
         query: String,
     ): List<ForwardMessageTarget> {
         if (!agentLoungeAvailable(serverId)) return this
+        val serverMembers = serverMembersProvider(serverId).ifEmpty { memberRepository.cachedMembers(serverId) }
         return withAgentLoungeTargets(
             enabled = true,
             serverId = serverId,
             candidates = forwardLoungeCandidates(directMessages, knownLounges(serverId)),
             query = query,
+            serverMembers = serverMembers,
+            deletedAgentIds = deletedAgentIdsProvider(serverId),
         )
     }
 
@@ -1615,6 +1664,7 @@ private fun String?.toForwardRequiredAction(): ForwardMessageTargetRequiredActio
     when (this?.trim()?.lowercase()) {
         ForwardMessageTargetRequiredAction.JoinChannel.wireValue -> ForwardMessageTargetRequiredAction.JoinChannel
         ForwardMessageTargetRequiredAction.CreateDirectMessage.wireValue -> ForwardMessageTargetRequiredAction.CreateDirectMessage
+        ForwardMessageTargetRequiredAction.OpenAgentLounge.wireValue -> ForwardMessageTargetRequiredAction.OpenAgentLounge
         else -> ForwardMessageTargetRequiredAction.None
     }
 

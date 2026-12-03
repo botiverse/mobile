@@ -32,6 +32,8 @@ import build.raft.app.resources.*
 import build.raft.app.shell.raftBottomSafeAreaPadding
 import build.raft.app.thread.RaftForwardPickerLoadState
 import build.raft.app.thread.RaftForwardAgentLoungeFlag
+import build.raft.app.thread.RaftForwardCachedServerMembers
+import build.raft.app.thread.RaftForwardDeletedAgentIds
 import build.raft.app.thread.RaftForwardPickerSessionKey
 import build.raft.app.thread.RaftForwardTargetPicker
 import build.raft.app.thread.rememberForwardPickerLoungeAvailable
@@ -157,7 +159,9 @@ internal fun RaftWebPageForwardHost(
                 channelRepository = channelRepository,
                 memberRepository = memberRepository,
                 warningLogger = { bridge.log("web_panel_forward_targets $it") },
-                agentLoungeFlagEnabled = RaftForwardAgentLoungeFlag
+                agentLoungeFlagEnabled = RaftForwardAgentLoungeFlag,
+                serverMembersProvider = RaftForwardCachedServerMembers,
+                deletedAgentIdsProvider = RaftForwardDeletedAgentIds,
             )
         }
 

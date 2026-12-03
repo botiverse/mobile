@@ -28,6 +28,8 @@ import androidx.compose.ui.input.key.key
 import build.raft.app.components.SharedHomeSearchEditorOwner
 import build.raft.app.components.SharedHomeSearchInput
 import build.raft.app.composeHomeSearchEntityGroups
+import build.raft.app.withHomeSearchAgentLounges
+import build.raft.app.data.RaftAgentLounges
 import build.raft.app.data.SharedHomeContentState
 import build.raft.app.data.SharedHomeState
 import build.raft.app.data.SharedHomeNotification
@@ -47,6 +49,7 @@ import build.raft.app.data.SharedHomeSearchSavedIntent
 import build.raft.app.data.hasMessageSearchIntent
 import build.raft.app.data.InboxItem
 import build.raft.app.model.InboxItemKind
+import build.raft.app.model.MemberProfile
 import build.raft.app.model.Message
 import build.raft.app.note
 import build.raft.app.shell.opening
@@ -61,6 +64,7 @@ import build.raft.app.resolve
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -307,6 +311,10 @@ internal fun SharedHomeSearchPanel(
     // that group's local rows. Null: off (a conversation's own search), the local rows only.
     coreGroups: SearchCoreGroupsState? = null,
     onCoreGroupsIntent: (SearchCoreGroupsIntent) -> Unit = {},
+    // Agent Lounge discovery beside matched agents in Search / ⌘K (slock #18125).
+    agentLoungesEnabled: Boolean = false,
+    serverMembers: List<MemberProfile> = emptyList(),
+    deletedAgentIds: Set<String> = emptySet(),
 ) {
     val channelFilters = remember(homeState) { homeSearchChannelFilters(homeState) }
     val artifactsContext =
@@ -370,16 +378,48 @@ internal fun SharedHomeSearchPanel(
             membersLabel = membersEntityLabel,
         ).associate { it.result.key to it.result }
     }
-    val entityServerId = (homeState.content as? SharedHomeContentState.Content)?.snapshot?.server?.id?.value
-    // web composeSearchEntityGroups: Channels, People, Computers; a group's server answer for these
-    // words replaces its local rows.
-    val entityGroups = remember(state.query, entityResults, coreGroups, localEntityByKey, entityServerId, channelEntityLabel, agentEntityLabel, personEntityLabel) {
+    val entitySnapshot = (homeState.content as? SharedHomeContentState.Content)?.snapshot
+    val entityServerId = entitySnapshot?.server?.id?.value
+    val loungeAudienceHintLabel = stringResource(Res.string.thread_forward_target_hint_lounge)
+    val knownLoungesByServer by RaftAgentLounges.lounges.collectAsState()
+    val knownServerLounges =
+        remember(knownLoungesByServer, entityServerId, agentLoungesEnabled) {
+            if (!agentLoungesEnabled || entityServerId.isNullOrBlank()) emptyList()
+            else knownLoungesByServer[entityServerId]?.values?.toList().orEmpty()
+        }
+    // web composeSearchEntityGroups + withAgentLounges: Channels, People (with each eligible
+    // agent's Lounge right after it, slock #18125), Computers.
+    val entityGroups = remember(
+        state.query,
+        entityResults,
+        coreGroups,
+        localEntityByKey,
+        entityServerId,
+        channelEntityLabel,
+        agentEntityLabel,
+        personEntityLabel,
+        agentLoungesEnabled,
+        loungeAudienceHintLabel,
+        serverMembers,
+        deletedAgentIds,
+        knownServerLounges,
+        entitySnapshot,
+    ) {
         composeHomeSearchEntityGroups(
             query = state.query,
             local = entityResults,
             core = coreGroups,
             toChannel = { hit -> hit.toHomeSearchEntityResult(localEntityByKey, channelEntityLabel) },
             toPerson = { hit -> entityServerId?.let { hit.toHomeSearchEntityResult(localEntityByKey, it, agentEntityLabel, personEntityLabel) } },
+        ).withHomeSearchAgentLounges(
+            enabled = agentLoungesEnabled,
+            serverId = entityServerId,
+            visibleToEveryoneLabel = loungeAudienceHintLabel,
+            members = serverMembers,
+            deletedAgentIds = deletedAgentIds,
+            knownLounges = knownServerLounges,
+            homeDirectMessages = entitySnapshot?.directMessages.orEmpty(),
+            standaloneLounges = entitySnapshot?.standaloneLounges.orEmpty(),
         )
     }
     val allEntityResults = entityGroups.results

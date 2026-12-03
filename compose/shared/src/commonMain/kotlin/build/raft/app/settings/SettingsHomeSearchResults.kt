@@ -6,6 +6,7 @@ import build.raft.designsystem.components.raftScrollEdgeFade
 import build.raft.designsystem.components.raftScrollIntoViewGroup
 import build.raft.designsystem.components.raftScrollIntoViewWhen
 import build.raft.designsystem.components.rememberRaftScrollIntoViewGroup
+import build.raft.app.RaftLoungeAvatar
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.currentRaftChannelKinds
 import build.raft.app.resources.*
@@ -158,6 +159,19 @@ private fun SharedHomeSearchEntityLeadingAvatar(
                     modifier = Modifier.size(RaftIconTileSize.Sm.icon)
                 )
             }
+        SearchEntityType.AgentLounge -> {
+            val memberAvatarWireValue =
+                result.memberId
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { rememberRaftMemberAvatarWireValue(memberAvatarResolver, it) }
+            RaftLoungeAvatar(
+                agentId = result.memberId,
+                avatarWireValue = memberAvatarWireValue ?: result.avatarWireValue,
+                label = (result.loungeAgentName ?: result.title).removePrefix("@").removePrefix("#"),
+                cacheServerId = result.memberIdentity?.sourceServerId?.value,
+                avatarSize = RaftSearchMetrics.EntityLeading,
+            )
+        }
 
         else ->
             run {
@@ -688,6 +702,7 @@ internal fun searchEntityPinTarget(result: SearchEntityResult): SearchEntityPinT
                     id = it
                 )
             }
+        SearchEntityType.AgentLounge,
         SearchEntityType.Computer -> null
     }
 }

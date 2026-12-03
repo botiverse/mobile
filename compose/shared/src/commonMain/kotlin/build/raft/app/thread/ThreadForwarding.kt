@@ -726,6 +726,8 @@ private fun ForwardMessageTarget.threadForwardTargetSubtitle(): String =
             subtitle.ifBlank { "Join channel before forwarding" }
         ForwardMessageTargetRequiredAction.CreateDirectMessage ->
             subtitle.ifBlank { "Start DM before forwarding" }
+        ForwardMessageTargetRequiredAction.OpenAgentLounge ->
+            subtitle
         ForwardMessageTargetRequiredAction.None ->
             subtitle.ifBlank {
                 when (kind) {

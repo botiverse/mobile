@@ -6,6 +6,7 @@ import build.raft.app.data.ForwardMessageTarget
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.ForwardMessageTargetRepository
 import build.raft.app.model.ChannelId
+import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
 
 /**
@@ -68,4 +69,14 @@ internal fun List<ForwardMessageTarget>.threadForwardConversationPickerTargets(
  */
 internal val RaftForwardAgentLoungeFlag: (ServerId) -> Boolean = { serverId ->
     RaftSharedStoreRegistry.currentOrNull()?.serverFeatureFlags?.isEnabled(serverId, AGENT_LOUNGE_FEATURE_FLAG_KEY) == true
+}
+
+/** Cached server directory for Forward's unresolved Lounge eligibility check (never fetches). */
+internal val RaftForwardCachedServerMembers: (ServerId) -> List<MemberProfile> = { serverId ->
+    RaftSharedStoreRegistry.currentOrNull()?.serverMembersStore?.currentServerMembers(serverId).orEmpty()
+}
+
+/** Known deleted agent ids in a server so Forward search never synthesizes their Lounge. */
+internal val RaftForwardDeletedAgentIds: (ServerId) -> Set<String> = { serverId ->
+    RaftSharedStoreRegistry.currentOrNull()?.serverMembersStore?.deletedAgentIds(serverId).orEmpty()
 }

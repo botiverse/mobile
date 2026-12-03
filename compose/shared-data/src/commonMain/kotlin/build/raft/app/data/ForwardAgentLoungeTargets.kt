@@ -2,6 +2,8 @@ package build.raft.app.data
 
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
 
 /**
@@ -101,25 +103,66 @@ fun ForwardLoungeCandidate.toForwardLoungeTarget(serverId: ServerId, fallbackAva
     )
 
 /**
+ * An unresolved Lounge row for an agent found by search whose Lounge this client does not hold yet
+ * (botiverse/slock #18125): picking it resolves (and creates the first time) the Lounge via
+ * `POST /agents/:id/lounge` (`ForwardMessageTargetRequiredAction.OpenAgentLounge`).
+ */
+private fun unresolvedForwardLoungeTarget(
+    serverId: ServerId,
+    agentId: String,
+    fallbackAgentName: String,
+    avatarWireValue: String?,
+    membersById: Map<String, MemberProfile>,
+): ForwardMessageTarget {
+    val cleanName =
+        loungeAgentDisplayName(membersById[agentId]?.displayName)
+            ?: loungeAgentDisplayName(fallbackAgentName.trim().removePrefix("@"))
+            ?: ""
+    return ForwardMessageTarget(
+        serverId = serverId,
+        kind = ForwardMessageTargetKind.RecentChannel,
+        id = "lounge-agent:$agentId",
+        title = cleanName,
+        avatarWireValue = avatarWireValue,
+        channelId = null,
+        channelKind = ConversationKind.Channel,
+        channelType = "channel",
+        memberId = MemberId(agentId),
+        joined = true,
+        canForwardNow = false,
+        requiredAction = ForwardMessageTargetRequiredAction.OpenAgentLounge,
+        agentSide = ForwardAgentConversationSide.Lounge,
+        loungeAgentId = agentId,
+    )
+}
+
+/**
  * The picker's rows with agent DMs and Lounges told apart. [enabled] false: unchanged. Else every
  * agent DM row is marked [ForwardAgentConversationSide.Private] and followed by its agent's Lounge
  * (DM first, the two adjacent); a Lounge whose agent has no DM row here follows the list. The
  * empty-query list ([query] blank) offers listed Lounges only (the ones the viewer has been to);
- * a search offers a matched agent's Lounge whenever it exists. A Lounge the viewer may not post in
- * is never offered. Any plain channel row of a Lounge is replaced by its Lounge row.
+ * a search offers every eligible matched agent's Lounge on [serverId], held here or not (an unheld
+ * one resolves via [ForwardMessageTargetRequiredAction.OpenAgentLounge] on pick, slock #18125).
+ * A Lounge the viewer may not post in (archived or `canPost == false`), or a deleted/personal-
+ * assistant agent, is never offered. Any plain channel row of a Lounge is replaced by its Lounge row.
  */
 fun List<ForwardMessageTarget>.withAgentLoungeTargets(
     enabled: Boolean,
     serverId: ServerId,
     candidates: List<ForwardLoungeCandidate>,
     query: String,
+    serverMembers: List<MemberProfile> = emptyList(),
+    deletedAgentIds: Set<String> = emptySet(),
 ): List<ForwardMessageTarget> {
     if (!enabled) return this
     val cleanQuery = query.trim()
     val offered = candidates.filter { it.postable && (cleanQuery.isNotEmpty() || it.listed) }
     val byAgent = offered.associateBy { it.agentId }
+    val knownLoungeAgentIds = candidates.mapTo(HashSet()) { it.agentId }
     val loungeChannelIds = candidates.mapTo(HashSet()) { it.channelId.value }
+    val membersById = serverMembers.associateBy { it.id.value }
     val emitted = HashSet<String>()
+    val emittedAgents = HashSet<String>()
     val result = ArrayList<ForwardMessageTarget>(size + offered.size)
     for (target in this) {
         if (target.isAgentLoungeTarget()) continue
@@ -130,15 +173,43 @@ fun List<ForwardMessageTarget>.withAgentLoungeTargets(
             continue
         }
         result += target.copy(agentSide = ForwardAgentConversationSide.Private)
-        val lounge = target.memberId?.value?.let(byAgent::get) ?: continue
-        if (emitted.add(lounge.channelId.value)) {
-            result += lounge.toForwardLoungeTarget(target.serverId, fallbackAvatarWireValue = target.avatarWireValue)
+        if (target.serverId != serverId) continue
+        val agentId = target.memberId?.value?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+        if (agentId in emittedAgents) continue
+        val lounge = byAgent[agentId]
+        if (lounge != null) {
+            if (emitted.add(lounge.channelId.value)) {
+                emittedAgents += agentId
+                result += lounge.toForwardLoungeTarget(target.serverId, fallbackAvatarWireValue = target.avatarWireValue)
+            }
+            continue
+        }
+        if (cleanQuery.isEmpty() || agentId in knownLoungeAgentIds || agentId in deletedAgentIds) continue
+        val member = membersById[agentId]
+        val offersLounge =
+            member == null ||
+                agentOffersLounge(
+                    deleted = !member.agentDeletedAt.isNullOrBlank() || member.membershipStatus.equals("deleted", ignoreCase = true),
+                    personalAssistant = !member.assistantOwnerUserId.isNullOrBlank() || !member.assistantPausedAt.isNullOrBlank(),
+                    remoteProfile = false,
+                )
+        if (!offersLounge) continue
+        if (emittedAgents.add(agentId)) {
+            result +=
+                unresolvedForwardLoungeTarget(
+                    serverId = target.serverId,
+                    agentId = agentId,
+                    fallbackAgentName = target.title,
+                    avatarWireValue = target.avatarWireValue,
+                    membersById = membersById,
+                )
         }
     }
     for (lounge in offered) {
-        if (lounge.channelId.value in emitted) continue
+        if (lounge.channelId.value in emitted || lounge.agentId in emittedAgents) continue
         if (cleanQuery.isNotEmpty() && lounge.agentName?.contains(cleanQuery, ignoreCase = true) != true) continue
         emitted += lounge.channelId.value
+        emittedAgents += lounge.agentId
         result += lounge.toForwardLoungeTarget(serverId)
     }
     return result

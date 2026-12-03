@@ -11,6 +11,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import build.raft.app.data.HomeChannelRow
+import build.raft.app.data.HomeDirectMessageRow
+import build.raft.app.data.HomeStandaloneLoungeRow
+import build.raft.app.data.RaftAgentLounge
 import build.raft.app.data.SearchChannelHit
 import build.raft.app.data.SearchCoreGroup
 import build.raft.app.data.SearchCoreGroupState
@@ -22,11 +26,17 @@ import build.raft.app.data.SearchPersonHit
 import build.raft.app.data.SearchRequiredAction
 import build.raft.app.data.ScreenError
 import build.raft.app.data.SharedSearchCoreGroupsStore
+import build.raft.app.data.agentOffersLounge
+import build.raft.app.data.loungeAgentDisplayName
 import build.raft.app.label
 import build.raft.app.memberDetailIdentity
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
+import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
+import build.raft.app.model.ServerId
+import build.raft.app.model.ThreadId
 import build.raft.app.model.topLevelThreadId
 import build.raft.app.resources.*
 import build.raft.app.settings.SearchEntityResult
@@ -91,7 +101,8 @@ internal fun SearchEntityResult.homeSearchEntityGroupId(): HomeSearchEntityGroup
         SearchEntityType.Computer -> HomeSearchEntityGroupId.Computers
         SearchEntityType.DirectMessage,
         SearchEntityType.Human,
-        SearchEntityType.Agent -> HomeSearchEntityGroupId.People
+        SearchEntityType.Agent,
+        SearchEntityType.AgentLounge -> HomeSearchEntityGroupId.People
     }
 
 /**
@@ -303,6 +314,115 @@ internal fun composeHomeSearchEntityGroups(
     return HomeSearchEntityGroups(groups = groups, incomplete = incomplete, retrying = retrying, pending = anyPending, error = error)
 }
 
+/**
+ * Each eligible agent row in Search / ⌘K is followed by its Lounge (private chat first, then
+ * Lounge), whether this client holds the Lounge or not (botiverse/slock #18125
+ * `withAgentLounges`). Picking it opens (and creates the first time) the Lounge on demand.
+ * Each group's `total` counts the added Lounge rows so Show all still reaches them.
+ */
+internal fun HomeSearchEntityGroups.withHomeSearchAgentLounges(
+    enabled: Boolean,
+    serverId: String?,
+    visibleToEveryoneLabel: String,
+    members: List<MemberProfile> = emptyList(),
+    deletedAgentIds: Set<String> = emptySet(),
+    knownLounges: Collection<RaftAgentLounge> = emptyList(),
+    homeDirectMessages: List<HomeDirectMessageRow> = emptyList(),
+    standaloneLounges: List<HomeStandaloneLoungeRow> = emptyList(),
+    formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
+): HomeSearchEntityGroups {
+    if (!enabled) return this
+    val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return this
+    val membersById = members.associateBy { it.id.value }
+    val knownByAgent = knownLounges.associateBy { it.agentId }
+    val dmLoungeByAgent =
+        buildMap<String, ChannelId> {
+            homeDirectMessages.forEach { dm ->
+                val agentId = dm.presenceMemberId?.value?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+                val loungeChannelId = dm.lounge?.channelId ?: return@forEach
+                put(agentId, loungeChannelId)
+            }
+            standaloneLounges.forEach { row ->
+                val agentId = row.agentId.trim().takeIf { it.isNotEmpty() } ?: return@forEach
+                if (agentId !in this) put(agentId, row.lounge.channelId)
+            }
+        }
+    var anyChanged = false
+    val updatedGroups =
+        groups.map { group ->
+            var added = 0
+            val seenLoungeKeys = HashSet<String>()
+            val nextResults = ArrayList<SearchEntityResult>(group.results.size)
+            for (result in group.results) {
+                nextResults += result
+                val isAgentRow =
+                    result.type == SearchEntityType.Agent ||
+                        (result.type == SearchEntityType.DirectMessage && result.memberIdentity?.kind == MemberKind.Agent)
+                if (!isAgentRow) continue
+                val agentId = result.memberId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                val rowServerId =
+                    result.memberIdentity?.sourceServerId?.value?.trim()?.takeIf { it.isNotEmpty() } ?: cleanServerId
+                if (rowServerId != cleanServerId) continue
+                if (agentId in deletedAgentIds) continue
+                val member = membersById[agentId]
+                val offersLounge =
+                    member == null ||
+                        agentOffersLounge(
+                            deleted = !member.agentDeletedAt.isNullOrBlank() || member.membershipStatus.equals("deleted", ignoreCase = true),
+                            personalAssistant = !member.assistantOwnerUserId.isNullOrBlank() || !member.assistantPausedAt.isNullOrBlank(),
+                            remoteProfile = false,
+                        )
+                if (!offersLounge) continue
+                val key = "lounge:$agentId"
+                if (!seenLoungeKeys.add(key)) continue
+                val known = knownByAgent[agentId]
+                val knownChannelId = known?.channelId ?: dmLoungeByAgent[agentId]
+                val displayName =
+                    loungeAgentDisplayName(member?.displayName)
+                        ?: loungeAgentDisplayName(known?.displayAgentName)
+                        ?: loungeAgentDisplayName(result.title.trim().removePrefix("@"))
+                val loungeIdentity =
+                    knownChannelId?.let { channelId ->
+                        HomeChannelRow(
+                            threadId = ThreadId(channelId.value),
+                            channelId = channelId,
+                            channelType = "channel",
+                            name = known?.channelName.orEmpty(),
+                            loungeAgentId = agentId,
+                        ).toThreadLaunchConversationIdentity()
+                    }
+                nextResults +=
+                    SearchEntityResult(
+                        key = key,
+                        type = SearchEntityType.AgentLounge,
+                        title = formatLoungeTitle(displayName),
+                        subtitle = visibleToEveryoneLabel,
+                        subtitleDataRange = IntRange.EMPTY,
+                        threadId = knownChannelId?.value,
+                        memberIdentity =
+                            MemberDetailIdentity(
+                                memberId = MemberId(agentId),
+                                kind = MemberKind.Agent,
+                                sourceServerId = ServerId(cleanServerId),
+                            ),
+                        conversationIdentity = loungeIdentity,
+                        avatarWireValue = result.avatarWireValue,
+                        showPresence = false,
+                        archived = known?.archived == true,
+                        loungeAgentName = displayName,
+                    )
+                added += 1
+            }
+            if (added == 0) {
+                group
+            } else {
+                anyChanged = true
+                group.copy(results = nextResults, total = group.total + added)
+            }
+        }
+    return if (anyChanged) copy(groups = updatedGroups) else this
+}
+
 /** The one mark a destination row draws (web `EntityResultRow`), in priority order. */
 internal enum class HomeSearchEntityBadge { Archived, External, Agent, Guest }
 
@@ -327,6 +447,7 @@ internal fun SearchEntityResult.homeSearchEntityBadge(): HomeSearchEntityBadge? 
         SearchEntityType.Agent -> HomeSearchEntityBadge.Agent
         SearchEntityType.DirectMessage -> HomeSearchEntityBadge.Agent.takeIf { showPresence }
         SearchEntityType.Human -> HomeSearchEntityBadge.Guest.takeIf { status?.guest == true }
+        SearchEntityType.AgentLounge,
         SearchEntityType.Computer -> null
     }
 
