@@ -1127,7 +1127,17 @@ data class ChannelFilesSnapshot(
 data class TaskSnapshot(
     val tasks: List<TaskSummary>,
     val summaryCounts: Map<TaskStatus, Int>
-)
+) {
+    /**
+     * Pre-indexed lookup tables built lazily once per snapshot so thread/channel opens avoid
+     * rescanning thousands of server tasks on Frame 1. Body-declared properties are excluded from
+     * data class `equals`/`hashCode`/`copy`/`toString`.
+     */
+    @RaftCoreInternalApi
+    val projectionIndex: SharedTasksProjectionIndex by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        SharedTasksProjectionIndex.build(tasks)
+    }
+}
 
 data class MemberSnapshot(
     val server: ServerSummary,

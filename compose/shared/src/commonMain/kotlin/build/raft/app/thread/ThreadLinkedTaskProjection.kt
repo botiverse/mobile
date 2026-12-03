@@ -243,9 +243,9 @@ internal fun threadLinkedTasksProjection(
     val channelProjection = channelProjectionSlice.threadLinkedTasksProjection(references)
     if (channelProjectionSlice.isExactScopeLoaded) return channelProjection
     val unscopedServerLookup =
-        serverProjectionSlice.tasks
-            .filter { task -> task.channelId == null && task.channelName.isNullOrBlank() }
+        serverProjectionSlice.projectionIndex.unscopedTasks
             .threadLinkedTasksByMessageLookup(references)
+    if (unscopedServerLookup.isEmpty()) return channelProjection
     return channelProjection.copy(
         lookup = unscopedServerLookup + channelProjection.lookup
     )
@@ -398,6 +398,21 @@ internal fun Map<String, TaskSummary>.threadLinkedTaskForMessage(message: RaftTh
  */
 internal fun threadMarkdownTaskStatusesByNumber(
     channelTasks: List<TaskSummary>,
+    serverProjectionSlice: SharedTasksProjectionSlice,
+    loaded: Boolean,
+    currentChannelId: String? = null,
+): Map<Int, TaskStatus>? {
+    if (!loaded) return null
+    return threadMarkdownTaskStatusesByNumber(
+        channelTasks = channelTasks,
+        serverTasks = serverProjectionSlice.projectionIndex.tasksForChannelId(currentChannelId),
+        loaded = true,
+        currentChannelId = currentChannelId,
+    )
+}
+
+internal fun threadMarkdownTaskStatusesByNumber(
+    channelTasks: List<TaskSummary>,
     serverTasks: List<TaskSummary>,
     loaded: Boolean,
     currentChannelId: String? = null,
@@ -418,6 +433,19 @@ internal fun threadMarkdownTaskStatusesByNumber(
  * [currentChannelId], then channel tasks, then [currentTask] (the task conversation's own task,
  * when loaded), so a hand-off card shows `#N <title>` (or `#N` alone before the task arrives).
  */
+internal fun threadTaskTitlesByNumber(
+    channelTasks: List<TaskSummary>,
+    serverProjectionSlice: SharedTasksProjectionSlice,
+    currentChannelId: String? = null,
+    currentTask: TaskSummary? = null,
+): Map<Int, String> =
+    threadTaskTitlesByNumber(
+        channelTasks = channelTasks,
+        serverTasks = serverProjectionSlice.projectionIndex.tasksForChannelId(currentChannelId),
+        currentChannelId = currentChannelId,
+        currentTask = currentTask,
+    )
+
 internal fun threadTaskTitlesByNumber(
     channelTasks: List<TaskSummary>,
     serverTasks: List<TaskSummary>,
@@ -450,6 +478,37 @@ internal fun threadTaskTitlesByNumber(
  * Channels are keyed by the task's channel name. A DM task's channel name is not the peer, so DM
  * tasks are keyed only for the DM being read ([currentDirectMessagePeerName], its channel tasks).
  */
+internal fun threadMarkdownTaskRefStatuses(
+    channelTasks: List<TaskSummary>,
+    serverProjectionSlice: SharedTasksProjectionSlice,
+    currentDirectMessagePeerName: String? = null,
+): Map<String, TaskStatus> {
+    val serverRefStatuses = serverProjectionSlice.projectionIndex.nonDmRefStatuses
+    val peer = currentDirectMessagePeerName?.trim()?.removePrefix("@")?.takeIf { it.isNotEmpty() }
+    var overrides: LinkedHashMap<String, TaskStatus>? = null
+    channelTasks.forEach { task ->
+        val number = task.taskNumber?.takeIf { it > 0 } ?: return@forEach
+        if (task.channelType == "dm") return@forEach
+        val name = task.channelName?.trim()?.removePrefix("#")?.takeIf { it.isNotEmpty() } ?: return@forEach
+        val key = raftMarkdownTaskRefStatusKey(number, channelName = name) ?: return@forEach
+        if (overrides != null || serverRefStatuses[key] != task.status) {
+            val map = overrides ?: LinkedHashMap(serverRefStatuses).also { overrides = it }
+            map[key] = task.status
+        }
+    }
+    if (peer != null) {
+        channelTasks.forEach { task ->
+            val number = task.taskNumber?.takeIf { it > 0 } ?: return@forEach
+            val key = raftMarkdownTaskRefStatusKey(number, directMessagePeerName = peer) ?: return@forEach
+            if (overrides != null || serverRefStatuses[key] != task.status) {
+                val map = overrides ?: LinkedHashMap(serverRefStatuses).also { overrides = it }
+                map[key] = task.status
+            }
+        }
+    }
+    return overrides ?: serverRefStatuses
+}
+
 internal fun threadMarkdownTaskRefStatuses(
     channelTasks: List<TaskSummary>,
     serverTasks: List<TaskSummary>,

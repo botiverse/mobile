@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.concurrent.Volatile
 import kotlin.coroutines.coroutineContext
 
 @RaftCoreInternalApi enum class SharedTasksDataStoreStatus {
@@ -37,12 +38,127 @@ import kotlin.coroutines.coroutineContext
     Loaded
 }
 
+/**
+ * Immutable per-snapshot lookup indexes built lazily once per [TaskSnapshot] so thread/channel
+ * projections do O(1) / O(channelTasks) lookups instead of rescanning the full server task list
+ * on every composition.
+ */
+@RaftCoreInternalApi class SharedTasksProjectionIndex private constructor(
+    private val sourceTasks: List<TaskSummary>,
+    private val tasksByChannelId: Map<String, List<TaskSummary>>,
+    private val tasksByChannelName: Map<String, List<TaskSummary>>,
+    val unscopedTasks: List<TaskSummary>,
+    /** Qualified `#channel:#number` -> status map for all non-DM tasks in the snapshot. */
+    val nonDmRefStatuses: Map<String, TaskStatus>,
+) {
+    private val positionByTaskId: Map<TaskId, Int> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        HashMap<TaskId, Int>(sourceTasks.size).apply {
+            sourceTasks.forEachIndexed { index, task ->
+                if (!containsKey(task.id)) put(task.id, index)
+            }
+        }
+    }
+
+    fun tasksForChannelId(channelId: String?): List<TaskSummary> {
+        val raw = channelId ?: return emptyList()
+        val normalized = raw.normalizedTasksStoreId() ?: return emptyList()
+        val bucket = tasksByChannelId[normalized] ?: return emptyList()
+        if (raw == normalized && bucket.all { it.channelId?.value == raw }) {
+            return bucket
+        }
+        return bucket.filter { it.channelId?.value == raw }
+    }
+
+    fun tasksForChannel(
+        normalizedChannelId: String?,
+        normalizedChannelName: String?
+    ): List<TaskSummary> {
+        val byId = normalizedChannelId?.let(tasksByChannelId::get).orEmpty()
+        val byName = normalizedChannelName?.let(tasksByChannelName::get).orEmpty()
+        if (byId.isEmpty()) return byName
+        if (byName.isEmpty()) return byId
+        if (byId.size == byName.size && byId == byName) return byId
+        val seenIds = HashSet<TaskId>(byId.size + byName.size)
+        val merged = ArrayList<TaskSummary>(byId.size + byName.size)
+        byId.forEach { task ->
+            if (seenIds.add(task.id)) merged.add(task)
+        }
+        byName.forEach { task ->
+            if (seenIds.add(task.id)) merged.add(task)
+        }
+        val order = positionByTaskId
+        merged.sortBy { task -> order[task.id] ?: Int.MAX_VALUE }
+        return merged
+    }
+
+    companion object {
+        val Empty =
+            SharedTasksProjectionIndex(
+                sourceTasks = emptyList(),
+                tasksByChannelId = emptyMap(),
+                tasksByChannelName = emptyMap(),
+                unscopedTasks = emptyList(),
+                nonDmRefStatuses = emptyMap(),
+            )
+
+        fun build(tasks: List<TaskSummary>): SharedTasksProjectionIndex {
+            if (tasks.isEmpty()) return Empty
+            val byId = HashMap<String, MutableList<TaskSummary>>()
+            val byName = HashMap<String, MutableList<TaskSummary>>()
+            val unscoped = ArrayList<TaskSummary>()
+            val refStatuses = LinkedHashMap<String, TaskStatus>(tasks.size)
+            tasks.forEach { task ->
+                val cid = task.channelId?.value.normalizedTasksStoreId()
+                val cname = task.channelName.normalizedTasksChannelName()
+                if (cid != null) {
+                    byId.getOrPut(cid) { ArrayList() }.add(task)
+                }
+                if (cname != null) {
+                    byName.getOrPut(cname) { ArrayList() }.add(task)
+                }
+                if (task.channelId == null && task.channelName.isNullOrBlank()) {
+                    unscoped.add(task)
+                }
+                val number = task.taskNumber?.takeIf { it > 0 }
+                if (number != null && task.channelType != "dm") {
+                    val keyName = cname?.trim()?.takeIf { it.isNotEmpty() }
+                    if (keyName != null) {
+                        refStatuses["#${keyName.lowercase()}:#$number"] = task.status
+                    }
+                }
+            }
+            return SharedTasksProjectionIndex(
+                sourceTasks = tasks,
+                tasksByChannelId = byId,
+                tasksByChannelName = byName,
+                unscopedTasks = unscoped,
+                nonDmRefStatuses = refStatuses,
+            )
+        }
+    }
+}
+
 @RaftCoreInternalApi data class SharedTasksProjectionSlice(
     val status: SharedTasksDataStoreStatus = SharedTasksDataStoreStatus.Idle,
     val isExactScopeLoaded: Boolean = false,
     val tasks: List<TaskSummary> = emptyList(),
     val needsCanonicalRefetch: Boolean = false
-)
+) {
+    @Volatile
+    private var attachedIndexProvider: (() -> SharedTasksProjectionIndex)? = null
+    private val fallbackIndex: SharedTasksProjectionIndex by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        SharedTasksProjectionIndex.build(tasks)
+    }
+
+    @RaftCoreInternalApi
+    val projectionIndex: SharedTasksProjectionIndex
+        get() = attachedIndexProvider?.invoke() ?: fallbackIndex
+
+    internal fun attachIndexProvider(provider: () -> SharedTasksProjectionIndex): SharedTasksProjectionSlice {
+        attachedIndexProvider = provider
+        return this
+    }
+}
 
 @RaftCoreInternalApi data class SharedTaskNotificationRoute(
     val serverId: String,
@@ -1148,6 +1264,8 @@ private const val CountedReplyKeyLimit = 512
                         } else {
                             nextProjectionRevision
                         }
+                    val originalServerSnapshot = current.serverSnapshots[normalizedServerId]
+                    val originalServerStatus = current.serverSnapshotStatuses[normalizedServerId]
                     val serverSnapshot =
                         (base.serverSnapshots[normalizedServerId]
                             ?: TaskSnapshot(tasks = emptyList(), summaryCounts = emptyMap()))
@@ -1155,22 +1273,30 @@ private const val CountedReplyKeyLimit = 512
                     val serverSnapshotStatus =
                         base.serverSnapshotStatuses[normalizedServerId]
                             ?: SharedTasksDataStoreStatus.Partial
+                    val serverSnapshotUnchanged =
+                        originalServerSnapshot != null &&
+                            serverSnapshot === originalServerSnapshot &&
+                            serverSnapshotStatus == originalServerStatus
                     // Exact channel responses feed every task surface. Do not promote a response
-                    // whose request predates a mutation that cannot be attributed to this channel.
+                    // whose request predates a mutation that cannot be attributed to this channel,
+                    // and do not re-emit or bump server revision when the channel's tasks match
+                    // what the server snapshot already holds (avoids fanning out 3k-task server
+                    // updates mid-navigation when opening a channel/thread).
+                    val skipServerUpdate = hasUnroutableMutationAfterRequest || serverSnapshotUnchanged
                     val reconciledServerSnapshots =
-                        if (hasUnroutableMutationAfterRequest) {
+                        if (skipServerUpdate) {
                             base.serverSnapshots
                         } else {
                             base.serverSnapshots + (normalizedServerId to serverSnapshot)
                         }
                     val reconciledServerSnapshotStatuses =
-                        if (hasUnroutableMutationAfterRequest) {
+                        if (skipServerUpdate) {
                             base.serverSnapshotStatuses
                         } else {
                             base.serverSnapshotStatuses + (normalizedServerId to serverSnapshotStatus)
                         }
                     val reconciledServerSnapshotRevisions =
-                        if (hasUnroutableMutationAfterRequest) {
+                        if (skipServerUpdate) {
                             base.serverSnapshotRevisions
                         } else {
                             base.serverSnapshotRevisions + (normalizedServerId to nextProjectionRevision)
@@ -1916,7 +2042,8 @@ private const val CountedReplyKeyLimit = 512
     fun projectionForOwner(
         expectedOwnerIdentity: String?,
         serverId: String?,
-        scope: SharedTasksScope
+        scope: SharedTasksScope,
+        channelName: String? = null
     ): SharedTasksProjectionSlice? {
         val normalizedOwner = expectedOwnerIdentity?.trim()?.takeIf { it.isNotBlank() } ?: return null
         val current = state.value
@@ -1927,7 +2054,7 @@ private const val CountedReplyKeyLimit = 512
                 current.selectChannelProjection(
                     serverId = serverId,
                     channelId = scope.channelId.value,
-                    channelName = null
+                    channelName = channelName
                 )
         }
     }
@@ -1940,7 +2067,7 @@ private const val CountedReplyKeyLimit = 512
             isExactScopeLoaded = serverSnapshotStatuses[normalizedServerId] == SharedTasksDataStoreStatus.Loaded,
             tasks = snapshot.tasks,
             needsCanonicalRefetch = hasCanonicalConflictForServer(normalizedServerId)
-        )
+        ).attachIndexProvider { snapshot.projectionIndex }
     }
 
     private fun SharedTasksDataStoreState.selectChannelProjection(
@@ -1951,18 +2078,12 @@ private const val CountedReplyKeyLimit = 512
         val normalizedServerId = serverId.normalizedTasksStoreId() ?: return SharedTasksProjectionSlice()
         val normalizedChannelId = channelId.normalizedTasksStoreId()
         val normalizedChannelName = channelName.normalizedTasksChannelName()
-        val exactChannelSnapshot =
-            channelSnapshots[
-                SharedTasksChannelKey(
-                    serverId = normalizedServerId,
-                    channelId = normalizedChannelId
-                )
-            ]
         val exactChannelKey =
             SharedTasksChannelKey(
                 serverId = normalizedServerId,
                 channelId = normalizedChannelId
             )
+        val exactChannelSnapshot = channelSnapshots[exactChannelKey]
         val exactChannelStatus = channelSnapshotStatuses[exactChannelKey]
         val exactChannelRevision = channelSnapshotRevisions[exactChannelKey] ?: 0L
         val serverRevision = serverSnapshotRevisions[normalizedServerId] ?: 0L
@@ -1978,7 +2099,7 @@ private const val CountedReplyKeyLimit = 512
                 isExactScopeLoaded = true,
                 tasks = exactChannelSnapshot.tasks,
                 needsCanonicalRefetch = hasCanonicalConflictForServer(normalizedServerId)
-            )
+            ).attachIndexProvider { exactChannelSnapshot.projectionIndex }
         }
         val serverSnapshot = serverSnapshots[normalizedServerId]
         val serverStatus = serverSnapshotStatuses[normalizedServerId]
@@ -1991,20 +2112,18 @@ private const val CountedReplyKeyLimit = 512
                     isExactScopeLoaded = exactChannelStatus == SharedTasksDataStoreStatus.Loaded,
                     tasks = exactChannelSnapshot.tasks,
                     needsCanonicalRefetch = hasCanonicalConflictForServer(normalizedServerId)
-                )
+                ).attachIndexProvider { exactChannelSnapshot.projectionIndex }
             }
         }
         val channelTasks =
-            serverSnapshot.tasks.filter { task ->
-                val taskChannelId = task.channelId?.value.normalizedTasksStoreId()
-                val taskChannelName = task.channelName.normalizedTasksChannelName()
-                (normalizedChannelId != null && taskChannelId == normalizedChannelId) ||
-                    (normalizedChannelName != null && taskChannelName == normalizedChannelName)
-            }
+            serverSnapshot.projectionIndex.tasksForChannel(
+                normalizedChannelId = normalizedChannelId,
+                normalizedChannelName = normalizedChannelName
+            )
         val projectedTasks =
             if (exactChannelStatus == SharedTasksDataStoreStatus.Partial) {
-                exactChannelSnapshot?.tasks?.fold(channelTasks) { tasks, task ->
-                    TaskSnapshot(tasks = tasks, summaryCounts = emptyMap()).upsert(task).tasks
+                exactChannelSnapshot?.tasks?.let { overlay ->
+                    mergeChannelTasksUpsert(channelTasks, overlay)
                 } ?: channelTasks
             } else {
                 channelTasks
@@ -2107,9 +2226,84 @@ private fun SharedTasksProjectionSlice.loadedSnapshotOrNull(): TaskSnapshot? =
     }
 
 private fun TaskSnapshot.replaceChannel(channelId: ChannelId, replacement: TaskSnapshot): TaskSnapshot {
-    val retained = tasks.filterNot { task -> task.channelId == channelId }
-    val merged = (replacement.tasks + retained).distinctBy { task -> task.id }
+    val replacementById = LinkedHashMap<TaskId, TaskSummary>(replacement.tasks.size)
+    replacement.tasks.forEach { task ->
+        if (!replacementById.containsKey(task.id)) {
+            replacementById[task.id] = task
+        }
+    }
+    val consumed = HashSet<TaskId>(replacementById.size)
+    val retainedInPlace = ArrayList<TaskSummary>(tasks.size)
+    var changed = false
+    tasks.forEach { existing ->
+        val updated = replacementById[existing.id]
+        when {
+            updated != null -> {
+                if (consumed.add(existing.id)) {
+                    retainedInPlace.add(updated)
+                    if (updated != existing) changed = true
+                } else {
+                    changed = true
+                }
+            }
+            existing.channelId == channelId -> {
+                changed = true
+            }
+            else -> {
+                retainedInPlace.add(existing)
+            }
+        }
+    }
+    val newlyAdded =
+        if (consumed.size == replacementById.size) {
+            emptyList()
+        } else {
+            replacementById.values.filter { task -> task.id !in consumed }
+        }
+    if (!changed && newlyAdded.isEmpty()) {
+        return this
+    }
+    val merged =
+        if (newlyAdded.isEmpty()) {
+            retainedInPlace
+        } else {
+            ArrayList<TaskSummary>(newlyAdded.size + retainedInPlace.size).apply {
+                addAll(newlyAdded)
+                addAll(retainedInPlace)
+            }
+        }
     return copy(tasks = merged, summaryCounts = merged.summaryCounts())
+}
+
+private fun mergeChannelTasksUpsert(
+    base: List<TaskSummary>,
+    overlay: List<TaskSummary>
+): List<TaskSummary> {
+    if (overlay.isEmpty()) return base
+    if (base.isEmpty()) {
+        val deduped = LinkedHashMap<TaskId, TaskSummary>(overlay.size)
+        overlay.forEach { task -> deduped[task.id] = task }
+        return deduped.values.toList()
+    }
+    val overlayById = LinkedHashMap<TaskId, TaskSummary>(overlay.size)
+    overlay.forEach { task -> overlayById[task.id] = task }
+    val consumed = HashSet<TaskId>(overlayById.size)
+    val result = ArrayList<TaskSummary>(base.size + overlayById.size)
+    base.forEach { existing ->
+        val replacement = overlayById[existing.id]
+        if (replacement != null) {
+            consumed.add(existing.id)
+            result.add(replacement)
+        } else {
+            result.add(existing)
+        }
+    }
+    overlayById.forEach { (id, task) ->
+        if (id !in consumed) {
+            result.add(task)
+        }
+    }
+    return result
 }
 
 private fun String?.normalizedTasksStoreId(): String? =
@@ -2122,8 +2316,17 @@ private fun String?.normalizedTasksChannelName(): String? =
         ?.takeIf { it.isNotBlank() }
 
 private fun TaskSnapshot.upsert(task: TaskSummary): TaskSnapshot {
+    var matched = false
+    var changed = false
+    tasks.forEach { current ->
+        if (current.id == task.id) {
+            matched = true
+            if (current != task) changed = true
+        }
+    }
+    if (matched && !changed) return this
     val nextTasks =
-        if (tasks.any { it.id == task.id }) {
+        if (matched) {
             tasks.map { current -> if (current.id == task.id) task else current }
         } else {
             tasks + task

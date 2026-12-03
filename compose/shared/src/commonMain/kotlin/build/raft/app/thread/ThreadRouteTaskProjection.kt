@@ -1,7 +1,6 @@
 package build.raft.app.thread
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -62,13 +61,14 @@ internal fun rememberThreadRouteTaskProjection(
             timelineSlice.threadLinkedTaskReferences()
         }
     val initialTaskProjectionSlice =
-        remember(tasksDataStore, taskProjectionOwnerIdentity, currentServerId, taskChannelId?.value) {
+        remember(tasksDataStore, taskProjectionOwnerIdentity, currentServerId, taskChannelId?.value, baseRenderedPayload.title) {
             val channelId = taskChannelId
             if (tasksDataStore != null && channelId != null) {
                 tasksDataStore.projectionForOwner(
                     expectedOwnerIdentity = taskProjectionOwnerIdentity,
                     serverId = currentServerId,
-                    scope = SharedTasksScope.Channel(channelId)
+                    scope = SharedTasksScope.Channel(channelId),
+                    channelName = baseRenderedPayload.title
                 )
             } else {
                 null
@@ -179,6 +179,26 @@ internal fun rememberThreadRouteTaskProjection(
     // task conversation that is the host channel, whose tasks [taskConversationTasksViewModel] loads.
     val markdownTaskContextChannelName =
         baseRenderedPayload.title.takeUnless { payload.channelKind == RaftTaskConversationChannelKind }
+    val initialMarkdownTaskContextProjectionSlice =
+        remember(
+            tasksDataStore,
+            taskProjectionOwnerIdentity,
+            currentServerId,
+            markdownTaskContextChannelId?.value,
+            markdownTaskContextChannelName
+        ) {
+            val channelId = markdownTaskContextChannelId
+            if (tasksDataStore != null && channelId != null) {
+                tasksDataStore.projectionForOwner(
+                    expectedOwnerIdentity = taskProjectionOwnerIdentity,
+                    serverId = currentServerId,
+                    scope = SharedTasksScope.Channel(channelId),
+                    channelName = markdownTaskContextChannelName
+                )
+            } else {
+                null
+            } ?: SharedTasksProjectionSlice()
+        }
     val markdownTaskContextProjectionSliceState = remember(
         tasksDataStore,
         currentServerId,
@@ -194,14 +214,15 @@ internal fun rememberThreadRouteTaskProjection(
                 )
                 ?.distinctUntilChanged()
         } ?: MutableStateFlow(SharedTasksProjectionSlice())
-    }.collectAsStateWhileStarted(SharedTasksProjectionSlice())
+    }.collectAsStateWhileStarted(initialMarkdownTaskContextProjectionSlice)
     val markdownTaskContextProjectionSlice by markdownTaskContextProjectionSliceState
     // A reader without write access (or whose access is still resolving) has no [taskChannelId], so
-    // nothing above loads the context channel's tasks; load them for its task refs.
-    LaunchedEffect(currentServerId, markdownTaskContextChannelId?.value, taskChannelId?.value, payload.status) {
-        val serverId = currentServerId ?: return@LaunchedEffect
-        val contextChannelId = markdownTaskContextChannelId ?: return@LaunchedEffect
-        val sharedStore = tasksDataStore ?: return@LaunchedEffect
+    // nothing above loads the context channel's tasks; load them for its task refs once the push
+    // slide settles so Frame 1 and transition frames stay free of background task-load churn.
+    ThreadAfterMotionEffect(currentServerId, markdownTaskContextChannelId?.value, taskChannelId?.value, payload.status) {
+        val serverId = currentServerId ?: return@ThreadAfterMotionEffect
+        val contextChannelId = markdownTaskContextChannelId ?: return@ThreadAfterMotionEffect
+        val sharedStore = tasksDataStore ?: return@ThreadAfterMotionEffect
         if (
             !shouldLoadMarkdownTaskContextTasks(
                 payload = payload,
@@ -209,7 +230,7 @@ internal fun rememberThreadRouteTaskProjection(
                 taskChannelId = taskChannelId
             )
         ) {
-            return@LaunchedEffect
+            return@ThreadAfterMotionEffect
         }
         val result =
             sharedStore.loadSnapshot(
@@ -232,7 +253,7 @@ internal fun rememberThreadRouteTaskProjection(
         remember(markdownTaskContextProjectionSlice, serverTaskProjectionSlice, markdownTaskContextChannelId) {
             threadMarkdownTaskStatusesByNumber(
                 channelTasks = markdownTaskContextProjectionSlice.tasks,
-                serverTasks = serverTaskProjectionSlice.tasks,
+                serverProjectionSlice = serverTaskProjectionSlice,
                 currentChannelId = markdownTaskContextChannelId?.value,
                 loaded = threadMarkdownTaskSourceLoaded(markdownTaskContextProjectionSlice, serverTaskProjectionSlice)
             )
@@ -241,7 +262,7 @@ internal fun rememberThreadRouteTaskProjection(
         remember(taskProjectionSlice, serverTaskProjectionSlice, payload.dmPeerName, payload.surfaceKind, payload.channelKind) {
             threadMarkdownTaskRefStatuses(
                 channelTasks = taskProjectionSlice.tasks,
-                serverTasks = serverTaskProjectionSlice.tasks,
+                serverProjectionSlice = serverTaskProjectionSlice,
                 currentDirectMessagePeerName =
                     payload.dmPeerName.takeIf {
                         payload.surfaceKind == RaftThreadSurfaceKind.DirectMessage || payload.channelKind == "dm"

@@ -2933,14 +2933,6 @@ fun RaftMarkdownBody(
     val currentOnOpenTagAction by rememberUpdatedState(onOpenTagAction)
     val currentOnOpenUrl = rememberUpdatedState(onOpenUrl)
     val currentResolveTagLabel by rememberUpdatedState(resolveTagLabel)
-    val taskStatuses = LocalRaftMarkdownTaskStatuses.current
-    val currentTaskStatuses by rememberUpdatedState(taskStatuses)
-    val taskRefStatuses = LocalRaftMarkdownTaskRefStatuses.current
-    val currentTaskRefStatuses by rememberUpdatedState(taskRefStatuses)
-    val taskStatusesPending = LocalRaftMarkdownTaskStatusesPending.current
-    val currentTaskStatusesPending by rememberUpdatedState(taskStatusesPending)
-    val mentionReadStates = LocalRaftMarkdownMentionReadStates.current
-    val currentMentionReadStates by rememberUpdatedState(mentionReadStates)
     val colors = RaftMarkdownColorsDefault
     // The typography carries theme colours (h6, quotes); the theme (mode and server theme) is
     // part of its key.
@@ -3015,6 +3007,25 @@ fun RaftMarkdownBody(
             activeActionIndicator = activeActionIndicator
         )
     }
+    // Subscribe to task-status and mention-read CompositionLocals only when this message body
+    // actually contains a task or @mention token, so server-wide task updates or mention read
+    // receipts never recompose plain messages during thread push or live updates.
+    val hasTaskRefActions =
+        remember(richTextDocument) {
+            richTextDocument.actions.any { action -> action.refKind == RaftRichTextRefKind.Task }
+        }
+    val hasMentionReadActions =
+        remember(richTextDocument) {
+            richTextDocument.actions.any { action -> action.refKind == RaftRichTextRefKind.UserMention }
+        }
+    val taskStatuses = if (hasTaskRefActions) LocalRaftMarkdownTaskStatuses.current else null
+    val currentTaskStatuses by rememberUpdatedState(taskStatuses)
+    val taskRefStatuses = if (hasTaskRefActions) LocalRaftMarkdownTaskRefStatuses.current else emptyMap()
+    val currentTaskRefStatuses by rememberUpdatedState(taskRefStatuses)
+    val taskStatusesPending = if (hasTaskRefActions) LocalRaftMarkdownTaskStatusesPending.current else false
+    val currentTaskStatusesPending by rememberUpdatedState(taskStatusesPending)
+    val mentionReadStates = if (hasMentionReadActions) LocalRaftMarkdownMentionReadStates.current else null
+    val currentMentionReadStates by rememberUpdatedState(mentionReadStates)
     if (performanceKey != null) {
         LaunchedEffect(performanceKey, parserContent, highlightedMentions, richTextDocument, inlineContentScope) {
             performanceLogger(
