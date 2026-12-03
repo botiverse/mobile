@@ -99,6 +99,7 @@ import build.raft.app.data.SharedHomeState
 import build.raft.app.data.SharedHomeStore
 import build.raft.app.data.homeStateForPage
 import build.raft.app.data.SharedHomeViewModel
+import build.raft.app.data.SharedServerMembersEntry
 import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.data.SharedTasksDataStore
 import build.raft.app.data.RaftAuthSessionStore
@@ -1109,22 +1110,27 @@ private fun HomeSearchRouterContent(
     // A search entity's own open: inline in the wide shell when it takes it, else its page.
     val openSearchEntity: (SearchEntityResult) -> Boolean = { entity ->
         openHomeSearchEntityResult(entity, environment.inlineOpenEntity) {
-            // task #45: OFF standalone entity opens (channel/DM search results)
+            // task #45: OFF standalone entity opens (channel/DM/Lounge search results)
             // park the current selection so re-enabling restores this
             // conversation — same contract as the message-open fallback above.
-            (entity.destinationOrNull() as? HomeSearchEntityDestination.Conversation)
-                ?.let { destination ->
-                    parkStandaloneSelection(
-                        environment = environment,
-                        workspaceStore = environment.sharedWorkspaceStore,
-                        request =
-                            HomeMessageOpenRequest(
-                                conversationIdentity = destination.identity,
-                                anchorMessageId = null,
-                            ),
-                        serverId = searchServerId,
-                    )
+            val conversationToPark =
+                when (val destination = entity.destinationOrNull()) {
+                    is HomeSearchEntityDestination.Conversation -> destination.identity
+                    is HomeSearchEntityDestination.AgentLounge -> destination.conversationIdentity
+                    else -> null
                 }
+            conversationToPark?.let { conversation ->
+                parkStandaloneSelection(
+                    environment = environment,
+                    workspaceStore = environment.sharedWorkspaceStore,
+                    request =
+                        HomeMessageOpenRequest(
+                            conversationIdentity = conversation,
+                            anchorMessageId = null,
+                        ),
+                    serverId = searchServerId,
+                )
+            }
             environment.pager.openHomeSearchEntity(
                 bridge = environment.bridge,
                 entity = entity,
@@ -1191,6 +1197,31 @@ private fun HomeSearchRouterContent(
             conversationId = null,
             storeScope = environment.storeScope,
         ) { openArtifactWebPage(artifactWebUrl(artifactsWebBaseUrl, it)) }
+    val searchHomeContent = searchHomeState.content as? SharedHomeContentState.Content
+    val searchServerRole =
+        searchHomeContent?.session?.servers?.firstOrNull { it.id == searchServerId }?.role
+            ?: searchHomeContent?.snapshot?.server?.takeIf { searchServerId == null || it.id.value == searchServerId }?.role
+    val searchLoungesEnabled =
+        rememberAgentLoungeEnabled(
+            flags = sharedStores.serverFeatureFlags,
+            serverId = searchServerId,
+            serverRole = searchServerRole,
+        )
+    val searchMembersDirectoryFlow =
+        remember(environment.serverMembersStore, searchServerId) {
+            searchServerId?.trim()?.takeIf { it.isNotBlank() }
+                ?.let { serverId -> environment.serverMembersStore.serverDirectoryEntryFlow(ServerId(serverId)) }
+                ?: flowOf(SharedServerMembersEntry())
+        }
+    val searchMembersDirectoryEntry by searchMembersDirectoryFlow.collectAsState(SharedServerMembersEntry())
+    val searchDeletedAgentIdsFlow =
+        remember(environment.serverMembersStore, searchServerId) {
+            searchServerId?.trim()?.takeIf { it.isNotBlank() }
+                ?.let { serverId -> environment.serverMembersStore.deletedAgentIdsFlow(ServerId(serverId)) }
+                ?: flowOf(emptySet())
+        }
+    val searchDeletedAgentIds by searchDeletedAgentIdsFlow.collectAsState(emptySet())
+    val loungeOpenFailedMessage = stringResource(Res.string.agent_lounge_open_failed)
     val chrome = homeSearchPageChrome(tabRoot = environment.tabRoot, railInline = environment.inlineOnClose != null)
     SharedHomeSearchPanel(
         state = searchSavedState.search,
@@ -1201,6 +1232,9 @@ private fun HomeSearchRouterContent(
         memberAppBotResolver = memberAppBotResolver,
         computerDirectory = computerDirectory,
         draftProjection = draftProjection,
+        agentLoungesEnabled = searchLoungesEnabled,
+        serverMembers = searchMembersDirectoryEntry.members,
+        deletedAgentIds = searchDeletedAgentIds,
         onIntent = searchSavedViewModel::dispatch,
         onClose =
             if (chrome.showsBack) {
@@ -1265,9 +1299,9 @@ private fun HomeSearchRouterContent(
         onOpenEntity = { tapped ->
             val searchSnapshot = (searchHomeState.content as? SharedHomeContentState.Content)?.snapshot
             val recordQuery = searchSavedState.search.query
-            val recordOpen: (Boolean) -> Unit = { opened ->
+            val recordOpen: (SearchEntityResult, Boolean) -> Unit = { openedEntity, opened ->
                 if (opened) {
-                    val entityKey = tapped.searchPersonalizationEntityKeyOrNull()
+                    val entityKey = openedEntity.searchPersonalizationEntityKeyOrNull()
                     searchSavedViewModel.dispatch(
                         SharedHomeSearchSavedIntent.RecordSuccessfulSearchOpen(
                             query = recordQuery,
@@ -1278,28 +1312,48 @@ private fun HomeSearchRouterContent(
                     )
                 }
             }
-            if (tapped.destinationOrNull() !is HomeSearchEntityDestination.Member) {
-                recordOpen(openSearchEntity(tapped))
-            } else {
-                // web openEntityResult: a person or agent opens the DM with them (created when
-                // Home lists none), else their profile. Not tied to this page: the wide panel
-                // closes as the row opens.
-                homeSearchMemberOpenScope.launch {
-                    val (_, opened) =
-                        openHomeSearchEntityWithDirectMessage(
-                            entity = tapped,
-                            openDirectMessage = { identity ->
-                                searchChannelRepository.openPinnedMemberDirectMessage(identity, searchSnapshot)?.also { result ->
-                                    if (result is DataResult.Content) {
-                                        environment.sharedHomeStore?.dispatch(SharedHomeIntent.Refresh)
-                                    }
-                                }
-                            },
-                            open = openSearchEntity,
-                            log = { line -> environment.bridge.log(line) },
-                        )
-                    recordOpen(opened)
+            when (tapped.destinationOrNull()) {
+                is HomeSearchEntityDestination.AgentLounge -> {
+                    // web useSearchResultActions (slock #18125): open (creating on first open) via
+                    // POST /agents/:id/lounge before navigating; failure toasts and stays put.
+                    homeSearchMemberOpenScope.launch {
+                        val (_, opened, resolvedEntity) =
+                            openHomeSearchEntityWithAgentLounge(
+                                entity = tapped,
+                                openLounge = { serverId, agentId, agentName ->
+                                    openAgentLounge(environment.networkClient, serverId.value, agentId, agentName)
+                                },
+                                open = openSearchEntity,
+                                onError = { traceId ->
+                                    environment.bridge.errorToast(loungeOpenFailedMessage, traceId)
+                                },
+                                log = { line -> environment.bridge.log(line) },
+                            )
+                        recordOpen(resolvedEntity, opened)
+                    }
                 }
+                is HomeSearchEntityDestination.Member -> {
+                    // web openEntityResult: a person or agent opens the DM with them (created when
+                    // Home lists none), else their profile. Not tied to this page: the wide panel
+                    // closes as the row opens.
+                    homeSearchMemberOpenScope.launch {
+                        val (_, opened) =
+                            openHomeSearchEntityWithDirectMessage(
+                                entity = tapped,
+                                openDirectMessage = { identity ->
+                                    searchChannelRepository.openPinnedMemberDirectMessage(identity, searchSnapshot)?.also { result ->
+                                        if (result is DataResult.Content) {
+                                            environment.sharedHomeStore?.dispatch(SharedHomeIntent.Refresh)
+                                        }
+                                    }
+                                },
+                                open = openSearchEntity,
+                                log = { line -> environment.bridge.log(line) },
+                            )
+                        recordOpen(tapped, opened)
+                    }
+                }
+                else -> recordOpen(tapped, openSearchEntity(tapped))
             }
         },
         onRefreshComputers = {

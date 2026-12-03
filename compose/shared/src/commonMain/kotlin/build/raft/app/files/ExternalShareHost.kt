@@ -4,6 +4,8 @@ import build.raft.app.resources.*
 import build.raft.app.shell.RaftNativeTabBarCover
 import build.raft.app.thread.dispatch
 import build.raft.app.thread.RaftForwardAgentLoungeFlag
+import build.raft.app.thread.RaftForwardCachedServerMembers
+import build.raft.app.thread.RaftForwardDeletedAgentIds
 import build.raft.app.thread.icon
 import build.raft.app.thread.forwardDestinationLabel
 import build.raft.app.thread.agentLoungeLaunchIdentityOrNull
@@ -116,7 +118,9 @@ internal fun ExternalShareLaunchHost(
                 memberRepository = resolvedMemberRepository,
                 warningLogger = { bridge.log("external_share_target_repository $it") },
                 cachedHomeSnapshotProvider = { serverId -> latestCachedHomeSnapshotProvider(serverId) },
-                agentLoungeFlagEnabled = RaftForwardAgentLoungeFlag
+                agentLoungeFlagEnabled = RaftForwardAgentLoungeFlag,
+                serverMembersProvider = RaftForwardCachedServerMembers,
+                deletedAgentIdsProvider = RaftForwardDeletedAgentIds,
             )
         }
 

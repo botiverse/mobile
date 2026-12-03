@@ -52,6 +52,7 @@ import build.raft.app.data.InboxItem
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberKind
 import build.raft.app.model.Message
+import build.raft.app.model.ServerId
 import build.raft.app.raftChannelKindGlyph
 import build.raft.app.rankThreadComposerSuggestionEntries
 import androidx.compose.runtime.Composable
@@ -100,6 +101,7 @@ internal enum class SearchEntityType {
     DirectMessage,
     Human,
     Agent,
+    AgentLounge,
     Computer
 }
 
@@ -157,6 +159,8 @@ internal data class SearchEntityResult(
     val status: SearchEntityStatus? = null,
     /** A channel's description (a not-joined channel says what it is about under "Not joined"). */
     val description: String? = null,
+    /** Bare agent display name for [SearchEntityType.AgentLounge] rows (used when opening/caching). */
+    val loungeAgentName: String? = null,
 ) {
     val memberId: String?
         get() = memberIdentity?.memberId?.value
@@ -243,16 +247,34 @@ internal fun SearchEntityResult.homeSearchEntityLeadingIconName(kinds: RaftChann
         SearchEntityType.Computer -> RaftLucideIconName.Monitor
         SearchEntityType.DirectMessage,
         SearchEntityType.Human,
-        SearchEntityType.Agent -> null
+        SearchEntityType.Agent,
+        SearchEntityType.AgentLounge -> null
     }
 
 internal sealed interface HomeSearchEntityDestination {
     data class Conversation(val identity: ThreadLaunchConversationIdentity) : HomeSearchEntityDestination
     data class Member(val identity: MemberDetailIdentity) : HomeSearchEntityDestination
     data class Computer(val identity: SettingsComputerRouteIdentity) : HomeSearchEntityDestination
+    data class AgentLounge(
+        val serverId: ServerId,
+        val agentId: String,
+        val agentName: String?,
+        val conversationIdentity: ThreadLaunchConversationIdentity? = null,
+    ) : HomeSearchEntityDestination
 }
 
 internal fun SearchEntityResult.destinationOrNull(): HomeSearchEntityDestination? {
+    if (type == SearchEntityType.AgentLounge) {
+        val identity = memberIdentity ?: return null
+        val serverId = identity.sourceServerId?.takeIf { it.value.isNotBlank() } ?: return null
+        val agentId = identity.memberId.value.trim().takeIf { it.isNotEmpty() } ?: return null
+        return HomeSearchEntityDestination.AgentLounge(
+            serverId = serverId,
+            agentId = agentId,
+            agentName = loungeAgentName,
+            conversationIdentity = conversationIdentity,
+        )
+    }
     computerIdentity?.let { identity ->
         settingsComputerRouteIdentity(identity.serverId, identity.machineId)?.let {
             return HomeSearchEntityDestination.Computer(it)
@@ -271,7 +293,11 @@ internal fun SearchEntityResult.destinationOrNull(): HomeSearchEntityDestination
  * their page, as on the phone.
  */
 internal fun SearchEntityResult.homeSearchInlineConversationOrNull(): ThreadLaunchConversationIdentity? =
-    (destinationOrNull() as? HomeSearchEntityDestination.Conversation)?.identity
+    when (val destination = destinationOrNull()) {
+        is HomeSearchEntityDestination.Conversation -> destination.identity
+        is HomeSearchEntityDestination.AgentLounge -> destination.conversationIdentity
+        else -> null
+    }
 
 /**
  * Opens a search entity: inline first when [openInline] takes it, else its page. An inline host
@@ -662,7 +688,8 @@ internal fun homeSearchFrequentEntityResults(
 
 internal fun SearchEntityResult.searchPersonalizationEntityKeyOrNull(): SearchPersonalizationEntityKey? =
     when (type) {
-        SearchEntityType.Channel ->
+        SearchEntityType.Channel,
+        SearchEntityType.AgentLounge ->
             SearchPersonalizationEntityKey.create(
                 SearchPersonalizationEntityKind.Channel,
                 conversationIdentity?.channelId?.value ?: conversationIdentity?.threadId?.value,

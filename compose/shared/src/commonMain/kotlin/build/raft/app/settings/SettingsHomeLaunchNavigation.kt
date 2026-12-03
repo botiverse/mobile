@@ -639,6 +639,18 @@ internal fun Pager.openHomeSearchEntity(
             )
             true
         }
+        is HomeSearchEntityDestination.AgentLounge -> {
+            val conversation = destination.conversationIdentity ?: return false
+            openStandaloneHomeConversation(
+                bridge = bridge,
+                conversation = conversation,
+                source = "home_search_entity",
+                timeContext = timeContext,
+                alignOwnMessagesRight = alignOwnMessagesRight,
+                compactConsecutiveMessages = compactConsecutiveMessages,
+                storeScope = storeScope,
+            )
+        }
         null -> false
     }
 }
