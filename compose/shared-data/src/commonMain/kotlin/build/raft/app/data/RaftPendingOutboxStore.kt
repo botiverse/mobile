@@ -715,7 +715,7 @@ fun migrateLegacyOutboxFromCacheDatabase(
         }
     }
 
-    cacheDatabase.transactionBlocking { queries ->
+    cacheDatabase.transactionBlocking {
         if (legacyOutboxRows.isNotEmpty()) queries.deleteAllLegacyOutboxMessages()
         if (legacyPendingSendRows.isNotEmpty()) queries.deleteAllLegacyThreadPendingSends()
     }
