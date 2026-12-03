@@ -6,6 +6,7 @@ import build.raft.app.data.MessageEditResult
 import build.raft.app.data.MessageEditSource
 import build.raft.app.data.MessageEditSourceResult
 import build.raft.app.data.MessageMutationRefusal
+import build.raft.app.matchesBodySlice
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 
 /*
@@ -177,6 +178,7 @@ internal fun RaftThreadMessageItem.withLocalEdit(text: String, bodyRevision: Lon
             body = text,
             bodyRevision = bodyRevision ?: this.bodyRevision,
             editedAt = editedAt ?: this.editedAt,
+            externalMentionSpans = externalMentionSpans.filter { span -> span.matchesBodySlice(text) },
             resolvedQuotes = null,
         )
     }

@@ -554,7 +554,7 @@ internal fun RaftThreadMessageItem.toMessage(
         forwardBundle = forwardBundle,
         randomId = randomId,
         mentions = mentions,
-        externalMentionSpans = if (authorMemberKind == MemberKind.External) externalMentionSpans else emptyList(),
+        externalMentionSpans = if (authorMemberKind == MemberKind.System) emptyList() else externalMentionSpans,
         resolvedQuotes = resolvedQuotes
     )
 }

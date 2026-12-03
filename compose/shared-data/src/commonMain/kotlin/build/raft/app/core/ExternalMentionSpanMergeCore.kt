@@ -4,10 +4,10 @@ import build.raft.app.model.ExternalMentionSpan
 import build.raft.app.model.Message
 
 /**
- * Merge policy for Slack-bridge `externalMentionSpans` (slock #17299):
+ * Merge policy for IM-bridge `externalMentionSpans` (slock #17299 / #17989 / #17991):
  *
  * - An incoming copy that carries non-empty spans always wins (newer read or edit).
- * - When the incoming copy changes [incomingBody] (a Slack edit that rewrote or removed a mention),
+ * - When the incoming copy changes [incomingBody] (an edit that rewrote or removed a mention),
  *   previous spans belong to the old body and are NOT carried over.
  * - When the incoming copy omits spans (e.g. a sparse realtime patch, durable canonical frame, or
  *   older producer) and keeps the same body (or carries a blank patch body), keep any previously

@@ -52,6 +52,7 @@ class RaftMarkdownExternalMentionSpansTest {
     private fun renderBodyAnnotated(
         rawBody: String,
         spans: List<ExternalMentionSpan>,
+        highlightedMentions: Set<String> = emptySet(),
         isTagValid: (ThreadMarkdownTag) -> Boolean = ::defaultRaftMarkdownTagValidity,
         resolveTagLabel: ((ThreadMarkdownTag) -> String)? = null,
         onOpenTag: (ThreadMarkdownTag) -> Unit = {},
@@ -61,6 +62,7 @@ class RaftMarkdownExternalMentionSpansTest {
         val annotator =
             raftMarkdownAnnotator(
                 content = parserContent,
+                highlightedMentions = highlightedMentions,
                 isTagValid = isTagValid,
                 resolveTagLabel = resolveTagLabel,
                 onOpenTag = onOpenTag,
@@ -391,5 +393,114 @@ class RaftMarkdownExternalMentionSpansTest {
         assertEquals("unknown", fallbackAuthor.actorKind)
         assertNull(fallbackAuthor.workspaceName)
         assertNull(fallbackAuthor.avatarUrl)
+    }
+
+    @Test
+    fun raftAuthoredMarkedImMentionAndAdjacentRaftMentionResolveIndependently() {
+        val content = "@bob.smith（Slack） and @bob"
+        val span = spanOf(content, "@bob.smith（Slack）", "proj-bob")
+        val clicked = mutableListOf<ThreadMarkdownTag>()
+
+        val annotated =
+            renderBodyAnnotated(
+                rawBody = content,
+                spans = listOf(span),
+                highlightedMentions = setOf("bob"),
+                isTagValid = { tag -> tag.kind == ThreadMarkdownTagKind.UserMention && tag.label == "@bob" },
+                resolveTagLabel = { tag -> if (tag.label == "@bob") "@Bob" else tag.label },
+                onOpenTag = { clicked += it },
+            )
+
+        assertEquals(
+            listOf("@bob.smith（Slack）" to "proj-bob"),
+            annotated.externalChips().map { it.text to it.projectionId },
+        )
+        assertEquals(
+            listOf("@bob"),
+            annotated.getStringAnnotations(RaftMarkdownMentionAnnotationTag, 0, annotated.length).map { it.item },
+        )
+        assertEquals("@bob.smith（Slack） and @Bob", annotated.raftTextWithoutInlineGaps())
+
+        val clickables =
+            annotated.getLinkAnnotations(0, annotated.length)
+                .sortedBy { it.start }
+                .map { it.item as LinkAnnotation.Clickable }
+        assertEquals(2, clickables.size)
+        clickables.forEach { it.linkInteractionListener?.onClick(it) }
+        assertEquals(
+            listOf(
+                ThreadMarkdownTagKind.ExternalMention to "proj-bob",
+                ThreadMarkdownTagKind.UserMention to null,
+            ),
+            clicked.map { it.kind to it.externalProjectionId },
+        )
+        assertEquals(listOf("@bob.smith（Slack）", "@bob"), clicked.map { it.label })
+
+        val doc =
+            buildRaftRichTextDocument(
+                body = content,
+                context =
+                    RaftRichTextContext(
+                        knownMentions = setOf("bob"),
+                        externalMentionSpans = listOf(span),
+                    ),
+            )
+        assertEquals(
+            listOf(
+                RaftRichTextRefKind.ExternalMention to "@bob.smith（Slack）",
+                RaftRichTextRefKind.UserMention to "@bob",
+            ),
+            doc.actions.map { it.refKind to it.label },
+        )
+    }
+
+    @Test
+    fun bareCjkMarkedFeishuAndEscapedAtFormSpansChipAndKeepExternalIdentity() {
+        val content = "@张三 @Li Si（飞书） @Helper（飞书） @Bob\\*（Slack） @carol"
+        val spans =
+            listOf(
+                spanOf(content, "@张三", "proj-zhang"),
+                spanOf(content, "@Li Si（飞书）", "proj-lisi"),
+                spanOf(content, "@Helper（飞书）", "proj-helper"),
+                spanOf(content, "@Bob\\*（Slack）", "proj-bob-star"),
+                spanOf(content, "@carol", "proj-carol"),
+            )
+
+        val annotated =
+            renderBodyAnnotated(
+                rawBody = content,
+                spans = spans,
+                isTagValid = { tag ->
+                    tag.kind == ThreadMarkdownTagKind.UserMention &&
+                        (tag.label.equals("@helper", ignoreCase = true) || tag.label.equals("@carol", ignoreCase = true))
+                },
+                resolveTagLabel = { "@Raft Colliding" },
+            )
+
+        assertEquals(
+            listOf(
+                "@张三" to "proj-zhang",
+                "@Li Si（飞书）" to "proj-lisi",
+                "@Helper（飞书）" to "proj-helper",
+                "@Bob*（Slack）" to "proj-bob-star",
+                "@carol" to "proj-carol",
+            ),
+            annotated.externalChips().map { it.text to it.projectionId },
+        )
+        assertTrue(annotated.getStringAnnotations(RaftMarkdownMentionAnnotationTag, 0, annotated.length).isEmpty())
+
+        val feishuProfile =
+            ChannelExternalMemberProfile(
+                id = "proj-zhang",
+                provider = "feishu",
+                displayName = "张三",
+                actorKind = "human",
+                workspaceName = "飞书团队",
+            )
+        val resolvedFeishu = feishuProfile.toExternalPreviewAuthor(fallbackLabel = "@张三", projectionId = "proj-zhang")
+        assertEquals("张三", resolvedFeishu.displayName)
+        assertEquals("feishu", resolvedFeishu.provider)
+        assertEquals("human", resolvedFeishu.actorKind)
+        assertEquals("飞书团队", resolvedFeishu.workspaceName)
     }
 }

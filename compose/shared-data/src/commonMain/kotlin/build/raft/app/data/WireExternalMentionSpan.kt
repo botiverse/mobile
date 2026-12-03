@@ -9,10 +9,13 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * Lenient wire decoder for `externalMentionSpans` on `senderType=external_projection` message rows
- * (botiverse/slock #17299 `packages/web/src/components/message/externalMentionSpans.ts`).
+ * Lenient wire decoder for `externalMentionSpans` on bridged (`external_projection`) and
+ * Raft-authored (`user` / `agent`) message rows (botiverse/slock #17299 / #17989 / #17991
+ * `packages/web/src/components/message/externalMentionSpans.ts`).
  *
- * - Non-external rows ignore the field completely (matching web `isExternal ? externalMentionSpansOf(...) : []`).
+ * - System rows (or missing sender kinds) ignore the field; human, agent, and external-projection
+ *   rows decode any valid spans the server emits (server gates emission behind
+ *   `im_member_at_mentions_v0` for Raft-authored `@` mentions and inbound `@名字` forms).
  * - A non-array or null value decodes as empty without failing message decode.
  * - Individual malformed entries (non-object, blank/non-string `id` or `label`, non-integer or
  *   out-of-order `[start, end)` offsets) are dropped while preserving valid siblings.
@@ -23,7 +26,7 @@ import kotlinx.serialization.json.JsonPrimitive
     element: JsonElement?,
     senderKind: MemberKind?,
 ): List<ExternalMentionSpan> {
-    if (senderKind != MemberKind.External) return emptyList()
+    if (senderKind == null || senderKind == MemberKind.System) return emptyList()
     val array = element as? JsonArray ?: return emptyList()
     if (array.isEmpty()) return emptyList()
     return array.mapNotNull { entry ->

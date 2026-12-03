@@ -2082,7 +2082,7 @@ private fun ThreadMessageCardContent(
                                                                     performanceLogger = diagnosticsLogger,
                                                                     externalMentionSpans =
                                                                         if (
-                                                                            message.externalAuthor != null &&
+                                                                            !message.isSystemMessage() &&
                                                                             bodyForRender == message.body &&
                                                                             markdownBody == message.body
                                                                         ) {
@@ -2497,7 +2497,7 @@ private fun ThreadMessageBilingualOriginalContent(
                                 },
                                 externalMentionSpans =
                                     if (
-                                        message.externalAuthor != null &&
+                                        !message.isSystemMessage() &&
                                         bilingualOriginalBody == message.body
                                     ) {
                                         message.externalMentionSpans
