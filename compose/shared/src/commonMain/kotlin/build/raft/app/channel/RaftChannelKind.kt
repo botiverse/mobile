@@ -40,7 +40,7 @@ import build.raft.app.settings.iconName
  */
 enum class RaftChannelKindGlyph(val symbol: String, val iconName: RaftLucideIconName) {
     Hash("#", RaftLucideIconName.Hash),
-    Lock("lock", RaftLucideIconName.Lock),
+    Lock("lock", RaftLucideIconName.Private),
     Joint("git-branch", RaftLucideIconName.GitBranch),
     PublicPage("public-page-channel", RaftLucideIconName.PublicPageChannel),
     External("external-channel", RaftLucideIconName.ExternalChannel),

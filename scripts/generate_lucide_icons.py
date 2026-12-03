@@ -292,6 +292,7 @@ LUCIDE_ICONS = [
     "plug",
     "plus",
     "presentation",
+    "private",
     "public-page-channel",
     "quote",
     "refresh-cw",
@@ -393,6 +394,12 @@ CUSTOM_ICONS = {
     "comment": os.path.join(RAFT_UI_ICON_SOURCE_DIR, "comment.svg"),
     "feedback": os.path.join(RAFT_UI_ICON_SOURCE_DIR, "feedback.svg"),
     "join-channel": os.path.join(RAFT_UI_ICON_SOURCE_DIR, "join-channel.svg"),
+    # ricons PrivateIcon (@botiverse/ricons 0.3.1, object-icons.tsx; botiverse/slock #18112): the
+    # solid lock with a classic keyhole cut through it, the one filled icon. Every lock that means
+    # private draws it (a private channel, the private chat with an agent); Lucide's outline `lock`
+    # stays for locked (no access, a setting you can't change). One filled path: the keyhole runs
+    # the other way round, so the nonzero fill leaves it open.
+    "private": os.path.join(RAFT_UI_ICON_SOURCE_DIR, "private.svg"),
     # The web's channel kind glyphs (botiverse/slock 6b0965841, #16060,
     # packages/web/src/components/channel/channelKindIcon.tsx; raft-design channel.md): the glyph
     # is the widest group that can read the channel, and the corner holds only the lock, for a

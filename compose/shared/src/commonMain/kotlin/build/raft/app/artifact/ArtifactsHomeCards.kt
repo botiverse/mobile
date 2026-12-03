@@ -749,7 +749,7 @@ internal fun ArtifactHomeInline(
             ArtifactHome.Public -> RaftLucideIconName.Globe
             is ArtifactHome.Conversation ->
                 when {
-                    home.private -> RaftLucideIconName.Lock
+                    home.private -> RaftLucideIconName.Private
                     home.dm -> RaftLucideIconName.DirectMessage
                     else -> RaftLucideIconName.Hash
                 }

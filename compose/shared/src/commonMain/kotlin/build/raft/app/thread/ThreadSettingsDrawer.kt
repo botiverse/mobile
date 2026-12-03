@@ -59,7 +59,7 @@ private enum class ThreadSettingsDangerAction(
     val buttonLabel: String,
     val color: Color
 ) {
-    Visibility("visibility", "MAKE CHANNEL PRIVATE", RaftLucideIconName.Lock, "Make Private", RaftColor.AccentOrange),
+    Visibility("visibility", "MAKE CHANNEL PRIVATE", RaftLucideIconName.Private, "Make Private", RaftColor.AccentOrange),
     Archive("archive", "ARCHIVE CHANNEL", RaftLucideIconName.Archive, "Archive Channel", RaftColor.AccentOrange),
     Delete("delete", "DELETE CHANNEL", RaftLucideIconName.Trash2, "Delete Channel", RaftColor.AccentRed)
 }
@@ -91,7 +91,7 @@ private fun defaultThreadSettingsChannelActions(): List<ThreadSettingsActionUi> 
             id = "visibility",
             title = "Make Private",
             subtitle = "Restrict this channel to selected members",
-            icon = RaftLucideIconName.Lock,
+            icon = RaftLucideIconName.Private,
             destructive = true
         ),
         ThreadSettingsActionUi(

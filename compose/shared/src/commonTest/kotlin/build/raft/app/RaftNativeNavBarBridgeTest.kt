@@ -709,7 +709,7 @@ class RaftNativeNavBarBridgeTest {
 
         assertEquals(JsonPrimitive("agent-conversation-private"), rows[1]["id"])
         assertEquals(null, rows[1]["checked"])
-        assertEquals(JsonPrimitive("lucide-lock"), rows[1]["imageAsset"])
+        assertEquals(JsonPrimitive("lucide-private"), rows[1]["imageAsset"])
         assertEquals(JsonPrimitive("Only you and Tenny can see this."), rows[1]["subtitle"])
         assertEquals(JsonPrimitive(4), rows[1]["badge"])
 

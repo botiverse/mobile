@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.isSpecified
@@ -22,12 +23,13 @@ import build.raft.designsystem.theme.RaftTheme
  * The few Lucide icons (ISC licence, lucide.dev; the same SVGs the app ships) that the
  * components themselves draw: the banner intents, the list and select chevrons, the @ marker,
  * the check of a checkbox and of a menu's current value, the dialog's close, a menu's search,
- * the top bar's Back arrow, the jump pills' arrows, a sidebar channel's `hash` / `lock`, a group header's sort
+ * the top bar's Back arrow, the jump pills' arrows, a sidebar channel's `hash` / private lock, a group header's sort
  * arrows and an action card's default `zap`, a thread
  * summary's draft `pencil`, a saved message's `bookmark`, a forwarded bundle's `forward` and `file`,
  * and a pane grid column head's ⋯, Expand / Restore and
  * Move Left / Move Right. Each is the 24x24 outline drawn with Lucide's
- * 2-unit round stroke; [Thread] and [Comment] are `@botiverse/ricons` art scaled to the same grid.
+ * 2-unit round stroke; [Thread] and [Comment] are `@botiverse/ricons` art scaled to the same grid,
+ * and [Private] is ricons' filled `PrivateIcon`.
  * App icons are not this module's business: pass them through the components' icon slots.
  */
 enum class RaftGlyph(internal vararg val paths: String) {
@@ -89,7 +91,18 @@ enum class RaftGlyph(internal vararg val paths: String) {
     AtSign(circle(12f, 12f, 4f), "M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"),
     Plus("M5 12h14", "M12 5v14"),
     Hash("M4 9h16", "M4 15h16", "M10 3 8 21", "M16 3l-2 18"),
+    /** Lucide `lock`: something locked (no access, a setting you can't change). Private is [Private]. */
     Lock("M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z", "M7 11V7a5 5 0 0 1 10 0v4"),
+
+    /**
+     * `@botiverse/ricons` `PrivateIcon` (0.3.1): a solid lock with a classic keyhole cut through it,
+     * the one filled glyph. Every lock that means private draws it (a private channel's row). One
+     * filled path: the keyhole runs the other way round, so the nonzero fill leaves it open.
+     */
+    Private(
+        "M6 9V7a6 6 0 0 1 12 0v2h-2V7a4 4 0 0 0-8 0v2ZM5 9h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3v-8" +
+            "a3 3 0 0 1 3-3ZM11 16.73V19a1 1 0 0 0 2 0v-2.27A2 2 0 1 0 11 16.73Z",
+    ),
     Copy(
         "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2z",
         "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2",
@@ -167,6 +180,9 @@ enum class RaftGlyph(internal vararg val paths: String) {
     ;
 
     internal val parsed: List<Path> by lazy { paths.map { PathParser().parsePathString(it).toPath() } }
+
+    /** Drawn filled rather than stroked: only [Private] (ricons' one filled icon). */
+    internal val filled: Boolean get() = this == Private
 }
 
 /** An SVG `<circle>` as path data (two arcs). */
@@ -175,7 +191,7 @@ private fun circle(cx: Float, cy: Float, r: Float): String =
 
 /**
  * Draws a [RaftGlyph] at [size] in [color], else the current ink
- * ([LocalRaftContentColor], CSS `currentColor`). [strokeWidth] is in the 24 grid (Lucide default 2). Decorative: it has no semantics.
+ * ([LocalRaftContentColor], CSS `currentColor`). [strokeWidth] is in the 24 grid (Lucide default 2; a filled glyph, [RaftGlyph.Private], ignores it). Decorative: it has no semantics.
  */
 @Composable
 fun RaftGlyphIcon(
@@ -194,7 +210,7 @@ fun RaftGlyphIcon(
         val unit = this.size.minDimension / 24f
         scale(unit, unit, pivot = Offset.Zero) {
             val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            glyph.parsed.forEach { drawPath(it, ink, style = stroke) }
+            glyph.parsed.forEach { drawPath(it, ink, style = if (glyph.filled) Fill else stroke) }
         }
     }
 }

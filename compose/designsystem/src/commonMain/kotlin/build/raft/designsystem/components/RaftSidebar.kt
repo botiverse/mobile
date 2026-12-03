@@ -641,7 +641,7 @@ fun RaftSidebarItemIcon(glyph: RaftGlyph, modifier: Modifier = Modifier) {
 fun raftSidebarItemIconSize(): Dp = LocalRaftSidebarItemIconSize.current
 
 /**
- * A channel row: [RaftSidebarItem] led by the bare `hash` (`lock` when [isPrivate]) in
+ * A channel row: [RaftSidebarItem] led by the bare `hash` (the solid private lock, [RaftGlyph.Private], when [isPrivate]) in
  * `foreground-hint` (`SidebarItemChannelIcon`), then the name and its marks
  * ([RaftSidebarItemMarks]). Something unread or a mention turns a [RaftRowTone.Default]
  * row [RaftRowTone.Unread] (a 700 name); a muted or away tone stays. [trailing] goes
@@ -769,7 +769,7 @@ private fun RaftSidebarChannelItemLayout(
         selected = selected,
         tone = resolvedTone,
         subtitle = subtitle,
-        leading = { RaftSidebarItemIcon(if (isPrivate) RaftGlyph.Lock else RaftGlyph.Hash) },
+        leading = { RaftSidebarItemIcon(if (isPrivate) RaftGlyph.Private else RaftGlyph.Hash) },
         trailing = if (trailing != null || waiting) aside else null,
         interactionSource = interactionSource,
         onLongClick = onLongClick,

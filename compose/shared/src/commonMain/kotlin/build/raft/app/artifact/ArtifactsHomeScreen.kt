@@ -626,7 +626,7 @@ private fun artifactsHomePlaceIcon(place: ArtifactsHomePlace?): RaftLucideIconNa
         is ArtifactsHomePlace.Home -> if (place.scope == ArtifactsHomeScope.Public) RaftLucideIconName.Globe else RaftLucideIconName.Users
         is ArtifactsHomePlace.Conversation ->
             when (place.conversation.type) {
-                "private" -> RaftLucideIconName.Lock
+                "private" -> RaftLucideIconName.Private
                 "dm" -> RaftLucideIconName.DirectMessage
                 else -> RaftLucideIconName.Hash
             }

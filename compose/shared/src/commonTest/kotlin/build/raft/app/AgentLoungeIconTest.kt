@@ -25,6 +25,6 @@ class AgentLoungeIconTest {
         val privateCh = AgentChannelSummary(id = "ch-3", name = "ops", type = "private", loungeAgentId = null)
         assertEquals(RaftLucideIconName.Sofa, membersAgentChannelRowIcon(lounge))
         assertEquals(RaftLucideIconName.Hash, membersAgentChannelRowIcon(regular))
-        assertEquals(RaftLucideIconName.Lock, membersAgentChannelRowIcon(privateCh))
+        assertEquals(RaftLucideIconName.Private, membersAgentChannelRowIcon(privateCh))
     }
 }

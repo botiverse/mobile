@@ -592,7 +592,7 @@ internal enum class SharedCreateChannelVisibility(
     val iconName: RaftLucideIconName
 ) {
     Public("public", "Public", RaftLucideIconName.Hash),
-    Private("private", "Private", RaftLucideIconName.Lock),
+    Private("private", "Private", RaftLucideIconName.Private),
     /** Web Create Channel's External: created private, then the invites (CreateExternalChannel.kt). */
     External("external", "External", RaftLucideIconName.ExternalChannel);
 
