@@ -1847,6 +1847,8 @@ private fun ThreadMessageCardContent(
                                                     specHost.onIntent(ThreadActionCardSpecIntent.Press(message.id, elementId, shownActionCard, specCard))
                                                 ThreadActionCardSpecPress.OpenInWeb -> specHost.openInWeb(message.id)
                                                 ThreadActionCardSpecPress.ViewPlan -> specHost.openPlan()
+                                                is ThreadActionCardSpecPress.OpenUpgradeDialog ->
+                                                    specHost.openUpgradeDialog(message.id, shownActionCard, press.gate)
                                                 is ThreadActionCardSpecPress.OpenFeedbackTicket -> specHost.openFeedbackTicket(press.ticketId)
                                                 is ThreadActionCardSpecPress.OpenUrl -> onOpenMarkdownUrl(press.url)
                                                 is ThreadActionCardSpecPress.Navigate ->

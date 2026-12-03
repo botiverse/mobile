@@ -7,10 +7,14 @@ import build.raft.app.data.ActionCardFormValue
 import build.raft.app.data.ActionCardSpecAction
 import build.raft.app.data.ActionCardSpecButton
 import build.raft.app.data.ActionCardSpecCard
+import build.raft.app.data.ActionCardSpecIntent
+import build.raft.app.data.ActionCardSpecMsg
 import build.raft.app.data.ActionCardSpecNavigateTarget
 import build.raft.app.data.DataResult
 import build.raft.app.data.ExecuteActionFormBody
 import build.raft.app.data.InstallMarketplaceAppActionCardType
+import build.raft.app.data.PlanTrialActionCardType
+import build.raft.app.data.PlanUpgradeActionCardType
 import build.raft.app.data.RAFT_APP_ACTION_CARD_CAPABILITIES
 import build.raft.app.data.ScreenError
 import build.raft.app.data.SecondFactorStepUpAnswer
@@ -22,6 +26,7 @@ import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.actionCardFormIssue
 import build.raft.app.data.parseActionCardSpec
 import build.raft.app.data.stripActionCardSpec
+import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.thread.ActionCardFormDraft
 import build.raft.app.thread.RaftMessageLink
 import build.raft.app.thread.ThreadActionCardSpecEffect
@@ -40,6 +45,7 @@ import build.raft.app.thread.forgetActionCardFormDrafts
 import build.raft.app.thread.parseRaftMessageLink
 import build.raft.app.thread.readActionCardFormDraft
 import build.raft.app.thread.threadActionCardSpecPress
+import build.raft.app.thread.withUpgradeButtonsLabelled
 import build.raft.app.thread.writeActionCardFormDraft
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -115,8 +121,8 @@ class ThreadActionCardSpecStoreTest {
     @Test
     fun theSpecCardRendersForAReadableCardWithoutATypedOnlyType() {
         val withSpec = card(spec = cardJson("go" to execute, "up" to """{"kind":"open","intent":"upgrade_dialog"}"""))
-        // The stripped spec; the App has no upgrade dialog, so that Button opens in web.
-        val rendered = assertNotNull(withSpec.actionCardSpecToRender(capabilities = RAFT_APP_ACTION_CARD_CAPABILITIES))
+        // The stripped spec; `upgrade_dialog` belongs to `plan:upgrade`, so on `channel:create` that Button opens in web.
+        val rendered = assertNotNull(withSpec.actionCardSpecToRender(capabilities = RAFT_APP_ACTION_CARD_CAPABILITIES, offersUpgrade = true))
         val up = rendered.spec.element("up") as ActionCardSpecButton
         assertEquals(ActionCardSpecAction.OpenInWeb to ACTION_CARD_OPEN_IN_WEB_LABEL, up.action to up.label)
         assertEquals(ActionCardSpecAction.Execute(), (rendered.spec.element("go") as ActionCardSpecButton).action)
@@ -545,6 +551,72 @@ class ThreadActionCardSpecStoreTest {
             assertNull(readActionCardFormDraft(key2))
         } finally {
             forgetActionCardFormDrafts()
+        }
+    }
+
+    @Test
+    fun planUpgradeCardOpensNativeUpgradeDialogWhenOffersUpgradeAndViewPlanOnIos() {
+        assertTrue(ActionCardSpecIntent.UpgradeDialog.capability in RAFT_APP_ACTION_CARD_CAPABILITIES)
+
+        val historyUpgrade = """{"kind":"open","intent":"upgrade_dialog","gate":"history_30d"}"""
+        val noGateUpgrade = """{"kind":"open","intent":"upgrade_dialog"}"""
+        val unknownGateUpgrade = """{"kind":"open","intent":"upgrade_dialog","gate":"future_gate_v2"}"""
+        val seatGateUpgrade = """{"kind":"open","intent":"upgrade_dialog","gate":"seat_limit_invite"}"""
+
+        // Android / Compose Desktop (offersUpgrade = true): plan:upgrade keeps its Upgrade button and routes to native dialog.
+        val upgradeCard = card(type = PlanUpgradeActionCardType, spec = cardJson("up" to historyUpgrade))
+        val renderedDesktopOrAndroid = assertNotNull(upgradeCard.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, offersUpgrade = true))
+        val upBtn = renderedDesktopOrAndroid.spec.element("up") as ActionCardSpecButton
+        assertEquals(ActionCardSpecAction.Open(ActionCardSpecIntent.UpgradeDialog, gate = "history_30d"), upBtn.action)
+        assertEquals("up", upBtn.label.text["en"])
+        assertEquals(
+            ThreadActionCardSpecPress.OpenUpgradeDialog(RaftUpgradeGate.History30d),
+            threadActionCardSpecPress(upgradeCard, renderedDesktopOrAndroid, "up", viewerServerId = "s-1", offersUpgrade = true),
+        )
+
+        // Missing, unknown, or seat-limit gate falls back to RaftUpgradeGate.General.
+        for (rawAction in listOf(noGateUpgrade, unknownGateUpgrade, seatGateUpgrade)) {
+            val c = card(type = PlanUpgradeActionCardType, spec = cardJson("up" to rawAction))
+            val rendered = assertNotNull(c.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, offersUpgrade = true))
+            assertEquals(
+                ThreadActionCardSpecPress.OpenUpgradeDialog(RaftUpgradeGate.General),
+                threadActionCardSpecPress(c, rendered, "up", viewerServerId = "s-1", offersUpgrade = true),
+                rawAction,
+            )
+        }
+
+        // Done, frozen, or expired plan:upgrade card ignores presses when offersUpgrade = true.
+        for (endedState in listOf("executed", "frozen", "expired")) {
+            val ended = card(type = PlanUpgradeActionCardType, state = endedState, spec = cardJson("up" to historyUpgrade))
+            assertEquals(
+                ThreadActionCardSpecPress.Ignore,
+                threadActionCardSpecPress(ended, renderedDesktopOrAndroid, "up", viewerServerId = "s-1", offersUpgrade = true),
+                endedState,
+            )
+        }
+
+        // iOS (offersUpgrade = false): keeps "View your plan" relabeling and routes to ViewPlan (unchanged).
+        val renderedIos = assertNotNull(upgradeCard.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, offersUpgrade = false))
+        val viewPlanLabel = ActionCardSpecMsg(key = "planBilling.viewYourPlan", text = mapOf("en" to "View your plan"))
+        val relabelledIos = renderedIos.withUpgradeButtonsLabelled(viewPlanLabel)
+        assertEquals(viewPlanLabel, (relabelledIos.spec.element("up") as ActionCardSpecButton).label)
+        assertEquals(
+            ThreadActionCardSpecPress.ViewPlan,
+            threadActionCardSpecPress(upgradeCard, relabelledIos, "up", viewerServerId = "s-1", offersUpgrade = false),
+        )
+
+        // Non-plan:upgrade cards (e.g. channel:create, plan:trial) still strip intent.upgrade_dialog to OpenInWeb.
+        for (otherType in listOf("channel:create", PlanTrialActionCardType)) {
+            val other = card(type = otherType, spec = cardJson("up" to historyUpgrade))
+            val stripped = assertNotNull(other.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, offersUpgrade = true))
+            val strippedBtn = stripped.spec.element("up") as ActionCardSpecButton
+            assertEquals(ActionCardSpecAction.OpenInWeb to ACTION_CARD_OPEN_IN_WEB_LABEL, strippedBtn.action to strippedBtn.label, otherType)
+            // Even with an unstripped Open(UpgradeDialog) spec, pressing on a non-plan:upgrade type falls back to OpenInWeb.
+            assertEquals(
+                ThreadActionCardSpecPress.OpenInWeb,
+                threadActionCardSpecPress(other, renderedDesktopOrAndroid, "up", viewerServerId = "s-1", offersUpgrade = true),
+                otherType,
+            )
         }
     }
 }

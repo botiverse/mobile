@@ -2,22 +2,30 @@ package build.raft.app
 
 import build.raft.app.data.HiddenHistory
 import build.raft.app.data.HomeChannelRow
+import build.raft.app.data.PlanUpgradeActionCardType
 import build.raft.app.data.SeatRequestPurpose
 import build.raft.app.data.SettingsBillingFileUploadQuotaSnapshot
+import build.raft.app.data.ThreadActionCard
 import build.raft.app.holdsExternalSlot
 import build.raft.app.model.ChannelId
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.MemberServerRef
 import build.raft.app.model.ThreadId
 import build.raft.app.resources.*
+import build.raft.app.settings.ActionCardEventDismiss
+import build.raft.app.settings.ActionCardEventOpen
 import build.raft.app.settings.IosBillingPresentation
+import build.raft.app.settings.RaftUpgradeCardLaunch
 import build.raft.app.settings.RaftUpgradeExternalContext
 import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.settings.RaftUpgradeHistoryContext
 import build.raft.app.settings.RaftUpgradeMode
 import build.raft.app.settings.RaftUpgradeOutcome
+import build.raft.app.settings.RaftUpgradeRequest
+import build.raft.app.settings.RaftUpgradeSource
 import build.raft.app.settings.RaftUpgradeUploadContext
 import build.raft.app.settings.RaftUpgradeUploadFile
+import build.raft.app.settings.actionCardEventRequestBody
 import build.raft.app.settings.externalContextForGate
 import build.raft.app.settings.externalSlotChannelsKey
 import build.raft.app.settings.externalSlotUpgradeContext
@@ -26,11 +34,14 @@ import build.raft.app.settings.holdsExternalSlot
 import build.raft.app.settings.iosBillingPresentation
 import build.raft.app.settings.iosExternalPurchaseLinkEnabled
 import build.raft.app.settings.raftShouldOpenNativeAskSeatsDialog
+import build.raft.app.settings.raftUpgradeCardGate
 import build.raft.app.settings.raftUpgradeDoneOnReturn
 import build.raft.app.settings.raftUpgradeGateForErrorCode
 import build.raft.app.settings.raftUpgradeLinksOut
 import build.raft.app.settings.raftUpgradeOutcome
 import build.raft.app.settings.raftUpgradeWebUrl
+import build.raft.app.settings.resolveUpgradeCardLaunch
+import build.raft.app.settings.shouldEmitUpgradeDialogDismissEvent
 import build.raft.app.settings.toRaftUpgradeMonthlyUploadContext
 import build.raft.app.settings.uploadContextForGate
 import build.raft.app.thread.ThreadHistoryPaywallScope
@@ -421,5 +432,112 @@ class RaftUpgradeDialogTest {
         assertTrue(requireNotNull(withoutMonth).isAppSumo)
         assertEquals("", withoutMonth.month)
         assertEquals(withoutMonth, uploadContextForGate(RaftUpgradeGate.UploadMonthlyQuota, withoutMonth))
+    }
+
+    @Test
+    fun planUpgradeCardLaunchResolvesGateSourceServerIdWebUrlAndTelemetry() {
+        // Gate mapping matches shared UPGRADE_GATES; unknown/blank/seat-limit gates fall back to General.
+        assertEquals(RaftUpgradeGate.History30d, raftUpgradeCardGate("history_30d"))
+        assertEquals(RaftUpgradeGate.UploadMonthlyQuota, raftUpgradeCardGate("upload_monthly_quota"))
+        assertEquals(RaftUpgradeGate.UploadFileSize, raftUpgradeCardGate("upload_file_size"))
+        assertEquals(RaftUpgradeGate.AgentMigration, raftUpgradeCardGate("agent_migration"))
+        assertEquals(RaftUpgradeGate.ExternalChannelFreeLimit, raftUpgradeCardGate("external_channel_free_limit"))
+        assertEquals(RaftUpgradeGate.ExternalChannelFrozen, raftUpgradeCardGate("external_channel_frozen"))
+        assertEquals(RaftUpgradeGate.General, raftUpgradeCardGate("general"))
+        assertEquals(RaftUpgradeGate.General, raftUpgradeCardGate(null))
+        assertEquals(RaftUpgradeGate.General, raftUpgradeCardGate(" "))
+        assertEquals(RaftUpgradeGate.General, raftUpgradeCardGate("future_gate"))
+        assertEquals(RaftUpgradeGate.General, raftUpgradeCardGate("seat_limit_invite"))
+        assertEquals(RaftUpgradeGate.General, raftUpgradeCardGate("seat_limit_agent_create"))
+
+        // Agent card: source = agent_card, cardMessageId = messageId, serverId = card.sourceServerId ?: currentServerId.
+        val agentCard = ThreadActionCard(type = PlanUpgradeActionCardType, sourceServerId = "srv-card")
+        assertEquals(
+            RaftUpgradeCardLaunch(
+                gate = RaftUpgradeGate.History30d,
+                targetServerId = "srv-card",
+                source = RaftUpgradeSource.AgentCard,
+                cardMessageId = "msg-1",
+            ),
+            resolveUpgradeCardLaunch(RaftUpgradeGate.History30d, "msg-1", agentCard, currentServerId = "srv-current"),
+        )
+        assertEquals(
+            RaftUpgradeCardLaunch(
+                gate = RaftUpgradeGate.General,
+                targetServerId = "srv-current",
+                source = RaftUpgradeSource.AgentCard,
+                cardMessageId = "msg-2",
+            ),
+            resolveUpgradeCardLaunch(
+                RaftUpgradeGate.General,
+                "msg-2",
+                ThreadActionCard(type = PlanUpgradeActionCardType, sourceServerId = null),
+                currentServerId = "srv-current",
+            ),
+        )
+
+        // Member request card: source = member_request, cardMessageId = null (no card funnel telemetry).
+        val memberRequestCard =
+            ThreadActionCard(
+                type = PlanUpgradeActionCardType,
+                sourceServerId = "srv-card",
+                requesterUserId = "user-member-1",
+            )
+        assertEquals(
+            RaftUpgradeCardLaunch(
+                gate = RaftUpgradeGate.UploadMonthlyQuota,
+                targetServerId = "srv-card",
+                source = RaftUpgradeSource.MemberRequest,
+                cardMessageId = null,
+            ),
+            resolveUpgradeCardLaunch(RaftUpgradeGate.UploadMonthlyQuota, "msg-3", memberRequestCard, currentServerId = "srv-current"),
+        )
+
+        // Web handoff URL carries upgradeSource for checkout_started.opened_from attribution.
+        assertEquals(
+            "https://raft.build/s/acme/settings/billing?upgrade=history_30d&upgradeCanceled=1&upgradeSource=agent_card&lang=en",
+            raftUpgradeWebUrl(
+                "https://raft.build",
+                "acme",
+                RaftUpgradeGate.History30d,
+                RaftUpgradeMode.Upgrade,
+                "en",
+                source = RaftUpgradeSource.AgentCard,
+            ),
+        )
+        assertEquals(
+            "https://raft.build/s/acme/settings/billing?upgrade=general&upgradeCanceled=1&upgradeSource=member_request&lang=en",
+            raftUpgradeWebUrl(
+                "https://raft.build",
+                "acme",
+                RaftUpgradeGate.General,
+                RaftUpgradeMode.Upgrade,
+                "en",
+                source = RaftUpgradeSource.MemberRequest,
+            ),
+        )
+
+        // Action card event payloads match web emitActionCardEvent.
+        assertEquals("""{"eventType":"action_card.open","metadata":{}}""", actionCardEventRequestBody(ActionCardEventOpen))
+        assertEquals("""{"eventType":"action_card.dismiss","metadata":{}}""", actionCardEventRequestBody(ActionCardEventDismiss))
+
+        // Dismiss event fires only when closing an agent-card dialog before web handoff.
+        val baseRequest =
+            RaftUpgradeRequest(
+                gate = RaftUpgradeGate.History30d,
+                mode = RaftUpgradeMode.Upgrade,
+                pagerId = "p-1",
+                serverId = "srv-card",
+                serverName = "Acme",
+                owner = true,
+                webUrl = "https://raft.build/s/acme/settings/billing?upgrade=history_30d&upgradeCanceled=1&upgradeSource=agent_card&lang=en",
+                source = RaftUpgradeSource.AgentCard,
+                cardMessageId = "msg-1",
+            )
+        assertEquals("msg-1", shouldEmitUpgradeDialogDismissEvent(baseRequest))
+        assertNull(shouldEmitUpgradeDialogDismissEvent(baseRequest.copy(waitingForWeb = true)))
+        assertNull(shouldEmitUpgradeDialogDismissEvent(baseRequest.copy(source = RaftUpgradeSource.MemberRequest)))
+        assertNull(shouldEmitUpgradeDialogDismissEvent(baseRequest.copy(source = null, cardMessageId = null)))
+        assertNull(shouldEmitUpgradeDialogDismissEvent(null))
     }
 }

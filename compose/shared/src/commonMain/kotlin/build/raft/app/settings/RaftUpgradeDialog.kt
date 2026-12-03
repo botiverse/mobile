@@ -34,6 +34,9 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.currentRaftEffectiveDateTimeContext
 import build.raft.app.data.PRO_AGENT_SEAT_BLOCK_SIZE
 import build.raft.app.data.ProPricing
+import build.raft.app.data.RaftIntegrationsActionsPushApiClient
+import build.raft.app.data.RaftIntegrationsActionsPushNetworkApi
+import build.raft.app.data.RaftNetworkClient
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.RaftSharedStoreRegistry
 import build.raft.app.data.SeatRequestPurpose
@@ -41,6 +44,7 @@ import build.raft.app.data.SettingsBillingFileUploadQuotaSnapshot
 import build.raft.app.data.SharedAuthDataSource
 import build.raft.app.data.SharedAuthResult
 import build.raft.app.data.StoredAuthSession
+import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.billingPricing
 import build.raft.app.data.formatProSeatMonthlyUsd
 import build.raft.app.data.loadServerAgentHistoryBlocks7d
@@ -52,6 +56,7 @@ import build.raft.app.format.RaftFormat
 import build.raft.app.get
 import build.raft.app.holdsExternalSlot
 import build.raft.app.members.membersLocalizedCreatedDateOrNull
+import build.raft.app.model.MessageId
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.civilDateFromEpochDay
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
@@ -135,6 +140,101 @@ internal enum class RaftUpgradeGate(val wire: String) {
 
     /** The web upgrade dialog's gate for this limit (a seat limit on Free: `general`). */
     val webDialogGate: String get() = if (isSeatLimit) General.wire else wire
+}
+
+/**
+ * Web `upgradeCardGate` (`actionCardIntentFlows.tsx`): resolves a `plan:upgrade` button's
+ * optional `gate` wire string to a [RaftUpgradeGate] in shared `UPGRADE_GATES`, falling back to
+ * [RaftUpgradeGate.General] when absent or unknown to this build.
+ */
+internal fun raftUpgradeCardGate(wire: String?): RaftUpgradeGate =
+    wire?.trim()?.takeIf { it.isNotEmpty() }?.let { clean ->
+        RaftUpgradeGate.entries.firstOrNull { !it.isSeatLimit && it.wire == clean }
+    } ?: RaftUpgradeGate.General
+
+/**
+ * What opened the upgrade dialog when not a paywall (shared `CHECKOUT_OPENED_FROM` / web
+ * `UpgradeDialogSource`): carried to the web upgrade page as `upgradeSource` so Stripe checkout
+ * attributes `checkout_started.opened_from` (`agent_card` or `member_request`).
+ */
+internal enum class RaftUpgradeSource(val wire: String) {
+    AgentCard("agent_card"),
+    MemberRequest("member_request"),
+}
+
+/**
+ * Resolved launch parameters for opening [RaftUpgradeDialog] from a `plan:upgrade` action card
+ * (web `openUpgradeForCard` in `actionCardIntentFlows.tsx`):
+ * - [targetServerId]: `card.sourceServerId` when non-blank, else `currentServerId`.
+ * - [source]: `member_request` when a person requested the card (`requesterUserId` set), else `agent_card`.
+ * - [cardMessageId]: [messageId] only for agent cards (`source == AgentCard`), used for
+ *   `action_card.open` / `action_card.dismiss` funnel telemetry; always null for person cards.
+ */
+internal data class RaftUpgradeCardLaunch(
+    val gate: RaftUpgradeGate,
+    val targetServerId: String?,
+    val source: RaftUpgradeSource,
+    val cardMessageId: String?,
+)
+
+internal fun resolveUpgradeCardLaunch(
+    gate: RaftUpgradeGate,
+    messageId: String,
+    card: ThreadActionCard,
+    currentServerId: String?,
+): RaftUpgradeCardLaunch {
+    val targetServerId =
+        card.sourceServerId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: currentServerId?.trim()?.takeIf { it.isNotEmpty() }
+    val isPersonCard = !card.requesterUserId.isNullOrBlank()
+    val cleanMessageId = messageId.trim().takeIf { it.isNotEmpty() }
+    return RaftUpgradeCardLaunch(
+        gate = gate,
+        targetServerId = targetServerId,
+        source = if (isPersonCard) RaftUpgradeSource.MemberRequest else RaftUpgradeSource.AgentCard,
+        cardMessageId = if (isPersonCard) null else cleanMessageId,
+    )
+}
+
+internal const val ActionCardEventOpen: String = "action_card.open"
+internal const val ActionCardEventDismiss: String = "action_card.dismiss"
+
+internal fun actionCardEventRequestBody(eventType: String): String =
+    """{"eventType":"$eventType","metadata":{}}"""
+
+/**
+ * Web `UpgradeDialog.tsx`: closing an agent `plan:upgrade` card's upgrade dialog before handing
+ * off to web (`!waitingForWeb`, equivalent to web `stage === "choose"`) emits `action_card.dismiss`
+ * for its [RaftUpgradeRequest.cardMessageId]. Returns null for paywalls, member requests, or
+ * dialogs that already handed off to web.
+ */
+internal fun shouldEmitUpgradeDialogDismissEvent(request: RaftUpgradeRequest?): String? =
+    request
+        ?.takeIf { !it.waitingForWeb && it.source == RaftUpgradeSource.AgentCard }
+        ?.cardMessageId
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+
+/**
+ * Best-effort client funnel event (`POST /api/actions/:messageId/event`, web `emitActionCardEvent`).
+ * Failures are logged silently and never block or surface errors to the user.
+ */
+internal fun emitActionCardEventBestEffort(
+    scope: CoroutineScope,
+    networkClient: RaftNetworkClient,
+    messageId: String,
+    eventType: String,
+    logWarn: (String) -> Unit,
+) {
+    val cleanId = messageId.trim().takeIf { it.isNotEmpty() } ?: return
+    val apiClient = RaftIntegrationsActionsPushApiClient(RaftIntegrationsActionsPushNetworkApi(networkClient))
+    scope.launch {
+        runCatchingPreservingCancellation {
+            apiClient.emitActionEvent(MessageId(cleanId), actionCardEventRequestBody(eventType))
+        }.onFailure { error ->
+            logWarn("action_card_event_emit_failed eventType=$eventType messageId=$cleanId error=${error.message.orEmpty()}")
+        }
+    }
 }
 
 /**
@@ -370,6 +470,7 @@ internal fun raftUpgradeWebUrl(
     mode: RaftUpgradeMode,
     localeTag: String,
     externalContext: RaftUpgradeExternalContext? = null,
+    source: RaftUpgradeSource? = null,
 ): String {
     val path = serverSlug?.takeIf { it.isNotBlank() }?.let { "s/$it/settings/billing" } ?: "settings/billing"
     val base = sharedSettingsWebUrl(webBaseUrl, path)
@@ -381,6 +482,9 @@ internal fun raftUpgradeWebUrl(
             if (mode == RaftUpgradeMode.Upgrade) {
                 add("upgrade" to gate.webDialogGate)
                 add("upgradeCanceled" to "1")
+                if (source != null) {
+                    add("upgradeSource" to source.wire)
+                }
                 if (freezeAt != null) {
                     add("upgradeFreezeAt" to freezeAt.percentEncode())
                 }
@@ -521,6 +625,10 @@ internal data class RaftUpgradeRequest(
      * inside the contextual [uploadContext] line when > 0.
      */
     val agentUploadQuotaBlocks7d: Int? = null,
+    /** Non-paywall opener (`agent_card` / `member_request`), carried to web as `upgradeSource`. */
+    val source: RaftUpgradeSource? = null,
+    /** Agent `plan:upgrade` card message id for `action_card.dismiss` on close before web handoff. */
+    val cardMessageId: String? = null,
 )
 
 /** The open upgrade dialog, if any (one per process, like web `useUpgradeDialogStore`). */
@@ -564,6 +672,8 @@ internal fun Pager.openRaftUpgradeDialog(
     knownAgentUploadQuotaBlocks7d: Int? = null,
     fallbackUploadFiles: List<RaftUpgradeUploadFile> = emptyList(),
     knownBillingSource: String? = null,
+    source: RaftUpgradeSource? = null,
+    cardMessageId: String? = null,
 ) {
     val bridge = Utils.bridgeModule(pagerId)
     val sharedStores = RaftSharedStoreRegistry.get(bridge)
@@ -617,7 +727,8 @@ internal fun Pager.openRaftUpgradeDialog(
             }
         }
         val outcome = raftUpgradeOutcome(gate, server?.plan, isAppSumoUpload = isAppSumoUpload)
-        bridge.log("upgrade_dialog_open gate=${gate.wire} plan=${server?.plan ?: "unknown"} outcome=$outcome")
+        val sourceSuffix = source?.let { " source=${it.wire}" }.orEmpty()
+        bridge.log("upgrade_dialog_open gate=${gate.wire} plan=${server?.plan ?: "unknown"} outcome=$outcome$sourceSuffix")
         when (outcome) {
             RaftUpgradeOutcome.None -> return@launch
             RaftUpgradeOutcome.OpenBilling -> {
@@ -672,6 +783,8 @@ internal fun Pager.openRaftUpgradeDialog(
             } else {
                 null
             }
+        val cleanCardMessageId =
+            cardMessageId?.trim()?.takeIf { it.isNotEmpty() && source == RaftUpgradeSource.AgentCard }
         val request =
             RaftUpgradeRequest(
                 gate = gate,
@@ -688,6 +801,7 @@ internal fun Pager.openRaftUpgradeDialog(
                         mode,
                         readStandaloneSettingsLocaleTag(),
                         pairedContext,
+                        source = source,
                     ),
                 externalContext = pairedContext,
                 storeScope = storeScope,
@@ -696,6 +810,8 @@ internal fun Pager.openRaftUpgradeDialog(
                 agentHistoryBlocks7d = initialAgentHistoryBlocks,
                 uploadContext = if (mode == RaftUpgradeMode.AppSumoUploadLimit) null else pairedUploadContext,
                 agentUploadQuotaBlocks7d = initialAgentUploadQuotaBlocks,
+                source = source,
+                cardMessageId = cleanCardMessageId,
             )
         RaftUpgradeDialogState.refresher = { current -> raftReloadServerPlan(authDataSource, current.serverId) }
         RaftUpgradeDialogState.request = request
@@ -921,7 +1037,17 @@ internal fun RaftUpgradeDialogHost(pager: Pager) {
         },
         onDismiss = {
             if (!suppressCoverDismiss[0]) {
+                val dismissed = RaftUpgradeDialogState.request
                 RaftUpgradeDialogState.close()
+                shouldEmitUpgradeDialogDismissEvent(dismissed)?.let { cardMsgId ->
+                    emitActionCardEventBestEffort(
+                        scope = raftUpgradeScope,
+                        networkClient = RaftSharedStoreRegistry.get(bridge).networkClient(dismissed!!.storeScope),
+                        messageId = cardMsgId,
+                        eventType = ActionCardEventDismiss,
+                        logWarn = bridge::logWarn,
+                    )
+                }
             }
         },
         onManageAppSumoPlan = {

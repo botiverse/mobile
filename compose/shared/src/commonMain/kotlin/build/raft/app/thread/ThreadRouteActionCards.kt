@@ -35,10 +35,15 @@ import build.raft.app.data.isInviteExternalAction
 import build.raft.app.data.raftAppActionCardCapabilities
 import build.raft.app.model.ConversationKind
 import build.raft.app.model.ServerId
+import build.raft.app.settings.ActionCardEventOpen
+import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.settings.currentServerSummary
+import build.raft.app.settings.emitActionCardEventBestEffort
 import build.raft.app.settings.openRaftOwnWebPage
+import build.raft.app.settings.openRaftUpgradeDialog
 import build.raft.app.settings.openSettingsBillingPage
 import build.raft.app.settings.openSettingsFeedbackPage
+import build.raft.app.settings.resolveUpgradeCardLaunch
 import build.raft.app.raftOwnWebUrlForLog
 import build.raft.app.raftPlatformFollowsAppStoreBillingRules
 import build.raft.app.settings.raftUrlIsAppStoreRestrictedPurchaseUrl
@@ -402,6 +407,20 @@ internal fun rememberThreadRouteActionCards(
                     bridge.log("thread_view_plan_open")
                     pager.openSettingsBillingPage(storeScope)
                 },
+                openUpgradeDialog = { messageId, card, gate ->
+                    openPlanUpgradeActionCard(
+                        messageId = messageId,
+                        card = card,
+                        gate = gate,
+                        currentServerId = latestCurrentServerId,
+                        evaluateCardAccess = evaluateCardAccess,
+                        coroutineScope = coroutineScope,
+                        sharedStores = sharedStores,
+                        storeScope = storeScope,
+                        pager = pager,
+                        bridge = bridge,
+                    )
+                },
                 evaluateMigrateAgentAccess = evaluateMigrateAgentAccess,
                 evaluateInviteExternalAccess = evaluateInviteExternalAccess,
                 evaluateCardAccess = evaluateCardAccess,
@@ -463,6 +482,51 @@ private fun threadActionCardStepUpCoordinator(networkClient: RaftNetworkClient):
         stepUp = repository::stepUp,
         passkeyOptions = repository::passkeyAssertionOptions,
         webStepUp = repository.webStepUp(),
+    )
+}
+
+private fun openPlanUpgradeActionCard(
+    messageId: String,
+    card: build.raft.app.data.ThreadActionCard,
+    gate: RaftUpgradeGate,
+    currentServerId: String?,
+    evaluateCardAccess: (build.raft.app.data.ThreadActionCard) -> build.raft.app.data.ThreadActionCardBlockedReason?,
+    coroutineScope: CoroutineScope,
+    sharedStores: RaftSharedStoreProvider,
+    storeScope: RaftShellStoreScope,
+    pager: Pager,
+    bridge: BridgeModule,
+) {
+    if (evaluateCardAccess(card) != null) {
+        bridge.log("thread_upgrade_card_open_blocked messageId=$messageId type=${card.type}")
+        return
+    }
+    val launch =
+        resolveUpgradeCardLaunch(
+            gate = gate,
+            messageId = messageId,
+            card = card,
+            currentServerId = currentServerId,
+        )
+    bridge.log(
+        "thread_upgrade_card_open messageId=$messageId gate=${launch.gate.wire} " +
+            "source=${launch.source.wire} serverId=${launch.targetServerId.orEmpty()}"
+    )
+    launch.cardMessageId?.let { cardMsgId ->
+        emitActionCardEventBestEffort(
+            scope = coroutineScope,
+            networkClient = sharedStores.networkClient(storeScope),
+            messageId = cardMsgId,
+            eventType = ActionCardEventOpen,
+            logWarn = bridge::logWarn,
+        )
+    }
+    pager.openRaftUpgradeDialog(
+        gate = launch.gate,
+        storeScope = storeScope,
+        targetServerId = launch.targetServerId,
+        source = launch.source,
+        cardMessageId = launch.cardMessageId,
     )
 }
 

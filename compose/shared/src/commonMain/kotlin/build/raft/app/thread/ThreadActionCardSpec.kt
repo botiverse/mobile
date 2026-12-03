@@ -4,7 +4,9 @@ import build.raft.designsystem.haptics.RaftHaptics
 import build.raft.app.MemberDetailIdentity
 import build.raft.app.RaftThreadSurfaceKind
 import build.raft.app.resources.*
+import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.settings.matches
+import build.raft.app.settings.raftUpgradeCardGate
 import build.raft.app.settings.settingsBillingOffersUpgrade
 import build.raft.app.settle
 import build.raft.app.traceId
@@ -14,6 +16,7 @@ import build.raft.app.data.AgentMigrateActionCardType
 import build.raft.app.data.AgentMigrateBatchActionCardType
 import build.raft.app.data.ExternalInviteAddressesOutcome
 import build.raft.app.data.PlanTrialActionCardType
+import build.raft.app.data.PlanUpgradeActionCardType
 import build.raft.app.data.ProPricing
 import build.raft.app.data.ActionCardExecuteOutcome
 import build.raft.app.data.QuestionAskActionCardType
@@ -208,7 +211,7 @@ internal fun ActionCardSpecIntent.typedActionType(): String? =
         ActionCardSpecIntent.AddSeats -> SeatsAddActionCardType
         ActionCardSpecIntent.MigrateAgent -> AgentMigrateActionCardType
         ActionCardSpecIntent.MigrateAgentBatch -> AgentMigrateBatchActionCardType
-        ActionCardSpecIntent.UpgradeDialog -> null
+        ActionCardSpecIntent.UpgradeDialog -> PlanUpgradeActionCardType
     }
 
 /** The store's refusal for a card that ended ([threadActionCardCommitBlockedByEnd]); nothing ran. */
@@ -258,6 +261,13 @@ internal sealed interface ThreadActionCardSpecPress {
 
     /** iOS view-only Billing: an Add Seats / Upgrade button, "View your plan", opens Plan & Billing. */
     data object ViewPlan : ThreadActionCardSpecPress
+
+    /**
+     * `open upgrade_dialog` on a `plan:upgrade` card when the platform offers upgrades (Android /
+     * Compose Desktop; never iOS, which routes to [ViewPlan]): opens the native [RaftUpgradeDialog]
+     * for [gate] (fallback [RaftUpgradeGate.General]).
+     */
+    data class OpenUpgradeDialog(val gate: RaftUpgradeGate) : ThreadActionCardSpecPress
 
     /**
      * `open feedback_ticket` (S0.3): Settings › Feedback on [ticketId], the done card's
@@ -328,6 +338,12 @@ internal fun threadActionCardSpecPress(
                 action is ActionCardSpecAction.Open && action.intent == ActionCardSpecIntent.AddSeats ->
                     if (card.type.equals(SeatsAddActionCardType, ignoreCase = true)) {
                         ThreadActionCardSpecPress.Store
+                    } else {
+                        ThreadActionCardSpecPress.OpenInWeb
+                    }
+                action is ActionCardSpecAction.Open && action.intent == ActionCardSpecIntent.UpgradeDialog ->
+                    if (card.type.equals(PlanUpgradeActionCardType, ignoreCase = true)) {
+                        ThreadActionCardSpecPress.OpenUpgradeDialog(raftUpgradeCardGate(action.gate))
                     } else {
                         ThreadActionCardSpecPress.OpenInWeb
                     }
