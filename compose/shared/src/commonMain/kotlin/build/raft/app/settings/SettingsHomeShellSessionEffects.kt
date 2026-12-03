@@ -1377,6 +1377,67 @@ internal fun AppShellAppPermissionUpdatesEffect(
     }
 }
 
+/**
+ * Loads `GET /api/channels/threads/followed?unreadOnly=1` (no page limit) for the Tasks tab/rail
+ * unread dot (`#triage:#757`, web `slock#18014`) and keeps it fresh on realtime task conversation
+ * replies, read-state updates, task deletions, foreground/reconnect, and page visibility return.
+ */
+@Composable
+@NonRestartableComposable
+internal fun AppShellFollowedTaskUnreadEffect(
+    appShellRealtimeDomainEventOwner: build.raft.app.data.SharedRealtimeDomainEventOwner,
+    store: build.raft.app.data.SharedFollowedTaskUnreadStore,
+    serverId: String?,
+    currentUserId: String?,
+    pageVisibleTick: Int,
+) {
+    val latestServerId = rememberUpdatedState(serverId)
+    val latestCurrentUserId = rememberUpdatedState(currentUserId)
+    LaunchedEffect(store, serverId) {
+        if (serverId != null) {
+            store.load(serverId)
+        }
+    }
+    LaunchedEffect(store, pageVisibleTick) {
+        val activeServerId = latestServerId.value
+        if (pageVisibleTick > 0 && activeServerId != null) {
+            store.refresh(activeServerId, reason = build.raft.app.data.InboxFetchReason.Visibility)
+        }
+    }
+    LaunchedEffect(store) {
+        build.raft.app.data.RaftFreshnessSignal.events.collect { event ->
+            when (event.trigger) {
+                build.raft.app.data.RaftFreshnessTrigger.Reconnect -> {
+                    val targetServerId = event.serverId ?: latestServerId.value
+                    if (targetServerId != null && targetServerId == latestServerId.value) {
+                        store.refresh(targetServerId, reason = build.raft.app.data.InboxFetchReason.Reconnect)
+                    }
+                }
+                build.raft.app.data.RaftFreshnessTrigger.Foreground,
+                build.raft.app.data.RaftFreshnessTrigger.NetworkRestored -> {
+                    latestServerId.value?.let { activeServerId ->
+                        store.refresh(activeServerId, reason = build.raft.app.data.InboxFetchReason.Visibility)
+                    }
+                }
+            }
+        }
+    }
+    DisposableEffect(appShellRealtimeDomainEventOwner, store) {
+        val sink =
+            build.raft.app.data.RealtimeGuardedActiveThreadSink { eventServerId, event ->
+                if (latestServerId.value == eventServerId) {
+                    store.applyRealtimeEvent(
+                        eventServerId = eventServerId,
+                        event = event,
+                        currentUserId = latestCurrentUserId.value,
+                    )
+                }
+            }
+        appShellRealtimeDomainEventOwner.registerGuardedActiveThreadSink(sink)
+        onDispose { appShellRealtimeDomainEventOwner.unregisterGuardedActiveThreadSink(sink) }
+    }
+}
+
 // Moved verbatim out of RaftAppShellReadyContent (JVM method size; #4802, task #102).
 @Composable
 @NonRestartableComposable

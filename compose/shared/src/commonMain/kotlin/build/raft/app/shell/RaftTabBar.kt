@@ -555,7 +555,11 @@ private fun RaftBottomTabItem(
     // cell), the label 3dp under it, the attention pixel on the slot's top-right corner. The
     // app adds its glyph, every one at 22dp as the web draws them, and its unread count.
     val attentionDescription =
-        if (item.key == "more" || item.key == "settings") stringResource(Res.string.tab_more_attention_dot) else stringResource(Res.string.tab_activity_unread_dot)
+        when (item.key) {
+            "more", "settings" -> stringResource(Res.string.tab_more_attention_dot)
+            RaftAppDestination.Tasks.id -> stringResource(Res.string.tab_tasks_unread_dot)
+            else -> stringResource(Res.string.tab_activity_unread_dot)
+        }
     val longPressLabel = if (onLongPress != null) stringResource(Res.string.rail_places_edit) else null
     RaftDesignSystemTheme {
         RaftMobileNavItem(
@@ -920,10 +924,12 @@ private fun raftNavRailAttentionDescriptions(): (String) -> String {
     val more = stringResource(Res.string.tab_more_attention_dot)
     val row = stringResource(Res.string.more_row_attention_dot)
     val activity = stringResource(Res.string.tab_activity_unread_dot)
+    val tasks = stringResource(Res.string.tab_tasks_unread_dot)
     return { key ->
         when (RaftAppDestination.fromId(key)?.badge) {
             RaftNavBadgeSource.ServerPages, RaftNavBadgeSource.SettingsAttention -> more
             RaftNavBadgeSource.ComputersAttention, RaftNavBadgeSource.AppsReview -> row
+            RaftNavBadgeSource.TasksUnread -> tasks
             else -> activity
         }
     }

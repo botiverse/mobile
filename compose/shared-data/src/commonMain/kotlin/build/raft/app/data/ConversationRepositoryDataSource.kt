@@ -291,6 +291,7 @@ class RealConversationRepository private constructor(
      * reservation-bearing mutations and must not be reachable through a selector-backed facade. */
     private val directSessionAuthority: RaftExpectedAuthBinding? = null,
     private val channelAuthorityStore: SharedChannelAuthorityStore? = null,
+    private val onThreadUnfollowed: ((ServerId, ChannelId) -> Unit)? = null,
 ) : ConversationRepository, ProgressiveConversationAttachmentUploader {
     private fun resolvedChannelAuthorityStore(): SharedChannelAuthorityStore? =
         channelAuthorityStore ?: RaftDataStoreRegistry.currentOrNull()?.channelAuthorityStore
@@ -334,6 +335,7 @@ class RealConversationRepository private constructor(
         routeServerIdProvider: (() -> String?)? = null,
         warningLogger: (String) -> Unit = projectionRejectingDiagnosticsLogger,
         routeEnvironmentIdProvider: (() -> String?)? = null,
+        onThreadUnfollowed: ((ServerId, ChannelId) -> Unit)? = null,
     ) : this(
         sessionStore = sessionStore,
         networkClient = networkClient,
@@ -342,6 +344,7 @@ class RealConversationRepository private constructor(
         routeEnvironmentIdProvider = routeEnvironmentIdProvider,
         directSessionAuthority = null,
         channelAuthorityStore = null,
+        onThreadUnfollowed = onThreadUnfollowed,
     )
 
     @RaftCoreInternalApi
@@ -352,6 +355,7 @@ class RealConversationRepository private constructor(
         warningLogger: (String) -> Unit = projectionRejectingDiagnosticsLogger,
         routeEnvironmentIdProvider: (() -> String?)? = null,
         channelAuthorityStore: SharedChannelAuthorityStore?,
+        onThreadUnfollowed: ((ServerId, ChannelId) -> Unit)? = null,
     ) : this(
         sessionStore = sessionStore,
         networkClient = networkClient,
@@ -360,6 +364,7 @@ class RealConversationRepository private constructor(
         routeEnvironmentIdProvider = routeEnvironmentIdProvider,
         directSessionAuthority = null,
         channelAuthorityStore = channelAuthorityStore,
+        onThreadUnfollowed = onThreadUnfollowed,
     )
 
     /**
@@ -392,6 +397,7 @@ class RealConversationRepository private constructor(
             warningLogger = warningLogger,
             directSessionAuthority = expectedAuthority,
             channelAuthorityStore = channelAuthorityStore,
+            onThreadUnfollowed = onThreadUnfollowed,
         )
     }
 
@@ -1423,10 +1429,17 @@ class RealConversationRepository private constructor(
             networkClient.followThread(DataRequestPriority.Foreground, parentMessageId.toParentMessageThreadBody())
         }
 
-    override suspend fun unfollowThread(threadChannelId: ChannelId): DataResult<ThreadActionResult> =
-        threadAction(threadChannelId, source = "thread_unfollow") {
-            networkClient.unfollowThread(DataRequestPriority.Foreground, threadChannelId.toThreadActionBody())
+    override suspend fun unfollowThread(threadChannelId: ChannelId): DataResult<ThreadActionResult> {
+        val serverId = currentContext()?.server?.id
+        val result =
+            threadAction(threadChannelId, source = "thread_unfollow") {
+                networkClient.unfollowThread(DataRequestPriority.Foreground, threadChannelId.toThreadActionBody())
+            }
+        if (serverId != null && (result is DataResult.Content || result is DataResult.Empty)) {
+            onThreadUnfollowed?.invoke(serverId, threadChannelId)
         }
+        return result
+    }
 
     override suspend fun followTaskConversation(conversationChannelId: ChannelId): DataResult<ThreadActionResult> =
         threadAction(conversationChannelId, source = "task_conversation_follow") {

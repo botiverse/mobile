@@ -4837,6 +4837,19 @@ private fun RaftAppShellReadyContent(
             readyServerId != null &&
             appPermissionUpdatesState.serverId == readyServerId &&
             appPermissionUpdatesState.needsAdminReview
+    // Tasks tab/rail unread dot (#triage:#757, web slock#18014): followed task conversations with
+    // unread replies from `GET /api/channels/threads/followed?unreadOnly=1`, cleared via the same
+    // read cursor as Tasks board and Activity.
+    AppShellFollowedTaskUnreadEffect(
+        appShellRealtimeDomainEventOwner = appShellRealtimeDomainEventOwner,
+        store = sharedStores.followedTaskUnreadStore,
+        serverId = readyServerId,
+        currentUserId = readySession?.user?.id,
+        pageVisibleTick = pageVisibleTick,
+    )
+    val followedTaskUnreadState by sharedStores.followedTaskUnreadStore.state.collectAsState()
+    val tasksHasUnread =
+        readyServerId != null && followedTaskUnreadState.hasUnreadFor(readyServerId)
     // Something new in More / Settings (app update -> About; an offline/outdated machine not yet
     // seen -> Computers; a feedback reply not read yet -> Feedback; pending App admin review -> Apps);
     // it dots the rail/panel entries and the matching Settings rows from this one set.
@@ -4857,6 +4870,7 @@ private fun RaftAppShellReadyContent(
             homeState = homeState,
             serverActivityExpectedOwner = serverActivityExpectedOwner,
             moreAttention = moreAttention,
+            tasksUnread = tasksHasUnread,
         )
     // The menu belongs to the bar or the rail it rose from: it closes when they go (a pushed page
     // hides the bar, the window crosses the rail breakpoint).
@@ -4925,6 +4939,7 @@ private fun RaftAppShellReadyContent(
             railNavLabels = railNavLabels,
             activityUnreadCount = activityTabUnreadCount,
             moreAttention = moreAttention,
+            tasksUnread = tasksHasUnread,
             serverMenuModel = serverMenuModel,
             serverTabAccessibilityLabel = serverTabAccessibilityLabel,
             mobilePlacesShell = mobilePlacesShell,
@@ -4932,7 +4947,7 @@ private fun RaftAppShellReadyContent(
         )
     // The wide rail keeps the web LeftRail entries (Direction A, #proj-mobile 10-30): Chat,
     // Activity, Tasks, Members, Computers, Apps; Members is a rail root there.
-    val appShellRailTabItems = remember(selectedTab, railInlineSecondaryDestination, railNavLabels, activityTabUnreadCount, moreAttention, serverMenuArtifactsShown, railAssistantShown) {
+    val appShellRailTabItems = remember(selectedTab, railInlineSecondaryDestination, railNavLabels, activityTabUnreadCount, moreAttention, tasksHasUnread, serverMenuArtifactsShown, railAssistantShown) {
         appShellRailTabs(
             artifacts = serverMenuArtifactsShown,
             assistant = railAssistantShown,
@@ -4940,6 +4955,7 @@ private fun RaftAppShellReadyContent(
             inlinePageRailId = appShellRailInlinePageRailId(railInlineSecondaryDestination),
             activityUnreadCount = activityTabUnreadCount,
             moreAttention = moreAttention,
+            tasksUnread = tasksHasUnread,
             labelFor = { key -> railNavLabels[key] ?: key },
         )
     }
@@ -8847,6 +8863,7 @@ private fun rememberAppShellServerMenuModel(
     homeState: SharedHomeState,
     serverActivityExpectedOwner: build.raft.app.data.ReadReceiptOwner?,
     moreAttention: Set<RaftMoreAttention>,
+    tasksUnread: Boolean = false,
 ): RaftServerMenuModel? =
         serverMenuContent?.let { content ->
             remember(
@@ -8856,6 +8873,7 @@ private fun rememberAppShellServerMenuModel(
                 serverActivityExpectedOwner,
                 homeState.serverActivityUnread,
                 moreAttention,
+                tasksUnread,
             ) {
                 raftServerMenuModel(
                     servers =
@@ -8869,6 +8887,7 @@ private fun rememberAppShellServerMenuModel(
                     currentServerId = content.snapshot.server.id.value,
                     currentServerName = content.snapshot.server.name,
                     moreAttention = moreAttention,
+                    tasksUnread = tasksUnread,
                 )
             }
         }
@@ -9261,12 +9280,15 @@ private fun rememberAppShellAuxRepositories(
             )
         }
     val conversationRepository =
-        remember(shellAuthStore, appShellNetworkClient, selectedServerStore) {
+        remember(shellAuthStore, appShellNetworkClient, selectedServerStore, sharedStores) {
             RealConversationRepository(
                 sessionStore = shellAuthStore,
                 networkClient = appShellNetworkClient,
                 routeServerIdProvider = { selectedServerStore.selectedServerId.value },
                 warningLogger = raftLogger("SlockConversationRepository", "shared_conversation_repository", RaftLogLevel.Warn),
+                onThreadUnfollowed = { serverId, threadId ->
+                    sharedStores.followedTaskUnreadStore.markConversationUnfollowed(serverId.value, threadId)
+                },
             )
         }
     val agentsApiClient =

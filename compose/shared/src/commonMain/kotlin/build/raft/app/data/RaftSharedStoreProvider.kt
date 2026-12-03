@@ -2508,6 +2508,19 @@ internal class RaftSharedStoreProvider private constructor(
     }
 
     /**
+     * Unread followed task conversations for the Tasks tab/rail dot (`#triage:#757`, web
+     * `slock#18014`): reads `GET /api/channels/threads/followed?unreadOnly=1` (no page limit) for
+     * the active server, clears immediately on read-receipt prediction or unfollow, and refreshes
+     * on realtime task-conversation replies and reconnect/foreground catch-up.
+     */
+    internal val followedTaskUnreadStore: SharedFollowedTaskUnreadStore by lazy {
+        SharedFollowedTaskUnreadStore(
+            dataSource = NetworkFollowedTaskUnreadDataSource(networkClient),
+            scope = threadSendScope,
+        )
+    }
+
+    /**
      * Authoritative cross-server versioned badge reconciler (`#proj-notification:#9` Step 1, PR 2).
      * Fetches account-scoped `GET /api/me/badge` on cold launch, warm foreground return, realtime
      * reconnect, and `T = 30 s` hold expiry, applies realtime `notification:badge` snapshots under
@@ -2892,6 +2905,21 @@ internal class RaftSharedStoreProvider private constructor(
         feedbackUnread.follow(
             raftStoredSessionFlow(authStore.authSessionEvents) { authStore.readSession() }.map { it?.user?.id }
         )
+        // Drop the Tasks tab unread dot on sign-out, account switch, or environment change (#triage:#757).
+        threadSendScope.launch {
+            var seenInitial = false
+            combine(
+                raftStoredSessionFlow(authStore.authSessionEvents) { authStore.readSession() }.map { it?.user?.id },
+                apiEnvironmentStore.state.map { it.apiBaseUrl.trim().trimEnd('/') },
+            ) { userId, envKey -> userId to envKey }
+                .distinctUntilChanged()
+                .collect { (userId, _) ->
+                    if (seenInitial || userId == null) {
+                        followedTaskUnreadStore.clear()
+                    }
+                    seenInitial = true
+                }
+        }
         // Versioned badge SSOT (`#proj-notification:#9` Step 1, PR 2): reconcile `GET /api/me/badge`
         // on sign-in / cold launch, warm foreground return, reconnect, and `T = 30 s` hold expiry.
         versionedBadgeSync.followSession(
@@ -4557,6 +4585,9 @@ internal class RaftSharedStoreProvider private constructor(
             onPrediction = { prediction ->
                 // The user read it here: its system notification (Android) goes too.
                 RaftConversationReadHost.conversationRead(prediction.owner.serverId, prediction.channelId.value)
+                // A task conversation read here (from Tasks board or Activity): clear the Tasks
+                // tab/rail unread dot at once (#triage:#757, web slock#18014).
+                followedTaskUnreadStore.markConversationRead(prediction.owner.serverId, prediction.channelId)
                 // A task conversation read here: the Tasks board's unread pixel on that task goes too
                 // (slock #17919; the same read clears the server's count).
                 threadSendScope.launch {

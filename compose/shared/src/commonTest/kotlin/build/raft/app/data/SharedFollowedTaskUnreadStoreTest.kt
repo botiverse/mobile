@@ -1,0 +1,405 @@
+package build.raft.app.data
+
+import build.raft.app.model.ChannelId
+import build.raft.app.model.ConversationKind
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
+import build.raft.app.model.Message
+import build.raft.app.model.MessageConversationContext
+import build.raft.app.model.MessageId
+import build.raft.app.model.MessageNew
+import build.raft.app.model.MessageType
+import build.raft.app.model.PerReceiverReadStateChanged
+import build.raft.app.model.PerReceiverReadStateScope
+import build.raft.app.model.RealtimeRefreshRequired
+import build.raft.app.model.RealtimeRefreshScope
+import build.raft.app.model.ServerId
+import build.raft.app.model.TaskDeleted
+import build.raft.app.model.TaskId
+import build.raft.app.model.ThreadFollowersUpdated
+import build.raft.app.model.ThreadId
+import build.raft.app.shell.RaftAppDestination
+import build.raft.app.shell.RaftNavBadgeInputs
+import build.raft.app.shell.RaftServerMenuEntry
+import build.raft.app.shell.raftNavShowsBadge
+import build.raft.app.shell.raftServerMenuModel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Tasks tab / rail unread dot (`#triage:#757`, web `slock#18014`):
+ * `GET /api/channels/threads/followed?unreadOnly=1` (no `limit`), counting only `kind == "task"`
+ * rows with `unreadCount > 0`, never `kind == "thread"` rows (even with `taskNumber`).
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class SharedFollowedTaskUnreadStoreTest {
+    @Test
+    fun parsesOnlyFollowedTaskConversationsWithPositiveUnreadAndIgnoresLegacyTaskThreads() {
+        val body =
+            """
+            {
+              "threads": [
+                {
+                  "kind": "task",
+                  "threadChannelId": "task-conv-unread",
+                  "parentChannelId": "ch-1",
+                  "parentChannelName": "general",
+                  "taskId": "task-1",
+                  "taskNumber": 7,
+                  "taskTitle": "Ship unread dot",
+                  "unreadCount": 2,
+                  "replyCount": 4,
+                  "isFollowing": true
+                },
+                {
+                  "kind": "task",
+                  "threadChannelId": "task-conv-read",
+                  "parentChannelId": "ch-1",
+                  "parentChannelName": "general",
+                  "taskId": "task-2",
+                  "taskNumber": 8,
+                  "taskTitle": "Already read",
+                  "unreadCount": 0,
+                  "replyCount": 1,
+                  "isFollowing": true
+                },
+                {
+                  "kind": "thread",
+                  "threadChannelId": "legacy-thread-with-task-number",
+                  "parentMessageId": "msg-1",
+                  "parentChannelId": "ch-1",
+                  "parentChannelName": "general",
+                  "taskNumber": 9,
+                  "unreadCount": 5,
+                  "replyCount": 5,
+                  "isFollowing": true
+                },
+                {
+                  "kind": "thread",
+                  "threadChannelId": "plain-thread",
+                  "parentMessageId": "msg-2",
+                  "parentChannelId": "ch-1",
+                  "parentChannelName": "general",
+                  "unreadCount": 3,
+                  "replyCount": 3,
+                  "isFollowing": true
+                }
+              ]
+            }
+            """.trimIndent()
+
+        assertEquals(setOf("task-conv-unread"), parseUnreadFollowedTaskConversationIds(body))
+        assertEquals(emptySet(), parseUnreadFollowedTaskConversationIds("""{"threads":[]}"""))
+        assertNull(parseUnreadFollowedTaskConversationIds("not json"))
+        assertNull(parseUnreadFollowedTaskConversationIds(""))
+        assertNull(parseUnreadFollowedTaskConversationIds(null))
+    }
+
+    @Test
+    fun networkDataSourceRequestsUnreadOnlyWithoutPageLimitAndSendsFetchReason() = runTest {
+        val recordedQueries = mutableListOf<List<Pair<String, String>>>()
+        val recordedHeaders = mutableListOf<Map<String, String>>()
+        val recordedServers = mutableListOf<ServerId?>()
+        val network =
+            object : RaftNetworkClient {
+                override suspend fun request(
+                    priority: DataRequestPriority,
+                    path: String,
+                    method: String,
+                    query: List<Pair<String, String>>,
+                    serverIdOverride: ServerId?,
+                    bodyText: String?,
+                ): HomeNetworkResponse =
+                    requestWithHeaders(priority, path, emptyMap(), method, query, serverIdOverride, bodyText)
+
+                override suspend fun requestWithHeaders(
+                    priority: DataRequestPriority,
+                    path: String,
+                    headers: Map<String, String>,
+                    method: String,
+                    query: List<Pair<String, String>>,
+                    serverIdOverride: ServerId?,
+                    bodyText: String?,
+                ): HomeNetworkResponse {
+                    assertEquals("channels/threads/followed", path)
+                    assertEquals("GET", method)
+                    assertEquals(DataRequestPriority.Background, priority)
+                    recordedQueries += query
+                    recordedHeaders += headers
+                    recordedServers += serverIdOverride
+                    return HomeNetworkResponse(
+                        200,
+                        """
+                        {
+                          "threads": [
+                            {
+                              "kind": "task",
+                              "threadChannelId": "task-conv-42",
+                              "parentChannelId": "ch-1",
+                              "parentChannelName": "triage",
+                              "taskId": "task-42",
+                              "taskNumber": 757,
+                              "taskTitle": "Tasks rail dot",
+                              "unreadCount": 1,
+                              "replyCount": 1,
+                              "isFollowing": true
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+            }
+
+        val dataSource = NetworkFollowedTaskUnreadDataSource(network)
+        val result = dataSource.readUnreadTaskConversationIds(ServerId("srv-1"), InboxFetchReason.Initial)
+
+        assertEquals(setOf("task-conv-42"), result)
+        assertEquals(listOf(listOf("unreadOnly" to "1")), recordedQueries)
+        assertTrue(recordedQueries.single().none { it.first == "limit" || it.first == "offset" })
+        assertEquals(listOf(mapOf(RaftFetchReasonHeader to "initial")), recordedHeaders)
+        assertEquals<List<ServerId?>>(listOf(ServerId("srv-1")), recordedServers)
+    }
+
+    @Test
+    fun markReadAndUnfollowClearImmediatelyAndSuppressStaleInFlightResurrection() = runTest {
+        val inFlight = CompletableDeferred<Set<String>?>()
+        val store =
+            SharedFollowedTaskUnreadStore(
+                dataSource =
+                    object : FollowedTaskUnreadDataSource {
+                        override suspend fun readUnreadTaskConversationIds(
+                            serverId: ServerId,
+                            fetchReason: InboxFetchReason,
+                        ): Set<String>? = inFlight.await()
+                    },
+                scope = this,
+                appForeground = MutableStateFlow(true),
+                realtimeThrottleMillis = 0L,
+            )
+
+        store.load("srv-1")
+        // User opens and reads task-1 while the initial fetch is still in flight.
+        store.markConversationRead("srv-1", ChannelId("task-1"))
+        inFlight.complete(setOf("task-1", "task-2"))
+        advanceUntilIdle()
+
+        // task-1 must not resurrect from the stale response; task-2 remains unread.
+        assertEquals(setOf("task-2"), store.state.value.unreadConversationIdsFor("srv-1"))
+        assertTrue(store.state.value.hasUnreadFor("srv-1"))
+
+        // Unfollowing task-2 clears the dot immediately.
+        store.markConversationUnfollowed("srv-1", ChannelId("task-2"))
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+    }
+
+    @Test
+    fun perServerIsolationKeepsOtherServerCleanAndClearWipesAll() = runTest {
+        val store =
+            SharedFollowedTaskUnreadStore(
+                dataSource =
+                    object : FollowedTaskUnreadDataSource {
+                        override suspend fun readUnreadTaskConversationIds(
+                            serverId: ServerId,
+                            fetchReason: InboxFetchReason,
+                        ): Set<String> =
+                            when (serverId.value) {
+                                "srv-1" -> setOf("task-a")
+                                else -> emptySet()
+                            }
+                    },
+                scope = this,
+                appForeground = MutableStateFlow(true),
+            )
+
+        store.load("srv-1")
+        store.load("srv-2")
+        advanceUntilIdle()
+
+        assertTrue(store.state.value.hasUnreadFor("srv-1"))
+        assertFalse(store.state.value.hasUnreadFor("srv-2"))
+
+        store.clear()
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+        assertFalse(store.state.value.hasUnreadFor("srv-2"))
+    }
+
+    @Test
+    fun realtimeEventsUpdateDotLiveAndRespectForegroundAndMessageKind() = runTest {
+        val foreground = MutableStateFlow(true)
+        var serverUnread = setOf("task-1")
+        var fetches = 0
+        val store =
+            SharedFollowedTaskUnreadStore(
+                dataSource =
+                    object : FollowedTaskUnreadDataSource {
+                        override suspend fun readUnreadTaskConversationIds(
+                            serverId: ServerId,
+                            fetchReason: InboxFetchReason,
+                        ): Set<String> {
+                            fetches += 1
+                            return serverUnread
+                        }
+                    },
+                scope = this,
+                appForeground = foreground,
+                realtimeThrottleMillis = 500L,
+            )
+
+        store.load("srv-1")
+        advanceUntilIdle()
+        assertEquals(1, fetches)
+        assertTrue(store.state.value.hasUnreadFor("srv-1"))
+
+        // Zero-unread PerReceiverReadStateChanged clears immediately without a fetch.
+        store.applyRealtimeEvent(
+            eventServerId = "srv-1",
+            event =
+                PerReceiverReadStateChanged(
+                    serverId = ServerId("srv-1"),
+                    scopes =
+                        listOf(
+                            PerReceiverReadStateScope(
+                                scopeId = ChannelId("task-1"),
+                                maxReadSeq = 10L,
+                                readStateVersion = 2L,
+                                unreadCount = 0,
+                                markedUnread = false,
+                            )
+                        ),
+                ),
+            currentUserId = "user-me",
+        )
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+        assertEquals(1, fetches)
+
+        // Own message, system message, and ordinary channel message do NOT trigger a reload.
+        store.applyRealtimeEvent("srv-1", sampleMessageNew(ConversationKind.Task, MessageType.Chat, "user-me"), "user-me")
+        store.applyRealtimeEvent("srv-1", sampleMessageNew(ConversationKind.Task, MessageType.System, "user-other"), "user-me")
+        store.applyRealtimeEvent("srv-1", sampleMessageNew(ConversationKind.Channel, MessageType.Chat, "user-other"), "user-me")
+        advanceTimeBy(1_000L)
+        advanceUntilIdle()
+        assertEquals(1, fetches)
+
+        // Incoming Task v2 reply from another author triggers one coalesced refresh.
+        serverUnread = setOf("task-2")
+        store.applyRealtimeEvent("srv-1", sampleMessageNew(ConversationKind.Task, MessageType.Chat, "user-other"), "user-me")
+        store.applyRealtimeEvent("srv-1", sampleMessageNew(ConversationKind.Task, MessageType.Chat, "agent-1", MemberKind.Agent), "user-me")
+        advanceTimeBy(500L)
+        advanceUntilIdle()
+        assertEquals(2, fetches)
+        assertTrue(store.state.value.hasUnreadFor("srv-1"))
+
+        // TaskDeleted with conversationChannelId clears immediately without refetching.
+        store.applyRealtimeEvent(
+            eventServerId = "srv-1",
+            event = TaskDeleted(taskId = TaskId("t-2"), conversationChannelId = ChannelId("task-2")),
+            currentUserId = "user-me",
+        )
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+        assertEquals(2, fetches)
+
+        // Backgrounded app never fires background refreshes.
+        foreground.value = false
+        serverUnread = setOf("task-3")
+        store.applyRealtimeEvent("srv-1", RealtimeRefreshRequired(RealtimeRefreshScope.Home, "gap"), "user-me")
+        advanceUntilIdle()
+        assertEquals(2, fetches)
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+
+        // Foreground return refreshes and lights the dot.
+        foreground.value = true
+        store.refresh("srv-1", InboxFetchReason.Visibility)
+        advanceUntilIdle()
+        assertEquals(3, fetches)
+        assertTrue(store.state.value.hasUnreadFor("srv-1"))
+
+        // ThreadFollowersUpdated for an unread task conversation triggers a refresh.
+        serverUnread = emptySet()
+        store.applyRealtimeEvent("srv-1", ThreadFollowersUpdated(ChannelId("task-3")), "user-me")
+        advanceTimeBy(500L)
+        advanceUntilIdle()
+        assertEquals(4, fetches)
+        assertFalse(store.state.value.hasUnreadFor("srv-1"))
+    }
+
+    @Test
+    fun tasksDestinationBadgeAndServerMenuPanelReflectTasksUnread() {
+        assertTrue(
+            raftNavShowsBadge(
+                destination = RaftAppDestination.Tasks,
+                selected = false,
+                inputs = RaftNavBadgeInputs(tasksUnread = true),
+            )
+        )
+        // Dot hides while Tasks is the selected tab (dotInactiveOnly, matching web).
+        assertFalse(
+            raftNavShowsBadge(
+                destination = RaftAppDestination.Tasks,
+                selected = true,
+                inputs = RaftNavBadgeInputs(tasksUnread = true),
+            )
+        )
+        assertFalse(
+            raftNavShowsBadge(
+                destination = RaftAppDestination.Tasks,
+                selected = false,
+                inputs = RaftNavBadgeInputs(tasksUnread = false),
+            )
+        )
+
+        val menuWithUnread =
+            raftServerMenuModel(
+                servers = emptyList(),
+                currentServerId = "srv-1",
+                currentServerName = "Botiverse",
+                tasksUnread = true,
+            )
+        assertTrue(RaftServerMenuEntry.Tasks in menuWithUnread.attentionEntries)
+
+        val menuClean =
+            raftServerMenuModel(
+                servers = emptyList(),
+                currentServerId = "srv-1",
+                currentServerName = "Botiverse",
+                tasksUnread = false,
+            )
+        assertFalse(RaftServerMenuEntry.Tasks in menuClean.attentionEntries)
+    }
+
+    private fun sampleMessageNew(
+        channelKind: ConversationKind,
+        messageType: MessageType,
+        authorId: String,
+        authorKind: MemberKind = MemberKind.Human,
+    ): MessageNew =
+        MessageNew(
+            message =
+                Message(
+                    id = MessageId("msg-$authorId"),
+                    threadId = ThreadId("conv-1"),
+                    channelId = ChannelId("conv-1"),
+                    author =
+                        MemberProfile(
+                            id = MemberId(authorId),
+                            displayName = authorId,
+                            handle = authorId,
+                            kind = authorKind,
+                        ),
+                    timestampLabel = "now",
+                    body = "hello",
+                    messageType = messageType,
+                    conversationContext = MessageConversationContext(channelKind = channelKind),
+                )
+        )
+}

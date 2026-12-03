@@ -47,6 +47,7 @@
     <string name="tab_activity">Activity</string>
     <string name="tab_more">More</string>
     <string name="tab_activity_unread_dot">Unread activity</string>
+    <string name="tab_tasks_unread_dot">Unread tasks</string>
     <string name="tab_more_attention_dot">Something new in More</string>
     <string name="rail_collapse_sidebar">Collapse sidebar</string>
     <string name="rail_expand_sidebar">Expand sidebar</string>

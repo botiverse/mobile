@@ -45,6 +45,9 @@ internal enum class RaftNavBadgeSource {
     /** Activity unread ([appShellActivityTabShowsDot]). */
     ActivityUnread,
 
+    /** Followed task conversation unread (#triage:#757; web LeftRail Tasks `showDot`). */
+    TasksUnread,
+
     /** Anything new on the server's pages ([RaftMoreAttention]): the phone's server tab, before its own rule. */
     ServerPages,
 
@@ -120,7 +123,7 @@ internal enum class RaftAppDestination(
         id = "tasks",
         label = Res.string.tab_tasks,
         icon = RaftNavIcon.Lucide(RaftLucideIconName.ListTodo),
-        badge = RaftNavBadgeSource.None,
+        badge = RaftNavBadgeSource.TasksUnread,
         route = RaftNavRoute.ShellTab,
         navEvent = RaftNavDestination.Tasks,
     ),
@@ -266,10 +269,11 @@ internal enum class RaftNavPresentation(
 internal fun raftNavPresentation(navRailActive: Boolean): RaftNavPresentation =
     if (navRailActive) RaftNavPresentation.Rail else RaftNavPresentation.PhoneBar
 
-/** What the badge sources read: the shell's Activity unread count and server-page signals. */
+/** What the badge sources read: the shell's Activity unread count, Tasks unread, and server-page signals. */
 internal data class RaftNavBadgeInputs(
     val activityUnreadCount: Int = 0,
     val moreAttention: Set<RaftMoreAttention> = emptySet(),
+    val tasksUnread: Boolean = false,
 )
 
 /** Whether [destination] wears its attention dot; a selected destination never does. */
@@ -278,6 +282,7 @@ internal fun raftNavShowsBadge(destination: RaftAppDestination, inputs: RaftNavB
         RaftNavBadgeSource.None -> false
         RaftNavBadgeSource.AppsReview -> !selected && RaftMoreAttention.AppsReview in inputs.moreAttention
         RaftNavBadgeSource.ActivityUnread -> appShellActivityTabShowsDot(inputs.activityUnreadCount, selected)
+        RaftNavBadgeSource.TasksUnread -> !selected && inputs.tasksUnread
         RaftNavBadgeSource.ServerPages -> appShellMoreTabShowsDot(inputs.moreAttention, selected)
         RaftNavBadgeSource.ComputersAttention -> !selected && RaftMoreAttention.Computers in inputs.moreAttention
         RaftNavBadgeSource.SettingsAttention ->

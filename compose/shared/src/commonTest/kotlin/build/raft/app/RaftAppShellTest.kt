@@ -649,6 +649,66 @@ class RaftAppShellTest {
     }
 
     @Test
+    fun tasksTabAndRailShowUnreadDotOnlyWhenTasksUnreadAndUnselected() {
+        val bottomWithUnread =
+            appShellPhoneBottomTabs(
+                selectedTab = "home",
+                homeLabel = "h",
+                activityLabel = "a",
+                searchLabel = "s",
+                tasksLabel = "t",
+                moreLabel = "m",
+                tasksUnread = true,
+            ).associate { it.key to it.attentionDot }
+        assertEquals(true, bottomWithUnread["tasks"])
+        assertEquals(false, bottomWithUnread["activity"])
+        assertEquals(false, bottomWithUnread["more"])
+
+        val bottomSelected =
+            appShellPhoneBottomTabs(
+                selectedTab = "tasks",
+                homeLabel = "h",
+                activityLabel = "a",
+                searchLabel = "s",
+                tasksLabel = "t",
+                moreLabel = "m",
+                tasksUnread = true,
+            ).associate { it.key to it.attentionDot }
+        assertEquals(false, bottomSelected["tasks"])
+
+        val bottomClean =
+            appShellPhoneBottomTabs(
+                selectedTab = "home",
+                homeLabel = "h",
+                activityLabel = "a",
+                searchLabel = "s",
+                tasksLabel = "t",
+                moreLabel = "m",
+                tasksUnread = false,
+            ).associate { it.key to it.attentionDot }
+        assertEquals(false, bottomClean["tasks"])
+
+        assertEquals(
+            listOf("tasks"),
+            appShellRailTabs("home", labelFor = { it }, tasksUnread = true)
+                .filter { it.attentionDot }
+                .map { it.key },
+        )
+        assertEquals(
+            emptyList<String>(),
+            appShellRailTabs("tasks", labelFor = { it }, tasksUnread = true)
+                .filter { it.attentionDot }
+                .map { it.key },
+        )
+        assertEquals(
+            emptyList<String>(),
+            appShellRailTabs("home", labelFor = { it }, tasksUnread = false)
+                .filter { it.attentionDot }
+                .map { it.key },
+        )
+    }
+
+    @Test
     fun bottomBarHidesWhileKeyboardIsOpen() {
         assertTrue(raftAppShellBottomTabsShown(showBottomTabs = true, imeVisible = false))
         assertFalse(raftAppShellBottomTabsShown(showBottomTabs = true, imeVisible = true))

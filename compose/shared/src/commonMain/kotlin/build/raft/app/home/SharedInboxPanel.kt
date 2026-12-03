@@ -312,12 +312,15 @@ internal fun SharedHomeActivityScreen(
             )
         }
     val conversationRepository =
-        remember(authStore, networkClient, selectedServerStore) {
+        remember(authStore, networkClient, selectedServerStore, sharedStores) {
             RealConversationRepository(
                 sessionStore = authStore,
                 networkClient = networkClient,
                 routeServerIdProvider = { selectedServerStore.selectedServerId.value },
-                warningLogger = { message -> bridge.log("shared_activity_thread_warning $message") }
+                warningLogger = { message -> bridge.log("shared_activity_thread_warning $message") },
+                onThreadUnfollowed = { serverId, threadId ->
+                    sharedStores.followedTaskUnreadStore.markConversationUnfollowed(serverId.value, threadId)
+                },
             )
         }
     val memberRepository =
