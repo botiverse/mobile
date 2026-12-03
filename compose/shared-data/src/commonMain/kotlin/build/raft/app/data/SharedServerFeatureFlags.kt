@@ -502,6 +502,15 @@ const val PRIVATE_MENTION_ADD_FEATURE_FLAG_KEY: String = "private_mention_add_v0
  */
 @RaftCoreInternalApi const val FAILED_TURN_NOTICE_FEATURE_FLAG_KEY: String = "failed_turn_notice"
 
+/**
+ * Unified Message Sync Engine (`#proj-mobile:#538`, RFC v2): per server, default OFF (unresolved or
+ * missing evaluates false; non-last-known; remotely killable without an app release). When OFF,
+ * `messagePreviewEntity` is never read and all legacy read paths remain untouched. Local QA switch:
+ * Diagnostics "Local Feature Overrides" ForceOn/ForceOff latch
+ * ([build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry]).
+ */
+const val MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY: String = "mobile_unified_message_store_v0"
+
 /** Effective Early access policy across a signed-in account's joined servers. */
 data class RaftEarlyAccessFlagPolicy(
     val visible: Boolean = false,
@@ -615,6 +624,8 @@ val REGISTERED_SERVER_FEATURE_FLAG_KEYS: List<String> = listOf(
     FAILED_TURN_NOTICE_FEATURE_FLAG_KEY,
     // Bottega OAR runtime & agent Screen view (botiverse/slock #17565/#17670, default OFF).
     AGENT_RUNTIME_OAR_BOTTEGA_FEATURE_FLAG_KEY,
+    // Unified Message Sync Engine (#proj-mobile:#538, RFC v2, default OFF).
+    MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY,
     // Minimum supported build (RaftMinBuildGate): the threshold is the flag's variant.
     MOBILE_MIN_BUILD_ANDROID_V1_FEATURE_FLAG_KEY,
     MOBILE_MIN_BUILD_IOS_V1_FEATURE_FLAG_KEY,
@@ -1134,6 +1145,13 @@ class SharedServerFeatureFlags(
      */
     @RaftCoreInternalApi fun isMessageEditDeleteEnabled(serverId: ServerId?): Boolean =
         serverId != null && isEnabled(serverId, MESSAGE_EDIT_DELETE_V0_FEATURE_FLAG_KEY)
+
+    /**
+     * Unified Message Sync Engine gate (`#proj-mobile:#538`, RFC v2, `mobile_unified_message_store_v0`):
+     * per server, default OFF (unresolved or missing evaluates false; non-last-known).
+     */
+    @RaftCoreInternalApi fun isUnifiedMessageStoreEnabled(serverId: ServerId?): Boolean =
+        serverId != null && isEnabled(serverId, MOBILE_UNIFIED_MESSAGE_STORE_V0_FEATURE_FLAG_KEY)
 
     /**
      * Resolves the account-wide Early access policy across [serverIds] (`#proj-mobile:e48030bc`,

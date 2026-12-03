@@ -5,6 +5,7 @@ import build.raft.app.RaftCoreInternalApi
 import build.raft.app.canonical.message.MessageAggregateField
 import build.raft.app.data.RaftSqlDatabase
 import build.raft.app.shared.data.local.MessageEntity
+import build.raft.app.shared.data.local.MessagePreviewEntity
 import build.raft.app.shared.data.local.SelectCanonicalFactInScope
 import build.raft.app.shared.data.local.SyncCursorEntity
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -305,6 +306,52 @@ interface CanonicalMessageV2Store {
      * Best-effort: a scope without a header row is a no-op.
      */
     suspend fun touchUserAccess(scope: SyncScopeKey) {}
+
+    /**
+     * Unified Message Sync Engine Phase 1a: upsert isolated preview stubs into `messagePreviewEntity`
+     * using [evaluateVersionFirstMerge]. NEVER writes into canonical-only `messageEntity` and NEVER
+     * sets `messageSegmentEntity.reachesOldest`.
+     */
+    suspend fun upsertPreviews(
+        scope: SyncScopeKey,
+        previews: List<MessagePreviewRecord>,
+        knownReplyCount: Int? = null,
+    ): CanonicalMessageV2PreviewWriteResult = CanonicalMessageV2PreviewWriteResult()
+
+    /** Reads isolated preview stubs for [scope]. Callers MUST gate reads behind `mobile_unified_message_store_v0`. */
+    suspend fun readPreviews(scope: SyncScopeKey): List<MessagePreviewRecord> = emptyList()
+
+    /** Looks up isolated preview stubs for [messageId] across [partition]. */
+    suspend fun readPreviewById(
+        partition: DurablePartitionKey,
+        messageId: String,
+    ): List<ScopedMessagePreviewCandidate> = emptyList()
+
+    /** Reads the nullable soft `knownReplyCount` hint on `syncCursorEntity` for [scope]. */
+    suspend fun readKnownReplyCount(scope: SyncScopeKey): Int? = null
+
+    /**
+     * Long-offline full-resync access reconciliation (RFC v2 §1.2): diffs stored top-level channel/DM
+     * scopes (and orphaned thread scopes) in [partition] against [authoritativeVisibleScopeIds] and
+     * cascade-evicts every absent scope and its dependent replies in a single transaction.
+     */
+    suspend fun reconcileServerVisibleScopes(
+        partition: DurablePartitionKey,
+        authoritativeVisibleScopeIds: Set<SyncScopeId>,
+    ): Set<SyncScopeKey> = emptySet()
+}
+
+/** Outcome of writing preview stubs into isolated `messagePreviewEntity`. */
+@RaftCoreInternalApi data class CanonicalMessageV2PreviewWriteResult(
+    val writtenIds: Set<String> = emptySet(),
+    val hydrationNeededIds: Set<String> = emptySet(),
+    val evictedScopes: Set<SyncScopeKey> = emptySet(),
+)
+
+/** Engine-level result for provenance-fenced preview writes. */
+@RaftCoreInternalApi sealed interface CanonicalMessageV2PreviewCommitResult {
+    data class Committed(val write: CanonicalMessageV2PreviewWriteResult) : CanonicalMessageV2PreviewCommitResult
+    data object PartitionRevoked : CanonicalMessageV2PreviewCommitResult
 }
 
 /** The parent a reply-thread scope's header names (its cursor's parent columns). */
@@ -694,6 +741,83 @@ class CanonicalMessageV2GenerationEngine(
         return store.readCursor(scope)
     }
 
+    /**
+     * Unified Message Sync Engine Phase 1a: provenance-fenced write of preview stubs into isolated
+     * `messagePreviewEntity`. Refused ([CanonicalMessageV2PreviewCommitResult.PartitionRevoked]) if
+     * the partition generation changed while the request was in flight (account/server switch).
+     */
+    @RaftCoreInternalApi suspend fun upsertPreviews(
+        scope: SyncScopeKey,
+        previews: List<MessagePreviewRecord>,
+        expectedPartitionGeneration: Long,
+        knownReplyCount: Int? = null,
+    ): CanonicalMessageV2PreviewCommitResult = withPartitionMutation(scope.partition) {
+        requireV2Scope(scope)
+        if (!isCurrentGeneration(scope.partition, expectedPartitionGeneration)) {
+            return@withPartitionMutation CanonicalMessageV2PreviewCommitResult.PartitionRevoked
+        }
+        val write = store.upsertPreviews(scope, previews, knownReplyCount)
+        invalidateEvictedScopes(write.evictedScopes)
+        CanonicalMessageV2PreviewCommitResult.Committed(write)
+    }
+
+    /**
+     * Reads isolated preview rows for [scope]. Strictly gated on `mobile_unified_message_store_v0`:
+     * returns empty without touching SQLite when [unifiedMessageStoreEnabled] is false.
+     */
+    @RaftCoreInternalApi suspend fun readPreviews(
+        scope: SyncScopeKey,
+        unifiedMessageStoreEnabled: Boolean,
+    ): List<MessagePreviewRecord> {
+        requireV2Scope(scope)
+        if (!unifiedMessageStoreEnabled) return emptyList()
+        return store.readPreviews(scope)
+    }
+
+    /**
+     * Looks up isolated preview rows for [messageId] across [partition]. Strictly gated on
+     * `mobile_unified_message_store_v0`: returns empty without touching SQLite when disabled.
+     */
+    @RaftCoreInternalApi suspend fun readPreviewById(
+        partition: DurablePartitionKey,
+        messageId: String,
+        unifiedMessageStoreEnabled: Boolean,
+    ): List<ScopedMessagePreviewCandidate> {
+        require(partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+        if (!unifiedMessageStoreEnabled) return emptyList()
+        return store.readPreviewById(partition, messageId)
+    }
+
+    /** Reads the nullable soft `knownReplyCount` hint; returns null when unified store flag is OFF. */
+    @RaftCoreInternalApi suspend fun readKnownReplyCount(
+        scope: SyncScopeKey,
+        unifiedMessageStoreEnabled: Boolean,
+    ): Int? {
+        requireV2Scope(scope)
+        if (!unifiedMessageStoreEnabled) return null
+        return store.readKnownReplyCount(scope)
+    }
+
+    /**
+     * Long-offline full-resync access reconciliation (RFC v2 §1.2): evicts every stored top-level
+     * channel/DM scope (plus dependent reply threads) absent from [authoritativeVisibleScopeIds].
+     * Serialized with partition mutations and fenced by [expectedPartitionGeneration].
+     */
+    @RaftCoreInternalApi suspend fun reconcileServerVisibleScopes(
+        partition: DurablePartitionKey,
+        authoritativeVisibleScopeIds: Set<SyncScopeId>,
+        expectedPartitionGeneration: Long? = null,
+    ): Set<SyncScopeKey> = withPartitionMutation(partition) {
+        require(partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+        if (!isCurrentGeneration(partition, expectedPartitionGeneration)) {
+            return@withPartitionMutation emptySet()
+        }
+        val evicted = store.reconcileServerVisibleScopes(partition, authoritativeVisibleScopeIds)
+        evicted.forEach(::bumpScopeCommitGeneration)
+        invalidateEvictedScopes(evicted)
+        evicted
+    }
+
     private suspend fun <T> withPartitionMutation(
         partition: DurablePartitionKey,
         block: suspend () -> T,
@@ -878,6 +1002,7 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 parentScopeId = written.parentScopeId,
                 rootMessageId = written.rootMessageId,
                 lastUserAccessAtMs = if (userDriven) nowMs else header?.lastUserAccessAtMs,
+                knownReplyCount = header?.knownReplyCount,
             )
             if (userDriven) touchParentScopeInsideTransaction(scope, written)
             if (runPartitionRetention) evictedScopes += prunePartitionInsideTransaction(scope.partition)
@@ -909,8 +1034,9 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         val evictedScopes = mutableSetOf<SyncScopeKey>()
         var committedCursor: PersistedCursor? = null
         database.transaction {
-            // Read before anything is written in this transaction (task #168 retention rank).
-            val storedHeader = if (preserveUpdatedAt) selectHeader(scope) else null
+            // Read before anything is written in this transaction (task #168 retention rank + v12 knownReplyCount).
+            val existingHeader = selectHeader(scope)
+            val storedHeader = if (preserveUpdatedAt) existingHeader else null
             val keptUpdatedAtMs = storedHeader?.updatedAtMs
             // Task #14a: the stored facts of the frame's ids, read before a snapshot clears the scope.
             val storedBefore = envelopes.associate { it.fact.id to selectStoredFactInsideTransaction(scope, it.fact.id) }
@@ -963,6 +1089,7 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 // A legacy write is user-driven unless it keeps the stored rank (realtime): then the stored
                 // access stays too. Until v10 both columns are the same value, so retention ranks as before.
                 lastUserAccessAtMs = if (storedHeader != null) storedHeader.lastUserAccessAtMs else updatedAtMs,
+                knownReplyCount = existingHeader?.knownReplyCount,
             )
             // Segments stay consistent with the legacy window (Phase 1): the window is the head segment.
             syncLegacyWindowSegmentsInsideTransaction(scope, written, rebaseline, prune?.prunedThroughSeq)
@@ -992,12 +1119,55 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         localRev: Long,
     ) {
         val storedUnknown = storedRow?.let { decodeUnknownFields(scope, incoming.fact.id, it.unknownFields) }.orEmpty()
-        // Only a fact one side does not fully know needs the stored bytes.
-        val stored = storedRow?.takeIf { storedUnknown.isNotEmpty() || incomingUnknown.isNotEmpty() }?.let {
+        // Decode the stored envelope when either side is partial OR carries version-first metadata
+        // (bodyRevision / editedAt / updatedAt) so older revisions never regress newer canonical bodies.
+        val needsStoredForVersionCheck =
+            storedRow != null && (
+                storedUnknown.isNotEmpty() ||
+                    incomingUnknown.isNotEmpty() ||
+                    incoming.fact.bodyRevision != null ||
+                    incoming.fact.editedAt != null ||
+                    incoming.fact.updatedAt != null ||
+                    VERSION_METADATA_BYTES_MARKERS.any(storedRow.canonicalFactJson::contains)
+                )
+        val stored = storedRow?.takeIf { needsStoredForVersionCheck }?.let {
             StoredFact(decodeStoredFact(scope, incoming.fact.id, it.canonicalFactJson), storedUnknown)
         }
+        val versionDecision = stored?.let { existing ->
+            evaluateVersionFirstMerge(
+                stored = existing.envelope.fact.toVersionSnapshot(
+                    completeness = if (existing.unknown.isEmpty()) {
+                        MessageFactCompleteness.CanonicalFull
+                    } else {
+                        MessageFactCompleteness.PartialRealtime
+                    },
+                ),
+                incoming = incoming.fact.toVersionSnapshot(
+                    completeness = if (incomingUnknown.isEmpty()) {
+                        MessageFactCompleteness.CanonicalFull
+                    } else {
+                        MessageFactCompleteness.PartialRealtime
+                    },
+                ),
+            )
+        }
+        val hasAuthoritativeVersionComparison =
+            stored != null && (
+                (stored.envelope.fact.bodyRevision != null && incoming.fact.bodyRevision != null) ||
+                    (stored.envelope.fact.editedAt != null && incoming.fact.editedAt != null) ||
+                    stored.envelope.fact.deletedAt != null
+                )
+        val incomingBodyRejectedAsStale =
+            stored != null &&
+                hasAuthoritativeVersionComparison &&
+                versionDecision is MessageVersionMergeDecision.KeepStored &&
+                stored.envelope.fact.deletedAt == null
         val (merged, unknown) = when {
             stored == null -> incoming to incomingUnknown
+            // An older bodyRevision / editedAt never regresses the stored body; still fill any unknown aggregates.
+            incomingBodyRejectedAsStale ->
+                stored.envelope.withAggregatesFrom(incoming, stored.unknown - incomingUnknown) to
+                    (stored.unknown intersect incomingUnknown)
             // The stored fact stays as it is; only what it did not know is filled in.
             insertOnly -> stored.envelope.withAggregatesFrom(incoming, stored.unknown - incomingUnknown) to
                 (stored.unknown intersect incomingUnknown)
@@ -1005,17 +1175,23 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
             else -> incoming.withAggregatesFrom(stored.envelope, incomingUnknown - stored.unknown) to
                 (incomingUnknown intersect stored.unknown)
         }
+        // Preserve monotonic version metadata when a narrower canonical update omits bodyRevision / editedAt / updatedAt.
+        val versionPreserved = if (stored != null && !incomingBodyRejectedAsStale) {
+            merged.withMonotonicVersionMetadataFrom(stored.envelope.fact)
+        } else {
+            merged
+        }
         // RFC 077: retraction is one-way. A frame without `deletedAt` for a fact stored as
         // retracted is an older copy: it keeps the retraction and never brings back the words,
         // attachments or reactions (web `keepDelegationFacts`). The key is only in a retracted
         // fact's bytes, so a live fact is never decoded for this.
         val storedRetraction = storedRow
-            ?.takeIf { merged.fact.deletedAt == null && it.canonicalFactJson.contains(RETRACTION_BYTES_MARKER) }
+            ?.takeIf { versionPreserved.fact.deletedAt == null && it.canonicalFactJson.contains(RETRACTION_BYTES_MARKER) }
             ?.let { stored?.envelope ?: decodeStoredFact(scope, incoming.fact.id, it.canonicalFactJson) }
             ?.fact?.takeIf { it.deletedAt != null }
         // A system row's subtype is immutable once written; keep a stored one if a narrower update omits it.
         val storedSystemSubtype = storedRow
-            ?.takeIf { merged.fact.systemSubtype == null && it.canonicalFactJson.contains(SYSTEM_SUBTYPE_BYTES_MARKER) }
+            ?.takeIf { versionPreserved.fact.systemSubtype == null && it.canonicalFactJson.contains(SYSTEM_SUBTYPE_BYTES_MARKER) }
             ?.let { stored?.envelope ?: decodeStoredFact(scope, incoming.fact.id, it.canonicalFactJson) }
             ?.fact?.systemSubtype
         // Manifest v8: the card's optional keys are one-way. A frame whose card lacks one is an
@@ -1023,12 +1199,12 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         // The keys are only in the bytes of a card that has them, so other facts are never decoded.
         val storedCard = storedRow
             ?.takeIf {
-                merged.fact.actionMetadata is CanonicalActionMetadataV2.ActionCard &&
+                versionPreserved.fact.actionMetadata is CanonicalActionMetadataV2.ActionCard &&
                     ACTION_CARD_ONE_WAY_BYTES_MARKERS.any(it.canonicalFactJson::contains)
             }
             ?.let { stored?.envelope ?: decodeStoredFact(scope, incoming.fact.id, it.canonicalFactJson) }
             ?.fact?.actionMetadata as? CanonicalActionMetadataV2.ActionCard
-        val envelope = merged
+        val envelope = versionPreserved
             .withStoredRetraction(storedRetraction)
             .withStoredSystemSubtype(storedSystemSubtype)
             .withStoredActionCardKeys(storedCard)
@@ -1047,7 +1223,7 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
         )
         // A snapshot replaces (its scope was cleared above), a page refreshes; an insert-only
         // frame leaves an already stored fact exactly as it is, unless it completes a partial one.
-        val rewritten = !insertOnly || stored != null
+        val rewritten = (!insertOnly && !incomingBodyRejectedAsStale) || (stored != null && (stored.unknown - incomingUnknown).isNotEmpty())
         if (rewritten) database.queries.updateCanonicalFact(
             seq = envelope.fact.seq,
             createdAt = envelope.fact.createdAt,
@@ -1081,6 +1257,16 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 channelId = scope.scopeId,
             ).executeAsOne() != 1L
         ) throw CanonicalMessageV2ScopePoisoned(scope, envelope.fact.id, poisonCause = "fact_not_in_scope")
+        // Unified Message Sync Engine Phase 1a: whenever a canonical fact with same/newer version writes
+        // to messageEntity, delete the matching isolated messagePreviewEntity row in the SAME transaction.
+        cleanupSupersededPreviewInsideTransaction(
+            scope = scope,
+            writtenFact = envelope.fact,
+            previousCanonicalBody = stored?.envelope?.fact?.content ?: storedRow?.let {
+                runCatching { decodeStoredFact(scope, envelope.fact.id, it.canonicalFactJson).fact.content }.getOrNull()
+            },
+            incomingUnknown = unknown,
+        )
         val completed = CANONICAL_MESSAGE_V2_ALLOWED_UNKNOWN_FRAME_AGGREGATES.filter { it in storedUnknown && it !in unknown }
         if (completed.isNotEmpty()) {
             factLogger(
@@ -1564,6 +1750,12 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 principalId = partition.principalId,
                 consumerId = partition.consumerId,
             )
+            queries.clearMessagePreviewsForPartition(
+                environmentId = partition.environmentId,
+                serverId = partition.serverId,
+                principalId = partition.principalId,
+                consumerId = partition.consumerId,
+            )
             // The write revision is kept on purpose: a request that read it before this clear must never
             // overwrite a fact written after it, so the counter never restarts.
         }
@@ -1605,6 +1797,7 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
             consumerId_ = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
             consumerId__ = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
             consumerId___ = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
+            consumerId____ = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
         ).executeAsList().map { row ->
             DurablePartitionKey(
                 environmentId = row.environmentId,
@@ -1613,6 +1806,339 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 consumerId = row.consumerId,
             )
         }
+
+    override suspend fun upsertPreviews(
+        scope: SyncScopeKey,
+        previews: List<MessagePreviewRecord>,
+        knownReplyCount: Int?,
+    ): CanonicalMessageV2PreviewWriteResult {
+        requireV2Scope(scope)
+        val writtenIds = mutableSetOf<String>()
+        val hydrationNeededIds = mutableSetOf<String>()
+        val evictedScopes = mutableSetOf<SyncScopeKey>()
+        database.transaction {
+            previews.forEach { rawPreview ->
+                val cleanId = rawPreview.id.trim().takeIf { it.isNotEmpty() } ?: return@forEach
+                val incoming = rawPreview.copy(
+                    id = cleanId,
+                    bodyRevision = normalizeCanonicalBodyRevision(rawPreview.bodyRevision),
+                    createdAt = normalizeCanonicalTimestamp(rawPreview.createdAt) ?: rawPreview.createdAt?.trim()?.takeIf { it.isNotEmpty() },
+                    updatedAt = normalizeCanonicalTimestamp(rawPreview.updatedAt),
+                    attachmentCount = rawPreview.attachmentCount.coerceAtLeast(0),
+                )
+                val incomingSnapshot = incoming.toVersionSnapshot()
+                // 1. Compare against any canonical fact in messageEntity (NEVER write to messageEntity!).
+                val storedCanonicalRow = selectStoredFactInsideTransaction(scope, cleanId)
+                if (storedCanonicalRow != null) {
+                    val storedCanonical = decodeStoredFact(scope, cleanId, storedCanonicalRow.canonicalFactJson)
+                    val storedUnknown = decodeUnknownFields(scope, cleanId, storedCanonicalRow.unknownFields)
+                    val canonicalSnapshot = storedCanonical.fact.toVersionSnapshot(
+                        completeness = if (storedUnknown.isEmpty()) {
+                            MessageFactCompleteness.CanonicalFull
+                        } else {
+                            MessageFactCompleteness.PartialRealtime
+                        },
+                    )
+                    when (evaluateVersionFirstMerge(canonicalSnapshot, incomingSnapshot)) {
+                        MessageVersionMergeDecision.KeepStored,
+                        is MessageVersionMergeDecision.MergeSameVersion,
+                        -> return@forEach
+
+                        MessageVersionMergeDecision.KeepStoredBodyMarkNeedsFullHydration -> {
+                            // B1 / C non-body guard: keep stored canonical body untouched while marking
+                            // needsFullHydration=1 for background silent metadata refresh.
+                            upsertPreviewRowInsideTransaction(
+                                scope = scope,
+                                preview = incoming.copy(
+                                    content = storedCanonical.fact.content,
+                                    truncated = false,
+                                    needsFullHydration = true,
+                                ),
+                            )
+                            writtenIds += cleanId
+                            hydrationNeededIds += cleanId
+                        }
+
+                        MessageVersionMergeDecision.ReplaceDisplayedBodyWithPreviewAndHydrate,
+                        is MessageVersionMergeDecision.AcceptIncoming,
+                        -> {
+                            upsertPreviewRowInsideTransaction(
+                                scope = scope,
+                                preview = incoming.copy(needsFullHydration = true),
+                            )
+                            writtenIds += cleanId
+                            hydrationNeededIds += cleanId
+                        }
+                    }
+                    return@forEach
+                }
+
+                // 2. No canonical row exists: merge against any existing isolated preview row.
+                val existingPreview = queries.selectMessagePreviewInScope(
+                    environmentId = scope.environmentId,
+                    serverId = scope.serverId,
+                    principalId = scope.principalId,
+                    consumerId = scope.consumerId,
+                    scopeKind = scope.scopeKind,
+                    scopeId = scope.scopeId,
+                    id = cleanId,
+                ).executeAsOneOrNull()?.toRecord()
+                when (val decision = evaluateVersionFirstMerge(existingPreview?.toVersionSnapshot(), incomingSnapshot)) {
+                    MessageVersionMergeDecision.KeepStored -> return@forEach
+                    MessageVersionMergeDecision.KeepStoredBodyMarkNeedsFullHydration -> {
+                        val kept = existingPreview ?: incoming
+                        upsertPreviewRowInsideTransaction(
+                            scope = scope,
+                            preview = kept.copy(
+                                updatedAt = incoming.updatedAt ?: kept.updatedAt,
+                                needsFullHydration = true,
+                                writtenAtMs = maxOf(kept.writtenAtMs, incoming.writtenAtMs),
+                            ),
+                        )
+                        writtenIds += cleanId
+                        hydrationNeededIds += cleanId
+                    }
+                    MessageVersionMergeDecision.ReplaceDisplayedBodyWithPreviewAndHydrate -> {
+                        upsertPreviewRowInsideTransaction(
+                            scope = scope,
+                            preview = incoming.copy(needsFullHydration = true),
+                        )
+                        writtenIds += cleanId
+                        hydrationNeededIds += cleanId
+                    }
+                    is MessageVersionMergeDecision.AcceptIncoming -> {
+                        val needsHydration = incoming.needsFullHydration || decision.needsFullHydration
+                        upsertPreviewRowInsideTransaction(
+                            scope = scope,
+                            preview = incoming.copy(needsFullHydration = needsHydration),
+                        )
+                        writtenIds += cleanId
+                        if (needsHydration) hydrationNeededIds += cleanId
+                    }
+                    is MessageVersionMergeDecision.MergeSameVersion -> {
+                        if (decision.incomingWinsBody) {
+                            val needsHydration = incoming.needsFullHydration || (existingPreview?.needsFullHydration == true)
+                            upsertPreviewRowInsideTransaction(
+                                scope = scope,
+                                preview = incoming.copy(needsFullHydration = needsHydration),
+                            )
+                            writtenIds += cleanId
+                            if (needsHydration) hydrationNeededIds += cleanId
+                        }
+                    }
+                }
+            }
+
+            // Enforce per-scope retention cap on messagePreviewEntity as well.
+            pruneScopePreviewsInsideTransaction(scope)
+
+            // Soft knownReplyCount hint on syncCursorEntity ONLY (never writes messageSegmentEntity.reachesOldest!).
+            if (knownReplyCount != null && knownReplyCount >= 0) {
+                queries.updateSyncCursorKnownReplyCount(
+                    knownReplyCount = knownReplyCount.toLong(),
+                    environmentId = scope.environmentId,
+                    serverId = scope.serverId,
+                    principalId = scope.principalId,
+                    consumerId = scope.consumerId,
+                    scopeKind = scope.scopeKind,
+                    scopeId = scope.scopeId,
+                )
+            }
+
+            evictedScopes += prunePartitionInsideTransaction(scope.partition)
+        }
+        return CanonicalMessageV2PreviewWriteResult(
+            writtenIds = writtenIds,
+            hydrationNeededIds = hydrationNeededIds,
+            evictedScopes = evictedScopes,
+        )
+    }
+
+    override suspend fun readPreviews(scope: SyncScopeKey): List<MessagePreviewRecord> {
+        requireV2Scope(scope)
+        return database.queries.selectMessagePreviewsForScope(
+            environmentId = scope.environmentId,
+            serverId = scope.serverId,
+            principalId = scope.principalId,
+            consumerId = scope.consumerId,
+            scopeKind = scope.scopeKind,
+            scopeId = scope.scopeId,
+        ).executeAsList().map { it.toRecord() }
+    }
+
+    override suspend fun readPreviewById(
+        partition: DurablePartitionKey,
+        messageId: String,
+    ): List<ScopedMessagePreviewCandidate> {
+        require(partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+        if (messageId.isBlank() || messageId != messageId.trim()) return emptyList()
+        return database.queries.selectMessagePreviewByIdInPartition(
+            environmentId = partition.environmentId,
+            serverId = partition.serverId,
+            principalId = partition.principalId,
+            consumerId = partition.consumerId,
+            id = messageId,
+        ).executeAsList().map { row ->
+            ScopedMessagePreviewCandidate(
+                scopeKind = row.scopeKind,
+                scopeId = row.scopeId,
+                preview = row.toRecord(),
+            )
+        }
+    }
+
+    override suspend fun readKnownReplyCount(scope: SyncScopeKey): Int? {
+        requireV2Scope(scope)
+        return selectHeader(scope)?.knownReplyCount?.toInt()
+    }
+
+    override suspend fun reconcileServerVisibleScopes(
+        partition: DurablePartitionKey,
+        authoritativeVisibleScopeIds: Set<SyncScopeId>,
+    ): Set<SyncScopeKey> {
+        require(partition.consumerId == SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID)
+        val evictedScopes = mutableSetOf<SyncScopeKey>()
+        database.transaction {
+            val storedTopLevelScopes = queries.selectTopLevelScopesForPartition(
+                environmentId = partition.environmentId,
+                serverId = partition.serverId,
+                principalId = partition.principalId,
+                consumerId = partition.consumerId,
+                environmentId_ = partition.environmentId,
+                serverId_ = partition.serverId,
+                principalId_ = partition.principalId,
+                consumerId_ = partition.consumerId,
+            ).executeAsList()
+            storedTopLevelScopes.forEach { row ->
+                if (row.scopeId !in authoritativeVisibleScopeIds) {
+                    val scope = SyncScopeKey(
+                        partition = partition,
+                        scopeId = row.scopeId,
+                        scopeKind = row.scopeKind,
+                    )
+                    evictScopeAndDependentRepliesInsideTransaction(scope, evictedScopes)
+                }
+            }
+            // Also evict any cached reply-thread scope whose parent channel/DM is absent from the
+            // authoritative server channel list (even if the parent channel itself was never cached).
+            val storedThreadScopes = queries.selectThreadScopesWithParentForPartition(
+                environmentId = partition.environmentId,
+                serverId = partition.serverId,
+                principalId = partition.principalId,
+                consumerId = partition.consumerId,
+            ).executeAsList()
+            storedThreadScopes.forEach { row ->
+                val parentId = row.parentScopeId ?: return@forEach
+                if (parentId !in authoritativeVisibleScopeIds) {
+                    val threadScope = SyncScopeKey(
+                        partition = partition,
+                        scopeId = row.scopeId,
+                        scopeKind = row.scopeKind,
+                    )
+                    evictScopeAndDependentRepliesInsideTransaction(threadScope, evictedScopes)
+                }
+            }
+        }
+        return evictedScopes
+    }
+
+    private fun upsertPreviewRowInsideTransaction(scope: SyncScopeKey, preview: MessagePreviewRecord) {
+        database.queries.upsertMessagePreview(
+            environmentId = scope.environmentId,
+            serverId = scope.serverId,
+            principalId = scope.principalId,
+            consumerId = scope.consumerId,
+            scopeKind = scope.scopeKind,
+            scopeId = scope.scopeId,
+            id = preview.id,
+            content = preview.content,
+            senderId = preview.senderId,
+            senderName = preview.senderName,
+            senderType = preview.senderType,
+            createdAt = preview.createdAt,
+            updatedAt = preview.updatedAt,
+            bodyRevision = preview.bodyRevision,
+            truncated = if (preview.truncated) 1L else 0L,
+            attachmentCount = preview.attachmentCount.toLong(),
+            needsFullHydration = if (preview.needsFullHydration) 1L else 0L,
+            source = preview.source.wire,
+            writtenAtMs = preview.writtenAtMs,
+        )
+    }
+
+    private fun cleanupSupersededPreviewInsideTransaction(
+        scope: SyncScopeKey,
+        writtenFact: CanonicalMessageNodeV2,
+        previousCanonicalBody: String?,
+        incomingUnknown: Set<MessageAggregateField>,
+    ) {
+        val existingPreview = database.queries.selectMessagePreviewInScope(
+            environmentId = scope.environmentId,
+            serverId = scope.serverId,
+            principalId = scope.principalId,
+            consumerId = scope.consumerId,
+            scopeKind = scope.scopeKind,
+            scopeId = scope.scopeId,
+            id = writtenFact.id,
+        ).executeAsOneOrNull() ?: return
+        val previewRecord = existingPreview.toRecord()
+        val canonicalSnapshot = writtenFact.toVersionSnapshot(
+            completeness = if (incomingUnknown.isEmpty()) {
+                MessageFactCompleteness.CanonicalFull
+            } else {
+                MessageFactCompleteness.PartialRealtime
+            },
+        )
+        val decision = evaluateVersionFirstMerge(previewRecord.toVersionSnapshot(), canonicalSnapshot)
+        val shouldDeletePreview = when (decision) {
+            is MessageVersionMergeDecision.AcceptIncoming -> decision.deletePreview
+            is MessageVersionMergeDecision.MergeSameVersion -> decision.deletePreview
+            else -> false
+        }
+        if (shouldDeletePreview) {
+            database.queries.deleteMessagePreviewInScope(
+                environmentId = scope.environmentId,
+                serverId = scope.serverId,
+                principalId = scope.principalId,
+                consumerId = scope.consumerId,
+                scopeKind = scope.scopeKind,
+                scopeId = scope.scopeId,
+                id = writtenFact.id,
+            )
+            if (previewRecord.needsFullHydration && previousCanonicalBody != null) {
+                MessageSyncEngineMetrics.recordPreviewRefetchResult(
+                    previousCanonicalBody = previousCanonicalBody,
+                    refetchedCanonicalBody = writtenFact.content,
+                    scopeKind = scope.scopeKind,
+                    scopeId = scope.scopeId,
+                    messageId = writtenFact.id,
+                )
+            }
+        }
+    }
+
+    private fun pruneScopePreviewsInsideTransaction(scope: SyncScopeKey) {
+        val excessIds = database.queries.selectMessagePreviewIdsBeyondLimit(
+            environmentId = scope.environmentId,
+            serverId = scope.serverId,
+            principalId = scope.principalId,
+            consumerId = scope.consumerId,
+            scopeKind = scope.scopeKind,
+            scopeId = scope.scopeId,
+            value = retention.maxFactsPerScope.toLong(),
+        ).executeAsList()
+        excessIds.forEach { previewId ->
+            database.queries.deleteMessagePreviewInScope(
+                environmentId = scope.environmentId,
+                serverId = scope.serverId,
+                principalId = scope.principalId,
+                consumerId = scope.consumerId,
+                scopeKind = scope.scopeKind,
+                scopeId = scope.scopeId,
+                id = previewId,
+            )
+        }
+    }
 
     /**
      * Per-scope cap: keeps the newest [CanonicalMessageV2RetentionPolicy.maxFactsPerScope] facts (pinned
@@ -1813,18 +2339,29 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
     private fun prunePartitionInsideTransaction(partition: DurablePartitionKey): Set<SyncScopeKey> {
         val cutoff = now() - retention.scopeTtlMs
         val evictedScopes = mutableSetOf<SyncScopeKey>()
+        val previewStatsByScope = database.queries.selectPreviewRetentionStatsForPartition(
+            environmentId = partition.environmentId,
+            serverId = partition.serverId,
+            principalId = partition.principalId,
+            consumerId = partition.consumerId,
+        ).executeAsList().associate { row ->
+            SyncScopeKey(partition = partition, scopeId = row.scopeId, scopeKind = row.scopeKind) to
+                (row.previewCount to row.byteCount.toDouble())
+        }
         val stats = database.queries.selectCanonicalScopeRetentionStats(
             environmentId = partition.environmentId,
             serverId = partition.serverId,
             principalId = partition.principalId,
             consumerId = partition.consumerId,
         ).executeAsList().map { row ->
+            val key = SyncScopeKey(partition = partition, scopeId = row.scopeId, scopeKind = row.scopeKind)
+            val previewExtra = previewStatsByScope[key]
             ScopeRetentionStats(
-                scope = SyncScopeKey(partition = partition, scopeId = row.scopeId, scopeKind = row.scopeKind),
+                scope = key,
                 updatedAtMs = row.updatedAtMs,
                 lastUserAccessAtMs = row.lastUserAccessAtMs,
-                factCount = row.factCount,
-                byteCount = row.byteCount,
+                factCount = row.factCount + (previewExtra?.first ?: 0L),
+                byteCount = row.byteCount + (previewExtra?.second ?: 0.0),
             )
         }.withDependentAccessRank()
         fun evict(stat: ScopeRetentionStats, reason: String) {
@@ -1982,6 +2519,14 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
             scopeKind = scope.scopeKind,
             scopeId = scope.scopeId,
         )
+        database.queries.clearMessagePreviewsForScope(
+            environmentId = scope.environmentId,
+            serverId = scope.serverId,
+            principalId = scope.principalId,
+            consumerId = scope.consumerId,
+            scopeKind = scope.scopeKind,
+            scopeId = scope.scopeId,
+        )
     }
 }
 
@@ -2097,6 +2642,93 @@ private const val RETRACTION_BYTES_MARKER = "\"deletedAt\":"
 
 /** The `$.fact.systemSubtype` key as it appears in canonical bytes (pre-filter only; the decode decides). */
 private const val SYSTEM_SUBTYPE_BYTES_MARKER = "\"systemSubtype\":"
+
+/** Version-first metadata keys as they appear in canonical bytes (pre-filter only; the decode decides). */
+private val VERSION_METADATA_BYTES_MARKERS = listOf(
+    "\"bodyRevision\":",
+    "\"editedAt\":",
+    "\"updatedAt\":",
+)
+
+private fun CanonicalMessageNodeV2.toVersionSnapshot(
+    completeness: MessageFactCompleteness,
+): MessageVersionSnapshot = MessageVersionSnapshot(
+    deletedAt = deletedAt,
+    bodyRevision = bodyRevision,
+    editedAt = editedAt,
+    updatedAt = updatedAt,
+    content = content,
+    completeness = completeness,
+    truncated = false,
+    versionless = false,
+)
+
+private fun MessagePreviewRecord.toVersionSnapshot(): MessageVersionSnapshot = MessageVersionSnapshot(
+    deletedAt = null,
+    bodyRevision = bodyRevision,
+    editedAt = null,
+    updatedAt = updatedAt,
+    content = content,
+    completeness = MessageFactCompleteness.PreviewStub,
+    truncated = truncated,
+    versionless = bodyRevision == null && updatedAt == null,
+)
+
+private fun MessagePreviewEntity.toRecord(): MessagePreviewRecord = MessagePreviewRecord(
+    id = id,
+    content = content,
+    senderId = senderId,
+    senderName = senderName,
+    senderType = senderType,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+    bodyRevision = bodyRevision,
+    truncated = truncated != 0L,
+    attachmentCount = attachmentCount.toInt().coerceAtLeast(0),
+    needsFullHydration = needsFullHydration != 0L,
+    source = MessagePreviewSource.fromWire(source) ?: MessagePreviewSource.ActivityReply,
+    writtenAtMs = writtenAtMs,
+)
+
+/**
+ * Preserves monotonic version metadata (`bodyRevision`, `editedAt`, `updatedAt`) from [stored]
+ * when a narrower canonical write omits them, without downgrading newer values.
+ */
+private fun CanonicalMessageEnvelopeV2.withMonotonicVersionMetadataFrom(
+    stored: CanonicalMessageNodeV2,
+): CanonicalMessageEnvelopeV2 {
+    val keptRevision = when {
+        fact.bodyRevision == null -> stored.bodyRevision
+        stored.bodyRevision == null -> fact.bodyRevision
+        compareCanonicalBodyRevision(fact.bodyRevision, stored.bodyRevision) >= 0 -> fact.bodyRevision
+        else -> stored.bodyRevision
+    }
+    val keptEditedAt = pickLaterCanonicalTimestamp(fact.editedAt, stored.editedAt)
+    val keptUpdatedAt = pickLaterCanonicalTimestamp(fact.updatedAt, stored.updatedAt)
+    return if (
+        keptRevision == fact.bodyRevision &&
+        keptEditedAt == fact.editedAt &&
+        keptUpdatedAt == fact.updatedAt
+    ) {
+        this
+    } else {
+        copy(
+            fact = fact.copy(
+                bodyRevision = keptRevision,
+                editedAt = keptEditedAt,
+                updatedAt = keptUpdatedAt,
+            ),
+        )
+    }
+}
+
+private fun pickLaterCanonicalTimestamp(a: String?, b: String?): String? {
+    if (a == null) return b
+    if (b == null) return a
+    val aMs = build.raft.app.model.parseRaftTimestampEpochMillisOrNull(a) ?: return b
+    val bMs = build.raft.app.model.parseRaftTimestampEpochMillisOrNull(b) ?: return a
+    return if (aMs >= bMs) a else b
+}
 
 /** [retracted] (the stored copy of this fact, known retracted) over a frame that does not know it. */
 private fun CanonicalMessageEnvelopeV2.withStoredRetraction(retracted: CanonicalMessageNodeV2?): CanonicalMessageEnvelopeV2 =

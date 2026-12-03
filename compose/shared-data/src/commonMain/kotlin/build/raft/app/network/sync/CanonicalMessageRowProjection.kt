@@ -128,6 +128,8 @@ fun CanonicalMessageRow.toAppMessage(
         randomId = randomId?.takeIf { it.isNotBlank() },
         // Same as RealtimeEventMapper (parity): flagged here, emptied where it is shown.
         deletedAt = deletedAt,
+        editedAt = editedAt,
+        bodyRevision = bodyRevision?.toLongOrNull(),
         externalAuthor = resolvedExternalAuthor,
         systemSubtype = systemSubtype,
     )

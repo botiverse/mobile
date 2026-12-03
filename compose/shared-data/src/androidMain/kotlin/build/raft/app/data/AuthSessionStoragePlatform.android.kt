@@ -8,6 +8,7 @@ import build.raft.app.RaftCoreInternalApi
         namespace == SharedApiEnvironmentStore.Namespace ||
         namespace == RAFT_ACTIVITY_UNREAD_MMKV_NAMESPACE ||
         namespace == RAFT_APP_LOGIN_MMKV_NAMESPACE ||
-        namespace == RAFT_PUSH_REGISTRATION_MMKV_NAMESPACE
+        namespace == RAFT_PUSH_REGISTRATION_MMKV_NAMESPACE ||
+        namespace == RAFT_PENDING_OUTBOX_MMKV_NAMESPACE
 
 @RaftCoreInternalApi actual fun raftCreatePlatformAppScopeKeyValueStore(namespace: String): RaftKeyValueStore? = null

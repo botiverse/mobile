@@ -98,6 +98,7 @@ import build.raft.app.network.sync.ThreadEnteredScopeSnapshotLoader
 import build.raft.app.network.sync.ThreadDurablePageExtender
 import build.raft.app.network.sync.CanonicalMessageV2GenerationEngine
 import build.raft.app.network.sync.CanonicalMessageV2ProductionCanary
+import build.raft.app.network.sync.DurablePartitionKey
 import build.raft.app.network.sync.SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID
 import build.raft.app.network.sync.CanonicalMessageV2SnapshotCommitObserver
 import build.raft.app.network.sync.LegacyRealtimeDedupKey
@@ -4366,6 +4367,41 @@ internal class RaftSharedStoreProvider private constructor(
                 },
                 // Identity first: the hint slice attaches to the durable content it restores.
                 persistSlices = listOf(homeIdentityPersistSlice, homeRowHintPersistSlice),
+                onAuthoritativeHomeSnapshot = { accountId, snapshot ->
+                    val environmentId = apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
+                    val context = replyCacheAuthContext.value
+                    if (
+                        environmentId.isNotBlank() &&
+                        accountId.isNotBlank() &&
+                        (context == null || (context.environmentId == environmentId && context.accountId == accountId))
+                    ) {
+                        val partition = DurablePartitionKey(
+                            environmentId = environmentId,
+                            serverId = snapshot.server.id.value,
+                            principalId = accountId,
+                            consumerId = SYNC_CORE_MESSAGES_V2_DURABLE_CONSUMER_ID,
+                        )
+                        val evicted = threadDurableAccessEvictor.reconcileServerVisibleScopes(
+                            partition = partition,
+                            authoritativeVisibleScopeIds = snapshot.authoritativeVisibleScopeIds(),
+                        )
+                        if (evicted.isNotEmpty()) {
+                            val ownerScopeId = context?.let {
+                                listOf(it.environmentId, it.accountId, snapshot.server.id.value, it.authorityGeneration.toString())
+                                    .joinToString("\u001f")
+                            }
+                            evicted.forEach { evictedScope ->
+                                if (ownerScopeId != null) {
+                                    threadPayloadStore.evictConversation(
+                                        serverId = snapshot.server.id.value,
+                                        threadId = evictedScope.scopeId,
+                                        ownerScopeId = ownerScopeId,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
                 conversationIdentityPublicationSink = publication@{ publication ->
                     // Capture the authority in the same synchronous turn as the Home state that
                     // produced this candidate. Looking it up later in a launched coroutine could
@@ -4872,8 +4908,32 @@ internal class RaftSharedStoreProvider private constructor(
             canonicalFinalIntegrationFactory: RaftSharedCanonicalFinalIntegrationFactory? = null,
         ): RaftSharedStoreProvider {
             val eventBusRelay = RaftEventBusRelay(eventBus)
+            val syncEngineMetricsLogger = sharedInfoLogger("MessageSyncEngine", "message_sync_engine")
+            build.raft.app.network.sync.MessageSyncEngineMetrics.installDiagnosticsLogger(syncEngineMetricsLogger)
+            val pendingOutboxKeyValueStore =
+                RaftSharedKeyValueStoreProvider.create(
+                    namespace = RAFT_PENDING_OUTBOX_MMKV_NAMESPACE,
+                    storageName = "pending outbox",
+                ).store
+            val pendingOutboxStore = RaftPendingOutboxStore(pendingOutboxKeyValueStore)
             val database = createRaftSqlDatabase()
-            val threadPendingSendJournal = ThreadPendingSendJournal(database)
+            runCatching {
+                val migrated = migrateLegacyOutboxFromCacheDatabase(
+                    cacheDatabase = database,
+                    outboxStore = pendingOutboxStore,
+                )
+                if (migrated.migratedOutboxCount > 0 || migrated.migratedPendingSendCount > 0) {
+                    syncEngineMetricsLogger(
+                        "legacy_outbox_migrated outbox=${migrated.migratedOutboxCount} " +
+                            "pendingSends=${migrated.migratedPendingSendCount}",
+                    )
+                }
+            }.onFailure { error ->
+                syncEngineMetricsLogger(
+                    "legacy_outbox_migration_failed reason=${error::class.simpleName ?: "unknown"}",
+                )
+            }
+            val threadPendingSendJournal = ThreadPendingSendJournal(pendingOutboxStore)
             val relationalStore = SqlDelightRelationalStore(database)
             val localDataStore =
                 RelationalComposeLocalDataStore(

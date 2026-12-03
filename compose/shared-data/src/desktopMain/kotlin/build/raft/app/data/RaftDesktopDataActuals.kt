@@ -16,6 +16,33 @@ import java.util.Properties
         schema = RaftSqlDatabase.Schema,
     )
 
+@RaftCoreInternalApi actual fun deletePlatformRaftCacheDatabaseFiles(databaseName: String) {
+    val dbFile = File(RaftDesktopPaths.databaseDir, databaseName)
+    listOf("", "-wal", "-shm", "-journal").forEach { suffix ->
+        val candidate = File("${dbFile.absolutePath}$suffix")
+        if (candidate.exists()) runCatching { candidate.delete() }
+    }
+}
+
+@RaftCoreInternalApi actual fun platformCacheDbAutoResetKeyStore(): CacheDbAutoResetKeyStore =
+    object : CacheDbAutoResetKeyStore {
+        private fun keyFile(): File = File(RaftDesktopPaths.databaseDir, "raft_cache_db_auto_reset.key")
+
+        override fun readLastResetKey(): String? =
+            runCatching {
+                val file = keyFile()
+                if (!file.isFile) null else file.readText().trim().takeIf { it.isNotEmpty() }
+            }.getOrNull()
+
+        override fun writeLastResetKey(key: String) {
+            runCatching {
+                val file = keyFile()
+                file.parentFile?.mkdirs()
+                file.writeText(key)
+            }
+        }
+    }
+
 @RaftCoreInternalApi actual fun readSqliteUserVersionReadOnly(
     databaseName: String,
     basePath: String?,

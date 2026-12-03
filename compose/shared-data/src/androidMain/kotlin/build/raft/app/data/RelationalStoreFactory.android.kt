@@ -1,12 +1,14 @@
 package build.raft.app.data
 
-import build.raft.app.RaftCoreInternalApi
-
 import android.content.Context
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.driver.android.AndroidSqliteDriver
+import build.raft.app.RaftCoreInternalApi
 import java.io.File
 import java.io.RandomAccessFile
+
+private const val CACHE_DB_RECOVERY_PREFS_NAME: String = "raft_cache_db_recovery"
+private const val KEY_LAST_CACHE_DB_AUTO_RESET: String = "lastCacheDbAutoResetKey"
 
 @RaftCoreInternalApi actual fun openPlatformRaftSqlDriver(): SqlDriver =
     AndroidSqliteDriver(
@@ -14,6 +16,32 @@ import java.io.RandomAccessFile
         context = RaftAndroidSqlDatabaseContext.require(),
         name = RaftSqlDatabase.DatabaseName
     )
+
+@RaftCoreInternalApi actual fun deletePlatformRaftCacheDatabaseFiles(databaseName: String) {
+    val context = RaftAndroidSqlDatabaseContext.require()
+    runCatching { context.deleteDatabase(databaseName) }
+    val dbFile = context.getDatabasePath(databaseName)
+    listOf("", "-wal", "-shm", "-journal").forEach { suffix ->
+        val file = File("${dbFile.absolutePath}$suffix")
+        if (file.exists()) runCatching { file.delete() }
+    }
+}
+
+@RaftCoreInternalApi actual fun platformCacheDbAutoResetKeyStore(): CacheDbAutoResetKeyStore =
+    object : CacheDbAutoResetKeyStore {
+        override fun readLastResetKey(): String? =
+            RaftAndroidSqlDatabaseContext.require()
+                .getSharedPreferences(CACHE_DB_RECOVERY_PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_LAST_CACHE_DB_AUTO_RESET, null)
+
+        override fun writeLastResetKey(key: String) {
+            RaftAndroidSqlDatabaseContext.require()
+                .getSharedPreferences(CACHE_DB_RECOVERY_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_LAST_CACHE_DB_AUTO_RESET, key)
+                .commit()
+        }
+    }
 
 @RaftCoreInternalApi actual fun readSqliteUserVersionReadOnly(
     databaseName: String,
@@ -62,6 +90,9 @@ object RaftAndroidSqlDatabaseContext {
      * `slock_shared.db` and always showed 0 B).
      */
     const val DatabaseFileName: String = RaftSqlDatabase.DatabaseName
+
+    /** SharedPreferences XML file holding the per-device cache DB auto-reset guard key. */
+    const val RecoveryPrefsFileName: String = "$CACHE_DB_RECOVERY_PREFS_NAME.xml"
 
     private var context: Context? = null
 

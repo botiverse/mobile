@@ -92,6 +92,16 @@ data class CanonicalMessagePersistedV1(
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
     val systemSubtype: String? = null,
+    // Authoritative body mutation metadata; omitted when null so pre-existing BLOBs stay byte-identical.
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val bodyRevision: String? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val editedAt: String? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val updatedAt: String? = null,
 )
 
 @Serializable
@@ -202,6 +212,9 @@ fun CanonicalMessageRow.toPersistedV1(): CanonicalMessagePersistedV1 = Canonical
     },
     deletedAt = deletedAt,
     systemSubtype = systemSubtype,
+    bodyRevision = bodyRevision,
+    editedAt = editedAt,
+    updatedAt = updatedAt,
     externalAuthor = externalAuthor?.let {
         CanonicalExternalAuthorV1(
             actorKind = it.actorKind,
@@ -259,6 +272,9 @@ fun CanonicalMessagePersistedV1.toCanonicalRow(): CanonicalMessageRow = Canonica
     },
     deletedAt = deletedAt,
     systemSubtype = systemSubtype,
+    bodyRevision = bodyRevision,
+    editedAt = editedAt,
+    updatedAt = updatedAt,
     externalAuthor = externalAuthor?.let {
         CanonicalExternalAuthorWire(
             actorKind = it.actorKind,

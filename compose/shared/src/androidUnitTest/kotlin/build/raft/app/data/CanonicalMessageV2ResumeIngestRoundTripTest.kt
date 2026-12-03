@@ -410,6 +410,7 @@ class CanonicalMessageV2ResumeIngestRoundTripTest {
                 parentScopeId = parentId,
                 rootMessageId = root,
                 lastUserAccessAtMs = null,
+                knownReplyCount = null,
             )
         }
 

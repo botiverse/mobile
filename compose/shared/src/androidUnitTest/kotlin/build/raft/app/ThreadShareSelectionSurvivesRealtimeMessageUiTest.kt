@@ -38,6 +38,7 @@ import build.raft.app.data.RAFT_ACTIVITY_UNREAD_MMKV_NAMESPACE
 import build.raft.app.data.RAFT_APP_LOGIN_MMKV_NAMESPACE
 import build.raft.app.data.RAFT_AUTH_SESSION_MMKV_NAMESPACE
 import build.raft.app.data.RAFT_DEVICE_STATE_MMKV_NAMESPACE
+import build.raft.app.data.RAFT_PENDING_OUTBOX_MMKV_NAMESPACE
 import build.raft.app.data.RAFT_PUSH_REGISTRATION_MMKV_NAMESPACE
 import build.raft.app.data.RaftLocalPreferenceStore
 import build.raft.app.data.RaftSharedKeyValueStoreProvider
@@ -91,6 +92,7 @@ class ThreadShareSelectionSurvivesRealtimeMessageUiTest {
             RAFT_AUTH_SESSION_MMKV_NAMESPACE,
             RaftLocalPreferenceStore.KuiklyNamespace,
             RAFT_PUSH_REGISTRATION_MMKV_NAMESPACE,
+            RAFT_PENDING_OUTBOX_MMKV_NAMESPACE,
             RAFT_ACTIVITY_UNREAD_MMKV_NAMESPACE,
             RAFT_DEVICE_STATE_MMKV_NAMESPACE,
             RAFT_APP_LOGIN_MMKV_NAMESPACE,

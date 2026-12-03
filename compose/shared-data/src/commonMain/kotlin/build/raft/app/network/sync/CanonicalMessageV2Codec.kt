@@ -106,6 +106,15 @@ fun validateCanonicalMessageV2(
     val systemSubtype = envelope.fact.systemSubtype
     if (systemSubtype != null && normalizeCanonicalSystemSubtype(systemSubtype) == null) return CANONICAL_MESSAGE_V2_EXACT_KEYS
 
+    val bodyRevision = envelope.fact.bodyRevision
+    if (bodyRevision != null && normalizeCanonicalBodyRevision(bodyRevision) == null) return CANONICAL_MESSAGE_V2_EXACT_KEYS
+
+    val editedAt = envelope.fact.editedAt
+    if (editedAt != null && normalizeCanonicalTimestamp(editedAt) == null) return CANONICAL_MESSAGE_V2_EXACT_KEYS
+
+    val updatedAt = envelope.fact.updatedAt
+    if (updatedAt != null && normalizeCanonicalTimestamp(updatedAt) == null) return CANONICAL_MESSAGE_V2_EXACT_KEYS
+
     (envelope.fact.actionMetadata as? CanonicalActionMetadataV2.ActionCard)?.let { card ->
         if (
             card.sourceServerId?.isNotCanonicalString() == true ||
@@ -213,6 +222,19 @@ private fun validateExactV2Shape(root: JsonObject): String? {
         val value = (systemSubtype as? JsonPrimitive)?.takeIf { it.isString }?.content
         if (normalizeCanonicalSystemSubtype(value) == null) return CANONICAL_MESSAGE_V2_EXACT_KEYS
     }
+    // Version-first merge metadata: when present, canonical string — never null (omit the key).
+    fact[CANONICAL_MESSAGE_V2_BODY_REVISION_KEY]?.let { bodyRevision ->
+        val value = (bodyRevision as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (normalizeCanonicalBodyRevision(value) == null) return CANONICAL_MESSAGE_V2_EXACT_KEYS
+    }
+    fact[CANONICAL_MESSAGE_V2_EDITED_AT_KEY]?.let { editedAt ->
+        val value = (editedAt as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (normalizeCanonicalTimestamp(value) == null) return CANONICAL_MESSAGE_V2_EXACT_KEYS
+    }
+    fact[CANONICAL_MESSAGE_V2_UPDATED_AT_KEY]?.let { updatedAt ->
+        val value = (updatedAt as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (normalizeCanonicalTimestamp(value) == null) return CANONICAL_MESSAGE_V2_EXACT_KEYS
+    }
 
     val mentions = fact["mentions"] as? JsonArray ?: return CANONICAL_MESSAGE_V2_EXACT_KEYS
     if (mentions.any { (it as? JsonObject)?.hasExactKeys("id", "name", "type") != true }) {
@@ -260,9 +282,17 @@ private const val CANONICAL_MESSAGE_V2_RETRACTION_KEY = "deletedAt"
 /** Optional `$.fact` key: present only on a system message carrying a subtype (`worker.ended`, etc.). */
 private const val CANONICAL_MESSAGE_V2_SYSTEM_SUBTYPE_KEY = "systemSubtype"
 
+/** Optional `$.fact` keys (RFC Unified Message Sync Engine §2): authoritative body mutation metadata. */
+private const val CANONICAL_MESSAGE_V2_BODY_REVISION_KEY = "bodyRevision"
+private const val CANONICAL_MESSAGE_V2_EDITED_AT_KEY = "editedAt"
+private const val CANONICAL_MESSAGE_V2_UPDATED_AT_KEY = "updatedAt"
+
 private val CANONICAL_MESSAGE_V2_FACT_OPTIONAL_KEYS = setOf(
     CANONICAL_MESSAGE_V2_RETRACTION_KEY,
     CANONICAL_MESSAGE_V2_SYSTEM_SUBTYPE_KEY,
+    CANONICAL_MESSAGE_V2_BODY_REVISION_KEY,
+    CANONICAL_MESSAGE_V2_EDITED_AT_KEY,
+    CANONICAL_MESSAGE_V2_UPDATED_AT_KEY,
 )
 
 private fun validateContextShape(element: JsonElement?): String? {

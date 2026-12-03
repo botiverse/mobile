@@ -1707,6 +1707,9 @@ private fun replyParentMismatchOrNull(
         replyCount = replyCount,
         deletedAt = normalizeCanonicalRetraction(row.deletedAt),
         systemSubtype = normalizeCanonicalSystemSubtype(row.systemSubtype),
+        bodyRevision = normalizeCanonicalBodyRevision(row.bodyRevision),
+        editedAt = normalizeCanonicalTimestamp(row.editedAt),
+        updatedAt = normalizeCanonicalTimestamp(row.updatedAt),
     )
     return when (
         val normalized = normalizeCanonicalMessageV2(

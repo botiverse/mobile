@@ -1042,6 +1042,8 @@ private data class ThreadLatestReplyDto(
     /** botiverse/slock #17700: the reply's visible attachments; older servers send only [attachments]. */
     val attachmentCount: Int? = null,
     val attachments: JsonElement? = null,
+    /** botiverse/slock #18192: authoritative body revision (decimal bigint string or number). */
+    val bodyRevision: JsonElement? = null,
 )
 
 @Serializable
@@ -2069,6 +2071,7 @@ private fun ThreadLatestReplyDto.toReplyPreview(): ReplyPreview? {
         truncated = false,
         // web projectThreadReplyFrame: the server's count, else the message's own attachment list.
         attachmentCount = (attachmentCount ?: (attachments as? JsonArray)?.size)?.takeIf { it > 0 },
+        bodyRevision = build.raft.app.network.sync.parseCanonicalBodyRevisionString(bodyRevision),
     )
 }
 

@@ -234,6 +234,13 @@ private data class HomeNotificationAuthority(
     loungeDmListRefreshDelayMillis: Long = HOME_FOLLOWED_THREAD_REFRESH_DELAY_MS,
     /** Coalesce window for non-selected server `servers/unread-summary` refreshes. */
     backgroundServerActivityUnreadRefreshDelayMillis: Long = HOME_FOLLOWED_THREAD_REFRESH_DELAY_MS,
+    /**
+     * Unified Message Sync Engine Phase 1a (RFC v2 §1.2): invoked strictly on an authoritative full
+     * server Home snapshot (`DataResult.Content`, never on partial/error/degraded/stale snapshots)
+     * BEFORE publishing cached/new Home content, so removed private channels and their dependent
+     * reply threads are evicted from durable storage before any UI can render them.
+     */
+    private val onAuthoritativeHomeSnapshot: (suspend (accountId: String, snapshot: HomeSnapshot) -> Unit)? = null,
 ) : SharedConversationIdentityProvider {
     private val _state = raftStoreState(SharedHomeState(), "SharedHomeStore")
     val state: StateFlow<SharedHomeState> = _state.asStateFlow()
@@ -3810,6 +3817,20 @@ private data class HomeNotificationAuthority(
             }
         }
         val isLifecycleRetired = dataResult is DataResult.Error && dataResult.error.isLifecycleRetired()
+        // RFC v2 §1.2 long-offline full-resync access reconciliation: run ONLY on an authoritative
+        // full server snapshot (DataResult.Content with matching session/server) BEFORE publishing
+        // content so removed private channels and dependent replies are evicted prior to rendering.
+        val reconcileCallback = onAuthoritativeHomeSnapshot
+        if (dataResult is DataResult.Content && freshSnapshot != null && reconcileCallback != null) {
+            runCatching {
+                reconcileCallback(activeSession.user.id, freshSnapshot)
+            }.onFailure { error ->
+                diagnosticsLogger(
+                    "home_authoritative_scope_reconcile_failed server=${freshSnapshot.server.id.value} " +
+                        "reason=${error::class.simpleName ?: "unknown"}",
+                )
+            }
+        }
         val result =
             when (dataResult) {
                 is DataResult.Content ->

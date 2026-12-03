@@ -36,80 +36,80 @@ class DurablePartitionJdbcMigrationTest {
     )
 
     @Test
-    fun exactCheckedInV1MigratesToFreshV11WhilePreservingEveryNonCoreDefinitionAndOutboxByte() {
+    fun exactCheckedInV1MigratesToFreshV12WhilePreservingEveryNonCoreDefinitionAndOutboxByte() {
         val migratedPath = copyDatabaseResource("1.db")
-        val freshV11Path = Files.createTempFile("slock-fresh-v11-", ".db").also { it.deleteIfExists() }
+        val freshV12Path = Files.createTempFile("slock-fresh-v12-", ".db").also { it.deleteIfExists() }
         try {
             val before = JdbcSqliteDriver(url(migratedPath))
             val expectedOutbox = seedExactBaselineRows(before)
             val nonCoreBefore = before.masterDefinitions().filterNot { it.isCoreDefinition() }
-            migrateInOneTransaction(before, RaftDatabase.Schema, oldVersion = 1L, newVersion = 11L)
+            migrateInOneTransaction(before, RaftDatabase.Schema, oldVersion = 1L, newVersion = 12L)
 
             assertEquals(expectedOutbox, before.outboxRow())
             assertEquals(nonCoreBefore, before.masterDefinitions().filterNot { it.isCoreDefinition() })
-            assertV11Core(before)
+            assertV12Core(before)
             assertEquals(0L, before.scalarLong("SELECT COUNT(*) FROM messageEntity"), "legacy facts must not copy")
             assertEquals(0L, before.scalarLong("SELECT COUNT(*) FROM syncCursorEntity"), "legacy cursor must not seed")
 
-            val freshV11 = JdbcSqliteDriver(url(freshV11Path))
+            val freshV12 = JdbcSqliteDriver(url(freshV12Path))
             try {
-                RaftDatabase.Schema.create(freshV11).value
+                RaftDatabase.Schema.create(freshV12).value
                 assertEquals(
-                    freshV11.masterDefinitions().map { it.canonicalSchema() },
+                    freshV12.masterDefinitions().map { it.canonicalSchema() },
                     before.masterDefinitions().map { it.canonicalSchema() },
-                    "migrated v11 schema must equal fresh generated v11 after comment/whitespace canonicalization",
+                    "migrated v12 schema must equal fresh generated v12 after comment/whitespace canonicalization",
                 )
             } finally {
-                freshV11.close()
+                freshV12.close()
             }
             before.close()
         } finally {
             migratedPath.deleteIfExists()
-            freshV11Path.deleteIfExists()
+            freshV12Path.deleteIfExists()
         }
     }
 
     @Test
-    fun exactCheckedInV2MigratesToFreshV11WhileDroppingEnvironmentAmbiguousRows() {
+    fun exactCheckedInV2MigratesToFreshV12WhileDroppingEnvironmentAmbiguousRows() {
         val migratedPath = copyDatabaseResource("2.db")
-        val freshV11Path = Files.createTempFile("slock-fresh-v11-", ".db").also { it.deleteIfExists() }
+        val freshV12Path = Files.createTempFile("slock-fresh-v12-", ".db").also { it.deleteIfExists() }
         try {
             val migrated = JdbcSqliteDriver(url(migratedPath))
             val expectedOutbox = seedExactV2Rows(migrated)
             val nonCoreBefore = migrated.masterDefinitions().filterNot { it.isCoreDefinition() }
-            migrateInOneTransaction(migrated, RaftDatabase.Schema, oldVersion = 2L, newVersion = 11L)
+            migrateInOneTransaction(migrated, RaftDatabase.Schema, oldVersion = 2L, newVersion = 12L)
 
-            assertV11Core(migrated)
+            assertV12Core(migrated)
             assertEquals(0L, migrated.scalarLong("SELECT COUNT(*) FROM messageEntity"))
             assertEquals(0L, migrated.scalarLong("SELECT COUNT(*) FROM syncCursorEntity"))
             assertEquals(expectedOutbox, migrated.outboxRow())
             assertEquals(nonCoreBefore, migrated.masterDefinitions().filterNot { it.isCoreDefinition() })
 
-            val freshV11 = JdbcSqliteDriver(url(freshV11Path))
+            val freshV12 = JdbcSqliteDriver(url(freshV12Path))
             try {
-                RaftDatabase.Schema.create(freshV11).value
+                RaftDatabase.Schema.create(freshV12).value
                 assertEquals(
-                    freshV11.masterDefinitions().map { it.canonicalSchema() },
+                    freshV12.masterDefinitions().map { it.canonicalSchema() },
                     migrated.masterDefinitions().map { it.canonicalSchema() },
-                    "checked-in v2 migration must equal fresh generated v11",
+                    "checked-in v2 migration must equal fresh generated v12",
                 )
             } finally {
-                freshV11.close()
+                freshV12.close()
             }
             migrated.close()
         } finally {
             migratedPath.deleteIfExists()
-            freshV11Path.deleteIfExists()
+            freshV12Path.deleteIfExists()
         }
     }
 
     @Test
-    fun exactCheckedInV3MigratesToFreshV11WithIndependentReadStateTable() {
+    fun exactCheckedInV3MigratesToFreshV12WithIndependentReadStateTable() {
         val path = copyDatabaseResource("3.db")
         try {
             val driver = JdbcSqliteDriver(url(path))
-            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 3L, newVersion = 11L)
-            assertV11Core(driver)
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 3L, newVersion = 12L)
+            assertV12Core(driver)
             assertEquals(0L, driver.scalarLong("SELECT COUNT(*) FROM syncReadStateFactEntity"))
             driver.close()
         } finally {
@@ -118,7 +118,7 @@ class DurablePartitionJdbcMigrationTest {
     }
 
     @Test
-    fun v7SchemaWithoutPendingJournalMigratesToV11WithoutSynthesizingRows() {
+    fun v7SchemaWithoutPendingJournalMigratesToV12WithoutSynthesizingRows() {
         val path = copyDatabaseResource("1.db")
         try {
             val driver = JdbcSqliteDriver(url(path))
@@ -128,14 +128,14 @@ class DurablePartitionJdbcMigrationTest {
             migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 1L, newVersion = 7L)
             assertFalse(driver.hasMasterObject("table", "threadPendingSendEntity"))
 
-            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 7L, newVersion = 11L)
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 7L, newVersion = 12L)
 
-            assertV11Core(driver)
+            assertV12Core(driver)
             assertEquals(0L, driver.scalarLong("SELECT COUNT(*) FROM threadPendingSendEntity"))
             assertEquals(
                 expectedOutbox,
                 driver.outboxRow(),
-                "v7->v11 must preserve the legacy outbox without materializing a Thread pending row",
+                "v7->v12 must preserve the legacy outbox without materializing a Thread pending row",
             )
             driver.close()
         } finally {
@@ -242,14 +242,14 @@ class DurablePartitionJdbcMigrationTest {
      * segment. The migrated v11 schema (with retired avatar tables dropped) equals a fresh v11 one.
      */
     @Test
-    fun exactCheckedInV9WindowsBecomeIdenticalSegmentsAndMatchFreshV11() {
+    fun exactCheckedInV9WindowsBecomeIdenticalSegmentsAndMatchFreshV12() {
         val path = copyDatabaseResource("9.db")
-        val freshPath = Files.createTempFile("slock-fresh-v11-", ".db").also { it.deleteIfExists() }
+        val freshPath = Files.createTempFile("slock-fresh-v12-", ".db").also { it.deleteIfExists() }
         try {
             val driver = JdbcSqliteDriver(url(path))
             seedV9Cursors(driver)
-            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 9L, newVersion = 11L)
-            assertV11Core(driver)
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 9L, newVersion = 12L)
+            assertV12Core(driver)
             assertEquals(
                 listOf(
                     "channel|window|5|20|0|1|100|migrated",
@@ -277,7 +277,57 @@ class DurablePartitionJdbcMigrationTest {
                 assertEquals(
                     fresh.masterDefinitions().map { it.canonicalSchema() },
                     driver.masterDefinitions().map { it.canonicalSchema() },
-                    "migrated v11 schema must equal fresh generated v11",
+                    "migrated v12 schema must equal fresh generated v12",
+                )
+            } finally {
+                fresh.close()
+            }
+            driver.close()
+        } finally {
+            path.deleteIfExists()
+            freshPath.deleteIfExists()
+        }
+    }
+
+    @Test
+    fun v11ToV12AddsKnownReplyCountAndIsolatedPreviewTableWithRollbackAtEveryDdl() {
+        val path = copyDatabaseResource("9.db")
+        val freshPath = Files.createTempFile("slock-fresh-v12-step-", ".db").also { it.deleteIfExists() }
+        try {
+            val driver = JdbcSqliteDriver(url(path))
+            seedV9Cursors(driver)
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 9L, newVersion = 11L)
+            assertV11Core(driver)
+            assertFalse(driver.hasMasterObject("table", "messagePreviewEntity"))
+            assertFalse("knownReplyCount" in driver.tableColumns("syncCursorEntity"))
+
+            val v11Master = driver.masterDefinitions()
+            for (failAt in 1..3) {
+                val failure = assertFailsWith<InjectedMigrationFailure>("v11->v12 fail-at-$failAt must abort") {
+                    migrateInOneTransaction(
+                        driver,
+                        FailAtMigrationStatementSchema(RaftDatabase.Schema, failAt),
+                        oldVersion = 11L,
+                        newVersion = 12L,
+                    )
+                }
+                assertEquals(failAt, failure.statementNumber)
+                assertEquals(v11Master, driver.masterDefinitions(), "v11->v12 fail-at-$failAt must roll back")
+            }
+
+            migrateInOneTransaction(driver, RaftDatabase.Schema, oldVersion = 11L, newVersion = 12L)
+            assertV12Core(driver)
+            assertEquals(0L, driver.scalarLong("SELECT COUNT(*) FROM messagePreviewEntity"))
+            assertEquals(
+                0L,
+                driver.scalarLong("SELECT COUNT(*) FROM syncCursorEntity WHERE knownReplyCount IS NOT NULL"),
+            )
+            val fresh = JdbcSqliteDriver(url(freshPath))
+            try {
+                RaftDatabase.Schema.create(fresh).value
+                assertEquals(
+                    fresh.masterDefinitions().map { it.canonicalSchema() },
+                    driver.masterDefinitions().map { it.canonicalSchema() },
                 )
             } finally {
                 fresh.close()
@@ -460,13 +510,45 @@ class DurablePartitionJdbcMigrationTest {
         )
     }
 
+    private fun assertV12Core(driver: SqlDriver) {
+        assertCommonCoreTables(driver, includeKnownReplyCount = true)
+        assertFalse(driver.hasMasterObject("table", "avatarCacheMetadataEntity"))
+        assertFalse(driver.hasMasterObject("table", "avatarCacheFailureEntity"))
+        assertTrue(driver.hasMasterObject("table", "messagePreviewEntity"))
+        assertTrue(driver.hasMasterObject("index", "messagePreviewEntity_partitionScopeWrittenAt"))
+        assertEquals(
+            listOf(
+                "environmentId",
+                "serverId",
+                "principalId",
+                "consumerId",
+                "scopeKind",
+                "scopeId",
+                "id",
+                "content",
+                "senderId",
+                "senderName",
+                "senderType",
+                "createdAt",
+                "updatedAt",
+                "bodyRevision",
+                "truncated",
+                "attachmentCount",
+                "needsFullHydration",
+                "source",
+                "writtenAtMs",
+            ),
+            driver.tableColumns("messagePreviewEntity"),
+        )
+    }
+
     private fun assertV11Core(driver: SqlDriver) {
-        assertCommonCoreTables(driver)
+        assertCommonCoreTables(driver, includeKnownReplyCount = false)
         assertFalse(driver.hasMasterObject("table", "avatarCacheMetadataEntity"))
         assertFalse(driver.hasMasterObject("table", "avatarCacheFailureEntity"))
     }
 
-    private fun assertCommonCoreTables(driver: SqlDriver) {
+    private fun assertCommonCoreTables(driver: SqlDriver, includeKnownReplyCount: Boolean = false) {
         assertEquals(
             listOf(
                 "environmentId",
@@ -503,7 +585,7 @@ class DurablePartitionJdbcMigrationTest {
                 "parentScopeId",
                 "rootMessageId",
                 "lastUserAccessAtMs",
-            ),
+            ) + if (includeKnownReplyCount) listOf("knownReplyCount") else emptyList(),
             driver.tableColumns("syncCursorEntity"),
         )
         assertEquals(
@@ -594,6 +676,8 @@ class DurablePartitionJdbcMigrationTest {
     private fun MasterDefinition.isCoreDefinition(): Boolean = name in setOf(
         "messageEntity",
         "syncCursorEntity",
+        "messagePreviewEntity",
+        "messagePreviewEntity_partitionScopeWrittenAt",
         "messageSegmentEntity",
         "messageLocalRevEntity",
         "messageViewerOverlayEntity",

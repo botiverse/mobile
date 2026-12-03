@@ -54,7 +54,8 @@ class KeyValueStoreTest {
             RAFT_AUTH_SESSION_MMKV_NAMESPACE to "auth session",
             RaftLocalPreferenceStore.KuiklyNamespace to "shared preference",
             SharedApiEnvironmentStore.Namespace to "API environment",
-            RAFT_ACTIVITY_UNREAD_MMKV_NAMESPACE to "Activity unread summary"
+            RAFT_ACTIVITY_UNREAD_MMKV_NAMESPACE to "Activity unread summary",
+            RAFT_PENDING_OUTBOX_MMKV_NAMESPACE to "pending outbox",
         ).forEach { (namespace, storageName) ->
             if (raftCreatePlatformAppScopeKeyValueStore(namespace) == null) {
                 assertFailsWith<IllegalStateException> {

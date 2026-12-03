@@ -265,6 +265,42 @@
         "enrichedUpdated": "present",
         "taskStatusUpdated": "absent"
       }
+    },
+    {
+      "name": "bodyRevision",
+      "class": "optionalAggregate",
+      "wireType": "string",
+      "nullable": true,
+      "mergePolicy": "monotonic-version-gate",
+      "presence": {
+        "messageNew": "present",
+        "enrichedUpdated": "present",
+        "taskStatusUpdated": "absent"
+      }
+    },
+    {
+      "name": "editedAt",
+      "class": "optionalAggregate",
+      "wireType": "string",
+      "nullable": true,
+      "mergePolicy": "monotonic-version-gate",
+      "presence": {
+        "messageNew": "present",
+        "enrichedUpdated": "present",
+        "taskStatusUpdated": "absent"
+      }
+    },
+    {
+      "name": "updatedAt",
+      "class": "optionalAggregate",
+      "wireType": "string",
+      "nullable": true,
+      "mergePolicy": "present-overwrite",
+      "presence": {
+        "messageNew": "present",
+        "enrichedUpdated": "present",
+        "taskStatusUpdated": "present"
+      }
     }
   ],
   "nestedWireShapes": {
@@ -525,7 +561,6 @@
     },
     "emittedUnconsumed": {
       "fields": [
-        "updatedAt",
         "delegatedBy",
         "delegatedByAgentId"
       ],

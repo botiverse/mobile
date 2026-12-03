@@ -1,0 +1,31 @@
+-- Schema v12 (Unified Message Sync Engine Phase 1a, #proj-mobile:#538):
+-- 1. `knownReplyCount`: soft hint on syncCursorEntity for unified first-frame calibration (never written to messageSegmentEntity.reachesOldest).
+ALTER TABLE syncCursorEntity ADD COLUMN knownReplyCount INTEGER;
+
+-- 2. Isolated preview table (`messagePreviewEntity`), strictly separate from canonical-only `messageEntity`.
+-- Only read when server feature flag `mobile_unified_message_store_v0` is enabled.
+CREATE TABLE messagePreviewEntity (
+  environmentId TEXT NOT NULL,
+  serverId TEXT NOT NULL,
+  principalId TEXT NOT NULL,
+  consumerId TEXT NOT NULL,
+  scopeKind TEXT NOT NULL,
+  scopeId TEXT NOT NULL,
+  id TEXT NOT NULL,
+  content TEXT NOT NULL,
+  senderId TEXT,
+  senderName TEXT,
+  senderType TEXT,
+  createdAt TEXT,
+  updatedAt TEXT,
+  bodyRevision TEXT,
+  truncated INTEGER NOT NULL DEFAULT 0,
+  attachmentCount INTEGER NOT NULL DEFAULT 0,
+  needsFullHydration INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL,
+  writtenAtMs INTEGER NOT NULL,
+  PRIMARY KEY (environmentId, serverId, principalId, consumerId, scopeKind, scopeId, id)
+);
+
+CREATE INDEX messagePreviewEntity_partitionScopeWrittenAt
+ON messagePreviewEntity(environmentId, serverId, principalId, consumerId, scopeKind, scopeId, writtenAtMs DESC, id);

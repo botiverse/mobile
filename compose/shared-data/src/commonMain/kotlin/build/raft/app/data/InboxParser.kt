@@ -17,6 +17,7 @@ import build.raft.app.model.MessageId
 import build.raft.app.model.TaskId
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.network.sync.ReplyPreview
+import build.raft.app.network.sync.parseCanonicalBodyRevisionString
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -58,6 +59,8 @@ private data class WireInboxItem(
     val doneFrontierSeq: String? = null,
     val lastMessageAt: String? = null,
     val lastMessagePreview: String? = null,
+    // botiverse/slock #18192: authoritative body revision for lastMessageId (bigint string or number).
+    val lastMessageBodyRevision: JsonElement? = null,
     val lastMessageSenderType: String? = null,
     val lastMessageSenderId: String? = null,
     val lastMessageSenderName: String? = null,
@@ -73,6 +76,8 @@ private data class WireInboxItem(
     val parentChannelName: String? = null,
     val parentChannelType: String? = null,
     val parentMessagePreview: String? = null,
+    // botiverse/slock #18192: authoritative body revision for parentMessageId ONLY (bigint string or number).
+    val parentMessageBodyRevision: JsonElement? = null,
     val parentMessageSenderType: String? = null,
     val parentMessageSenderId: String? = null,
     // Followed-thread rows (channelService.ts FollowedThread): when the parent message was posted.
@@ -83,6 +88,8 @@ private data class WireInboxItem(
     val parentInHistory: Boolean? = null,
     val repliesInHistory: Boolean? = null,
     val latestActivityPreview: String? = null,
+    // botiverse/slock #18192: authoritative body revision for latestActivityMessageId ONLY (bigint string or number).
+    val latestActivityBodyRevision: JsonElement? = null,
     val latestActivitySenderType: String? = null,
     val latestActivitySenderId: String? = null,
     val latestActivitySenderName: String? = null,
@@ -249,6 +256,8 @@ private data class WireThreadReplyPreview(
     val truncated: Boolean? = null,
     /** botiverse/slock #17700: the reply's visible attachments; absent when it has none. */
     val attachmentCount: Int? = null,
+    /** botiverse/slock #18192: authoritative body mutation revision (decimal bigint string or number). */
+    val bodyRevision: JsonElement? = null,
 )
 
 @Serializable
@@ -466,6 +475,7 @@ private fun WireInboxItem.toTaskConversationDomain(diagnostics: (String) -> Unit
     return base.copy(
         parentMessageId = null,
         parentMessagePreview = displayTitle,
+        parentMessageBodyRevision = null,
         parentMessageSenderId = null,
         parentMessageSenderKind = null,
         taskConversation =
@@ -507,6 +517,7 @@ private fun WireInboxItem.toChannelOrDmDomain(diagnostics: (String) -> Unit): In
         firstUnreadMessageId = firstUnreadMessageId?.let(::MessageId),
         lastMessageId = lastMessageId?.let(::MessageId),
         lastMessagePreview = lastMessagePreview,
+        lastMessageBodyRevision = parseCanonicalBodyRevisionString(lastMessageBodyRevision),
         lastMessageAt = lastMessageAt,
         lastMessageSenderName = lastMessageSenderName,
         lastMessageSenderId = lastMessageSenderId,
@@ -548,6 +559,7 @@ private fun WireInboxItem.toThreadDomain(diagnostics: (String) -> Unit): InboxIt
         parentChannelType = parentChannelType?.takeIf { it.isNotBlank() },
         parentMessageId = parentMessageId?.let(::MessageId),
         parentMessagePreview = parentMessagePreview,
+        parentMessageBodyRevision = parseCanonicalBodyRevisionString(parentMessageBodyRevision),
         parentMessageSenderId = parentMessageSenderId,
         parentMessageCreatedAt = parentMessageCreatedAt?.takeIf { it.isNotBlank() },
         parentInHistory = parentInHistory,
@@ -560,6 +572,7 @@ private fun WireInboxItem.toThreadDomain(diagnostics: (String) -> Unit): InboxIt
             ),
         latestActivityMessageId = latestActivityMessageId?.let(::MessageId),
         latestActivityPreview = latestActivityPreview,
+        latestActivityBodyRevision = parseCanonicalBodyRevisionString(latestActivityBodyRevision),
         latestActivityAt = lastActivityAt ?: lastReplyAt,
         latestActivitySenderName = latestActivitySenderName,
         latestActivitySenderId = latestActivitySenderId,
@@ -620,6 +633,7 @@ private fun WireThreadReplyPreview.toDomain(): ReplyPreview? {
         updatedAt = updatedAt?.trim()?.takeIf { it.isNotBlank() },
         truncated = truncated,
         attachmentCount = attachmentCount?.takeIf { it > 0 },
+        bodyRevision = parseCanonicalBodyRevisionString(bodyRevision),
     )
 }
 

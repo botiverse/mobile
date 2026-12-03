@@ -53,6 +53,11 @@ data class ReplyPreview(
      * ("N attachments"), beside or instead of [content].
      */
     val attachmentCount: Int? = null,
+    /**
+     * Authoritative body mutation revision (botiverse/slock #18192 `ThreadSummaryLatestReply.bodyRevision`),
+     * canonical positive decimal bigint string (`"1"` for unedited messages); null on older servers.
+     */
+    val bodyRevision: String? = null,
 )
 
 /** The maintained latest-N reply-preview window pushed by `listenLatestNReplies`. */
