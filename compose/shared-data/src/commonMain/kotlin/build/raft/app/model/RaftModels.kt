@@ -635,6 +635,13 @@ data class MemberProfile(
      */
     val agentServiceTier: String? = null,
     /**
+     * Live session applied reasoning effort reported by the daemon (`GET /agents`,
+     * `GET /channels/:id/members` `appliedReasoningEffort`, botiverse/slock #18001, e.g. `medium`,
+     * `high`). Cleared by `withoutVolatileStatus()` / durable caches so disk caches never flash
+     * stale live effort values.
+     */
+    val agentAppliedReasoningEffort: String? = null,
+    /**
      * External agents (runtime `external`) have no managed liveness. Web keeps
      * `agent.external === true || runtime === "external"` as parallel sources
      * (agentStore.ts resolveAgentDisplayState); producers fold both via
@@ -1774,6 +1781,12 @@ data class MemberPresenceUpdated(
      * `flex`); null when unknown or absent.
      */
     val serviceTier: String? = null,
+    /**
+     * Live applied reasoning effort reported by this agent's active session (carried on both
+     * `agent:activity` and `agent:activity_state`, botiverse/slock #18001, e.g. `medium`, `high`);
+     * null when unknown, absent, or offline.
+     */
+    val appliedReasoningEffort: String? = null,
     /**
      * The code of the runtime error this frame shows (the `errorCode` carrier of `agent:activity`,
      * web #13985), only with [agentStatus] Error; null otherwise or for an unknown code.

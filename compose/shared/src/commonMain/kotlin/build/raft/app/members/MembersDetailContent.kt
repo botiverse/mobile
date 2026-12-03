@@ -527,6 +527,7 @@ internal fun MembersDetailContent(
                         runningWorkers = detail?.summary?.runningWorkers,
                         runningWorkersPresenceOnly = workersPresenceOnly,
                         serviceTier = detail?.summary?.serviceTier,
+                        appliedReasoningEffort = detail?.summary?.appliedReasoningEffort,
                     )
                 } else {
                     null

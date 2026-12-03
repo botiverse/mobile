@@ -2161,6 +2161,7 @@
     <string name="member_label_default">預設</string>
     <string name="member_label_fast">快速</string>
     <string name="member_runtime_fast_mode_fallback_hint">這次未能使用快速模式</string>
+    <string name="member_runtime_reasoning_fallback_hint">設定為 %1$s，目前工作階段已降檔</string>
     <string name="member_label_connected">線上</string>
     <string name="member_label_offline">離線</string>
     <string name="member_label_activity_only">僅動態</string>

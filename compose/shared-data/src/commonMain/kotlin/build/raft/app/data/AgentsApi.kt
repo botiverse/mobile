@@ -931,6 +931,8 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
     val runningWorkers: Int? = null,
     /** Live service tier reported by the agent's active session (`serviceTier`, slock #16868). */
     val serviceTier: String? = null,
+    /** Live applied reasoning effort reported by the agent's active session (`appliedReasoningEffort`, slock #18001). */
+    val appliedReasoningEffort: String? = null,
     /** `modelLimits.defaultsReported`: true only when the server says so; false, null or absent is false. */
     val modelLimitsDefaultsReported: Boolean = false,
     val hostedRuntime: AgentHostedRuntimeSnapshot? = null,
@@ -1005,6 +1007,7 @@ enum class AgentArchiveWorkspaceChoice(val wireValue: String) {
         deliveryHold = deliveryHold,
         runningWorkers = runningWorkers,
         serviceTier = serviceTier,
+        appliedReasoningEffort = appliedReasoningEffort,
         modelLimitsDefaultsReported = modelLimitsDefaultsReported,
         runningRuntime = runningRuntime,
         runningModel = runningModel
@@ -1284,6 +1287,8 @@ private data class AgentWireDto(
     val runningWorkers: JsonElement? = null,
     /** Live service tier reported by the session (e.g. `default`, `priority`, `fast`, `flex`, #16868). */
     val serviceTier: JsonElement? = null,
+    /** Live applied reasoning effort reported by the session (e.g. `medium`, `high`, #18001). */
+    val appliedReasoningEffort: JsonElement? = null,
     /**
      * botiverse/slock #13492 (`routes/agents.ts`): `{ defaultsReported }` on the detail, the list and the
      * PATCH answer of a Built-in custom gateway agent; absent elsewhere and from older servers, null in a
@@ -1424,6 +1429,7 @@ private fun AgentWireDto.toSummary(): AgentSummary? {
         deliveryHold = parseAgentDeliveryHold(deliveryHold),
         runningWorkers = parseAgentRunningWorkers(runningWorkers),
         serviceTier = parseAgentServiceTier(serviceTier),
+        appliedReasoningEffort = parseAgentAppliedReasoningEffort(appliedReasoningEffort),
         modelLimitsDefaultsReported = modelLimits?.defaultsReported == true,
         runningRuntime = currentProfile?.runtime?.trim()?.takeIf { it.isNotEmpty() },
         runningModel = currentProfile?.model?.trim()?.takeIf { it.isNotEmpty() },

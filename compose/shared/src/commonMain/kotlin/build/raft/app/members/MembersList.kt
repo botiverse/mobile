@@ -1119,9 +1119,20 @@ private fun MembersListRow(
                         (if (member.isExternal) "external" else member.roleDescription?.trim()?.takeIf { it.isNotEmpty() })
                             ?.let { runtimeLabelWithStatus(it, member.serverId?.value) }
                     }
-                // botiverse/slock #15691: the reasoning effort its profile shows ("Reasoning: High"),
-                // last, so on a phone it gives way before the computer does.
-                val reasoning = member.membersAgentReasoningEffortLine()?.localized()
+                // botiverse/slock #15691, #18001: the reasoning effort its profile shows ("Reasoning: High"),
+                // reflecting live applied effort when reported; last so on a phone it gives way before the computer.
+                val liveStatus =
+                    if (appBot == null) {
+                        rememberRaftAgentStatusIndicatorState(agentStatusResolver, member.id.value)
+                    } else {
+                        null
+                    }
+                val reasoning =
+                    member.membersAgentReasoningEffortLine(
+                        liveStatus = liveStatus?.status ?: member.agentStatus,
+                        liveAppliedReasoningEffort =
+                            if (liveStatus?.status != null) liveStatus.appliedReasoningEffort else member.agentAppliedReasoningEffort,
+                    )?.localized()
                 listOfNotNull(runtime, member.modelLabel(catalog = modelLabelCatalog), machineName?.takeIf { it.isNotBlank() }, reasoning)
                     .joinToString(" · ")
                     .takeIf { it.isNotEmpty() }

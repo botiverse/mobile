@@ -189,8 +189,23 @@ internal fun raftProfilePreviewCardModel(
         runtimeLabel = if (agentFacts) runtimeId?.let { runtimeIdentityDisplayName(it, resolvedServerId) } else null,
         runtimeId = if (agentFacts) runtimeId else null,
         modelLabel = if (agentFacts) profile.modelLabel(viewerServerId = resolvedServerId, catalog = modelLabelCatalog) else null,
-        // Web `reasoningEffortDisplayLabel`: a runtime that takes an effort shows it, "Default" when none is saved.
-        reasoningLabel = if (agentFacts) reasoningRuntime?.let { membersReasoningEffortDisplayLabel(it, profile.agentReasoning?.reasoningEffort) } else null,
+        // Web `reasoningEffortDisplayLabel` + `resolveDisplayedReasoningEffort` (slock #15691, #18001):
+        // reflect live applied effort when reported, else the configured effort ("Default" when unset).
+        reasoningLabel =
+            if (agentFacts) {
+                val liveStatus = status?.status ?: profile.agentStatus
+                val liveAppliedEffort =
+                    if (status?.status != null) status.appliedReasoningEffort else profile.agentAppliedReasoningEffort
+                val displayedEffort =
+                    membersResolveDisplayedReasoningEffort(
+                        configuredReasoningEffort = profile.agentReasoning?.reasoningEffort,
+                        status = liveStatus,
+                        appliedReasoningEffort = liveAppliedEffort,
+                    )
+                reasoningRuntime?.let { membersReasoningEffortDisplayLabel(it, displayedEffort) }
+            } else {
+                null
+            },
         computer =
             when {
                 !agentFacts -> null

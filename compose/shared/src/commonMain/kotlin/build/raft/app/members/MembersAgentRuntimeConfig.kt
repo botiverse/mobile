@@ -585,6 +585,12 @@ internal fun MembersAgentRuntimeConfigSection(
             } else {
                 summary?.serviceTier
             }
+        val liveAppliedReasoningEffort =
+            if (agentStatusIndicatorState?.status != null) {
+                agentStatusIndicatorState.appliedReasoningEffort
+            } else {
+                summary?.appliedReasoningEffort
+            }
         MembersAgentRuntimeConfigRows(
             resolution = runtimeConfigResolution,
             runtimeModelsCatalog = runtimeModelsCatalog,
@@ -593,6 +599,7 @@ internal fun MembersAgentRuntimeConfigSection(
             runtimeDeprecated = runtimeDeprecated,
             liveActivityStatus = liveActivityStatus,
             liveServiceTier = liveServiceTier,
+            liveAppliedReasoningEffort = liveAppliedReasoningEffort,
         )
         // Web AgentProfileInfo: under the runtime rows (`mt-3`), before Environment Variables, only
         // when the server says the session reported Raft default limits (botiverse/slock #13492).
@@ -663,6 +670,7 @@ internal fun MembersAgentRuntimeConfigSection(
 
 internal const val MEMBERS_RUNTIME_DEPRECATED_BANNER_TAG = "members-runtime-deprecated-banner"
 internal const val MEMBERS_RUNTIME_FAST_MODE_FALLBACK_HINT_TAG = "members-runtime-fast-mode-fallback-hint"
+internal const val MEMBERS_RUNTIME_REASONING_FALLBACK_HINT_TAG = "members-runtime-reasoning-fallback-hint"
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
@@ -677,10 +685,12 @@ internal fun MembersAgentRuntimeConfigRows(
      * runtime-options row); null: the catalog's answer. Drives " (deprecated)" and the warning.
      */
     runtimeDeprecated: Boolean? = null,
-    /** Live agent status for fast-mode fallback display (botiverse/slock #16868). */
+    /** Live agent status for fast-mode and reasoning-effort fallback display (botiverse/slock #16868, #18001). */
     liveActivityStatus: AgentStatus? = null,
     /** Live session `serviceTier` for fast-mode fallback display (botiverse/slock #16868). */
     liveServiceTier: String? = null,
+    /** Live session `appliedReasoningEffort` for reasoning-effort fallback display (botiverse/slock #18001). */
+    liveAppliedReasoningEffort: String? = null,
 ) {
     val errorStrings = localizedErrorPresentationStrings()
     val runtimeConfig = (resolution as? MembersAgentRuntimeConfigResolution.Content)?.config
@@ -733,9 +743,27 @@ internal fun MembersAgentRuntimeConfigRows(
                 RaftText(text = modelLabel, style = membersInfoValueStyle(mono = true), color = RaftTheme.colors.foreground)
             }
         }
-        // Web AgentProfileInfo `reasoningLabel` (botiverse/slock #15691): the value the Members list's
-        // agent rows show too; no row where the runtime takes no reasoning effort.
-        membersReasoningEffortDisplayLabel(runtimeId, runtimeConfig.reasoningEffort)?.let { reasoning ->
+        // Web AgentProfileInfo `reasoningLabel` (botiverse/slock #15691, #18001): show live applied
+        // effort when reported, with a muted fallback hint underneath when lowered from configured.
+        val displayedReasoningEffort =
+            membersResolveDisplayedReasoningEffort(
+                configuredReasoningEffort = runtimeConfig.reasoningEffort,
+                status = liveActivityStatus,
+                appliedReasoningEffort = liveAppliedReasoningEffort,
+            )
+        membersReasoningEffortDisplayLabel(runtimeId, displayedReasoningEffort)?.let { reasoning ->
+            val reasoningFallback =
+                membersIsDisplayedReasoningEffortFallback(
+                    configuredReasoningEffort = runtimeConfig.reasoningEffort,
+                    status = liveActivityStatus,
+                    appliedReasoningEffort = liveAppliedReasoningEffort,
+                )
+            val configuredReasoningLabel =
+                if (reasoningFallback) {
+                    membersReasoningEffortDisplayLabel(runtimeId, runtimeConfig.reasoningEffort)
+                } else {
+                    null
+                }
             MembersAgentInfoField(stringResource(Res.string.member_label_reasoning)) {
                 // Web `<span>`: the plain callout value.
                 RaftText(
@@ -743,6 +771,18 @@ internal fun MembersAgentRuntimeConfigRows(
                     style = membersInfoValueStyle(),
                     color = RaftTheme.colors.foreground
                 )
+                if (reasoningFallback && configuredReasoningLabel != null) {
+                    RaftText(
+                        text =
+                            stringResource(
+                                Res.string.member_runtime_reasoning_fallback_hint,
+                                configuredReasoningLabel.localized(),
+                            ),
+                        style = RaftTheme.typography.caption,
+                        color = RaftTheme.colors.foregroundMuted,
+                        modifier = Modifier.padding(top = 4.dp).testTag(MEMBERS_RUNTIME_REASONING_FALLBACK_HINT_TAG)
+                    )
+                }
             }
         }
         if (supportsRuntimeFastMode(runtimeId)) {

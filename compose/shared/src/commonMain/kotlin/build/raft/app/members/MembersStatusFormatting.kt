@@ -98,6 +98,7 @@ internal fun membersRemoteProfileAgentStatusIndicatorStateOrNull(
     runningWorkers: Int? = null,
     runningWorkersPresenceOnly: Boolean = false,
     serviceTier: String? = null,
+    appliedReasoningEffort: String? = null,
 ): RaftAgentStatusIndicatorState? {
     val status =
         normalizedAgentRuntimeStatus(
@@ -123,6 +124,9 @@ internal fun membersRemoteProfileAgentStatusIndicatorStateOrNull(
             runningWorkers = resolvedWorkers,
             runningWorkersPresenceOnly = resolvedWorkers != null && runningWorkersPresenceOnly,
             serviceTier = build.raft.app.data.normalizeAgentServiceTier(serviceTier),
+            appliedReasoningEffort =
+                build.raft.app.data.normalizeAgentAppliedReasoningEffort(appliedReasoningEffort)
+                    .takeUnless { status == AgentStatus.Offline || status == AgentStatus.Disconnected },
         )
     val nowMs = defaultNowMillis()
     return when {
@@ -450,15 +454,65 @@ private fun membersRuntimeTakesReasoningEffort(runtime: String): Boolean =
     supportsRuntimeReasoningEffort(runtime) || runtime == "kimi-sdk"
 
 /**
- * Web `agentReasoningEffortFact` (features/members/memberEntryFacts.ts): an agent's reasoning effort
- * as its profile's Reasoning row shows it ([membersReasoningEffortDisplayLabel] over
- * [MemberProfile.agentReasoning]). Null for an App's identity, a runtime that takes no effort, or a
- * row that carries no agent runtime facts.
+ * Resolves the reasoning effort an agent's Reasoning row, preview card, and Members list row should
+ * show (web `resolveDisplayedReasoningEffort`, botiverse/slock #18001). When a live session reports
+ * its actual `appliedReasoningEffort` (e.g. `medium` after host-side clamping from `high`), show
+ * the real applied level rather than claiming the configured one.
  */
-internal fun MemberProfile.membersAgentReasoningEffortLabel(): StringDesc? {
+internal fun membersResolveDisplayedReasoningEffort(
+    configuredReasoningEffort: String?,
+    status: AgentStatus? = null,
+    appliedReasoningEffort: String? = null,
+): String? {
+    val normalizedApplied = build.raft.app.data.normalizeAgentAppliedReasoningEffort(appliedReasoningEffort)
+    if (
+        status != null &&
+        status != AgentStatus.Offline &&
+        status != AgentStatus.Disconnected &&
+        normalizedApplied != null
+    ) {
+        return normalizedApplied
+    }
+    return configuredReasoningEffort?.takeIf { it.isNotBlank() }
+}
+
+/**
+ * True when the agent is configured with a reasoning effort, is live, and the session reported a
+ * strictly lower `appliedReasoningEffort` (e.g. clamped by host settings; web
+ * `isDisplayedReasoningEffortFallback`, botiverse/slock #18001).
+ */
+internal fun membersIsDisplayedReasoningEffortFallback(
+    configuredReasoningEffort: String?,
+    status: AgentStatus? = null,
+    appliedReasoningEffort: String? = null,
+): Boolean {
+    val configured = configuredReasoningEffort?.takeIf { it.isNotBlank() } ?: return false
+    val normalizedApplied = build.raft.app.data.normalizeAgentAppliedReasoningEffort(appliedReasoningEffort) ?: return false
+    return status != null &&
+        status != AgentStatus.Offline &&
+        status != AgentStatus.Disconnected &&
+        build.raft.app.data.isLowerReasoningEffort(configured, normalizedApplied)
+}
+
+/**
+ * Web `agentReasoningEffortFact` (features/members/memberEntryFacts.ts, botiverse/slock #15691,
+ * #18001): an agent's reasoning effort as its profile's Reasoning row shows it
+ * ([membersReasoningEffortDisplayLabel] over [membersResolveDisplayedReasoningEffort]). Null for an
+ * App's identity, a runtime that takes no effort, or a row that carries no agent runtime facts.
+ */
+internal fun MemberProfile.membersAgentReasoningEffortLabel(
+    liveStatus: AgentStatus? = agentStatus,
+    liveAppliedReasoningEffort: String? = agentAppliedReasoningEffort,
+): StringDesc? {
     if (kind != MemberKind.Agent || !managedByAppInstallId.isNullOrBlank()) return null
     val setting = agentReasoning ?: return null
-    return membersReasoningEffortDisplayLabel(setting.runtime, setting.reasoningEffort)
+    val displayed =
+        membersResolveDisplayedReasoningEffort(
+            configuredReasoningEffort = setting.reasoningEffort,
+            status = liveStatus,
+            appliedReasoningEffort = liveAppliedReasoningEffort,
+        )
+    return membersReasoningEffortDisplayLabel(setting.runtime, displayed)
 }
 
 /**
@@ -466,8 +520,14 @@ internal fun MemberProfile.membersAgentReasoningEffortLabel(): StringDesc? {
  * which describes the level on the web's row): a level alone says nothing in the row's line. Null
  * where [membersAgentReasoningEffortLabel] is.
  */
-internal fun MemberProfile.membersAgentReasoningEffortLine(): StringDesc? =
-    membersAgentReasoningEffortLabel()?.let { Res.string.members_agent_reasoning_effort.format(it) }
+internal fun MemberProfile.membersAgentReasoningEffortLine(
+    liveStatus: AgentStatus? = agentStatus,
+    liveAppliedReasoningEffort: String? = agentAppliedReasoningEffort,
+): StringDesc? =
+    membersAgentReasoningEffortLabel(
+        liveStatus = liveStatus,
+        liveAppliedReasoningEffort = liveAppliedReasoningEffort,
+    )?.let { Res.string.members_agent_reasoning_effort.format(it) }
 
 /**
  * Web `REASONING_EFFORT_LABEL_ID` (packages/web/src/utils/reasoningEffortOptions.ts): the shared

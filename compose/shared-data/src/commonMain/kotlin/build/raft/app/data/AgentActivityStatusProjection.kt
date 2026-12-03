@@ -43,6 +43,8 @@ import build.raft.app.model.Presence
     val runningWorkers: Int? = null,
     /** Live service tier reported by the session (botiverse/slock #16868); null when unknown. */
     val serviceTier: String? = null,
+    /** Live applied reasoning effort reported by the session (botiverse/slock #18001); null when unknown. */
+    val appliedReasoningEffort: String? = null,
 ) {
     val presence: Presence
         get() = status.presence
@@ -130,6 +132,9 @@ import build.raft.app.model.Presence
         deliveryHold = deliveryHold,
         runningWorkers = normalizeAgentRunningWorkers(runningWorkers),
         serviceTier = normalizeAgentServiceTier(serviceTier),
+        appliedReasoningEffort =
+            normalizeAgentAppliedReasoningEffort(appliedReasoningEffort)
+                .takeUnless { status == AgentStatus.Offline || status == AgentStatus.Disconnected },
     )
 }
 
@@ -174,6 +179,9 @@ import build.raft.app.model.Presence
         deliveryHold = deliveryHold,
         runningWorkers = normalizeAgentRunningWorkers(runningWorkers),
         serviceTier = normalizeAgentServiceTier(serviceTier),
+        appliedReasoningEffort =
+            normalizeAgentAppliedReasoningEffort(appliedReasoningEffort)
+                .takeUnless { status == AgentStatus.Offline || status == AgentStatus.Disconnected },
         errorCode = errorCode
     )
 

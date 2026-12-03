@@ -26,6 +26,7 @@ import build.raft.app.data.AgentActivityDetailKindRuntimeUnavailable
 import build.raft.app.data.AgentActivityDetailKindWakeCrashLoopBlocked
 import build.raft.app.data.AgentActivityStatusProjection
 import build.raft.app.data.AgentRuntimeErrorCode
+import build.raft.app.data.parseAgentAppliedReasoningEffort
 import build.raft.app.data.parseAgentDeliveryHold
 import build.raft.app.data.parseAgentRunningWorkers
 import build.raft.app.data.parseAgentServiceTier
@@ -1123,6 +1124,8 @@ private data class AgentActivityStateDto(
     val runningWorkers: JsonElement? = null,
     /** Live service tier reported by the session (e.g. `default`, `priority`, `fast`, `flex`, #16868). */
     val serviceTier: JsonElement? = null,
+    /** Live applied reasoning effort reported by the session (e.g. `medium`, `high`, #18001). */
+    val appliedReasoningEffort: JsonElement? = null,
 )
 
 @Serializable
@@ -1154,6 +1157,8 @@ private data class AgentActivityDto(
     val runningWorkers: JsonElement? = null,
     /** Live service tier reported by the session (e.g. `default`, `priority`, `fast`, `flex`, #16868). */
     val serviceTier: JsonElement? = null,
+    /** Live applied reasoning effort reported by the session (e.g. `medium`, `high`, #18001). */
+    val appliedReasoningEffort: JsonElement? = null,
     /** #wg-rbac:#57 (server #13949): the runtime error's code on an error frame, for every viewer. */
     val errorCode: String? = null,
 )
@@ -2158,6 +2163,9 @@ private fun AgentActivityDto.toDomain(): MemberPresenceUpdated? {
         deliveryHold = parseAgentDeliveryHold(deliveryHold),
         runningWorkers = parseAgentRunningWorkers(runningWorkers),
         serviceTier = parseAgentServiceTier(serviceTier),
+        appliedReasoningEffort =
+            parseAgentAppliedReasoningEffort(appliedReasoningEffort)
+                .takeUnless { status == AgentStatus.Offline || status == AgentStatus.Disconnected },
         // Web attachSocketTypedCarriers (#13985): the code rides only an error frame.
         errorCode = AgentRuntimeErrorCode.fromWire(errorCode).takeIf { status == AgentStatus.Error },
         toolStuck =
@@ -2201,6 +2209,9 @@ private fun AgentActivityStateDto.toDomain(diagnostics: (String) -> Unit): Membe
         deliveryHold = parseAgentDeliveryHold(deliveryHold),
         runningWorkers = parseAgentRunningWorkers(runningWorkers),
         serviceTier = parseAgentServiceTier(serviceTier),
+        appliedReasoningEffort =
+            parseAgentAppliedReasoningEffort(appliedReasoningEffort)
+                .takeUnless { status == AgentStatus.Offline || status == AgentStatus.Disconnected },
         coarseState = true,
     )
 }

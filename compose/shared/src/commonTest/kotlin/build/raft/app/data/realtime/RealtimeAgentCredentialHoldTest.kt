@@ -367,4 +367,97 @@ class RealtimeAgentCredentialHoldTest {
             )
         assertNull(invalid.serviceTier)
     }
+
+    @Test
+    fun agentActivityAndCoarseStateParseDropInvalidAndClearOfflineAppliedReasoningEffort() {
+        val detailed =
+            map(
+                """
+                {
+                  "agentId": "agent-effort",
+                  "activity": "working",
+                  "detail": "Starting…",
+                  "detailKind": "starting",
+                  "timestamp": 1782367200000,
+                  "serverSeq": 40,
+                  "appliedReasoningEffort": "medium"
+                }
+                """.trimIndent()
+            )
+        assertEquals(AgentStatus.Working, detailed.agentStatus)
+        assertEquals("medium", detailed.appliedReasoningEffort)
+
+        val coarse =
+            assertIs<MemberPresenceUpdated>(
+                RealtimeEventMapper().map(
+                    RealtimeSocketEvents.AgentActivityState,
+                    """
+                    {
+                      "agentId": "agent-effort",
+                      "state": "online",
+                      "activity": "online",
+                      "timestamp": 1782367201000,
+                      "serverSeq": 41,
+                      "appliedReasoningEffort": "low"
+                    }
+                    """.trimIndent()
+                )
+            )
+        assertEquals(true, coarse.coarseState)
+        assertEquals("low", coarse.appliedReasoningEffort)
+
+        val cleared =
+            assertIs<MemberPresenceUpdated>(
+                RealtimeEventMapper().map(
+                    RealtimeSocketEvents.AgentActivityState,
+                    """
+                    {
+                      "agentId": "agent-effort",
+                      "state": "online",
+                      "activity": "online",
+                      "timestamp": 1782367202000,
+                      "serverSeq": 42
+                    }
+                    """.trimIndent()
+                )
+            )
+        assertNull(cleared.appliedReasoningEffort)
+
+        val offline =
+            assertIs<MemberPresenceUpdated>(
+                RealtimeEventMapper().map(
+                    RealtimeSocketEvents.AgentActivityState,
+                    """
+                    {
+                      "agentId": "agent-effort",
+                      "state": "offline",
+                      "activity": "offline",
+                      "timestamp": 1782367203000,
+                      "serverSeq": 43,
+                      "appliedReasoningEffort": "medium"
+                    }
+                    """.trimIndent()
+                )
+            )
+        assertEquals(AgentStatus.Offline, offline.agentStatus)
+        assertNull(offline.appliedReasoningEffort)
+
+        val invalid =
+            assertIs<MemberPresenceUpdated>(
+                RealtimeEventMapper().map(
+                    RealtimeSocketEvents.AgentActivityState,
+                    """
+                    {
+                      "agentId": "agent-effort",
+                      "state": "online",
+                      "activity": "online",
+                      "timestamp": 1782367204000,
+                      "serverSeq": 44,
+                      "appliedReasoningEffort": "INVALID EFFORT!"
+                    }
+                    """.trimIndent()
+                )
+            )
+        assertNull(invalid.appliedReasoningEffort)
+    }
 }

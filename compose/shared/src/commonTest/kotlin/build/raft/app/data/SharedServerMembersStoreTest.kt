@@ -1129,12 +1129,16 @@ class SharedServerMembersStoreTest {
         val workingAfterServersList = store.workingAgentsFlow(ServerId("server-1")).first()
         assertEquals(setOf("self", "local-servers-only"), workingAfterServersList.map { it.agentId }.toSet())
 
-        // Durable roster stripping never persists volatile runningWorkers or serviceTier.
-        val durable = agent("workers", "Kirby").copy(agentRunningWorkers = 3, agentServiceTier = "default").forDurableRoster()
+        // Durable roster stripping never persists volatile runningWorkers, serviceTier, or appliedReasoningEffort.
+        val durable =
+            agent("workers", "Kirby")
+                .copy(agentRunningWorkers = 3, agentServiceTier = "default", agentAppliedReasoningEffort = "medium")
+                .forDurableRoster()
         assertNull(durable.agentRunningWorkers)
         assertNull(durable.agentServiceTier)
+        assertNull(durable.agentAppliedReasoningEffort)
 
-        // Live serviceTier propagates through presence -> memberStatusFlow and clears when absent.
+        // Live serviceTier and appliedReasoningEffort propagate through presence -> memberStatusFlow and clear when absent or offline.
         store.applyPresence(
             ServerId("server-1"),
             MemberPresenceUpdated(
@@ -1143,10 +1147,13 @@ class SharedServerMembersStoreTest {
                 kind = MemberKind.Agent,
                 agentStatus = AgentStatus.Online,
                 serviceTier = "default",
+                appliedReasoningEffort = "medium",
                 serverSeq = 2L,
             ),
         )
-        assertEquals("default", store.memberStatusFlow(ServerId("server-1"), "workers").first()?.serviceTier)
+        val liveStatus = store.memberStatusFlow(ServerId("server-1"), "workers").first()
+        assertEquals("default", liveStatus?.serviceTier)
+        assertEquals("medium", liveStatus?.appliedReasoningEffort)
         store.applyPresence(
             ServerId("server-1"),
             MemberPresenceUpdated(
@@ -1155,11 +1162,14 @@ class SharedServerMembersStoreTest {
                 kind = MemberKind.Agent,
                 agentStatus = AgentStatus.Online,
                 serviceTier = null,
+                appliedReasoningEffort = null,
                 serverSeq = 3L,
                 coarseState = true,
             ),
         )
-        assertNull(store.memberStatusFlow(ServerId("server-1"), "workers").first()?.serviceTier)
+        val clearedStatus = store.memberStatusFlow(ServerId("server-1"), "workers").first()
+        assertNull(clearedStatus?.serviceTier)
+        assertNull(clearedStatus?.appliedReasoningEffort)
     }
 
     @Test

@@ -630,6 +630,8 @@ private data class ProcessPresenceCurrentProjectionStamp(
                         deliveryHold = if (event.statusLabel != null) event.deliveryHold else previous.deliveryHold,
                         runningWorkers = if (event.statusLabel != null) event.runningWorkers else previous.runningWorkers,
                         serviceTier = if (event.statusLabel != null) event.serviceTier else previous.serviceTier,
+                        appliedReasoningEffort =
+                            if (event.statusLabel != null) event.appliedReasoningEffort else previous.appliedReasoningEffort,
                         errorCode = if (event.statusLabel != null) event.errorCode else previous.errorCode,
                         // agent:seen is not an activity frame; only an activity frame without
                         // `toolStuck` means "not stuck".
@@ -1339,6 +1341,8 @@ private fun <T> Map<ProcessServerMembersOwner, Map<String, T>>.withoutPresenceMe
         sameAgentDeliveryHold(deliveryHold, previous.deliveryHold) &&
         normalizeAgentRunningWorkers(runningWorkers) == normalizeAgentRunningWorkers(previous.runningWorkers) &&
         normalizeAgentServiceTier(serviceTier) == normalizeAgentServiceTier(previous.serviceTier) &&
+        normalizeAgentAppliedReasoningEffort(appliedReasoningEffort) ==
+            normalizeAgentAppliedReasoningEffort(previous.appliedReasoningEffort) &&
         errorCode == previous.errorCode &&
         toolStuck == previous.toolStuck &&
         kind == previous.kind &&

@@ -283,7 +283,7 @@ import kotlin.concurrent.Volatile
     val savedAtMs: Long = 0L,
 )
 
-/** Presence, readiness, stored failed-start errors, delivery holds, running Workers and live service tier are live server state; a persisted roster never carries them. */
+/** Presence, readiness, stored failed-start errors, delivery holds, running Workers, live service tier and live applied reasoning effort are live server state; a persisted roster never carries them. */
 @RaftCoreInternalApi fun MemberProfile.forDurableRoster(): MemberProfile =
     if (
         presence == Presence.Offline &&
@@ -292,7 +292,8 @@ import kotlin.concurrent.Volatile
         lastRuntimeErrorMessage == null &&
         agentDeliveryHold == null &&
         agentRunningWorkers == null &&
-        agentServiceTier == null
+        agentServiceTier == null &&
+        agentAppliedReasoningEffort == null
     ) {
         this
     } else {
@@ -304,5 +305,6 @@ import kotlin.concurrent.Volatile
             agentDeliveryHold = null,
             agentRunningWorkers = null,
             agentServiceTier = null,
+            agentAppliedReasoningEffort = null,
         )
     }
