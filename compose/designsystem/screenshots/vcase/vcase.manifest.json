@@ -1161,6 +1161,19 @@
       "divergences": []
     },
     {
+      "id": "ds.pull-to-refresh.gallery",
+      "kind": "component",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/SwipeRowCases.kt:105",
+      "fixture": null,
+      "axes": {},
+      "parity": [],
+      "divergences": [],
+      "capture": {
+        "settleFrames": 3,
+        "frameIntervalMs": 0
+      }
+    },
+    {
       "id": "ds.quiet-unread-dot.gallery",
       "kind": "component",
       "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/DisplayComponentCases.kt:1243",
@@ -1535,6 +1548,19 @@
       "axes": {},
       "parity": [],
       "divergences": []
+    },
+    {
+      "id": "ds.swipe-row.gallery",
+      "kind": "component",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/SwipeRowCases.kt:37",
+      "fixture": null,
+      "axes": {},
+      "parity": [],
+      "divergences": [],
+      "capture": {
+        "settleFrames": 14,
+        "frameIntervalMs": 16
+      }
     },
     {
       "id": "ds.switch.gallery",
