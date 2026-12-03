@@ -151,6 +151,8 @@ class MessageSyncEnginePhase1bTest {
             channelName = "general",
             threadChannelId = ChannelId("th-1"),
             parentChannelId = ChannelId("ch-1"),
+            parentChannelKind = ConversationKind.Channel,
+            parentChannelType = "channel",
             parentMessageId = MessageId("m-parent"),
             parentMessagePreview = "Parent question from Activity",
             parentMessageBodyRevision = "2",
@@ -382,6 +384,8 @@ class MessageSyncEnginePhase1bTest {
             channelName = "general",
             threadChannelId = ChannelId("th-rev"),
             parentChannelId = ChannelId("ch-1"),
+            parentChannelKind = ConversationKind.Channel,
+            parentChannelType = "channel",
             parentMessageId = MessageId("m-parent"),
             parentMessagePreview = "Parent text",
             parentMessageBodyRevision = "2",
@@ -628,7 +632,7 @@ class MessageSyncEnginePhase1bTest {
             val provA1 = ReplyCacheProvenance(env, userA, serverA, generation = 1L, authGeneration = 10L, selectionGeneration = 1L)
             val provB1 = ReplyCacheProvenance(env, userB, serverA, generation = 1L, authGeneration = 10L, selectionGeneration = 1L)
             val pendingMsgA = RaftThreadMessageItem(
-                id = "local-a-1",
+                id = "local-send-a-1",
                 authorId = userA,
                 authorName = "User A",
                 isOwn = true,
@@ -639,7 +643,13 @@ class MessageSyncEnginePhase1bTest {
                 pendingSendContext = RaftThreadPendingSendContext("ch-1", "Unsent from A", streamChannelId = "ch-1", randomId = "rand-a-1"),
                 createdAtEpochMillis = 50_000L,
             )
-            val pendingMsgB = pendingMsgA.copy(id = "local-b-1", authorId = userB, body = "Unsent from B", randomId = "rand-b-1")
+            val pendingMsgB = pendingMsgA.copy(
+                id = "local-send-b-1",
+                authorId = userB,
+                body = "Unsent from B",
+                randomId = "rand-b-1",
+                pendingSendContext = RaftThreadPendingSendContext("ch-1", "Unsent from B", streamChannelId = "ch-1", randomId = "rand-b-1"),
+            )
             assertTrue(journal.persistSending(provA1, route, pendingMsgA))
             assertTrue(journal.persistSending(provB1, route, pendingMsgB))
 
