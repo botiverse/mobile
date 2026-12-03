@@ -9,6 +9,7 @@ private let raftPushRegistrationNamespace = "slockPushRegistration"
 private let raftActivityUnreadNamespace = "slockActivityUnread"
 private let raftIosMobileOAuthNamespace = "slockIosMobileOAuth"
 private let raftAppLoginNamespace = "slockAppLogin"
+private let raftPendingOutboxNamespace = "slockPendingOutbox"
 
 final class RaftIosMMKVKeyValueStore: NSObject, RaftKeyValueStore {
     private let namespace: String
@@ -51,7 +52,8 @@ enum RaftIosAppScopeMMKV {
             raftPushRegistrationNamespace,
             raftActivityUnreadNamespace,
             raftIosMobileOAuthNamespace,
-            raftAppLoginNamespace
+            raftAppLoginNamespace,
+            raftPendingOutboxNamespace
         ].forEach { namespace in
             RaftSharedKeyValueStoreProvider.shared.installAppScopeFactory(
                 namespace: namespace,

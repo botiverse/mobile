@@ -16,6 +16,7 @@ import build.raft.app.network.sync.CanonicalMessageEnvelopeV2
 import build.raft.app.network.sync.CanonicalMessageNodeV2
 import build.raft.app.network.sync.CanonicalMessageV2BaselineCoordinator
 import build.raft.app.network.sync.CanonicalMessageV2Coverage
+import build.raft.app.network.sync.CanonicalMessageV2SegmentSource
 import build.raft.app.network.sync.CanonicalMessageV2DecodeResult
 import build.raft.app.network.sync.CanonicalMessageV2DurableAccessEvictor
 import build.raft.app.network.sync.CanonicalMessageV2GenerationEngine
@@ -275,7 +276,13 @@ class MessageSyncEnginePhase1aStoreTest {
             engine.applyCoverage(
                 scope = channelScope,
                 envelopes = listOf(canonicalV1),
-                coverage = CanonicalMessageV2Coverage(lowSeq = 1, highSeq = 1, reachesOldest = false, headAtVerify = true),
+                coverage = CanonicalMessageV2Coverage(
+                    lowSeq = 1,
+                    highSeq = 1,
+                    reachesOldest = false,
+                    headAtVerify = true,
+                    source = CanonicalMessageV2SegmentSource.Latest,
+                ),
                 revAtRequest = 0L,
                 userDriven = true,
                 expectedPartitionGeneration = gen0,
@@ -428,7 +435,13 @@ class MessageSyncEnginePhase1aStoreTest {
                 envelopes = listOf(
                     replyEnvelope("thread-priv-1", "private", "priv-b", "m-priv-root", fact("m-priv-reply", 1)),
                 ),
-                coverage = CanonicalMessageV2Coverage(1, 1, reachesOldest = true, headAtVerify = true),
+                coverage = CanonicalMessageV2Coverage(
+                    lowSeq = 1,
+                    highSeq = 1,
+                    reachesOldest = true,
+                    headAtVerify = true,
+                    source = CanonicalMessageV2SegmentSource.Latest,
+                ),
                 revAtRequest = 0L,
                 userDriven = true,
                 expectedPartitionGeneration = gen,
@@ -439,7 +452,13 @@ class MessageSyncEnginePhase1aStoreTest {
                 envelopes = listOf(
                     replyEnvelope("thread-orphan-priv", "private", "priv-never-cached", "m-root-x", fact("m-orphan-reply", 1)),
                 ),
-                coverage = CanonicalMessageV2Coverage(1, 1, reachesOldest = true, headAtVerify = true),
+                coverage = CanonicalMessageV2Coverage(
+                    lowSeq = 1,
+                    highSeq = 1,
+                    reachesOldest = true,
+                    headAtVerify = true,
+                    source = CanonicalMessageV2SegmentSource.Latest,
+                ),
                 revAtRequest = 0L,
                 userDriven = true,
                 expectedPartitionGeneration = gen,
@@ -516,23 +535,43 @@ class MessageSyncEnginePhase1aStoreTest {
     }
 
     @Test
-    fun raftOutboxDbSurvivesCacheDbWipeAndLegacyMigrationCopiesRowsOnce() {
+    fun mmkvPendingOutboxSurvivesCacheDbWipeLegacyMigrationAndMultiAccountIsolation() {
+        assertEquals("slockPendingOutbox", RAFT_PENDING_OUTBOX_MMKV_NAMESPACE)
+        assertTrue(raftRequiresAppScopeKeyValueStore(RAFT_PENDING_OUTBOX_MMKV_NAMESPACE))
+
         val cachePath = Files.createTempFile("slock-cache-wipe-", ".db").also { it.deleteIfExists() }
-        val outboxPath = Files.createTempFile("raft-outbox-isolated-", ".db").also { it.deleteIfExists() }
+        val mmkvBackedKv = InMemoryRaftKeyValueStore()
         try {
             val cacheDriver1 = JdbcSqliteDriver("jdbc:sqlite:${cachePath.toAbsolutePath()}")
             RaftSqlDatabase.Schema.create(cacheDriver1).value
             val cacheDb1 = RaftSqlDatabase(cacheDriver1)
+            val outboxStore = RaftPendingOutboxStore(mmkvBackedKv)
 
-            val outboxDriver = JdbcSqliteDriver("jdbc:sqlite:${outboxPath.toAbsolutePath()}")
-            RaftOutboxSqlDatabase.Schema.create(outboxDriver).value
-            val outboxDb = RaftOutboxSqlDatabase(outboxDriver)
-
-            // Seed a legacy pending send in slock_cache_v4.db (simulating pre-Phase1a upgrade).
-            val provenance = ReplyCacheProvenance(
+            // Seed legacy SQLite outboxMessageEntity + threadPendingSendEntity rows (pre-Phase 1a upgrade).
+            cacheDb1.queries.insertOutboxMessage(
+                localId = "legacy-outbox-1",
+                serverId = "server-a",
+                channelId = "chan-a",
+                body = "Legacy queued outbox body",
+                attachmentIdsJson = "[]",
+                asTask = 0L,
+                status = "pending",
+                createdAtMs = 90L,
+                lastErrorCode = null,
+            )
+            val provenanceA = ReplyCacheProvenance(
                 environmentId = "env-test",
                 principalId = "principal-a",
                 serverId = "server-a",
+                generation = 1L,
+                authGeneration = 1L,
+                selectionGeneration = 1L,
+            )
+            val provenanceB = ReplyCacheProvenance(
+                environmentId = "env-test",
+                principalId = "principal-b",
+                serverId = "server-a",
+                generation = 1L,
                 authGeneration = 1L,
                 selectionGeneration = 1L,
             )
@@ -545,7 +584,7 @@ class MessageSyncEnginePhase1aStoreTest {
                 parentKey = null,
                 canRenderTimelineCandidates = true,
             )
-            val pendingItem = RaftThreadMessageItem(
+            val pendingItemA = RaftThreadMessageItem(
                 id = "local-1",
                 authorId = "principal-a",
                 authorName = "Alice",
@@ -564,29 +603,55 @@ class MessageSyncEnginePhase1aStoreTest {
                 ),
             )
             val legacyJournal = ThreadPendingSendJournal(database = cacheDb1, nowMillis = { 100L })
-            assertTrue(legacyJournal.persistSending(provenance, route, pendingItem))
+            assertTrue(legacyJournal.persistSending(provenanceA, route, pendingItemA))
 
-            // One-time migration moves rows into raft_outbox.db and clears legacy copies.
-            val migrated = migrateLegacyOutboxFromCacheDatabase(cacheDb1, outboxDb)
+            // One-time migration moves rows into MMKV (`slockPendingOutbox`) and clears legacy SQLite copies.
+            val migrated = migrateLegacyOutboxFromCacheDatabase(cacheDb1, outboxStore)
+            assertEquals(1, migrated.migratedOutboxCount)
             assertEquals(1, migrated.migratedPendingSendCount)
-            assertEquals(0, migrateLegacyOutboxFromCacheDatabase(cacheDb1, outboxDb).migratedPendingSendCount)
+            val secondMigration = migrateLegacyOutboxFromCacheDatabase(cacheDb1, outboxStore)
+            assertEquals(0, secondMigration.migratedOutboxCount)
+            assertEquals(0, secondMigration.migratedPendingSendCount)
 
-            // Now completely WIPE slock_cache_v4.db and recreate it fresh!
+            // Completely WIPE slock_cache_v4.db and recreate it fresh!
             cacheDriver1.close()
             cachePath.deleteIfExists()
             val cacheDriver2 = JdbcSqliteDriver("jdbc:sqlite:${cachePath.toAbsolutePath()}")
             RaftSqlDatabase.Schema.create(cacheDriver2).value
             cacheDriver2.close()
 
-            // Pending send in raft_outbox.db is 100% intact!
-            val outboxJournal = ThreadPendingSendJournal(database = outboxDb, nowMillis = { 200L })
-            val restored = outboxJournal.restore(provenance, route)
-            assertEquals(1, restored.size)
-            assertEquals("Unsent message must survive cache wipe", restored.single().body)
-            outboxDb.close()
+            // Pending send AND legacy outbox row in MMKV `slockPendingOutbox` are 100% intact!
+            val outboxJournal = ThreadPendingSendJournal(outboxStore = outboxStore, nowMillis = { 200L })
+            val restoredA = outboxJournal.restore(provenanceA, route)
+            assertEquals(1, restoredA.size)
+            assertEquals("Unsent message must survive cache wipe", restoredA.single().body)
+            assertEquals(1, outboxStore.selectPendingOutboxMessages("server-a").size)
+
+            // Strict (environmentId, principalId) partition isolation: principal B sees nothing from principal A.
+            assertTrue(outboxJournal.restore(provenanceB, route).isEmpty())
+
+            // Persist a separate pending send for principal B and confirm each account only sees its own.
+            val pendingItemB = pendingItemA.copy(
+                id = "local-b-1",
+                authorId = "principal-b",
+                body = "Principal B unsent",
+                randomId = "rand-b-1",
+                pendingSendContext = RaftThreadPendingSendContext(
+                    randomId = "rand-b-1",
+                    channelId = "chan-a",
+                    body = "Principal B unsent",
+                ),
+            )
+            assertTrue(outboxJournal.persistSending(provenanceB, route, pendingItemB))
+            assertEquals(listOf("Unsent message must survive cache wipe"), outboxJournal.restore(provenanceA, route).map { it.body })
+            assertEquals(listOf("Principal B unsent"), outboxJournal.restore(provenanceB, route).map { it.body })
+
+            // Re-open RaftPendingOutboxStore over the SAME backing key-value store (simulated cold restart):
+            val coldRestartJournal = ThreadPendingSendJournal(outboxStore = RaftPendingOutboxStore(mmkvBackedKv), nowMillis = { 300L })
+            assertEquals(listOf("Unsent message must survive cache wipe"), coldRestartJournal.restore(provenanceA, route).map { it.body })
+            assertEquals(listOf("Principal B unsent"), coldRestartJournal.restore(provenanceB, route).map { it.body })
         } finally {
             cachePath.deleteIfExists()
-            outboxPath.deleteIfExists()
         }
     }
 

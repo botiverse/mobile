@@ -4910,12 +4910,17 @@ internal class RaftSharedStoreProvider private constructor(
             val eventBusRelay = RaftEventBusRelay(eventBus)
             val syncEngineMetricsLogger = sharedInfoLogger("MessageSyncEngine", "message_sync_engine")
             build.raft.app.network.sync.MessageSyncEngineMetrics.installDiagnosticsLogger(syncEngineMetricsLogger)
-            val outboxDatabase = createRaftOutboxSqlDatabase()
+            val pendingOutboxKeyValueStore =
+                RaftSharedKeyValueStoreProvider.create(
+                    namespace = RAFT_PENDING_OUTBOX_MMKV_NAMESPACE,
+                    storageName = "pending outbox",
+                ).store
+            val pendingOutboxStore = RaftPendingOutboxStore(pendingOutboxKeyValueStore)
             val database = createRaftSqlDatabase()
             runCatching {
                 val migrated = migrateLegacyOutboxFromCacheDatabase(
                     cacheDatabase = database,
-                    outboxDatabase = outboxDatabase,
+                    outboxStore = pendingOutboxStore,
                 )
                 if (migrated.migratedOutboxCount > 0 || migrated.migratedPendingSendCount > 0) {
                     syncEngineMetricsLogger(
@@ -4928,7 +4933,7 @@ internal class RaftSharedStoreProvider private constructor(
                     "legacy_outbox_migration_failed reason=${error::class.simpleName ?: "unknown"}",
                 )
             }
-            val threadPendingSendJournal = ThreadPendingSendJournal(outboxDatabase)
+            val threadPendingSendJournal = ThreadPendingSendJournal(pendingOutboxStore)
             val relationalStore = SqlDelightRelationalStore(database)
             val localDataStore =
                 RelationalComposeLocalDataStore(

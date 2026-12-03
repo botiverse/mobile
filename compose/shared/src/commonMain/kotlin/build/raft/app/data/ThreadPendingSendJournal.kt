@@ -157,34 +157,13 @@ internal interface ThreadPendingSendBackend {
     )
 }
 
-private class OutboxDatabasePendingSendBackend(
-    private val database: RaftOutboxSqlDatabase,
+private class MmkvPendingSendBackend(
+    private val store: RaftPendingOutboxStore,
 ) : ThreadPendingSendBackend {
-    override fun transactionBlocking(block: () -> Unit) = database.transactionBlocking { block() }
+    override fun transactionBlocking(block: () -> Unit) = store.transactionBlocking(block)
 
     override fun insertThreadPendingSend(row: ThreadPendingSendRow) {
-        database.queries.insertThreadPendingSend(
-            environmentId = row.environmentId,
-            principalId = row.principalId,
-            serverId = row.serverId,
-            ownerScopeId = row.ownerScopeId,
-            authGeneration = row.authGeneration,
-            selectionGeneration = row.selectionGeneration,
-            routeInstanceKey = row.routeInstanceKey,
-            routeSurfaceKind = row.routeSurfaceKind,
-            routeChannelKind = row.routeChannelKind,
-            routeParentConversationKind = row.routeParentConversationKind,
-            routeTimelineKey = row.routeTimelineKey,
-            routeParentKey = row.routeParentKey,
-            localId = row.localId,
-            randomId = row.randomId,
-            messageJson = row.messageJson,
-            pendingContextJson = row.pendingContextJson,
-            status = row.status,
-            createdAtMs = row.createdAtMs,
-            lastErrorCode = row.lastErrorCode,
-            lastErrorMessage = row.lastErrorMessage,
-        )
+        store.insertThreadPendingSend(row.toRecord())
     }
 
     override fun updateThreadPendingSendSending(
@@ -200,7 +179,7 @@ private class OutboxDatabasePendingSendBackend(
         routeInstanceKey: String,
         localId: String,
         randomId: String,
-    ): Long = database.queries.updateThreadPendingSendSending(
+    ): Long = store.updateThreadPendingSendSending(
         messageJson = messageJson,
         pendingContextJson = pendingContextJson,
         createdAtMs = createdAtMs,
@@ -213,7 +192,7 @@ private class OutboxDatabasePendingSendBackend(
         routeInstanceKey = routeInstanceKey,
         localId = localId,
         randomId = randomId,
-    ).value
+    )
 
     override fun selectThreadPendingSendCandidates(
         environmentId: String,
@@ -222,24 +201,24 @@ private class OutboxDatabasePendingSendBackend(
         ownerScopeId: String,
         authGeneration: Long,
         selectionGeneration: Long,
-    ): List<ThreadPendingSendRow> = database.queries.selectThreadPendingSendCandidates(
+    ): List<ThreadPendingSendRow> = store.selectThreadPendingSendCandidates(
         environmentId = environmentId,
         principalId = principalId,
         serverId = serverId,
         ownerScopeId = ownerScopeId,
         authGeneration = authGeneration,
         selectionGeneration = selectionGeneration,
-    ).executeAsList().map { it.toRow() }
+    ).map { it.toRow() }
 
     override fun selectThreadPendingSendForStableIdentity(
         environmentId: String,
         principalId: String,
         serverId: String,
-    ): List<ThreadPendingSendRow> = database.queries.selectThreadPendingSendForStableIdentity(
+    ): List<ThreadPendingSendRow> = store.selectThreadPendingSendForStableIdentity(
         environmentId = environmentId,
         principalId = principalId,
         serverId = serverId,
-    ).executeAsList().map { it.toRow() }
+    ).map { it.toRow() }
 
     override fun updateThreadPendingSendFailure(
         lastErrorCode: String?,
@@ -252,7 +231,7 @@ private class OutboxDatabasePendingSendBackend(
         selectionGeneration: Long,
         routeInstanceKey: String,
         localId: String,
-    ): Long = database.queries.updateThreadPendingSendFailure(
+    ): Long = store.updateThreadPendingSendFailure(
         lastErrorCode = lastErrorCode,
         lastErrorMessage = lastErrorMessage,
         environmentId = environmentId,
@@ -263,7 +242,7 @@ private class OutboxDatabasePendingSendBackend(
         selectionGeneration = selectionGeneration,
         routeInstanceKey = routeInstanceKey,
         localId = localId,
-    ).value
+    )
 
     override fun updateThreadPendingSendFailureForStableIdentity(
         lastErrorCode: String?,
@@ -273,7 +252,7 @@ private class OutboxDatabasePendingSendBackend(
         serverId: String,
         routeInstanceKey: String,
         localId: String,
-    ): Long = database.queries.updateThreadPendingSendFailureForStableIdentity(
+    ): Long = store.updateThreadPendingSendFailureForStableIdentity(
         lastErrorCode = lastErrorCode,
         lastErrorMessage = lastErrorMessage,
         environmentId = environmentId,
@@ -281,7 +260,7 @@ private class OutboxDatabasePendingSendBackend(
         serverId = serverId,
         routeInstanceKey = routeInstanceKey,
         localId = localId,
-    ).value
+    )
 
     override fun updateThreadPendingSendFailureForSendOwner(
         lastErrorCode: String?,
@@ -292,7 +271,7 @@ private class OutboxDatabasePendingSendBackend(
         routeInstanceKey: String,
         localId: String,
         randomId: String,
-    ): Long = database.queries.updateThreadPendingSendFailureForSendOwner(
+    ): Long = store.updateThreadPendingSendFailureForSendOwner(
         lastErrorCode = lastErrorCode,
         lastErrorMessage = lastErrorMessage,
         environmentId = environmentId,
@@ -301,7 +280,7 @@ private class OutboxDatabasePendingSendBackend(
         routeInstanceKey = routeInstanceKey,
         localId = localId,
         randomId = randomId,
-    ).value
+    )
 
     override fun deleteThreadPendingSend(
         environmentId: String,
@@ -312,7 +291,7 @@ private class OutboxDatabasePendingSendBackend(
         selectionGeneration: Long,
         routeInstanceKey: String,
         localId: String,
-    ): Long = database.queries.deleteThreadPendingSend(
+    ): Long = store.deleteThreadPendingSend(
         environmentId = environmentId,
         principalId = principalId,
         serverId = serverId,
@@ -321,7 +300,7 @@ private class OutboxDatabasePendingSendBackend(
         selectionGeneration = selectionGeneration,
         routeInstanceKey = routeInstanceKey,
         localId = localId,
-    ).value
+    )
 
     override fun deleteThreadPendingSendByRandomIdForStableIdentity(
         environmentId: String,
@@ -329,20 +308,20 @@ private class OutboxDatabasePendingSendBackend(
         serverId: String,
         routeInstanceKey: String,
         randomId: String,
-    ): Long = database.queries.deleteThreadPendingSendByRandomIdForStableIdentity(
+    ): Long = store.deleteThreadPendingSendByRandomIdForStableIdentity(
         environmentId = environmentId,
         principalId = principalId,
         serverId = serverId,
         routeInstanceKey = routeInstanceKey,
         randomId = randomId,
-    ).value
+    )
 
     override fun deleteThreadPendingSendsForAuthRevision(
         environmentId: String,
         principalId: String,
         authGeneration: Long,
     ) {
-        database.queries.deleteThreadPendingSendsForAuthRevision(
+        store.deleteThreadPendingSendsForAuthRevision(
             environmentId = environmentId,
             principalId = principalId,
             authGeneration = authGeneration,
@@ -353,11 +332,11 @@ private class OutboxDatabasePendingSendBackend(
         environmentId: String,
         principalId: String,
         authGeneration: Long,
-    ): List<ThreadPendingSendRow> = database.queries.selectThreadPendingSendsForAuthRevision(
+    ): List<ThreadPendingSendRow> = store.selectThreadPendingSendsForAuthRevision(
         environmentId = environmentId,
         principalId = principalId,
         authGeneration = authGeneration,
-    ).executeAsList().map { it.toRow() }
+    ).map { it.toRow() }
 
     override fun rehomeThreadPendingSendAuthRevision(
         newAuthGeneration: Long,
@@ -371,7 +350,7 @@ private class OutboxDatabasePendingSendBackend(
         routeInstanceKey: String,
         localId: String,
     ) {
-        database.queries.rehomeThreadPendingSendAuthRevision(
+        store.rehomeThreadPendingSendAuthRevision(
             newAuthGeneration = newAuthGeneration,
             newOwnerScopeId = newOwnerScopeId,
             environmentId = environmentId,
@@ -390,7 +369,7 @@ private class OutboxDatabasePendingSendBackend(
         principalId: String,
         authGeneration: Long,
     ) {
-        database.queries.deleteThreadPendingSendsForPrincipalBeforeAuthRevision(
+        store.deleteThreadPendingSendsForPrincipalBeforeAuthRevision(
             environmentId = environmentId,
             principalId = principalId,
             authGeneration = authGeneration,
@@ -401,23 +380,47 @@ private class OutboxDatabasePendingSendBackend(
         environmentId: String,
         principalId: String,
         authGeneration: Long,
-    ): List<ThreadPendingSendRow> = database.queries.selectThreadPendingSendsForPrincipalBeforeAuthRevision(
+    ): List<ThreadPendingSendRow> = store.selectThreadPendingSendsForPrincipalBeforeAuthRevision(
         environmentId = environmentId,
         principalId = principalId,
         authGeneration = authGeneration,
-    ).executeAsList().map { it.toRow() }
+    ).map { it.toRow() }
 
     override fun deleteThreadPendingSendsForOtherPrincipals(
         environmentId: String,
         principalId: String,
     ) {
-        database.queries.deleteThreadPendingSendsForOtherPrincipals(
+        store.deleteThreadPendingSendsForOtherPrincipals(
             environmentId = environmentId,
             principalId = principalId,
         )
     }
 
-    private fun build.raft.app.shared.data.outbox.ThreadPendingSendEntity.toRow(): ThreadPendingSendRow =
+    private fun ThreadPendingSendRow.toRecord(): PersistedThreadPendingSendRecord =
+        PersistedThreadPendingSendRecord(
+            environmentId = environmentId,
+            principalId = principalId,
+            serverId = serverId,
+            ownerScopeId = ownerScopeId,
+            authGeneration = authGeneration,
+            selectionGeneration = selectionGeneration,
+            routeInstanceKey = routeInstanceKey,
+            routeSurfaceKind = routeSurfaceKind,
+            routeChannelKind = routeChannelKind,
+            routeParentConversationKind = routeParentConversationKind,
+            routeTimelineKey = routeTimelineKey,
+            routeParentKey = routeParentKey,
+            localId = localId,
+            randomId = randomId,
+            messageJson = messageJson,
+            pendingContextJson = pendingContextJson,
+            status = status,
+            createdAtMs = createdAtMs,
+            lastErrorCode = lastErrorCode,
+            lastErrorMessage = lastErrorMessage,
+        )
+
+    private fun PersistedThreadPendingSendRecord.toRow(): ThreadPendingSendRow =
         ThreadPendingSendRow(
             environmentId = environmentId,
             principalId = principalId,
@@ -732,9 +735,10 @@ private class LegacyCacheDatabasePendingSendBackend(
  * canonical message facts and from route/pageData: a pending send is a local
  * intent projection until the server confirms it.
  *
- * Production callers construct this with [RaftOutboxSqlDatabase] (`raft_outbox.db`), physically
- * isolated from `slock_cache_v4.db`. The secondary [RaftSqlDatabase] constructor remains only for
- * legacy unit tests that build an in-memory cache database directly.
+ * Production callers construct this with [RaftPendingOutboxStore] backed by app-scope MMKV
+ * ([RAFT_PENDING_OUTBOX_MMKV_NAMESPACE] = `"slockPendingOutbox"`), physically isolated from
+ * `slock_cache_v4.db`. The secondary [RaftSqlDatabase] constructor remains only for legacy unit
+ * tests that build an in-memory cache database directly.
  */
 internal class ThreadPendingSendJournal private constructor(
     private val backend: ThreadPendingSendBackend,
@@ -743,12 +747,12 @@ internal class ThreadPendingSendJournal private constructor(
     private val failureInjector: ThreadPendingSendJournalFailureInjector?,
 ) {
     constructor(
-        database: RaftOutboxSqlDatabase,
+        outboxStore: RaftPendingOutboxStore,
         nowMillis: () -> Long = ::defaultNowMillis,
         json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true },
         failureInjector: ThreadPendingSendJournalFailureInjector? = null,
     ) : this(
-        backend = OutboxDatabasePendingSendBackend(database),
+        backend = MmkvPendingSendBackend(outboxStore),
         nowMillis = nowMillis,
         json = json,
         failureInjector = failureInjector,

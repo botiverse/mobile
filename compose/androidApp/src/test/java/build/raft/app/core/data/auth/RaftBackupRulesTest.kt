@@ -4,6 +4,7 @@ import build.raft.app.data.RAFT_ACTIVITY_UNREAD_MMKV_NAMESPACE
 import build.raft.app.data.RAFT_APP_LOGIN_MMKV_NAMESPACE
 import build.raft.app.data.RAFT_AUTH_SESSION_MMKV_NAMESPACE
 import build.raft.app.data.RAFT_DEVICE_STATE_MMKV_NAMESPACE
+import build.raft.app.data.RAFT_PENDING_OUTBOX_MMKV_NAMESPACE
 import build.raft.app.data.RAFT_PUSH_REGISTRATION_MMKV_NAMESPACE
 import build.raft.app.data.RaftAndroidSqlDatabaseContext
 import build.raft.app.data.RaftLocalPreferenceStore
@@ -33,6 +34,7 @@ class RaftBackupRulesTest {
                 RAFT_ACTIVITY_UNREAD_MMKV_NAMESPACE,
                 // A restored "asked for notification permission" without the permission never asks again.
                 RAFT_DEVICE_STATE_MMKV_NAMESPACE,
+                RAFT_PENDING_OUTBOX_MMKV_NAMESPACE,
                 "slockMobileOAuth",
             ).forEach { namespace ->
                 add(Rule("file", "mmkv/$namespace"))
@@ -40,8 +42,6 @@ class RaftBackupRulesTest {
             }
             val database = RaftAndroidSqlDatabaseContext.DatabaseFileName
             listOf("", "-journal", "-wal", "-shm").forEach { suffix -> add(Rule("database", "$database$suffix")) }
-            val outboxDatabase = RaftAndroidSqlDatabaseContext.OutboxDatabaseFileName
-            listOf("", "-journal", "-wal", "-shm").forEach { suffix -> add(Rule("database", "$outboxDatabase$suffix")) }
             add(Rule("sharedpref", RaftAndroidSqlDatabaseContext.RecoveryPrefsFileName))
             add(Rule("file", "qa-bootstrap/"))
             add(Rule("file", "raft_diagnostics_logs/"))

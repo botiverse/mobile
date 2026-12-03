@@ -29,6 +29,9 @@
         <!-- per-account Activity unread projection -->
         <exclude domain="file" path="mmkv/slockActivityUnread" />
         <exclude domain="file" path="mmkv/slockActivityUnread.crc" />
+        <!-- per-account durable pending-send outbox (RAFT_PENDING_OUTBOX_MMKV_NAMESPACE) -->
+        <exclude domain="file" path="mmkv/slockPendingOutbox" />
+        <exclude domain="file" path="mmkv/slockPendingOutbox.crc" />
         <!-- per-device network recovery latch -->
         <exclude domain="file" path="mmkv/slockNetworkRecovery" />
         <exclude domain="file" path="mmkv/slockNetworkRecovery.crc" />
@@ -49,11 +52,6 @@
         <exclude domain="database" path="slock_cache_v4.db-journal" />
         <exclude domain="database" path="slock_cache_v4.db-wal" />
         <exclude domain="database" path="slock_cache_v4.db-shm" />
-        <!-- Account-bound pending-send outbox (SQLDelight RaftOutboxSqlDatabase.DatabaseName). -->
-        <exclude domain="database" path="raft_outbox.db" />
-        <exclude domain="database" path="raft_outbox.db-journal" />
-        <exclude domain="database" path="raft_outbox.db-wal" />
-        <exclude domain="database" path="raft_outbox.db-shm" />
         <!-- Per-device cache DB auto-reset recovery latch. -->
         <exclude domain="sharedpref" path="raft_cache_db_recovery.xml" />
         <!-- QA session bootstrap inbox (QaSessionBootstrapInbox). -->
@@ -87,6 +85,9 @@
         <!-- per-account Activity unread projection -->
         <exclude domain="file" path="mmkv/slockActivityUnread" />
         <exclude domain="file" path="mmkv/slockActivityUnread.crc" />
+        <!-- per-account durable pending-send outbox (RAFT_PENDING_OUTBOX_MMKV_NAMESPACE) -->
+        <exclude domain="file" path="mmkv/slockPendingOutbox" />
+        <exclude domain="file" path="mmkv/slockPendingOutbox.crc" />
         <!-- per-device network recovery latch -->
         <exclude domain="file" path="mmkv/slockNetworkRecovery" />
         <exclude domain="file" path="mmkv/slockNetworkRecovery.crc" />
@@ -107,11 +108,6 @@
         <exclude domain="database" path="slock_cache_v4.db-journal" />
         <exclude domain="database" path="slock_cache_v4.db-wal" />
         <exclude domain="database" path="slock_cache_v4.db-shm" />
-        <!-- Account-bound pending-send outbox (SQLDelight RaftOutboxSqlDatabase.DatabaseName). -->
-        <exclude domain="database" path="raft_outbox.db" />
-        <exclude domain="database" path="raft_outbox.db-journal" />
-        <exclude domain="database" path="raft_outbox.db-wal" />
-        <exclude domain="database" path="raft_outbox.db-shm" />
         <!-- Per-device cache DB auto-reset recovery latch. -->
         <exclude domain="sharedpref" path="raft_cache_db_recovery.xml" />
         <!-- QA session bootstrap inbox (QaSessionBootstrapInbox). -->

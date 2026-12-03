@@ -16,13 +16,6 @@ import java.util.Properties
         schema = RaftSqlDatabase.Schema,
     )
 
-@RaftCoreInternalApi actual fun openPlatformRaftOutboxSqlDriver(): SqlDriver =
-    RaftDesktopSqliteDriver.open(
-        url = "jdbc:sqlite:" + File(RaftDesktopPaths.databaseDir, RaftOutboxSqlDatabase.DatabaseName).absolutePath,
-        properties = Properties(),
-        schema = RaftOutboxSqlDatabase.Schema,
-    )
-
 @RaftCoreInternalApi actual fun deletePlatformRaftCacheDatabaseFiles(databaseName: String) {
     val dbFile = File(RaftDesktopPaths.databaseDir, databaseName)
     listOf("", "-wal", "-shm", "-journal").forEach { suffix ->

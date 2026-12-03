@@ -40,20 +40,6 @@ import platform.posix.stat
         }
     )
 
-@RaftCoreInternalApi actual fun openPlatformRaftOutboxSqlDriver(): SqlDriver =
-    NativeSqliteDriver(
-        schema = RaftOutboxSqlDatabase.Schema,
-        name = RaftOutboxSqlDatabase.DatabaseName,
-        onConfiguration = { configuration ->
-            configuration.copy(
-                extendedConfig =
-                    configuration.extendedConfig.copy(
-                        basePath = requireIosDatabaseBasePath()
-                    )
-            )
-        }
-    )
-
 @RaftCoreInternalApi actual fun deletePlatformRaftCacheDatabaseFiles(databaseName: String) {
     val directory = existingIosDatabaseBasePathOrNull() ?: return
     val fileManager = NSFileManager.defaultManager()

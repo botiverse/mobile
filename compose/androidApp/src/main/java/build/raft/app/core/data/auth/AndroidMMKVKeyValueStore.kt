@@ -10,6 +10,7 @@ import build.raft.app.data.RAFT_AUTH_SESSION_MMKV_NAMESPACE
 import build.raft.app.data.RAFT_AUTH_SESSION_MMKV_STORAGE_KEY
 import build.raft.app.data.RAFT_ACTIVITY_UNREAD_MMKV_NAMESPACE
 import build.raft.app.data.RAFT_APP_LOGIN_MMKV_NAMESPACE
+import build.raft.app.data.RAFT_PENDING_OUTBOX_MMKV_NAMESPACE
 import build.raft.app.data.RAFT_PUSH_REGISTRATION_MMKV_NAMESPACE
 import build.raft.app.data.SharedApiEnvironmentStore
 import build.raft.app.data.RaftKeyValueStore
@@ -276,7 +277,8 @@ internal val androidAppScopeSharedKeyValueNamespaces: List<String> =
         RAFT_ACTIVITY_UNREAD_MMKV_NAMESPACE,
         RAFT_APP_LOGIN_MMKV_NAMESPACE,
         RAFT_PUSH_REGISTRATION_MMKV_NAMESPACE,
-        RAFT_DEVICE_STATE_MMKV_NAMESPACE
+        RAFT_DEVICE_STATE_MMKV_NAMESPACE,
+        RAFT_PENDING_OUTBOX_MMKV_NAMESPACE
     )
 
 fun installAndroidAppScopeSharedKeyValueStores(context: Context) {

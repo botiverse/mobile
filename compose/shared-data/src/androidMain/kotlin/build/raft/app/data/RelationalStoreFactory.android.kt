@@ -17,13 +17,6 @@ private const val KEY_LAST_CACHE_DB_AUTO_RESET: String = "lastCacheDbAutoResetKe
         name = RaftSqlDatabase.DatabaseName
     )
 
-@RaftCoreInternalApi actual fun openPlatformRaftOutboxSqlDriver(): SqlDriver =
-    AndroidSqliteDriver(
-        schema = RaftOutboxSqlDatabase.Schema,
-        context = RaftAndroidSqlDatabaseContext.require(),
-        name = RaftOutboxSqlDatabase.DatabaseName,
-    )
-
 @RaftCoreInternalApi actual fun deletePlatformRaftCacheDatabaseFiles(databaseName: String) {
     val context = RaftAndroidSqlDatabaseContext.require()
     runCatching { context.deleteDatabase(databaseName) }
@@ -97,9 +90,6 @@ object RaftAndroidSqlDatabaseContext {
      * `slock_shared.db` and always showed 0 B).
      */
     const val DatabaseFileName: String = RaftSqlDatabase.DatabaseName
-
-    /** Dedicated physical outbox SQLite database file name (`raft_outbox.db`). */
-    const val OutboxDatabaseFileName: String = RaftOutboxSqlDatabase.DatabaseName
 
     /** SharedPreferences XML file holding the per-device cache DB auto-reset guard key. */
     const val RecoveryPrefsFileName: String = "$CACHE_DB_RECOVERY_PREFS_NAME.xml"

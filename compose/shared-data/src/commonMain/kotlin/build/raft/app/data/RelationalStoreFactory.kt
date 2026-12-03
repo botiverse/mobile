@@ -17,7 +17,7 @@ import build.raft.app.network.sync.MessageSyncEngineMetrics
 /**
  * Policy governing max-1 cache database auto-reset per `(appVersion, schemaVersion)` (RFC v2 §5).
  * Only deletes `slock_cache_v4.db` (and its `-wal`/`-shm`/`-journal` sidecars) — never touches
- * `raft_outbox.db` or auth Keychain/Keystore credentials.
+ * the dedicated MMKV outbox namespace (`slockPendingOutbox`) or auth Keychain/Keystore credentials.
  */
 @RaftCoreInternalApi data class CacheDbAutoResetPolicy(
     val appVersion: String,
@@ -128,9 +128,6 @@ import build.raft.app.network.sync.MessageSyncEngineMetrics
 
 /** Platform SQLDelight driver for [RaftSqlDatabase.DatabaseName]. Only [createRaftSqlDatabase] calls it. */
 @RaftCoreInternalApi expect fun openPlatformRaftSqlDriver(): SqlDriver
-
-/** Platform SQLDelight driver for [RaftOutboxSqlDatabase.DatabaseName] (`raft_outbox.db`). */
-@RaftCoreInternalApi expect fun openPlatformRaftOutboxSqlDriver(): SqlDriver
 
 /** Deletes [databaseName] and its `-wal`/`-shm`/`-journal` sidecars on the active platform. */
 @RaftCoreInternalApi expect fun deletePlatformRaftCacheDatabaseFiles(databaseName: String)
