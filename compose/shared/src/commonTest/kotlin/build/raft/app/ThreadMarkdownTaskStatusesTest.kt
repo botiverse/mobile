@@ -206,7 +206,12 @@ class ThreadMarkdownTaskStatusesTest {
             threadLinkedTasksProjection(
                 channelProjectionSlice = channelSlice,
                 serverProjectionSlice = serverSlice,
-                references = ThreadLinkedTaskReferences(messageIds = setOf("msg-unscoped")),
+                references =
+                    ThreadLinkedTaskReferences(
+                        messageIds = setOf("msg-unscoped"),
+                        taskIds = emptySet(),
+                        taskNumbers = emptySet(),
+                    ),
             )
         assertEquals(unscoped, linked.lookup["msg-unscoped"])
     }
