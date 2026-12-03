@@ -40,7 +40,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.changedToUp
@@ -1246,14 +1245,16 @@ internal fun ThreadVoiceDictationButton(
         } else {
             tween(durationMillis = 100, easing = LinearEasing)
         }
-    val animatedHaloScale by animateFloatAsState(
-        targetValue = targetScale,
-        animationSpec = haloAnimSpec,
-    )
-    val animatedHaloAlpha by animateFloatAsState(
-        targetValue = targetAlpha,
-        animationSpec = haloAnimSpec,
-    )
+    val animatedHaloScale =
+        animateFloatAsState(
+            targetValue = targetScale,
+            animationSpec = haloAnimSpec,
+        )
+    val animatedHaloAlpha =
+        animateFloatAsState(
+            targetValue = targetAlpha,
+            animationSpec = haloAnimSpec,
+        )
 
     val phaseStateDescription =
         when {
@@ -1320,18 +1321,21 @@ internal fun ThreadVoiceDictationButton(
             contentAlignment = Alignment.Center,
         ) {
             if (isListening) {
-                Box(
+                // Draw directly via Canvas (no graphicsLayer offscreen compositing layer) so the
+                // expanding 32–44 dp translucent halo never clips to the 28 dp disc bounds.
+                Canvas(
                     modifier =
                         Modifier
                             .size(VoiceDictationActiveCircleSize)
-                            .testTag(ThreadVoiceDictationHaloTestTag)
-                            .graphicsLayer {
-                                scaleX = animatedHaloScale
-                                scaleY = animatedHaloScale
-                                alpha = animatedHaloAlpha
-                            }
-                            .background(RaftUiPalette.selected, CircleShape),
-                )
+                            .testTag(ThreadVoiceDictationHaloTestTag),
+                ) {
+                    val radius = (VoiceDictationActiveCircleSize.toPx() / 2f) * animatedHaloScale.value
+                    drawCircle(
+                        color = RaftUiPalette.selected.copy(alpha = animatedHaloAlpha.value),
+                        radius = radius,
+                        center = center,
+                    )
+                }
                 Box(
                     modifier =
                         Modifier

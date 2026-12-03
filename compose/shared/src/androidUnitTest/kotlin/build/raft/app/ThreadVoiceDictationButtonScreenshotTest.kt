@@ -45,7 +45,7 @@ import org.robolectric.annotation.GraphicsMode
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [34], qualifiers = "w390dp-h480dp-xxhdpi")
+@Config(sdk = [34], qualifiers = "w390dp-h520dp-xxhdpi")
 class ThreadVoiceDictationButtonScreenshotTest {
     @get:org.junit.Rule
     val activities = RobolectricComposeActivityRule()
@@ -98,13 +98,13 @@ private fun VoiceDictationStatesSheet() {
             state = VoiceDictationV2State(phase = VoiceDictationV2Phase.Connecting),
         )
         VoiceDictationStateRow(
-            title = "Listening",
-            subtitle = "Active yellow circle + volume halo",
-            state = VoiceDictationV2State(phase = VoiceDictationV2Phase.Listening, audioLevel = 0.55f),
+            title = "Listening (max volume)",
+            subtitle = "Active yellow circle + unclipped 44 dp halo",
+            state = VoiceDictationV2State(phase = VoiceDictationV2Phase.Listening, audioLevel = 1.0f),
         )
         VoiceDictationStateRow(
             title = "Finishing",
-            subtitle = "Finishing… (same neutral ring, non-blocking)",
+            subtitle = "Finishing dictation… (same neutral ring, non-blocking)",
             state =
                 VoiceDictationV2State(
                     phase = VoiceDictationV2Phase.Idle,
@@ -118,7 +118,7 @@ private fun VoiceDictationStatesSheet() {
                     .fillMaxWidth()
                     .background(colors.layerCard, RoundedCornerShape(12.dp))
                     .border(RaftStroke.Hairline, colors.lineHairline, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -135,7 +135,7 @@ private fun VoiceDictationStatesSheet() {
                 )
             }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ThreadVoiceDictationButton(
@@ -158,7 +158,7 @@ private fun VoiceDictationStatesSheet() {
                     reducedMotionOverride = true,
                 )
                 ThreadVoiceDictationButton(
-                    state = VoiceDictationV2State(phase = VoiceDictationV2Phase.Listening, audioLevel = 0.55f),
+                    state = VoiceDictationV2State(phase = VoiceDictationV2Phase.Listening, audioLevel = 1.0f),
                     enabled = true,
                     onStart = {},
                     onStop = {},
@@ -183,7 +183,7 @@ private fun VoiceDictationStateRow(
                 .fillMaxWidth()
                 .background(colors.layerCard, RoundedCornerShape(12.dp))
                 .border(RaftStroke.Hairline, colors.lineHairline, RoundedCornerShape(12.dp))
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
