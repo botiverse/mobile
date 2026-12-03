@@ -4262,6 +4262,7 @@
     <string name="runtime_form_v2_upgrade_hint_owner_can_upgrade">O proprietário do computador pode atualizá-lo.</string>
     <string name="runtime_form_v2_upgrade_hint_update_on_computer">Atualize-o no computador.</string>
     <string name="runtime_form_v2_upgrade_hint_failed">A atualização não foi concluída.</string>
+    <string name="runtime_form_v2_upgrade_hint_failed_broken">A atualização não foi concluída e o %1$s não pode mais ser executado; reinstale o %1$s neste computador.</string>
     <string name="runtime_form_v2_upgrade_hint_failed_offline">A atualização não foi concluída: este computador está offline.</string>
     <string name="runtime_form_v2_upgrade_hint_failed_timeout">A atualização não foi concluída: este computador não respondeu a tempo.</string>
     <string name="runtime_form_v2_upgrade_hint_failed_rate_limited">A atualização não foi concluída: muitas tentativas, aguarde um momento.</string>
@@ -6912,6 +6913,7 @@
     <string name="settings_computers_runtime_upgrade_current">%1$s já é a versão mais recente.</string>
     <string name="settings_computers_runtime_upgrade_unchanged">O atualizador foi executado, mas a versão do %1$s não mudou. Atualize-o no computador.</string>
     <string name="settings_computers_runtime_upgrade_failed">O atualizador do %1$s falhou. Atualize-o no computador.</string>
+    <string name="settings_computers_runtime_upgrade_broken">O atualizador do %1$s falhou e o %1$s não pode mais ser executado. Reinstale o %1$s neste computador.</string>
     <string name="settings_computers_runtime_upgrade_unsupported_installation">Esta cópia do %1$s não pode ser atualizada daqui. Atualize-a no computador.</string>
     <string name="settings_computers_runtime_upgrade_requires_terminal">O atualizador do %1$s precisa de um terminal. Atualize-o no computador.</string>
     <string name="settings_computers_runtime_upgrade_in_progress">O %1$s já está sendo atualizado neste computador.</string>

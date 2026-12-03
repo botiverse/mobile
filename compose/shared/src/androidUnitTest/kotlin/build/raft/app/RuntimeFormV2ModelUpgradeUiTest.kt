@@ -479,4 +479,91 @@ class RuntimeFormV2ModelUpgradeUiTest {
         onNodeWithText("正在刷新列表…").assertIsDisplayed()
         onNodeWithTag("runtime-form-v2-model-retrying").assertIsDisplayed()
     }
+
+    @Test
+    fun brokenOutcomeStaysVisibleAfterRescanDropsOfferWithoutRetryAndCapabilityGateHidesUpgrade() = runRobolectricComposeUiTest {
+        val offeredView =
+            RuntimeAuthView(
+                canAct = true,
+                availability = RuntimeAuthAvailability.Ok,
+                upgradableRuntimes = listOf(RuntimeAuthRuntime.Claude),
+            )
+        val ops = FakeUpgradeOps(authView = offeredView)
+        ops.nextUpgrade = {
+            // Post-failure rescan removes Claude from upgradableRuntimes.
+            ops.authView = offeredView.copy(upgradableRuntimes = emptyList())
+            RuntimeAuthCall.Done(RuntimeUpgradeResult.Broken(exitCode = null))
+        }
+        val loaded =
+            modelForm(
+                runtimeId = "claude",
+                unavailableOptions =
+                    listOf(RuntimeFormV2UnavailableChoice("m1", "M1", reason = "Update Claude Code to use this model")),
+            )
+        var target by mutableStateOf(
+            RuntimeModelUpgradeTarget(
+                serverId = "srv-1",
+                machineId = "m-1",
+                runtimeId = "claude",
+                runtimeVersion = "2.1.200",
+                canManage = true,
+                ops = ops,
+            )
+        )
+
+        setContent {
+            RaftDesignSystemTheme {
+                Column(Modifier.fillMaxSize()) {
+                    RuntimeFormV2Fields(
+                        loaded = loaded,
+                        values = emptyMap(),
+                        onChange = { _, _ -> },
+                        errors = emptyMap(),
+                        serverErrorKeys = emptySet(),
+                        serverMessage = null,
+                        editing = false,
+                        advancedOpen = false,
+                        onAdvancedOpenChange = {},
+                        enabled = true,
+                        upgradeTarget = target,
+                    )
+                }
+            }
+        }
+
+        waitForIdle()
+        onNodeWithTag("runtime-upgrade-action").assertIsDisplayed()
+        onNodeWithText("Upgrade").performClick()
+        waitForIdle()
+        onNodeWithTag("runtime-upgrade-outcome").assertIsDisplayed()
+        onNodeWithText("Upgrade didn't finish and Claude Code can no longer run; reinstall Claude Code on this Computer.").assertIsDisplayed()
+        onNodeWithText("Retry").assertDoesNotExist()
+        onNodeWithTag("runtime-upgrade-action").assertDoesNotExist()
+
+        // Rolling-deploy downgraded `broken -> failed` where rescan drops upgradableRuntimes:
+        // outcome stays visible WITHOUT clickable Retry.
+        val downgradedOps = FakeUpgradeOps(authView = offeredView)
+        downgradedOps.nextUpgrade = {
+            downgradedOps.authView = offeredView.copy(upgradableRuntimes = emptyList())
+            RuntimeAuthCall.Done(RuntimeUpgradeResult.Failed(exitCode = null))
+        }
+        target = target.copy(machineId = "m-2", ops = downgradedOps)
+        waitForIdle()
+        onNodeWithTag("runtime-upgrade-action").assertIsDisplayed()
+        onNodeWithText("Upgrade").performClick()
+        waitForIdle()
+        onNodeWithTag("runtime-upgrade-outcome").assertIsDisplayed()
+        onNodeWithText("Upgrade didn't finish.").assertIsDisplayed()
+        onNodeWithText("Retry").assertDoesNotExist()
+
+        // Older Computer lacking broken-check capability (#18028): upgradableRuntimes is null -> fallback guidance, no Upgrade.
+        val gatedOps =
+            FakeUpgradeOps(
+                authView = RuntimeAuthView(canAct = true, availability = RuntimeAuthAvailability.Ok, upgradableRuntimes = null),
+            )
+        target = target.copy(machineId = "m-3", ops = gatedOps)
+        waitForIdle()
+        onNodeWithTag("runtime-upgrade-action").assertDoesNotExist()
+        onNodeWithText("1 model requires upgrading Claude Code. Update it on the Computer.").assertIsDisplayed()
+    }
 }

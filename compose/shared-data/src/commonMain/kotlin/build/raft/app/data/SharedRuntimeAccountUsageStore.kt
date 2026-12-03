@@ -14,6 +14,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -110,6 +114,8 @@ import kotlinx.coroutines.withContext
     private class CachedAuthView(val value: RuntimeAuthView?, val expiresAt: Long)
     private val authViews = mutableMapOf<RuntimeAuthViewKey, CachedAuthView>()
     private val authViewGenerations = mutableMapOf<String, Long>()
+    private val brokenUpgrades = mutableMapOf<RuntimeAuthViewKey, LinkedHashMap<RuntimeAuthRuntime, BrokenRuntimeUpgradeEntry>>()
+    private val brokenUpgradesState = MutableStateFlow<Map<RuntimeAuthViewKey, List<BrokenRuntimeUpgradeEntry>>>(emptyMap())
     private val limitResetAttempts = mutableMapOf<RuntimeAccountUsageKey, RuntimeLimitResetIdempotencyKey>()
     /** Claude: one attempt per kind (web `limitResetAttemptKey(subject + kind)`). */
     private val claudeLimitResetAttempts = mutableMapOf<Pair<RuntimeAccountUsageKey, RuntimeLimitResetKind>, RuntimeLimitResetIdempotencyKey>()
@@ -157,6 +163,9 @@ import kotlinx.coroutines.withContext
                 is DataResult.NoPermission -> if (result.blocker.code == "server_forbidden") null else return null
                 else -> return null
             }
+        if (view != null) {
+            reconcileBrokenUpgrades(viewKey, view)
+        }
         mutex.withLock {
             if ((authViewGenerations[machineId] ?: 0L) == generation) {
                 authViews[viewKey] = CachedAuthView(view, clock.nowEpochMillis() + RUNTIME_AUTH_VIEW_CACHE_MILLIS)
@@ -241,10 +250,101 @@ import kotlinx.coroutines.withContext
         runtime: RuntimeAuthRuntime,
     ): RuntimeAuthCall<RuntimeUpgradeResult> =
         try {
-            asOwner(owner) { client.upgradeRuntime(ServerId(serverId), machineId, runtime) }
+            asOwner(owner) { client.upgradeRuntime(ServerId(serverId), machineId, runtime) }.also { call ->
+                if (call is RuntimeAuthCall.Done) {
+                    val key = RuntimeAuthViewKey(owner, serverId, machineId)
+                    when (val outcome = call.value) {
+                        is RuntimeUpgradeResult.Broken -> recordBrokenUpgrade(key, runtime, outcome)
+                        is RuntimeUpgradeResult.Upgraded,
+                        is RuntimeUpgradeResult.Current,
+                        is RuntimeUpgradeResult.Unchanged -> clearBrokenUpgrade(key, runtime)
+                        else -> Unit
+                    }
+                }
+            }
         } finally {
             withContext(NonCancellable) { invalidateRuntimeAuthView(machineId) }
         }
+
+    /**
+     * Broken upgrade outcomes remembered for this Computer so the Computer page keeps showing
+     * reinstall guidance even after the post-failure rescan removes the broken runtime chip and
+     * unmounts its card/sheet (web `RuntimeAuthClient.brokenUpgradesOf`, botiverse/slock #18017).
+     */
+    fun brokenUpgradesOf(
+        owner: SharedComputersOwner,
+        serverId: String,
+        machineId: String,
+    ): List<BrokenRuntimeUpgradeEntry> {
+        val liveProbe = currentIdentitySync
+        if (liveProbe != null && !owner.matchesSyncOwner(liveProbe())) return emptyList()
+        return brokenUpgradesState.value[RuntimeAuthViewKey(owner, serverId, machineId)].orEmpty()
+    }
+
+    /** Reactive stream of [brokenUpgradesOf] for Compose observation (web `watchBrokenUpgrades`). */
+    fun observeBrokenUpgrades(
+        owner: SharedComputersOwner,
+        serverId: String,
+        machineId: String,
+    ): Flow<List<BrokenRuntimeUpgradeEntry>> {
+        val key = RuntimeAuthViewKey(owner, serverId, machineId)
+        return brokenUpgradesState.map { snapshots ->
+            val liveProbe = currentIdentitySync
+            if (liveProbe != null && !owner.matchesSyncOwner(liveProbe())) {
+                emptyList()
+            } else {
+                snapshots[key].orEmpty()
+            }
+        }.distinctUntilChanged()
+    }
+
+    private fun recordBrokenUpgrade(
+        key: RuntimeAuthViewKey,
+        runtime: RuntimeAuthRuntime,
+        result: RuntimeUpgradeResult.Broken,
+    ) {
+        val next =
+            synchronized(cacheLock) {
+                val map = brokenUpgrades.getOrPut(key) { LinkedHashMap() }
+                map[runtime] = BrokenRuntimeUpgradeEntry(runtime = runtime, result = result)
+                snapshotBrokenUpgradesLocked()
+            }
+        brokenUpgradesState.value = next
+    }
+
+    private fun clearBrokenUpgrade(key: RuntimeAuthViewKey, runtime: RuntimeAuthRuntime) {
+        val next =
+            synchronized(cacheLock) {
+                val map = brokenUpgrades[key] ?: return
+                if (map.remove(runtime) == null) return
+                if (map.isEmpty()) brokenUpgrades.remove(key)
+                snapshotBrokenUpgradesLocked()
+            }
+        brokenUpgradesState.value = next
+    }
+
+    private fun reconcileBrokenUpgrades(key: RuntimeAuthViewKey, view: RuntimeAuthView) {
+        val next =
+            synchronized(cacheLock) {
+                val map = brokenUpgrades[key] ?: return
+                if (map.isEmpty()) return
+                var changed = false
+                for (runtime in map.keys.toList()) {
+                    val status = view.statusOf(runtime)
+                    if (status != null && status !is RuntimeAuthStatus.Unavailable) {
+                        map.remove(runtime)
+                        changed = true
+                    }
+                }
+                if (!changed) return
+                if (map.isEmpty()) brokenUpgrades.remove(key)
+                snapshotBrokenUpgradesLocked()
+            }
+        brokenUpgradesState.value = next
+    }
+
+    private fun snapshotBrokenUpgradesLocked(): Map<RuntimeAuthViewKey, List<BrokenRuntimeUpgradeEntry>> =
+        brokenUpgrades.mapValues { (_, map) -> map.values.toList() }
 
     /** Reads what installing the runtime would run there; nothing runs and nothing is invalidated. */
     suspend fun runtimeInstallPlan(
@@ -263,7 +363,16 @@ import kotlinx.coroutines.withContext
         runtime: RuntimeAuthRuntime,
     ): RuntimeAuthCall<RuntimeInstallResult> =
         try {
-            asOwner(owner) { client.installRuntime(ServerId(serverId), machineId, runtime) }
+            asOwner(owner) { client.installRuntime(ServerId(serverId), machineId, runtime) }.also { call ->
+                if (call is RuntimeAuthCall.Done) {
+                    when (call.value) {
+                        is RuntimeInstallResult.Installed,
+                        is RuntimeInstallResult.AlreadyInstalled ->
+                            clearBrokenUpgrade(RuntimeAuthViewKey(owner, serverId, machineId), runtime)
+                        else -> Unit
+                    }
+                }
+            }
         } finally {
             withContext(NonCancellable) { invalidateRuntimeAuthView(machineId) }
         }
@@ -615,10 +724,14 @@ import kotlinx.coroutines.withContext
      * in-flight read from before sign-out / account switch cannot repopulate the cache.
      */
     fun clearSync() {
-        synchronized(cacheLock) {
-            cacheGeneration += 1L
-            cache.clear()
-        }
+        val nextBroken =
+            synchronized(cacheLock) {
+                cacheGeneration += 1L
+                cache.clear()
+                brokenUpgrades.clear()
+                emptyMap<RuntimeAuthViewKey, List<BrokenRuntimeUpgradeEntry>>()
+            }
+        brokenUpgradesState.value = nextBroken
     }
 
     /**
@@ -627,10 +740,17 @@ import kotlinx.coroutines.withContext
      */
     fun dropServerSync(serverId: String) {
         val clean = serverId.trim()
-        synchronized(cacheLock) {
-            cacheGeneration += 1L
-            cache.keys.removeAll { it.serverId == clean }
-        }
+        val nextBroken =
+            synchronized(cacheLock) {
+                cacheGeneration += 1L
+                cache.keys.removeAll { it.serverId == clean }
+                if (brokenUpgrades.keys.removeAll { it.serverId == clean }) {
+                    snapshotBrokenUpgradesLocked()
+                } else {
+                    null
+                }
+            }
+        if (nextBroken != null) brokenUpgradesState.value = nextBroken
     }
 
     /** Drops every cached value and refresh window, e.g. on sign-out. */

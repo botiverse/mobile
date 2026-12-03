@@ -37,6 +37,7 @@ import build.raft.app.data.RuntimeAuthStatus
 import build.raft.app.data.RuntimeAuthUnavailableReason
 import build.raft.app.data.RuntimeAuthView
 import build.raft.app.data.RuntimeUpdateCheck
+import build.raft.app.data.RuntimeUpgradeResult
 import build.raft.app.data.oauthMethods
 import build.raft.app.data.SettingsComputerAgentSnapshot
 import build.raft.designsystem.components.RaftBadge
@@ -105,12 +106,15 @@ internal data class ComputerRuntimeAuthCardState(
 }
 
 /**
- * Whether the card shows its Upgrade button (web `runtimeUpgradeButtonShown`): offered to this viewer,
- * and the Computer's check found a newer version, reported none, the CLI is too old, or one runs.
+ * Whether the card shows its Upgrade button (web `runtimeUpgradeButtonShown` + `offered`, slock
+ * #15429 / #18017): while running, or while still offered to this viewer and the Computer's check
+ * found a newer version, reported none, or the CLI is too old.
  */
 internal val ComputerRuntimeAuthCardState.upgradeButtonShown: Boolean
     get() {
         val offer = upgrade?.takeIf { view.canAct } ?: return false
+        if (offer.state == ComputerRuntimeUpgradeState.Running) return true
+        if (!offer.offered) return false
         return computerRuntimeUpgradeButtonShown(update, offer.state, tooOld)
     }
 
@@ -120,7 +124,8 @@ internal val ComputerRuntimeAuthCardState.upgradeButtonShown: Boolean
  */
 internal fun ComputerRuntimeAuthCardState?.updateCheckCopy(runtimeVersion: String?): ComputerRuntimeUpdateCheckCopy? {
     val card = this ?: return null
-    if (card.upgrade == null) return null
+    val offer = card.upgrade ?: return null
+    if (!offer.offered) return null
     return computerRuntimeUpdateCheckCopy(card.update, runtimeVersion)
 }
 
@@ -161,12 +166,14 @@ internal fun runtimeCredentialsNote(runtime: RuntimeAuthRuntime): StringResource
     }
 
 internal fun ComputerRuntimeAuthCardState.action(): ComputerRuntimeAuthAction? {
+    val isBrokenUpgrade = (upgrade?.state as? ComputerRuntimeUpgradeState.Done)?.result is RuntimeUpgradeResult.Broken
+    val upgradeOfferedForUnavailable = upgrade?.offered == true && !isBrokenUpgrade
     // Nothing to sign in from here (DeepSeek Harness, Bottega): a missing or too-old CLI as for any runtime,
     // else how its key is set (every viewer). Web `runtimeAuthAction`, slock #15549.
     if (runtime.statusOnly) {
         val current = status
         return if (current is RuntimeAuthStatus.Unavailable && view.availability == RuntimeAuthAvailability.Ok) {
-            ComputerRuntimeAuthAction.Unavailable(current.reason, upgradeOffered = upgrade != null)
+            ComputerRuntimeAuthAction.Unavailable(current.reason, upgradeOffered = upgradeOfferedForUnavailable)
         } else {
             runtimeCredentialsNote(runtime)?.let { ComputerRuntimeAuthAction.CredentialsNote(it) }
         }
@@ -182,7 +189,7 @@ internal fun ComputerRuntimeAuthCardState.action(): ComputerRuntimeAuthAction? {
     }
     if (view.availability != RuntimeAuthAvailability.Ok) return null
     val current = status
-    if (current is RuntimeAuthStatus.Unavailable) return ComputerRuntimeAuthAction.Unavailable(current.reason, upgradeOffered = upgrade != null)
+    if (current is RuntimeAuthStatus.Unavailable) return ComputerRuntimeAuthAction.Unavailable(current.reason, upgradeOffered = upgradeOfferedForUnavailable)
     if (runtime.perProvider) return ComputerRuntimeAuthAction.AddProvider(primary = current !is RuntimeAuthStatus.LoggedIn)
     if (runtime.hasProviderKey) return ComputerRuntimeAuthAction.ConnectProvider(primary = current !is RuntimeAuthStatus.LoggedIn)
     if (current is RuntimeAuthStatus.LoggedIn) {

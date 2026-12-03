@@ -162,9 +162,9 @@ interface RaftComputersApi {
         error("runtimeAuthProviders is not implemented")
     /**
      * `POST servers/:id/machines/:machineId/runtimes/:runtime/:operation` with `{respondAsync}`
-     * (and `failureReason: true`, `outputTail: true` on `install`, slock #17210 / #17305), for
-     * [operation] `upgrade`, `install-plan` or `install` (slock #15117 / #15214,
-     * RuntimeUpgradeInstall.kt).
+     * (plus `brokenOutcome: true` on `upgrade`, slock #18017; and `failureReason: true`,
+     * `outputTail: true` on `install`, slock #17210 / #17305), for [operation] `upgrade`,
+     * `install-plan` or `install` (slock #15117 / #15214, RuntimeUpgradeInstall.kt).
      */
     suspend fun runtimeOperation(serverId: ServerId, machineId: String, runtime: String, operation: String, body: String): HomeNetworkResponse =
         error("runtimeOperation is not implemented")
@@ -872,9 +872,19 @@ interface RaftComputersApi {
         }
     }
 
-    /** Runs the runtime's own updater on the Computer (a person pressed Upgrade; web `upgradeRuntime`). */
+    /**
+     * Runs the runtime's own updater on the Computer (a person pressed Upgrade; web `upgradeRuntime`).
+     * `brokenOutcome: true` tells the server this client reads `kind: "broken"` (botiverse/slock #18017).
+     */
     suspend fun upgradeRuntime(serverId: ServerId, machineId: String, runtime: RuntimeAuthRuntime): RuntimeAuthCall<RuntimeUpgradeResult> =
-        runtimeOperationCall(serverId, machineId, runtime, "upgrade", RUNTIME_UPGRADE_RELAY_BUDGET_MILLIS) { wire ->
+        runtimeOperationCall(
+            serverId = serverId,
+            machineId = machineId,
+            runtime = runtime,
+            operation = "upgrade",
+            budgetMillis = RUNTIME_UPGRADE_RELAY_BUDGET_MILLIS,
+            body = RuntimeMachineOperationBody(respondAsync = true, brokenOutcome = true),
+        ) { wire ->
             (wire as? JsonObject)?.get("result")?.toRuntimeUpgradeResult()
         }
 

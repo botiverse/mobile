@@ -41,8 +41,8 @@ import kotlinx.serialization.json.JsonPrimitive
  * Absent from an older server or Computer, and no entry for a runtime not checked yet: Upgrade as before.
  */
 
-/** slock `RUNTIME_UPGRADE_RELAY_BUDGET_MS`. */
-@RaftCoreInternalApi const val RUNTIME_UPGRADE_RELAY_BUDGET_MILLIS = 12 * 60_000L
+/** slock `RUNTIME_UPGRADE_RELAY_BUDGET_MS` (bumped to 13 min in #18017 for the post-failure installation probe). */
+@RaftCoreInternalApi const val RUNTIME_UPGRADE_RELAY_BUDGET_MILLIS = 13 * 60_000L
 
 /** slock `RUNTIME_INSTALL_TIMEOUT_MS`: the bound OAR uses for the installer run. */
 @RaftCoreInternalApi const val RUNTIME_INSTALL_TIMEOUT_MILLIS = 10 * 60_000L
@@ -60,14 +60,17 @@ import kotlinx.serialization.json.JsonPrimitive
 @RaftCoreInternalApi const val RUNTIME_INSTALL_OUTPUT_TAIL_MAX_CHARS = 2_048
 
 /**
- * The body of an upgrade, an install plan or an install: the runtime is the path's. [failureReason]
- * and [outputTail] are sent (`true`) only on `install` to opt into OAR 0.138's typed failure reason
+ * The body of an upgrade, an install plan or an install: the runtime is the path's. [brokenOutcome]
+ * is sent (`true`) only on `upgrade` to opt into `kind: "broken"` when a failed/timed-out updater
+ * leaves the runtime binary unrunnable (botiverse/slock #18017). [failureReason] and [outputTail]
+ * are sent (`true`) only on `install` to opt into OAR 0.138's typed failure reason
  * (botiverse/slock #17210) and a failed installer's redacted last lines (botiverse/slock #17305);
- * omitted (`null`) on `upgrade` and `install-plan`.
+ * all opt-in flags are omitted (`null`) on `install-plan`.
  */
 @Serializable
 @RaftCoreInternalApi data class RuntimeMachineOperationBody(
     val respondAsync: Boolean,
+    val brokenOutcome: Boolean? = null,
     val failureReason: Boolean? = null,
     val outputTail: Boolean? = null,
 )
@@ -102,7 +105,14 @@ import kotlinx.serialization.json.JsonPrimitive
     /** The updater ran and exited 0, yet the runtime reports the same version. */
     data class Unchanged(val version: String? = null) : RuntimeUpgradeResult
 
+    /** The updater failed (non-zero exit, timeout) and the version did not move, yet the runtime still runs. */
     data class Failed(val exitCode: Int? = null) : RuntimeUpgradeResult
+
+    /**
+     * The updater failed (non-zero exit, timeout, or threw) and the post-failure check found the
+     * runtime can no longer run: reinstall it (botiverse/slock #18017).
+     */
+    data class Broken(val exitCode: Int? = null) : RuntimeUpgradeResult
 
     data class Unsupported(val reason: RuntimeUpgradeUnsupportedReason) : RuntimeUpgradeResult
 
@@ -110,6 +120,16 @@ import kotlinx.serialization.json.JsonPrimitive
 
     data class Error(val code: RuntimeOperationErrorCode) : RuntimeUpgradeResult
 }
+
+/**
+ * Remembered broken upgrade outcome for one runtime on a Computer (web `BrokenRuntimeUpgradeEntry`,
+ * botiverse/slock #18017), kept in [SharedRuntimeAccountUsageStore] so the Computer page still
+ * renders reinstall guidance after rescan removes the broken runtime chip.
+ */
+@RaftCoreInternalApi data class BrokenRuntimeUpgradeEntry(
+    val runtime: RuntimeAuthRuntime,
+    val result: RuntimeUpgradeResult.Broken,
+)
 
 /**
  * slock `RUNTIME_UPDATE_CHECK_MAX_AGE_MS`: an update check older than this (by its `checkedAt`) counts
@@ -278,6 +298,7 @@ private fun JsonElement.toRuntimeOperationOutcomeDto(): RuntimeOperationOutcomeD
         "current" -> RuntimeUpgradeResult.Current(runtimeOperationVersion(dto.version))
         "unchanged" -> RuntimeUpgradeResult.Unchanged(runtimeOperationVersion(dto.version))
         "failed" -> RuntimeUpgradeResult.Failed(dto.exitCode)
+        "broken" -> RuntimeUpgradeResult.Broken(dto.exitCode)
         "unsupported" -> RuntimeUpgradeUnsupportedReason.fromWire(dto.reason.stringContentOrNull())?.let(RuntimeUpgradeResult::Unsupported)
         "not_installed" -> RuntimeUpgradeResult.NotInstalled
         "error" -> RuntimeOperationErrorCode.fromWire(dto.code)?.let(RuntimeUpgradeResult::Error)

@@ -4262,6 +4262,7 @@
     <string name="runtime_form_v2_upgrade_hint_owner_can_upgrade">컴퓨터 소유자가 업그레이드할 수 있어요.</string>
     <string name="runtime_form_v2_upgrade_hint_update_on_computer">컴퓨터에서 업데이트하세요.</string>
     <string name="runtime_form_v2_upgrade_hint_failed">업그레이드를 완료하지 못했어요.</string>
+    <string name="runtime_form_v2_upgrade_hint_failed_broken">업그레이드를 완료하지 못했고 %1$s을(를) 더 이상 실행할 수 없어요. 이 컴퓨터에 %1$s을(를) 다시 설치하세요.</string>
     <string name="runtime_form_v2_upgrade_hint_failed_offline">업그레이드를 완료하지 못했어요: 이 컴퓨터가 오프라인이에요.</string>
     <string name="runtime_form_v2_upgrade_hint_failed_timeout">업그레이드를 완료하지 못했어요: 이 컴퓨터가 시간 내에 응답하지 않았어요.</string>
     <string name="runtime_form_v2_upgrade_hint_failed_rate_limited">업그레이드를 완료하지 못했어요: 요청이 너무 많아요. 잠시 후 다시 시도하세요.</string>
@@ -6912,6 +6913,7 @@
     <string name="settings_computers_runtime_upgrade_current">%1$s은(는) 이미 최신 버전이에요.</string>
     <string name="settings_computers_runtime_upgrade_unchanged">업데이트 프로그램이 실행됐지만 %1$s 버전이 바뀌지 않았어요. 컴퓨터에서 업데이트하세요.</string>
     <string name="settings_computers_runtime_upgrade_failed">%1$s 업데이트 프로그램이 실패했어요. 컴퓨터에서 업데이트하세요.</string>
+    <string name="settings_computers_runtime_upgrade_broken">%1$s 업데이트 프로그램이 실패하여 %1$s을(를) 더 이상 실행할 수 없어요. 이 컴퓨터에 %1$s을(를) 다시 설치하세요.</string>
     <string name="settings_computers_runtime_upgrade_unsupported_installation">이 %1$s은(는) 여기서 업그레이드할 수 없어요. 컴퓨터에서 업데이트하세요.</string>
     <string name="settings_computers_runtime_upgrade_requires_terminal">%1$s 업데이트 프로그램은 터미널이 필요해요. 컴퓨터에서 업데이트하세요.</string>
     <string name="settings_computers_runtime_upgrade_in_progress">이 컴퓨터에서 이미 %1$s을(를) 업그레이드하고 있어요.</string>

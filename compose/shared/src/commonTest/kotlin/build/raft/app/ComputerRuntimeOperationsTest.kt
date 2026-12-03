@@ -1,11 +1,13 @@
 package build.raft.app
 
+import build.raft.app.data.BrokenRuntimeUpgradeEntry
 import build.raft.app.data.RuntimeAuthAvailability
 import build.raft.app.data.RuntimeAuthCall
 import build.raft.app.data.RuntimeAuthLoginRegion
 import build.raft.app.data.RuntimeAuthLogoutResult
 import build.raft.app.data.RuntimeAuthProviderConnectResult
 import build.raft.app.data.RuntimeAuthProvidersResult
+import build.raft.app.data.RuntimeAuthRequestError
 import build.raft.app.data.RuntimeAuthRuntime
 import build.raft.app.data.RuntimeAuthStatus
 import build.raft.app.data.RuntimeAuthUnavailableReason
@@ -89,6 +91,11 @@ class ComputerRuntimeOperationsTest {
         assertEquals(Res.string.settings_computers_runtime_upgrade_current, copy(RuntimeUpgradeResult.Current())?.message)
         assertEquals(Res.string.settings_computers_runtime_upgrade_unchanged, copy(RuntimeUpgradeResult.Unchanged("2.0.5"))?.message)
         assertEquals(Res.string.settings_computers_runtime_upgrade_failed, copy(RuntimeUpgradeResult.Failed(1))?.message)
+        assertEquals(
+            ComputerRuntimeOperationCopy(Res.string.settings_computers_runtime_upgrade_broken, success = false),
+            copy(RuntimeUpgradeResult.Broken(null)),
+        )
+        assertFalse(computerRuntimeUpgradeAgainAfter(ComputerRuntimeUpgradeState.Done(RuntimeUpgradeResult.Broken(null))), "broken requires reinstall, not retry")
         assertEquals(
             Res.string.settings_computers_runtime_upgrade_requires_terminal,
             copy(RuntimeUpgradeResult.Unsupported(RuntimeUpgradeUnsupportedReason.RequiresTerminal))?.message,
@@ -330,7 +337,7 @@ class ComputerRuntimeOperationsTest {
             "claude",
             RuntimeAuthRuntime.Claude,
             UPGRADE_VIEW.copy(status = mapOf(RuntimeAuthRuntime.Claude to status)),
-            upgrade = ComputerRuntimeUpgradeOffer(state) {},
+            upgrade = ComputerRuntimeUpgradeOffer(state, {}),
             update = update,
         )
         data class Case(val name: String, val update: RuntimeUpdateCheck?, val version: String?, val line: ComputerRuntimeUpdateCheckCopy?, val upgrade: Boolean)
@@ -424,9 +431,113 @@ class ComputerRuntimeOperationsTest {
         // Qoder has no sign-out: no action row either way; Upgrade and its outcome are the version line's (slock #15482).
         val qoder = UPGRADE_VIEW.copy(status = mapOf(RuntimeAuthRuntime.Qoder to RuntimeAuthStatus.LoggedIn()), upgradableRuntimes = listOf(RuntimeAuthRuntime.Qoder))
         fun qoderCard(state: ComputerRuntimeUpgradeState) =
-            ComputerRuntimeAuthCardState("qoder", RuntimeAuthRuntime.Qoder, qoder, upgrade = ComputerRuntimeUpgradeOffer(state) {}, update = latest)
+            ComputerRuntimeAuthCardState("qoder", RuntimeAuthRuntime.Qoder, qoder, upgrade = ComputerRuntimeUpgradeOffer(state, {}), update = latest)
         assertFalse(qoderCard(ComputerRuntimeUpgradeState.Idle).hasActions)
         assertFalse(qoderCard(ComputerRuntimeUpgradeState.Done(RuntimeUpgradeResult.Current("1.5.11"))).hasActions)
+    }
+
+    /**
+     * botiverse/slock #18017 & #18028: broken upgrade stays visible after rescan drops the runtime
+     * from `upgradableRuntimes` (`offered = false`) without leaving Upgrade/Retry clickable; a
+     * retryable failure also drops its Upgrade action once `offered` flips false; chips-level
+     * `missingBrokenRuntimeUpgrades` tracks unmounted broken runtimes until they return; older
+     * Computers gated by `#18028` (`upgradableRuntimes = null` or 409 `computer_upgrade_required`)
+     * never offer Upgrade or retry.
+     */
+    @Test
+    fun brokenUpgradeAndCapabilityGatingKeepOutcomesVisibleWithoutRetry() = runTest {
+        var currentView =
+            UPGRADE_VIEW.copy(
+                status = mapOf(RuntimeAuthRuntime.Claude to RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.VersionUnsupported)),
+            )
+        val ops = FakeUpgradeOps(answerProvider = { currentView })
+        val controller = ComputerRuntimeAuthController("s1", "m1", "claude", RuntimeAuthRuntime.Claude, ops, backgroundScope)
+        controller.read()
+        runCurrent()
+        assertEquals(true, controller.upgradeOffer?.offered)
+        assertEquals(
+            ComputerRuntimeAuthAction.Unavailable(RuntimeAuthUnavailableReason.VersionUnsupported, upgradeOffered = true),
+            controller.cardState?.action(),
+        )
+
+        // Upgrade returns broken and post-failure rescan removes Claude from upgradableRuntimes.
+        controller.startUpgrade()
+        currentView =
+            UPGRADE_VIEW.copy(
+                upgradableRuntimes = emptyList(),
+                status = mapOf(RuntimeAuthRuntime.Claude to RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.NotInstalled)),
+            )
+        ops.upgrade.complete(RuntimeAuthCall.Done(RuntimeUpgradeResult.Broken(exitCode = null)))
+        runCurrent()
+
+        val brokenOffer = assertNotNull(controller.upgradeOffer, "broken outcome must stay visible after offered flips false")
+        assertFalse(brokenOffer.offered)
+        assertEquals(ComputerRuntimeUpgradeState.Done(RuntimeUpgradeResult.Broken(null)), brokenOffer.state)
+        val cardAfterBroken = assertNotNull(controller.cardState)
+        assertFalse(cardAfterBroken.upgradeButtonShown)
+        assertNull(cardAfterBroken.updateCheckCopy("2.0.5"))
+        assertEquals(
+            ComputerRuntimeAuthAction.Unavailable(RuntimeAuthUnavailableReason.NotInstalled, upgradeOffered = false),
+            cardAfterBroken.action(),
+        )
+
+        // Even during the stale async window (still VersionUnsupported + offered=true), broken suppresses too-old-only copy.
+        val staleWindowCard =
+            ComputerRuntimeAuthCardState(
+                raftRuntimeId = "claude",
+                runtime = RuntimeAuthRuntime.Claude,
+                view = UPGRADE_VIEW.copy(status = mapOf(RuntimeAuthRuntime.Claude to RuntimeAuthStatus.Unavailable(RuntimeAuthUnavailableReason.VersionUnsupported))),
+                upgrade = ComputerRuntimeUpgradeOffer(ComputerRuntimeUpgradeState.Done(RuntimeUpgradeResult.Broken(1)), {}, offered = true),
+            )
+        assertEquals(
+            ComputerRuntimeAuthAction.Unavailable(RuntimeAuthUnavailableReason.VersionUnsupported, upgradeOffered = false),
+            staleWindowCard.action(),
+        )
+
+        // Retryable failure (error/internal) stays visible when offered=false, with no Upgrade button; Running stays busy.
+        val unofferedRetryableCard =
+            ComputerRuntimeAuthCardState(
+                raftRuntimeId = "claude",
+                runtime = RuntimeAuthRuntime.Claude,
+                view = UPGRADE_VIEW.copy(upgradableRuntimes = emptyList()),
+                upgrade = ComputerRuntimeUpgradeOffer(ComputerRuntimeUpgradeState.Done(RuntimeUpgradeResult.Error(RuntimeOperationErrorCode.Internal)), {}, offered = false),
+            )
+        assertFalse(unofferedRetryableCard.upgradeButtonShown)
+        assertNotNull(computerRuntimeUpgradeCopy(assertNotNull(unofferedRetryableCard.upgrade).state))
+        val unofferedRunningCard =
+            unofferedRetryableCard.copy(upgrade = ComputerRuntimeUpgradeOffer(ComputerRuntimeUpgradeState.Running, {}, offered = false))
+        assertTrue(unofferedRunningCard.upgradeButtonShown)
+
+        // Chips-level missing broken upgrades filter out detected runtimes (including kimi-sdk <-> Kimi) and clear on reinstall.
+        val brokenEntries =
+            listOf(
+                BrokenRuntimeUpgradeEntry(RuntimeAuthRuntime.Claude, RuntimeUpgradeResult.Broken(null)),
+                BrokenRuntimeUpgradeEntry(RuntimeAuthRuntime.Kimi, RuntimeUpgradeResult.Broken(1)),
+            )
+        assertEquals(
+            listOf(brokenEntries[0]),
+            missingBrokenRuntimeUpgrades(brokenEntries, detectedRuntimeIds = listOf("codex", "kimi-sdk")),
+        )
+        assertEquals(
+            emptyList(),
+            missingBrokenRuntimeUpgrades(brokenEntries, detectedRuntimeIds = listOf("claude", "kimi-sdk")),
+        )
+
+        // #18028 capability gating: older Computer without broken-check capability gets no upgradableRuntimes and 409 computer_upgrade_required.
+        val oldComputerView = UPGRADE_VIEW.copy(upgradableRuntimes = null)
+        val oldComputerOps = FakeUpgradeOps(answerProvider = { oldComputerView })
+        val oldController = ComputerRuntimeAuthController("s1", "m2", "claude", RuntimeAuthRuntime.Claude, oldComputerOps, backgroundScope)
+        oldController.read()
+        runCurrent()
+        assertNull(oldController.upgradeOffer)
+        oldController.startUpgrade()
+        oldComputerOps.upgrade.complete(RuntimeAuthCall.Refused(RuntimeAuthRequestError(status = 409, code = "computer_upgrade_required")))
+        runCurrent()
+        assertEquals(
+            ComputerRuntimeUpgradeState.Refused(ComputerRuntimeOperationRefusal.ComputerUpgradeRequired),
+            oldController.upgrade,
+        )
+        assertFalse(computerRuntimeUpgradeAgainAfter(oldController.upgrade))
     }
 
     private class FakeInstallOps(
@@ -452,13 +563,16 @@ class ComputerRuntimeOperationsTest {
         }
     }
 
-    private class FakeUpgradeOps(private val answer: RuntimeAuthView = UPGRADE_VIEW) : ComputerRuntimeAuthOps {
+    private class FakeUpgradeOps(
+        private val answer: RuntimeAuthView = UPGRADE_VIEW,
+        private val answerProvider: () -> RuntimeAuthView = { answer },
+    ) : ComputerRuntimeAuthOps {
         val calls = mutableListOf<String>()
         val upgrade = CompletableDeferred<RuntimeAuthCall<RuntimeUpgradeResult>>()
 
         override suspend fun view(force: Boolean): RuntimeAuthView {
             calls += if (force) "view force" else "view"
-            return answer
+            return answerProvider()
         }
 
         override suspend fun upgrade(runtime: RuntimeAuthRuntime): RuntimeAuthCall<RuntimeUpgradeResult> {
