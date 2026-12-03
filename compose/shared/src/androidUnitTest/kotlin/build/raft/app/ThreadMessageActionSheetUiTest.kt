@@ -411,7 +411,8 @@ class ThreadMessageActionSheetUiTest {
             advance(300)
             onNodeWithTag(ThreadMessageActionSheetTag).assertIsDisplayed()
             rowNode("Copy Markdown").performClick()
-            advance(16)
+            // Past the 75ms tap confirmation.
+            advance(100)
             assertEquals(1, copyClicks, "returning from Select text must leave actions unlocked")
         }
 
