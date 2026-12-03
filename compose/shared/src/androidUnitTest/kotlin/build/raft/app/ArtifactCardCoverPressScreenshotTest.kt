@@ -1,0 +1,306 @@
+package build.raft.app
+
+import android.graphics.Bitmap
+import android.os.Looper
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.View
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.unit.dp
+import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.AppLocale
+import build.raft.app.data.ArtifactExcerpt
+import build.raft.app.data.ArtifactFacts
+import build.raft.app.data.ArtifactHome
+import build.raft.app.data.ArtifactKind
+import build.raft.app.data.ArtifactLinkTarget
+import build.raft.app.data.ArtifactScreenshot
+import build.raft.app.data.ArtifactScreenshotReader
+import build.raft.app.data.ArtifactSummary
+import build.raft.app.data.ArtifactsHomeActor
+import build.raft.app.data.ArtifactsHomeNews
+import build.raft.app.data.ArtifactsHomeRow
+import build.raft.app.data.stringDescLocaleType
+import build.raft.app.model.RaftTimeContext
+import build.raft.app.model.raftEpochDayForDate
+import build.raft.app.resources.StringDesc
+import build.raft.app.thread.LocalArtifactScreenshotReader
+import build.raft.app.thread.ThreadArtifactMessageRef
+import build.raft.app.thread.ThreadArtifactMessageRefsContent
+import build.raft.app.thread.ThreadArtifactMessageRefsView
+import build.raft.designsystem.text.RaftText
+import build.raft.designsystem.theme.RaftTheme
+import coil3.annotation.ExperimentalCoilApi
+import coil3.compose.LocalAsyncImagePreviewHandler
+import java.io.File
+import java.time.Duration
+import java.time.Instant
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertNotEquals
+import kotlinx.coroutines.awaitCancellation
+import org.junit.Rule
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * An Artifact card's opaque cover presses with the card (#proj-mobile:#529): a finger held on the
+ * card's text (the title row of a message card, the meta row of a home tile) darkens the cover as
+ * much as the rest of the card, through the design system's `raftCoverStateOverlay`. Each capture
+ * is the card at rest (left / top) and pressed (right / bottom), light and dark:
+ *  - `artifacts.cover-press.message-card`: a message-stream card with its screenshot cover;
+ *  - `artifacts.cover-press.tile-screenshot`: a home grid tile with a screenshot cover (its Public
+ *    corner badge sits over the cover, untinted);
+ *  - `artifacts.cover-press.tile-excerpt`: a home grid tile with a Markdown excerpt cover.
+ *
+ * The press is a real finger down (no up), drawn before a long press could open the card's menu.
+ */
+@OptIn(ExperimentalCoilApi::class)
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w390dp-h700dp-xxhdpi")
+class ArtifactCardCoverPressScreenshotTest {
+    @get:Rule
+    val activities = RobolectricComposeActivityRule()
+
+    private var previousLocale = StringDesc.localeType
+
+    @BeforeTest
+    fun setUp() {
+        previousLocale = StringDesc.localeType
+        StringDesc.localeType = AppLocale.English.stringDescLocaleType
+    }
+
+    @AfterTest
+    fun tearDown() {
+        StringDesc.localeType = previousLocale
+    }
+
+    @Test
+    fun messageCardLight() = messageCard("artifacts.cover-press.message-card", RaftAppAppearance.Light)
+
+    @Test
+    fun messageCardDark() = messageCard("artifacts.cover-press.message-card.dark", RaftAppAppearance.Dark)
+
+    @Test
+    fun tileScreenshotLight() = tile("artifacts.cover-press.tile-screenshot", RaftAppAppearance.Light, excerpt = false)
+
+    @Test
+    fun tileScreenshotDark() = tile("artifacts.cover-press.tile-screenshot.dark", RaftAppAppearance.Dark, excerpt = false)
+
+    @Test
+    fun tileExcerptLight() = tile("artifacts.cover-press.tile-excerpt", RaftAppAppearance.Light, excerpt = true)
+
+    @Test
+    fun tileExcerptDark() = tile("artifacts.cover-press.tile-excerpt.dark", RaftAppAppearance.Dark, excerpt = true)
+
+    private fun messageCard(name: String, appearance: RaftAppAppearance) {
+        val boxes = PressBoxes()
+        val summary =
+            ArtifactSummary(
+                id = "pt_0b6e0f7e-1c1a-4c4e-9a65-0f5e2b1d7a11",
+                title = "Pricing page draft",
+                description = "Plans and prices for teams, with the FAQ.",
+                kind = ArtifactKind.Html,
+                version = 4,
+                pinned = false,
+                latestVersion = 4,
+                home = ArtifactHome.Conversation("proj-workspace", dm = false),
+                authorName = "Lagoon",
+                updatedAt = Instant.ofEpochMilli(Now - 2 * 60 * 60 * 1000L).toString(),
+                commentCount = 3,
+                facts = ArtifactFacts(sizeBytes = 24_000),
+                screenshot = ArtifactScreenshot(desktop = ShotFile, phone = ShotFile),
+            )
+        val view = ThreadArtifactMessageRefsView.Cards(listOf(ThreadArtifactMessageRef.Card("a", ArtifactLinkTarget(summary.id), summary)))
+        // The finger on the title row, 16dp in from the top; the probe in the cover's middle.
+        pressAndCapture(name, appearance, boxes, press = { Offset(it.left + it.width * 0.6f, it.top + 16f * boxes.density) }) {
+            Column(Modifier.padding(16.dp)) {
+                Caption("Rest")
+                ThreadArtifactMessageRefsContent(view = view, onOpen = {}, modifier = Modifier.onGloballyPositioned { boxes.rest = it.boundsInRoot() })
+                Caption("Pressed (finger on the title)")
+                ThreadArtifactMessageRefsContent(view = view, onOpen = {}, modifier = Modifier.onGloballyPositioned { boxes.target = it.boundsInRoot() })
+            }
+        }
+    }
+
+    private fun tile(name: String, appearance: RaftAppAppearance, excerpt: Boolean) {
+        val boxes = PressBoxes()
+        val remy = ArtifactsHomeActor("agent", "a1", "remy", "Remy")
+        val row =
+            ArtifactsHomeRow(
+                summary =
+                    ArtifactSummary(
+                        id = if (excerpt) "tile-md" else "tile-shot",
+                        title = if (excerpt) "Weekly notes" else "Pricing page draft",
+                        description = null,
+                        kind = if (excerpt) ArtifactKind.Markdown else ArtifactKind.Html,
+                        version = 2,
+                        pinned = false,
+                        latestVersion = 2,
+                        home = if (excerpt) ArtifactHome.Conversation("proj-workspace", dm = false) else ArtifactHome.Public,
+                        updatedAt = "2026-11-18T08:00:00.000Z",
+                        commentCount = 0,
+                        following = true,
+                        excerpt =
+                            if (excerpt) {
+                                ArtifactExcerpt(
+                                    text = "Decisions this week: the cover presses with the card, the badges stay as they are.\n\nNext: the list view.",
+                                )
+                            } else {
+                                null
+                            },
+                        screenshot = if (excerpt) null else ArtifactScreenshot(desktop = ShotFile, phone = null),
+                    ),
+                author = remy,
+                openedAt = null,
+                news = ArtifactsHomeNews(),
+            )
+        // The finger on the meta row, 14dp up from the tile's foot; the probe in the cover.
+        pressAndCapture(name, appearance, boxes, press = { Offset(it.center.x, it.bottom - 14f * boxes.density) }) {
+            Row(
+                Modifier.fillMaxWidth().padding(16.dp).height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf("Rest" to { r: Rect -> boxes.rest = r }, "Pressed" to { r: Rect -> boxes.target = r }).forEach { (label, onBounds) ->
+                    Column(Modifier.weight(1f).fillMaxHeight()) {
+                        Caption(label)
+                        Box(Modifier.weight(1f, fill = true).onGloballyPositioned { onBounds(it.boundsInRoot()) }) {
+                            ArtifactsHomeTile(
+                                row = row,
+                                readerId = "u1",
+                                serverName = "Northwind Labs",
+                                byOpened = false,
+                                dimmed = false,
+                                settledEnabled = true,
+                                settling = false,
+                                onOpen = {},
+                                onCopyLink = null,
+                                onSetSettled = null,
+                                fillHeight = true,
+                                modifier = Modifier.fillMaxHeight(),
+                                cover = { r, d, c -> ArtifactsHomeTileCover(r, d, c) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Renders [content], holds a finger down at [press] (of the pressed copy's bounds) and draws
+     * that frame, then lifts it as a cancel (no click, no long press). Asserts the cover's middle
+     * differs between the rest and the pressed copy, and verifies or records the golden.
+     */
+    private fun pressAndCapture(
+        name: String,
+        appearance: RaftAppAppearance,
+        boxes: PressBoxes,
+        press: (Rect) -> Offset,
+        content: @Composable () -> Unit,
+    ) {
+        build.raft.app.image.raftInstallImageLoader()
+        var pressed: Bitmap? = null
+        val reader =
+            object : ArtifactScreenshotReader {
+                override fun kept(cardId: String, fileId: String): ByteArray = fileId.encodeToByteArray()
+
+                override suspend fun read(cardId: String, fileId: String): ByteArray? = awaitCancellation()
+            }
+        val timeContext = RaftTimeContext(localOffsetMinutes = 0, todayEpochDay = raftEpochDayForDate(2026, 11, 18), nowEpochMillis = Now)
+        RaftRobolectricScreenshot.render(
+            appearance,
+            activities,
+            interact = { view ->
+                val at = press(boxes.target)
+                touch(view, MotionEvent.ACTION_DOWN, at)
+                // A few frames: the press shows at once, well before the long-press timeout.
+                repeat(6) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16)) }
+                pressed = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(android.graphics.Canvas(it)) }
+                touch(view, MotionEvent.ACTION_CANCEL, at)
+            },
+            content = {
+                CompositionLocalProvider(
+                    LocalRaftTimeContextProvider provides RaftTimeContextProvider(timeContext),
+                    LocalInspectionMode provides true,
+                    LocalAsyncImagePreviewHandler provides TileScreenshotPreviewHandler,
+                    LocalArtifactScreenshotReader provides reader,
+                ) {
+                    RaftDesignSystemTheme {
+                        boxes.density = LocalDensity.current.density
+                        Column(Modifier.fillMaxSize().background(RaftTheme.colors.layerCanvas)) { content() }
+                    }
+                }
+            },
+        ) { _, _ -> }
+        val bitmap = requireNotNull(pressed)
+        RaftRobolectricScreenshot.verifyOrRecord(name, bitmap, File(ReportDir))
+        assertNotEquals(
+            coverProbe(bitmap, boxes.rest),
+            coverProbe(bitmap, boxes.target),
+            "$name: the cover shows no press when the card is pressed",
+        )
+    }
+
+    /** A pixel in the cover: a third of the way down a home tile, mid-height of a message card. */
+    private fun coverProbe(bitmap: Bitmap, box: Rect): Int {
+        val y = if (box.height > box.width) box.top + box.width * 0.3f else box.top + box.height * 0.5f
+        return bitmap.getPixel((box.left + box.width * 0.5f).toInt(), y.toInt())
+    }
+
+    private companion object {
+        const val ReportDir = "build/reports/home-screenshots"
+        const val ShotFile = "of_tile_shot"
+        const val Now = 1_794_996_000_000L
+    }
+}
+
+private class PressBoxes {
+    var rest: Rect = Rect.Zero
+    var target: Rect = Rect.Zero
+    var density: Float = 1f
+}
+
+@Composable
+private fun Caption(text: String) {
+    RaftText(
+        text,
+        style = RaftTheme.typography.caption,
+        color = RaftTheme.colors.foregroundHint,
+        modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
+    )
+}
+
+private fun touch(view: View, action: Int, point: Offset) {
+    val now = SystemClock.uptimeMillis()
+    val properties = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER })
+    val coords = arrayOf(MotionEvent.PointerCoords().apply { x = point.x; y = point.y })
+    val event = MotionEvent.obtain(now, now, action, 1, properties, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+    view.dispatchTouchEvent(event)
+    event.recycle()
+}

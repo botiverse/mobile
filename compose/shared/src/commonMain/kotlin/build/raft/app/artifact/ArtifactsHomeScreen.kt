@@ -64,6 +64,7 @@ import build.raft.app.settings.SettingsDetailShell
 import build.raft.app.shell.raftBottomSafeAreaPadding
 import build.raft.app.thread.icon
 import build.raft.designsystem.components.RaftBanner
+import build.raft.designsystem.components.raftCoverStateOverlay
 import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonVariant
@@ -1216,6 +1217,9 @@ internal fun ArtifactsHomeTileCoverFrame(
             contentAlignment = alignment,
         ) {
             content()
+            // A tile's press and hover over its opaque cover (ArtifactsHomeTile provides it);
+            // nothing elsewhere. Under the corner badges, which stay untinted.
+            Box(Modifier.matchParentSize().raftCoverStateOverlay())
             if (corner != null) {
                 Box(
                     Modifier

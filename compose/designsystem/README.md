@@ -428,6 +428,14 @@ Internal modifiers every component draws its states with; none takes layout room
   Press is the medium tier (`fill-cell-press` for a cell), at once and for at least 120ms;
   hover and press change at once, with no fade (raft-ui 0.102.13).
   Selected, disabled and display-only items don't hover; a selected cell doesn't press.
+- Covers over a card's overlay (`RaftStateOverlay.kt`): `raftStateOverlay` draws behind the
+  content, so an opaque cover or media slot in a pressable card (an Artifact screenshot, a
+  cover image, an excerpt on its own fill) would hide it. `Modifier.raftStateOverlayOnTop(overlay,
+  shape)` draws the same overlay over the content instead; a card hands its overlay down with
+  `ProvideRaftCoverStateOverlay` (`RaftMessageEmbed` does it for its content) and the cover
+  chains `Modifier.raftCoverStateOverlay()` after its fill. One source, one colour: a press
+  anywhere darkens the whole card, cover included, and text rows stay untinted. Badges laid over
+  a cover go in a sibling after it, so they stay untinted.
 - `Modifier.raftPointerHover(source)`: the only source of Raft's hover. It emits hover
   only for a mouse, trackpad or pen (`PointerType.Mouse` / `Stylus` / `Eraser`), never for
   touch, whatever the platform reports (CSS `@media (hover: hover)`); `raftIsHovered`

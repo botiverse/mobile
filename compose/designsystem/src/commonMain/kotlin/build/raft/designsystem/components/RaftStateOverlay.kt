@@ -6,12 +6,16 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.input.pointer.PointerEvent
@@ -177,6 +181,56 @@ fun Modifier.raftStateOverlay(overlay: State<Color>, shape: Shape): Modifier =
 /** [raftStateOverlay] in a rounded rect of [radius]. */
 fun Modifier.raftStateOverlay(overlay: State<Color>, radius: Dp): Modifier =
     raftStateOverlay(overlay, RoundedCornerShape(radius))
+
+/**
+ * Draws [overlay] (from [rememberRaftStateOverlay]) in [shape] OVER the content: what follows
+ * this modifier in the chain and the element's children. For an opaque cover or media slot
+ * inside a pressable card (a screenshot, a cover image, an excerpt on its own fill) that would
+ * otherwise hide the card's [raftStateOverlay], which draws behind. Pass the same overlay the
+ * card draws, so a press or hover anywhere on the card tints the cover exactly as much as the
+ * rest of the card; text rows keep the behind overlay (their ink is never tinted). Use the
+ * cover's own shape, or [RectangleShape] when the card already clips it. Reads the colour at
+ * draw time. A card's cover usually takes the overlay through [raftCoverStateOverlay] instead.
+ */
+fun Modifier.raftStateOverlayOnTop(overlay: State<Color>, shape: Shape = RectangleShape): Modifier =
+    drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        onDrawWithContent {
+            drawContent()
+            val color = overlay.value
+            if (color.alpha > 0f) drawOutline(outline, color)
+        }
+    }
+
+/**
+ * The state overlay of the pressable card around a cover (see [ProvideRaftCoverStateOverlay]):
+ * null outside one, so [raftCoverStateOverlay] draws nothing.
+ */
+val LocalRaftCoverStateOverlay = compositionLocalOf<State<Color>?> { null }
+
+/**
+ * Hands the card's [overlay] (from [rememberRaftStateOverlay] on the card's interaction source)
+ * to the covers in [content], which draw it with [raftCoverStateOverlay]. [RaftMessageEmbed]
+ * provides its own; a card built from `raftClickable` provides the overlay of the source it
+ * passes there.
+ */
+@Composable
+fun ProvideRaftCoverStateOverlay(overlay: State<Color>, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalRaftCoverStateOverlay provides overlay, content = content)
+}
+
+/**
+ * A cover or media slot inside a pressable card: draws the card's hover and press overlay
+ * ([LocalRaftCoverStateOverlay]) over this element's content with [raftStateOverlayOnTop], so an
+ * opaque cover darkens with the rest of the card when the card is pressed anywhere. Chain it
+ * after the cover's fill; whatever follows (the image, the children) is tinted. Badges that
+ * should stay untinted belong in a sibling drawn after the cover. Outside a card: nothing.
+ */
+fun Modifier.raftCoverStateOverlay(shape: Shape = RectangleShape): Modifier =
+    composed {
+        val overlay = LocalRaftCoverStateOverlay.current
+        if (overlay == null) Modifier else Modifier.raftStateOverlayOnTop(overlay, shape)
+    }
 
 /**
  * A hover from a pointer that hovers without pressing (see [raftPointerHover]). Its own
