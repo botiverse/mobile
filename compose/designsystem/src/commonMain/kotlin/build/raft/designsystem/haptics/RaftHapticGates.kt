@@ -57,6 +57,14 @@ class RaftStepTick(private val haptics: RaftHaptics) {
 class RaftThresholdHaptic(private val haptics: RaftHaptics, private val hysteresisPx: Float) {
     private var past = false
 
+    /**
+     * Whether the gesture is past its trigger now: set by the move that buzzed (or by [start]),
+     * cleared only once it has gone [hysteresisPx] back under it, so a look that shows "armed"
+     * from this agrees with the buzz.
+     */
+    val isPast: Boolean
+        get() = past
+
     /** A gesture begins at [distancePx] toward a trigger at [thresholdPx]: no buzz. */
     fun start(distancePx: Float, thresholdPx: Float) {
         past = thresholdPx > 0f && distancePx >= thresholdPx
