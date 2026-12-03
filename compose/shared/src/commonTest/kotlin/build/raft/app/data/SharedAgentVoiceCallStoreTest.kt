@@ -242,6 +242,35 @@ class SharedAgentVoiceCallStoreTest {
     }
 
     @Test
+    fun unsupportedRuntimeRefusalFailsCleanlyWithoutEngineConnectOrRetry() = runTest {
+        val now = 1_000_000L
+        val api = FakeCallApi(initialExpiresAtMs = now + 300_000L)
+        api.nextStartOutcome = AgentVoiceCallStartOutcome.Refused(AgentVoiceCallProblem.UnsupportedRuntime)
+        val engine = FakeVoiceEngine()
+        val store = createStore(api, engine, nowProvider = { now })
+
+        store.startCall(callee, serverId = "srv-1")
+        runCurrent()
+
+        val failed = assertNotNull(store.call.value)
+        assertEquals(AgentVoiceCallPhase.Failed, failed.phase)
+        assertEquals(AgentVoiceCallProblem.UnsupportedRuntime, failed.problem)
+        assertFalse(failed.problem!!.recoverable)
+        assertNull(engine.connectedCallId)
+        assertEquals(1, api.startCalls)
+        assertEquals(0, api.hangUpCalls)
+
+        // Non-recoverable refusal ignores programmatic retry().
+        store.retry()
+        runCurrent()
+        assertEquals(1, api.startCalls)
+        assertEquals(AgentVoiceCallProblem.UnsupportedRuntime, store.call.value?.problem)
+
+        store.dismissEnded()
+        assertNull(store.call.value)
+    }
+
+    @Test
     fun midCallFailedDisconnectTransitionsToEndedLost() = runTest {
         var now = 1_000_000L
         val api = FakeCallApi(initialExpiresAtMs = now + 300_000L)

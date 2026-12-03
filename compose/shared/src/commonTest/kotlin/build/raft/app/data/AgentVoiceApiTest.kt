@@ -1,5 +1,9 @@
 package build.raft.app.data
 
+import build.raft.app.agents.resolveAgentRuntimeForVoiceCall
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
 import build.raft.app.model.ServerId
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -119,8 +123,84 @@ class AgentVoiceApiTest {
         assertEquals(AgentVoiceCallProblem.Unavailable, startProblemOf(409, """{"code":"voice_call_unavailable"}"""))
         assertEquals(AgentVoiceCallProblem.AgentOffline, startProblemOf(409, """{"code":"agent_offline"}"""))
         assertEquals(AgentVoiceCallProblem.UnsupportedRuntime, startProblemOf(409, """{"code":"unsupported_runtime"}"""))
+        assertEquals(AgentVoiceCallProblem.UnsupportedRuntime, startProblemOf(409, """{"errorCode":"unsupported_runtime"}"""))
+        assertFalse(AgentVoiceCallProblem.UnsupportedRuntime.recoverable)
         assertEquals(AgentVoiceCallProblem.Failed, startProblemOf(409, """{"code":"something_else"}"""))
         assertEquals(AgentVoiceCallProblem.Failed, startProblemOf(500, """{"error":"boom"}"""))
+    }
+
+    @Test
+    fun agentRuntimeTakesVoiceCallsAllowsClaudeOnly() {
+        assertTrue(agentRuntimeTakesVoiceCalls("claude"))
+        assertFalse(agentRuntimeTakesVoiceCalls("antigravity"))
+        assertFalse(agentRuntimeTakesVoiceCalls("codex"))
+        assertFalse(agentRuntimeTakesVoiceCalls("grok"))
+        assertFalse(agentRuntimeTakesVoiceCalls("external"))
+        assertFalse(agentRuntimeTakesVoiceCalls("kimi"))
+        assertFalse(agentRuntimeTakesVoiceCalls("Claude"))
+        assertFalse(agentRuntimeTakesVoiceCalls(" claude "))
+        assertFalse(agentRuntimeTakesVoiceCalls(""))
+        assertFalse(agentRuntimeTakesVoiceCalls(null))
+    }
+
+    @Test
+    fun resolveAgentRuntimeForVoiceCallPrefersAuthoritativeDetailAndIgnoresHumanRole() {
+        val claudeMember =
+            MemberProfile(
+                id = MemberId("agent-1"),
+                displayName = "Nova",
+                handle = "nova",
+                kind = MemberKind.Agent,
+                roleDescription = "claude",
+            )
+        val antigravityMember = claudeMember.copy(roleDescription = "antigravity")
+        val humanWithClaudeRole =
+            MemberProfile(
+                id = MemberId("human-1"),
+                displayName = "Alice",
+                handle = "alice",
+                kind = MemberKind.Human,
+                roleDescription = "claude",
+            )
+
+        assertEquals("claude", resolveAgentRuntimeForVoiceCall(detail = null, member = claudeMember))
+        assertEquals("antigravity", resolveAgentRuntimeForVoiceCall(detail = null, member = antigravityMember))
+        assertNull(resolveAgentRuntimeForVoiceCall(detail = null, member = humanWithClaudeRole))
+
+        // Authoritative detail overrides stale roster runtime, including when server reports null runtime.
+        val authoritativeSwitched =
+            AgentDetailSnapshot(
+                agentId = MemberId("agent-1"),
+                summary = AgentDetailSummary(id = "agent-1", name = "nova", runtime = "codex"),
+                directMessages = emptyList(),
+                reminders = emptyList(),
+                activity = emptyList(),
+                fromSeed = false,
+            )
+        assertEquals("codex", resolveAgentRuntimeForVoiceCall(detail = authoritativeSwitched, member = claudeMember))
+
+        val authoritativeNullRuntime =
+            AgentDetailSnapshot(
+                agentId = MemberId("agent-1"),
+                summary = AgentDetailSummary(id = "agent-1", name = "nova", runtime = null),
+                directMessages = emptyList(),
+                reminders = emptyList(),
+                activity = emptyList(),
+                fromSeed = false,
+            )
+        assertNull(resolveAgentRuntimeForVoiceCall(detail = authoritativeNullRuntime, member = claudeMember))
+
+        // Seed snapshot with null summary runtime still falls back to roster roleDescription.
+        val seedWithNullRuntime =
+            AgentDetailSnapshot(
+                agentId = MemberId("agent-1"),
+                summary = AgentDetailSummary(id = "agent-1", name = "nova", runtime = null),
+                directMessages = emptyList(),
+                reminders = emptyList(),
+                activity = emptyList(),
+                fromSeed = true,
+            )
+        assertEquals("claude", resolveAgentRuntimeForVoiceCall(detail = seedWithNullRuntime, member = claudeMember))
     }
 
     @Test
@@ -202,6 +282,7 @@ class AgentVoiceApiTest {
             agentStatus: String? = "active",
             machineId: String? = "machine-1",
             computerOffline: Boolean = false,
+            agentRuntime: String? = "claude",
             engineSupported: Boolean = true,
         ): Boolean =
             agentVoiceCallEntryEligibility(
@@ -214,6 +295,7 @@ class AgentVoiceApiTest {
                 agentStatus = agentStatus,
                 machineId = machineId,
                 computerOffline = computerOffline,
+                agentRuntime = agentRuntime,
                 engineSupported = engineSupported,
             )
 
@@ -237,6 +319,13 @@ class AgentVoiceApiTest {
         assertFalse(check(machineId = null), "no computer")
         assertFalse(check(machineId = "  "), "blank computer id")
         assertFalse(check(computerOffline = true), "computer offline")
+        assertFalse(check(agentRuntime = "antigravity"), "non-claude antigravity runtime blocked")
+        assertFalse(check(agentRuntime = "codex"), "non-claude codex runtime blocked")
+        assertFalse(check(agentRuntime = "grok"), "non-claude grok runtime blocked")
+        assertFalse(check(agentRuntime = "external"), "external runtime blocked")
+        assertFalse(check(agentRuntime = "Claude"), "case-sensitive claude match")
+        assertFalse(check(agentRuntime = ""), "empty runtime blocked")
+        assertFalse(check(agentRuntime = null), "missing runtime blocked")
     }
 
     @Test

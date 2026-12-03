@@ -22,16 +22,37 @@ import androidx.compose.ui.unit.dp
 import build.raft.app.agents.AgentVoiceCallCard
 import build.raft.app.agents.AgentVoiceCallDraggableOverlay
 import build.raft.app.agents.AgentVoiceCallFloatingPositionHolder
+import build.raft.app.agents.rememberAgentVoiceCallAction
 import build.raft.app.components.RaftDesignSystemTheme
+import build.raft.app.data.AGENT_VOICE_FEATURE_FLAG_KEY
+import build.raft.app.data.AgentVoiceCallApi
 import build.raft.app.data.AgentVoiceCallEndReason
 import build.raft.app.data.AgentVoiceCallPhase
 import build.raft.app.data.AgentVoiceCallProblem
+import build.raft.app.data.AgentVoiceCallStartOutcome
+import build.raft.app.data.AgentVoiceCallStartResult
 import build.raft.app.data.AgentVoiceCallState
 import build.raft.app.data.AgentVoiceCallee
 import build.raft.app.data.AgentVoiceCaption
 import build.raft.app.data.AppLocale
+import build.raft.app.data.HomeNetworkResponse
+import build.raft.app.data.RaftAgentVoiceCallEngine
+import build.raft.app.data.RaftAgentVoiceCallEngineRegistry
+import build.raft.app.data.RaftAgentVoiceEngineListener
+import build.raft.app.data.RaftFeatureFlagsApi
+import build.raft.app.data.SharedAgentVoiceCallStore
+import build.raft.app.data.SharedServerFeatureFlags
 import build.raft.app.data.stringDescLocaleType
+import build.raft.app.members.MembersDetailHeader
+import build.raft.app.model.MemberId
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MemberProfile
+import build.raft.app.model.ServerId
+import build.raft.app.resources.Res
 import build.raft.app.resources.StringDesc
+import build.raft.app.resources.agent_voice_call_problem_unsupported_runtime
+import build.raft.app.resources.format
+import build.raft.app.resources.resolve
 import build.raft.app.shell.RaftHorizontalSafeArea
 import kotlin.math.abs
 import kotlin.test.AfterTest
@@ -39,6 +60,10 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -254,6 +279,176 @@ class AgentVoiceCallCardUiTest {
             onNodeWithTag("agent-voice-call-close").assertIsDisplayed().performClick()
             assertEquals(1, retries)
             assertEquals(1, closes)
+        }
+
+    @Test
+    fun unsupportedRuntimeFailedStateHidesRetryAndMatchesAllEightLocales() =
+        runRobolectricComposeUiTest {
+            var closes = 0
+            val call =
+                AgentVoiceCallState(
+                    agent = testAgent,
+                    serverId = "srv-1",
+                    phase = AgentVoiceCallPhase.Failed,
+                    problem = AgentVoiceCallProblem.UnsupportedRuntime,
+                )
+            setContent {
+                RaftDesignSystemTheme {
+                    Column(Modifier.fillMaxSize()) {
+                        AgentVoiceCallCard(
+                            call = call,
+                            nowEpochMs = 10_000L,
+                            onToggleMute = {},
+                            onToggleSpeaker = {},
+                            onHangUp = {},
+                            onClose = { closes += 1 },
+                            onRetry = {},
+                        )
+                    }
+                }
+            }
+
+            onNodeWithText("Call didn't go through").assertIsDisplayed()
+            onNodeWithText("Lagoon can't take calls.").assertIsDisplayed()
+            onNodeWithTag("agent-voice-call-retry").assertDoesNotExist()
+            onNodeWithTag("agent-voice-call-close").assertIsDisplayed().performClick()
+            assertEquals(1, closes)
+
+            val expectedByLocale =
+                mapOf(
+                    AppLocale.English to "Lagoon can't take calls.",
+                    AppLocale.SimplifiedChinese to "Lagoon 不能接听通话。",
+                    AppLocale.TraditionalChinese to "Lagoon 無法接聽通話。",
+                    AppLocale.Japanese to "Lagoon は通話を受けられません。",
+                    AppLocale.Korean to "Lagoon은(는) 전화를 받을 수 없어요.",
+                    AppLocale.Spanish to "Lagoon no puede recibir llamadas.",
+                    AppLocale.BrazilianPortuguese to "Lagoon não pode receber chamadas.",
+                    AppLocale.Russian to "Lagoon не принимает звонки.",
+                )
+            expectedByLocale.forEach { (locale, expected) ->
+                StringDesc.localeType = locale.stringDescLocaleType
+                assertEquals(
+                    expected,
+                    Res.string.agent_voice_call_problem_unsupported_runtime.format("Lagoon").resolve(),
+                    locale.name,
+                )
+            }
+        }
+
+    @Test
+    fun callButtonVisibleOnlyForClaudeRuntimeInProfileHeader() =
+        runRobolectricComposeUiTest {
+            val previousEngine = RaftAgentVoiceCallEngineRegistry.currentOrNull()
+            val fakeEngine =
+                object : RaftAgentVoiceCallEngine {
+                    override val isSupported: Boolean = true
+                    override fun connect(
+                        callId: String,
+                        url: String,
+                        token: String,
+                        muted: Boolean,
+                        speakerOn: Boolean,
+                        listener: RaftAgentVoiceEngineListener,
+                    ) = Unit
+                    override fun setMuted(muted: Boolean) = Unit
+                    override fun setSpeakerOn(speakerOn: Boolean) = Unit
+                    override fun updateToken(token: String) = Unit
+                    override fun disconnect() = Unit
+                }
+            RaftAgentVoiceCallEngineRegistry.register(fakeEngine)
+            val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            try {
+                val flags =
+                    SharedServerFeatureFlags(
+                        api =
+                            object : RaftFeatureFlagsApi {
+                                override suspend fun evaluate(serverId: ServerId, keys: List<String>): HomeNetworkResponse =
+                                    HomeNetworkResponse(code = 200, bodyText = """{"evaluations":[]}""")
+                            },
+                        diagnosticOverride = { _, key, _ -> key == AGENT_VOICE_FEATURE_FLAG_KEY },
+                    )
+                val callStore =
+                    SharedAgentVoiceCallStore(
+                        api =
+                            object : AgentVoiceCallApi {
+                                override suspend fun startCall(agentId: String, serverId: String): AgentVoiceCallStartOutcome =
+                                    AgentVoiceCallStartOutcome.Refused(AgentVoiceCallProblem.UnsupportedRuntime)
+                                override suspend fun renewToken(agentId: String, callId: String, serverId: String): AgentVoiceCallStartResult? = null
+                                override suspend fun hangUp(agentId: String, callId: String, serverId: String): Boolean = true
+                            },
+                        scope = storeScope,
+                        engineProvider = { fakeEngine },
+                    )
+                val member =
+                    MemberProfile(
+                        id = MemberId("agent-lagoon"),
+                        displayName = "Lagoon",
+                        handle = "lagoon",
+                        kind = MemberKind.Agent,
+                    )
+                var runtime by mutableStateOf<String?>("claude")
+
+                setContent {
+                    RaftDesignSystemTheme {
+                        val onStartCall =
+                            rememberAgentVoiceCallAction(
+                                flags = flags,
+                                callStore = callStore,
+                                serverId = "srv-1",
+                                serverRole = "member",
+                                agentId = member.id.value,
+                                agentName = member.displayName,
+                                avatarWireValue = null,
+                                deletedAt = null,
+                                managedByAppInstallId = null,
+                                agentStatus = "active",
+                                machineId = "machine-1",
+                                computerOffline = false,
+                                agentRuntime = runtime,
+                            )
+                        MembersDetailHeader(
+                            member = member,
+                            currentUserId = "user-1",
+                            currentServerId = "srv-1",
+                            detail = null,
+                            deleted = false,
+                            canManage = false,
+                            agentStatusIndicatorState = null,
+                            onBack = {},
+                            onOpenDirectMessage = {},
+                            onStartCall = onStartCall,
+                            onCopyMemberId = {},
+                            onManagementMenuAnchorResolverReady = {},
+                            onRequestManagementMenu = {},
+                        )
+                    }
+                }
+
+                onNodeWithTag("agent-profile-call").assertIsDisplayed()
+
+                runOnIdle { runtime = "antigravity" }
+                waitForIdle()
+                onNodeWithTag("agent-profile-call").assertDoesNotExist()
+
+                runOnIdle { runtime = "codex" }
+                waitForIdle()
+                onNodeWithTag("agent-profile-call").assertDoesNotExist()
+
+                runOnIdle { runtime = null }
+                waitForIdle()
+                onNodeWithTag("agent-profile-call").assertDoesNotExist()
+
+                runOnIdle { runtime = "claude" }
+                waitForIdle()
+                onNodeWithTag("agent-profile-call").assertIsDisplayed()
+            } finally {
+                storeScope.cancel()
+                if (previousEngine != null) {
+                    RaftAgentVoiceCallEngineRegistry.register(previousEngine)
+                } else {
+                    RaftAgentVoiceCallEngineRegistry.unregister()
+                }
+            }
         }
 
     @Test
