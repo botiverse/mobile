@@ -168,7 +168,7 @@ val LocalRaftSurfaceColor = staticCompositionLocalOf { Color.Unspecified }
  * Root of every Raft CMP surface. Resolves light/dark from [state] (and the OS setting
  * under [RaftAppearance.System]) in the state's [RaftThemeState.raftTheme], loads the
  * bundled fonts (unless the host passes its own [fonts]) and provides colours, typography, shapes, the content colour and the text
- * selection colours (`brand-soft`).
+ * selection colours (`selection`).
  *
  * [localeList] is the app's UI language for every [RaftTypography] style (`LocaleList("ja")`,
  * `"ko"`, `"zh-Hant"`): the platform picks CJK fallback glyphs from the text's locale, so Han
@@ -227,8 +227,10 @@ fun RaftTheme(
         LocalRaftContentColor provides colors.foreground,
         LocalRaftSurfaceColor provides colors.layerCanvas,
         LocalRaftPulseClock provides rememberRaftPulseClock(),
-        // raft-web `::selection { background-color: var(--selection) }` (raft-ui 0.23 #730:
-        // brand-soft in light, brand at 22% in dark); the handles take the caret's ink.
+        // raft-ui `::selection { background-color: var(--selection) }` (0.110.0 #1574: brand mixed
+        // into the page at 62% in OKLab in light, brand at 22% in dark); the handles take the
+        // caret's ink. Its `color: var(--selection-foreground)` has no Compose counterpart
+        // (README "Differences from raft-ui").
         LocalTextSelectionColors provides remember(colors) { TextSelectionColors(handleColor = colors.foreground, backgroundColor = colors.selection) },
         content = content,
     )

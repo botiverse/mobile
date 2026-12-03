@@ -1,6 +1,6 @@
 {
   "comment": "Pinned Web design sources. Bump per README (Bumping to a newer Web); tailwindcss and index.css match slock packages/web at slockCommit; raft-ui is the web's version or a newer release (it may lead the web by a patch that only adds tokens).",
-  "slockCommit": "225d7597425850c9475161cf4691678b3a1942d3",
+  "slockCommit": "0aef84c1ad1044826997be719aecaadc70adca6a",
   "sources": {
     "tailwind": {
       "path": "source/tailwindcss-4.3.3/theme.css",
@@ -8,28 +8,28 @@
       "sha256": "443d7af364200f8ec8352dc78e39485a118a1840d498c97967bf0ae402b39167"
     },
     "raftUiStyles": {
-      "path": "source/raft-ui-0.109.6/styles.css",
-      "origin": "npm:@botiverse/raft-ui@0.109.6/dist/styles.css",
-      "sha256": "257c451c331f8e5c3ac17e9f9405506e81d9f5b53afc756e935cd5c5acc220db"
+      "path": "source/raft-ui-0.114.0/styles.css",
+      "origin": "npm:@botiverse/raft-ui@0.114.0/dist/styles.css",
+      "sha256": "c1f0a2e726babe2e6f90c49d3c2ea9640cfc05466ea85302601fd77b1812c536"
     },
     "raftUiFoundation": {
-      "path": "source/raft-ui-0.109.6/foundation.css",
-      "origin": "npm:@botiverse/raft-ui@0.109.6/dist/foundation.css",
-      "sha256": "83ce264d4797946fc5776ba915facfc9c3a8a50852d33eab4dfb750f568b328e"
+      "path": "source/raft-ui-0.114.0/foundation.css",
+      "origin": "npm:@botiverse/raft-ui@0.114.0/dist/foundation.css",
+      "sha256": "5d53492758a8b1ee2e7704475f06048a13e41d0cd607ad7a6805f7bf4c099244"
     },
     "raftUiThemes": {
-      "path": "source/raft-ui-0.109.6/themes.css",
-      "origin": "npm:@botiverse/raft-ui@0.109.6/dist/themes.css",
-      "sha256": "d676bb4b3ad783cfbe81a1428939d76783f2bee1b9ed1ec5d3913e661b65093d"
+      "path": "source/raft-ui-0.114.0/themes.css",
+      "origin": "npm:@botiverse/raft-ui@0.114.0/dist/themes.css",
+      "sha256": "bd163cfbd84096ea3ce667e53fe0c25fbbe4f9cf89601e4c8da8da7be2dbc08f"
     },
     "web": {
       "path": "source/raft-web/index.css",
-      "origin": "botiverse/slock@225d7597425850c9475161cf4691678b3a1942d3:packages/web/src/index.css",
-      "sha256": "7484ddc2839ca1e895f83f68324be1742068306fe931fbaf1ab7ad79f73666e8"
+      "origin": "botiverse/slock@0aef84c1ad1044826997be719aecaadc70adca6a:packages/web/src/index.css",
+      "sha256": "96ba9bb10fc3717047c3a33a8342c6d822aefffe00eded1835187fcaf3174270"
     },
     "raftUiResolvedTokens": {
-      "path": "source/raft-ui-0.109.6/tokens.resolved.json",
-      "origin": "npm:@botiverse/raft-ui@0.109.6/dist/tokens.resolved.json",
+      "path": "source/raft-ui-0.114.0/tokens.resolved.json",
+      "origin": "npm:@botiverse/raft-ui@0.114.0/dist/tokens.resolved.json",
       "sha256": "23f1150a465a3bc18fd438beea56f2d03be1474bd61640e2f45d25dfe110f7f7"
     }
   }
