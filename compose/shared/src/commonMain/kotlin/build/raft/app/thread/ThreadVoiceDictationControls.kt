@@ -12,10 +12,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -38,8 +36,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -52,7 +53,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.contentDescription
@@ -62,6 +62,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -144,9 +145,7 @@ import build.raft.designsystem.components.RaftHoverTier
 import build.raft.designsystem.components.RaftPressSurface
 import build.raft.designsystem.components.RaftSpinnerCycleMillis
 import build.raft.designsystem.components.RaftTooltip
-import build.raft.designsystem.components.raftPointerHover
-import build.raft.designsystem.components.raftStateOverlay
-import build.raft.designsystem.components.rememberRaftStateOverlay
+import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.motion.rememberRaftReducedMotion
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -1106,6 +1105,27 @@ internal data class VoiceDictationPressOverlaySpec(
     val hoverTier: RaftHoverTier,
 )
 
+/**
+ * A circle of [diameter] centred in the element's box: the dictation button's press, clip and
+ * focus outline when the disc it shows (28dp while active) is smaller than its touch box.
+ */
+internal class VoiceDictationPressDiscShape(private val diameter: Dp) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val d = minOf(with(density) { diameter.toPx() }, size.minDimension)
+        val left = (size.width - d) / 2f
+        val top = (size.height - d) / 2f
+        return Outline.Rounded(RoundRect(left, top, left + d, top + d, CornerRadius(d / 2f)))
+    }
+
+    override fun equals(other: Any?): Boolean = other is VoiceDictationPressDiscShape && other.diameter == diameter
+
+    override fun hashCode(): Int = diameter.hashCode()
+}
+
 /** Resolves the circular hover/press overlay for [visualState] inside a button of [buttonBoxSize]. */
 internal fun resolveVoiceDictationPressOverlaySpec(
     visualState: VoiceDictationButtonVisualState,
@@ -1372,15 +1392,8 @@ internal fun ThreadVoiceDictationButton(
             visualState = visualState,
             buttonBoxSize = buttonBoxSize,
         )
-    val interactionSource = remember { MutableInteractionSource() }
-    val stateOverlay =
-        rememberRaftStateOverlay(
-            interactionSource = interactionSource,
-            tier = pressOverlaySpec.hoverTier,
-            surface = pressOverlaySpec.surface,
-            enabled = !isDisabled,
-            pressing = pressedOverride,
-        )
+    val pressShape =
+        remember(pressOverlaySpec.diameter) { VoiceDictationPressDiscShape(pressOverlaySpec.diameter) }
     val micInk =
         when {
             isListening -> RaftUiPalette.stickerInk
@@ -1417,16 +1430,9 @@ internal fun ThreadVoiceDictationButton(
                     modifier =
                         Modifier
                             .size(pressOverlaySpec.diameter)
-                            .background(RaftUiPalette.selected, CircleShape)
-                            .raftStateOverlay(stateOverlay, pressOverlaySpec.shape),
+                            .background(RaftUiPalette.selected, CircleShape),
                 )
             } else {
-                Box(
-                    modifier =
-                        Modifier
-                            .size(pressOverlaySpec.diameter)
-                            .raftStateOverlay(stateOverlay, pressOverlaySpec.shape),
-                )
                 if (showSpinnerRing) {
                     ThreadVoiceDictationSpinnerRing(reducedMotion = reducedMotion)
                 }
@@ -1437,24 +1443,26 @@ internal fun ThreadVoiceDictationButton(
                         .size(buttonBoxSize)
                         .testTag(ThreadVoiceDictationButtonTestTag)
                         .then(pointerGestureModifier)
-                        .raftPointerHover(interactionSource, enabled = !isDisabled)
                         .semantics(mergeDescendants = true) {
                             contentDescription = buttonLabel
                             if (phaseStateDescription != null) {
                                 stateDescription = phaseStateDescription
                             }
                         }
-                        // raw-click: circular dictation button uses rememberRaftStateOverlay + CircleShape so press never flashes a square (#proj-mobile:#532)
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = null,
-                            enabled = !isDisabled,
-                            role = Role.Button,
+                        // The press, hover, clip and focus ring follow the disc the button shows
+                        // (the whole touch box at rest, the 28dp circle while active), never a
+                        // square (#proj-mobile:#532).
+                        .raftClickable(
                             onClick = {
                                 if (!isDisabled) {
                                     gesture.handleClick()
                                 }
                             },
+                            enabled = !isDisabled,
+                            shape = pressShape,
+                            tier = pressOverlaySpec.hoverTier,
+                            surface = pressOverlaySpec.surface,
+                            pressing = pressedOverride,
                         ),
                 contentAlignment = Alignment.Center,
             ) {

@@ -11,6 +11,7 @@ import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideMode
 import build.raft.app.network.sync.DiagnosticFeatureFlagOverrideRegistry
 import build.raft.app.network.sync.ReadStateV1DiagnosticOverrideController
 import build.raft.app.thread.dispatch
+import build.raft.designsystem.haptics.RaftHaptics
 import build.raft.webcontainer.WebContainerAndroidInsetMode
 import build.raft.webcontainer.WebContainerController
 import build.raft.webcontainer.WebContainerOrigin
@@ -762,6 +763,45 @@ class RaftWebContainerAdapterTest {
         assertEquals(1, wideClosed)
         assertEquals(1, closedCount)
         assertEquals("1.30.0", wideHost.getAppInfo(ctx)?.appVersion)
+    }
+
+    @Test
+    fun jsbHapticStylesPlayTheirRaftHapticsKind() {
+        val played = mutableListOf<String>()
+        val haptics =
+            object : RaftHaptics {
+                override fun longPress() {
+                    played += "longPress"
+                }
+
+                override fun threshold() {
+                    played += "threshold"
+                }
+
+                override fun tick() {
+                    played += "tick"
+                }
+
+                override fun result(success: Boolean) {
+                    played += "result($success)"
+                }
+            }
+        val expected =
+            mapOf(
+                JsbHapticStyle.LIGHT to "threshold",
+                JsbHapticStyle.MEDIUM to "longPress",
+                JsbHapticStyle.HEAVY to "longPress",
+                JsbHapticStyle.SELECTION to "tick",
+                JsbHapticStyle.SUCCESS to "result(true)",
+                JsbHapticStyle.WARNING to "result(false)",
+                JsbHapticStyle.ERROR to "result(false)",
+            )
+        assertEquals(JsbHapticStyle.entries.toSet(), expected.keys)
+        for ((style, kind) in expected) {
+            played.clear()
+            haptics.playJsbHaptic(style)
+            assertEquals(listOf(kind), played, "ui.haptic $style")
+        }
     }
 
     @Test

@@ -2,9 +2,6 @@ package build.raft.app
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.hapticfeedback.HapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import build.raft.app.cmp.host.RaftCmpHost
 import build.raft.app.compat.pager.raftPlatformName
 import build.raft.app.data.RaftSharedStoreRegistry
@@ -12,6 +9,8 @@ import build.raft.app.network.RaftAppIdentityRegistry
 import build.raft.app.network.platformRaftUserAgentPlatformName
 import build.raft.app.settings.raftUrlIsAppStoreRestrictedPurchaseUrl
 import build.raft.app.settings.standaloneSettingsWebBaseUrl
+import build.raft.designsystem.haptics.RaftHaptics
+import build.raft.designsystem.haptics.rememberRaftHaptics
 import build.raft.webcontainer.jsb.JsbAppInfo
 import build.raft.webcontainer.jsb.JsbAuthStatus
 import build.raft.webcontainer.jsb.JsbCallContext
@@ -152,11 +151,35 @@ internal fun JsbStandardHost.withCloseOverride(onClose: () -> Unit): JsbStandard
         }
     }
 
+/**
+ * Plays a web page's `ui.haptic` [style] through the app's one haptic vocabulary ([RaftHaptics],
+ * raft-design foundations/haptics), so a page buzzes like the native app and the system's touch
+ * feedback switch is honoured. The JSB styles are UIKit's names; each maps to the RaftHaptics kind
+ * whose iOS feedback is closest:
+ * - `light` → [RaftHaptics.threshold] (impact, light)
+ * - `medium`, `heavy` → [RaftHaptics.longPress] (impact, medium: RaftHaptics has no heavier impact)
+ * - `selection` → [RaftHaptics.tick] (selection changed)
+ * - `success` → [RaftHaptics.result] true; `warning`, `error` → [RaftHaptics.result] false
+ */
+internal fun RaftHaptics.playJsbHaptic(style: JsbHapticStyle) {
+    when (style) {
+        JsbHapticStyle.LIGHT -> threshold()
+        JsbHapticStyle.MEDIUM,
+        JsbHapticStyle.HEAVY,
+        -> longPress()
+        JsbHapticStyle.SELECTION -> tick()
+        JsbHapticStyle.SUCCESS -> result(true)
+        JsbHapticStyle.WARNING,
+        JsbHapticStyle.ERROR,
+        -> result(false)
+    }
+}
+
 @OptIn(RaftCoreInternalApi::class)
 @Composable
 internal fun rememberRaftCmpJsbStandardHost(host: RaftCmpHost): JsbStandardHost {
-    val haptic: HapticFeedback = LocalHapticFeedback.current
-    return remember(host, haptic) {
+    val haptics = rememberRaftHaptics()
+    return remember(host, haptics) {
         RaftCmpJsbStandardHost(
             boundHost = host,
             readAppInfo = {
@@ -170,21 +193,7 @@ internal fun rememberRaftCmpJsbStandardHost(host: RaftCmpHost): JsbStandardHost 
                 )
             },
             isDarkTheme = { RaftAppThemeState.isDark },
-            performHaptic = { style ->
-                val feedbackType =
-                    when (style) {
-                        JsbHapticStyle.HEAVY,
-                        JsbHapticStyle.ERROR,
-                        JsbHapticStyle.WARNING,
-                        -> HapticFeedbackType.LongPress
-                        JsbHapticStyle.LIGHT,
-                        JsbHapticStyle.MEDIUM,
-                        JsbHapticStyle.SELECTION,
-                        JsbHapticStyle.SUCCESS,
-                        -> HapticFeedbackType.TextHandleMove
-                    }
-                runCatching { haptic.performHapticFeedback(feedbackType) }.isSuccess
-            },
+            performHaptic = { style -> runCatching { haptics.playJsbHaptic(style) }.isSuccess },
             copyToPasteboard = { text -> host.capabilities.copyToPasteboard(text) },
             showToastMessage = { message, brief ->
                 if (brief) {

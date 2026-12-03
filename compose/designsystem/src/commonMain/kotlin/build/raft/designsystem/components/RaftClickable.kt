@@ -70,7 +70,9 @@ import build.raft.designsystem.theme.RaftTheme
  * Not for gestures that are not a tap on a control: scrims, tap sinks that keep taps off what
  * is under a popup, drags, message rows (their own tap, long press and selection) or hidden
  * shortcuts that show no press (a title's scroll to top). Pass [interactionSource] when the
- * caller reads the same presses (a pressed ink).
+ * caller reads the same presses (a pressed ink). [pressing] shows the press without a touch on
+ * this element: a press the caller tracks itself (a hold gesture on the same control) or a
+ * pressed state in a screenshot.
  */
 fun Modifier.raftClickable(
     onClick: () -> Unit,
@@ -86,6 +88,7 @@ fun Modifier.raftClickable(
     clipToShape: Boolean = true,
     haptic: RaftHapticRole = RaftHapticRole.None,
     longClickHaptic: RaftHapticRole = RaftHapticRole.None,
+    pressing: Boolean = false,
 ): Modifier =
     composed(
         inspectorInfo =
@@ -98,12 +101,21 @@ fun Modifier.raftClickable(
                 properties["tier"] = tier
                 properties["surface"] = surface
                 properties["haptic"] = haptic
+                properties["pressing"] = pressing
                 properties["onClick"] = onClick
             },
     ) {
         val ownSource = remember { MutableInteractionSource() }
         val source = interactionSource ?: ownSource
-        val overlay = rememberRaftStateOverlay(source, tier, surface = surface, enabled = enabled, selected = selected)
+        val overlay =
+            rememberRaftStateOverlay(
+                source,
+                tier,
+                surface = surface,
+                enabled = enabled,
+                selected = selected,
+                pressing = pressing,
+            )
         val focused = enabled && raftIsFocusVisible(source)
         val colors = RaftTheme.colors
         val haptics = rememberRaftHaptics()
