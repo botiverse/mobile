@@ -5579,7 +5579,7 @@
     <string name="upgrade_dialog_pro_theme_title">Тема «Скучный серый» доступна в Pro</string>
     <string name="upgrade_dialog_pro_theme_hint">Переведите сервер %1$s на Pro, и тема «Скучный серый» станет доступна всем его участникам.</string>
     <string name="upgrade_dialog_general_title">Перевести сервер %1$s на Pro</string>
-    <string name="upgrade_dialog_general_hint">Pro снимает ограничения тарифа Free на историю сообщений, загрузку файлов и внешние каналы.</string>
+    <string name="upgrade_dialog_general_hint">Pro снимает ограничения тарифа Free на историю сообщений и внешние каналы и повышает лимиты на загрузку файлов.</string>
     <string name="upgrade_dialog_external_limit_title">Больше каналов для людей вне сервера %1$s</string>
     <string name="upgrade_dialog_external_limit_hint">Тариф Free включает 1 внешний канал, и у сервера %1$s он уже есть. На Pro сервер %1$s может открыть для людей извне столько каналов, сколько нужно.</string>
     <string name="upgrade_dialog_external_limit_hint_channel">Тариф Free включает 1 внешний канал, и у сервера %1$s это канал %2$s. На Pro сервер %1$s может открыть для людей извне столько каналов, сколько нужно.</string>

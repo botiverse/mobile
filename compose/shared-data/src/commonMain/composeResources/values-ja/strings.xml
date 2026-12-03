@@ -5844,7 +5844,7 @@
     <string name="upgrade_dialog_pro_theme_title">退屈グレーは Pro のテーマです</string>
     <string name="upgrade_dialog_pro_theme_hint">%1$s を Pro にアップグレードすると、メンバー全員が退屈グレーを使えます。</string>
     <string name="upgrade_dialog_general_title">%1$s を Pro にアップグレード</string>
-    <string name="upgrade_dialog_general_hint">Pro にすると、メッセージ履歴、ファイルのアップロード、外部チャンネルに関する無料プランの制限がなくなります。</string>
+    <string name="upgrade_dialog_general_hint">Pro にすると、メッセージ履歴と外部チャンネルに関する無料プランの制限がなくなり、ファイルのアップロード上限も上がります。</string>
     <string name="upgrade_dialog_external_limit_title">%1$s の外部の人とより多くのチャンネルを共有</string>
     <string name="upgrade_dialog_external_limit_hint">無料プランの外部チャンネルは 1 つまでで、%1$s はすでに 1 つ使っています。Pro なら、%1$s は必要なだけチャンネルを共有できます。</string>
     <string name="upgrade_dialog_external_limit_hint_channel">無料プランの外部チャンネルは 1 つまでで、%1$s では %2$s がその 1 つです。Pro なら、%1$s は必要なだけチャンネルを共有できます。</string>

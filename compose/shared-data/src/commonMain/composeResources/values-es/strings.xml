@@ -5609,7 +5609,7 @@
     <string name="upgrade_dialog_pro_theme_title">Gris aburrido es un tema Pro</string>
     <string name="upgrade_dialog_pro_theme_hint">Mejora %1$s a Pro y todos sus miembros podrán usar Gris aburrido.</string>
     <string name="upgrade_dialog_general_title">Mejorar %1$s a Pro</string>
-    <string name="upgrade_dialog_general_hint">Pro quita los límites de Free en mensajes, archivos y canales externos.</string>
+    <string name="upgrade_dialog_general_hint">Pro quita los límites del plan Free en el historial de mensajes y los canales externos, y aumenta los límites de subida de archivos.</string>
     <string name="upgrade_dialog_external_limit_title">Compartir más canales fuera de %1$s</string>
     <string name="upgrade_dialog_external_limit_hint">El plan Free incluye 1 canal externo, y %1$s ya tiene uno. Con Pro, %1$s puede compartir todos los que necesite.</string>
     <string name="upgrade_dialog_external_limit_hint_channel">El plan Free incluye 1 canal externo, y el de %1$s es %2$s. Con Pro, %1$s puede compartir todos los que necesite.</string>

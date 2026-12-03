@@ -5846,7 +5846,7 @@
     <string name="upgrade_dialog_pro_theme_title">Boring Gray is a Pro theme</string>
     <string name="upgrade_dialog_pro_theme_hint">Upgrade %1$s to Pro and everyone in it can use Boring Gray.</string>
     <string name="upgrade_dialog_general_title">Upgrade %1$s to Pro</string>
-    <string name="upgrade_dialog_general_hint">Pro lifts the Free limits on message history, file uploads and external channels.</string>
+    <string name="upgrade_dialog_general_hint">Pro lifts the Free limits on message history and external channels and raises the file upload limits.</string>
     <string name="upgrade_dialog_external_limit_title">Share more channels outside %1$s</string>
     <string name="upgrade_dialog_external_limit_hint">Free includes 1 external channel, and %1$s already has one. On Pro, %1$s can share as many as it needs.</string>
     <string name="upgrade_dialog_external_limit_hint_channel">Free includes 1 external channel, and %1$s's is %2$s. On Pro, %1$s can share as many as it needs.</string>
