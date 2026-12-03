@@ -88,6 +88,7 @@ import build.raft.app.data.parseRaftNotificationRouteObject
 import build.raft.app.data.parseRaftNotificationLocalizationObject
 import build.raft.app.data.parseRaftVersionedBadgeSnapshotObject
 import build.raft.app.model.MessageType
+import build.raft.app.model.MessageHidden
 import build.raft.app.model.MessageUpdated
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.model.PerReceiverNotificationPrefsChanged
@@ -343,6 +344,8 @@ class RealtimeEventMapper(
                 decodeMessageWire(element)?.toDomain(diagnosticsLogger)
                     ?.withRealtimeReactionsClearedIfExplicitNull(element)
                     ?.let { mapped -> MessageUpdated(mapped, observeShadow(eventName, element, mapped)) }
+            RealtimeSocketEvents.MessageHidden ->
+                decodeOrNull(MessageHiddenWireDto.serializer(), element)?.toDomain()
             RealtimeSocketEvents.DirectMessageNew -> decodeDirectMessageNew(element)
             RealtimeSocketEvents.ThreadFollowersUpdated ->
                 decodeOrNull(ThreadFollowersUpdatedDto.serializer(), element)
@@ -819,6 +822,9 @@ private data class MessageWireDto(
     val editedAt: String? = null,
     val bodyRevision: JsonElement? = null,
     val mutableUntil: String? = null,
+    /** Delete for me (slock #18123): placeholder for a hidden thread root that keeps its replies. */
+    val hiddenForMe: Boolean = false,
+    val replyCount: Int = 0,
     /** Notifications noise cut step 1a (slock #16667): `false` for history-only / skip notices; absent on older servers. */
     val countsUnread: Boolean? = null,
     /** Notifications noise cut step 2c (slock #16828): `true` for task lifecycle lines quiet for people; absent on older servers. */
@@ -826,6 +832,29 @@ private data class MessageWireDto(
     /** System-message subtype (`worker.ended`, etc.); null for chat or untyped system notices. */
     val systemSubtype: String? = null,
 )
+
+/**
+ * `message:hidden` (slock #18123, `hideMessageForUser`): emitted to `user:<id>` with
+ * `{ messageId, channelId, hidden: true, hiddenForMe?: true }`.
+ */
+@Serializable
+private data class MessageHiddenWireDto(
+    val messageId: String = "",
+    val channelId: String = "",
+    val hidden: Boolean = false,
+    val hiddenForMe: Boolean = false,
+)
+
+private fun MessageHiddenWireDto.toDomain(): MessageHidden? {
+    if (!hidden) return null
+    val cleanMessageId = messageId.trim().takeIf(String::isNotEmpty) ?: return null
+    val cleanChannelId = channelId.trim().takeIf(String::isNotEmpty) ?: return null
+    return MessageHidden(
+        messageId = MessageId(cleanMessageId),
+        channelId = ChannelId(cleanChannelId),
+        hiddenForMe = hiddenForMe,
+    )
+}
 
 /** One `mentions[]` entry: `{ type: "user" | "agent" | "external"; id; name; displayName? }`. */
 @Serializable
@@ -1703,6 +1732,25 @@ private data class PinnedUpdatedDto(
 // ── DTO → domain mappers ─────────────────────────────────────────────────────
 
 private fun MessageWireDto.toDomain(diagnostics: (String) -> Unit): Message? {
+    if (hiddenForMe) {
+        val channelIdValue = channelId
+        return Message(
+            id = MessageId(id),
+            threadId = ThreadId(channelIdValue ?: threadId ?: id),
+            channelId = channelIdValue?.let(::ChannelId),
+            threadChannelId = threadId?.takeIf { it.isNotBlank() }?.let(::ChannelId),
+            seq = seq,
+            author = MemberProfile(id = MemberId(""), displayName = "", handle = "", kind = MemberKind.Human, presence = Presence.Offline),
+            timestampLabel = createdAt ?: "",
+            createdAtEpochMillis = parseRaftTimestampEpochMillisOrNull(createdAt),
+            body = "",
+            messageType = MessageType.Chat,
+            replyCount = replyCount,
+            hiddenForMe = true,
+            countsUnread = countsUnread != false,
+            quietForPeople = quietForPeople == true,
+        )
+    }
     val resolvedMessageType = messageType.strictMessageTypeOrNull("realtime_message_type", diagnostics) ?: return null
     val senderKind =
         senderType.strictMemberKindOrNull(

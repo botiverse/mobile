@@ -394,6 +394,7 @@ internal class ThreadRealtimeFolding(
                         when (event) {
                             is MessageNew -> listOf(event.message.id.value)
                             is MessageUpdated -> listOf(event.message.id.value)
+                            is build.raft.app.model.MessageHidden -> listOf(event.messageId.value)
                             is SyncResumeResponse -> event.messages.map { message -> message.id.value }
                             is ThreadUpdated -> listOfNotNull(event.latestReply?.messageId)
                             else -> emptyList()
@@ -602,13 +603,21 @@ internal class ThreadRealtimeFolding(
             }
 
         if (decision.dropped) return
-        if (event is MessageUpdated) {
-            refreshQuotesOfChangedMessage(
-                serverId = currentSession?.currentServerId,
-                changedMessage = event.message,
-                payload = currentState().payload,
-                activeReplyParentMessageId = activeReplyParentMessageId,
-            )
+        when (event) {
+            is MessageUpdated ->
+                refreshQuotesOfChangedMessage(
+                    serverId = currentSession?.currentServerId,
+                    changedMessage = event.message,
+                    payload = currentState().payload,
+                    activeReplyParentMessageId = activeReplyParentMessageId,
+                )
+            is build.raft.app.model.MessageHidden ->
+                refreshQuotesOfHiddenMessage(
+                    serverId = currentSession?.currentServerId,
+                    hiddenMessageId = event.messageId.value,
+                    payload = currentState().payload,
+                )
+            else -> Unit
         }
         if (decision.reloadForChannelUpdate) {
             diagnosticsLogger?.invoke(
@@ -674,7 +683,7 @@ internal class ThreadRealtimeFolding(
     ) {
         val store = resolvedQuotesStore ?: return
         val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
-        if (changedMessage.deletedAt.isNullOrBlank() && changedMessage.editedAt.isNullOrBlank()) return
+        if (changedMessage.deletedAt.isNullOrBlank() && changedMessage.editedAt.isNullOrBlank() && !changedMessage.hiddenForMe) return
         val changedId = changedMessage.id.value
         val matchesOrigin =
             payload.originMessage?.id == changedId ||
@@ -682,13 +691,42 @@ internal class ThreadRealtimeFolding(
                 payload.originParentMessageId?.takeIf { it.isNotBlank() } == changedId
         val matchesConversation =
             matchesOrigin ||
-                payload.messages.any { it.id == changedId } ||
+                payload.messages.any { it.id == changedId || it.quotesMessage(changedId) } ||
                 changedMessage.matchesSharedThread(payload, activeReplyParentMessageId)
         if (!matchesConversation) return
+        val loadedMessages =
+            buildList(payload.messages.size + 1) {
+                payload.originMessage?.let { add(it.id to it.body) }
+                payload.messages.forEach { add(it.id to it.body) }
+            }
         store.refreshQuotesOfChangedMessage(
             serverId = cleanServerId,
             changedMessageId = changedId,
-            loadedMessages = payload.messages.map { it.id to it.body },
+            loadedMessages = loadedMessages,
+        )
+    }
+
+    /**
+     * Refreshes hydrated quotes in an open channel or reply thread when `message:hidden` hides a
+     * message quoted by loaded rows (`slock#18121` `7f07e499` + `#6385`).
+     */
+    private fun refreshQuotesOfHiddenMessage(
+        serverId: String?,
+        hiddenMessageId: String,
+        payload: RaftThreadScreenPayload,
+    ) {
+        val store = resolvedQuotesStore ?: return
+        val cleanServerId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        if (hiddenMessageId.isBlank()) return
+        val loadedMessages =
+            buildList(payload.messages.size + 1) {
+                payload.originMessage?.let { add(it.id to it.body) }
+                payload.messages.forEach { add(it.id to it.body) }
+            }
+        store.refreshQuotesOfChangedMessage(
+            serverId = cleanServerId,
+            changedMessageId = hiddenMessageId,
+            loadedMessages = loadedMessages,
         )
     }
 

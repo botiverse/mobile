@@ -2045,6 +2045,27 @@ internal class RaftSharedStoreProvider private constructor(
                     }
             }
 
+            override suspend fun applyMessageDeletes(serverId: String, messageIds: Set<String>) {
+                if (messageIds.isEmpty()) return
+                if (resolvedQuotesStoreLazy.isInitialized()) {
+                    messageIds.forEach { id -> resolvedQuotesStore.invalidateQuotesOf(serverId, id) }
+                }
+                val activeScopes = scopesForServer(serverId).toSet()
+                val events =
+                    messageIds.map { id ->
+                        build.raft.app.model.MessageHidden(
+                            messageId = build.raft.app.model.MessageId(id),
+                            channelId = ChannelId(""),
+                            hiddenForMe = false,
+                        )
+                    }
+                shellRealtimeDomainEventOwners.entries()
+                    .filter { (scope, _) -> scope in activeScopes }
+                    .forEach { (_, owner) ->
+                        events.forEach { event -> owner.deliverSyncedMessageHidden(serverId, event) }
+                    }
+            }
+
             override suspend fun reloadMachines(serverId: String, reason: String): RaftSyncSnapshotRead {
                 val stores = syncComputersStores(serverId)
                 // No Computers store open for the server: nothing in memory to refresh, its first load reads the server.

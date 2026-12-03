@@ -1,8 +1,10 @@
 package build.raft.app
 
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithTag
@@ -15,6 +17,8 @@ import build.raft.app.compat.pager.Pager
 import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.data.AppLocale
+import build.raft.app.data.InboxFilter
+import build.raft.app.data.InboxItem
 import build.raft.app.data.MessageDeleteResult
 import build.raft.app.data.MessageEditResult
 import build.raft.app.data.MessageEditSource
@@ -22,8 +26,19 @@ import build.raft.app.data.MessageEditSourceResult
 import build.raft.app.data.MessageHideResult
 import build.raft.app.data.MessageMutationRefusal
 import build.raft.app.data.RaftMessageMutationApi
+import build.raft.app.data.TaskConversationDetailsState
+import build.raft.app.data.TaskConversationHeaderState
+import build.raft.app.data.TaskDetailLoad
+import build.raft.app.data.TaskSourceMessagePreview
 import build.raft.app.data.stringDescLocaleType
+import build.raft.app.model.ChannelId
+import build.raft.app.model.InboxItemKind
+import build.raft.app.model.MemberKind
+import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
+import build.raft.app.model.TaskId
+import build.raft.app.model.TaskStatus
+import build.raft.app.model.TaskSummary
 import build.raft.app.model.parseRaftTimestampEpochMillisOrNull
 import build.raft.app.resources.StringDesc
 import build.raft.app.thread.LocalThreadMessageMutationHost
@@ -31,6 +46,8 @@ import build.raft.app.thread.RaftThreadMessageItem
 import build.raft.app.thread.ThreadLocalMessageMutation
 import build.raft.app.thread.ThreadMessageDeleteConfirmTag
 import build.raft.app.thread.ThreadMessageDeleteDialog
+import build.raft.app.thread.ThreadMessageDeleteScopeEveryoneTag
+import build.raft.app.thread.ThreadMessageDeleteScopeMeTag
 import build.raft.app.thread.ThreadMessageEditAccessory
 import build.raft.app.thread.ThreadMessageEditCancelTag
 import build.raft.app.thread.ThreadMessageEditComposerPort
@@ -40,7 +57,10 @@ import build.raft.app.thread.ThreadMessageEditLoadingTag
 import build.raft.app.thread.ThreadMessageEditedMarker
 import build.raft.app.thread.ThreadMessageMutationHost
 import build.raft.app.thread.ThreadMessageMutationToast
+import build.raft.app.thread.ThreadMessageRetractedBody
 import build.raft.designsystem.theme.RaftAppearance
+import build.raft.designsystem.theme.RaftPointerInput
+import build.raft.designsystem.theme.RaftScale
 import build.raft.designsystem.theme.RaftTheme
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -48,6 +68,7 @@ import kotlinx.coroutines.Dispatchers
 import org.junit.Rule
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import kotlin.test.AfterTest
@@ -55,6 +76,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * #proj-mobile:#523 (`message_edit_delete_v0`, design "编辑与删除消息" v18): the delete confirm,
@@ -101,6 +123,7 @@ class ThreadMessageEditDeleteUiTest {
         val edits = ArrayDeque<MessageEditResult>()
         val editRevisions = mutableListOf<Long>()
         var deletes = 0
+        var hides = 0
 
         /** When set, `GET .../edit` waits for it (the bar's loading state). */
         var sourceGate: CompletableDeferred<Unit>? = null
@@ -117,12 +140,13 @@ class ThreadMessageEditDeleteUiTest {
 
         override suspend fun deleteForEveryone(serverId: ServerId, messageId: String): MessageDeleteResult {
             deletes++
-            return MessageDeleteResult.Deleted("2026-12-02T08:01:00.000Z", "author", 0)
+            return MessageDeleteResult.Deleted("2026-12-02T08:01:00.000Z", "author")
         }
 
-        override suspend fun hideForMe(serverId: ServerId, messageId: String) = MessageHideResult.Done
-
-        override suspend fun unhideForMe(serverId: ServerId, messageId: String) = MessageHideResult.Done
+        override suspend fun hideForMe(serverId: ServerId, messageId: String): MessageHideResult {
+            hides++
+            return MessageHideResult.Done(messageId = messageId, channelId = "c1", hiddenForMe = false)
+        }
     }
 
     private class Composer : ThreadMessageEditComposerPort {
@@ -135,7 +159,13 @@ class ThreadMessageEditDeleteUiTest {
         }
     }
 
-    private fun host(api: FakeApi, composer: Composer, applied: MutableList<ThreadLocalMessageMutation>, toasts: MutableList<ThreadMessageMutationToast>) =
+    private fun host(
+        api: FakeApi,
+        composer: Composer,
+        applied: MutableList<ThreadLocalMessageMutation>,
+        toasts: MutableList<ThreadMessageMutationToast>,
+        nowMillis: Long = createdMillis + 1_000,
+    ) =
         ThreadMessageMutationHost(
             serverId = "s1",
             api = api,
@@ -143,23 +173,196 @@ class ThreadMessageEditDeleteUiTest {
             applyLocal = { applied += it },
             toast = { toasts += it },
             scope = CoroutineScope(Dispatchers.Unconfined),
-            nowMillis = { createdMillis + 1_000 },
+            nowMillis = { nowMillis },
         )
 
     @Test
-    fun deleteConfirmSaysWhatOthersSeeAndDeletesForEveryone() = runRobolectricComposeUiTest {
+    fun deleteConfirmShowsTwoOptionsSwitchesCopyAndWaitsForUndoBeforeSending() = runRobolectricComposeUiTest {
         val api = FakeApi()
         val applied = mutableListOf<ThreadLocalMessageMutation>()
-        val mutationHost = host(api, Composer(), applied, mutableListOf())
+        val toasts = mutableListOf<ThreadMessageMutationToast>()
+        val mutationHost = host(api, Composer(), applied, toasts)
         mutationHost.requestDelete(message, canPost = true)
         setContent { Host { ThreadMessageDeleteDialog(mutationHost) } }
         onNodeWithText("Delete this message?").assertIsDisplayed()
+        onNodeWithTag(ThreadMessageDeleteScopeEveryoneTag).assertIsDisplayed()
+        onNodeWithTag(ThreadMessageDeleteScopeMeTag).assertIsDisplayed()
         onNodeWithText("Ada deleted a message", substring = true).assertIsDisplayed()
+
+        // Selecting Delete for me switches the consequence copy.
+        onNodeWithTag(ThreadMessageDeleteScopeMeTag).performClick()
+        waitForIdle()
+        onNodeWithText("removed only on your side", substring = true).assertIsDisplayed()
+
+        // Confirm closes dialog and enters the 5s Undo window without calling the API yet.
         onNodeWithTag(ThreadMessageDeleteConfirmTag).performClick()
         waitForIdle()
-        assertEquals(1, api.deletes)
-        assertEquals(listOf<ThreadLocalMessageMutation>(ThreadLocalMessageMutation.Deleted("m1", "2026-12-02T08:01:00.000Z", "author")), applied)
         assertNull(mutationHost.deleteRequest.value)
+        assertEquals(0, api.hides)
+        assertEquals(0, api.deletes)
+        assertTrue("m1" in mutationHost.pendingLocalDeletes.value.hiddenForMe)
+
+        // Tapping Undo cancels before any network call.
+        val undoToast = toasts.filterIsInstance<ThreadMessageMutationToast.DeleteUndo>().single()
+        undoToast.onUndo()
+        assertTrue(mutationHost.pendingLocalDeletes.value.isEmpty)
+        assertEquals(0, api.hides)
+
+        // Confirm again and flush (simulating background / leaving screen) -> sends PUT .../hidden.
+        mutationHost.requestDelete(message, canPost = true)
+        mutationHost.selectDeleteChoice(build.raft.app.thread.ThreadMessageDeleteChoice.ForMe)
+        mutationHost.confirmDelete()
+        mutationHost.flushAllPendingDeletes()
+        assertEquals(1, api.hides)
+        assertEquals(listOf<ThreadLocalMessageMutation>(ThreadLocalMessageMutation.Hidden("m1", keepPlaceholder = false)), applied)
+    }
+
+    @Test
+    fun deleteDialogWindowExpiryDisablesForEveryoneAndSwitchesToForMe() = runRobolectricComposeUiTest {
+        val api = FakeApi()
+        val mutationHost = host(api, Composer(), mutableListOf(), mutableListOf())
+        mutationHost.requestDelete(message, canPost = true)
+        setContent { Host { ThreadMessageDeleteDialog(mutationHost) } }
+        onNodeWithTag(ThreadMessageDeleteScopeEveryoneTag).assertIsDisplayed()
+
+        mutationHost.onDeleteWindowClosed("m1")
+        waitForIdle()
+        onNodeWithText("Past 2 minutes").assertIsDisplayed()
+        onNodeWithText("removed only on your side", substring = true).assertIsDisplayed()
+
+        onNodeWithTag(ThreadMessageDeleteConfirmTag).performClick()
+        waitForIdle()
+        mutationHost.flushAllPendingDeletes()
+        assertEquals(0, api.deletes)
+        assertEquals(1, api.hides)
+    }
+
+    @Test
+    fun othersMessageShowsSingleOptionDeleteForMeOnlyDialogWithoutRadios() = runRobolectricComposeUiTest {
+        val api = FakeApi()
+        val mutationHost = host(api, Composer(), mutableListOf(), mutableListOf())
+        val otherMessage = message.copy(id = "m-other", authorId = "u-other", authorName = "Bob", isOwn = false)
+        mutationHost.requestDelete(otherMessage, canPost = true)
+        setContent { Host { ThreadMessageDeleteDialog(mutationHost) } }
+        onNodeWithText("Delete this message for you only?").assertIsDisplayed()
+        onNodeWithText("Others still see it, and agents aren’t affected.").assertIsDisplayed()
+        onNodeWithTag(ThreadMessageDeleteScopeEveryoneTag).assertDoesNotExist()
+        onNodeWithTag(ThreadMessageDeleteScopeMeTag).assertDoesNotExist()
+    }
+
+    @Test
+    fun hiddenForMePlaceholderShowsLocalizedCopyWithNoUndoButton() = runRobolectricComposeUiTest {
+        setContent {
+            Host {
+                ThreadMessageRetractedBody(
+                    textStyle = RaftTheme.typography.body,
+                    hiddenForMe = true,
+                )
+            }
+        }
+        onNodeWithText("You deleted this message (only for you)").assertIsDisplayed()
+        onNodeWithText("Undo").assertDoesNotExist()
+    }
+
+    @Test
+    fun activityRowWithLatestHiddenForMeShowsPlaceholderAndHidesSender() = runRobolectricComposeUiTest {
+        build.raft.app.data.RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
+        val row =
+            InboxItem(
+                key = "channel:c1",
+                kind = InboxItemKind.Channel,
+                channelId = ChannelId("c1"),
+                channelName = "general",
+                unreadCount = 0,
+                lastMessageSenderName = "Ada",
+                lastMessageSenderKind = MemberKind.Human,
+                lastMessagePreview = "",
+                latestHiddenForMe = true,
+                lastMessageAt = "2026-12-02T08:05:00Z",
+            )
+        val context = ActivityConversationListContext(channelSymbolsByChannelId = mapOf("c1" to "#"))
+        setContent {
+            RaftTheme(appearance = RaftAppearance.Light, scale = RaftScale.Compact, pointerInput = RaftPointerInput.Touch) {
+                ActivityConversationListRow(
+                    item = row,
+                    model = row.activityConversationRowModel(context, InboxFilter.All),
+                    divider = false,
+                    selected = false,
+                    timeContext = null,
+                    agentStatusResolver = EmptyRaftAgentStatusResolver,
+                    canMarkDone = false,
+                    openGestureKey = row.key,
+                    captureMenuAnchor = false,
+                    onOpen = {},
+                    onOpenMenu = {},
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        waitForIdle()
+        onNodeWithText("You deleted this message (only for you)", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Ada:", substring = true, useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun taskHeadSourceHiddenForMeShowsMutedPlaceholderAndStaysClickable() = runRobolectricComposeUiTest {
+        var openedSource = 0
+        val task =
+            TaskSummary(
+                id = TaskId("task-1"),
+                title = "Check hidden source",
+                status = TaskStatus.InProgress,
+                taskNumber = 1,
+                messageId = MessageId("task-1"),
+                channelId = ChannelId("c1"),
+                channelName = "general",
+                channelType = "channel",
+                updatedAtLabel = "2026-12-02T08:05:00Z",
+                createdAt = "2026-12-02T08:00:00Z",
+                sourceMessageId = MessageId("src-1"),
+                sourceMessageReported = true,
+                sourceRecorded = true,
+            )
+        val details =
+            TaskConversationDetailsState(
+                taskId = task.id,
+                sourceMessageId = MessageId("src-1"),
+                source =
+                    TaskDetailLoad.Loaded(
+                        TaskSourceMessagePreview(
+                            messageId = MessageId("src-1"),
+                            author = null,
+                            firstLine = "",
+                            createdAt = null,
+                            hiddenForMe = true,
+                        )
+                    ),
+            )
+        setContent {
+            Host {
+                val scrollState = remember { TaskHeadScrollState() }
+                TaskConversationHeadRoute(
+                    task = task,
+                    state = TaskConversationHeaderState(ChannelId("conv-1")),
+                    details = details,
+                    statusUpdating = false,
+                    assigneeCandidates = emptyList(),
+                    timeContext = null,
+                    onUpdateStatus = {},
+                    onAssign = {},
+                    onOpenSource = { openedSource++ },
+                    onOpenEarlierDiscussion = {},
+                    scrollState = scrollState,
+                    placement = TaskHeadPlacement.FirstRow,
+                )
+            }
+        }
+        waitForIdle()
+        onNodeWithText("You deleted this message (only for you)", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithTag(TaskHeadSourceFaceTestTag, useUnmergedTree = true).assertDoesNotExist()
+        onNodeWithText("You deleted this message (only for you)", useUnmergedTree = true).performClick()
+        waitForIdle()
+        assertEquals(1, openedSource)
     }
 
     @Test
@@ -174,7 +377,7 @@ class ThreadMessageEditDeleteUiTest {
         setContent { Host { ThreadMessageEditAccessory(mutationHost) } }
         onNodeWithText("Editing").assertIsDisplayed()
         onNodeWithTag(ThreadMessageEditConflictViewTag).assertIsDisplayed()
-        api.edits += MessageEditResult.Saved(3L, "t3", readByAgents = 0)
+        api.edits += MessageEditResult.Saved(3L, "t3")
         composer.text = "mine"
         onNodeWithTag(ThreadMessageEditConflictOverwriteTag).performClick()
         waitForIdle()

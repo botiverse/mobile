@@ -612,7 +612,10 @@ internal fun shouldSuppressCompactThreadAuthor(
     next: RaftThreadMessageItem,
     localOffsetMinutes: Int
 ): Boolean =
-    previous?.isCompactContinuationBefore(next, localOffsetMinutes) == true
+    previous != null &&
+        !previous.hiddenForMe &&
+        !next.hiddenForMe &&
+        previous.isCompactContinuationBefore(next, localOffsetMinutes)
 
 /**
  * Whether a row drops its author header (avatar, name, time, model badge) while messages are picked

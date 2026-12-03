@@ -364,21 +364,37 @@ internal class BridgeModule : Module() {
         actionLabel: String,
         onAction: () -> Unit,
         intent: RaftToastIntent? = null,
+        durationMillis: Long? = null,
     ) {
-        if (
-            RaftCmpToasts.post(
-                content,
-                origin = pager?.host?.capabilities,
-                intent = intent,
-                actionLabel = actionLabel,
-                onAction = onAction,
-            )
-        ) {
-            return
-        }
+        toastWithActionHandle(
+            content = content,
+            actionLabel = actionLabel,
+            onAction = onAction,
+            intent = intent,
+            durationMillis = durationMillis,
+        )
+    }
+
+    /** Like [toastWithAction], returning a dismiss handle when shown on a Compose toast window. */
+    fun toastWithActionHandle(
+        content: String,
+        actionLabel: String,
+        onAction: () -> Unit,
+        intent: RaftToastIntent? = null,
+        durationMillis: Long? = null,
+    ): (() -> Unit)? {
+        RaftCmpToasts.postWithDismiss(
+            content,
+            origin = pager?.host?.capabilities,
+            durationMillis = durationMillis,
+            intent = intent,
+            actionLabel = actionLabel,
+            onAction = onAction,
+        )?.let { return it }
         val methodArgs = JSONObject()
         methodArgs.put("content", content)
         callNativeMethod("toast", methodArgs, null)
+        return null
     }
 
     /**

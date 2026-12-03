@@ -22,6 +22,15 @@ internal const val ThreadMessageDeletedByAuthor = "author"
 /** The window when a message carries none (minutes, only for the copy): the server's 120 s. */
 internal const val ThreadMessageMutationDefaultWindowMinutes = 2
 
+/** How long the pre-submit Undo toast stays before the delete request is sent (web `MESSAGE_DELETE_UNDO_MS`). */
+internal const val ThreadMessageDeleteUndoMillis: Long = 5_000L
+
+/**
+ * Room for the request to reach the server after the Undo wait (web `MESSAGE_DELETE_SEND_MARGIN_MS`):
+ * a delete for everyone whose window closes within Undo + margin sends immediately without Undo.
+ */
+internal const val ThreadMessageDeleteSendMarginMillis: Long = 3_000L
+
 /** What a message's menu offers: Edit, and a Delete that asks for whom. */
 internal data class ThreadMessageMutationAbility(
     /** Edit (design a): the author's own text message, inside the window, not edited 10 times yet. */
@@ -84,7 +93,7 @@ internal fun threadMessageMutationAbility(
     canPost: Boolean,
     hideForMeAvailable: Boolean,
 ): ThreadMessageMutationAbility {
-    if (message.hasLocalSendState() || message.isSystemMessage() || message.isRetracted || message.hasActivityCutBody()) {
+    if (message.hasLocalSendState() || message.isSystemMessage() || message.isRetracted || message.hiddenForMe || message.hasActivityCutBody()) {
         return ThreadMessageMutationAbility.None
     }
     val until = message.mutableUntilEpochMillis()
@@ -116,18 +125,26 @@ internal fun threadMessageDeleteChoices(ability: ThreadMessageMutationAbility): 
     }
 
 /**
- * The receipt toast after an edit or a delete (design d, decided 8): only the number of AGENTS
- * that had read it, never people; no toast when none did (or the server didn't say).
+ * Whether a confirmed delete at [nowMillis] skips the 5s Undo wait and sends immediately (web
+ * `sendsDeleteAtOnce`): only Delete for everyone when the 2-minute window ends within Undo + margin.
  */
-internal fun threadMessageMutationReceiptAgents(readByAgents: Int?): Int? = readByAgents?.takeIf { it > 0 }
+internal fun sendsMessageDeleteAtOnce(
+    mutableUntilMillis: Long?,
+    choice: ThreadMessageDeleteChoice,
+    nowMillis: Long,
+): Boolean {
+    if (choice != ThreadMessageDeleteChoice.ForEveryone) return false
+    val until = mutableUntilMillis ?: return false
+    return until - nowMillis <= ThreadMessageDeleteUndoMillis + ThreadMessageDeleteSendMarginMillis
+}
 
 /** The placeholder line's name for a message its author deleted; null: show the RFC 077 line. */
 internal fun threadMessageDeletedByAuthorLine(message: RaftThreadMessageItem, enabled: Boolean): Boolean =
     enabled && message.isRetracted && message.deletedBy == ThreadMessageDeletedByAuthor
 
-/** Whether to show "(edited)" on [message] (flag on, edited, not deleted since). */
+/** Whether to show "(edited)" on [message] (flag on, edited, not deleted or hidden since). */
 internal fun threadMessageShowsEditedMarker(message: RaftThreadMessageItem, enabled: Boolean): Boolean =
-    enabled && !message.editedAt.isNullOrBlank() && !message.isRetracted && !message.hasLocalSendState()
+    enabled && !message.editedAt.isNullOrBlank() && !message.isRetracted && !message.hiddenForMe && !message.hasLocalSendState()
 
 /**
  * Realtime / refresh merge of the edit fields (Architecture §6). [this] is the merged row, [held]
@@ -281,12 +298,11 @@ internal fun threadMessageEditStart(result: MessageEditSourceResult, windowMinut
 
 /** What one save's answer does to the edit (design a "过了期限", b). */
 internal sealed interface ThreadMessageEditOutcome {
-    /** Saved: the composer gets [draftBeforeEdit] back; a receipt when agents had read it. */
+    /** Saved: the composer gets [draftBeforeEdit] back (no agent read-count toast, slock #18119). */
     data class Saved(
         val text: String,
         val bodyRevision: Long?,
         val editedAt: String?,
-        val receiptAgents: Int?,
         val draftBeforeEdit: String,
     ) : ThreadMessageEditOutcome
 
@@ -318,7 +334,6 @@ internal fun threadMessageEditOutcome(
                 text = editedText,
                 bodyRevision = result.bodyRevision,
                 editedAt = result.editedAt,
-                receiptAgents = threadMessageMutationReceiptAgents(result.readByAgents),
                 draftBeforeEdit = session.draftBeforeEdit,
             )
         is MessageEditResult.Refused ->
@@ -366,7 +381,7 @@ internal fun threadMessageEditRealtimeHandOff(
     current: RaftThreadMessageItem?,
     editedText: String,
 ): ThreadMessageEditOutcome.HandOff? {
-    if (current == null || !current.isRetracted || session.loading) return null
+    if (current == null || (!current.isRetracted && !current.hiddenForMe) || session.loading) return null
     return ThreadMessageEditOutcome.HandOff(
         threadMessageEditHandOffText(editedText, session.draftBeforeEdit),
         ThreadMessageComposerNotice.DeletedElsewhere,
@@ -393,19 +408,97 @@ internal fun threadMessageEditAdoptOwnEcho(
     return session.copy(expectedRevision = confirmed, originalBody = current.body, conflict = null, rateLimitedSeconds = null)
 }
 
-// ---- Delete (design c) ---------------------------------------------------------------------------
+// ---- Delete (design c, slock #18121) -------------------------------------------------------------
 
-/** One open delete confirm. */
+/** One open delete confirm dialog. */
 internal data class ThreadMessageDeleteRequest(
     val messageId: String,
     val authorName: String,
     val choices: List<ThreadMessageDeleteChoice>,
     val selected: ThreadMessageDeleteChoice = choices.firstOrNull() ?: ThreadMessageDeleteChoice.ForMe,
-    val working: Boolean = false,
+    val mutableUntilMillis: Long? = null,
+    val windowClosed: Boolean = false,
     val windowMinutes: Int = ThreadMessageMutationDefaultWindowMinutes,
-)
+) {
+    /** Whether the 2-option modal is shown (own message inside its window when opened). */
+    val offersForEveryoneOption: Boolean
+        get() = ThreadMessageDeleteChoice.ForEveryone in choices
 
-// ---- Shown at once, before `message:updated` --------------------------------------------------
+    /** Effective scope: once the 2-minute window closes, only Delete for me remains. */
+    val effectiveSelected: ThreadMessageDeleteChoice
+        get() = if (windowClosed || !offersForEveryoneOption) ThreadMessageDeleteChoice.ForMe else selected
+}
+
+/**
+ * Optimistic local deletes on this device while the 5s Undo toast is open or the request is in
+ * flight (web `localMessageDeletes.ts`). Kept outside the sticky store state so Undo or a refusal
+ * restores the original row verbatim.
+ */
+internal data class ThreadPendingLocalDeletes(
+    /** Message id -> local deletedAt ISO while Delete for everyone waits for Undo or is in flight. */
+    val forEveryone: Map<String, String> = emptyMap(),
+    /** Message ids hidden for me while waiting for Undo or while PUT .../hidden is in flight. */
+    val hiddenForMe: Set<String> = emptySet(),
+) {
+    val isEmpty: Boolean get() = forEveryone.isEmpty() && hiddenForMe.isEmpty()
+}
+
+/** Projects [pending] optimistic deletes onto [this] timeline slice (zero work when empty). */
+internal fun ThreadTimelineSlice.withPendingLocalDeletes(
+    pending: ThreadPendingLocalDeletes,
+): ThreadTimelineSlice {
+    if (pending.isEmpty) return this
+    var changed = false
+    val projectedMessages =
+        buildList(messages.size) {
+            for (message in messages) {
+                if (message.id in pending.hiddenForMe && !message.hiddenForMe) {
+                    changed = true
+                    if (message.keepsHiddenForMePlaceholder()) {
+                        add(message.asHiddenForMePlaceholder())
+                    }
+                    continue
+                }
+                val localDeletedAt = pending.forEveryone[message.id]
+                if (localDeletedAt != null && !message.isRetracted) {
+                    changed = true
+                    add(
+                        message.copy(
+                            deletedAt = localDeletedAt,
+                            deletedBy = ThreadMessageDeletedByAuthor,
+                        ).withoutRetractedContent()
+                    )
+                    continue
+                }
+                add(message)
+            }
+        }
+    val projectedOrigin =
+        originMessage?.let { origin ->
+            when {
+                origin.id in pending.hiddenForMe && !origin.hiddenForMe -> {
+                    changed = true
+                    origin.asHiddenForMePlaceholder()
+                }
+                pending.forEveryone[origin.id] != null && !origin.isRetracted -> {
+                    changed = true
+                    origin.copy(
+                        deletedAt = pending.forEveryone[origin.id],
+                        deletedBy = ThreadMessageDeletedByAuthor,
+                    ).withoutRetractedContent()
+                }
+                else -> origin
+            }
+        }
+    if (!changed) return this
+    return copy(
+        status = if (projectedMessages.isEmpty() && projectedOrigin == null && status == "content") "empty" else status,
+        messages = projectedMessages,
+        originMessage = projectedOrigin,
+    )
+}
+
+// ---- Shown at once, before `message:updated` / `message:hidden` ----------------------------------
 
 /** A mutation this device made, applied to the page before the server's echo arrives. */
 internal sealed interface ThreadLocalMessageMutation {
@@ -424,14 +517,17 @@ internal sealed interface ThreadLocalMessageMutation {
         val deletedBy: String,
     ) : ThreadLocalMessageMutation
 
-    /** Delete just for me: the row leaves this person's list (Architecture §4b). */
-    data class Hidden(override val messageId: String) : ThreadLocalMessageMutation
+    /** Delete just for me: plain rows leave the list; a thread root with replies keeps its muted placeholder. */
+    data class Hidden(
+        override val messageId: String,
+        val keepPlaceholder: Boolean = false,
+    ) : ThreadLocalMessageMutation
 }
 
 internal fun RaftThreadMessageItem.withLocalMessageMutation(mutation: ThreadLocalMessageMutation): RaftThreadMessageItem =
     when (mutation) {
         is ThreadLocalMessageMutation.Edited ->
-            if (isRetracted) this else withLocalEdit(mutation.text, mutation.bodyRevision, mutation.editedAt)
+            if (isRetracted || hiddenForMe) this else withLocalEdit(mutation.text, mutation.bodyRevision, mutation.editedAt)
         is ThreadLocalMessageMutation.Deleted ->
             copy(deletedAt = deletedAt ?: mutation.deletedAt, deletedBy = deletedBy ?: mutation.deletedBy).withoutRetractedContent()
         is ThreadLocalMessageMutation.Hidden -> this
@@ -441,8 +537,7 @@ internal fun RaftThreadScreenPayload.withLocalMessageMutation(mutation: ThreadLo
     val id = mutation.messageId.trim()
     if (id.isBlank()) return this
     if (mutation is ThreadLocalMessageMutation.Hidden) {
-        // A thread's origin stays (its thread is still open); only list rows leave.
-        return copy(messages = messages.filterNot { it.id == id })
+        return withMessageHidden(id, mutation.keepPlaceholder)
     }
     return copy(
         messages = messages.map { message -> if (message.id == id) message.withLocalMessageMutation(mutation) else message },

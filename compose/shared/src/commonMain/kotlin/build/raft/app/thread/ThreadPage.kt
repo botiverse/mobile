@@ -2525,6 +2525,23 @@ private fun SharedThreadRouteContentContent(
                     initialPayload.originParentMessageId
                         ?.takeIf { it.isNotBlank() }
                         ?.let(::MessageId)
+                val quoteInvalidationMessageId =
+                    when (event) {
+                        is build.raft.app.model.MessageHidden -> event.messageId.value
+                        is build.raft.app.model.MessageUpdated ->
+                            if (event.message.deletedAt != null || event.message.hiddenForMe || !event.message.editedAt.isNullOrBlank()) {
+                                event.message.id.value
+                            } else {
+                                null
+                            }
+                        else -> null
+                    }
+                if (quoteInvalidationMessageId != null) {
+                    val server = currentSession?.currentServerId?.takeIf { it.isNotBlank() } ?: storeScope.initialServerId
+                    if (!server.isNullOrBlank()) {
+                        sharedStores.resolvedQuotesStore.invalidateQuotesOf(server, quoteInvalidationMessageId)
+                    }
+                }
                 if (!event.isTaskProjectionEvent() && event !is MemberPresenceUpdated) {
                     threadViewModel.accept(
                         SharedThreadIntent.ApplyRealtimeEvent(
@@ -3349,8 +3366,18 @@ private fun SharedThreadRouteContentContent(
             channelArchived = renderedPayload.channelArchived,
             channelAuthorityStore = sharedStores.channelAuthorityStore,
         )
+    // Message edit & delete (`message_edit_delete_v0`): null while the flag is off, so the composer,
+    // menus and rows stay exactly as before. Placed before `renderedTimelineSlice` so optimistic
+    // local deletes during the 5s Undo window project directly onto the timeline.
+    val messageMutationHost =
+        rememberThreadMessageMutationHost(sharedStores, storeScope, currentServerId, data.bridge, composerDraftViewModel, threadViewModel)
+    val pendingLocalDeletes by
+        remember(messageMutationHost) {
+            messageMutationHost?.pendingLocalDeletes ?: MutableStateFlow(ThreadPendingLocalDeletes())
+        }.collectAsState()
     val renderedTimelineSlice =
         timelineSlice
+            .withPendingLocalDeletes(pendingLocalDeletes)
             .withThreadWriteActionsEnabled(renderSlice.writeActionsEnabled && !threadLimitLocked)
             .withThreadViewerMessageActions(
                 viewerIsGuest = threadViewerIsGuest,
@@ -4087,10 +4114,6 @@ private fun SharedThreadRouteContentContent(
         }
     }
     ThreadViewerImageEditSection()
-    // Message edit & delete (`message_edit_delete_v0`): null while the flag is off, so the composer,
-    // menus and rows stay exactly as before.
-    val messageMutationHost =
-        rememberThreadMessageMutationHost(sharedStores, storeScope, currentServerId, data.bridge, composerDraftViewModel, threadViewModel)
     // The composer's send, annotation, picked files and events (ThreadRouteComposerActions.kt), built every
     // composition by a local function (a method of its own, so this one only loads what it captures for
     // the call). The states they read and write stay here.

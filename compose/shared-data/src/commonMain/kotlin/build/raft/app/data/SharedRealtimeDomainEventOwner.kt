@@ -15,6 +15,7 @@ import build.raft.app.model.Heartbeat
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberPresenceUpdated
 import build.raft.app.model.Message
+import build.raft.app.model.MessageHidden
 import build.raft.app.model.MessageNew
 import build.raft.app.model.MessageType
 import build.raft.app.model.MessageUpdated
@@ -393,6 +394,16 @@ private class RealtimeGuardedSinkRegistration(
      * text, which the next list read brings).
      */
     suspend fun deliverSyncedMessageUpdate(serverId: String, event: MessageUpdated) {
+        val resolvedServerId = serverId.takeIf { it.isNotBlank() } ?: return
+        activeThreadSinks.forEach { sink -> sink.deliver(resolvedServerId, event) }
+        deliverToGuardedActiveThreadSinks(resolvedServerId, event)
+    }
+
+    /**
+     * Delete for me (slock #18123): a `message` delete from `/api/sync/changes`, delivered to open
+     * conversation pages like a live `message:hidden`.
+     */
+    suspend fun deliverSyncedMessageHidden(serverId: String, event: MessageHidden) {
         val resolvedServerId = serverId.takeIf { it.isNotBlank() } ?: return
         activeThreadSinks.forEach { sink -> sink.deliver(resolvedServerId, event) }
         deliverToGuardedActiveThreadSinks(resolvedServerId, event)
@@ -807,6 +818,11 @@ private class RealtimeGuardedSinkRegistration(
                         "realtime_domain_apply source=$source serverId=$resolvedServerId " +
                             "kind=message_updated id=${acceptedEvent.message.id.value} seq=${acceptedEvent.message.seq ?: -1L}"
                     )
+                is MessageHidden ->
+                    activeSinks?.log?.invoke(
+                        "realtime_domain_apply source=$source serverId=$resolvedServerId " +
+                            "kind=message_hidden id=${acceptedEvent.messageId.value} hiddenForMe=${acceptedEvent.hiddenForMe}"
+                    )
                 else -> Unit
             }
         }
@@ -1146,6 +1162,8 @@ private fun RealtimeEvent.realtimeDomainKey(serverId: String): String? =
             "message:new:$serverId:${message.id.value}:${message.seq ?: -1L}"
         is MessageUpdated ->
             "message:updated:$serverId:${message.id.value}:${message.seq ?: -1L}:${message.updatedAtLabel.orEmpty()}"
+        is MessageHidden ->
+            "message:hidden:$serverId:${messageId.value}:$hiddenForMe"
         is DirectMessageCreated ->
             "dm:new:$serverId:${channelId.value}"
         is ThreadUpdated ->

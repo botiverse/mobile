@@ -49,17 +49,37 @@ class ThreadMessageMenuEditDeleteTest {
     }
 
     @Test
-    fun anAssistantSentMessageGetsNoEditOrDeleteEntry() {
-        // Design v18 §a: its Retract (the assistant DM receipt card) stays the only way to take it back.
+    fun anAssistantSentMessageGetsOnlyDeleteForMeWhenRouteReadyAndNoEdit() {
+        // Design v18 §a + #proj-chat:#65: Retract stays the only way to delete for everyone, while
+        // Delete for me is available on any visible message once the route is ready.
         val delegated = message.copy(delegatedBy = MessageDelegatedBy(id = "a1", name = "Friday"), mutableUntil = "2026-12-02T08:02:00.000Z")
         val now = parseRaftTimestampEpochMillisOrNull("2026-12-02T08:00:30.000Z")!!
-        val ability = threadMessageMutationAbility(delegated, now, canPost = true, hideForMeAvailable = false)
-        // The menu overlay passes a callback only for what the ability allows.
+        val withoutHide = threadMessageMutationAbility(delegated, now, canPost = true, hideForMeAvailable = false)
+        val menuWithoutHide = actions(onEdit = { }.takeIf { withoutHide.edit }, onDeleteMessage = { }.takeIf { withoutHide.delete })
+        assertNull(menuWithoutHide.firstOrNull { it.group == "mutate" })
+
+        val withHide = threadMessageMutationAbility(delegated, now, canPost = true, hideForMeAvailable = true)
+        assertEquals(false, withHide.edit)
+        assertEquals(false, withHide.deleteForEveryone)
+        assertEquals(true, withHide.hideForMe)
+        val menuWithHide = actions(onEdit = { }.takeIf { withHide.edit }, onDeleteMessage = { }.takeIf { withHide.delete })
+        assertEquals(listOf(THREAD_MESSAGE_MENU_DELETE_MESSAGE_TAG), menuWithHide.filter { it.group == "mutate" }.map { it.testTag })
+
+        // The same message without the assistant label gets both Edit and Delete for everyone.
+        val own = threadMessageMutationAbility(delegated.copy(delegatedBy = null), now, canPost = true, hideForMeAvailable = true)
+        assertEquals(true, own.edit && own.deleteForEveryone && own.hideForMe)
+    }
+
+    @Test
+    fun anotherUsersMessageGetsOnlyDeleteForMeWhenAllowed() {
+        val other = message.copy(id = "m-other", authorId = "u-other", authorName = "Bob", isOwn = false)
+        val now = parseRaftTimestampEpochMillisOrNull("2026-12-02T08:00:30.000Z")!!
+        val ability = threadMessageMutationAbility(other, now, canPost = true, hideForMeAvailable = true)
+        assertEquals(false, ability.edit)
+        assertEquals(false, ability.deleteForEveryone)
+        assertEquals(true, ability.hideForMe)
         val menu = actions(onEdit = { }.takeIf { ability.edit }, onDeleteMessage = { }.takeIf { ability.delete })
-        assertNull(menu.firstOrNull { it.group == "mutate" })
-        // The same message without the assistant label does get both.
-        val own = threadMessageMutationAbility(delegated.copy(delegatedBy = null), now, canPost = true, hideForMeAvailable = false)
-        assertEquals(true, own.edit && own.deleteForEveryone)
+        assertEquals(listOf(THREAD_MESSAGE_MENU_DELETE_MESSAGE_TAG), menu.filter { it.group == "mutate" }.map { it.testTag })
     }
 
     private fun actions(onEdit: (() -> Unit)?, onDeleteMessage: (() -> Unit)?): List<ThreadMessageMenuAction> =

@@ -53,6 +53,7 @@ enum GeneratedRealtimeContract {
         static let heartbeat = "heartbeat"
         static let messageNew = "message:new"
         static let messageUpdated = "message:updated"
+        static let messageHidden = "message:hidden"
         static let directMessageNew = "dm:new"
         static let threadUpdated = "thread:updated"
         static let channelUpdated = "channel:updated"
@@ -131,6 +132,7 @@ enum GeneratedRealtimeContract {
             SocketEvent.messageNew,
             SocketEvent.directMessageNew,
             SocketEvent.messageUpdated,
+            SocketEvent.messageHidden,
             SocketEvent.threadUpdated,
             SocketEvent.channelUpdated,
             SocketEvent.channelMembersUpdated,

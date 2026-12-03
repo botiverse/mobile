@@ -543,6 +543,7 @@ internal fun RaftThreadMessageItem.toMessage(
         editedAt = editedAt,
         bodyRevision = bodyRevision,
         mutableUntil = mutableUntil,
+        hiddenForMe = hiddenForMe,
         replyCount = replyCount,
         unreadReplyCount = unreadReplyCount,
         firstUnreadReplyMessageId = firstUnreadReplyMessageId?.let(::MessageId),
@@ -695,6 +696,7 @@ internal fun Message.toRaftThreadMessageItem(currentUserId: String?): RaftThread
         editedAt = editedAt,
         bodyRevision = bodyRevision,
         mutableUntil = mutableUntil,
+        hiddenForMe = hiddenForMe,
         senderMembershipStatus =
             senderMembershipStatus?.takeIf { it.isNotBlank() }
                 ?: author.membershipStatus?.takeIf { it.isNotBlank() },

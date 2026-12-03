@@ -94,6 +94,10 @@ private data class WireInboxItem(
     // (thread: `latestActivityMessageId`, else `lastMessageId`) / a thread's parent was retracted.
     val latestRetracted: Boolean = false,
     val parentRetracted: Boolean = false,
+    // Delete for me (slock #18123): the viewer hid the latest message (with no eligible fallback)
+    // or hid the thread's root message.
+    val latestHiddenForMe: Boolean = false,
+    val hiddenForMe: Boolean = false,
     val lastActivityAt: String? = null,
     val lastReplyAt: String? = null,
     val replyCount: Int = 0,
@@ -523,6 +527,7 @@ private fun WireInboxItem.toChannelOrDmDomain(diagnostics: (String) -> Unit): In
         firstMentionMessageId = firstMentionMessageId?.takeIf { it.isNotBlank() }?.let(::MessageId),
         latestDelegatedBy = latestDelegatedBy.toMessageDelegatedBy(),
         latestRetracted = latestRetracted,
+        latestHiddenForMe = latestHiddenForMe,
     )
 }
 
@@ -562,6 +567,8 @@ private fun WireInboxItem.toThreadDomain(diagnostics: (String) -> Unit): InboxIt
         latestDelegatedBy = latestDelegatedBy.toMessageDelegatedBy(),
         latestRetracted = latestRetracted,
         parentRetracted = parentRetracted,
+        latestHiddenForMe = latestHiddenForMe,
+        hiddenForMe = hiddenForMe,
         latestActivitySenderKind =
             latestActivitySenderType.toSenderKind(
                 source = "inbox_latest_activity_sender",

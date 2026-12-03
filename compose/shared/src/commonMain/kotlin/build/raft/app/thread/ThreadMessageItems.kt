@@ -101,6 +101,11 @@ internal data class RaftThreadMessageItem(
     val editedAt: String? = null,
     val bodyRevision: Long? = null,
     val mutableUntil: String? = null,
+    /**
+     * Delete for me (slock #18123): placeholder for a thread root this viewer hid that keeps its
+     * replies. Drawn as one muted line with no author, avatar, actions or Undo.
+     */
+    val hiddenForMe: Boolean = false,
     val senderMembershipStatus: String? = null,
     val authorDeletedAt: String? = null,
     val timestampLabel: String = "",

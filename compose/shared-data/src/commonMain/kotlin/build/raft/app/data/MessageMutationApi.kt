@@ -2,6 +2,9 @@ package build.raft.app.data
 
 import build.raft.app.RaftCoreInternalApi
 import build.raft.app.model.ServerId
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -28,10 +31,12 @@ import kotlinx.serialization.json.longOrNull
  *   only the `message:updated` echo of an author edit or delete does, as a decimal string
  *   (`withBodyRevision`); other `message:updated` sources omit it.
  * - `PATCH /api/messages/:id` `{ content, expectedRevision, requestId }` → 200
- *   `{ messageId, bodyRevision, editedAt, readBefore: { agents }, mutationWindowMs }`.
+ *   `{ messageId, bodyRevision, editedAt, mutationWindowMs }`.
  *   `bodyRevision` and `expectedRevision` are bigint text ("2"); a number is accepted too.
  * - `DELETE /api/messages/:id` → 200 `{ messageId, deletedAt, deletedBy: "author" | "owner",
- *   readBefore?: { agents }, mutationWindowMs }`.
+ *   mutationWindowMs }`.
+ * - `PUT /api/messages/:id/hidden` (no body, slock #18123 `3e12f4c2`) → 200
+ *   `{ messageId, channelId, hidden: true, hiddenForMe?: true }`.
  * - Errors are `{ code, error }`: 404 `message_not_found` (also: not the author, flag off),
  *   403 `assistant_mutation_forbidden`, 403 `channel_read_only` (GET and PATCH),
  *   400 `invalid_request`, 409 `message_deleted`, 409 `idempotency_conflict`,
@@ -41,15 +46,57 @@ import kotlinx.serialization.json.longOrNull
  *   card or non-chat message, one an assistant sent for its owner (`delegated_by_agent_id`), or one
  *   on a pilot encrypted server (stored ciphertext / configured shadow owner). DELETE returns it only
  *   for a card or non-chat message (`authorize`); assistant-sent and encrypted messages delete as usual.
- * - Hide for me (Architecture §4b, a separate server PR): route not published. [MESSAGE_HIDE_FOR_ME_ROUTE_READY]
- *   keeps the client from offering it until it is.
  */
 
-/** The hide-for-me routes exist on the server (Architecture §4b). False until that PR merges. */
-const val MESSAGE_HIDE_FOR_ME_ROUTE_READY: Boolean = false
+/** The hide-for-me route (`PUT /api/messages/:id/hidden`, slock #18123) is shipped behind `message_edit_delete_v0`. */
+const val MESSAGE_HIDE_FOR_ME_ROUTE_READY: Boolean = true
 
 /** Server `MAX_EDITS_PER_MESSAGE` (messageMutationService.ts): a message is edited at most this many times. */
 const val MESSAGE_EDIT_MAX_EDITS: Int = 10
+
+/**
+ * Best-effort registry of active message-delete Undo hosts flushed by [SharedAuthDataSource.logout]
+ * while the current session token is still valid, before session clearing (`slock#18121`
+ * `7f07e499` + `169a1cfe`). Advances [currentSessionGeneration] on logout so late responses from
+ * the signed-out account never leak into the next account's state (even on the same server).
+ */
+@RaftCoreInternalApi object RaftPendingMessageDeleteLogoutFlusher {
+    private const val FlushTimeoutMillis = 1_500L
+    private val lock = SynchronizedObject()
+    private val flushers = LinkedHashMap<Any, suspend () -> Unit>()
+    private var sessionGeneration: Long = 0L
+
+    fun currentSessionGeneration(): Long = synchronized(lock) { sessionGeneration }
+
+    fun register(token: Any, flush: suspend () -> Unit) {
+        synchronized(lock) {
+            flushers[token] = flush
+        }
+    }
+
+    fun unregister(token: Any) {
+        synchronized(lock) {
+            flushers.remove(token)
+        }
+    }
+
+    suspend fun flushBeforeLogout() {
+        val snapshot =
+            synchronized(lock) {
+                // Advance the session generation first: every queued PendingDeleteEntry already
+                // captured the outgoing generation, so its HTTP request still goes out with the
+                // valid token while its late response can never mutate the next account's state.
+                sessionGeneration += 1L
+                flushers.values.toList()
+            }
+        if (snapshot.isEmpty()) return
+        withTimeoutOrNull(FlushTimeoutMillis) {
+            for (flush in snapshot) {
+                runCatching { flush() }
+            }
+        }
+    }
+}
 
 private val messageMutationJson = Json {
     ignoreUnknownKeys = true
@@ -65,14 +112,10 @@ private data class WireMessageEditRequest(
 )
 
 @Serializable
-private data class WireReadBefore(val agents: Int? = null)
-
-@Serializable
 private data class WireMessageEditResponse(
     val messageId: String? = null,
     val bodyRevision: JsonElement? = null,
     val editedAt: String? = null,
-    val readBefore: WireReadBefore? = null,
     val mutationWindowMs: Long? = null,
 )
 
@@ -81,8 +124,16 @@ private data class WireMessageDeleteResponse(
     val messageId: String? = null,
     val deletedAt: String? = null,
     val deletedBy: String? = null,
-    val readBefore: WireReadBefore? = null,
     val mutationWindowMs: Long? = null,
+)
+
+/** `PUT /api/messages/:id/hidden` answer (slock #18123): `{ messageId, channelId, hidden: true, hiddenForMe?: true }`. */
+@Serializable
+private data class WireMessageHideResponse(
+    val messageId: String? = null,
+    val channelId: String? = null,
+    val hidden: Boolean? = null,
+    val hiddenForMe: Boolean? = null,
 )
 
 /** `beginMessageEdit`'s answer: `{ content, bodyRevision, mutableUntil }`. */
@@ -144,19 +195,27 @@ sealed interface MessageEditSourceResult {
 }
 
 sealed interface MessageEditResult {
-    /** Saved as [bodyRevision]; [readByAgents] agents had read the earlier text. */
-    data class Saved(val bodyRevision: Long?, val editedAt: String?, val readByAgents: Int) : MessageEditResult
+    /** Saved as [bodyRevision]; no agent read-count toast is surfaced to the author (slock #18119). */
+    data class Saved(val bodyRevision: Long?, val editedAt: String?) : MessageEditResult
     data class Refused(val refusal: MessageMutationRefusal) : MessageEditResult
 }
 
 sealed interface MessageDeleteResult {
-    /** Deleted for everyone; [readByAgents] agents had read it (null when the server didn't say). */
-    data class Deleted(val deletedAt: String?, val deletedBy: String?, val readByAgents: Int?) : MessageDeleteResult
+    /** Deleted for everyone; no agent read-count toast is surfaced to the author (slock #18119). */
+    data class Deleted(val deletedAt: String?, val deletedBy: String?) : MessageDeleteResult
     data class Refused(val refusal: MessageMutationRefusal) : MessageDeleteResult
 }
 
 sealed interface MessageHideResult {
-    data object Done : MessageHideResult
+    /**
+     * Hidden for this viewer (`PUT /api/messages/:id/hidden`, slock #18123). When [hiddenForMe] is
+     * true, the message is a thread root that keeps its replies and stays as a single muted line.
+     */
+    data class Done(
+        val messageId: String,
+        val channelId: String,
+        val hiddenForMe: Boolean = false,
+    ) : MessageHideResult
     data class Refused(val refusal: MessageMutationRefusal) : MessageHideResult
 }
 
@@ -174,8 +233,6 @@ interface RaftMessageMutationApi {
     suspend fun deleteForEveryone(serverId: ServerId, messageId: String): MessageDeleteResult
 
     suspend fun hideForMe(serverId: ServerId, messageId: String): MessageHideResult
-
-    suspend fun unhideForMe(serverId: ServerId, messageId: String): MessageHideResult
 }
 
 private fun messageMutationErrorBody(bodyText: String?): JsonObject? =
@@ -274,7 +331,6 @@ private fun JsonObject.stringField(name: String): String? =
     return MessageEditResult.Saved(
         bodyRevision = parseMessageBodyRevision(wire?.bodyRevision),
         editedAt = wire?.editedAt?.takeIf(String::isNotBlank),
-        readByAgents = wire?.readBefore?.agents?.coerceAtLeast(0) ?: 0,
     )
 }
 
@@ -287,12 +343,28 @@ private fun JsonObject.stringField(name: String): String? =
     return MessageDeleteResult.Deleted(
         deletedAt = wire?.deletedAt?.takeIf(String::isNotBlank),
         deletedBy = wire?.deletedBy?.takeIf(String::isNotBlank),
-        readByAgents = wire?.readBefore?.agents?.coerceAtLeast(0),
     )
 }
 
-@RaftCoreInternalApi fun messageHideResultOf(code: Int, bodyText: String?, traceId: String?): MessageHideResult =
-    if (code in 200..299) MessageHideResult.Done else MessageHideResult.Refused(messageMutationRefusalOf(code, bodyText, traceId))
+@RaftCoreInternalApi fun messageHideResultOf(code: Int, bodyText: String?, traceId: String?): MessageHideResult {
+    if (code !in 200..299) return MessageHideResult.Refused(messageMutationRefusalOf(code, bodyText, traceId))
+    val wire =
+        bodyText?.let { text ->
+            runCatching { messageMutationJson.decodeFromString(WireMessageHideResponse.serializer(), text) }.getOrNull()
+        }
+    val messageId = wire?.messageId?.trim()?.takeIf(String::isNotEmpty)
+    val channelId = wire?.channelId?.trim()?.takeIf(String::isNotEmpty)
+    if (wire?.hidden == true && messageId != null && channelId != null) {
+        return MessageHideResult.Done(
+            messageId = messageId,
+            channelId = channelId,
+            hiddenForMe = wire.hiddenForMe == true,
+        )
+    }
+    return MessageHideResult.Refused(
+        MessageMutationRefusal.Failed(ScreenError(code = "message_hide_unreadable", traceId = traceId))
+    )
+}
 
 /** The request body of one edit; [requestId] dedupes a retry of the same save on the server. */
 @RaftCoreInternalApi fun messageEditRequestBody(content: String, expectedRevision: Long, requestId: String): String =
@@ -359,24 +431,13 @@ private fun HomeNetworkResponse.retryAfterHeader(): String? =
         return messageDeleteResultOf(response.code, response.bodyText ?: response.errorBodyText, response.traceId)
     }
 
-    override suspend fun hideForMe(serverId: ServerId, messageId: String): MessageHideResult =
-        hideRequest(serverId, messageId, method = "PUT")
-
-    override suspend fun unhideForMe(serverId: ServerId, messageId: String): MessageHideResult =
-        hideRequest(serverId, messageId, method = "DELETE")
-
-    // PENDING contract verification: the hide-for-me route is not published (Architecture §4b);
-    // never called while [MESSAGE_HIDE_FOR_ME_ROUTE_READY] is false.
-    private suspend fun hideRequest(serverId: ServerId, messageId: String, method: String): MessageHideResult {
-        if (!MESSAGE_HIDE_FOR_ME_ROUTE_READY) {
-            return MessageHideResult.Refused(MessageMutationRefusal.Failed(ScreenError(code = "hide_for_me_unavailable", traceId = null)))
-        }
+    override suspend fun hideForMe(serverId: ServerId, messageId: String): MessageHideResult {
         val response =
             runCatchingPreservingCancellation {
                 networkClient.request(
                     priority = DataRequestPriority.Foreground,
                     path = "messages/${encodeMessageMutationPathSegment(messageId)}/hidden",
-                    method = method,
+                    method = "PUT",
                     serverIdOverride = serverId,
                 )
             }.getOrElse { return MessageHideResult.Refused(networkFailure()) }

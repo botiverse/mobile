@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
@@ -31,11 +32,15 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import build.raft.app.base.BridgeModule
 import build.raft.app.SharedThreadComposerDraftIntent
 import build.raft.app.SharedThreadComposerDraftViewModel
 import build.raft.app.data.MESSAGE_EDIT_MAX_EDITS
 import build.raft.app.data.RaftMessageMutationNetworkApi
+import build.raft.app.data.RaftPendingMessageDeleteLogoutFlusher
 import build.raft.app.data.RaftShellStoreScope
 import build.raft.app.data.RaftSharedStoreProvider
 import build.raft.app.data.SharedServerFeatureFlags
@@ -59,11 +64,14 @@ import build.raft.designsystem.components.raftTouchTarget
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import build.raft.designsystem.tokens.RaftRadius
+import kotlinx.coroutines.delay
 
 /*
- * Message edit & delete, the Compose side (`#proj-mobile:#523`, design "编辑与删除消息" v18):
- * the page's host, the editing bar above the composer, the delete confirm, the "(edited)" marker.
- * Every piece draws nothing without a host, and there is no host while the flag is off.
+ * Message edit & delete, the Compose side (`#proj-mobile:#523`, `#proj-chat:#65`, design
+ * "编辑与删除消息" v18 / `slock#18121`): the page's host, the editing bar above the composer, the
+ * delete confirm with live 2-minute expiry and 5-second Undo flush on background/leave, and the
+ * "(edited)" marker. Every piece draws nothing without a host, and there is no host while
+ * `message_edit_delete_v0` is off.
  */
 
 /** The page's edit & delete host; null while `message_edit_delete_v0` is off for this server. */
@@ -78,7 +86,9 @@ internal fun rememberMessageEditDeleteEnabled(flags: SharedServerFeatureFlags, s
 
 /**
  * The page's [ThreadMessageMutationHost], or null while the flag is off (every surface then stays
- * exactly as before). Follows the page's messages so an edit whose message was deleted elsewhere ends.
+ * exactly as before). Follows the page's messages so an edit whose message was deleted elsewhere
+ * ends, and flushes any pending Undo-window deletes immediately when the app backgrounds (`ON_STOP`)
+ * or the page leaves composition (`onDispose`).
  */
 @Composable
 internal fun rememberThreadMessageMutationHost(
@@ -111,6 +121,28 @@ internal fun rememberThreadMessageMutationHost(
                     applyLocal = { mutation -> threadViewModel.dispatch(SharedThreadIntent.ApplyLocalMessageMutation(mutation)) },
                     toast = { toast -> showThreadMessageMutationToast(bridge, toast) },
                     scope = scope,
+                    flushScope = sharedStores.threadSendScope,
+                    showUndoToast = { undoToast -> showThreadMessageDeleteUndoToast(bridge, undoToast) },
+                    onMessageHiddenConfirmed = { hiddenMessageId, _, _ ->
+                        val payload = threadViewModel.state.value.payload
+                        val resolvedQuotesStore = sharedStores.resolvedQuotesStore
+                        resolvedQuotesStore.invalidateQuotesOf(server, hiddenMessageId)
+                        val loadedMessages =
+                            buildList(payload.messages.size + 1) {
+                                payload.originMessage?.let { add(it.id to it.body) }
+                                payload.messages.forEach { add(it.id to it.body) }
+                            }
+                        resolvedQuotesStore.refreshQuotesOfChangedMessage(
+                            serverId = server,
+                            changedMessageId = hiddenMessageId,
+                            loadedMessages = loadedMessages,
+                        )
+                    },
+                    isActiveServer = {
+                        val snap = sharedStores.authStore.readInMemorySessionSnapshot()?.session
+                        snap != null && snap.currentServerId?.trim() == server
+                    },
+                    sessionGeneration = RaftPendingMessageDeleteLogoutFlusher::currentSessionGeneration,
                 )
             }
         }
@@ -122,19 +154,59 @@ internal fun rememberThreadMessageMutationHost(
                 }
             }
         }
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(host, lifecycleOwner) {
+            RaftPendingMessageDeleteLogoutFlusher.register(host, host::endForSignOutAndJoin)
+            val observer =
+                LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_STOP) {
+                        host.flushAllPendingDeletes()
+                    }
+                }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                RaftPendingMessageDeleteLogoutFlusher.unregister(host)
+                lifecycleOwner.lifecycle.removeObserver(observer)
+                host.flushAllPendingDeletes()
+            }
+        }
     }
     return host
 }
 
-/** Words [toast] (design d: the receipt names only the agents that had read it) and shows it. */
+/** Shows the 5-second pre-submit Undo toast with no icon and returns a dismiss handle. */
+internal fun showThreadMessageDeleteUndoToast(
+    bridge: BridgeModule,
+    toast: ThreadMessageMutationToast.DeleteUndo,
+): (() -> Unit)? {
+    val title =
+        if (toast.count > 1) {
+            Res.string.message_delete_done_many_toast.format(toast.count).resolve()
+        } else {
+            when (toast.singleChoice) {
+                ThreadMessageDeleteChoice.ForEveryone -> Res.string.message_delete_done_toast.desc().resolve()
+                ThreadMessageDeleteChoice.ForMe, null -> Res.string.message_hidden_toast.desc().resolve()
+            }
+        }
+    return bridge.toastWithActionHandle(
+        content = title,
+        actionLabel = Res.string.message_delete_undo.desc().resolve(),
+        onAction = toast.onUndo,
+        intent = null,
+        durationMillis = toast.durationMillis,
+    )
+}
+
+/** Words [toast] and shows it (no verbose agent read-count toasts per `slock#18119`). */
 internal fun showThreadMessageMutationToast(bridge: BridgeModule, toast: ThreadMessageMutationToast) {
     when (toast) {
-        is ThreadMessageMutationToast.EditReceipt -> bridge.toast(Res.string.message_edit_receipt.format(toast.agents).resolve())
-        is ThreadMessageMutationToast.DeleteReceipt -> bridge.toast(Res.string.message_delete_receipt.format(toast.agents).resolve())
+        is ThreadMessageMutationToast.DeleteUndo -> showThreadMessageDeleteUndoToast(bridge, toast)
+        ThreadMessageMutationToast.DeletedPlain -> bridge.toast(Res.string.message_delete_done_toast.desc().resolve())
         is ThreadMessageMutationToast.DeleteExpired -> bridge.toast(Res.string.message_delete_expired_toast.format(toast.minutes).resolve())
-        ThreadMessageMutationToast.Hidden -> bridge.toast(Res.string.message_hidden_toast.desc().resolve())
         is ThreadMessageMutationToast.DeleteFailed ->
             bridge.errorToast(Res.string.message_delete_failed.desc().resolve(), reason = toast.error?.serverMessage, traceId = toast.error?.traceId)
+        is ThreadMessageMutationToast.DeleteForMeFailed ->
+            bridge.errorToast(Res.string.message_delete_for_me_failed.desc().resolve(), reason = toast.error?.serverMessage, traceId = toast.error?.traceId)
         is ThreadMessageMutationToast.ReadOnly ->
             bridge.toastWithAction(
                 content = Res.string.message_edit_read_only_toast.desc().resolve(),
@@ -163,6 +235,9 @@ internal const val ThreadMessageEditConflictOverwriteTag = "message-edit-conflic
 internal const val ThreadMessageComposerNoticeTag = "message-edit-composer-notice"
 internal const val ThreadMessageDeleteDialogTag = "message-delete-dialog"
 internal const val ThreadMessageDeleteConfirmTag = "message-delete-confirm"
+internal const val ThreadMessageDeleteScopeEveryoneTag = "message-delete-scope-everyone"
+internal const val ThreadMessageDeleteScopeMeTag = "message-delete-scope-me"
+internal const val ThreadMessageDeleteScopeBodyTag = "message-delete-scope-body"
 internal const val ThreadMessageEditedMarkerTag = "message-edited-marker"
 
 /**
@@ -297,23 +372,43 @@ private fun threadMessageComposerNoticeText(notice: ThreadMessageComposerNotice)
     }
 
 /**
- * The delete confirm (design c): both choices as radios, "for everyone" chosen, when the author's
- * window is open; otherwise just the one choice, said in the title. Cancel first, Delete in red.
+ * The delete confirm (design c, `slock#18121`):
+ * - Own message inside its 2-minute window (`offersForEveryoneOption`): 2-option radio group
+ *   ("Delete for everyone" default, "Delete for me") with consequence text following the choice.
+ *   If the 2-minute window closes while open, "Delete for everyone" disables with "Past N minutes"
+ *   and "Delete for me" is automatically selected.
+ * - Someone else's message or own message past 2 minutes: single "Delete this message for you
+ *   only?" confirmation with no radio buttons.
+ * - Confirm closes immediately and starts the 5s pre-submit Undo toast (`ThreadMessageMutationHost`).
  */
 @Composable
 internal fun ThreadMessageDeleteDialog(host: ThreadMessageMutationHost) {
     val request by host.deleteRequest.collectAsState()
     val current = request ?: return
-    val forEveryone = ThreadMessageDeleteChoice.ForEveryone in current.choices
+    LaunchedEffect(current.messageId, current.mutableUntilMillis, current.windowClosed, current.offersForEveryoneOption) {
+        if (!current.offersForEveryoneOption || current.windowClosed) return@LaunchedEffect
+        val until = current.mutableUntilMillis ?: return@LaunchedEffect
+        val delayMs = (until - host.currentTimeMillis()).coerceAtLeast(0L)
+        if (delayMs > 0L) delay(delayMs)
+        host.onDeleteWindowClosed(current.messageId)
+    }
+    val forEveryone = current.offersForEveryoneOption
     val forMe = ThreadMessageDeleteChoice.ForMe in current.choices
+    val effectiveSelected = current.effectiveSelected
     val title =
-        if (!forEveryone && forMe) stringResource(Res.string.message_delete_for_me_title) else stringResource(Res.string.message_delete_title)
+        if (!forEveryone && forMe) {
+            stringResource(Res.string.message_delete_for_me_title)
+        } else {
+            stringResource(Res.string.message_delete_title)
+        }
+    // Red for both ways (`slock#18121` `7f07e499`): neither can be undone once the Undo toast closes.
+    val confirmVariant = RaftButtonVariant.Danger
     RaftDialog(
         onDismissRequest = host::dismissDelete,
         title = title,
         modifier = Modifier.testTag(ThreadMessageDeleteDialogTag),
         size = RaftDialogSize.Sm,
-        dismissOnClickOutside = !current.working,
+        dismissOnClickOutside = true,
         closeLabel = stringResource(Res.string.common_close),
         footer = {
             RaftButton(
@@ -321,14 +416,12 @@ internal fun ThreadMessageDeleteDialog(host: ThreadMessageMutationHost) {
                 onClick = host::dismissDelete,
                 variant = RaftButtonVariant.Ghost,
                 size = RaftButtonSize.Lg,
-                enabled = !current.working,
             )
             RaftButton(
                 text = stringResource(Res.string.common_delete),
                 onClick = host::confirmDelete,
-                variant = RaftButtonVariant.Danger,
+                variant = confirmVariant,
                 size = RaftButtonSize.Lg,
-                loading = current.working,
                 modifier = Modifier.testTag(ThreadMessageDeleteConfirmTag),
             )
         },
@@ -336,20 +429,39 @@ internal fun ThreadMessageDeleteDialog(host: ThreadMessageMutationHost) {
         val everyoneBody = stringResource(Res.string.message_delete_for_everyone_body, current.authorName)
         when {
             forEveryone && forMe ->
-                RaftRadioGroup {
-                    RaftRadioRow(
-                        label = stringResource(Res.string.message_delete_for_everyone),
-                        description = everyoneBody,
-                        selected = current.selected == ThreadMessageDeleteChoice.ForEveryone,
-                        onClick = { host.selectDeleteChoice(ThreadMessageDeleteChoice.ForEveryone) },
-                        enabled = !current.working,
-                    )
-                    RaftRadioRow(
-                        label = stringResource(Res.string.message_delete_for_me),
-                        description = stringResource(Res.string.message_delete_for_me_body),
-                        selected = current.selected == ThreadMessageDeleteChoice.ForMe,
-                        onClick = { host.selectDeleteChoice(ThreadMessageDeleteChoice.ForMe) },
-                        enabled = !current.working,
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RaftRadioGroup {
+                        RaftRadioRow(
+                            label = stringResource(Res.string.message_delete_for_everyone),
+                            description =
+                                if (current.windowClosed) {
+                                    stringResource(Res.string.message_delete_for_everyone_closed, current.windowMinutes)
+                                } else {
+                                    null
+                                },
+                            selected = effectiveSelected == ThreadMessageDeleteChoice.ForEveryone,
+                            onClick = { host.selectDeleteChoice(ThreadMessageDeleteChoice.ForEveryone) },
+                            enabled = !current.windowClosed,
+                            modifier = Modifier.testTag(ThreadMessageDeleteScopeEveryoneTag),
+                        )
+                        RaftRadioRow(
+                            label = stringResource(Res.string.message_delete_for_me),
+                            selected = effectiveSelected == ThreadMessageDeleteChoice.ForMe,
+                            onClick = { host.selectDeleteChoice(ThreadMessageDeleteChoice.ForMe) },
+                            enabled = true,
+                            modifier = Modifier.testTag(ThreadMessageDeleteScopeMeTag),
+                        )
+                    }
+                    RaftText(
+                        text =
+                            if (effectiveSelected == ThreadMessageDeleteChoice.ForEveryone) {
+                                everyoneBody
+                            } else {
+                                stringResource(Res.string.message_delete_for_me_body)
+                            },
+                        style = RaftTheme.typography.footnote,
+                        color = RaftTheme.colors.foregroundMuted,
+                        modifier = Modifier.testTag(ThreadMessageDeleteScopeBodyTag),
                     )
                 }
             forEveryone ->

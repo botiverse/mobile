@@ -98,6 +98,8 @@ private val threadMessagesJson = Json {
     val editedAt: String? = null,
     val bodyRevision: JsonElement? = null,
     val mutableUntil: String? = null,
+    /** Delete for me (slock #18123): placeholder for a hidden thread root that keeps its replies. */
+    val hiddenForMe: Boolean = false,
     /** System-message subtype (`worker.ended`, etc.); null for chat or untyped system notices. */
     val systemSubtype: String? = null,
     /** Resolved mention facts; see [WireMessageMention]. */

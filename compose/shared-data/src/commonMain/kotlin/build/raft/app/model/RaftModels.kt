@@ -946,6 +946,12 @@ data class Message(
     val bodyRevision: Long? = null,
     /** The end of the author's edit / delete window by the server's clock (wire `mutableUntil`, ISO). */
     val mutableUntil: String? = null,
+    /**
+     * Delete for me (slock #18123): the server's placeholder for a thread root this viewer hid that
+     * keeps its replies (`id`, `channelId`, `seq`, `createdAt`, `threadId`, `hiddenForMe: true`,
+     * `content: ""`). Drawn as one muted line with no author, avatar, actions or Undo.
+     */
+    val hiddenForMe: Boolean = false,
     val randomId: String? = null,
     /** Canonical numeric creation time used for ordering; never derived from localized display text. */
     @Transient val createdAtEpochMillis: Long? = null,
@@ -1414,6 +1420,18 @@ data class MessageSystemProvenance(
 data class MessageUpdated(
     val message: Message,
     @Transient val decodedCanonical: CanonicalMessageCarry? = null,
+) : RealtimeEvent
+
+/**
+ * Delete for me (slock #18123): emitted to the viewer's own `user:<id>` sockets when they hide a
+ * message (`PUT /api/messages/:id/hidden`), and synthesized from incremental sync `message` deletes.
+ * When [hiddenForMe] is true, the message is a thread root that keeps its replies as a placeholder.
+ */
+@Serializable
+data class MessageHidden(
+    val messageId: MessageId,
+    val channelId: ChannelId,
+    val hiddenForMe: Boolean = false,
 ) : RealtimeEvent
 
 @Serializable

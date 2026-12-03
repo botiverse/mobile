@@ -29,43 +29,95 @@ internal val Message.isRetracted: Boolean
     get() = !deletedAt.isNullOrBlank()
 
 /**
+ * Delete for me (slock #18123): turns a thread root into its server-matching single-line
+ * placeholder (`hiddenForMe = true`, blank body, no attachments/reactions/delegation/cards),
+ * keeping its thread identity and reply summary clickable below it.
+ */
+internal fun RaftThreadMessageItem.asHiddenForMePlaceholder(): RaftThreadMessageItem =
+    copy(
+        hiddenForMe = true,
+        body = "",
+        delegatedBy = null,
+        attachments = emptyList(),
+        reactions = emptyList(),
+        forwardBundle = null,
+        externalMentionSpans = emptyList(),
+        metadata = emptyMap(),
+        commentRef = null,
+        resolvedQuotes = emptyMap(),
+        quoteStatuses = emptyMap(),
+    )
+
+/** Whether [this] message is a hidden thread root that keeps a placeholder row in the list. */
+internal fun RaftThreadMessageItem.keepsHiddenForMePlaceholder(serverHint: Boolean = false): Boolean =
+    serverHint || hiddenForMe || replyCount > 0 || (inlineReplies?.replyCount ?: 0) > 0
+
+/**
  * This message without anything its owner took back: no attachments, reactions or forwarded
  * bundle. The body stays the server's placeholder (previews and copies read it); the message row
  * renders its own localized words instead. Returns this item itself when nothing changes.
  */
 internal fun RaftThreadMessageItem.withoutRetractedContent(): RaftThreadMessageItem =
-    if (!isRetracted || (attachments.isEmpty() && reactions.isEmpty() && forwardBundle == null && externalMentionSpans.isEmpty())) {
-        this
-    } else {
-        copy(attachments = emptyList(), reactions = emptyList(), forwardBundle = null, externalMentionSpans = emptyList())
+    when {
+        hiddenForMe ->
+            if (body.isEmpty() && delegatedBy == null && attachments.isEmpty() && reactions.isEmpty() && forwardBundle == null && externalMentionSpans.isEmpty() && metadata.isEmpty() && commentRef == null) {
+                this
+            } else {
+                asHiddenForMePlaceholder()
+            }
+        !isRetracted || (attachments.isEmpty() && reactions.isEmpty() && forwardBundle == null && externalMentionSpans.isEmpty()) ->
+            this
+        else ->
+            copy(attachments = emptyList(), reactions = emptyList(), forwardBundle = null, externalMentionSpans = emptyList())
     }
 
-/** Whether this payload's timeline or origin message [messageId] is retracted. */
+/** Whether this payload's timeline or origin message [messageId] is retracted or hidden for me. */
 internal fun RaftThreadScreenPayload.isRetractedMessage(messageId: String): Boolean =
-    messages.any { it.id == messageId && it.isRetracted } || originMessage?.let { it.id == messageId && it.isRetracted } == true
+    messages.any { it.id == messageId && (it.isRetracted || it.hiddenForMe) } ||
+        originMessage?.let { it.id == messageId && (it.isRetracted || it.hiddenForMe) } == true
 
 /** The domain-message form of [withoutRetractedContent] (shared thread message cache). */
 internal fun Message.withoutRetractedContent(): Message =
-    if (!isRetracted || (attachments.isEmpty() && reactions.isNullOrEmpty() && forwardBundle == null && externalMentionSpans.isEmpty())) {
-        this
-    } else {
-        copy(attachments = emptyList(), reactions = emptyList(), forwardBundle = null, externalMentionSpans = emptyList())
+    when {
+        hiddenForMe ->
+            if (body.isEmpty() && delegatedBy == null && attachments.isEmpty() && reactions.isNullOrEmpty() && forwardBundle == null && externalMentionSpans.isEmpty() && metadata.isEmpty() && commentRef == null) {
+                this
+            } else {
+                copy(
+                    body = "",
+                    delegatedBy = null,
+                    attachments = emptyList(),
+                    reactions = emptyList(),
+                    forwardBundle = null,
+                    externalMentionSpans = emptyList(),
+                    metadata = emptyMap(),
+                    commentRef = null,
+                )
+            }
+        !isRetracted || (attachments.isEmpty() && reactions.isNullOrEmpty() && forwardBundle == null && externalMentionSpans.isEmpty()) ->
+            this
+        else ->
+            copy(attachments = emptyList(), reactions = emptyList(), forwardBundle = null, externalMentionSpans = emptyList())
     }
 
-/** [incoming] as retracted when [known] (the same message) already is; otherwise [incoming]. */
+/** [incoming] as retracted/hidden when [known] (the same message) already is; otherwise [incoming]. */
 internal fun RaftThreadMessageItem.withKnownRetractionFrom(known: RaftThreadMessageItem?): RaftThreadMessageItem =
-    if (isRetracted || known == null || known.id != id || !known.isRetracted) {
-        this
-    } else {
-        copy(deletedAt = known.deletedAt, deletedBy = known.deletedBy ?: deletedBy, body = known.body).withoutRetractedContent()
+    when {
+        known == null || known.id != id -> this
+        !hiddenForMe && known.hiddenForMe -> asHiddenForMePlaceholder()
+        !isRetracted && known.isRetracted ->
+            copy(deletedAt = known.deletedAt, deletedBy = known.deletedBy ?: deletedBy, body = known.body).withoutRetractedContent()
+        else -> this
     }
 
 /** The domain-message form of [withKnownRetractionFrom] (shared thread message cache). */
 internal fun Message.withKnownRetractionFrom(known: Message?): Message =
-    if (isRetracted || known == null || known.id != id || !known.isRetracted) {
-        withoutRetractedContent()
-    } else {
-        copy(deletedAt = known.deletedAt, deletedBy = known.deletedBy ?: deletedBy, body = known.body).withoutRetractedContent()
+    when {
+        known == null || known.id != id -> withoutRetractedContent()
+        !hiddenForMe && known.hiddenForMe -> copy(hiddenForMe = true).withoutRetractedContent()
+        !isRetracted && known.isRetracted ->
+            copy(deletedAt = known.deletedAt, deletedBy = known.deletedBy ?: deletedBy, body = known.body).withoutRetractedContent()
+        else -> withoutRetractedContent()
     }
 
 /**
@@ -76,7 +128,7 @@ internal fun List<RaftThreadMessageItem>.withKnownRetractionsFrom(
     known: List<RaftThreadMessageItem>
 ): List<RaftThreadMessageItem> {
     if (isEmpty()) return this
-    val retracted = known.filter { it.isRetracted }.associateBy { it.id }
+    val retracted = known.filter { it.isRetracted || it.hiddenForMe }.associateBy { it.id }
     if (retracted.isEmpty()) return this
     var changed = false
     val merged =

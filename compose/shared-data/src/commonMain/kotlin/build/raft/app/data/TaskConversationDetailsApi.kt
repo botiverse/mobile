@@ -274,6 +274,7 @@ private fun JsonElement.jsonDisplayString(): String =
     val author: MemberProfile?,
     val firstLine: String,
     val createdAt: String?,
+    val hiddenForMe: Boolean = false,
 )
 
 /**
@@ -287,12 +288,22 @@ private fun JsonElement.jsonDisplayString(): String =
 @RaftCoreInternalApi fun parseTaskSourceMessage(bodyText: String, channelId: ChannelId, messageId: MessageId): TaskSourceMessagePreview? {
     val page = parseSharedMessageContext(bodyText, ThreadId(channelId.value))
     val message = page.messages.firstOrNull { it.id == messageId } ?: return null
+    if (message.hiddenForMe) {
+        return TaskSourceMessagePreview(
+            messageId = message.id,
+            author = null,
+            firstLine = "",
+            createdAt = null,
+            hiddenForMe = true,
+        )
+    }
     return TaskSourceMessagePreview(
         messageId = message.id,
         // The task head shows this name; an unnamed External sender reads as the localized "External user".
         author = message.author.copy(displayName = message.shownAuthorName()),
         firstLine = taskSourcePreviewLine(message.body),
         createdAt = message.timestampLabel.takeIf { it.isNotBlank() },
+        hiddenForMe = false,
     )
 }
 

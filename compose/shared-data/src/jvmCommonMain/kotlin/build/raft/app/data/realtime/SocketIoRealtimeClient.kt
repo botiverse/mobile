@@ -919,6 +919,7 @@ private fun Any?.isAuthFailurePayload(): Boolean =
 private fun RealtimeEvent.realtimeDiagnosticName(): String = when (this) {
     is MessageNew -> "message_new"
     is MessageUpdated -> "message_updated"
+    is build.raft.app.model.MessageHidden -> "message_hidden"
     is DirectMessageCreated -> "direct_message_created"
     is ThreadFollowersUpdated -> "thread_followers_updated"
     is build.raft.app.model.ThreadReplyUpdated -> "thread_reply_updated"

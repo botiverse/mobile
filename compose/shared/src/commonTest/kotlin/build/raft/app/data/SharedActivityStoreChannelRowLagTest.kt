@@ -316,6 +316,63 @@ class SharedActivityStoreChannelRowLagTest {
         assertEquals("41", row.latestActivitySeq)
     }
 
+    @Test
+    fun messageHiddenPatchesChannelAndThreadPreviewAndPreservesLatestHiddenForMe() = runTest {
+        val hiddenServerRow =
+            """
+            {"kind":"channel","channelId":"general","channelName":"general","channelType":"channel",
+             "lastMessageId":"m-41","latestActivitySeq":"41","doneFrontierSeq":"41",
+             "firstUnreadMessageId":null,"firstMentionMessageId":null,
+             "lastMessageAt":"2026-10-25T09:50:00Z","lastMessagePreview":"",
+             "latestHiddenForMe":true,"unreadCount":0,"hasMention":false}
+            """.trimIndent() to 0
+        val network =
+            ScriptedInboxNetwork(
+                this,
+                listOf(
+                    inbox(row(seq = 41, preview = "secret message", unread = 0), threadRow("thread-1", parent = "m-root", latest = "m-reply")),
+                    inbox(hiddenServerRow, threadRow("thread-1", parent = "m-root", latest = "m-reply")),
+                ),
+            )
+        val store = loadedStore(network, initialKeys = listOf("channel:general", "thread:thread-1"))
+
+        // Realtime MessageHidden immediately clears preview/sender and marks latestHiddenForMe.
+        store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                build.raft.app.model.MessageHidden(
+                    messageId = MessageId("m-41"),
+                    channelId = ChannelId("general"),
+                    hiddenForMe = false,
+                )
+            )
+        )
+        val patchedChannel = store.state.value.items.first { it.key == "channel:general" }
+        assertEquals(true, patchedChannel.latestHiddenForMe)
+        assertEquals("", patchedChannel.lastMessagePreview)
+        assertEquals(null, patchedChannel.lastMessageSenderName)
+
+        // Thread root hidden marks hiddenForMe on the thread row.
+        store.dispatch(
+            SharedActivityIntent.ApplyRealtimeEvent(
+                build.raft.app.model.MessageHidden(
+                    messageId = MessageId("m-root"),
+                    channelId = ChannelId("general"),
+                    hiddenForMe = true,
+                )
+            )
+        )
+        val patchedThread = store.state.value.items.first { it.key == "thread:thread-1" }
+        assertEquals(true, patchedThread.hiddenForMe)
+        assertEquals("", patchedThread.parentMessagePreview)
+
+        // Background reconcile with latestHiddenForMe = true at same seq keeps latestHiddenForMe = true.
+        advanceTimeBy(5_000)
+        runCurrent()
+        val reconciled = store.state.value.items.first { it.key == "channel:general" }
+        assertEquals(true, reconciled.latestHiddenForMe)
+        assertEquals("", reconciled.lastMessagePreview)
+    }
+
     private fun TestScope.loadedStore(
         network: ScriptedInboxNetwork,
         initialKeys: List<String> = listOf("channel:general"),
