@@ -22,9 +22,13 @@ import build.raft.app.compat.pager.RaftPageActivity
 import build.raft.app.components.RaftDesignSystemTheme
 import build.raft.app.markdown.ThreadMarkdownTag
 import build.raft.app.markdown.ThreadMarkdownTagKind
+import build.raft.app.markdown.raftTextWithoutInlineGaps
 import build.raft.app.members.EmptyRaftMemberAvatarResolver
 import build.raft.app.members.LocalRaftMemberPreviewCardSource
+import build.raft.app.members.RaftMarkdownExternalMentionAnnotationTag
+import build.raft.app.members.RaftMarkdownMentionAnnotationTag
 import build.raft.app.members.RaftMemberPreviewCardSource
+import build.raft.app.members.decodeRaftExternalMentionAnnotation
 import build.raft.app.model.ChannelExternalMemberProfile
 import build.raft.app.model.ExternalMentionSpan
 import build.raft.app.model.ExternalMessageAuthor
@@ -145,14 +149,46 @@ class ThreadMessageExternalMentionSpansUiTest {
     private fun ComposeUiTest.bodyNode(needle: String) =
         onNode(hasText(needle, substring = true), useUnmergedTree = true)
 
-    private fun ComposeUiTest.charCenter(needle: String, token: String): Offset {
+    private fun ComposeUiTest.bodyLayout(needle: String): TextLayoutResult {
         val layouts = mutableListOf<TextLayoutResult>()
         bodyNode(needle).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
-        val layout = layouts.single()
-        val rendered = layout.layoutInput.text.text
-        val index = rendered.indexOf(token)
-        assertTrue(index >= 0, "Expected '$token' in '$rendered'")
-        return layout.getBoundingBox(index + 1).center
+        return layouts.single()
+    }
+
+    private fun TextLayoutResult.visibleCharCenterIn(start: Int, end: Int): Offset {
+        val text = layoutInput.text.text
+        val idx = (start until end).first { text[it] != '\u2060' && text[it] != '\uFFFC' && !text[it].isWhitespace() }
+        return getBoundingBox(idx).center
+    }
+
+    private fun ComposeUiTest.externalChipCenter(
+        needle: String,
+        expectedProjectionId: String,
+        expectedLabel: String,
+    ): Offset {
+        val layout = bodyLayout(needle)
+        val annotated = layout.layoutInput.text
+        val range =
+            annotated.getStringAnnotations(RaftMarkdownExternalMentionAnnotationTag, 0, annotated.length)
+                .firstOrNull { decodeRaftExternalMentionAnnotation(it.item)?.projectionId == expectedProjectionId }
+        assertTrue(range != null, "Expected external mention '$expectedProjectionId' in '${annotated.raftTextWithoutInlineGaps()}'")
+        assertEquals(expectedLabel, annotated.subSequence(range.start, range.end).raftTextWithoutInlineGaps())
+        return layout.visibleCharCenterIn(range.start, range.end)
+    }
+
+    private fun ComposeUiTest.raftMentionCenter(
+        needle: String,
+        expectedMentionItem: String,
+        expectedDisplayLabel: String,
+    ): Offset {
+        val layout = bodyLayout(needle)
+        val annotated = layout.layoutInput.text
+        val range =
+            annotated.getStringAnnotations(RaftMarkdownMentionAnnotationTag, 0, annotated.length)
+                .firstOrNull { it.item == expectedMentionItem }
+        assertTrue(range != null, "Expected Raft mention '$expectedMentionItem' in '${annotated.raftTextWithoutInlineGaps()}'")
+        assertEquals(expectedDisplayLabel, annotated.subSequence(range.start, range.end).raftTextWithoutInlineGaps())
+        return layout.visibleCharCenterIn(range.start, range.end)
     }
 
     @Test
@@ -184,8 +220,8 @@ class ThreadMessageExternalMentionSpansUiTest {
                     },
                 )
 
-            val raftPos = charCenter("@bob.smith（Slack）", "@Bob")
-            bodyNode("@bob.smith（Slack）").performTouchInput { click(raftPos) }
+            val raftPos = raftMentionCenter("and @Bob", "@bob", "@Bob")
+            bodyNode("and @Bob").performTouchInput { click(raftPos) }
             waitForIdle()
 
             assertEquals(
@@ -194,8 +230,8 @@ class ThreadMessageExternalMentionSpansUiTest {
             )
             assertEquals(listOf("@bob"), calls.openedTags.map { it.label })
 
-            val externalPos = charCenter("@bob.smith（Slack）", "@bob.smith（Slack）")
-            bodyNode("@bob.smith（Slack）").performTouchInput { click(externalPos) }
+            val externalPos = externalChipCenter("and @Bob", "proj-bob", "@bob.smith（Slack）")
+            bodyNode("and @Bob").performTouchInput { click(externalPos) }
             waitForIdle()
 
             assertTrue(
@@ -227,8 +263,8 @@ class ThreadMessageExternalMentionSpansUiTest {
                 )
             val calls = showMessage(message = message)
 
-            val pos = charCenter("@张三", "@张三")
-            bodyNode("@张三").performTouchInput { click(pos) }
+            val pos = externalChipCenter("确认发布", "proj-zhang", "@张三")
+            bodyNode("确认发布").performTouchInput { click(pos) }
             waitForIdle()
 
             assertTrue(
@@ -265,8 +301,8 @@ class ThreadMessageExternalMentionSpansUiTest {
                     resolveMarkdownTagLabel = { "@Raft Carol" },
                 )
 
-            val pos = charCenter("@carol", "@carol")
-            bodyNode("@carol").performTouchInput { click(pos) }
+            val pos = externalChipCenter("please check", "proj-carol", "@carol")
+            bodyNode("please check").performTouchInput { click(pos) }
             waitForIdle()
 
             assertTrue(
@@ -305,8 +341,14 @@ class ThreadMessageExternalMentionSpansUiTest {
                         ),
                 )
 
-            val pos = charCenter("@张三", "@张三")
-            bodyNode("@张三").performTouchInput { click(pos) }
+            val translatedAnnotated = bodyLayout("Please ask Zhang San").layoutInput.text
+            assertTrue(
+                translatedAnnotated.getStringAnnotations(RaftMarkdownExternalMentionAnnotationTag, 0, translatedAnnotated.length).isEmpty(),
+                "translated body does not apply raw original-body externalMentionSpans",
+            )
+
+            val pos = externalChipCenter("确认", "proj-zhang", "@张三")
+            bodyNode("确认").performTouchInput { click(pos) }
             waitForIdle()
 
             assertTrue(
