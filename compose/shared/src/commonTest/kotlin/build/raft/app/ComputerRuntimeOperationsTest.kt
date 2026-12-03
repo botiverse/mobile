@@ -337,7 +337,7 @@ class ComputerRuntimeOperationsTest {
             "claude",
             RuntimeAuthRuntime.Claude,
             UPGRADE_VIEW.copy(status = mapOf(RuntimeAuthRuntime.Claude to status)),
-            upgrade = ComputerRuntimeUpgradeOffer(state) {},
+            upgrade = ComputerRuntimeUpgradeOffer(state, {}),
             update = update,
         )
         data class Case(val name: String, val update: RuntimeUpdateCheck?, val version: String?, val line: ComputerRuntimeUpdateCheckCopy?, val upgrade: Boolean)
@@ -431,7 +431,7 @@ class ComputerRuntimeOperationsTest {
         // Qoder has no sign-out: no action row either way; Upgrade and its outcome are the version line's (slock #15482).
         val qoder = UPGRADE_VIEW.copy(status = mapOf(RuntimeAuthRuntime.Qoder to RuntimeAuthStatus.LoggedIn()), upgradableRuntimes = listOf(RuntimeAuthRuntime.Qoder))
         fun qoderCard(state: ComputerRuntimeUpgradeState) =
-            ComputerRuntimeAuthCardState("qoder", RuntimeAuthRuntime.Qoder, qoder, upgrade = ComputerRuntimeUpgradeOffer(state) {}, update = latest)
+            ComputerRuntimeAuthCardState("qoder", RuntimeAuthRuntime.Qoder, qoder, upgrade = ComputerRuntimeUpgradeOffer(state, {}), update = latest)
         assertFalse(qoderCard(ComputerRuntimeUpgradeState.Idle).hasActions)
         assertFalse(qoderCard(ComputerRuntimeUpgradeState.Done(RuntimeUpgradeResult.Current("1.5.11"))).hasActions)
     }
