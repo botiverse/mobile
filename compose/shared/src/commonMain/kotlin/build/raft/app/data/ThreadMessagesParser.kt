@@ -179,6 +179,13 @@ private fun WireMessage.toMessageItem(
                 source = "thread_wire_resolved_quotes",
                 diagnostics = diagnostics,
             ),
+        quoteStatuses =
+            decodeQuoteStatuses(
+                element = quoteStatuses,
+                absentMeansNone = true,
+                source = "thread_wire_quote_statuses",
+                diagnostics = diagnostics,
+            ),
     )
 }
 

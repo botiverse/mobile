@@ -216,6 +216,7 @@ internal fun classifyThreadOpenShiftMessageRowKind(
     if (message.attachments.isNotEmpty()) return ThreadOpenShiftRowKind.File
     if (
         !message.resolvedQuotes.isNullOrEmpty() ||
+            !message.quoteStatuses.isNullOrEmpty() ||
             message.forwardBundle != null ||
             message.commentRef != null ||
             (message.body.contains("msg=") && parseMessageQuoteSegments(message.body).any { it is MessageQuoteSegment.QuoteBlock })

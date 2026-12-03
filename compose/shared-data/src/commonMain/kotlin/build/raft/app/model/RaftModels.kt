@@ -966,6 +966,13 @@ data class Message(
      */
     val resolvedQuotes: Map<String, ResolvedInlineQuote>? = null,
     /**
+     * Per-viewer status of quote blocks whose quoted message was deleted, hidden, edited out, or
+     * cannot be shown (wire `quoteStatuses`, botiverse/slock #18101 / #18122). Empty: a read that
+     * attaches them reported no non-normal statuses. Null: this copy came from where they never are
+     * (a realtime broadcast, the sync log, an older cache).
+     */
+    val quoteStatuses: Map<String, QuoteBlockStatus>? = null,
+    /**
      * Notifications noise cut step 1a (slock #16667 `messages.counts_unread`): false on
      * history-only / skip system notices that stay in history without counting as unread or
      * bumping badges (a personal mention of the viewer still lights `@`). Absent on older
@@ -1002,6 +1009,30 @@ data class ResolvedInlineQuote(
     val createdAt: String = "",
     /** A passage of the message rather than its opening. */
     val isPartial: Boolean = false,
+)
+
+/**
+ * Display status of a same-conversation quote block (botiverse/slock #18101 / #18122, `#proj-chat:#64`):
+ * - [Deleted]: the quoted message was deleted (`"deleted"`) or hidden for this viewer (`"hidden"`).
+ * - [Edited]: a passage quote whose quoted words were edited out of the target message (`"edited"`).
+ * - [Unavailable]: this viewer cannot view the quoted message (`"unavailable"`).
+ */
+@Serializable
+enum class QuoteBlockStatusKind {
+    Deleted,
+    Edited,
+    Unavailable,
+}
+
+/**
+ * One `quoteStatuses[index]` entry (botiverse/slock #18101 / #18122): the 0-based quote block
+ * [index], the target [msgId] (short id or UUID as written in `msg=`), and its mapped [status].
+ */
+@Serializable
+data class QuoteBlockStatus(
+    val index: Int,
+    val msgId: String,
+    val status: QuoteBlockStatusKind,
 )
 
 /**

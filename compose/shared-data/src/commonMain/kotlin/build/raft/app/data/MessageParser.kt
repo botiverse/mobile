@@ -160,6 +160,11 @@ private data class MessagesWireMessage(
      * read leniently so a drifted entry never drops the row.
      */
     val resolvedQuotes: JsonElement? = null,
+    /**
+     * Per-viewer quote block statuses (`InlineQuoteStatuses`, [decodeQuoteStatuses], slock #18101),
+     * read leniently so a drifted entry never drops the row.
+     */
+    val quoteStatuses: JsonElement? = null,
 )
 
 /**
@@ -675,6 +680,13 @@ private fun MessagesWireMessage.toDomain(
                 element = resolvedQuotes,
                 absentMeansNone = quotesAttached,
                 source = "rest_message_resolved_quotes",
+                diagnostics = diagnostics,
+            ),
+        quoteStatuses =
+            decodeQuoteStatuses(
+                element = quoteStatuses,
+                absentMeansNone = quotesAttached,
+                source = "rest_message_quote_statuses",
                 diagnostics = diagnostics,
             ),
     )

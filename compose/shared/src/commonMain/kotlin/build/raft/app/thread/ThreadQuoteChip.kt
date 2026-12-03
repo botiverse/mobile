@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,10 +77,11 @@ import build.raft.designsystem.tokens.RaftStroke
  *   border + inline armed hint (`Press <kbd> again to remove`) beside/below the chip.
  */
 
-// not a token: web `quoteChipModel.ts` `h-[30px]` / `md:pointer-fine:h-[26px]` / `max-w-[360px]` / `max-w-36`
+// not a token: web `quoteChipModel.ts` `h-[30px]` / `md:pointer-fine:h-[26px]` / `max-w-[360px]` / `w-40` / `max-w-36`
 private val QuoteChipHeightPhone = 30.dp
 private val QuoteChipHeightDesktop = 26.dp
 private val QuoteChipDesktopMaxWidth = 360.dp
+private val QuoteChipPendingDesktopWidth = 160.dp
 private val QuoteChipAuthorMaxWidth = 144.dp
 private val QuoteChipIconButtonSizePhone = 28.dp
 private val QuoteChipIconButtonSizeDesktop = 22.dp
@@ -93,6 +95,10 @@ private const val BackspaceGlyphDefault = "Backspace"
 internal fun quoteChipAvatarTestTag(): String = "quote_chip_avatar"
 
 internal fun threadQuoteReplyChipTestTag(blockIndex: Int): String = "thread_quote_reply_chip_$blockIndex"
+
+internal fun threadQuoteReplyStatusTestTag(blockIndex: Int): String = "thread_quote_reply_status_$blockIndex"
+
+internal fun threadQuoteReplyBareStatusTestTag(segmentIndex: Int): String = "thread_quote_reply_bare_status_$segmentIndex"
 
 internal fun composerQuoteRowTestTag(quoteOrdinal: Int, quoteCount: Int): String =
     if (quoteOrdinal == 0 && quoteCount == 1) "composer_quote_bar" else "composer_quote_card_$quoteOrdinal"
@@ -394,6 +400,53 @@ internal fun ThreadQuoteChipFrame(
                 shape = stickerShape,
                 modifier = removeModifier,
                 onClick = onRemove,
+            )
+        }
+    }
+}
+
+/**
+ * Web `QuoteStatusLine` (`QuoteReplyBlocks.tsx`, slock #18122, `#proj-chat:#64`): a quote whose
+ * original message was deleted/hidden, edited out without resolved metadata, or cannot be viewed.
+ * One muted, non-clickable line in the chip's frame with no author, avatar, timestamp, or link.
+ * When [text] is null, holds an empty box while the viewer's `/resolved-quotes` answer is in flight.
+ */
+@Composable
+internal fun ThreadQuoteStatusLine(
+    text: String?,
+    modifier: Modifier = Modifier,
+) {
+    val colors = RaftTheme.colors
+    val typography = RaftTheme.typography
+    val chipShape = RaftTheme.shapes.chip
+    val isDesktopMouse = RaftTheme.scale == RaftScale.Wide && RaftTheme.pointerInput == RaftPointerInput.Fine
+    val chipHeight = if (isDesktopMouse) QuoteChipHeightDesktop else QuoteChipHeightPhone
+    val frameSizeModifier =
+        when {
+            isDesktopMouse && text == null -> Modifier.height(chipHeight).width(QuoteChipPendingDesktopWidth)
+            isDesktopMouse -> Modifier.height(chipHeight).widthIn(max = QuoteChipDesktopMaxWidth)
+            else -> Modifier.fillMaxWidth().height(chipHeight)
+        }
+
+    Row(
+        modifier =
+            modifier
+                .then(frameSizeModifier)
+                .clip(chipShape)
+                .background(colors.fillMuted, chipShape)
+                .padding(horizontal = 6.dp)
+                .semantics(mergeDescendants = true) {
+                    if (text != null) contentDescription = text
+                },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (text != null) {
+            Text(
+                text = text,
+                style = typography.footnote,
+                color = colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

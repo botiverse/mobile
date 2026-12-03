@@ -749,6 +749,7 @@ internal fun RaftThreadMessageItem.mergeRealtimeUpdate(
         // A read's quote replies win; a live copy carries none (room broadcasts never do), so the
         // loaded ones stay while the words they were resolved for stay.
         resolvedQuotes = update.resolvedQuotes ?: resolvedQuotes.takeIf { update.body.isBlank() || update.body == body },
+        quoteStatuses = update.quoteStatuses ?: quoteStatuses.takeIf { update.body.isBlank() || update.body == body },
         // slock #17299: a body edit replaces or clears spans; a sparse patch keeping the same body preserves them.
         externalMentionSpans =
             build.raft.app.mergeExternalMentionSpans(

@@ -799,6 +799,10 @@ private data class MessageWireDto(
     val mentions: List<MessageMentionWireDto>? = null,
     /** Slack-bridge external mention spans (`ExternalMentionSpan[]`, slock #17299), read leniently. */
     val externalMentionSpans: JsonElement? = null,
+    /** Viewer-scoped resolved quotes when present (room broadcasts omit them). */
+    val resolvedQuotes: JsonElement? = null,
+    /** Viewer-scoped quote statuses when present (room broadcasts omit them; slock #18101). */
+    val quoteStatuses: JsonElement? = null,
     /** RFC 077 `DelegatedByLabel | null` (`messageRealtimeProducerRegistry.ts` lists `delegatedBy`). */
     val delegatedBy: WireDelegatedBy? = null,
     /** RFC 077 PR 2b: set when the owner retracted the message; `content` is then the placeholder. */
@@ -1777,6 +1781,20 @@ private fun MessageWireDto.toDomain(diagnostics: (String) -> Unit): Message? {
         mutableUntil = mutableUntil?.takeIf { it.isNotBlank() },
         mentions = mentions.toDomainMentions(),
         externalMentionSpans = decodeExternalMentionSpans(externalMentionSpans, authorKind),
+        resolvedQuotes =
+            build.raft.app.data.decodeResolvedInlineQuotes(
+                element = resolvedQuotes,
+                absentMeansNone = false,
+                source = "realtime_message_resolved_quotes",
+                diagnostics = diagnostics,
+            ),
+        quoteStatuses =
+            build.raft.app.data.decodeQuoteStatuses(
+                element = quoteStatuses,
+                absentMeansNone = false,
+                source = "realtime_message_quote_statuses",
+                diagnostics = diagnostics,
+            ),
         countsUnread = countsUnread != false,
         quietForPeople = quietForPeople == true,
         systemSubtype = systemSubtype?.trim()?.takeIf { it.isNotEmpty() },
