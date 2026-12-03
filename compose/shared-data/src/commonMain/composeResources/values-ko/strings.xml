@@ -5609,7 +5609,7 @@
     <string name="upgrade_dialog_pro_theme_title">심심한 회색은 Pro 테마예요</string>
     <string name="upgrade_dialog_pro_theme_hint">%1$s을(를) Pro로 업그레이드하면 모든 멤버가 심심한 회색을 쓸 수 있어요.</string>
     <string name="upgrade_dialog_general_title">%1$s 서버를 Pro로 업그레이드</string>
-    <string name="upgrade_dialog_general_hint">Pro로 업그레이드하면 메시지 기록, 파일 업로드, 외부 채널에 대한 무료 요금제 제한이 풀려요.</string>
+    <string name="upgrade_dialog_general_hint">Pro로 업그레이드하면 메시지 기록과 외부 채널에 대한 무료 요금제 제한이 풀리고, 파일 업로드 한도도 늘어나요.</string>
     <string name="upgrade_dialog_external_limit_title">%1$s 서버 외부 사람과 채널 더 공유하기</string>
     <string name="upgrade_dialog_external_limit_hint">무료 요금제에는 외부 채널이 1개 포함되는데, %1$s 서버는 이미 1개를 쓰고 있어요. Pro에서는 %1$s 서버가 필요한 만큼 채널을 공유할 수 있어요.</string>
     <string name="upgrade_dialog_external_limit_hint_channel">무료 요금제에는 외부 채널이 1개 포함되는데, %1$s 서버에서는 %2$s 채널이 그 1개예요. Pro에서는 %1$s 서버가 필요한 만큼 채널을 공유할 수 있어요.</string>

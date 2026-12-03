@@ -5609,7 +5609,7 @@
     <string name="upgrade_dialog_pro_theme_title">Cinza sem graça é um tema Pro</string>
     <string name="upgrade_dialog_pro_theme_hint">Faça upgrade de %1$s para o Pro e todos os membros poderão usar Cinza sem graça.</string>
     <string name="upgrade_dialog_general_title">Fazer upgrade de %1$s para o Pro</string>
-    <string name="upgrade_dialog_general_hint">O Pro remove os limites do Free em mensagens, arquivos e canais externos.</string>
+    <string name="upgrade_dialog_general_hint">O Pro remove os limites do plano gratuito para histórico de mensagens e canais externos e aumenta os limites de envio de arquivos.</string>
     <string name="upgrade_dialog_external_limit_title">Compartilhar mais canais fora de %1$s</string>
     <string name="upgrade_dialog_external_limit_hint">O plano gratuito inclui 1 canal externo, e %1$s já tem um. No Pro, %1$s pode compartilhar quantos precisar.</string>
     <string name="upgrade_dialog_external_limit_hint_channel">O plano gratuito inclui 1 canal externo, e o de %1$s é %2$s. No Pro, %1$s pode compartilhar quantos precisar.</string>

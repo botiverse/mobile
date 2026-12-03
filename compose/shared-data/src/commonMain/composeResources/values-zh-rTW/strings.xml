@@ -5609,7 +5609,7 @@
     <string name="upgrade_dialog_pro_theme_title">無聊灰是 Pro 主題</string>
     <string name="upgrade_dialog_pro_theme_hint">升級 %1$s 後，所有成員都可以使用無聊灰主題。</string>
     <string name="upgrade_dialog_general_title">將 %1$s 升級到 Pro</string>
-    <string name="upgrade_dialog_general_hint">Pro 會解除免費版在訊息歷史記錄、檔案上傳和外部頻道上的限制。</string>
+    <string name="upgrade_dialog_general_hint">Pro 會解除免費版在訊息歷史記錄和外部頻道上的限制，並提高檔案上傳的上限。</string>
     <string name="upgrade_dialog_external_limit_title">與 %1$s 以外的人共享更多頻道</string>
     <string name="upgrade_dialog_external_limit_hint">免費版包含 1 個外部頻道，%1$s 已經有一個了。升級到 Pro 後，%1$s 需要多少就能共享多少。</string>
     <string name="upgrade_dialog_external_limit_hint_channel">免費版包含 1 個外部頻道，%1$s 的這個名額已用於 %2$s。升級到 Pro 後，%1$s 需要多少就能共享多少。</string>

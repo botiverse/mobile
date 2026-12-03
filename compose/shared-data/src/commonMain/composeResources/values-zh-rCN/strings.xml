@@ -5844,7 +5844,7 @@
     <string name="upgrade_dialog_pro_theme_title">无聊灰是 Pro 主题</string>
     <string name="upgrade_dialog_pro_theme_hint">升级 %1$s 后，所有成员都可以使用无聊灰主题。</string>
     <string name="upgrade_dialog_general_title">将 %1$s 升级到 Pro</string>
-    <string name="upgrade_dialog_general_hint">升级到 Pro，免费版在消息历史、文件上传和外部频道上的限制都会解除。</string>
+    <string name="upgrade_dialog_general_hint">升级到 Pro，免费版在消息历史和外部频道上的限制都会解除，文件上传的上限也会提高。</string>
     <string name="upgrade_dialog_external_limit_title">与 %1$s 之外的人共享更多频道</string>
     <string name="upgrade_dialog_external_limit_hint">免费版包含 1 个外部频道，%1$s 已经有一个了。升级到 Pro 后，%1$s 需要多少就能共享多少。</string>
     <string name="upgrade_dialog_external_limit_hint_channel">免费版包含 1 个外部频道，%1$s 的这个名额已用于 %2$s。升级到 Pro 后，%1$s 需要多少就能共享多少。</string>

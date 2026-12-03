@@ -38,7 +38,7 @@ class ExternalChannelCopyCatalogTest {
                     "joint_connections_rule" to
                         "An external channel holds up to 30 servers and guests together, including the server that hosts it.",
                     "upgrade_dialog_general_hint" to
-                        "Pro lifts the Free limits on message history, file uploads and external channels.",
+                        "Pro lifts the Free limits on message history and external channels and raises the file upload limits.",
                     "upgrade_dialog_benefit_files_pro" to "No monthly file limit, 200 MB per file",
                     "settings_billing_vo_free_summary" to
                         "Messages from the last 30 days · %2\$s of file uploads a month, %3\$s per file · 1 external channel",
@@ -84,7 +84,7 @@ class ExternalChannelCopyCatalogTest {
                     "home_section_create_external_channel" to "创建外部频道",
                     "joint_disconnect_title" to "断开外部频道？",
                     "joint_connections_rule" to "外部频道的服务器和访客加起来最多 30 个，包括托管频道的服务器。",
-                    "upgrade_dialog_general_hint" to "升级到 Pro，免费版在消息历史、文件上传和外部频道上的限制都会解除。",
+                    "upgrade_dialog_general_hint" to "升级到 Pro，免费版在消息历史和外部频道上的限制都会解除，文件上传的上限也会提高。",
                     "upgrade_dialog_benefit_migration_pro" to "在计算机之间迁移 Agent",
                     "upgrade_dialog_migration_title" to "在计算机之间迁移 Agent",
                     "upgrade_dialog_migration_hint" to "把 Agent 迁移到另一台计算机是 Pro 功能。",
@@ -134,7 +134,7 @@ class ExternalChannelCopyCatalogTest {
                     "joint_connections_rule" to
                         "外部チャンネルに参加できるのは、ホストのサーバーを含め、サーバーとゲストを合わせて最大 30 までです。",
                     "upgrade_dialog_general_hint" to
-                        "Pro にすると、メッセージ履歴、ファイルのアップロード、外部チャンネルに関する無料プランの制限がなくなります。",
+                        "Pro にすると、メッセージ履歴と外部チャンネルに関する無料プランの制限がなくなり、ファイルのアップロード上限も上がります。",
                     "upgrade_dialog_benefit_files_pro" to "月間上限なし、1 ファイル 200 MB",
                     "settings_billing_vo_free_summary" to
                         "直近 30 日間のメッセージ · 毎月 %2\$s までのファイルアップロード、1 ファイル %3\$s まで · 外部チャンネル 1 つ",
@@ -261,6 +261,19 @@ class ExternalChannelCopyCatalogTest {
             "ru" to mapOf("channel_external_invite_group_invited" to "Приглашены по почте", "channel_external_invite_group_not_sent" to "Не отправлены", "channel_external_invite_status_self" to "Это вы"),
         )
 
+    // botiverse/slock #18047: Pro raises file upload limits (200 MB per-file cap remains) rather than lifting them.
+    private val expectedUpgradeGeneralHint =
+        mapOf(
+            "base" to "Pro lifts the Free limits on message history and external channels and raises the file upload limits.",
+            "zh-rCN" to "升级到 Pro，免费版在消息历史和外部频道上的限制都会解除，文件上传的上限也会提高。",
+            "zh-rTW" to "Pro 會解除免費版在訊息歷史記錄和外部頻道上的限制，並提高檔案上傳的上限。",
+            "ja" to "Pro にすると、メッセージ履歴と外部チャンネルに関する無料プランの制限がなくなり、ファイルのアップロード上限も上がります。",
+            "ko" to "Pro로 업그레이드하면 메시지 기록과 외부 채널에 대한 무료 요금제 제한이 풀리고, 파일 업로드 한도도 늘어나요.",
+            "es" to "Pro quita los límites del plan Free en el historial de mensajes y los canales externos, y aumenta los límites de subida de archivos.",
+            "pt-rBR" to "O Pro remove os limites do plano gratuito para histórico de mensagens e canais externos e aumenta os limites de envio de arquivos.",
+            "ru" to "Pro снимает ограничения тарифа Free на историю сообщений и внешние каналы и повышает лимиты на загрузку файлов.",
+        )
+
     private val allLocales = listOf("base", "zh-rCN", "zh-rTW", "ja", "ko", "es", "pt-rBR", "ru")
 
     @Test
@@ -277,6 +290,11 @@ class ExternalChannelCopyCatalogTest {
         }
         allLocales.forEach { locale ->
             val catalog = catalog(locale)
+            assertEquals(
+                expectedUpgradeGeneralHint.getValue(locale),
+                catalog["upgrade_dialog_general_hint"],
+                "$locale/upgrade_dialog_general_hint",
+            )
             requiredFreezeKeys.forEach { key ->
                 assertFalse(catalog[key].isNullOrBlank(), "$locale missing $key")
             }
