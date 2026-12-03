@@ -1066,7 +1066,10 @@ private fun ThreadPageScreen(
                         sessionStore = authStore,
                         networkClient = networkClient,
                         routeServerIdProvider = { selectedServerStore.selectedServerId.value },
-                        warningLogger = { message -> bridge.log("thread_conversation_repository $message") }
+                        warningLogger = { message -> bridge.log("thread_conversation_repository $message") },
+                        onThreadUnfollowed = { serverId, threadId ->
+                            sharedStores.followedTaskUnreadStore.markConversationUnfollowed(serverId.value, threadId)
+                        },
                     ),
                 channelRepository = channelRepository,
                 homeSnapshotLookupProvider =

@@ -47,6 +47,7 @@
     <string name="tab_activity">Atividade</string>
     <string name="tab_more">Mais</string>
     <string name="tab_activity_unread_dot">Atividade não lida</string>
+    <string name="tab_tasks_unread_dot">Tarefas não lidas</string>
     <string name="tab_more_attention_dot">Há novidades em Mais</string>
     <string name="rail_collapse_sidebar">Recolher barra lateral</string>
     <string name="rail_expand_sidebar">Expandir barra lateral</string>

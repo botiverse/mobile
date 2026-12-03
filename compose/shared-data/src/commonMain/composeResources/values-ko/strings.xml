@@ -47,6 +47,7 @@
     <string name="tab_activity">활동</string>
     <string name="tab_more">더 보기</string>
     <string name="tab_activity_unread_dot">읽지 않은 활동</string>
+    <string name="tab_tasks_unread_dot">읽지 않은 작업</string>
     <string name="tab_more_attention_dot">더 보기에 새 항목이 있어요</string>
     <string name="rail_collapse_sidebar">사이드바 접기</string>
     <string name="rail_expand_sidebar">사이드바 펼치기</string>

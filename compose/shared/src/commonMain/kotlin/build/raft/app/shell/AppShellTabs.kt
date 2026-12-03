@@ -280,6 +280,7 @@ internal fun appShellRailTabs(
     labelFor: (String) -> String,
     activityUnreadCount: Int = 0,
     moreAttention: Set<RaftMoreAttention> = emptySet(),
+    tasksUnread: Boolean = false,
     /** The rail page shown inline in the content area (Computers / Apps): it is the selected entry. */
     inlinePageRailId: String? = null,
     /** workspace_artifacts_v0 loaded and on ([appShellArtifactsShown]): the Artifacts entry shows. */
@@ -299,7 +300,7 @@ internal fun appShellRailTabs(
             },
         selectedKey = inlinePageRailId ?: retainedAppShellSelectedTab(selectedTab),
         labelFor = labelFor,
-        badges = RaftNavBadgeInputs(activityUnreadCount, moreAttention),
+        badges = RaftNavBadgeInputs(activityUnreadCount, moreAttention, tasksUnread),
     )
 
 /** The rail's footer ([RaftNavPresentation.Rail]'s `footer`): Help (selected while its menu is open), Settings. */
@@ -447,11 +448,16 @@ internal fun raftServerMenuModel(
     currentServerId: String,
     currentServerName: String,
     moreAttention: Set<RaftMoreAttention> = emptySet(),
+    tasksUnread: Boolean = false,
 ): RaftServerMenuModel =
     RaftServerMenuModel(
         servers = servers,
         currentServer = homeHeaderServerIdentity(currentServerId, currentServerName, servers),
-        attentionEntries = moreAttention.mapTo(mutableSetOf()) { it.serverMenuEntry() },
+        attentionEntries =
+            buildSet {
+                moreAttention.forEach { add(it.serverMenuEntry()) }
+                if (tasksUnread) add(RaftServerMenuEntry.Tasks)
+            },
         otherServersUnread = homeServerSwitcherHasOtherUnread(currentServerId, servers),
     )
 

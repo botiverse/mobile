@@ -156,6 +156,7 @@ internal fun rememberAppShellPhoneBottomTabItems(
     railNavLabels: Map<String, String>,
     activityUnreadCount: Int,
     moreAttention: Set<RaftMoreAttention>,
+    tasksUnread: Boolean = false,
     serverMenuModel: RaftServerMenuModel?,
     serverTabAccessibilityLabel: String?,
     mobilePlacesShell: AppShellMobilePlacesShellState,
@@ -176,6 +177,7 @@ internal fun rememberAppShellPhoneBottomTabItems(
         railNavLabels,
         activityUnreadCount,
         moreAttention,
+        tasksUnread,
         serverMenuModel,
         serverTabAccessibilityLabel,
         mobilePlacesShell.activePhoneTabKeys,
@@ -193,6 +195,7 @@ internal fun rememberAppShellPhoneBottomTabItems(
             moreLabel = moreLabel,
             activityUnreadCount = activityUnreadCount,
             moreAttention = moreAttention,
+            tasksUnread = tasksUnread,
             serverTab = serverMenuModel,
             serverTabAccessibilityLabel = serverTabAccessibilityLabel,
             orderedTabKeys = mobilePlacesShell.activePhoneTabKeys,
@@ -217,6 +220,7 @@ internal fun appShellPhoneBottomTabs(
     moreLabel: String,
     activityUnreadCount: Int = 0,
     moreAttention: Set<RaftMoreAttention> = emptySet(),
+    tasksUnread: Boolean = false,
     /**
      * D1a: the last tab is the current server — its name as the label (also what the iOS system
      * bar shows), the server glyph, never selected, and the avatar dot
@@ -251,6 +255,7 @@ internal fun appShellPhoneBottomTabs(
         orderedTabKeys = orderedTabKeys,
         activityUnreadCount = activityUnreadCount,
         moreAttention = moreAttention,
+        tasksUnread = tasksUnread,
         labelFor = { key ->
             when (key) {
                 "home" -> homeLabel
@@ -318,6 +323,7 @@ internal fun appShellBottomTabs(
     orderedTabKeys: List<String>,
     activityUnreadCount: Int = 0,
     moreAttention: Set<RaftMoreAttention> = emptySet(),
+    tasksUnread: Boolean = false,
     labelFor: (String) -> String
 ): List<RaftBottomTabItemPayload> =
     raftNavItems(
@@ -325,7 +331,7 @@ internal fun appShellBottomTabs(
         ids = orderedTabKeys,
         selectedKey = selectedKey,
         labelFor = labelFor,
-        badges = RaftNavBadgeInputs(activityUnreadCount, moreAttention),
+        badges = RaftNavBadgeInputs(activityUnreadCount, moreAttention, tasksUnread),
     )
 
 // task #94: valid app-shell tab keys = legacy set plus the Slack-aligned set. Slack keys only
