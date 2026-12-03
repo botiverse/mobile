@@ -12,8 +12,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -38,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -49,6 +52,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.contentDescription
@@ -58,6 +62,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -135,10 +140,13 @@ import build.raft.designsystem.components.RaftBannerStatus
 import build.raft.designsystem.components.RaftButton
 import build.raft.designsystem.components.RaftButtonSize
 import build.raft.designsystem.components.RaftButtonVariant
-import build.raft.designsystem.components.RaftIconButton
-import build.raft.designsystem.components.RaftIconButtonSize
+import build.raft.designsystem.components.RaftHoverTier
+import build.raft.designsystem.components.RaftPressSurface
 import build.raft.designsystem.components.RaftSpinnerCycleMillis
 import build.raft.designsystem.components.RaftTooltip
+import build.raft.designsystem.components.raftPointerHover
+import build.raft.designsystem.components.raftStateOverlay
+import build.raft.designsystem.components.rememberRaftStateOverlay
 import build.raft.designsystem.motion.rememberRaftReducedMotion
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
@@ -203,8 +211,12 @@ private const val VOICE_DICTATION_HALO_ALPHA_REDUCED_MOTION: Float = 0.35f
 private const val VOICE_DICTATION_HOLD_CLOCK_TICK_MS: Long = 250L
 private const val VOICE_DICTATION_MAX_RESET_TIMER_MS: Long = 86_400_000L
 
+// not a token: matches RaftIconButtonSize.Md (32 dp touch box, 18 dp glyph; web size-8 + MIC_ICON_SIZE = 18)
+private val VoiceDictationButtonTouchBoxSize = 32.dp
+private val VoiceDictationMicIconSize = 18.dp
+
 // not a token: web ComposerVoiceDictationControls size-7 (28 px) active mic circle keeping full idle glyph size (slock #17225)
-private val VoiceDictationActiveCircleSize = 28.dp
+internal val VoiceDictationActiveCircleSize = 28.dp
 
 // not a token: web ComposerVoiceDictationControls hold popover dot (`size-2` = 8 px) & `sideOffset={10}`
 private val VoiceDictationHoldDotSize = 8.dp
@@ -1083,6 +1095,48 @@ internal fun resolveVoiceDictationButtonVisualState(
     }
 
 /**
+ * Circular hover/press overlay specification for [ThreadVoiceDictationButton]: always [CircleShape]
+ * across Idle, Starting, Listening, and Finishing so pressing never flashes a rounded square
+ * (`#proj-mobile:#532`).
+ */
+internal data class VoiceDictationPressOverlaySpec(
+    val shape: Shape,
+    val diameter: Dp,
+    val surface: RaftPressSurface,
+    val hoverTier: RaftHoverTier,
+)
+
+/** Resolves the circular hover/press overlay for [visualState] inside a button of [buttonBoxSize]. */
+internal fun resolveVoiceDictationPressOverlaySpec(
+    visualState: VoiceDictationButtonVisualState,
+    buttonBoxSize: Dp = VoiceDictationButtonTouchBoxSize,
+): VoiceDictationPressOverlaySpec =
+    when (visualState) {
+        VoiceDictationButtonVisualState.Idle ->
+            VoiceDictationPressOverlaySpec(
+                shape = CircleShape,
+                diameter = buttonBoxSize,
+                surface = RaftPressSurface.Paper,
+                hoverTier = RaftHoverTier.Medium,
+            )
+        VoiceDictationButtonVisualState.Starting,
+        VoiceDictationButtonVisualState.Finishing ->
+            VoiceDictationPressOverlaySpec(
+                shape = CircleShape,
+                diameter = VoiceDictationActiveCircleSize,
+                surface = RaftPressSurface.Paper,
+                hoverTier = RaftHoverTier.Medium,
+            )
+        VoiceDictationButtonVisualState.Listening ->
+            VoiceDictationPressOverlaySpec(
+                shape = CircleShape,
+                diameter = VoiceDictationActiveCircleSize,
+                surface = RaftPressSurface.Sticker,
+                hoverTier = RaftHoverTier.None,
+            )
+    }
+
+/**
  * Pure presentation composable for the single-button dual-mode composer dictation control:
  * - [VoiceDictationButtonVisualState.Idle]: quiet ghost Mic icon button (or greyed-out disabled
  *   Mic with reset-time tooltip/tap feedback when daily quota is exhausted, even after dismissing
@@ -1111,6 +1165,7 @@ internal fun ThreadVoiceDictationButton(
     gestureModeOverride: VoiceDictationGestureMode? = null,
     elapsedMsOverride: Long? = null,
     reducedMotionOverride: Boolean? = null,
+    pressedOverride: Boolean = false,
     onHoldEngaged: (() -> Unit)? = null,
     onSessionModeSettled: ((VoiceDictationSessionMode) -> Unit)? = null,
 ) {
@@ -1311,6 +1366,28 @@ internal fun ThreadVoiceDictationButton(
             }
         }
 
+    val buttonBoxSize = RaftTheme.controls.rowHeight ?: VoiceDictationButtonTouchBoxSize
+    val pressOverlaySpec =
+        resolveVoiceDictationPressOverlaySpec(
+            visualState = visualState,
+            buttonBoxSize = buttonBoxSize,
+        )
+    val interactionSource = remember { MutableInteractionSource() }
+    val stateOverlay =
+        rememberRaftStateOverlay(
+            interactionSource = interactionSource,
+            tier = pressOverlaySpec.hoverTier,
+            surface = pressOverlaySpec.surface,
+            enabled = !isDisabled,
+            pressing = pressedOverride,
+        )
+    val micInk =
+        when {
+            isListening -> RaftUiPalette.stickerInk
+            isDisabled -> RaftTheme.colors.foregroundDisabled
+            else -> RaftTheme.colors.foregroundMuted
+        }
+
     RaftTooltip(
         text = tooltipText,
         modifier = modifier,
@@ -1339,43 +1416,52 @@ internal fun ThreadVoiceDictationButton(
                 Box(
                     modifier =
                         Modifier
-                            .size(VoiceDictationActiveCircleSize)
-                            .background(RaftUiPalette.selected, CircleShape),
+                            .size(pressOverlaySpec.diameter)
+                            .background(RaftUiPalette.selected, CircleShape)
+                            .raftStateOverlay(stateOverlay, pressOverlaySpec.shape),
                 )
-            } else if (showSpinnerRing) {
-                ThreadVoiceDictationSpinnerRing(reducedMotion = reducedMotion)
+            } else {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(pressOverlaySpec.diameter)
+                            .raftStateOverlay(stateOverlay, pressOverlaySpec.shape),
+                )
+                if (showSpinnerRing) {
+                    ThreadVoiceDictationSpinnerRing(reducedMotion = reducedMotion)
+                }
             }
-            RaftIconButton(
-                onClick = {
-                    if (!isDisabled) {
-                        gesture.handleClick()
-                    }
-                },
-                tooltip = null,
-                contentDescription = buttonLabel,
+            Box(
                 modifier =
                     Modifier
+                        .size(buttonBoxSize)
                         .testTag(ThreadVoiceDictationButtonTestTag)
                         .then(pointerGestureModifier)
-                        .then(
+                        .raftPointerHover(interactionSource, enabled = !isDisabled)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = buttonLabel
                             if (phaseStateDescription != null) {
-                                Modifier.semantics { stateDescription = phaseStateDescription }
-                            } else {
-                                Modifier
+                                stateDescription = phaseStateDescription
+                            }
+                        }
+                        // raw-click: circular dictation button uses rememberRaftStateOverlay + CircleShape so press never flashes a square (#proj-mobile:#532)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            enabled = !isDisabled,
+                            role = Role.Button,
+                            onClick = {
+                                if (!isDisabled) {
+                                    gesture.handleClick()
+                                }
                             },
                         ),
-                variant = RaftButtonVariant.Ghost,
-                size = RaftIconButtonSize.Md,
-                enabled = !isDisabled,
+                contentAlignment = Alignment.Center,
             ) {
                 RaftSlotIcon(
                     name = RaftLucideIconName.Mic,
-                    color =
-                        if (isListening) {
-                            RaftUiPalette.stickerInk
-                        } else {
-                            RaftTheme.colors.foregroundMuted.takeIf { !isDisabled }
-                        },
+                    size = VoiceDictationMicIconSize,
+                    color = micInk,
                 )
             }
 

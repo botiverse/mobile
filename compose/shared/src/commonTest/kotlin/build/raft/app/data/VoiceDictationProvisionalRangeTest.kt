@@ -1,11 +1,17 @@
 package build.raft.app.data
 
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.unit.dp
+import build.raft.app.thread.VoiceDictationActiveCircleSize
 import build.raft.app.thread.VoiceDictationButtonVisualState
 import build.raft.app.thread.VoiceDictationTextLayoutMetrics
 import build.raft.app.thread.VoiceDictationUnderlineSegment
 import build.raft.app.thread.computeVoiceDictationUnderlineSegments
 import build.raft.app.thread.resolveActiveVoiceDictationProvisionalRange
 import build.raft.app.thread.resolveVoiceDictationButtonVisualState
+import build.raft.app.thread.resolveVoiceDictationPressOverlaySpec
+import build.raft.designsystem.components.RaftHoverTier
+import build.raft.designsystem.components.RaftPressSurface
 import build.raft.realtime.socket.RaftWebSocketFrame
 import build.raft.realtime.socket.RaftWebSocketSession
 import kotlin.test.Test
@@ -774,6 +780,32 @@ class VoiceDictationProvisionalRangeTest {
             )
         assertFalse(fallbackUploading.isFinishing)
         assertEquals(VoiceDictationButtonVisualState.Idle, resolveVoiceDictationButtonVisualState(fallbackUploading))
+    }
+
+    @Test
+    fun pressOverlaySpecIsAlwaysCircularAcrossAllDictationVisualStates() {
+        val box = 32.dp
+        val idle = resolveVoiceDictationPressOverlaySpec(VoiceDictationButtonVisualState.Idle, buttonBoxSize = box)
+        assertEquals(CircleShape, idle.shape)
+        assertEquals(box, idle.diameter)
+        assertEquals(RaftPressSurface.Paper, idle.surface)
+        assertEquals(RaftHoverTier.Medium, idle.hoverTier)
+
+        val starting = resolveVoiceDictationPressOverlaySpec(VoiceDictationButtonVisualState.Starting, buttonBoxSize = box)
+        assertEquals(CircleShape, starting.shape)
+        assertEquals(VoiceDictationActiveCircleSize, starting.diameter)
+        assertEquals(RaftPressSurface.Paper, starting.surface)
+
+        val finishing = resolveVoiceDictationPressOverlaySpec(VoiceDictationButtonVisualState.Finishing, buttonBoxSize = box)
+        assertEquals(CircleShape, finishing.shape)
+        assertEquals(VoiceDictationActiveCircleSize, finishing.diameter)
+        assertEquals(RaftPressSurface.Paper, finishing.surface)
+
+        val listening = resolveVoiceDictationPressOverlaySpec(VoiceDictationButtonVisualState.Listening, buttonBoxSize = box)
+        assertEquals(CircleShape, listening.shape)
+        assertEquals(VoiceDictationActiveCircleSize, listening.diameter)
+        assertEquals(RaftPressSurface.Sticker, listening.surface)
+        assertEquals(RaftHoverTier.None, listening.hoverTier)
     }
 
     // -------------------------------------------------------------------------
