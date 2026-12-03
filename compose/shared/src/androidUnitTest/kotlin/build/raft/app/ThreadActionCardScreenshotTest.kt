@@ -205,7 +205,6 @@ private fun ThreadActionCardsExpiredVisualContent() {
             ThreadActionCardView(
                 card = ThreadActionCard(type = "seats:add", state = "expired", presentationTitle = "Add 1 seat", requesterUserId = "u-ada"),
             )
-            )
         }
     }
 }

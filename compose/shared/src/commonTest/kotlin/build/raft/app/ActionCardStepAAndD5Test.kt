@@ -27,7 +27,6 @@ import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.actionCardHttpStatusOrNull
 import build.raft.app.data.parseActionCardSpec
 import build.raft.app.data.stripActionCardSpec
-import build.raft.app.home.toAnswerEndedFromCloseOutcome
 import build.raft.app.model.MessageId
 import build.raft.app.model.ServerId
 import build.raft.app.thread.RaftActionCardFrameState
@@ -219,7 +218,7 @@ class ActionCardStepAAndD5Test {
         // 5. Legacy 409 ALREADY_EXECUTED returning metadata: draws returned card with no error and no reread.
         applied.clear()
         rereadIds.clear()
-        nextCloseResult = DataResult.Content(ActionCardCloseOutcome.AlreadyExecuted(executedCard))
+        nextCloseResult = DataResult.Content(ActionCardCloseOutcome.AlreadyExecuted(executedCard, serverMessage = null))
         store.dispatch(ThreadActionCardSpecIntent.Press("m-5", "decline", openCard, spec))
         runCurrent()
         assertEquals(listOf("m-5" to executedCard), applied)
@@ -313,7 +312,7 @@ class ActionCardStepAAndD5Test {
         assertNull(endedWithdrawn.byName)
 
         // Legacy 409 AlreadyExecuted
-        val legacy = ActionCardCloseOutcome.AlreadyExecuted(ThreadActionCard(type = "question:ask", state = "executed", executedByUserName = "Mei"))
+        val legacy = ActionCardCloseOutcome.AlreadyExecuted(ThreadActionCard(type = "question:ask", state = "executed", executedByUserName = "Mei"), serverMessage = null)
         assertEquals("executed", toAnswerEndedFromCloseOutcome(legacy).state)
         assertEquals("Mei", toAnswerEndedFromCloseOutcome(legacy).byName)
     }

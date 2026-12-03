@@ -333,7 +333,7 @@ class ThreadActionCardMcpConnectUiTest {
         onNodeWithTag(ThreadActionCardMcpConnectLoadingTag).assertDoesNotExist()
         onNodeWithTag(ThreadActionCardMcpConnectAccountsTag).assertDoesNotExist()
         onNodeWithTag(ThreadActionCardMcpModelCardSeamOpenTag).performClick()
-        assertEquals(listOf("app-notion"), openedApps)
+        assertEquals(listOf<String?>("app-notion"), openedApps)
     }
 
     @Test

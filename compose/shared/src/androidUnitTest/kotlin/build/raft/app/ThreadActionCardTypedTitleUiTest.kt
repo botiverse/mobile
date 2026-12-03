@@ -21,6 +21,9 @@ import build.raft.app.data.ThreadActionCardInstallText
 import build.raft.app.data.ThreadActionCardMetadataItem
 import build.raft.app.data.stringDescLocaleType
 import build.raft.app.resources.StringDesc
+import build.raft.app.thread.LocalThreadActionCardNames
+import build.raft.app.thread.ThreadActionCardEntityKind
+import build.raft.app.thread.ThreadActionCardNameLookup
 import build.raft.app.thread.ThreadActionCardView
 import build.raft.app.thread.ThreadInstallAppActionDialogState
 import build.raft.app.thread.ThreadInstallAppActionIntent
@@ -402,5 +405,11 @@ class ThreadActionCardTypedTitleUiTest {
         onNode(hasText("Try again") and hasClickAction()).performClick()
         waitForIdle()
         assertEquals<List<ThreadInstallAppActionIntent>>(listOf(ThreadInstallAppActionIntent.RetryRecordLoad), intents)
+    }
+
+    private val names = ThreadActionCardNameLookup { kind, id -> if (kind == ThreadActionCardEntityKind.Agent && id == SCOUT_ID) "Kai" else null }
+
+    private companion object {
+        const val SCOUT_ID = "2d3a9e6a-3f4c-4b8d-9e5f-7a9b0c1d2e3f"
     }
 }
