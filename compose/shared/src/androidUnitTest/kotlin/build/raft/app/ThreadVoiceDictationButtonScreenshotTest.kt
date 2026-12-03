@@ -120,9 +120,12 @@ private fun VoiceDictationStatesSheet() {
                     .border(RaftStroke.Hairline, colors.lineHairline, RoundedCornerShape(12.dp))
                     .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 RaftText(
                     text = "Reduced motion",
                     style = typography.callout.copy(fontWeight = FontWeight.SemiBold),
@@ -185,9 +188,12 @@ private fun VoiceDictationStateRow(
                 .border(RaftStroke.Hairline, colors.lineHairline, RoundedCornerShape(12.dp))
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             RaftText(
                 text = title,
                 style = typography.callout.copy(fontWeight = FontWeight.SemiBold),
