@@ -1367,6 +1367,171 @@ class TestAndroidPerfettoAndFallback(unittest.TestCase):
         self.assertIsNone(run_other["duration_ms"])
         self.assertEqual(run_other["segments"]["ime_animation_count"], 4)
 
+    def test_nav_transition_frames_android_logcat_and_jsonl_push_isolation(self) -> None:
+        logcat = "\n".join(
+            [
+                "12-03 22:24:57.680 W/SlockNavTransitionFrames: nav_transition_frames kind=pop outcome=completed from=compose_thread to=compose_slock_app_shell firstFrameMs=30 durationMs=340 frames=25 jankFrames=4 longestFrameMs=49 p95FrameMs=34 minFrameMs=8.3 vsyncMs=8.3 vsyncEndMs=8.3",
+                '{"ts":"2026-12-03T22:25:06.290+08:00","tag":"SlockNavTransitionFrames","message":"nav_transition_frames kind=push outcome=completed from=compose_thread to=compose_thread firstFrameMs=6 durationMs=492 frames=23 jankFrames=9 longestFrameMs=116 p95FrameMs=42 minFrameMs=8.3 vsyncMs=8.3 vsyncEndMs=8.3"}',
+                '{"ts":"2026-12-03T22:25:17.559+08:00","tag":"SlockNavTransitionFrames","message":"nav_transition_frames kind=push outcome=completed from=compose_thread to=compose_thread firstFrameMs=16 durationMs=547 frames=15 jankFrames=8 longestFrameMs=149 p95FrameMs=128 minFrameMs=8.3 vsyncMs=8.3 vsyncEndMs=8.3"}',
+                "12-03 22:25:09.827 W/SlockNavTransitionFrames: nav_transition_frames kind=predictive_back outcome=completed from=compose_thread to=compose_thread firstFrameMs=0 durationMs=322 frames=33 jankFrames=2 longestFrameMs=49 p95FrameMs=17 minFrameMs=8.3 vsyncMs=8.3 vsyncEndMs=8.3",
+                "12-03 22:25:10.000 W/SlockNavTransitionFrames: nav_transition_frames kind=pop outcome=cancelled from=compose_thread to=compose_thread firstFrameMs=-1 durationMs=40 frames=0 jankFrames=0 longestFrameMs=0 p95FrameMs=0 minFrameMs=8.3 vsyncMs=8.3 vsyncEndMs=8.3",
+                '{"ts":"2026-12-03T22:25:18.000+08:00","tag":"SlockPerf","message":"open_trace_summary duration_ms=612 first_frame_ms=112 shift_count=0 shift_sum_dp=0.0"}',
+            ]
+        )
+        gfx_hist = (
+            "Total frames rendered: 100\n"
+            "Janky frames: 25 (25.00%)\n"
+            "50th percentile: 8ms\n"
+            "95th percentile: 42ms\n"
+            "99th percentile: 149ms\n"
+            "HISTOGRAM: 7ms=75 12ms=10 30ms=10 149ms=5\n"
+        )
+        run_open, diag_open = android_perfetto.parse_android_capture(
+            run_id="and-nav-open-01",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.35.0",
+            app_build="13500001",
+            build_type="release-profileable",
+            scenario="thread_open",
+            device_id="xiaomi-23117rk66c",
+            device_model="23117RK66C",
+            os_version="android-15",
+            refresh_hz=120.0,
+            gfxinfo_text=gfx_hist,
+            logcat_text=logcat,
+            taken_at="2026-12-03T15:20:00Z",
+        )
+        self.assertEqual(validate_run_row(run_open), [])
+        self.assertEqual(validate_diagnose_row(diag_open), [])
+        # thread_open keeps open_trace_summary duration_ms (never hijacked by nav_transition_frames).
+        self.assertAlmostEqual(run_open["duration_ms"], 612.0, places=2)
+        segs = run_open["segments"]
+        self.assertEqual(segs["nav_transition_count"], 5)
+        # Sorted durations: [40, 322, 340, 492, 547] -> p50 = 340.0, p95 = 536.0, max = 547.0.
+        self.assertAlmostEqual(segs["nav_transition_duration_p50_ms"], 340.0, places=2)
+        self.assertAlmostEqual(segs["nav_transition_duration_p95_ms"], 536.0, places=2)
+        self.assertAlmostEqual(segs["nav_transition_duration_max_ms"], 547.0, places=2)
+        # firstFrameMs=-1 skipped; valid sorted [0, 6, 16, 30] -> p50 = 11.0, max = 30.0.
+        self.assertAlmostEqual(segs["nav_transition_first_frame_p50_ms"], 11.0, places=2)
+        self.assertAlmostEqual(segs["nav_transition_first_frame_max_ms"], 30.0, places=2)
+        self.assertAlmostEqual(segs["nav_transition_longest_frame_max_ms"], 149.0, places=2)
+        self.assertAlmostEqual(segs["nav_transition_frame_p95_max_ms"], 128.0, places=2)
+        self.assertEqual(segs["nav_transition_frame_count"], 25 + 23 + 15 + 33 + 0)
+        self.assertEqual(segs["nav_transition_jank_frame_count"], 4 + 9 + 8 + 2 + 0)
+        self.assertAlmostEqual(segs["nav_transition_jank_ratio"], round(23 / 96, 6), places=6)
+        # Push-only metrics isolate the 2 push transitions (492ms, 547ms; 17 jank / 38 frames).
+        self.assertEqual(segs["nav_transition_push_count"], 2)
+        self.assertAlmostEqual(segs["nav_transition_push_duration_p50_ms"], 519.5, places=2)
+        self.assertAlmostEqual(segs["nav_transition_push_duration_max_ms"], 547.0, places=2)
+        self.assertAlmostEqual(segs["nav_transition_push_longest_frame_max_ms"], 149.0, places=2)
+        self.assertAlmostEqual(segs["nav_transition_push_frame_p95_max_ms"], 128.0, places=2)
+        self.assertAlmostEqual(segs["nav_transition_push_jank_ratio"], round(17 / 38, 6), places=6)
+
+        # On thread_open without open_trace_summary, nav_transition_frames must NOT hijack duration_ms.
+        nav_only_log = "\n".join(logcat.splitlines()[:-1])
+        run_open_no_summary, _ = android_perfetto.parse_android_capture(
+            run_id="and-nav-open-nosummary-01",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.35.0",
+            app_build="13500001",
+            build_type="release-profileable",
+            scenario="thread_open",
+            device_id="xiaomi-23117rk66c",
+            device_model="23117RK66C",
+            os_version="android-15",
+            refresh_hz=120.0,
+            gfxinfo_text=gfx_hist,
+            logcat_text=nav_only_log,
+            taken_at="2026-12-03T15:20:03Z",
+        )
+        self.assertEqual(validate_run_row(run_open_no_summary), [])
+        self.assertIsNone(run_open_no_summary["duration_ms"])
+
+        # On channel_switch without open_trace_summary, duration_ms falls back to nav_transition_duration_p50_ms.
+        run_sw, _ = android_perfetto.parse_android_capture(
+            run_id="and-nav-switch-01",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.35.0",
+            app_build="13500001",
+            build_type="release-profileable",
+            scenario="channel_switch",
+            device_id="xiaomi-23117rk66c",
+            device_model="23117RK66C",
+            os_version="android-15",
+            refresh_hz=120.0,
+            gfxinfo_text=gfx_hist,
+            logcat_text=nav_only_log,
+            taken_at="2026-12-03T15:20:05Z",
+        )
+        self.assertEqual(validate_run_row(run_sw), [])
+        self.assertAlmostEqual(run_sw["duration_ms"], 340.0, places=2)
+
+        # Isolated frames=0 transition (sentinel longestFrameMs=0 p95FrameMs=0 firstFrameMs=-1)
+        # MUST omit frame-duration max/p95, first_frame, and jank_ratio keys (never fabricate 0.0).
+        zero_frame_log = (
+            "12-03 22:25:10.000 W/SlockNavTransitionFrames: nav_transition_frames kind=PUSH outcome=cancelled "
+            "from=compose_thread to=compose_thread firstFrameMs=-1 durationMs=45 frames=0 jankFrames=0 "
+            "longestFrameMs=0 p95FrameMs=0 minFrameMs=8.3 vsyncMs=8.3 vsyncEndMs=8.3\n"
+        )
+        parsed_zero = android_perfetto.parse_android_logcat(zero_frame_log)
+        zsegs = parsed_zero["segments"]
+        self.assertEqual(zsegs["nav_transition_count"], 1)
+        self.assertEqual(zsegs["nav_transition_push_count"], 1)
+        self.assertAlmostEqual(zsegs["nav_transition_push_duration_p50_ms"], 45.0, places=2)
+        for omitted in (
+            "nav_transition_first_frame_p50_ms",
+            "nav_transition_first_frame_max_ms",
+            "nav_transition_longest_frame_max_ms",
+            "nav_transition_frame_p95_max_ms",
+            "nav_transition_jank_ratio",
+            "nav_transition_push_longest_frame_max_ms",
+            "nav_transition_push_frame_p95_max_ms",
+            "nav_transition_push_jank_ratio",
+        ):
+            self.assertNotIn(omitted, zsegs, f"frames=0 must omit {omitted}")
+
+        # Substring/prose mentions must NOT hijack SlockPerf events or fabricate nav_transition_count,
+        # and malformed jankFrames > frames must be clamped to frames.
+        tricky_log = "\n".join(
+            [
+                "12-03 22:25:11.000 I/SlockPerf: operation_finish operation=dump_nav_transition_frames durationMs=12",
+                "12-03 22:25:11.100 I/SlockPerf: thread_open duration_ms=500 note=nav_transition_frames_enabled",
+            ]
+        )
+        parsed_tricky = android_perfetto.parse_android_logcat(tricky_log)
+        self.assertAlmostEqual(parsed_tricky["duration_ms"], 12.0, places=2)
+        for key in parsed_tricky["segments"]:
+            self.assertFalse(key.startswith("nav_transition_"), f"Substring hijacked into {key}")
+
+        clamped_log = (
+            "12-03 22:25:12.000 W/SlockNavTransitionFrames: nav_transition_frames kind=PUSH outcome=completed "
+            "from=a to=b firstFrameMs=4 durationMs=120 frames=5 jankFrames=12 longestFrameMs=32 p95FrameMs=20\n"
+        )
+        parsed_clamped = android_perfetto.parse_android_logcat(clamped_log)
+        self.assertEqual(parsed_clamped["segments"]["nav_transition_jank_frame_count"], 5)
+        self.assertEqual(parsed_clamped["segments"]["nav_transition_jank_ratio"], 1.0)
+        self.assertEqual(parsed_clamped["segments"]["nav_transition_push_jank_ratio"], 1.0)
+
+        # Without nav_transition_frames lines, all nav_transition_* keys are strictly omitted.
+        run_empty, _ = android_perfetto.parse_android_capture(
+            run_id="and-nav-empty-01",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.35.0",
+            app_build="13500001",
+            build_type="release-profileable",
+            scenario="thread_open",
+            device_id="xiaomi-23117rk66c",
+            device_model="23117RK66C",
+            os_version="android-15",
+            refresh_hz=120.0,
+            gfxinfo_text=gfx_hist,
+            logcat_text="12-03 22:25:18.000 I/SlockPerf: open_trace_summary duration_ms=180\n",
+            taken_at="2026-12-03T15:20:10Z",
+        )
+        self.assertEqual(validate_run_row(run_empty), [])
+        for key in run_empty["segments"]:
+            self.assertFalse(key.startswith("nav_transition_"), f"Unexpected absent key {key}")
+
 
 class TestIosXctrace(unittest.TestCase):
     def test_command_builders(self) -> None:
@@ -1796,6 +1961,90 @@ class TestIosXctrace(unittest.TestCase):
         for key in FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS:
             self.assertNotIn(key, run_ho["segments"])
         self.assertNotIn("fixed_budget_slow_frames_source", run_ho["extra"])
+
+    def test_ios_nav_transition_frames_app_log_parsing(self) -> None:
+        app_log = "\n".join(
+            [
+                '{"tag":"SlockPerf","message":"nav_transition_frames kind=push outcome=completed from=compose_thread to=compose_thread firstFrameMs=8 durationMs=410 frames=40 jankFrames=4 longestFrameMs=42 p95FrameMs=25 minFrameMs=8.3 vsyncMs=8.3 vsyncEndMs=8.3"}',
+                "SlockPerf nav_transition_frames kind=pop outcome=completed from=compose_thread to=compose_thread firstFrameMs=0 durationMs=310 frames=36 jankFrames=1 longestFrameMs=17 p95FrameMs=9 minFrameMs=8.3 vsyncMs=8.3 vsyncEndMs=8.3",
+                '{"tag":"SlockPerf","message":"nav_transition_frames kind=pop outcome=cancelled from=compose_thread to=compose_thread firstFrameMs=-1 durationMs=30 frames=0 jankFrames=0 longestFrameMs=0 p95FrameMs=0 minFrameMs=8.3 vsyncMs=8.3 vsyncEndMs=8.3"}',
+            ]
+        )
+        empty_hitches = "<trace-query-result><node xpath='hitches'></node></trace-query-result>"
+        run_sw, diag_sw = ios_xctrace.parse_xctrace_exports(
+            run_id="ios-nav-sw-01",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.35.0",
+            app_build="13500001",
+            build_type="release-dsym",
+            scenario="channel_switch",
+            device_id="iphone-15pro",
+            device_model="iPhone 15 Pro",
+            os_version="ios-18.1",
+            refresh_hz=120.0,
+            window_ms=4000.0,
+            frame_count=76,
+            hitches_xml=empty_hitches,
+            app_log_text=app_log,
+            taken_at="2026-12-03T15:21:00Z",
+        )
+        self.assertEqual(validate_run_row(run_sw), [])
+        self.assertEqual(validate_diagnose_row(diag_sw), [])
+        segs = run_sw["segments"]
+        self.assertEqual(segs["nav_transition_count"], 3)
+        # Sorted durations: [30, 310, 410] -> p50 = 310.0.
+        self.assertAlmostEqual(segs["nav_transition_duration_p50_ms"], 310.0, places=2)
+        self.assertAlmostEqual(run_sw["duration_ms"], 310.0, places=2)
+        # firstFrameMs=-1 skipped; valid [0, 8] -> p50 = 4.0, max = 8.0.
+        self.assertAlmostEqual(segs["nav_transition_first_frame_p50_ms"], 4.0, places=2)
+        self.assertAlmostEqual(segs["nav_transition_first_frame_max_ms"], 8.0, places=2)
+        self.assertEqual(segs["nav_transition_push_count"], 1)
+        self.assertAlmostEqual(segs["nav_transition_push_duration_p50_ms"], 410.0, places=2)
+        self.assertAlmostEqual(segs["nav_transition_push_longest_frame_max_ms"], 42.0, places=2)
+        self.assertAlmostEqual(segs["nav_transition_push_frame_p95_max_ms"], 25.0, places=2)
+        self.assertAlmostEqual(segs["nav_transition_push_jank_ratio"], 0.1, places=6)
+
+        # Must NOT hijack duration_ms on thread_open when open_trace_summary is absent.
+        run_open, _ = ios_xctrace.parse_xctrace_exports(
+            run_id="ios-nav-open-01",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.35.0",
+            app_build="13500001",
+            build_type="release-dsym",
+            scenario="thread_open",
+            device_id="iphone-15pro",
+            device_model="iPhone 15 Pro",
+            os_version="ios-18.1",
+            refresh_hz=120.0,
+            window_ms=4000.0,
+            frame_count=76,
+            hitches_xml=empty_hitches,
+            app_log_text=app_log,
+            taken_at="2026-12-03T15:21:05Z",
+        )
+        self.assertEqual(validate_run_row(run_open), [])
+        self.assertIsNone(run_open["duration_ms"])
+        self.assertEqual(run_open["segments"]["nav_transition_push_count"], 1)
+
+        # Isolated frames=0 on iOS omits frame-duration max/p95, first_frame, and jank_ratio keys,
+        # and substring mention does not hijack unrelated events.
+        ios_zero_and_prose = (
+            '{"tag":"SlockPerf","message":"nav_transition_frames kind=PUSH outcome=interrupted from=a to=b firstFrameMs=-1 durationMs=50 frames=0 jankFrames=0 longestFrameMs=0 p95FrameMs=0"}\n'
+            '{"tag":"SlockPerf","message":"thread_open duration_ms=250 note=nav_transition_frames_enabled"}\n'
+        )
+        ios_parsed = ios_xctrace.parse_ios_signpost_or_log_markers(app_log_text=ios_zero_and_prose)
+        self.assertAlmostEqual(ios_parsed["duration_ms"], 250.0, places=2)
+        self.assertEqual(ios_parsed["segments"]["nav_transition_push_count"], 1)
+        for omitted in (
+            "nav_transition_first_frame_p50_ms",
+            "nav_transition_longest_frame_max_ms",
+            "nav_transition_frame_p95_max_ms",
+            "nav_transition_jank_ratio",
+            "nav_transition_push_longest_frame_max_ms",
+            "nav_transition_push_frame_p95_max_ms",
+            "nav_transition_push_jank_ratio",
+        ):
+            self.assertNotIn(omitted, ios_parsed["segments"])
 
 
 class TestAbVerdictAndCalibration(unittest.TestCase):
@@ -2837,6 +3086,49 @@ class TestCliEndToEnd(unittest.TestCase):
             )
             self.assertEqual(c_cal, 0)
             self.assertTrue(json.loads(out_cal)["passed"])
+
+            nav_ab_rows = []
+            for idx in range(1, 7):
+                nav_ab_rows.append(
+                    _make_ab_row(
+                        arm="base",
+                        iteration=idx,
+                        scenario="thread_open",
+                        refresh_hz=120.0,
+                        samples=100,
+                        duration_ms=490.0 + idx,
+                        segments={
+                            "nav_transition_push_longest_frame_max_ms": 124.0 + idx * 2.0,
+                            "nav_transition_push_jank_ratio": 0.35 + idx * 0.005,
+                        },
+                    )
+                )
+                nav_ab_rows.append(
+                    _make_ab_row(
+                        arm="head",
+                        iteration=idx,
+                        scenario="thread_open",
+                        refresh_hz=120.0,
+                        samples=100,
+                        duration_ms=320.0 + idx,
+                        segments={
+                            "nav_transition_push_longest_frame_max_ms": 24.0 + idx * 1.0,
+                            "nav_transition_push_jank_ratio": 0.04 + idx * 0.002,
+                        },
+                    )
+                )
+            nav_ab_path = Path(tmp) / "nav_push_ab.jsonl"
+            write_jsonl(nav_ab_path, nav_ab_rows, kind="run")
+            c_nav1, out_nav1, _ = self._run_cli(
+                ["ab-verdict", str(nav_ab_path), "--metric", "segments.nav_transition_push_longest_frame_max_ms"]
+            )
+            self.assertEqual(c_nav1, 0)
+            self.assertEqual(json.loads(out_nav1)["verdict"], "improved")
+            c_nav2, out_nav2, _ = self._run_cli(
+                ["ab-verdict", str(nav_ab_path), "--metric", "segments.nav_transition_push_jank_ratio"]
+            )
+            self.assertEqual(c_nav2, 0)
+            self.assertEqual(json.loads(out_nav2)["verdict"], "improved")
 
 
 if __name__ == "__main__":

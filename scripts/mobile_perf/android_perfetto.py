@@ -1047,6 +1047,7 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
 
     Recognizes:
     - ``open_trace_summary`` and ``open_trace_shift`` lines from ``ThreadOpenTrace.kt``
+    - ``SlockNavTransitionFrames`` ``nav_transition_frames`` lines from ``RaftNavTransitionFrameProbe.kt``
     - ``SlockIme`` ``ime_animation_end`` lines from ``RaftCmpActivity.kt``
     - ``SlockPerf`` markers and ``operation_finish`` / ``operation_slow`` / ``jank_frame``
       lines from ``RaftPerformanceDiagnostics.kt``
@@ -1072,6 +1073,23 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
     ime_progress_frames_list: list[int] = []
     ime_timeout_seen = False
     ime_timeout_count = 0
+    nav_transition_count = 0
+    nav_duration_ms_list: list[float] = []
+    nav_first_frame_ms_list: list[float] = []
+    nav_longest_frame_ms_list: list[float] = []
+    nav_p95_frame_ms_list: list[float] = []
+    nav_frame_seen = False
+    nav_frame_count = 0
+    nav_jank_seen = False
+    nav_jank_frame_count = 0
+    nav_ratio_frames = 0
+    nav_ratio_jank = 0
+    nav_push_count = 0
+    nav_push_duration_ms_list: list[float] = []
+    nav_push_longest_frame_ms_list: list[float] = []
+    nav_push_p95_frame_ms_list: list[float] = []
+    nav_push_ratio_frames = 0
+    nav_push_ratio_jank = 0
 
     if not text:
         return {"duration_ms": None, "ttfd_ms": None, "segments": {}}
@@ -1083,6 +1101,7 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
     fully_drawn_re = re.compile(
         rf"\bFully\s+drawn\s+{pkg_escaped}/\S+(?:\s+for\s+user\s+\d+)?:\s*\+(?:(\d+)s)?(\d+)ms"
     )
+    nav_transition_event_re = re.compile(r"(?:^|[\s:])nav_transition_frames(?:\s|$)")
 
     for raw_line in text.splitlines():
         line = raw_line
@@ -1188,6 +1207,86 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
                 if raw_timed_out.strip().lower() == "true":
                     ime_timeout_count += 1
 
+        elif nav_transition_event_re.search(line):
+            raw_dur = kv.get("durationMs")
+            if raw_dur is None:
+                raw_dur = kv.get("duration_ms")
+            has_valid_dur = (
+                isinstance(raw_dur, (int, float))
+                and not isinstance(raw_dur, bool)
+                and math.isfinite(float(raw_dur))
+                and float(raw_dur) > 0
+            )
+            raw_frames = kv.get("frames")
+            has_valid_frames = isinstance(raw_frames, int) and not isinstance(raw_frames, bool) and raw_frames >= 0
+            if has_valid_dur or has_valid_frames:
+                nav_kind = str(kv.get("kind") or "").strip().lower()
+                is_push = nav_kind == "push"
+                nav_transition_count += 1
+                if is_push:
+                    nav_push_count += 1
+                if has_valid_dur:
+                    dur_val = float(raw_dur)
+                    nav_duration_ms_list.append(dur_val)
+                    if is_push:
+                        nav_push_duration_ms_list.append(dur_val)
+                raw_ff = kv.get("firstFrameMs")
+                if raw_ff is None:
+                    raw_ff = kv.get("first_frame_ms")
+                if (
+                    isinstance(raw_ff, (int, float))
+                    and not isinstance(raw_ff, bool)
+                    and math.isfinite(float(raw_ff))
+                    and float(raw_ff) >= 0
+                ):
+                    nav_first_frame_ms_list.append(float(raw_ff))
+                has_measured_frames = not has_valid_frames or raw_frames > 0
+                raw_longest = kv.get("longestFrameMs")
+                if raw_longest is None:
+                    raw_longest = kv.get("longest_frame_ms")
+                if (
+                    has_measured_frames
+                    and isinstance(raw_longest, (int, float))
+                    and not isinstance(raw_longest, bool)
+                    and math.isfinite(float(raw_longest))
+                    and float(raw_longest) > 0
+                ):
+                    longest_val = float(raw_longest)
+                    nav_longest_frame_ms_list.append(longest_val)
+                    if is_push:
+                        nav_push_longest_frame_ms_list.append(longest_val)
+                raw_p95 = kv.get("p95FrameMs")
+                if raw_p95 is None:
+                    raw_p95 = kv.get("p95_frame_ms")
+                if (
+                    has_measured_frames
+                    and isinstance(raw_p95, (int, float))
+                    and not isinstance(raw_p95, bool)
+                    and math.isfinite(float(raw_p95))
+                    and float(raw_p95) > 0
+                ):
+                    p95_val = float(raw_p95)
+                    nav_p95_frame_ms_list.append(p95_val)
+                    if is_push:
+                        nav_push_p95_frame_ms_list.append(p95_val)
+                if has_valid_frames:
+                    nav_frame_seen = True
+                    nav_frame_count += raw_frames
+                raw_jank = kv.get("jankFrames")
+                if raw_jank is None:
+                    raw_jank = kv.get("jank_frames")
+                has_valid_jank = isinstance(raw_jank, int) and not isinstance(raw_jank, bool) and raw_jank >= 0
+                if has_valid_jank:
+                    nav_jank_seen = True
+                    nav_jank_frame_count += min(raw_jank, raw_frames) if has_valid_frames else raw_jank
+                if has_valid_frames and raw_frames > 0 and has_valid_jank:
+                    bounded_jank = min(raw_jank, raw_frames)
+                    nav_ratio_frames += raw_frames
+                    nav_ratio_jank += bounded_jank
+                    if is_push:
+                        nav_push_ratio_frames += raw_frames
+                        nav_push_ratio_jank += bounded_jank
+
         elif any(tag in line for tag in ("SlockPerf", "SLOCK_PERF_MARKER", "mobile_perf", "reading_anchor")):
             if "jank_frame" in line:
                 jank_log_count += 1
@@ -1262,6 +1361,39 @@ def parse_android_logcat(text: str, *, package: str = ANDROID_PACKAGE) -> dict[s
         segments["ime_progress_frame_count"] = sum(ime_progress_frames_list)
     if ime_timeout_seen:
         segments["ime_animation_timeout_count"] = ime_timeout_count
+    if nav_transition_count > 0:
+        segments["nav_transition_count"] = nav_transition_count
+    if nav_duration_ms_list:
+        sorted_nav_dur = sorted(nav_duration_ms_list)
+        segments["nav_transition_duration_p50_ms"] = round(_percentile(sorted_nav_dur, 50.0), 3)
+        segments["nav_transition_duration_p95_ms"] = round(_percentile(sorted_nav_dur, 95.0), 3)
+        segments["nav_transition_duration_max_ms"] = round(sorted_nav_dur[-1], 3)
+    if nav_first_frame_ms_list:
+        sorted_nav_ff = sorted(nav_first_frame_ms_list)
+        segments["nav_transition_first_frame_p50_ms"] = round(_percentile(sorted_nav_ff, 50.0), 3)
+        segments["nav_transition_first_frame_max_ms"] = round(sorted_nav_ff[-1], 3)
+    if nav_longest_frame_ms_list:
+        segments["nav_transition_longest_frame_max_ms"] = round(max(nav_longest_frame_ms_list), 3)
+    if nav_p95_frame_ms_list:
+        segments["nav_transition_frame_p95_max_ms"] = round(max(nav_p95_frame_ms_list), 3)
+    if nav_frame_seen:
+        segments["nav_transition_frame_count"] = nav_frame_count
+    if nav_jank_seen:
+        segments["nav_transition_jank_frame_count"] = nav_jank_frame_count
+    if nav_ratio_frames > 0:
+        segments["nav_transition_jank_ratio"] = round(nav_ratio_jank / nav_ratio_frames, 6)
+    if nav_push_count > 0:
+        segments["nav_transition_push_count"] = nav_push_count
+    if nav_push_duration_ms_list:
+        sorted_push_dur = sorted(nav_push_duration_ms_list)
+        segments["nav_transition_push_duration_p50_ms"] = round(_percentile(sorted_push_dur, 50.0), 3)
+        segments["nav_transition_push_duration_max_ms"] = round(sorted_push_dur[-1], 3)
+    if nav_push_longest_frame_ms_list:
+        segments["nav_transition_push_longest_frame_max_ms"] = round(max(nav_push_longest_frame_ms_list), 3)
+    if nav_push_p95_frame_ms_list:
+        segments["nav_transition_push_frame_p95_max_ms"] = round(max(nav_push_p95_frame_ms_list), 3)
+    if nav_push_ratio_frames > 0:
+        segments["nav_transition_push_jank_ratio"] = round(nav_push_ratio_jank / nav_push_ratio_frames, 6)
 
     ttfd_ms = (
         fully_drawn_ms
@@ -1416,6 +1548,15 @@ def parse_android_capture(
         and float(segments["ime_animation_elapsed_p50_ms"]) > 0
     ):
         resolved_duration_ms = float(segments["ime_animation_elapsed_p50_ms"])
+    elif (
+        resolved_duration_ms is None
+        and scenario == "channel_switch"
+        and isinstance(segments.get("nav_transition_duration_p50_ms"), (int, float))
+        and not isinstance(segments.get("nav_transition_duration_p50_ms"), bool)
+        and math.isfinite(float(segments["nav_transition_duration_p50_ms"]))
+        and float(segments["nav_transition_duration_p50_ms"]) > 0
+    ):
+        resolved_duration_ms = float(segments["nav_transition_duration_p50_ms"])
 
     trace_sha256: str | None = None
     if trace_bytes is not None:

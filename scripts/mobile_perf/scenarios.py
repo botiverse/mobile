@@ -24,6 +24,26 @@ _IME_ANIMATION_OPTIONAL_SEGMENTS: tuple[str, ...] = (
     "ime_animation_timeout_count",
 )
 
+_NAV_TRANSITION_OPTIONAL_SEGMENTS: tuple[str, ...] = (
+    "nav_transition_count",
+    "nav_transition_duration_p50_ms",
+    "nav_transition_duration_p95_ms",
+    "nav_transition_duration_max_ms",
+    "nav_transition_first_frame_p50_ms",
+    "nav_transition_first_frame_max_ms",
+    "nav_transition_longest_frame_max_ms",
+    "nav_transition_frame_p95_max_ms",
+    "nav_transition_frame_count",
+    "nav_transition_jank_frame_count",
+    "nav_transition_jank_ratio",
+    "nav_transition_push_count",
+    "nav_transition_push_duration_p50_ms",
+    "nav_transition_push_duration_max_ms",
+    "nav_transition_push_longest_frame_max_ms",
+    "nav_transition_push_frame_p95_max_ms",
+    "nav_transition_push_jank_ratio",
+)
+
 
 @dataclass(frozen=True)
 class ScenarioSpec:
@@ -105,7 +125,11 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "render_gpu_ms",
             "frame_count",
         ),
-        optional_segments=FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS + ("compose_recomp_count",),
+        optional_segments=(
+            FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS
+            + ("compose_recomp_count",)
+            + _NAV_TRANSITION_OPTIONAL_SEGMENTS
+        ),
         default_warm_state="profile_warm",
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
@@ -116,7 +140,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "force_stop": False,
             "gfxinfo_reset": True,
             "perfetto_categories": ("gfx", "view", "binder_driver", "am", "wm"),
-            "logcat_filter": "SlockPerf|bottom_tab_|channel_switch|nav_transition",
+            "logcat_filter": "SlockPerf|SlockNavTransitionFrames|bottom_tab_|channel_switch|nav_transition",
             "calibration_mode": "latency_ms",
             "calibration_metric": "duration_ms",
         },
@@ -328,7 +352,8 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "stable_ms",
             "compose_recomp_count",
         )
-        + FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
+        + FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS
+        + _NAV_TRANSITION_OPTIONAL_SEGMENTS,
         default_warm_state="profile_warm",
         calibration_mode="latency_ms",
         calibration_metric="duration_ms",
@@ -339,7 +364,7 @@ SCENARIOS: dict[str, ScenarioSpec] = {
             "force_stop": False,
             "gfxinfo_reset": True,
             "perfetto_categories": ("gfx", "view", "binder_driver", "am", "wm"),
-            "logcat_filter": "SlockPerf|open_trace_summary|open_trace_shift|reading_anchor|thread_open",
+            "logcat_filter": "SlockPerf|SlockNavTransitionFrames|nav_transition_frames|open_trace_summary|open_trace_shift|reading_anchor|thread_open",
             "calibration_mode": "latency_ms",
             "calibration_metric": "duration_ms",
         },
