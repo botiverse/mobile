@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -82,9 +83,10 @@ private fun SwipeRowSample(openSide: RaftSwipeSide?, previewRevealFraction: Floa
             rowColor = colors.layerCanvas,
             fullSwipe = true,
             leadingAction = read,
+            modifier = Modifier.fillMaxWidth(),
             previewRevealFraction = previewRevealFraction,
         ) {
-            Column(Modifier.height(72.dp).padding(horizontal = 16.dp), verticalArrangement = Arrangement.Center) {
+            Column(Modifier.fillMaxWidth().height(72.dp).padding(horizontal = 16.dp), verticalArrangement = Arrangement.Center) {
                 RaftText("#design", style = RaftTheme.typography.headline, color = colors.foreground)
                 RaftText("Swipe toward the start for Done or Later", style = RaftTheme.typography.footnote, color = colors.foregroundMuted)
             }
