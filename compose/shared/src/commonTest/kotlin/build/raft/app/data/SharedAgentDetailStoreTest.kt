@@ -834,4 +834,78 @@ class SharedAgentDetailStoreTest {
         )
         assertNull(s.state.value.detail?.summary?.serviceTier)
     }
+
+    @Test
+    fun agentActivityAndCoarseStateUpdateAndClearAppliedReasoningEffortWhileSeenPreservesIt() {
+        val s = store()
+        s.dispatch(SharedAgentDetailIntent.SelectMember(testMemberId))
+        s.dispatch(SharedAgentDetailIntent.SetDetail(testMemberId, detailWithSummary(status = "Online", activity = "Online")))
+
+        // Detailed frame sets appliedReasoningEffort.
+        s.dispatch(
+            SharedAgentDetailIntent.ApplyAgentActivityUpdate(
+                event = activityEvent(AgentStatus.Working, detail = "Starting…", serverSeq = 10L).copy(appliedReasoningEffort = "high"),
+                observedAtMillis = 100L,
+            )
+        )
+        assertEquals("high", s.state.value.detail?.summary?.appliedReasoningEffort)
+
+        // Detailed downgrade updates appliedReasoningEffort even when activity/detail match.
+        s.dispatch(
+            SharedAgentDetailIntent.ApplyAgentActivityUpdate(
+                event = activityEvent(AgentStatus.Working, detail = "Starting…", serverSeq = 11L).copy(appliedReasoningEffort = "medium"),
+                observedAtMillis = 120L,
+            )
+        )
+        assertEquals("medium", s.state.value.detail?.summary?.appliedReasoningEffort)
+
+        // agent:seen preserves appliedReasoningEffort.
+        s.dispatch(
+            SharedAgentDetailIntent.ApplyAgentActivityUpdate(
+                event =
+                    MemberPresenceUpdated(
+                        memberId = testMemberId,
+                        presence = Presence.Active,
+                        kind = MemberKind.Agent,
+                        lastSeenAt = "2026-12-03T10:00:00.000Z",
+                    ),
+                observedAtMillis = 150L,
+            )
+        )
+        assertEquals("medium", s.state.value.detail?.summary?.appliedReasoningEffort)
+
+        // Coarse state without appliedReasoningEffort clears it.
+        s.dispatch(
+            SharedAgentDetailIntent.ApplyAgentActivityUpdate(
+                event =
+                    MemberPresenceUpdated(
+                        memberId = testMemberId,
+                        presence = Presence.Active,
+                        kind = MemberKind.Agent,
+                        agentStatus = AgentStatus.Online,
+                        serverSeq = 12L,
+                        appliedReasoningEffort = null,
+                        coarseState = true,
+                    ),
+                observedAtMillis = 200L,
+            )
+        )
+        assertNull(s.state.value.detail?.summary?.appliedReasoningEffort)
+
+        // Offline clears appliedReasoningEffort even if the frame somehow carried one.
+        s.dispatch(
+            SharedAgentDetailIntent.ApplyAgentActivityUpdate(
+                event = activityEvent(AgentStatus.Online, detail = "", serverSeq = 13L).copy(appliedReasoningEffort = "low"),
+                observedAtMillis = 250L,
+            )
+        )
+        assertEquals("low", s.state.value.detail?.summary?.appliedReasoningEffort)
+        s.dispatch(
+            SharedAgentDetailIntent.ApplyAgentActivityUpdate(
+                event = activityEvent(AgentStatus.Offline, detail = "", serverSeq = 14L).copy(appliedReasoningEffort = "low"),
+                observedAtMillis = 300L,
+            )
+        )
+        assertNull(s.state.value.detail?.summary?.appliedReasoningEffort)
+    }
 }

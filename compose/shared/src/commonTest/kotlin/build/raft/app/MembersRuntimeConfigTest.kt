@@ -8,7 +8,10 @@ import build.raft.app.model.RuntimeModeConfig
 import build.raft.app.model.RuntimeModelConfig
 import build.raft.app.model.RuntimeProviderConfig
 import build.raft.app.data.AgentDetailSummary
+import build.raft.app.data.isLowerReasoningEffort
+import build.raft.app.data.normalizeAgentAppliedReasoningEffort
 import build.raft.app.data.normalizeAgentServiceTier
+import build.raft.app.data.parseAgentAppliedReasoningEffort
 import build.raft.app.data.parseAgentServiceTier
 import build.raft.app.data.runtimeform.v2.CLAUDE_V3_EDIT_JSON
 import build.raft.app.data.runtimeform.v2.CODEX_V2_FALLBACK_SOURCE_JSON
@@ -29,7 +32,9 @@ import build.raft.app.members.MembersAgentRuntimeConfigResolution
 import build.raft.app.members.membersAgentRuntimeActive
 import build.raft.app.members.membersAgentRuntimeStatusResolved
 import build.raft.app.members.membersIsDisplayedFastModeFallback
+import build.raft.app.members.membersIsDisplayedReasoningEffortFallback
 import build.raft.app.members.membersResolveDisplayedFastMode
+import build.raft.app.members.membersResolveDisplayedReasoningEffort
 import build.raft.app.members.membersRuntimeConfigFastMode
 import build.raft.app.members.membersRuntimeModelConfig
 import build.raft.app.members.toMembersRuntimeConfigResolution
@@ -252,6 +257,58 @@ class MembersRuntimeConfigTest {
         // Saved fast on a model that does not run fast never shows a fallback hint.
         assertFalse(membersResolveDisplayedFastMode(unsupportedFast, AgentStatus.Online, "default"))
         assertFalse(membersIsDisplayedFastModeFallback(unsupportedFast, AgentStatus.Online, "default"))
+    }
+
+    @Test
+    fun reasoningEffortFallbackReflectsLiveAppliedEffortAndIgnoresOfflineUpwardOrInvalidValues() {
+        assertEquals("medium", parseAgentAppliedReasoningEffort(JsonPrimitive("medium")))
+        assertEquals("high", parseAgentAppliedReasoningEffort(JsonPrimitive("high")))
+        assertEquals("xhigh", parseAgentAppliedReasoningEffort(JsonPrimitive("xhigh")))
+        assertEquals("0.5", parseAgentAppliedReasoningEffort(JsonPrimitive("0.5")))
+        assertEquals("thinking-max", parseAgentAppliedReasoningEffort(JsonPrimitive("thinking-max")))
+        assertEquals("a" + "1".repeat(31), normalizeAgentAppliedReasoningEffort("a" + "1".repeat(31)))
+        assertNull(normalizeAgentAppliedReasoningEffort("a" + "1".repeat(32)))
+        assertNull(parseAgentAppliedReasoningEffort(JsonPrimitive("")))
+        assertNull(parseAgentAppliedReasoningEffort(JsonPrimitive("HIGH")))
+        assertNull(parseAgentAppliedReasoningEffort(JsonPrimitive(" medium")))
+        assertNull(parseAgentAppliedReasoningEffort(JsonPrimitive(".medium")))
+        assertNull(parseAgentAppliedReasoningEffort(JsonPrimitive(1)))
+        assertNull(parseAgentAppliedReasoningEffort(JsonPrimitive(true)))
+        assertNull(parseAgentAppliedReasoningEffort(JsonNull))
+        assertNull(parseAgentAppliedReasoningEffort(JsonObject(emptyMap())))
+
+        // Strict canonical downward ordering.
+        assertTrue(isLowerReasoningEffort("high", "medium"))
+        assertTrue(isLowerReasoningEffort("high", "low"))
+        assertTrue(isLowerReasoningEffort("ultra", "max"))
+        assertTrue(isLowerReasoningEffort("minimal", "off"))
+        assertFalse(isLowerReasoningEffort("high", "high"))
+        assertFalse(isLowerReasoningEffort("high", "xhigh"))
+        assertFalse(isLowerReasoningEffort("off", "off"))
+        assertFalse(isLowerReasoningEffort("custom", "low"))
+        assertFalse(isLowerReasoningEffort("high", "custom"))
+
+        // Resolved displayed reasoning effort mirrors web resolveDisplayedReasoningEffort.
+        assertEquals("high", membersResolveDisplayedReasoningEffort("high", null, null))
+        assertEquals("high", membersResolveDisplayedReasoningEffort("high", AgentStatus.Offline, "medium"))
+        assertEquals("high", membersResolveDisplayedReasoningEffort("high", AgentStatus.Disconnected, "medium"))
+        assertEquals("high", membersResolveDisplayedReasoningEffort("high", AgentStatus.Working, ""))
+        assertEquals("high", membersResolveDisplayedReasoningEffort("high", AgentStatus.Working, "INVALID"))
+        assertEquals("medium", membersResolveDisplayedReasoningEffort("high", AgentStatus.Online, "medium"))
+        assertEquals("medium", membersResolveDisplayedReasoningEffort(null, AgentStatus.Online, "medium"))
+        assertEquals("xhigh", membersResolveDisplayedReasoningEffort("high", AgentStatus.Working, "xhigh"))
+
+        // Fallback hint appears only when configured, live, and strictly lowered.
+        assertTrue(membersIsDisplayedReasoningEffortFallback("high", AgentStatus.Online, "medium"))
+        assertTrue(membersIsDisplayedReasoningEffortFallback("high", AgentStatus.Working, "low"))
+        assertFalse(membersIsDisplayedReasoningEffortFallback("high", AgentStatus.Online, "high"))
+        assertFalse(membersIsDisplayedReasoningEffortFallback("high", AgentStatus.Online, "xhigh"))
+        assertFalse(membersIsDisplayedReasoningEffortFallback("high", AgentStatus.Offline, "medium"))
+        assertFalse(membersIsDisplayedReasoningEffortFallback("high", AgentStatus.Disconnected, "medium"))
+        assertFalse(membersIsDisplayedReasoningEffortFallback("high", null, "medium"))
+        assertFalse(membersIsDisplayedReasoningEffortFallback(null, AgentStatus.Online, "medium"))
+        assertFalse(membersIsDisplayedReasoningEffortFallback("high", AgentStatus.Online, null))
+        assertFalse(membersIsDisplayedReasoningEffortFallback("high", AgentStatus.Online, "custom"))
     }
 
     private data class SavedModeCase(

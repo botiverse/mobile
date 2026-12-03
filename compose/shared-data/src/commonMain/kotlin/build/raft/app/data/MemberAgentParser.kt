@@ -231,6 +231,8 @@ private data class WireAgent(
     val runningWorkers: JsonElement? = null,
     /** `GET /agents` / `GET /channels/:id/members` `serviceTier` (botiverse/slock #16868): parsed via [parseAgentServiceTier]. */
     val serviceTier: JsonElement? = null,
+    /** `GET /agents` / `GET /channels/:id/members` `appliedReasoningEffort` (botiverse/slock #18001): parsed via [parseAgentAppliedReasoningEffort]. */
+    val appliedReasoningEffort: JsonElement? = null,
 )
 
 @Serializable
@@ -1216,6 +1218,7 @@ private fun WireAgent.toMemberProfile(): MemberProfile {
         agentDeliveryHold = parseAgentDeliveryHold(deliveryHold),
         agentRunningWorkers = parseAgentRunningWorkers(runningWorkers),
         agentServiceTier = parseAgentServiceTier(serviceTier),
+        agentAppliedReasoningEffort = parseAgentAppliedReasoningEffort(appliedReasoningEffort),
         membershipStatus = if (deletedAt.isNullOrBlank()) null else "deleted",
         agentDeletedAt = deletedAt?.takeIf { it.isNotBlank() },
         lastSeenAt = lastSeenAt?.takeIf { it.isNotBlank() },

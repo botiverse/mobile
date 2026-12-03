@@ -4,11 +4,13 @@ import build.raft.app.data.SharedServerMemberStatus
 import build.raft.app.members.RaftProfilePreviewCardModel
 import build.raft.app.members.RaftProfilePreviewReadReceipt
 import build.raft.app.members.raftProfilePreviewCardModel
+import build.raft.app.model.AgentReasoningSetting
 import build.raft.app.model.AgentStatus
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.getRuntimeDisplayName
+import build.raft.app.resources.*
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -94,5 +96,48 @@ class RaftProfilePreviewCardTest {
         assertTrue(model.unavailable)
         assertEquals("@volta", model.displayName)
         assertEquals("", RaftProfilePreviewCardModel.unavailable("a4", MemberKind.Human, fallbackHandle = null).displayName)
+    }
+
+    @Test
+    fun anAgentPreviewCardReflectsLiveAppliedReasoningEffortWhenOnline() {
+        val profile =
+            MemberProfile(
+                id = MemberId("a-claude"),
+                displayName = "Claude",
+                handle = "claude",
+                kind = MemberKind.Agent,
+                roleDescription = "claude",
+                model = "claude-opus-4-6",
+                agentReasoning = AgentReasoningSetting("claude", "high"),
+            )
+        val loweredStatus =
+            SharedServerMemberStatus(
+                status = AgentStatus.Online,
+                presence = AgentStatus.Online.presence,
+                runtime = "claude",
+                external = false,
+                appliedReasoningEffort = "medium",
+            ).toRaftAgentStatusIndicatorState()
+        val offlineStatus =
+            SharedServerMemberStatus(
+                status = AgentStatus.Offline,
+                presence = AgentStatus.Offline.presence,
+                runtime = "claude",
+                external = false,
+                appliedReasoningEffort = "medium",
+            ).toRaftAgentStatusIndicatorState()
+
+        assertEquals(
+            Res.string.agent_create_reasoning_medium.desc(),
+            raftProfilePreviewCardModel(profile, status = loweredStatus).reasoningLabel,
+        )
+        assertEquals(
+            Res.string.agent_create_reasoning_high.desc(),
+            raftProfilePreviewCardModel(profile, status = offlineStatus).reasoningLabel,
+        )
+        assertEquals(
+            Res.string.agent_create_reasoning_high.desc(),
+            raftProfilePreviewCardModel(profile, status = working).reasoningLabel,
+        )
     }
 }

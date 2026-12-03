@@ -446,4 +446,53 @@ class ProcessMemberPresenceRegistryTest {
         )
         assertNull(registry.factFor(ownerServerA, "agent-1")?.serviceTier)
     }
+
+    @Test
+    fun appliedReasoningEffortChangesVisiblePresenceSurvivesSeenAndClearsOnCoarseFrame() {
+        val plain = fact(status = AgentStatus.Online, serverSeq = 1)
+        val highEffort = fact(status = AgentStatus.Online, serverSeq = 2).copy(appliedReasoningEffort = "high")
+        val loweredEffort = fact(status = AgentStatus.Online, serverSeq = 3).copy(appliedReasoningEffort = "medium")
+        val cleared = fact(status = AgentStatus.Online, serverSeq = 4).copy(appliedReasoningEffort = null)
+
+        assertFalse(highEffort.hasSameVisibleRegisteredPresenceAs(plain), "absent -> high effort is a visible change")
+        assertFalse(loweredEffort.hasSameVisibleRegisteredPresenceAs(highEffort), "high -> medium effort is a visible change")
+        assertFalse(cleared.hasSameVisibleRegisteredPresenceAs(loweredEffort), "medium -> absent effort is a visible change")
+        assertTrue(
+            loweredEffort.copy(serverSeq = 9).hasSameVisibleRegisteredPresenceAs(loweredEffort),
+            "same appliedReasoningEffort with newer seq has same visible presence",
+        )
+
+        val registry = ProcessMemberPresenceRegistry()
+        registry.apply(ownerServerA, loweredEffort, GEN0)
+        assertEquals("medium", registry.factFor(ownerServerA, "agent-1")?.appliedReasoningEffort)
+
+        // agent:seen must not wipe appliedReasoningEffort.
+        registry.apply(
+            ownerServerA,
+            MemberPresenceUpdated(
+                memberId = MemberId("agent-1"),
+                presence = Presence.Active,
+                kind = MemberKind.Agent,
+                lastSeenAt = "2026-12-03T10:00:00.000Z",
+            ),
+            GEN0,
+        )
+        assertEquals("medium", registry.factFor(ownerServerA, "agent-1")?.appliedReasoningEffort)
+
+        // Newer coarse frame without appliedReasoningEffort clears it.
+        registry.apply(
+            ownerServerA,
+            MemberPresenceUpdated(
+                memberId = MemberId("agent-1"),
+                presence = Presence.Active,
+                kind = MemberKind.Agent,
+                agentStatus = AgentStatus.Online,
+                serverSeq = 5L,
+                appliedReasoningEffort = null,
+                coarseState = true,
+            ),
+            GEN0,
+        )
+        assertNull(registry.factFor(ownerServerA, "agent-1")?.appliedReasoningEffort)
+    }
 }

@@ -115,6 +115,8 @@ internal data class RaftAgentStatusIndicatorState(
     val runningWorkersPresenceOnly: Boolean = false,
     /** Live service tier reported by the agent's active session (`serviceTier`, botiverse/slock #16868). */
     val serviceTier: String? = null,
+    /** Live applied reasoning effort reported by the agent's active session (`appliedReasoningEffort`, botiverse/slock #18001). */
+    val appliedReasoningEffort: String? = null,
     /** Human creator user id from the roster, for edit-permission checks on retired-runtime notices. */
     val creatorUserId: String? = null,
 )
@@ -330,6 +332,7 @@ internal fun SharedServerMemberStatus.toRaftAgentStatusIndicatorState(
             runningWorkers = runningWorkers,
             runningWorkersPresenceOnly = runningWorkersPresenceOnly,
             serviceTier = serviceTier,
+            appliedReasoningEffort = appliedReasoningEffort,
             creatorUserId = creatorUserId,
         )
     // Web resolveAgentDisplayState (#17124): blocked readiness (except computer_offline) or an

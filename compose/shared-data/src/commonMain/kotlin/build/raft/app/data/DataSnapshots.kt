@@ -1307,6 +1307,11 @@ data class AgentDetailSummary(
      */
     val serviceTier: String? = null,
     /**
+     * Live applied reasoning effort reported by the agent's active session (`appliedReasoningEffort`,
+     * botiverse/slock #18001, e.g. `medium`, `high`). Null when unknown or from older servers.
+     */
+    val appliedReasoningEffort: String? = null,
+    /**
      * `modelLimits.defaultsReported` (botiverse/slock #13492): the agent's Computer reported that the
      * current session filled at least one limit of its Built-in custom gateway model with a Raft
      * default. Only true shows the warning; false, null and an old server's absent field show nothing.

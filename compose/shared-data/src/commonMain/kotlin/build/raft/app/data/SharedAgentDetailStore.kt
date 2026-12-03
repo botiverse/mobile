@@ -859,7 +859,8 @@ private fun SharedAgentDetailState.mergeSequencedActivityIntoDetail(
                 credentialHold = if (currentSummary.activityDetail != null) currentSummary.credentialHold else incomingSummary.credentialHold,
                 deliveryHold = currentSummary.deliveryHold,
                 runningWorkers = currentSummary.runningWorkers,
-                serviceTier = currentSummary.serviceTier
+                serviceTier = currentSummary.serviceTier,
+                appliedReasoningEffort = currentSummary.appliedReasoningEffort
             )
         } else {
             incomingSummary
@@ -970,6 +971,12 @@ private fun AgentDetailSnapshot.withAgentActivity(
             serviceTier =
                 if (isSeenEvent) currentSummary.serviceTier
                 else normalizeAgentServiceTier(event.serviceTier),
+            // Web activityTypedCarriers (#18001): `appliedReasoningEffort` rides both detailed
+            // `agent:activity` and coarse `agent:activity_state`; any frame without it (or offline) clears it.
+            appliedReasoningEffort =
+                if (isSeenEvent) currentSummary.appliedReasoningEffort
+                else if (event.agentStatus == AgentStatus.Offline || event.agentStatus == AgentStatus.Disconnected) null
+                else normalizeAgentAppliedReasoningEffort(event.appliedReasoningEffort),
             // Web activityTypedCarriers (#13985): the error code rides only a detailed error frame.
             activityErrorCode =
                 if (isSeenEvent || event.coarseState) currentSummary.activityErrorCode

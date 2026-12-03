@@ -494,6 +494,8 @@ data class SharedServerMemberStatus(
     val runningWorkersPresenceOnly: Boolean = false,
     /** Live service tier reported by the agent's active session (`serviceTier`, botiverse/slock #16868). */
     val serviceTier: String? = null,
+    /** Live applied reasoning effort reported by the agent's active session (`appliedReasoningEffort`, botiverse/slock #18001). */
+    val appliedReasoningEffort: String? = null,
     /** Human creator user id from the roster (`creator.id` when `creatorType == "user"`). */
     val creatorUserId: String? = null,
 )
@@ -778,6 +780,9 @@ private fun MemberProfile?.toSharedServerMemberStatus(
             runningWorkers = resolvedRunningWorkers,
             runningWorkersPresenceOnly = resolvedRunningWorkers != null && workersPresenceOnly,
             serviceTier = normalizeAgentServiceTier(presenceFact.serviceTier),
+            appliedReasoningEffort =
+                normalizeAgentAppliedReasoningEffort(presenceFact.appliedReasoningEffort)
+                    .takeUnless { resolvedStatus == AgentStatus.Offline || resolvedStatus == AgentStatus.Disconnected },
             creatorUserId = creatorUserId,
         )
     }
@@ -814,6 +819,12 @@ private fun MemberProfile?.toSharedServerMemberStatus(
         runningWorkers = resolvedProfileRunningWorkers,
         runningWorkersPresenceOnly = resolvedProfileRunningWorkers != null && workersPresenceOnly,
         serviceTier = if (authoritativeReadiness) normalizeAgentServiceTier(agentServiceTier) else null,
+        appliedReasoningEffort =
+            if (authoritativeReadiness && agentStatus != AgentStatus.Offline && agentStatus != AgentStatus.Disconnected) {
+                normalizeAgentAppliedReasoningEffort(agentAppliedReasoningEffort)
+            } else {
+                null
+            },
         creatorUserId = creatorUserId,
     )
 }
@@ -2622,6 +2633,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                         deliveryHold = profile.agentDeliveryHold,
                         runningWorkers = profile.agentRunningWorkers,
                         serviceTier = profile.agentServiceTier,
+                        appliedReasoningEffort = profile.agentAppliedReasoningEffort,
                         serverSeq = null
                     ),
                 writeGeneration = write.writeGeneration
@@ -4148,6 +4160,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                         deliveryHold = profile.agentDeliveryHold,
                         runningWorkers = profile.agentRunningWorkers,
                         serviceTier = profile.agentServiceTier,
+                        appliedReasoningEffort = profile.agentAppliedReasoningEffort,
                         serverSeq = null
                     )
             )
@@ -5169,7 +5182,8 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                             member.agentReadiness == null &&
                             member.agentDeliveryHold == null &&
                             member.agentRunningWorkers == null &&
-                            member.agentServiceTier == null
+                            member.agentServiceTier == null &&
+                            member.agentAppliedReasoningEffort == null
                         ) {
                             member
                         } else {
@@ -5178,6 +5192,7 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
                                 agentDeliveryHold = null,
                                 agentRunningWorkers = null,
                                 agentServiceTier = null,
+                                agentAppliedReasoningEffort = null,
                             )
                         }
                     }
@@ -5679,6 +5694,7 @@ private fun MemberProfile.withoutVolatileStatus(): MemberProfile =
             agentDeliveryHold = null,
             agentRunningWorkers = null,
             agentServiceTier = null,
+            agentAppliedReasoningEffort = null,
         )
     } else {
         this
@@ -5707,6 +5723,9 @@ private fun MemberProfile.mergeAuthoritativeProfile(
             agentDeliveryHold = if (replaceReadiness) incoming.agentDeliveryHold else incoming.agentDeliveryHold ?: agentDeliveryHold,
             agentRunningWorkers = if (replaceReadiness) incoming.agentRunningWorkers else incoming.agentRunningWorkers ?: agentRunningWorkers,
             agentServiceTier = if (replaceReadiness) incoming.agentServiceTier else incoming.agentServiceTier ?: agentServiceTier,
+            agentAppliedReasoningEffort =
+                if (replaceReadiness) incoming.agentAppliedReasoningEffort
+                else incoming.agentAppliedReasoningEffort ?: agentAppliedReasoningEffort,
             agentCreatorUserId = incoming.agentCreatorUserId ?: agentCreatorUserId,
             agentCreatorType = incoming.agentCreatorType ?: agentCreatorType,
             agentCreatorId = incoming.agentCreatorId ?: agentCreatorId,

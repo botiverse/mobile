@@ -1077,6 +1077,37 @@ class AgentsApiTest {
     }
 
     @Test
+    fun agentSummaryDetailAndRosterParseAppliedReasoningEffortDefensively() = runPortableCoroutineTest {
+        suspend fun readAppliedEffort(rawField: String?): Pair<String?, String?> {
+            val extra = rawField?.let { ""","appliedReasoningEffort":$it""" }.orEmpty()
+            val body = """{"id":"agent-1","name":"otter","status":"active","activity":"online"$extra}"""
+            val summary =
+                assertIs<DataResult.Content<AgentSummary>>(
+                    RaftAgentsApiClient(RecordingAgentsApi(agentBody = body)).agent(MemberId("agent-1"))
+                ).data
+            return summary.appliedReasoningEffort to summary.toAgentDetailSummary().appliedReasoningEffort
+        }
+        assertEquals("medium" to "medium", readAppliedEffort(""""medium""""))
+        assertEquals("xhigh" to "xhigh", readAppliedEffort(""""xhigh""""))
+        assertEquals("0.5" to "0.5", readAppliedEffort(""""0.5""""))
+        assertEquals(null to null, readAppliedEffort(null))
+        assertEquals(null to null, readAppliedEffort(""""""""))
+        assertEquals(null to null, readAppliedEffort(""""INVALID EFFORT!""""))
+        assertEquals(null to null, readAppliedEffort("123"))
+
+        val roster =
+            parseSharedAgentProfile(
+                """{"id":"agent-1","name":"otter","runtime":"claude","model":"claude-opus-4-6","status":"active","activity":"online","appliedReasoningEffort":"medium"}"""
+            )
+        assertEquals("medium", roster?.agentAppliedReasoningEffort)
+        val rosterInvalid =
+            parseSharedAgentProfile(
+                """{"id":"agent-1","name":"otter","runtime":"claude","model":"claude-opus-4-6","status":"active","activity":"online","appliedReasoningEffort":"BAD EFFORT"}"""
+            )
+        assertEquals(null, rosterInvalid?.agentAppliedReasoningEffort)
+    }
+
+    @Test
     fun agentSummaryAndDetailParseAssistantPauseMetadata() = runPortableCoroutineTest {
         suspend fun readAgent(extraFields: String): Pair<AgentSummary, AgentDetailSummary> {
             val body = """{"id":"agent-1","name":"alice-assistant","status":"active","assistantOwnerUserId":"user-2"$extraFields}"""

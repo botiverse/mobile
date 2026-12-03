@@ -62,6 +62,7 @@ import kotlinx.serialization.Serializable
                     agentDeliveryHold = null,
                     agentRunningWorkers = null,
                     agentServiceTier = null,
+                    agentAppliedReasoningEffort = null,
                     canChangeChannelRole = null,
                     canRemoveFromChannel = null,
                     createdAgents = emptyList(),
