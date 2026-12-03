@@ -1,6 +1,7 @@
 package build.raft.app
 
 import build.raft.app.thread.ThreadTaskHaptics
+import build.raft.app.thread.rememberTaskHeaderShareEntry
 import build.raft.designsystem.haptics.rememberRaftHaptics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -992,6 +993,12 @@ private fun TaskPendingConversationRoute(pageVisible: Boolean) {
             remember(liveTask, resolvedServerId, directory, pendingMembers) {
                 resolveTaskDmPeerName(liveTask, resolvedServerId, directory, pendingMembers)
             }
+        // Share loop (share_loop_v0): ⋯ with Share task / Copy link, as on the modal pending page; null
+        // while the loop is off. This page does not know the page it was opened from, so a task without
+        // an explicit channel type is held to the DM rule (no link). The page's scope keeps the sheet's
+        // answer alive while the task changes under it.
+        val shareEntry =
+            rememberTaskHeaderShareEntry(task = liveTask, serverId = resolvedServerId, directMessage = true, scope = coroutineScope)
         TaskPendingConversationPage(
             task = liveTask,
             details = rememberTaskConversationDetails(liveTask, detailsRepository, resolvedServerId),
@@ -1088,6 +1095,7 @@ private fun TaskPendingConversationRoute(pageVisible: Boolean) {
             useHostSafeArea = true,
             loadingDiscussion = needsSummaryHydration,
             discussionElsewhere = discussionElsewhere,
+            shareEntry = shareEntry,
         )
     }
     }

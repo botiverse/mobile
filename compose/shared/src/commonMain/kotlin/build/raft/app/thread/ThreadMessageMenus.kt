@@ -173,6 +173,8 @@ internal fun ThreadNewMessageMenu(
     viewContextState: AgentContextViewMenuEntryState = AgentContextViewMenuEntryState.Hidden,
     onViewContext: () -> Unit = {},
     onRetryViewContext: () -> Unit = {},
+    /** Share loop: the first row's Share (shown only where the availability says so). */
+    onShare: () -> Unit = {},
 ) {
     val density = LocalDensity.current
     val secondaryRowCount = if (availability.secondaryTools().isEmpty()) 0 else 1
@@ -236,6 +238,7 @@ internal fun ThreadNewMessageMenu(
             viewContextState = viewContextState,
             onViewContext = onViewContext,
             onRetryViewContext = onRetryViewContext,
+            onShare = onShare,
         )
     }
 }
@@ -267,6 +270,8 @@ internal fun ThreadNewMessageMenuChrome(
     viewContextState: AgentContextViewMenuEntryState = AgentContextViewMenuEntryState.Hidden,
     onViewContext: () -> Unit = {},
     onRetryViewContext: () -> Unit = {},
+    /** Share loop: the first row's Share (shown only where the availability says so). */
+    onShare: () -> Unit = {},
 ) {
     val callbacks =
         ThreadNewMessageMenuToolCallbacks(
@@ -285,7 +290,8 @@ internal fun ThreadNewMessageMenuChrome(
             onSelectAll = onSelectAll,
             onMarkThreadUnread = onMarkThreadUnread,
             onCopySelection = onCopySelection,
-            onQuote = onQuote
+            onQuote = onQuote,
+            onShare = onShare
         )
     // The link section's "Copy link" sits above: the message's own reads "Copy Message Link".
     val menuAvailability = if (link != null) availability.copy(linkSection = true) else availability
@@ -446,6 +452,7 @@ internal fun ThreadNewMessageMenuTool.compactLabelResource(
         ThreadNewMessageMenuTool.MarkThreadUnread -> Res.string.thread_action_mark_thread_unread
         ThreadNewMessageMenuTool.CopySelection -> Res.string.common_copy
         ThreadNewMessageMenuTool.Quote -> Res.string.thread_action_quote
+        ThreadNewMessageMenuTool.Share -> Res.string.common_share
     }
 
 internal fun ThreadNewMessageMenuTool.compactIcon(
@@ -472,6 +479,7 @@ internal fun ThreadNewMessageMenuTool.compactIcon(
         // Not Copy: that is Copy Markdown beside it in the same menu (web's icon for it).
         ThreadNewMessageMenuTool.CopySelection -> RaftLucideIconName.Type
         ThreadNewMessageMenuTool.Quote -> RaftLucideIconName.TextQuote
+        ThreadNewMessageMenuTool.Share -> RaftLucideIconName.Share
     }
 
 @Composable
@@ -654,6 +662,8 @@ internal fun ThreadMessageActionMenu(
     /** Edit / Delete of a sent message (`message_edit_delete_v0`); null hides each. */
     onEditMessage: (() -> Unit)? = null,
     onDeleteMessage: (() -> Unit)? = null,
+    /** Share loop: Share after Forward; null (the loop off) hides it. */
+    onShare: (() -> Unit)? = null,
 ) {
     val reactionAtlasImage = LocalThreadReactionAtlasImage.current
     // web MessageItem "Quote": inserts the message's opening as a structured quote chip into this
@@ -715,6 +725,7 @@ internal fun ThreadMessageActionMenu(
             followTarget,
             onEditMessage != null,
             onDeleteMessage != null,
+            onShare,
         ) {
             threadMessageMenuActions(
                 message = message,
@@ -774,6 +785,7 @@ internal fun ThreadMessageActionMenu(
                 followTarget = followTarget,
                 onEditMessage = onEditMessage,
                 onDeleteMessage = onDeleteMessage,
+                onShare = onShare,
             )
         }
     // web `reaction-add-any`: the reaction header's trailing Add Reaction (full emoji picker).
