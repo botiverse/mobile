@@ -2530,6 +2530,8 @@
     <string name="tasks_filter_channel">Каналы и личные чаты</string>
     <string name="tasks_filter_channel_group_channels">Каналы</string>
     <string name="tasks_filter_channel_group_dms">Личные сообщения</string>
+    <string name="tasks_filter_channel_group_lounges">Гостиные</string>
+    <string name="tasks_filter_channel_lounge_twin">%1$s (%2$s)</string>
     <string name="tasks_filter_assignee">Фильтр по исполнителю</string>
     <string name="tasks_search_channels">Поиск каналов</string>
     <string name="tasks_search_creators">Поиск авторов</string>

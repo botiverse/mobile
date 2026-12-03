@@ -2531,6 +2531,8 @@
     <string name="tasks_filter_channel">频道和私信</string>
     <string name="tasks_filter_channel_group_channels">频道</string>
     <string name="tasks_filter_channel_group_dms">私信</string>
+    <string name="tasks_filter_channel_group_lounges">会客厅</string>
+    <string name="tasks_filter_channel_lounge_twin">%1$s（%2$s）</string>
     <string name="tasks_filter_assignee">按负责人筛选</string>
     <string name="tasks_search_channels">搜索频道</string>
     <string name="tasks_search_creators">搜索创建者</string>

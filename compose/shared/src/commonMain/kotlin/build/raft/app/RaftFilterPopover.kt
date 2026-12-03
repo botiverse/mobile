@@ -57,6 +57,8 @@ internal data class RaftFilterOption(
     val label: String,
     val icon: RaftLucideIconName? = null,
     val group: String? = null,
+    val isLounge: Boolean = false,
+    val loungeAgentId: String? = null,
 )
 
 /**

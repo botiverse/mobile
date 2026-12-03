@@ -2535,6 +2535,8 @@
     <string name="tasks_filter_channel">Channels &amp; DMs</string>
     <string name="tasks_filter_channel_group_channels">Channels</string>
     <string name="tasks_filter_channel_group_dms">Direct messages</string>
+    <string name="tasks_filter_channel_group_lounges">Lounges</string>
+    <string name="tasks_filter_channel_lounge_twin">%1$s (%2$s)</string>
     <string name="tasks_filter_assignee">Filter by assignee</string>
     <string name="tasks_search_channels">Search channels</string>
     <string name="tasks_search_creators">Search creators</string>

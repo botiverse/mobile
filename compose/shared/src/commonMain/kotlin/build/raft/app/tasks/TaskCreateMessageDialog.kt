@@ -8,6 +8,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,42 +82,119 @@ internal fun taskFromMessage(text: String): TaskCreateDraft? {
 }
 
 /**
- * Web `useCreateTaskChannel` (`createTaskForm.ts`): writable non-lounge channels (`channel`,
- * `private`, `joint`) for the active server, sorted alphabetically by display name and labeled
- * `#name`.
+ * Web `useCreateTaskChannel` (`createTaskForm.ts`, slock #18141): writable non-lounge channels
+ * (`channel`, `private`, `joint`) for the active server sorted alphabetically and labeled `#name`,
+ * followed by held writable Agent Lounges (when [loungesEnabled]) sorted alphabetically and labeled
+ * via [formatLoungeTitle].
  */
 internal fun writableTaskCreateChannels(
     directory: SharedConversationDirectoryState,
     serverId: String?,
+    loungesEnabled: Boolean = false,
+    knownLounges: Collection<build.raft.app.data.RaftAgentLounge> = emptyList(),
+    members: List<build.raft.app.model.MemberProfile> = emptyList(),
+    formatLoungeTitle: (String?) -> String = ::agentLoungeTitleNow,
 ): List<CreateTaskChannelOption> {
     if (serverId.isNullOrBlank()) return emptyList()
-    return directory.projectionsByCanonicalId.values
-        .asSequence()
-        .filter { projection ->
-            projection.serverId == serverId &&
-                (projection.conversationKind == ConversationKind.Channel || projection.conversationKind == ConversationKind.Joint) &&
-                projection.channelKind.lowercase() in WritableTaskCreateChannelKinds &&
-                projection.loungeAgentId.isNullOrBlank() &&
-                canWriteTasksInChannel(projection.taskChannelWriteFacts())
+    val rooms =
+        directory.projectionsByCanonicalId.values
+            .asSequence()
+            .filter { projection ->
+                projection.serverId == serverId &&
+                    (projection.conversationKind == ConversationKind.Channel || projection.conversationKind == ConversationKind.Joint) &&
+                    projection.channelKind.lowercase() in WritableTaskCreateChannelKinds &&
+                    projection.loungeAgentId.isNullOrBlank() &&
+                    canWriteTasksInChannel(projection.taskChannelWriteFacts())
+            }
+            .map { projection ->
+                val cleanName = projection.title.trim().removePrefix("#").ifBlank { projection.canonicalChannelId }
+                CreateTaskChannelOption(
+                    id = ChannelId(projection.canonicalChannelId),
+                    label = "#$cleanName",
+                    sortKey = cleanName.lowercase(),
+                )
+            }
+            .sortedWith(compareBy<CreateTaskChannelOption> { it.sortKey }.thenBy { it.id.value })
+            .toList()
+    if (!loungesEnabled) return rooms
+
+    val membersById = members.associateBy { it.id.value }
+    val seenLoungeIds = linkedSetOf<String>()
+    val lounges = mutableListOf<CreateTaskChannelOption>()
+
+    knownLounges.forEach { lounge ->
+        val channelId = lounge.channelId.value.trim()
+        if (channelId.isEmpty() || lounge.agentId.isBlank()) return@forEach
+        // Record every known Lounge id before the writability check so the directory fallback
+        // below cannot resurrect a Lounge known to be archived or read-only (`canPost = false`).
+        if (!seenLoungeIds.add(channelId)) return@forEach
+        if (
+            !canWriteTasksInChannel(
+                build.raft.app.data.TaskChannelWriteFacts(
+                    lounge = true,
+                    archived = lounge.archived,
+                    canPost = lounge.canPost,
+                )
+            )
+        ) {
+            return@forEach
         }
-        .map { projection ->
-            val cleanName = projection.title.trim().removePrefix("#").ifBlank { projection.canonicalChannelId }
+        val agentDisplayName =
+            membersById[lounge.agentId]?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: lounge.displayAgentName
+        val label = formatLoungeTitle(agentDisplayName)
+        lounges +=
+            CreateTaskChannelOption(
+                id = ChannelId(channelId),
+                label = label,
+                sortKey = label.lowercase(),
+            )
+    }
+
+    directory.projectionsByCanonicalId.values.forEach { projection ->
+        if (projection.serverId != serverId) return@forEach
+        val loungeAgentId = projection.loungeAgentId?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+        if (!canWriteTasksInChannel(projection.taskChannelWriteFacts())) return@forEach
+        if (!seenLoungeIds.add(projection.canonicalChannelId)) return@forEach
+        val agentDisplayName = membersById[loungeAgentId]?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+        val label = formatLoungeTitle(agentDisplayName)
+        lounges +=
             CreateTaskChannelOption(
                 id = ChannelId(projection.canonicalChannelId),
-                label = "#$cleanName",
-                sortKey = cleanName.lowercase(),
+                label = label,
+                sortKey = label.lowercase(),
             )
-        }
-        .sortedWith(compareBy<CreateTaskChannelOption> { it.sortKey }.thenBy { it.id.value })
-        .toList()
+    }
+
+    lounges.sortWith(compareBy<CreateTaskChannelOption> { it.sortKey }.thenBy { it.id.value })
+    return rooms + lounges
 }
 
 @Composable
 internal fun rememberWritableTaskCreateChannels(
     directory: SharedConversationDirectoryState,
     serverId: String?,
-): List<CreateTaskChannelOption> =
-    remember(directory, serverId) { writableTaskCreateChannels(directory, serverId) }
+    loungesEnabled: Boolean = false,
+    knownLounges: Collection<build.raft.app.data.RaftAgentLounge>? = null,
+    members: List<build.raft.app.model.MemberProfile> = emptyList(),
+): List<CreateTaskChannelOption> {
+    val loungesByServer by build.raft.app.data.RaftAgentLounges.lounges.collectAsState()
+    val defaultKnownLounges =
+        remember(loungesByServer, serverId, loungesEnabled) {
+            if (!loungesEnabled || serverId.isNullOrBlank()) emptyList()
+            else loungesByServer[serverId]?.values?.toList().orEmpty()
+        }
+    val effectiveKnownLounges = knownLounges ?: defaultKnownLounges
+    return remember(directory, serverId, loungesEnabled, effectiveKnownLounges, members) {
+        writableTaskCreateChannels(
+            directory = directory,
+            serverId = serverId,
+            loungesEnabled = loungesEnabled,
+            knownLounges = effectiveKnownLounges,
+            members = members,
+        )
+    }
+}
 
 /** Localized refusal strings for [TaskCreateMessageFlow] (web `createTaskForm.ts`). */
 internal data class TaskCreateMessageErrorStrings(
