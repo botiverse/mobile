@@ -442,13 +442,13 @@ internal fun rememberThreadFeatureHosts(
     val threadTaskTitlesByNumber =
         remember(
             markdownTaskContextProjectionSlice.tasks,
-            serverTaskProjectionSlice.tasks,
+            serverTaskProjectionSlice,
             markdownTaskContextChannelId,
             taskConversationTask,
         ) {
             threadTaskTitlesByNumber(
                 channelTasks = markdownTaskContextProjectionSlice.tasks,
-                serverTasks = serverTaskProjectionSlice.tasks,
+                serverProjectionSlice = serverTaskProjectionSlice,
                 currentChannelId = markdownTaskContextChannelId?.value,
                 currentTask = taskConversationTask,
             )
