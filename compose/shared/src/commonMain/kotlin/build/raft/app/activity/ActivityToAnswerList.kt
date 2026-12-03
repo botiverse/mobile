@@ -72,7 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import build.raft.app.components.RaftPullToRefreshBox
+import build.raft.designsystem.components.RaftPullToRefresh
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.RaftActivityAction
 import build.raft.app.data.RaftActivityActionSurface
@@ -842,7 +842,7 @@ internal fun ActivityToAnswerList(
     }
     if (state.items.isEmpty() && state.status == ToAnswerStatus.Failed) {
         val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = !initialLoading)
-        RaftPullToRefreshBox(
+        RaftPullToRefresh(
             isRefreshing = pullRefreshing,
             onRefresh = onPullRefresh,
             modifier = modifier.fillMaxSize(),
@@ -877,7 +877,7 @@ internal fun ActivityToAnswerList(
     }
     if (state.items.isEmpty()) {
         val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = !initialLoading)
-        RaftPullToRefreshBox(
+        RaftPullToRefresh(
             isRefreshing = pullRefreshing,
             onRefresh = onPullRefresh,
             modifier = modifier.fillMaxSize(),
@@ -913,7 +913,7 @@ internal fun ActivityToAnswerList(
     val waitingCloseIds = closeController.waitingIds
     Box(modifier = modifier.fillMaxSize()) {
         val pullMode = rememberRaftRealtimePagePullToRefreshMode(pageEnabled = !initialLoading)
-        RaftPullToRefreshBox(
+        RaftPullToRefresh(
             isRefreshing = pullRefreshing,
             onRefresh = onPullRefresh,
             modifier = Modifier.fillMaxSize(),

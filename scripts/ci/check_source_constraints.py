@@ -1767,10 +1767,11 @@ def check_no_alpha_zero_loading_row(common_main_sources: dict[str, str]) -> None
 
 
 PULL_REFRESH_SCAN_PREFIX = "compose/shared/src/commonMain/kotlin/"
+# The design system's RaftPullToRefresh (#proj-mobile:#540) and the app's store wrapper around it.
 PULL_REFRESH_DEFINITION_FILE = (
-    "compose/shared/src/commonMain/kotlin/build/raft/app/components/RaftPullToRefresh.kt"
+    "compose/shared/src/commonMain/kotlin/build/raft/app/components/RaftStorePullToRefresh.kt"
 )
-PULL_REFRESH_CALL_RE = re.compile(r"\b(Raft(?:Store)?PullToRefreshBox)\s*\(")
+PULL_REFRESH_CALL_RE = re.compile(r"\b(RaftPullToRefresh|RaftStorePullToRefreshBox)\s*\(")
 PULL_REFRESH_INLINE_LOADING_RE = re.compile(
     r"\bRaftCenteredLoading\s*\("
     r"|\b(?![A-Za-z0-9_]*(?:LoadMore|Paging|Footer)[A-Za-z0-9_]*\s*\.)[A-Za-z0-9_]+\s*\.\s*Loading\b"
@@ -1785,7 +1786,7 @@ PULL_REFRESH_OUTER_GUARDED_SITES: tuple[tuple[str, int, str], ...] = (
     (
         "compose/shared/src/commonMain/kotlin/build/raft/app/settings/SettingsHomeSaved.kt",
         1,
-        "Early return `if (state.loading && projectedItems.isEmpty())` renders RaftCenteredLoading before RaftPullToRefreshBox",
+        "Early return `if (state.loading && projectedItems.isEmpty())` renders RaftCenteredLoading before RaftPullToRefresh",
     ),
     (
         "compose/shared/src/commonMain/kotlin/build/raft/app/thread/ThreadFilesContent.kt",
@@ -1856,7 +1857,7 @@ def check_pull_refresh_guards(
 ) -> None:
     """Incident: #proj-mobile:#386 pull-to-refresh enabled during initial full-screen Loading.
 
-    Enabling `RaftPullToRefreshBox` / `RaftStorePullToRefreshBox` while initial full-screen
+    Enabling `RaftPullToRefresh` / `RaftStorePullToRefreshBox` while initial full-screen
     `Loading` is active causes double loading indicators and duplicate concurrent initial loads.
     Every call site in `compose/shared/src/commonMain/` must either pass a non-literal `enabled =`
     guard that disables pull-to-refresh during initial loading, or have its initial loading gated
@@ -2654,14 +2655,14 @@ com.apple.SignInWithApple = {
     ptr_allow = ((ptr_outer, 1, "outer when excludes Loading"),)
     good_ptr = {
         PULL_REFRESH_DEFINITION_FILE: (
-            "internal fun RaftPullToRefreshBox(enabled: Boolean = true, content: () -> Unit) {}\n"
+            "internal fun RaftPullToRefresh(enabled: Boolean = true, content: () -> Unit) {}\n"
             "internal fun RaftStorePullToRefreshBox(enabled: Boolean = true, content: () -> Unit) {\n"
-            "    RaftPullToRefreshBox(enabled = enabled, content = content)\n"
+            "    RaftPullToRefresh(enabled = enabled, content = content)\n"
             "}\n"
         ),
         ptr_guarded: (
             "// RaftStorePullToRefreshBox(refreshing = r, onRefresh = {}) in comment is ignored\n"
-            'val note = "RaftPullToRefreshBox(isRefreshing = r, onRefresh = {})"\n'
+            'val note = "RaftPullToRefresh(isRefreshing = r, onRefresh = {})"\n'
             "RaftStorePullToRefreshBox(\n"
             "    refreshing = list.refreshing,\n"
             "    onRefresh = actions.onRefresh,\n"
@@ -2674,7 +2675,7 @@ com.apple.SignInWithApple = {
             "}\n"
         ),
         ptr_outer: (
-            "RaftPullToRefreshBox(isRefreshing = r, onRefresh = onRefresh) {\n"
+            "RaftPullToRefresh(isRefreshing = r, onRefresh = onRefresh) {\n"
             "    LazyColumn { items(rows) { Row() } }\n"
             "}\n"
         ),
@@ -2710,7 +2711,7 @@ com.apple.SignInWithApple = {
             {
                 **good_ptr,
                 "compose/shared/src/commonMain/kotlin/build/raft/app/Bad3.kt": (
-                    "RaftPullToRefreshBox(isRefreshing = r, onRefresh = {}) {\n"
+                    "RaftPullToRefresh(isRefreshing = r, onRefresh = {}) {\n"
                     "    StateBlock(loading = true)\n"
                     "}\n"
                 ),
@@ -2746,7 +2747,7 @@ com.apple.SignInWithApple = {
             {
                 **good_ptr,
                 "compose/shared/src/commonMain/kotlin/build/raft/app/Bad6.kt": (
-                    "RaftPullToRefreshBox(isRefreshing = r, onRefresh = {}, enabled = ( !false )) {\n"
+                    "RaftPullToRefresh(isRefreshing = r, onRefresh = {}, enabled = ( !false )) {\n"
                     "    Content()\n"
                     "}\n"
                 ),
@@ -2758,7 +2759,7 @@ com.apple.SignInWithApple = {
             {
                 **good_ptr,
                 ptr_outer: (
-                    "RaftPullToRefreshBox(isRefreshing = r, onRefresh = onRefresh) {\n"
+                    "RaftPullToRefresh(isRefreshing = r, onRefresh = onRefresh) {\n"
                     "    RaftCenteredLoading()\n"
                     "}\n"
                 ),

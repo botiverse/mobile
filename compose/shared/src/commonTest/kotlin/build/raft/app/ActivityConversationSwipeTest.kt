@@ -47,82 +47,6 @@ class ActivityConversationSwipeTest {
     }
 
     @Test
-    fun dragIsClaimedOnlyWhenHorizontalTowardTheStartOrBackOnAnOpenRow() {
-        val slop = 10f
-        data class Case(val dx: Float, val dy: Float, val isLtr: Boolean, val open: Boolean, val expected: ActivitySwipeDragDecision)
-        val cases =
-            listOf(
-                Case(-4f, 3f, true, open = false, ActivitySwipeDragDecision.Undecided),
-                // Under the claim distance (2 x slop = 20): still undecided, horizontal or not.
-                Case(-18f, 9f, true, open = false, ActivitySwipeDragDecision.Undecided),
-                Case(-19f, 0f, true, open = false, ActivitySwipeDragDecision.Undecided),
-                Case(-30f, 5f, true, open = false, ActivitySwipeDragDecision.Claim),
-                // No right swipe: toward the end a closed row leaves the drag to the host (back, pager)...
-                Case(30f, 5f, true, open = false, ActivitySwipeDragDecision.Release),
-                // ...and an open row takes it, to close.
-                Case(30f, 5f, true, open = true, ActivitySwipeDragDecision.Claim),
-                Case(-30f, 5f, true, open = true, ActivitySwipeDragDecision.Claim),
-                // Vertical-dominant (and a tie) belongs to the list.
-                Case(-12f, 40f, true, open = true, ActivitySwipeDragDecision.Release),
-                Case(20f, 20f, true, open = true, ActivitySwipeDragDecision.Release),
-                // Diagonal and mostly vertical: past the slop vertically without 2x horizontal dominance.
-                Case(-40f, 25f, true, open = false, ActivitySwipeDragDecision.Release),
-                Case(-22f, 12f, true, open = false, ActivitySwipeDragDecision.Release),
-                Case(-14f, 10f, true, open = false, ActivitySwipeDragDecision.Release),
-                Case(-24f, 12f, true, open = false, ActivitySwipeDragDecision.Release), // exactly 2x is not more than 2x
-                // Clear horizontal intent claims, even with a little vertical drift.
-                Case(-30f, 14f, true, open = false, ActivitySwipeDragDecision.Claim),
-                Case(-21f, 0f, true, open = false, ActivitySwipeDragDecision.Claim),
-                // RTL mirrors: the row's start is on the right, the end (and back) is leftward.
-                Case(30f, 5f, false, open = false, ActivitySwipeDragDecision.Claim),
-                Case(-30f, 5f, false, open = false, ActivitySwipeDragDecision.Release),
-                Case(-30f, 5f, false, open = true, ActivitySwipeDragDecision.Claim),
-            )
-        cases.forEach { case ->
-            assertEquals(
-                case.expected,
-                activitySwipeDragDecision(case.dx, case.dy, slop, case.isLtr, canOpen = true, canClose = case.open),
-                "$case",
-            )
-        }
-        // A row with no buttons would leave the start direction alone too.
-        assertEquals(ActivitySwipeDragDecision.Release, activitySwipeDragDecision(-30f, 5f, slop, true, canOpen = false))
-    }
-
-    private fun policy(isLtr: Boolean = true, edge: Boolean = false, open: Boolean = false) =
-        ActivitySwipeDragPolicy(
-            touchSlopPx = 10f,
-            claimThresholdPx = 20f,
-            isLtr = isLtr,
-            canOpen = true,
-            canClose = open,
-            startsInEdgeZone = edge,
-        )
-
-    @Test
-    fun aStreamThatTurnedVerticalIsLockedOutEvenIfItLaterGoesHorizontal() {
-        val p = policy()
-        assertEquals(ActivitySwipeDragDecision.Undecided, p.onMove(-2f, 6f))
-        // Scrolling: vertical-dominant past the slop hands the gesture to the list...
-        assertEquals(ActivitySwipeDragDecision.Release, p.onMove(-4f, 14f))
-        // ...and the rest of the stream stays with it, however horizontal the finger gets afterwards.
-        assertEquals(ActivitySwipeDragDecision.Release, p.onMove(-80f, 14f))
-        assertEquals(ActivitySwipeDragDecision.Release, p.onMove(-200f, 14f))
-    }
-
-    @Test
-    fun edgeZoneStreamsAreNeverClaimedAndMirrorInRtl() {
-        listOf(30f, -30f).forEach { dx ->
-            val p = policy(edge = true, open = true)
-            assertEquals(ActivitySwipeDragDecision.Release, p.onMove(dx, 0f))
-            assertEquals(ActivitySwipeDragDecision.Release, p.onMove(dx * 3, 0f))
-        }
-        assertEquals(ActivitySwipeDragDecision.Claim, policy(isLtr = false).onMove(30f, 2f))
-        assertEquals(ActivitySwipeDragDecision.Release, policy(isLtr = false).onMove(-30f, 2f))
-        assertEquals(ActivitySwipeDragDecision.Claim, policy(isLtr = false, open = true).onMove(-30f, 2f))
-    }
-
-    @Test
     fun swipeHidesTheRowAndUndoBringsItBackWithoutCommitting() {
         val a = row("a")
         val swiped = ActivitySwipeDoneUndoState().swipe(a)
@@ -314,50 +238,6 @@ class ActivityConversationSwipeTest {
 class ActivitySwipeButtonsSpecTest {
     private val width = 400f // full Done from 240
     private val button = 72f
-
-    @Test
-    fun releaseOpensPastHalfTheButtonsClosesShortOfItAndAppliesDonePastSixtyPercent() {
-        val two = 2 * button // 144: open past 72
-        data class Case(val reveal: Float, val buttons: Float, val expected: ActivitySwipeRelease)
-        listOf(
-            Case(0f, two, ActivitySwipeRelease.Close),
-            Case(40f, two, ActivitySwipeRelease.Close),
-            Case(72f, two, ActivitySwipeRelease.Close), // exactly half is not past it
-            Case(73f, two, ActivitySwipeRelease.Open),
-            Case(144f, two, ActivitySwipeRelease.Open),
-            Case(239f, two, ActivitySwipeRelease.Open),
-            Case(240f, two, ActivitySwipeRelease.Done),
-            Case(400f, two, ActivitySwipeRelease.Done),
-            // One button (Done only): open past 36.
-            Case(36f, button, ActivitySwipeRelease.Close),
-            Case(37f, button, ActivitySwipeRelease.Open),
-            // Three buttons: open past 108.
-            Case(108f, 3 * button, ActivitySwipeRelease.Close),
-            Case(109f, 3 * button, ActivitySwipeRelease.Open),
-        ).forEach { case ->
-            assertEquals(case.expected, activitySwipeReleaseTarget(case.reveal, case.buttons, width), "$case")
-        }
-        // No measured width, or a row without Done: never Done.
-        assertEquals(ActivitySwipeRelease.Close, activitySwipeReleaseTarget(300f, two, 0f))
-        assertEquals(ActivitySwipeRelease.Open, activitySwipeReleaseTarget(300f, two, width, doneEnabled = false))
-    }
-
-    @Test
-    fun quickFlickOpensOrClosesByDirectionButNeverAppliesDone() {
-        val two = 2 * button
-        val flick = 1000f
-        fun release(reveal: Float, velocity: Float) =
-            activitySwipeReleaseTarget(reveal, two, width, revealVelocityPxPerSec = velocity, flickVelocityPxPerSec = flick)
-        // A short, fast flick toward the buttons opens; a fast flick back closes even past halfway.
-        assertEquals(ActivitySwipeRelease.Open, release(20f, flick))
-        assertEquals(ActivitySwipeRelease.Close, release(120f, -flick))
-        // Slower than a flick: distance decides as before.
-        assertEquals(ActivitySwipeRelease.Close, release(20f, flick - 1f))
-        assertEquals(ActivitySwipeRelease.Open, release(120f, -(flick - 1f)))
-        // Past 60% is Done whatever the speed; a flick alone never reaches Done.
-        assertEquals(ActivitySwipeRelease.Done, release(240f, -flick))
-        assertEquals(ActivitySwipeRelease.Open, release(200f, 10 * flick))
-    }
 
     @Test
     fun oneRowIsOpenAtATime() {

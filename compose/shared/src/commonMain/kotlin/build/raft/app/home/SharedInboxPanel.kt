@@ -168,7 +168,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
-import build.raft.app.components.RaftPullToRefreshBox
+import build.raft.designsystem.components.RaftPullToRefresh
 import build.raft.app.components.RaftSlotIcon
 import build.raft.app.components.raftHeaderRefreshIndicatorVisible
 import build.raft.app.components.rememberRaftDelayedIndicatorVisible
@@ -3089,7 +3089,7 @@ internal fun SharedActivityList(
         }
     Box(modifier = listContainerModifier) {
         val pullMode = rememberRaftRealtimePagePullToRefreshMode()
-        RaftPullToRefreshBox(
+        RaftPullToRefresh(
             isRefreshing = pullRefreshing,
             onRefresh = { onIntent(SharedActivityIntent.PullRefresh) },
             modifier = Modifier.fillMaxSize(),
@@ -3879,7 +3879,7 @@ private fun SharedActivityRefreshableStateBody(
     onAction: () -> Unit = {}
 ) {
     val pullMode = rememberRaftRealtimePagePullToRefreshMode()
-    RaftPullToRefreshBox(
+    RaftPullToRefresh(
         isRefreshing = pullRefreshing,
         onRefresh = onRefresh,
         modifier = Modifier.fillMaxSize(),

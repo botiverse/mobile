@@ -2,7 +2,6 @@ package build.raft.app
 
 import androidx.compose.ui.unit.Density
 import build.raft.app.compat.ui.RaftHostImeInsets
-import build.raft.app.components.RaftPullToRefreshStyle
 
 /*
  * The iPad app on a Mac ("Designed for iPad", [raftPlatformIsiOSAppOnMac]) behaves like the desktop
@@ -10,10 +9,6 @@ import build.raft.app.components.RaftPullToRefreshStyle
  * iOS actuals and the iOS page root read these, keyed on `onMac`, so the mapping is unit-tested
  * here. iPad and iPhone (onMac false) keep their iOS values.
  */
-
-/** Pull-to-refresh: none on a Mac, so a wheel or trackpad over-scroll cannot pull (desktop). */
-internal fun raftIosPullToRefreshStyle(onMac: Boolean): RaftPullToRefreshStyle =
-    if (onMac) RaftPullToRefreshStyle.None else RaftPullToRefreshStyle.Cupertino
 
 /**
  * The host's status-bar-hidden flag as the top inset reads it. A Mac has no status bar: a hidden
