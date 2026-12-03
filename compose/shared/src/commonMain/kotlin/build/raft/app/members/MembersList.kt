@@ -102,7 +102,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
-import build.raft.app.components.RaftPullToRefreshBox
+import build.raft.designsystem.components.RaftPullToRefresh
 import build.raft.app.components.raftHeaderRefreshIndicatorVisible
 import build.raft.app.currentRaftTimeContextProvider
 import androidx.compose.ui.Alignment
@@ -465,7 +465,7 @@ internal fun MembersListContent(
         ) {
         val lazyMaxWidth = maxWidth
         val pullMode = rememberRaftRealtimePagePullToRefreshMode()
-        RaftPullToRefreshBox(
+        RaftPullToRefresh(
             isRefreshing = pullRefreshing,
             onRefresh = {
                 pullRefreshActive = true

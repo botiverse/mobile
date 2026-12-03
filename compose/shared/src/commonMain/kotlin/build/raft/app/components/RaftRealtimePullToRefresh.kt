@@ -20,7 +20,7 @@ import build.raft.app.network.sync.ProcessDiagnosticFeatureFlagOverrides
 /**
  * Pull-to-refresh on a page that realtime already keeps current (#proj-mobile:#501).
  *
- * Each [RaftPullToRefreshBox] / [RaftStorePullToRefreshBox] call site on such a page (Home, Activity
+ * Each [RaftPullToRefresh] / [RaftStorePullToRefreshBox] call site on such a page (Home, Activity
  * and its To answer filter, Tasks, server and channel Members, an agent's Activity overview, Workers
  * and Worker timeline, Computers and a Computer's page) passes
  * `enabled = pageEnabled && rememberRaftRealtimePagePullToRefreshEnabled()`. Pages without realtime
@@ -119,3 +119,25 @@ internal fun resolveRaftRealtimePullToRefreshOff(
             ),
     ).finalEffective
 }
+
+/** How a realtime page's pull-to-refresh behaves ([rememberRaftRealtimePagePullToRefreshMode]). */
+internal enum class RaftPullToRefreshMode {
+    /** Standard pull-to-refresh with spinner, threshold haptic, hold gap, and visible refresh. */
+    Standard,
+
+    /**
+     * Realtime-page silent pull (#proj-mobile:#512): rubber-band overscroll bounce is kept,
+     * with no spinner, no threshold haptic, and no hold gap; releasing past threshold invokes
+     * [onSilentRefresh] (a 10 s debounced background incremental sync sharing `#500`'s entry).
+     */
+    Silent,
+
+    /** Completely disabled (e.g. while initial loading skeleton is showing). */
+    Disabled,
+}
+
+internal val RaftPullToRefreshMode.enabled: Boolean
+    get() = this != RaftPullToRefreshMode.Disabled
+
+internal val RaftPullToRefreshMode.silent: Boolean
+    get() = this == RaftPullToRefreshMode.Silent

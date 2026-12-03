@@ -156,7 +156,7 @@ import build.raft.app.data.SharedSettingsEffect
 import build.raft.app.data.SharedSettingsIntent
 import build.raft.app.data.SharedSettingsViewModel
 import build.raft.app.data.isRefreshing
-import build.raft.app.components.RaftPullToRefreshStyle
+import build.raft.designsystem.components.RaftPullToRefreshStyle
 import build.raft.app.components.RaftStorePullToRefreshBox
 import build.raft.app.data.runCatchingPreservingCancellation
 import build.raft.app.iconName
@@ -244,6 +244,7 @@ import build.raft.designsystem.theme.RaftTheme
 import kotlinx.coroutines.launch
 import build.raft.designsystem.components.raftClickable
 import build.raft.designsystem.components.RaftHoverTier
+import build.raft.designsystem.components.raftPlatformPullToRefreshStyle
 
 const val SETTINGS_COMPUTERS_PAGE = "compose_settings_computers"
 

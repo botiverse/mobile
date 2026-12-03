@@ -3,7 +3,8 @@ package build.raft.app
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.ui.unit.Density
 import build.raft.app.compat.ui.raftImeBottomPx
-import build.raft.app.components.RaftPullToRefreshStyle
+import build.raft.designsystem.components.RaftPullToRefreshStyle
+import build.raft.designsystem.components.raftIosPullToRefreshStyle
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse

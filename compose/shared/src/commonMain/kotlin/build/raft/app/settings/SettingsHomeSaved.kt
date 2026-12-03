@@ -64,7 +64,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import build.raft.app.components.RaftPullToRefreshBox
+import build.raft.designsystem.components.RaftPullToRefresh
 import build.raft.app.components.raftHeaderRefreshIndicatorVisible
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -220,7 +220,7 @@ internal fun SharedHomeSavedPanel(
                 onTitleClick = onTitleClick
             )
             RaftAppShellBodyTopBanner()
-            RaftPullToRefreshBox(
+            RaftPullToRefresh(
                 isRefreshing = state.pullRefreshing,
                 onRefresh = { onIntent(SharedHomeSearchSavedIntent.PullRefreshSaved) },
                 modifier = Modifier.fillMaxWidth().weight(1f),

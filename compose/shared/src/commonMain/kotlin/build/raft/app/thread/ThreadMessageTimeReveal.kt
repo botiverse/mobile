@@ -42,17 +42,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import build.raft.app.ActivitySwipeDragDecision
-import build.raft.app.ActivitySwipeDragPolicy
-import build.raft.app.ActivitySwipeMaxClaimDistance
-import build.raft.app.ActivitySwipeMinClaimDistance
-import build.raft.app.ActivitySwipeMinEdgeInset
+import build.raft.designsystem.components.RaftSwipeRowDragDecision
+import build.raft.designsystem.components.RaftSwipeRowDragPolicy
+import build.raft.designsystem.components.RaftSwipeRowMaxClaimDistance
+import build.raft.designsystem.components.RaftSwipeRowMinClaimDistance
+import build.raft.designsystem.components.RaftSwipeRowMinEdgeInset
 import build.raft.app.RaftColor
 import build.raft.app.RaftMonoFamily
 import build.raft.app.RaftType
-import build.raft.app.activitySwipeClaimThresholdPx
-import build.raft.app.activitySwipeEdgeZonesPx
-import build.raft.app.activitySwipeStartsInEdgeZone
+import build.raft.designsystem.components.raftSwipeRowClaimThresholdPx
+import build.raft.designsystem.components.raftSwipeRowEdgeZonesPx
+import build.raft.designsystem.components.raftSwipeRowStartsInEdgeZone
 import build.raft.app.get
 import build.raft.app.model.RaftTimeContext
 import build.raft.app.model.formatRaftTimestampEpochMillis
@@ -86,7 +86,7 @@ import kotlinx.coroutines.launch
  * Gesture arbitration (copied from the Activity row swipe, ActivityConversationSwipe.kt):
  *
  * - Claimed only on clear intent toward the start: past 2x the touch slop (16-24dp) AND |dx| > 2|dy|
- *   ([ActivitySwipeDragPolicy]). Vertical or diagonal movement past the slop, or a drag toward the end
+ *   ([RaftSwipeRowDragPolicy]). Vertical or diagonal movement past the slop, or a drag toward the end
  *   (iOS back swipe), releases the stream for good: the list scrolls as before.
  * - A drag that starts within the window's edge zones (24dp or the system-gesture inset, the larger,
  *   each side: Android gesture-nav back) is never claimed.
@@ -246,8 +246,8 @@ internal fun Modifier.threadTimeRevealGesture(
     val density = LocalDensity.current
     val systemGestures = WindowInsets.systemGestures
     val (startEdgePx, endEdgePx) =
-        activitySwipeEdgeZonesPx(
-            minInsetPx = with(density) { ActivitySwipeMinEdgeInset.toPx() },
+        raftSwipeRowEdgeZonesPx(
+            minInsetPx = with(density) { RaftSwipeRowMinEdgeInset.toPx() },
             systemGestureStartPx =
                 (if (isLtr) systemGestures.getLeft(density, layoutDirection) else systemGestures.getRight(density, layoutDirection)).toFloat(),
             systemGestureEndPx =
@@ -278,18 +278,18 @@ internal fun Modifier.threadTimeRevealGesture(
                 val widthPx = root?.size?.width?.toFloat() ?: size.width.toFloat()
                 val slop = viewConfiguration.touchSlop
                 val policy =
-                    ActivitySwipeDragPolicy(
+                    RaftSwipeRowDragPolicy(
                         touchSlopPx = slop,
                         claimThresholdPx =
-                            activitySwipeClaimThresholdPx(
+                            raftSwipeRowClaimThresholdPx(
                                 slop,
-                                ActivitySwipeMinClaimDistance.toPx(),
-                                ActivitySwipeMaxClaimDistance.toPx(),
+                                RaftSwipeRowMinClaimDistance.toPx(),
+                                RaftSwipeRowMaxClaimDistance.toPx(),
                             ),
                         isLtr = isLtr,
                         canOpen = true,
                         canClose = false,
-                        startsInEdgeZone = activitySwipeStartsInEdgeZone(downX, widthPx, startEdgePx, endEdgePx, isLtr),
+                        startsInEdgeZone = raftSwipeRowStartsInEdgeZone(downX, widthPx, startEdgePx, endEdgePx, isLtr),
                     )
                 val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                 var claimX = down.position.x
@@ -306,9 +306,9 @@ internal fun Modifier.threadTimeRevealGesture(
                     if (change.uptimeMillis - down.uptimeMillis >= longPressTimeout) return@awaitEachGesture
                     val total = change.position - down.position
                     when (policy.onMove(total.x, total.y)) {
-                        ActivitySwipeDragDecision.Undecided -> Unit
-                        ActivitySwipeDragDecision.Release -> return@awaitEachGesture
-                        ActivitySwipeDragDecision.Claim -> {
+                        RaftSwipeRowDragDecision.Undecided -> Unit
+                        RaftSwipeRowDragDecision.Release -> return@awaitEachGesture
+                        RaftSwipeRowDragDecision.Claim -> {
                             claimX = change.position.x
                             change.consume()
                             break

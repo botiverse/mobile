@@ -1,4 +1,4 @@
-package build.raft.app.components
+package build.raft.designsystem.components
 
 import build.raft.designsystem.haptics.rememberRaftHaptics
 import build.raft.designsystem.haptics.rememberRaftThresholdHaptic
@@ -9,16 +9,15 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,49 +37,32 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import build.raft.app.raftPlatformPullToRefreshStyle
-import build.raft.designsystem.components.RaftSpinner
-import build.raft.designsystem.components.RaftSpinnerSize
 import build.raft.designsystem.theme.RaftTheme
 
 /**
- * Pull-to-refresh for every refreshable list, in the platform's own feel ([RaftPullToRefreshStyle]).
+ * Pull-to-refresh for a refreshable list, in the platform's own feel ([RaftPullToRefreshStyle]; raft-ui
+ * PullToRefresh, https://raft-design.botiverse.build/components/pull-to-refresh.md).
  *
- * - Android: Compose Material 3's own pull-to-refresh, unchanged (default threshold, drag behaviour
- *   and indicator; the list does not move, the indicator slides down from the top edge). Only the
- *   indicator colours come from the design system, and the pull plays the `threshold` haptic as it
- *   passes the trigger (https://raft-design.botiverse.build/design/foundations/haptics).
- * - iOS: UIRefreshControl feel driven by [RaftPullToRefreshController]: the list follows the finger
- *   with UIScrollView's rubber band and the design system's spin loader sits in the gap
- *   ([RaftCupertinoRefreshIndicator]; metrics on [RaftCupertinoTrigger] / [RaftCupertinoHold]).
- *   A wheel or trackpad scroll on an iPad neither pulls nor over-scrolls the top, as on desktop.
+ * - Android ([RaftPullToRefreshStyle.Material]): Compose Material 3's own pull-to-refresh, unchanged
+ *   (80dp threshold, drag behaviour and indicator; the list does not move, the indicator slides down from
+ *   the top edge). Only the indicator colours come from the design system, and the pull plays the
+ *   `threshold` haptic as it passes the trigger, again after moving back out of the 12dp dead zone
+ *   (https://raft-design.botiverse.build/design/foundations/haptics).
+ * - iOS ([RaftPullToRefreshStyle.Cupertino]): UIRefreshControl feel driven by [RaftPullToRefreshController]:
+ *   the list follows the finger with UIScrollView's rubber band and the design system's spin loader sits
+ *   in the gap ([RaftCupertinoRefreshIndicator]; metrics on [RaftCupertinoTrigger] / [RaftCupertinoHold]);
+ *   the pull commits, and buzzes once, as it crosses the threshold. A wheel or trackpad scroll on an iPad
+ *   neither pulls nor over-scrolls the top, as on desktop.
+ * - Desktop, and the iPad app on a Mac ([RaftPullToRefreshStyle.None]): no gesture, no indicator.
  *
  * [isRefreshing] is the caller's store signal; [enabled] gates the gesture and the indicator. Both
  * gestures listen to user-input nested scroll only, so programmatic scrolls and flings pass untouched.
+ * [silent] (#proj-mobile:#512) keeps the rubber band but shows no spinner, plays no haptic and holds no
+ * gap; a release past the threshold calls [onSilentRefresh] instead of [onRefresh]. [onPullIgnored]
+ * reports a pull released past the threshold that started nothing (iOS style; Android reports nothing).
  */
-internal enum class RaftPullToRefreshMode {
-    /** Standard pull-to-refresh with spinner, threshold haptic, hold gap, and visible refresh. */
-    Standard,
-
-    /**
-     * Realtime-page silent pull (#proj-mobile:#512): rubber-band overscroll bounce is kept,
-     * with no spinner, no threshold haptic, and no hold gap; releasing past threshold invokes
-     * [onSilentRefresh] (a 10 s debounced background incremental sync sharing `#500`'s entry).
-     */
-    Silent,
-
-    /** Completely disabled (e.g. while initial loading skeleton is showing). */
-    Disabled,
-}
-
-internal val RaftPullToRefreshMode.enabled: Boolean
-    get() = this != RaftPullToRefreshMode.Disabled
-
-internal val RaftPullToRefreshMode.silent: Boolean
-    get() = this == RaftPullToRefreshMode.Silent
-
 @Composable
-internal fun RaftPullToRefreshBox(
+fun RaftPullToRefresh(
     isRefreshing: Boolean,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
@@ -89,7 +71,6 @@ internal fun RaftPullToRefreshBox(
     onSilentRefresh: () -> Unit = {},
     contentAlignment: Alignment = Alignment.TopStart,
     style: RaftPullToRefreshStyle = raftPlatformPullToRefreshStyle(),
-    /** See [RaftPullToRefreshController.onPullIgnored] (Cupertino; Material reports nothing). */
     onPullIgnored: (reason: String) -> Unit = {},
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -120,77 +101,6 @@ internal fun RaftPullToRefreshBox(
         // Desktop: no gesture, no indicator; refresh state is the page header's spinner.
         RaftPullToRefreshStyle.None -> Box(modifier, contentAlignment = contentAlignment, content = content)
     }
-}
-
-/**
- * Whether a page header's refresh spinner shows (artin task #22). While the user's pull owns the
- * refresh, the pull indicator is the only refresh chrome: the header spinner would duplicate it.
- * Refreshes the user did not pull keep the header spinner.
- */
-internal fun raftHeaderRefreshIndicatorVisible(refreshing: Boolean, pullRefreshing: Boolean): Boolean =
-    refreshing && !pullRefreshing
-
-/**
- * Hoistable pull state of [RaftStorePullToRefreshBox], so a page header can tell a pulled refresh
- * from any other refresh of the same store flag ([raftHeaderRefreshIndicatorVisible]).
- */
-internal class RaftStorePullRefreshState {
-    var pulled by mutableStateOf(false)
-        internal set
-
-    /** The store is refreshing because of a pull on this box. */
-    fun pullRefreshing(refreshing: Boolean): Boolean = refreshing && pulled
-
-    /** The header spinner for the same [refreshing] flag: hidden while the pull indicator shows. */
-    fun headerRefreshing(refreshing: Boolean): Boolean =
-        raftHeaderRefreshIndicatorVisible(refreshing, pullRefreshing(refreshing))
-}
-
-@Composable
-internal fun rememberRaftStorePullRefreshState(): RaftStorePullRefreshState = remember { RaftStorePullRefreshState() }
-
-/**
- * [RaftPullToRefreshBox] over a store whose [refreshing] flag also covers refreshes the user did
- * not pull (open, resume, realtime, retry). The indicator follows only a refresh this box asked
- * for; a pull while the store is already refreshing joins that refresh instead of starting
- * another, so [onRefresh] (the page's store Refresh intent) runs once per idle pull.
- */
-@Composable
-internal fun RaftStorePullToRefreshBox(
-    refreshing: Boolean,
-    onRefresh: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    silent: Boolean = false,
-    onSilentRefresh: () -> Unit = {},
-    contentAlignment: Alignment = Alignment.TopStart,
-    pullState: RaftStorePullRefreshState = rememberRaftStorePullRefreshState(),
-    content: @Composable BoxScope.() -> Unit,
-) {
-    LaunchedEffect(refreshing, silent) {
-        if (!refreshing || silent) pullState.pulled = false
-    }
-    // A hoisted state outlives this box: if the box leaves mid-refresh, nothing would clear the
-    // pull, and a later refresh the user did not pull would read as pulled.
-    DisposableEffect(pullState) {
-        onDispose { pullState.pulled = false }
-    }
-    val latestRefreshing by rememberUpdatedState(refreshing)
-    RaftPullToRefreshBox(
-        isRefreshing = if (silent) false else pullState.pullRefreshing(refreshing),
-        onRefresh = {
-            if (!silent) {
-                pullState.pulled = true
-                if (!latestRefreshing) onRefresh()
-            }
-        },
-        modifier = modifier,
-        enabled = enabled,
-        silent = silent,
-        onSilentRefresh = onSilentRefresh,
-        contentAlignment = contentAlignment,
-        content = content,
-    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -365,23 +275,91 @@ private fun RaftCupertinoPullToRefreshBox(
         contentAlignment = contentAlignment,
         propagateMinConstraints = true,
     ) {
-        if (enabled && !silent) {
-            // Behind the content, clipped to the gap it reveals.
-            Box(
-                Modifier.matchParentSize().drawWithContent {
-                    clipRect(bottom = controller.contentOffset) { this@drawWithContent.drawContent() }
-                },
-            ) {
-                RaftCupertinoRefreshIndicator(controller, Modifier.align(Alignment.TopCenter))
-            }
-        }
-        Box(
-            Modifier.graphicsLayer { translationY = controller.contentOffset },
-            contentAlignment = contentAlignment,
-            content = content,
-        )
+        RaftCupertinoPullToRefreshLayers(controller, showIndicator = enabled && !silent, contentAlignment, content)
     }
 }
+
+/** The iOS pull's two layers: the indicator behind, clipped to the gap the content reveals, and the content moved down by it. */
+@Composable
+private fun BoxScope.RaftCupertinoPullToRefreshLayers(
+    controller: RaftPullToRefreshController,
+    showIndicator: Boolean,
+    contentAlignment: Alignment,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    if (showIndicator) {
+        // Behind the content, clipped to the gap it reveals.
+        Box(
+            Modifier.matchParentSize().drawWithContent {
+                clipRect(bottom = controller.contentOffset) { this@drawWithContent.drawContent() }
+            },
+        ) {
+            RaftCupertinoRefreshIndicator(controller, Modifier.align(Alignment.TopCenter))
+        }
+    }
+    Box(
+        Modifier.graphicsLayer { translationY = controller.contentOffset },
+        contentAlignment = contentAlignment,
+        content = content,
+    )
+}
+
+/**
+ * Screenshots only (the gallery): [style]'s look with the list pulled [pullFraction] (0..1, short of the
+ * threshold, where nothing animates yet) of the way to its threshold, through the same indicator and
+ * layers as [RaftPullToRefresh].
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun RaftPullToRefreshPulledPreview(
+    style: RaftPullToRefreshStyle,
+    pullFraction: Float,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    when (style) {
+        RaftPullToRefreshStyle.Material -> {
+            val state = rememberPullToRefreshState()
+            LaunchedEffect(state, pullFraction) { state.snapTo(pullFraction) }
+            val colors = RaftTheme.colors
+            Box(modifier) {
+                content()
+                PullToRefreshDefaults.Indicator(
+                    state = state,
+                    isRefreshing = false,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    containerColor = colors.layerPopover,
+                    color = colors.foreground,
+                )
+            }
+        }
+        RaftPullToRefreshStyle.Cupertino -> {
+            val scope = rememberCoroutineScope()
+            val density = LocalDensity.current
+            val controller =
+                remember(scope, density, pullFraction) {
+                    val geometry = raftPullToRefreshGeometry(RaftPullToRefreshStyle.Cupertino, density)
+                    RaftPullToRefreshController(RaftPullToRefreshStyle.Cupertino, scope, geometry).apply {
+                        // Finger travel for a content offset of pullFraction of the trigger (the rubber band inverted).
+                        val dimension = geometry.triggerPx * 8f
+                        viewportPx = dimension
+                        onPullDown(raftRubberBandPull(pullFraction * geometry.triggerPx, dimension, geometry.coefficient))
+                    }
+                }
+            Box(modifier.clipToBounds(), propagateMinConstraints = true) {
+                RaftCupertinoPullToRefreshLayers(controller, showIndicator = true, Alignment.TopStart, content)
+            }
+        }
+        RaftPullToRefreshStyle.None -> Box(modifier, content = content)
+    }
+}
+
+/** The iPad app on a Mac pulls like the desktop app (none: a wheel or trackpad over-scroll cannot pull); iPhone and iPad keep the iOS pull. */
+fun raftIosPullToRefreshStyle(onMac: Boolean): RaftPullToRefreshStyle =
+    if (onMac) RaftPullToRefreshStyle.None else RaftPullToRefreshStyle.Cupertino
+
+/** The platform's own pull-to-refresh feel: Android Material 3, iOS UIRefreshControl-style ([raftIosPullToRefreshStyle]), desktop none. */
+expect fun raftPlatformPullToRefreshStyle(): RaftPullToRefreshStyle
 
 internal fun raftPullToRefreshGeometry(style: RaftPullToRefreshStyle, density: Density): RaftPullToRefreshGeometry =
     with(density) {

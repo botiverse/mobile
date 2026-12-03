@@ -257,7 +257,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import build.raft.app.components.RaftPullToRefreshBox
+import build.raft.designsystem.components.RaftPullToRefresh
 import build.raft.app.components.raftHeaderRefreshIndicatorVisible
 // #192 trace scope extension: reuse the markdown trace helper for avatar phase
 // attribution (process-wide `expect/actual` infrastructure; one `traceMarkdownSection`
@@ -3116,7 +3116,7 @@ private fun RaftStructuralHomeShellContent(
                         }
                     }
                     traceMarkdownSection(RaftHomeTraceNames.LIST_RENDER, lazyItemCount) {
-                        RaftPullToRefreshBox(
+                        RaftPullToRefresh(
                             isRefreshing = pullRefreshing,
                             onRefresh = {
                                 pullRefreshActive = true

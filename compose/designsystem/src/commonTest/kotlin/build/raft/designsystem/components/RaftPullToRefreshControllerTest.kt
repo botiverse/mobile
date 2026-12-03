@@ -1,4 +1,4 @@
-package build.raft.app.components
+package build.raft.designsystem.components
 
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.ui.input.pointer.PointerEventType

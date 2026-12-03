@@ -45,7 +45,7 @@ class RaftRealtimePullToRefreshSitesTest {
     private companion object {
         const val AppSourceRoot = "compose/shared/src/commonMain/kotlin/build/raft/app"
         const val Resolver = "rememberRaftRealtimePagePullToRefreshMode("
-        val PullBox = Regex("""\bRaft(Store)?PullToRefreshBox\(""")
+        val PullBox = Regex("""\b(RaftPullToRefresh|RaftStorePullToRefreshBox)\(""")
 
         /** Path -> pull boxes; every one asks the resolver. */
         val Realtime =

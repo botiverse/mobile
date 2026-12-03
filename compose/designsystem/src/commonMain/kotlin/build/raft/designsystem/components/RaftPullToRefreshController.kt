@@ -1,4 +1,4 @@
-package build.raft.app.components
+package build.raft.designsystem.components
 
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
@@ -20,7 +20,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * The platform's pull-to-refresh feel. In both, two layers move together: the list content
+ * The platform's pull-to-refresh feel ([raftPlatformPullToRefreshStyle] picks it). In both, two layers move together: the list content
  * follows the finger with rubber-band resistance and the indicator comes down in the gap above it;
  * released past the threshold both spring to the refreshing position and hold it while the store
  * refreshes, then spring back together (otherwise they spring straight back).
@@ -33,7 +33,7 @@ import kotlinx.coroutines.launch
  *   gesture and no indicator: a wheel or trackpad overscroll at the top left the Material indicator
  *   half-pulled under the list header. Refresh state shows in the page header's spinner instead.
  */
-internal enum class RaftPullToRefreshStyle {
+enum class RaftPullToRefreshStyle {
     Material,
     Cupertino,
     None,
@@ -125,7 +125,7 @@ internal fun raftPullToRefreshPointerScrolling(
     }
 
 /**
- * The pull → refresh → settle state machine behind [RaftPullToRefreshBox]. Drags arrive through
+ * The pull → refresh → settle state machine behind [RaftPullToRefresh]. Drags arrive through
  * [nestedScrollConnection] (user input only: programmatic scrolls and flings never move it), the
  * refresh signal arrives from the caller's store through [onStoreRefreshingChanged]; nothing here
  * waits on a timer. Offsets are snapshot state read in the layer/draw phase.
