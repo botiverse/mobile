@@ -51,7 +51,12 @@ import build.raft.app.thread.ThreadArtifactMessageRefsView
 import build.raft.designsystem.text.RaftText
 import build.raft.designsystem.theme.RaftTheme
 import coil3.annotation.ExperimentalCoilApi
+import coil3.asImage
+import coil3.compose.AsyncImagePainter
+import coil3.compose.AsyncImagePreviewHandler
 import coil3.compose.LocalAsyncImagePreviewHandler
+import coil3.compose.asPainter
+import coil3.request.SuccessResult
 import java.io.File
 import java.time.Duration
 import java.time.Instant
@@ -73,6 +78,8 @@ import org.robolectric.annotation.GraphicsMode
  * much as the rest of the card, through the design system's `raftCoverStateOverlay`. Each capture
  * is the card at rest (left / top) and pressed (right / bottom), light and dark:
  *  - `artifacts.cover-press.message-card`: a message-stream card with its screenshot cover;
+ *  - `artifacts.cover-press.message-card-cover`: a message-stream card with its publisher's cover
+ *    image (`coverPath`), the same opaque cover box;
  *  - `artifacts.cover-press.tile-screenshot`: a home grid tile with a screenshot cover (its Public
  *    corner badge sits over the cover, untinted);
  *  - `artifacts.cover-press.tile-excerpt`: a home grid tile with a Markdown excerpt cover.
@@ -107,6 +114,12 @@ class ArtifactCardCoverPressScreenshotTest {
     fun messageCardDark() = messageCard("artifacts.cover-press.message-card.dark", RaftAppAppearance.Dark)
 
     @Test
+    fun messageCardPublisherCoverLight() = messageCard("artifacts.cover-press.message-card-cover", RaftAppAppearance.Light, publisherCover = true)
+
+    @Test
+    fun messageCardPublisherCoverDark() = messageCard("artifacts.cover-press.message-card-cover.dark", RaftAppAppearance.Dark, publisherCover = true)
+
+    @Test
     fun tileScreenshotLight() = tile("artifacts.cover-press.tile-screenshot", RaftAppAppearance.Light, excerpt = false)
 
     @Test
@@ -118,7 +131,7 @@ class ArtifactCardCoverPressScreenshotTest {
     @Test
     fun tileExcerptDark() = tile("artifacts.cover-press.tile-excerpt.dark", RaftAppAppearance.Dark, excerpt = true)
 
-    private fun messageCard(name: String, appearance: RaftAppAppearance) {
+    private fun messageCard(name: String, appearance: RaftAppAppearance, publisherCover: Boolean = false) {
         val boxes = PressBoxes()
         val summary =
             ArtifactSummary(
@@ -135,7 +148,10 @@ class ArtifactCardCoverPressScreenshotTest {
                 commentCount = 3,
                 facts = ArtifactFacts(sizeBytes = 24_000),
                 screenshot = ArtifactScreenshot(desktop = ShotFile, phone = ShotFile),
-            )
+            ).let {
+                // The publisher's cover image (web `coverPath`): a Markdown card with no screenshot.
+                if (publisherCover) it.copy(kind = ArtifactKind.Markdown, screenshot = null, coverPath = "assets/cover.png") else it
+            }
         val view = ThreadArtifactMessageRefsView.Cards(listOf(ThreadArtifactMessageRef.Card("a", ArtifactLinkTarget(summary.id), summary)))
         // The finger on the title row, 16dp in from the top; the probe in the cover's middle.
         pressAndCapture(name, appearance, boxes, press = { Offset(it.left + it.width * 0.6f, it.top + 16f * boxes.density) }) {
@@ -248,7 +264,7 @@ class ArtifactCardCoverPressScreenshotTest {
                 CompositionLocalProvider(
                     LocalRaftTimeContextProvider provides RaftTimeContextProvider(timeContext),
                     LocalInspectionMode provides true,
-                    LocalAsyncImagePreviewHandler provides TileScreenshotPreviewHandler,
+                    LocalAsyncImagePreviewHandler provides CoverPressPreviewHandler,
                     LocalArtifactScreenshotReader provides reader,
                 ) {
                     RaftDesignSystemTheme {
@@ -295,6 +311,21 @@ private fun Caption(text: String) {
         modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
     )
 }
+
+/** The tile fixture page for screenshots; a flat image with a band for a publisher cover (`assets/cover.png`). */
+@OptIn(ExperimentalCoilApi::class)
+private val CoverPressPreviewHandler =
+    AsyncImagePreviewHandler { imageLoader, request ->
+        val file = (request.data as? ByteArray)?.decodeToString()
+        if (file != null && file.endsWith("assets/cover.png")) {
+            val bitmap = Bitmap.createBitmap(1200, 630, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFFF4C98E.toInt()) }
+            android.graphics.Canvas(bitmap).drawRect(80f, 160f, 700f, 260f, android.graphics.Paint().apply { color = 0xFF5F3A1F.toInt() })
+            val image = bitmap.asImage()
+            AsyncImagePainter.State.Success(image.asPainter(request.context), SuccessResult(image, request))
+        } else {
+            TileScreenshotPreviewHandler.handle(imageLoader, request)
+        }
+    }
 
 private fun touch(view: View, action: Int, point: Offset) {
     val now = SystemClock.uptimeMillis()
