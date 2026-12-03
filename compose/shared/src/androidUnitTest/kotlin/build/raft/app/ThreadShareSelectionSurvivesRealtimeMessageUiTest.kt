@@ -125,6 +125,8 @@ class ThreadShareSelectionSurvivesRealtimeMessageUiTest {
             val select = onAllNodes(hasClickAction() and (hasText(SelectMessage) or hasContentDescription(SelectMessage)))
             assertTrue(select.fetchSemanticsNodes().isNotEmpty(), "the long press opened no menu with $SelectMessage\n" + tree())
             select[0].performSemanticsAction(SemanticsActions.OnClick)
+            // The sheet holds a tapped row's press 75ms before its action runs (slock #17990).
+            mainClock.advanceTimeBy(100)
             settle()
             assertTrue(shows("1 selected"), "Select Message did not start select mode with the message\n" + tree())
 

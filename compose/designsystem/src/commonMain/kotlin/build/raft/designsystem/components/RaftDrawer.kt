@@ -249,6 +249,23 @@ class RaftDrawerState(
     internal var density: Density = Density(1f)
     internal var reducedMotion: Boolean = false
 
+    /**
+     * The height of the drawer's window under the status bar, in px, as its last layout measured
+     * it (0 before the first): what a [RaftDrawerDetent.Fraction] is a fraction of. Not snapshot
+     * state; read it where the drawer's content is laid out (an `onGloballyPositioned`).
+     */
+    val windowHeightPx: Float get() = windowPx
+
+    /**
+     * Rests at [target], one of [detents], at once, without the slide: a detent whose height
+     * follows the content (the message sheet's fitted Compact) moving with it. A drag or a settle
+     * under way keeps its height; the new [detent] is where it returns.
+     */
+    fun snapTo(target: RaftDrawerDetent) {
+        require(target in detents) { "$target is not one of $detents" }
+        detent = target
+    }
+
     /** Replaces the heights it rests at; [animateTo] one of them next if [detent] is not among them. */
     fun updateDetents(detents: List<RaftDrawerDetent>) {
         this.detents = checkedDetents(detents)
@@ -370,6 +387,18 @@ internal fun raftDrawerSettle(
 @Composable
 fun Modifier.raftDrawerDragArea(): Modifier = this.then(LocalRaftDrawerDragArea.current)
 
+/**
+ * What a [RaftDrawer]'s surface adds around its content, in px: [topPx] the grab handle's strip
+ * above it, [bottomPx] the bottom safe area it pads below it (0 with `clearNavigationBar = false`).
+ * A content that sizes its detent to itself (web `measureActions`: the rows, the body's padding
+ * and the safe area) adds them.
+ */
+@Immutable
+data class RaftDrawerChrome(val topPx: Int, val bottomPx: Int)
+
+/** The [RaftDrawerChrome] of the drawer the content is in; zero outside one. */
+val LocalRaftDrawerChrome = staticCompositionLocalOf { RaftDrawerChrome(0, 0) }
+
 private val LocalRaftDrawerDragArea = staticCompositionLocalOf<Modifier> { Modifier }
 
 /**
@@ -476,9 +505,16 @@ internal fun RaftDrawerSurfaceImpl(
             val connection = remember(state, flingPx) { RaftDrawerNestedScrollConnection(state, flingPx) { dismiss() } }
             Modifier.nestedScroll(connection)
         }
+    val density = LocalDensity.current
+    val chrome =
+        RaftDrawerChrome(
+            topPx = with(density) { RaftDrawerDefaults.GrabHandleHeight.roundToPx() },
+            bottomPx = if (clearNavigationBar) navigationBarInsets.getBottom(density) else 0,
+        )
     CompositionLocalProvider(
         LocalRaftContentColor provides colors.foreground,
         LocalRaftSurfaceColor provides fillColor,
+        LocalRaftDrawerChrome provides chrome,
         LocalRaftDrawerDragArea provides dragArea,
         LocalRaftDrawerNestedScroll provides nestedScroll,
     ) {

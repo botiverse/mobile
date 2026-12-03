@@ -46,13 +46,13 @@ import org.robolectric.shadows.ShadowDialog
 
 /**
  * Robolectric Compose UI tests for `#proj-mobile:#462` ([ThreadMessageActionSheet]):
- * - It opens at 48% of the window, a sub-page takes 82%, and Back returns to the actions' detent
- *   (web MessageActionSheet's snap points on RaftDrawer).
+ * - It opens at its actions' own height (at most 66% of the window), a sub-page takes 82%, and
+ *   Back returns to the actions' detent (web MessageActionSheet's snap points, slock #17990).
  * - Action rows show immediate touch-down press feedback on frame 0 (no 100ms scroll delay) and
  *   clear immediately when dragged past touchSlop so scrolling never sticks a highlight.
- * - Quick taps follow Material Design 3 / Apple HIG rules: fire tactile haptic feedback and
- *   execute the action immediately with 0ms post-release delay, while synchronously blocking
- *   duplicate dismiss taps and supporting in-place Select text morphs cleanly.
+ * - A tap fires a haptic tick, holds the row's press for 75ms, then runs the action (web
+ *   MESSAGE_ACTION_SHEET_TAP_CONFIRM_MS); a row that puts the caret in a field runs at once;
+ *   duplicate taps are ignored; in-place Select text morphs at once.
  */
 @OptIn(ExperimentalTestApi::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -156,12 +156,16 @@ class ThreadMessageActionSheetUiTest {
                 windowHeightDp = window.height / densityPxPerDp
             }
 
-            // Opens at 48% of the window (web MESSAGE_ACTION_SHEET_COMPACT_SNAP), never under the status bar.
+            // Opens at its actions' own height (web messageActionSheetCompactSnapPoint): this short
+            // menu shows whole, under the 66% cap.
             val compact = sheetHeightDp()
             assertTrue(
-                compact in windowHeightDp * 0.42f..windowHeightDp * 0.48f + 1f,
-                "the sheet opens at 48% of the ${windowHeightDp}dp window, got ${compact}dp",
+                compact in windowHeightDp * 0.3f..windowHeightDp * 0.66f + 1f,
+                "the sheet fits its actions under 66% of the ${windowHeightDp}dp window, got ${compact}dp",
             )
+            val surfaceBottom = onNodeWithTag(ThreadMessageActionSheetSurfaceTag).fetchSemanticsNode().boundsInRoot.bottom
+            val lastRowBottom = onAllNodes(hasClickAction()).fetchSemanticsNodes().maxOf { it.boundsInRoot.bottom }
+            assertTrue(lastRowBottom <= surfaceBottom + 1f, "every action row shows whole at Compact")
 
             // Select text takes the full 82% (its only detent).
             rowNode("Select text").performClick()
@@ -241,7 +245,7 @@ class ThreadMessageActionSheetUiTest {
         }
 
     @Test
-    fun quickTapFiresHapticExecutesImmediatelyWithZeroDelayAndBlocksDuplicateDismissTaps() =
+    fun tapFiresHapticHoldsThePressFor75msThenRunsOnceAndBlocksDuplicateTaps() =
         runRobolectricComposeUiTest {
             var copyClicks = 0
             var forwardClicks = 0
@@ -292,20 +296,67 @@ class ThreadMessageActionSheetUiTest {
             }
             advance(300)
 
-            // Quick tap on Copy Markdown: haptic AND action execute immediately (0ms post-release delay).
+            // A tap on Copy Markdown ticks at once and holds the row's press; the action waits 75ms.
             rowNode("Copy Markdown").performClick()
             advance(16)
             assertEquals(listOf(HapticFeedbackType.TextHandleMove), haptics, "tap must fire tactile haptic tick")
-            assertEquals(1, copyClicks, "dismissing action must execute immediately on release with 0ms delay")
-            assertFalse(rowPressed("Copy Markdown"), "row must not stay stuck highlighted after release")
+            assertEquals(0, copyClicks, "the action waits out the 75ms tap confirmation")
+            assertTrue(rowPressed("Copy Markdown"), "the tapped row keeps its press while the tap is confirmed")
+            advance(80)
+            assertEquals(1, copyClicks, "the action runs once the tap is confirmed")
 
             // Rapid second tap on same row or another row before sheet unmount is synchronously ignored.
             rowNode("Copy Markdown").performClick()
             rowNode("Forward").performClick()
-            advance(16)
+            advance(100)
             assertEquals(1, haptics.size, "duplicate taps after dismiss dispatch must not re-fire haptic")
             assertEquals(1, copyClicks, "action must execute strictly once")
             assertEquals(0, forwardClicks, "guarded cross-row tap must not execute")
+        }
+
+    @Test
+    fun replyPutsTheCaretInAFieldSoItRunsWithinTheTap() =
+        runRobolectricComposeUiTest {
+            var replies = 0
+            mainClock.autoAdvance = false
+            setContent {
+                val message = sampleMessage()
+                ThreadMessageActionSheet(
+                    message = message,
+                    replyMetadata = message.toThreadReplyMetadata(),
+                    messageBodyTextStyle = TextStyle.Default,
+                    showReplyAction = true,
+                    showSaveAction = true,
+                    showFollowAction = false,
+                    showTaskStatusAction = false,
+                    showConvertToTaskAction = false,
+                    showReactionActions = false,
+                    showCopyLinkAction = false,
+                    showShareMessagesAction = false,
+                    showCancelAction = false,
+                    showDeleteAction = false,
+                    onDismiss = {},
+                    onCopyLink = {},
+                    onReply = { replies++ },
+                    onCopy = {},
+                    onCopyCustomText = {},
+                    onShareMessages = {},
+                    onSave = {},
+                    onFollowThread = {},
+                    onUnfollowThread = {},
+                    onReact = {},
+                    onTaskStatusChange = {},
+                    onConvertToTask = {},
+                    onCancel = {},
+                    onDelete = {},
+                )
+            }
+            advance(300)
+
+            // web `focusesField`: the keyboard comes only with a focus made in the tap, so no wait.
+            rowNode("Reply in thread").performClick()
+            advance(16)
+            assertEquals(1, replies, "Reply runs within the tap")
         }
 
     @Test
@@ -360,7 +411,8 @@ class ThreadMessageActionSheetUiTest {
             advance(300)
             onNodeWithTag(ThreadMessageActionSheetTag).assertIsDisplayed()
             rowNode("Copy Markdown").performClick()
-            advance(16)
+            // Past the 75ms tap confirmation.
+            advance(100)
             assertEquals(1, copyClicks, "returning from Select text must leave actions unlocked")
         }
 
