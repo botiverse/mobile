@@ -6061,11 +6061,12 @@ private data class HomeNotificationAuthority(
             } else {
                 val suppressRestore =
                     shouldSuppressCachedPersistRestore?.let { predicate ->
-                        val session = authStore.readSession()
+                        val session = nextState.content.homeSessionOrNull() ?: previousState.content.homeSessionOrNull()
                         val accountId = session?.user?.id?.trim()?.takeIf { it.isNotEmpty() }
                         val serverId =
-                            (nextState.content as? SharedHomeContentState.Content)?.snapshot?.server?.id?.value
-                                ?: session?.currentServerId?.trim()?.takeIf { it.isNotEmpty() }
+                            (nextState.content.homeServerIdOrNull()
+                                ?: previousState.content.homeServerIdOrNull()
+                                ?: session?.currentServerId?.let(::ServerId))?.value?.trim()?.takeIf { it.isNotEmpty() }
                         accountId != null && serverId != null && predicate(accountId, serverId)
                     } == true
                 if (suppressRestore && nextState.content !is SharedHomeContentState.Content) {
