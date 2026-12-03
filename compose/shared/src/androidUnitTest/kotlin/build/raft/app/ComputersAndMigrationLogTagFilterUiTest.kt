@@ -276,8 +276,11 @@ class ComputersAndMigrationLogTagFilterUiTest {
             waitForIdle()
             onNodeWithContentDescription("Computers: $hx1Full, $studioFull").assertExists()
             onAllNodes(hasTestTag(AgentMigrationLogTags.ComputersFilter)).assertCountEquals(1)
-            onNode(hasText(hx1.code) and hasAnyAncestor(hasTestTag(AgentMigrationLogTags.ComputersFilter)), useUnmergedTree = true).assertExists()
-            onNode(hasText(studio.code) and hasAnyAncestor(hasTestTag(AgentMigrationLogTags.ComputersFilter)), useUnmergedTree = true).assertExists()
+            // Merged tree excludes the silent SubcomposeLayout ruler slot and verifies only the short code renders.
+            onNode(hasText(hx1.code) and hasAnyAncestor(hasTestTag(AgentMigrationLogTags.ComputersFilter))).assertExists()
+            onNode(hasText(studio.code) and hasAnyAncestor(hasTestTag(AgentMigrationLogTags.ComputersFilter))).assertExists()
+            onAllNodes(hasText(hx1Full) and hasAnyAncestor(hasTestTag(AgentMigrationLogTags.ComputersFilter)))
+                .assertCountEquals(0)
             onNodeWithContentDescription("Remove $hx1Full").performClick()
             waitForIdle()
             assertEquals(listOf("mig-studio"), state.filters.computers)
