@@ -2118,7 +2118,7 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
             consumerId = scope.consumerId,
             scopeKind = scope.scopeKind,
             scopeId = scope.scopeId,
-            value_ = retention.maxFactsPerScope.toLong(),
+            value = retention.maxFactsPerScope.toLong(),
         ).executeAsList()
         excessIds.forEach { previewId ->
             database.queries.deleteMessagePreviewInScope(

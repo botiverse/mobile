@@ -527,7 +527,10 @@ private fun evaluatePriority3Completeness(
             }
         }
 
-        InboxItemKind.Object -> Unit
+        InboxItemKind.Object,
+        InboxItemKind.MentionAction,
+        InboxItemKind.System,
+        -> Unit
     }
 }
 

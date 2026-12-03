@@ -3820,9 +3820,10 @@ private data class HomeNotificationAuthority(
         // RFC v2 §1.2 long-offline full-resync access reconciliation: run ONLY on an authoritative
         // full server snapshot (DataResult.Content with matching session/server) BEFORE publishing
         // content so removed private channels and dependent replies are evicted prior to rendering.
-        if (dataResult is DataResult.Content && freshSnapshot != null && onAuthoritativeHomeSnapshot != null) {
+        val reconcileCallback = onAuthoritativeHomeSnapshot
+        if (dataResult is DataResult.Content && freshSnapshot != null && reconcileCallback != null) {
             runCatching {
-                onAuthoritativeHomeSnapshot.invoke(activeSession.user.id, freshSnapshot)
+                reconcileCallback(activeSession.user.id, freshSnapshot)
             }.onFailure { error ->
                 diagnosticsLogger(
                     "home_authoritative_scope_reconcile_failed server=${freshSnapshot.server.id.value} " +
