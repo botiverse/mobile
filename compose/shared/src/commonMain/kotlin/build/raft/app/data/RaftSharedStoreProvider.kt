@@ -1262,7 +1262,7 @@ internal class RaftSharedStoreProvider private constructor(
         if (!isUnifiedMessageStoreEnabled(provenance.serverId)) return
         val environmentId = provenance.environmentId.trim().trimEnd('/')
         val serverId = provenance.serverId.trim()
-        val principalId = provenance.accountId.trim()
+        val principalId = provenance.principalId.trim()
         if (environmentId.isEmpty() || serverId.isEmpty() || principalId.isEmpty()) return
         val partition =
             DurablePartitionKey(
@@ -1296,12 +1296,12 @@ internal class RaftSharedStoreProvider private constructor(
     ) {
         val staleScopeId =
             build.raft.messagesync.core.staleThreadPreviewScopeIdToDelete(
-                previousThreadId = oldThreadId,
-                resolvedLocalThreadId = resolvedThreadId,
+                previousThreadScopeId = oldThreadId,
+                resolvedLocalThreadScopeId = resolvedThreadId,
             ) ?: return
         val environmentId = provenance.environmentId.trim().trimEnd('/')
         val serverId = provenance.serverId.trim()
-        val principalId = provenance.accountId.trim()
+        val principalId = provenance.principalId.trim()
         if (environmentId.isEmpty() || serverId.isEmpty() || principalId.isEmpty()) return
         val partition =
             DurablePartitionKey(
@@ -1314,8 +1314,8 @@ internal class RaftSharedStoreProvider private constructor(
             runCatchingPreservingCancellation {
                 canonicalMessageV2GenerationEngine.clearStaleThreadPreviewsOnMaterializedId(
                     partition = partition,
-                    oldThreadId = staleScopeId,
-                    resolvedThreadId = resolvedThreadId.trim(),
+                    oldThreadScopeId = staleScopeId,
+                    newThreadScopeId = resolvedThreadId.trim(),
                 )
             }
         }
@@ -1331,7 +1331,7 @@ internal class RaftSharedStoreProvider private constructor(
         val environmentId = binding?.first ?: apiEnvironmentStore.current().apiBaseUrl.trim().trimEnd('/')
         val accountId = binding?.second ?: session?.user?.id?.trim().orEmpty()
         if (environmentId.isBlank() || accountId.isBlank()) return false
-        val serverIds = session?.servers?.mapNotNull { it.id.value.trim().takeIf { id -> id.isNotEmpty() } }.orEmpty()
+        val serverIds = session?.servers?.mapNotNull { it.id.trim().takeIf { id -> id.isNotEmpty() } }.orEmpty()
         return accountLocalData.clearLocalCacheForAccount(
             environmentId = environmentId,
             accountId = accountId,
@@ -1352,7 +1352,7 @@ internal class RaftSharedStoreProvider private constructor(
         synchronized(signOutClearedLocalDataBindingsLock) {
             signOutClearedLocalDataBindings += (environmentId to accountId)
         }
-        val serverIds = session?.servers?.mapNotNull { it.id.value.trim().takeIf { id -> id.isNotEmpty() } }.orEmpty()
+        val serverIds = session?.servers?.mapNotNull { it.id.trim().takeIf { id -> id.isNotEmpty() } }.orEmpty()
         return accountLocalData.clearAccountLocalDataOnSignOut(
             environmentId = environmentId,
             accountId = accountId,

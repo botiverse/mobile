@@ -189,7 +189,6 @@ class MessageSyncEnginePhase1bTest {
             originParentMessageId = "m-parent",
             originStatus = "loading",
             status = "loading",
-            replyCount = 1,
         )
 
         val flagOffOpened = applyUnifiedLocalThreadOpen(
@@ -450,10 +449,10 @@ class MessageSyncEnginePhase1bTest {
 
         val deleted = engine.clearStaleThreadPreviewsOnMaterializedId(
             partition = part,
-            oldThreadId = "canonical-fallback-t1",
-            resolvedThreadId = "local-materialized-t1",
+            oldThreadScopeId = "canonical-fallback-t1",
+            newThreadScopeId = "local-materialized-t1",
         )
-        assertTrue(deleted)
+        assertEquals(1, deleted)
         assertEquals(0L, countPreviewRows(driver, serverA, "canonical-fallback-t1"))
         assertEquals(1L, countPreviewRows(driver, serverA, "local-materialized-t1"))
         assertNull(engine.cachedPreviewKnownReplyCount(oldScope))

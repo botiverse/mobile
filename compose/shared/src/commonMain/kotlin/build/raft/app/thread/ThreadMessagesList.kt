@@ -632,7 +632,7 @@ private fun ThreadMessagesListContent(
                     (LocalThreadViewerServerId.current ?: adaptiveStoreScope.initialServerId)
                         ?.trim()
                         ?.takeIf { it.isNotEmpty() }
-                        ?.let(build.raft.app.model::ServerId),
+                        ?.let { build.raft.app.model.ServerId(it) },
             )
     val showReplyLoadingSkeleton =
         renderPayload.messages.isEmpty() &&
