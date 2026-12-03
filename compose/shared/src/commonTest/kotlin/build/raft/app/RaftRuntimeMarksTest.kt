@@ -19,7 +19,19 @@ class RaftRuntimeMarksTest {
 
         assertEquals("kimi", RaftRuntimeMarks.markId("kimi-sdk"))
         assertEquals("kimi", RaftRuntimeMarks.markId("kimi"))
+        assertEquals("pi", RaftRuntimeMarks.markId("PI-SDK"))
         assertNull(RaftRuntimeMarks.markId("unknown-runtime"))
         assertNull(RaftRuntimeMarks.vector("unknown-runtime"))
+    }
+
+    @Test
+    fun markGroupKeyCollapsesSameBrandAndPreservesDistinctUnknownRuntimes() {
+        assertEquals("pi", RaftRuntimeMarks.markGroupKey("pi"))
+        assertEquals("pi", RaftRuntimeMarks.markGroupKey("pi-sdk"))
+        assertEquals("pi", RaftRuntimeMarks.markGroupKey("builtin"))
+        assertEquals("kimi", RaftRuntimeMarks.markGroupKey("kimi"))
+        assertEquals("kimi", RaftRuntimeMarks.markGroupKey("kimi-sdk"))
+        assertEquals("custom-alpha", RaftRuntimeMarks.markGroupKey(" custom-alpha "))
+        assertEquals("custom-beta", RaftRuntimeMarks.markGroupKey("Custom-Beta"))
     }
 }

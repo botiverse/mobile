@@ -90,4 +90,87 @@ class AgentMigrationTargetInfoTest {
         assertEquals(null, agentMigrationTargetInfoLine(hugeDiskBelowBothThresholds, en))
         assertEquals("Low disk: 20.4 GB free", agentMigrationTargetDiskLowWarning(hugeDiskBelowBothThresholds, en))
     }
+
+    @Test
+    fun rowRuntimeFilterHidesDeprecatedExceptAgentsOwnRuntime() {
+        val reported = listOf(" claude ", "kimi", "kimi-sdk", "copilot", "gemini", "pi", "pi-sdk", "builtin", " ")
+        assertEquals(
+            listOf("claude", "kimi-sdk", "pi", "builtin"),
+            filterAgentMigrationTargetRowRuntimes(reported, agentRuntime = "claude"),
+        )
+        assertEquals(
+            listOf("claude", "kimi-sdk", "gemini", "pi", "builtin"),
+            filterAgentMigrationTargetRowRuntimes(reported, agentRuntime = "gemini"),
+        )
+        assertEquals(
+            listOf("claude", "kimi-sdk", "pi", "pi-sdk", "builtin"),
+            filterAgentMigrationTargetRowRuntimes(reported, agentRuntime = " pi-sdk "),
+        )
+        assertEquals(
+            listOf("claude", "kimi", "kimi-sdk", "pi", "builtin"),
+            filterAgentMigrationTargetRowRuntimes(reported, agentRuntime = "KIMI"),
+        )
+        assertEquals(
+            emptyList(),
+            filterAgentMigrationTargetRowRuntimes(listOf("gemini", "copilot"), agentRuntime = "claude"),
+        )
+    }
+
+    @Test
+    fun rowRuntimeMarksDeduplicateByBrandMergeSignedOutAndCapAtFive() {
+        val mixedPi =
+            collapseAgentMigrationTargetRuntimeMarks(
+                listOf(
+                    AgentMigrationTargetRuntimeMarkState("pi", signedOut = true),
+                    AgentMigrationTargetRuntimeMarkState("pi-sdk", signedOut = false),
+                    AgentMigrationTargetRuntimeMarkState("builtin", signedOut = true),
+                    AgentMigrationTargetRuntimeMarkState("kimi", signedOut = true),
+                    AgentMigrationTargetRuntimeMarkState("kimi-sdk", signedOut = true),
+                    AgentMigrationTargetRuntimeMarkState("custom-a", signedOut = false),
+                    AgentMigrationTargetRuntimeMarkState("custom-b", signedOut = false),
+                ),
+            )
+        assertEquals(
+            listOf(
+                AgentMigrationTargetRuntimeMarkState("pi", signedOut = false),
+                AgentMigrationTargetRuntimeMarkState("kimi", signedOut = true),
+                AgentMigrationTargetRuntimeMarkState("custom-a", signedOut = false),
+                AgentMigrationTargetRuntimeMarkState("custom-b", signedOut = false),
+            ),
+            mixedPi.visible,
+        )
+        assertEquals(0, mixedPi.overflowCount)
+
+        // Reverse order (ready first, signed-out second) still stays ready.
+        val readyThenSignedOut =
+            collapseAgentMigrationTargetRuntimeMarks(
+                listOf(
+                    AgentMigrationTargetRuntimeMarkState("pi", signedOut = false),
+                    AgentMigrationTargetRuntimeMarkState("builtin", signedOut = true),
+                ),
+            )
+        assertEquals(listOf(AgentMigrationTargetRuntimeMarkState("pi", signedOut = false)), readyThenSignedOut.visible)
+
+        // Exactly 5 distinct marks show no "+N"; 8 distinct marks cap at 5 with "+3".
+        val five =
+            collapseAgentMigrationTargetRuntimeMarks(
+                listOf("claude", "codex", "grok", "pi", "antigravity").map {
+                    AgentMigrationTargetRuntimeMarkState(it, signedOut = false)
+                },
+            )
+        assertEquals(5, five.visible.size)
+        assertEquals(0, five.overflowCount)
+
+        val eightWithDuplicates =
+            collapseAgentMigrationTargetRuntimeMarks(
+                listOf("claude", "codex", "grok", "pi", "builtin", "antigravity", "kimi-sdk", "opencode", "cursor").map {
+                    AgentMigrationTargetRuntimeMarkState(it, signedOut = false)
+                },
+            )
+        assertEquals(
+            listOf("claude", "codex", "grok", "pi", "antigravity"),
+            eightWithDuplicates.visible.map { it.runtime },
+        )
+        assertEquals(3, eightWithDuplicates.overflowCount)
+    }
 }

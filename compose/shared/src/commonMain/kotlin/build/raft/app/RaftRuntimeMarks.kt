@@ -41,7 +41,7 @@ internal object RaftRuntimeMarks {
 
     /** The mark's runtime for [runtimeId] (web `RUNTIME_MARKS`), or null for a runtime with none. */
     fun markId(runtimeId: String): String? =
-        when (runtimeId.trim()) {
+        when (runtimeId.trim().lowercase()) {
             "claude" -> "claude"
             "codex" -> "codex"
             "grok" -> "grok"
@@ -55,6 +55,14 @@ internal object RaftRuntimeMarks {
             "dsh" -> "dsh"
             else -> null
         }
+
+    /**
+     * Deduplication key for a computer's runtime marks (web `rackRuntimeMarkKey` /
+     * `runtimeMarkGroupKey`, slock #17762): runtimes sharing a brand mark collapse to one key
+     * (`pi`, `pi-sdk`, `builtin` -> `"pi"`; `kimi`, `kimi-sdk` -> `"kimi"`), while a runtime with
+     * no mark keeps its own normalized id so two different products are never merged.
+     */
+    fun markGroupKey(runtimeId: String): String = markId(runtimeId) ?: runtimeId.trim().lowercase()
 
     fun spec(runtimeId: String): RaftRuntimeMarkSpec? = markId(runtimeId)?.let { SPECS[it] }
 

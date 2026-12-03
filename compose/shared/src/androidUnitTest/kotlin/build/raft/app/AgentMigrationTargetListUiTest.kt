@@ -14,6 +14,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
@@ -43,6 +44,7 @@ import build.raft.app.data.ComputerReadinessFact
 import build.raft.app.data.ComputerReadinessResource
 import build.raft.app.data.ComputerReadinessSnapshot
 import build.raft.app.data.ComputerReadinessState
+import build.raft.app.data.ComputerSizeStatus
 import build.raft.app.data.DataRequestPriority
 import build.raft.app.data.DataResult
 import build.raft.app.data.KeyValueAgentMigrationTargetPreferenceRepository
@@ -470,5 +472,186 @@ class AgentMigrationTargetListUiTest {
                 .assertDoesNotExist()
             onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton)
                 .assertContentDescriptionEquals("Runtime: Pi and Cursor")
+        }
+
+    @Test
+    fun targetRowDeduplicatesMarksHidesDeprecatedCapsAtFiveAndWrapsInfoWhole() =
+        runRobolectricComposeUiTest {
+            val gb = 1024.0 * 1024.0 * 1024.0
+            val memory = ComputerSizeStatus(12 * gb, 32 * gb)
+            val disk = ComputerSizeStatus(120 * gb, 500 * gb)
+            val targets =
+                listOf(
+                    // Fits inline: 1 mark + short info.
+                    AgentMigrationComputer(
+                        id = "m-inline",
+                        name = "Inline Box",
+                        isComputer = true,
+                        online = true,
+                        mine = true,
+                        agentCount = 1,
+                        runtimes = listOf("claude", "gemini", "copilot", "kimi", "pi-sdk"),
+                    ),
+                    // Overflow + dedup + wrap: 12 raw runtimes -> 4 deprecated hidden (kimi/copilot/gemini/pi-sdk),
+                    // pi + builtin collapse to 1 Pi mark -> 7 distinct marks -> 5 shown + "+2",
+                    // and full "3 agents · RAM 63% used · Disk 76% used" drops cleanly onto line 2 without ellipsis.
+                    AgentMigrationComputer(
+                        id = "m-many",
+                        name = "Many Box",
+                        isComputer = true,
+                        online = true,
+                        mine = true,
+                        agentCount = 3,
+                        memoryStatus = memory,
+                        diskStatus = disk,
+                        runtimes =
+                            listOf(
+                                "claude",
+                                "codex",
+                                "grok",
+                                "pi",
+                                "builtin",
+                                "pi-sdk",
+                                "antigravity",
+                                "kimi",
+                                "kimi-sdk",
+                                "copilot",
+                                "gemini",
+                                "opencode",
+                            ),
+                    ),
+                )
+
+            setContent {
+                MigrationFixtureHost {
+                    Box(Modifier.width(360.dp)) {
+                        AgentMigrationTargetList(
+                            targets = targets,
+                            hostedOption = null,
+                            selected = "m-inline",
+                            enabled = true,
+                            agentRuntime = "claude",
+                            agentName = "Atlas",
+                            usage = null,
+                            onSelect = {},
+                            runtimeFilter = listOf("claude"),
+                            runtimesAreDefault = true,
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+
+            // Inline Box: deprecated runtimes (gemini, copilot, kimi, pi-sdk) hidden; only Claude remains.
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeMarks("m-inline"), useUnmergedTree = true)
+                .assertContentDescriptionEquals("Claude Code")
+            onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarkItem("m-inline", "claude"), useUnmergedTree = true)
+                .assertCountEquals(1)
+            onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarkItem("m-inline", "pi"), useUnmergedTree = true)
+                .assertCountEquals(0)
+            onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarksMore("m-inline"), useUnmergedTree = true)
+                .assertCountEquals(0)
+            val inlineMarksBounds = onNodeWithTag(AgentMigrationTargetTestTags.runtimeMarks("m-inline"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            val inlineInfoBounds = onNodeWithTag(AgentMigrationTargetTestTags.info("m-inline"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertTrue(
+                inlineMarksBounds.top < inlineInfoBounds.bottom && inlineInfoBounds.top < inlineMarksBounds.bottom,
+                "Short info should stay inline beside marks (marks=$inlineMarksBounds, info=$inlineInfoBounds)",
+            )
+            onNodeWithTag(AgentMigrationTargetTestTags.infoSeparator("m-inline"), useUnmergedTree = true)
+                .assertIsDisplayed()
+
+            // Many Box: 5 visible marks (claude, codex, grok, pi, antigravity) + "+2" (kimi-sdk, opencode),
+            // pi + builtin collapsed to a single Pi mark, and deprecated runtimes excluded.
+            onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarkItem("m-many", "pi"), useUnmergedTree = true)
+                .assertCountEquals(1)
+            onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarkItem("m-many", "antigravity"), useUnmergedTree = true)
+                .assertCountEquals(1)
+            onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarkItem("m-many", "kimi"), useUnmergedTree = true)
+                .assertCountEquals(0)
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeMarksMore("m-many"), useUnmergedTree = true)
+                .assertIsDisplayed()
+            // Spoken label lists every non-deprecated runtime including overflowed ones.
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeMarks("m-many"), useUnmergedTree = true)
+                .assertContentDescriptionEquals("Claude Code, Codex CLI, Grok Build, Pi, Built-in Pi, Antigravity CLI, Kimi Code, OpenCode")
+            // Info line drops as a whole onto line 2 without the inline separator dot.
+            val manyMarksBounds = onNodeWithTag(AgentMigrationTargetTestTags.runtimeMarks("m-many"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            val manyInfoBounds = onNodeWithTag(AgentMigrationTargetTestTags.info("m-many"), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertTrue(
+                manyInfoBounds.top >= manyMarksBounds.bottom,
+                "Overflowing info should wrap whole below marks (marks=$manyMarksBounds, info=$manyInfoBounds)",
+            )
+            onNodeWithTag(AgentMigrationTargetTestTags.infoSeparator("m-many"), useUnmergedTree = true)
+                .assertIsNotDisplayed()
+            onNodeWithTag(AgentMigrationTargetTestTags.info("m-many"), useUnmergedTree = true)
+                .assertTextEquals("3 agents · RAM 63% used · Disk 76% used")
+        }
+
+    @Test
+    fun deprecatedRuntimeStaysVisibleWhenMigratingAgentRunsOnIt() =
+        runRobolectricComposeUiTest {
+            val targets =
+                listOf(
+                    AgentMigrationComputer(
+                        id = "m-gem",
+                        name = "Gemini Host",
+                        isComputer = true,
+                        online = true,
+                        mine = true,
+                        agentCount = 1,
+                        runtimes = listOf("claude", "gemini", "copilot"),
+                    ),
+                    AgentMigrationComputer(
+                        id = "m-only-dep",
+                        name = "Legacy Only Host",
+                        isComputer = true,
+                        online = true,
+                        mine = true,
+                        agentCount = 2,
+                        runtimes = listOf("copilot"),
+                    ),
+                )
+
+            val eligibility =
+                mapOf(
+                    "m-gem" to AgentMigrationTargetEligibility(ok = true, reasons = emptyList()),
+                    "m-only-dep" to AgentMigrationTargetEligibility(ok = true, reasons = emptyList()),
+                )
+
+            setContent {
+                MigrationFixtureHost {
+                    AgentMigrationTargetList(
+                        targets = targets,
+                        hostedOption = null,
+                        selected = "m-gem",
+                        enabled = true,
+                        agentRuntime = "gemini",
+                        agentName = "Gem",
+                        usage = null,
+                        eligibility = eligibility,
+                        onSelect = {},
+                        runtimeFilter = listOf("gemini", "copilot"),
+                        runtimesAreDefault = false,
+                    )
+                }
+            }
+            waitForIdle()
+
+            // Migrating a Gemini CLI agent keeps Gemini visible while still hiding other deprecated runtimes (Copilot).
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeMarks("m-gem"), useUnmergedTree = true)
+                .assertContentDescriptionEquals("Claude Code, Gemini CLI")
+            onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarkItem("m-gem", "gemini"), useUnmergedTree = true)
+                .assertCountEquals(1)
+            onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarkItem("m-gem", "copilot"), useUnmergedTree = true)
+                .assertCountEquals(0)
+
+            // A computer whose reported runtimes are all deprecated (and not the agent's runtime) omits marks & dot,
+            // leaving its info line cleanly visible on its own.
+            onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeMarks("m-only-dep"), useUnmergedTree = true)
+                .assertCountEquals(0)
+            onAllNodesWithTag(AgentMigrationTargetTestTags.infoSeparator("m-only-dep"), useUnmergedTree = true)
+                .assertCountEquals(0)
+            onNodeWithTag(AgentMigrationTargetTestTags.info("m-only-dep"), useUnmergedTree = true)
+                .assertIsDisplayed()
+                .assertTextEquals("2 agents")
         }
 }
