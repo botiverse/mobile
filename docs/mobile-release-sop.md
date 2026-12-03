@@ -666,6 +666,20 @@ smoke.
    request storms / cooldown & coalescing behavior, `SlockPerf` / jank /
    redraw-storm warnings, new `ERROR` or high-rate `WARN` lines, unexpected
    4xx/5xx responses, main-thread stalls, and crash traces before signing off.
+10. **Pre-release large-server performance gate (from 1.35.0, artin 2026-12-03, `#proj-mobile:277bff5a`)**:
+    before rolling out an RC externally, run `thread_open` and `channel_switch`
+    captures on a large-server dataset — canonical read-only staging fixture
+    `mobile-bench-large-v1` (≥ 3,000 tasks across ≥ 20 channels plus a dense
+    reply thread with long Markdown, `@mention`s, and task references; until
+    `mobile-bench-large-v1` is seeded, an equivalent-scale staging server
+    account may be used as a transitional baseline and must be noted in the
+    release issue). Parse captures via `scripts/mobile_perf` (`parse-android` /
+    `parse-ios`) and evaluate with `python3 -m scripts.mobile_perf rc-gate <runs.jsonl> [--baseline <prev_runs.jsonl>]`:
+    - `segments.nav_transition_push_longest_frame_max_ms`: **high-refresh (`≥ 90Hz`)** `> 50 ms` = **FAIL** (blocks RC rollout), `> 33 ms` = **WARN**; **60Hz** `> 66 ms` = **FAIL**, `> 50 ms` = **WARN**.
+    - `segments.nav_transition_push_jank_ratio`: `> 0.25` = **FAIL**, `> 0.15` = **WARN**.
+    - `segments.slow_frames_gt_8_3ms_ratio` (`≥ 90Hz`) / `segments.slow_frames_gt_16_7ms_ratio` (`60Hz`): record in the §6.3 trend table and investigate any `> +5pp` regression against the previous release baseline.
+    - Pair with item 9 log analysis to verify zero full-server task-projection rebuild storms and zero repeated uncached translation-settings fetches during thread open.
+    - Paste the `rc-gate` Markdown table into the release issue alongside §6.2 smoke receipts.
 
 Alpha (`Android Alpha Validation`, `build.raft.app.alpha`) and internal
 TestFlight builds from `main` are for pre-cut smoke and owner trials; they do
@@ -688,6 +702,8 @@ candidate with the previous release and record a table in the release issue:
 | APK size (`main`) | `android-release.yml` artifact | | | |
 | AAB size (Play) | `android-release.yml` artifact | | | |
 | iOS K/N release link time | step `Build shared framework (Release, iosArm64)` | | | |
+| Thread-open push worst frame (`≥90Hz` / `60Hz`) | `mobile_perf rc-gate` (`nav_transition_push_longest_frame_max_ms`) | | | |
+| Fixed-budget slow frames (`>8.3ms` / `>16.7ms`) | `mobile_perf rc-gate` (`slow_frames_gt_8_3ms_ratio` / `16_7ms_ratio`) | | | |
 | iOS K/N heap | step `Raise Gradle/Kotlin heap…` (setting) and any GC/OOM warning | | | |
 
 - The IPA must stay under **100 MiB** unless the upload runs on Hands direct
@@ -978,9 +994,13 @@ a reminder is a process defect. The reminder authorizes nothing.
    lacks. A known-invalid release-only fix may be excluded only with its
    incident and successor recorded. If publication is abandoned, don't merge
    the branch; re-triage each fix for `main`.
-2. **Close the version** when artin says so: no more merges or builds for it.
-   Reconcile accepted release-only fixes into `main` by reviewed PRs; close
-   redundant backports.
+2. **Close the version** automatically once both Android and iOS public
+   distributions are live and §9.1 merge-back to `main` is verified complete
+   (no separate confirmation prompt to artin required — artin 2026-12-03,
+   `#proj-mobile:4044e6ce msg=be5df94c`): the mobile DRI stops merges/builds for
+   the release branch, closes the release issue, and submits the
+   `release/<ver>` branch-lock ruleset request (§9.3). Reconcile accepted
+   release-only fixes into `main` by reviewed PRs; close redundant backports.
 3. **Lock the branch**: a GitHub ruleset with exact-ref update, deletion and
    non-fast-forward restrictions and no bypass actors. Record rule id, owner
    and revocation condition in the issue. Reopening needs a new owner

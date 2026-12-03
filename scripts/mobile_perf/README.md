@@ -118,6 +118,10 @@ python3 -m scripts.mobile_perf calibrate --base scroll_base.jsonl --injected scr
   --mode slow_frames --injected-slow-frames 20
 python3 -m scripts.mobile_perf calibrate --base ime_base.jsonl --injected ime_inj.jsonl \
   --metric segments.slow_frames_gt_8_3ms_ratio --injected-slow-frames 20
+
+# Evaluate pre-release RC push-transition perf gate (SOP §6.2 #10, emits Markdown table by default)
+python3 -m scripts.mobile_perf rc-gate rc_runs.jsonl --baseline prev_release_runs.jsonl
+python3 -m scripts.mobile_perf rc-gate rc_runs.jsonl --require-scenarios thread_open channel_switch --require-large-fixture --format json
 ```
 
 ## Paired A/B Verdict & Calibration Rules

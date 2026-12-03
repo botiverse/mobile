@@ -8,6 +8,7 @@ from typing import Any
 from .schema import FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS
 
 DEFAULT_FIXTURE_TAG = "mobile-bench-v1"
+LARGE_SERVER_FIXTURE_TAG = "mobile-bench-large-v1"
 ANDROID_PACKAGE = "build.raft.app"
 IOS_BUNDLE_ID = "build.raft.app"
 VALID_CALIBRATION_MODES: frozenset[str] = frozenset({"latency_ms", "slow_frames"})

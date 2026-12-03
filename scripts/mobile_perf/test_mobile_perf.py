@@ -23,6 +23,7 @@ from scripts.mobile_perf import (  # noqa: E402
     FIXED_BUDGET_60HZ_MS,
     FIXED_BUDGET_120HZ_MS,
     FIXED_BUDGET_SLOW_FRAME_SEGMENT_KEYS,
+    LARGE_SERVER_FIXTURE_TAG,
     MOBILE_DIAGNOSE_RUNS_COLUMNS,
     MOBILE_RUNS_COLUMNS,
     SCENARIOS,
@@ -32,12 +33,15 @@ from scripts.mobile_perf import (  # noqa: E402
     android_perfetto,
     build_cohort_key,
     classify_thermal_status,
+    evaluate_rc_gate,
+    format_rc_gate_markdown,
     ios_xctrace,
     make_diagnose_row,
     make_run_row,
     read_jsonl,
     scenarios,
     schema,
+    thresholds_for_refresh_hz,
     validate_diagnose_row,
     validate_jsonl_file,
     validate_run_row,
@@ -3129,6 +3133,296 @@ class TestCliEndToEnd(unittest.TestCase):
             )
             self.assertEqual(c_nav2, 0)
             self.assertEqual(json.loads(out_nav2)["verdict"], "improved")
+
+
+class TestRcGate(unittest.TestCase):
+    def _make_rc_row(
+        self,
+        *,
+        run_id: str = "rc-1",
+        project: str = "raft-android",
+        scenario: str = "thread_open",
+        refresh_hz: float = 120.0,
+        fixture_tag: str = LARGE_SERVER_FIXTURE_TAG,
+        thermal_start: str | None = "none",
+        thermal_end: str | None = "light",
+        valid: bool = True,
+        longest_ms: float | None = 24.0,
+        jank_ratio: float | None = 0.08,
+        slow_8_3: float | None = 0.05,
+        slow_16_7: float | None = 0.02,
+    ) -> dict[str, object]:
+        segments: dict[str, object] = {}
+        if longest_ms is not None:
+            segments["nav_transition_push_longest_frame_max_ms"] = longest_ms
+        if jank_ratio is not None:
+            segments["nav_transition_push_jank_ratio"] = jank_ratio
+        if slow_8_3 is not None:
+            segments["slow_frames_gt_8_3ms_ratio"] = slow_8_3
+        if slow_16_7 is not None:
+            segments["slow_frames_gt_16_7ms_ratio"] = slow_16_7
+        if project == "raft-ios" and thermal_start == "none":
+            thermal_start = "nominal"
+            thermal_end = "fair"
+        return make_run_row(
+            project=project,
+            env="staging",
+            run_id=run_id,
+            taken_at="2026-12-03T20:00:00Z",
+            commit_sha="0123456789abcdef0123456789abcdef01234567",
+            app_version="1.35.0",
+            app_build="13500001",
+            build_type="release-profileable" if project == "raft-android" else "release-dsym",
+            scenario=scenario,
+            run_kind="baseline",
+            device_id="dev-120" if refresh_hz >= 90 else "dev-60",
+            device_model="Xiaomi 14" if project == "raft-android" else "iPhone 16 Pro",
+            os_version="android-15" if project == "raft-android" else "ios-18.1",
+            layout_mode="phone",
+            refresh_hz=refresh_hz,
+            warm_state="profile_warm",
+            fixture_tag=fixture_tag,
+            thermal_start=thermal_start,
+            thermal_end=thermal_end,
+            samples=120,
+            valid=valid,
+            duration_ms=260.0,
+            segments=segments,
+        )
+
+    def _run_cli(self, argv: list[str]) -> tuple[int, str, str]:
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with redirect_stdout(out_buf), redirect_stderr(err_buf):
+            code = cli.main(argv)
+        return code, out_buf.getvalue(), err_buf.getvalue()
+
+    def test_thresholds_split_high_hz_vs_60hz(self) -> None:
+        self.assertEqual(thresholds_for_refresh_hz(120.0).tier, "high_hz")
+        self.assertEqual(thresholds_for_refresh_hz(90.0).tier, "high_hz")
+        self.assertEqual(thresholds_for_refresh_hz(60.0).tier, "60hz")
+        self.assertEqual(thresholds_for_refresh_hz(120.0).longest_frame_fail_ms, 50.0)
+        self.assertEqual(thresholds_for_refresh_hz(120.0).longest_frame_warn_ms, 33.0)
+        self.assertEqual(thresholds_for_refresh_hz(60.0).longest_frame_fail_ms, 66.0)
+        self.assertEqual(thresholds_for_refresh_hz(60.0).longest_frame_warn_ms, 50.0)
+        with self.assertRaises(ValueError):
+            thresholds_for_refresh_hz(0.0)
+
+    def test_pass_warn_and_fail_boundaries_for_120hz_and_60hz(self) -> None:
+        # Clean 120Hz Android + 60Hz iOS pass.
+        clean = evaluate_rc_gate(
+            [
+                self._make_rc_row(run_id="a1", refresh_hz=120.0, longest_ms=28.0, jank_ratio=0.10),
+                self._make_rc_row(
+                    run_id="i1",
+                    project="raft-ios",
+                    scenario="channel_switch",
+                    refresh_hz=60.0,
+                    longest_ms=42.0,
+                    jank_ratio=0.12,
+                ),
+            ]
+        )
+        self.assertEqual(clean["status"], "PASS")
+        self.assertEqual(len(clean["groups"]), 2)
+
+        # 120Hz > 33ms -> WARN; > 50ms -> FAIL.
+        warn_120 = evaluate_rc_gate([self._make_rc_row(refresh_hz=120.0, longest_ms=38.0, jank_ratio=0.10)])
+        self.assertEqual(warn_120["status"], "WARN")
+        fail_120 = evaluate_rc_gate([self._make_rc_row(refresh_hz=120.0, longest_ms=116.0, jank_ratio=0.10)])
+        self.assertEqual(fail_120["status"], "FAIL")
+
+        # 60Hz 55ms -> WARN (<=66ms), 70ms -> FAIL.
+        warn_60 = evaluate_rc_gate([self._make_rc_row(refresh_hz=60.0, longest_ms=55.0, jank_ratio=0.10)])
+        self.assertEqual(warn_60["status"], "WARN")
+        fail_60 = evaluate_rc_gate([self._make_rc_row(refresh_hz=60.0, longest_ms=70.0, jank_ratio=0.10)])
+        self.assertEqual(fail_60["status"], "FAIL")
+
+        # Jank ratio >0.15 WARN, >0.25 FAIL.
+        warn_jank = evaluate_rc_gate([self._make_rc_row(longest_ms=20.0, jank_ratio=0.18)])
+        self.assertEqual(warn_jank["status"], "WARN")
+        fail_jank = evaluate_rc_gate([self._make_rc_row(longest_ms=20.0, jank_ratio=0.30)])
+        self.assertEqual(fail_jank["status"], "FAIL")
+
+    def test_missing_push_metrics_fails_closed(self) -> None:
+        report = evaluate_rc_gate([self._make_rc_row(longest_ms=None, jank_ratio=None)])
+        self.assertEqual(report["status"], "FAIL")
+        self.assertEqual(report["groups"][0]["checks"]["nav_transition_push_longest_frame_max_ms"], "FAIL")
+        self.assertEqual(report["groups"][0]["checks"]["nav_transition_push_jank_ratio"], "FAIL")
+
+    def test_baseline_slow_frame_regression_warns(self) -> None:
+        base = [self._make_rc_row(run_id="prev-1", refresh_hz=120.0, slow_8_3=0.04)]
+        head = [self._make_rc_row(run_id="rc-1", refresh_hz=120.0, longest_ms=22.0, jank_ratio=0.05, slow_8_3=0.12)]
+        report = evaluate_rc_gate(head, baseline_rows=base)
+        self.assertEqual(report["status"], "WARN")
+        g = report["groups"][0]
+        self.assertEqual(g["checks"]["slow_frames_gt_8_3ms_ratio"], "WARN")
+        self.assertAlmostEqual(g["metrics"]["delta_slow_frames_gt_8_3ms_ratio"], 0.08, places=4)
+        md = format_rc_gate_markdown(report)
+        self.assertIn("+8.0pp", md)
+        self.assertIn("### Mobile RC Performance Gate: **WARN**", md)
+
+    def test_fixture_thermal_and_required_scenario_gates(self) -> None:
+        # Transitional fixture allowed by default, fails when require_large_fixture=True.
+        row = self._make_rc_row(fixture_tag="staging-large-transitional")
+        relaxed = evaluate_rc_gate([row])
+        self.assertEqual(relaxed["status"], "PASS")
+        strict_fx = evaluate_rc_gate([row], require_large_fixture=True)
+        self.assertEqual(strict_fx["status"], "FAIL")
+
+        # Missing required scenario fails.
+        missing_sc = evaluate_rc_gate([row], require_scenarios=("thread_open", "channel_switch"))
+        self.assertEqual(missing_sc["status"], "FAIL")
+        self.assertEqual(missing_sc["missing_required_scenarios"], ["channel_switch"])
+
+        # Thermal throttling excluded; strict_thermal fails on unverified thermal.
+        throttled = self._make_rc_row(run_id="hot", thermal_end="severe", longest_ms=140.0)
+        cool = self._make_rc_row(run_id="cool", longest_ms=22.0)
+        res = evaluate_rc_gate([throttled, cool])
+        self.assertEqual(res["status"], "PASS")
+        self.assertEqual(res["hygiene"]["thermal_excluded_count"], 1)
+
+        unverified = self._make_rc_row(run_id="unv", thermal_start=None, thermal_end=None)
+        self.assertEqual(evaluate_rc_gate([unverified], strict_thermal=True)["status"], "FAIL")
+
+    def test_cli_rc_gate_markdown_json_and_exit_codes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rc_path = Path(tmp) / "rc.jsonl"
+            write_jsonl(
+                rc_path,
+                [
+                    self._make_rc_row(run_id="r1", longest_ms=36.0, jank_ratio=0.09),
+                ],
+                kind="run",
+            )
+            c_md, out_md, _ = self._run_cli(["rc-gate", str(rc_path)])
+            self.assertEqual(c_md, 0)
+            self.assertIn("| Platform | Scenario |", out_md)
+            self.assertIn("**WARN**", out_md)
+
+            c_warn_fail, _, _ = self._run_cli(["rc-gate", str(rc_path), "--fail-on-warn"])
+            self.assertEqual(c_warn_fail, 1)
+
+            c_json, out_json, _ = self._run_cli(["rc-gate", str(rc_path), "--format", "json"])
+            self.assertEqual(c_json, 0)
+            self.assertEqual(json.loads(out_json)["status"], "WARN")
+
+            fail_path = Path(tmp) / "fail.jsonl"
+            write_jsonl(
+                fail_path,
+                [self._make_rc_row(run_id="f1", longest_ms=149.0, jank_ratio=0.45)],
+                kind="run",
+            )
+            c_fail, out_fail, _ = self._run_cli(["rc-gate", str(fail_path)])
+            self.assertEqual(c_fail, 1)
+            self.assertIn("**FAIL**", out_fail)
+
+            # Missing file & malformed JSONL exit cleanly with code 2 (no uncaught traceback).
+            c_missing, _, err_missing = self._run_cli(["rc-gate", str(Path(tmp) / "does_not_exist.jsonl")])
+            self.assertEqual(c_missing, 2)
+            self.assertIn("Error:", err_missing)
+
+            bad_jsonl = Path(tmp) / "bad.jsonl"
+            bad_jsonl.write_text("{not valid json\n", encoding="utf-8")
+            c_bad, _, err_bad = self._run_cli(["rc-gate", str(bad_jsonl)])
+            self.assertEqual(c_bad, 2)
+            self.assertIn("Error:", err_bad)
+
+            # --out creates parent directories automatically.
+            nested_out = Path(tmp) / "nested" / "dir" / "gate.md"
+            c_out, _, _ = self._run_cli(["rc-gate", str(rc_path), "--out", str(nested_out)])
+            self.assertEqual(c_out, 0)
+            self.assertTrue(nested_out.exists())
+
+    def test_domain_hygiene_bool_rejection_per_platform_required_and_markdown_escape(self) -> None:
+        # Bool rejection on refresh_hz / min_runs / delta.
+        with self.assertRaises(ValueError):
+            thresholds_for_refresh_hz(True)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            evaluate_rc_gate([], min_runs=True)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            evaluate_rc_gate([], slow_frame_regression_warn_delta=True)  # type: ignore[arg-type]
+
+        # Negative / zero / out-of-range candidate metrics fail closed.
+        neg_ms = self._make_rc_row(longest_ms=20.0)
+        neg_ms["segments"]["nav_transition_push_longest_frame_max_ms"] = -5.0  # type: ignore[index]
+        self.assertEqual(evaluate_rc_gate([neg_ms])["status"], "FAIL")
+
+        zero_ms = self._make_rc_row(longest_ms=20.0)
+        zero_ms["segments"]["nav_transition_push_longest_frame_max_ms"] = 0.0  # type: ignore[index]
+        self.assertEqual(evaluate_rc_gate([zero_ms])["status"], "FAIL")
+
+        bad_jank = self._make_rc_row(jank_ratio=0.05)
+        bad_jank["segments"]["nav_transition_push_jank_ratio"] = -0.1  # type: ignore[index]
+        self.assertEqual(evaluate_rc_gate([bad_jank])["status"], "FAIL")
+
+        over_jank = self._make_rc_row(jank_ratio=0.05)
+        over_jank["segments"]["nav_transition_push_jank_ratio"] = 1.2  # type: ignore[index]
+        self.assertEqual(evaluate_rc_gate([over_jank])["status"], "FAIL")
+
+        bad_slow = self._make_rc_row(slow_8_3=0.05)
+        bad_slow["segments"]["slow_frames_gt_8_3ms_ratio"] = -0.2  # type: ignore[index]
+        self.assertEqual(evaluate_rc_gate([bad_slow])["status"], "FAIL")
+
+        # Real parser-emitted throttled row has valid=False -> still classified as thermal_excluded.
+        throttled_invalid = self._make_rc_row(run_id="t-inv", valid=False, thermal_end="severe")
+        cool = self._make_rc_row(run_id="cool-1")
+        th_res = evaluate_rc_gate([throttled_invalid, cool])
+        self.assertEqual(th_res["status"], "PASS")
+        self.assertEqual(th_res["hygiene"]["thermal_excluded_count"], 1)
+        self.assertEqual(th_res["hygiene"]["invalid_run_count"], 0)
+
+        # valid=None rejected as invalid.
+        none_valid = self._make_rc_row(run_id="nv")
+        none_valid["valid"] = None
+        nv_res = evaluate_rc_gate([none_valid])
+        self.assertEqual(nv_res["status"], "FAIL")
+        self.assertEqual(nv_res["hygiene"]["invalid_run_count"], 1)
+
+        # min_runs=2 must fail when only 1 of 2 valid runs actually has push metrics.
+        partial = evaluate_rc_gate(
+            [
+                self._make_rc_row(run_id="p1", longest_ms=20.0, jank_ratio=0.05),
+                self._make_rc_row(run_id="p2", longest_ms=None, jank_ratio=None),
+            ],
+            min_runs=2,
+        )
+        self.assertEqual(partial["status"], "FAIL")
+        self.assertEqual(partial["groups"][0]["checks"]["nav_transition_push_longest_frame_max_ms"], "FAIL")
+
+        # Per-platform require_scenarios: Android has both, iOS misses channel_switch -> FAIL.
+        per_plat = evaluate_rc_gate(
+            [
+                self._make_rc_row(run_id="a1", project="raft-android", scenario="thread_open"),
+                self._make_rc_row(run_id="a2", project="raft-android", scenario="channel_switch"),
+                self._make_rc_row(run_id="i1", project="raft-ios", scenario="thread_open"),
+            ],
+            require_scenarios=("thread_open", "channel_switch"),
+        )
+        self.assertEqual(per_plat["status"], "FAIL")
+        self.assertEqual(per_plat["missing_required_by_project"], {"raft-ios": ["channel_switch"]})
+
+        # Float boundary: exact +0.05 (0.17 - 0.12 = 0.05000000000000002) must NOT spuriously WARN.
+        exact_boundary = evaluate_rc_gate(
+            [self._make_rc_row(slow_8_3=0.17)],
+            baseline_rows=[self._make_rc_row(slow_8_3=0.12)],
+        )
+        self.assertEqual(exact_boundary["status"], "PASS")
+
+        # Corrupt baseline ratio ignored (cannot mask a real regression) & unmatched baseline noted.
+        corrupt_base = self._make_rc_row(slow_8_3=0.04)
+        corrupt_base["segments"]["slow_frames_gt_8_3ms_ratio"] = 5.0  # type: ignore[index]
+        corrupt_res = evaluate_rc_gate([self._make_rc_row(slow_8_3=0.08)], baseline_rows=[corrupt_base])
+        self.assertEqual(corrupt_res["hygiene"]["baseline_corrupt_ratio_count"], 1)
+        self.assertTrue(any("no matching valid baseline rows" in r for r in corrupt_res["groups"][0]["reasons"]))
+
+        # Markdown cell escaping neutralizes pipes, newlines, and backticks.
+        dirty = self._make_rc_row()
+        dirty["fixture_tag"] = "a|b\n`c`"
+        md = format_rc_gate_markdown(evaluate_rc_gate([dirty]))
+        data_rows = [line for line in md.splitlines() if line.startswith("| raft-android")]
+        self.assertEqual(len(data_rows), 1)
+        self.assertIn("`` a\\|b `c` ``", data_rows[0])
 
 
 if __name__ == "__main__":
