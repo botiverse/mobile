@@ -117,7 +117,7 @@ class AgentAppliedReasoningEffortUiTest {
             waitForIdle()
 
             onNodeWithText("Medium").assertIsDisplayed()
-            onNodeWithTag(MEMBERS_RUNTIME_REASONING_FALLBACK_HINT_TAG).assertIsDisplayed()
+            onNodeWithTag(MEMBERS_RUNTIME_REASONING_FALLBACK_HINT_TAG, useUnmergedTree = true).assertIsDisplayed()
             onNodeWithText("Configured as High; lowered for this session").assertIsDisplayed()
         }
 
@@ -170,7 +170,7 @@ class AgentAppliedReasoningEffortUiTest {
 
             onNodeWithText("Extra high").assertIsDisplayed()
             onNodeWithText("Medium").assertIsDisplayed()
-            onNodeWithTag(MEMBERS_RUNTIME_REASONING_FALLBACK_HINT_TAG).assertDoesNotExist()
+            onNodeWithTag(MEMBERS_RUNTIME_REASONING_FALLBACK_HINT_TAG, useUnmergedTree = true).assertDoesNotExist()
         }
 
     @Test
