@@ -94,7 +94,7 @@
     <string name="common_copy">Copiar</string>
     <string name="common_more_actions">Más acciones</string>
     <string name="common_remove_value">Quitar %1$s</string>
-    <string name="common_clear_filter">Borrar %1$s</string>
+    <string name="common_clear_filter">Quitar filtro de %1$s</string>
     <string name="common_filter_values">%1$s: %2$s</string>
     <string name="common_list_pair">%1$s, %2$s</string>
     <string name="common_play">Reproducir</string>
@@ -4792,7 +4792,6 @@
     <string name="agent_migration_log_filter_clear">Borrar</string>
     <string name="agent_migration_log_filter_value_label">%1$s: %2$s</string>
     <string name="agent_migration_log_filter_no_match">Sin coincidencias</string>
-    <string name="agent_migration_log_filter_search_outcomes">Buscar resultados</string>
     <string name="agent_migration_log_filter_search_computers">Buscar computadoras</string>
     <string name="agent_migration_log_filter_search_agents">Buscar agentes</string>
     <string name="agent_migration_log_outcome_completed">Correcta</string>

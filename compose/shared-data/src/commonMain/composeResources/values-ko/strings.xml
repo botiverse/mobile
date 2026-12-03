@@ -93,8 +93,8 @@
     <string name="common_copied">복사됨</string>
     <string name="common_copy">복사</string>
     <string name="common_more_actions">더 보기</string>
-    <string name="common_remove_value">%1$s 제거</string>
-    <string name="common_clear_filter">%1$s 지우기</string>
+    <string name="common_remove_value">‘%1$s’ 제거</string>
+    <string name="common_clear_filter">%1$s 필터 지우기</string>
     <string name="common_filter_values">%1$s: %2$s</string>
     <string name="common_list_pair">%1$s, %2$s</string>
     <string name="common_play">재생</string>
@@ -4792,7 +4792,6 @@
     <string name="agent_migration_log_filter_clear">지우기</string>
     <string name="agent_migration_log_filter_value_label">%1$s: %2$s</string>
     <string name="agent_migration_log_filter_no_match">일치하는 항목 없음</string>
-    <string name="agent_migration_log_filter_search_outcomes">결과 검색</string>
     <string name="agent_migration_log_filter_search_computers">컴퓨터 검색</string>
     <string name="agent_migration_log_filter_search_agents">에이전트 검색</string>
     <string name="agent_migration_log_outcome_completed">성공</string>

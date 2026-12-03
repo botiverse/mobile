@@ -686,6 +686,9 @@ internal sealed interface RaftComputersRackToolbarIntent {
         val options: List<RaftComputersRackRuntimeFilter>,
     ) : RaftComputersRackToolbarIntent
 
+    /** Replaces the selected runtimes (from [build.raft.designsystem.components.RaftComboboxTagFilter]). */
+    data class SetRuntimes(val runtimes: List<RaftComputersRackRuntimeFilter>) : RaftComputersRackToolbarIntent
+
     data object ClearFilters : RaftComputersRackToolbarIntent
 
     data class SetGroupBy(val groupBy: ComputersRackGroupBy) : RaftComputersRackToolbarIntent
@@ -776,6 +779,7 @@ internal class RaftComputersRackToolbarStore(private val preferences: KeyValueCo
             is RaftComputersRackToolbarIntent.Search -> setQuery(intent.query)
             is RaftComputersRackToolbarIntent.SetStatus -> setStatus(intent.status)
             is RaftComputersRackToolbarIntent.ToggleRuntime -> toggleRuntime(intent.runtime, intent.options)
+            is RaftComputersRackToolbarIntent.SetRuntimes -> setRuntimes(intent.runtimes)
             RaftComputersRackToolbarIntent.ClearFilters -> clearFilters()
             // The same choice again writes nothing.
             is RaftComputersRackToolbarIntent.SetGroupBy -> if (intent.groupBy != state.value.groupBy) setGroupBy(intent.groupBy)
