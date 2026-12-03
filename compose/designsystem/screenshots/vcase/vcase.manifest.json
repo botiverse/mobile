@@ -778,9 +778,18 @@
       "divergences": []
     },
     {
+      "id": "ds.message-embed.cover-pressed",
+      "kind": "component",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/MessageEmbedCases.kt:91",
+      "fixture": null,
+      "axes": {},
+      "parity": [],
+      "divergences": []
+    },
+    {
       "id": "ds.message-embed.gallery",
       "kind": "component",
-      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/MessageEmbedCases.kt:34",
+      "source": "compose/designsystem/src/desktopVcase/kotlin/build/raft/designsystem/vcase/MessageEmbedCases.kt:41",
       "fixture": null,
       "axes": {},
       "parity": [],
