@@ -403,7 +403,10 @@ class SharedMessageTranslationStoreTest {
             object : RaftMessageTranslationApi {
                 override suspend fun serverTranslationSettings(serverId: String): HomeNetworkResponse {
                     settingsFetchCount += 1
-                    return HomeNetworkResponse(200, """{"translationEnabled":true,"translationAvailable":true}""")
+                    return HomeNetworkResponse(
+                        200,
+                        """{"translationEnabled":true,"translationAvailable":true,"canManageTranslation":false}"""
+                    )
                 }
 
                 override suspend fun accountPreferences(): HomeNetworkResponse {
