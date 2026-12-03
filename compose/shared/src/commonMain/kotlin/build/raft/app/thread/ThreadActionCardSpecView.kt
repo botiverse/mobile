@@ -6,6 +6,7 @@ import build.raft.app.MemberDetailIdentity
 import build.raft.app.model.MemberId
 import build.raft.app.model.MemberKind
 import build.raft.app.model.ServerId
+import build.raft.app.settings.RaftUpgradeGate
 import build.raft.app.settings.settingsBillingOffersUpgrade
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -128,6 +129,8 @@ internal data class ThreadActionCardSpecHost(
     val openFeedbackTicket: (ticketId: String?) -> Unit = {},
     /** iOS view-only Billing: "View your plan" opens the view-only Plan & Billing page. */
     val openPlan: () -> Unit = {},
+    /** Android / Compose Desktop: opens the native [build.raft.app.settings.RaftUpgradeDialog] for a `plan:upgrade` card. */
+    val openUpgradeDialog: (messageId: String, card: ThreadActionCard, gate: RaftUpgradeGate) -> Unit = { _, _, _ -> },
     /** Permission evaluation for `agent:migrate` cards (web `actionCardCommon.tsx` `canMigrateAgent`). */
     val evaluateMigrateAgentAccess: (ThreadActionCard) -> AgentMigrateCardAccess? = { null },
     /** Permission evaluation for `channel:invite_external` cards (web `actionCardCommon.tsx` `capabilities.federateChannels`). */

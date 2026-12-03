@@ -404,7 +404,7 @@ class ActionCardGatesAndDialogsTest {
                         "upgrade" to
                             ActionCardSpecButton(
                                 label = ActionCardSpecMsg(key = "up", text = mapOf("en" to "Upgrade")),
-                                action = ActionCardSpecAction.Open(intent = ActionCardSpecIntent.UpgradeDialog),
+                                action = ActionCardSpecAction.Open(intent = ActionCardSpecIntent.UpgradeDialog, gate = "history_30d"),
                             ),
                         "keep-web" to
                             ActionCardSpecButton(

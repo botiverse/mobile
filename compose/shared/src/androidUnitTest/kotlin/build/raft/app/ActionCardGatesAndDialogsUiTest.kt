@@ -25,6 +25,8 @@ import build.raft.app.data.ActionCardSpecMsg
 import build.raft.app.data.ActionCardSpecTree
 import build.raft.app.data.AppLocale
 import build.raft.app.data.CardStack
+import build.raft.app.data.PlanUpgradeActionCardType
+import build.raft.app.data.RAFT_APP_ACTION_CARD_CAPABILITIES
 import build.raft.app.data.ThreadActionCard
 import build.raft.app.data.ThreadActionCardBlockedReason
 import build.raft.app.data.stringDescLocaleType
@@ -36,6 +38,7 @@ import build.raft.app.thread.ThreadActionCardSpecHost
 import build.raft.app.thread.ThreadActionCardSpecView
 import build.raft.app.thread.ThreadAddMemberCandidate
 import build.raft.app.thread.ThreadAddMembersActionDialog
+import build.raft.app.thread.actionCardSpecToRender
 import build.raft.designsystem.theme.RaftAppearance
 import build.raft.designsystem.theme.RaftTheme
 import org.junit.Rule
@@ -184,6 +187,46 @@ class ActionCardGatesAndDialogsUiTest {
         onNodeWithText("View only", useUnmergedTree = true).assertIsDisplayed()
         onNodeWithText("Only an owner can add seats.", useUnmergedTree = true).assertIsDisplayed()
         onNodeWithText("Add 2 seats", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun planUpgradeCardStripsUpgradeButtonWhenBlockedAndKeepsItWhenOperable() = runRobolectricComposeUiTest {
+        val specJson =
+            """
+            {"catalog":"action-card.v1","icon":"credit_card",
+             "title":{"key":"actionCard.upgrade.title","text":{"en":"Upgrade to Pro"}},
+             "spec":{"root":"root","elements":{
+               "root":{"type":"Stack","props":{},"children":["up"]},
+               "up":{"type":"Button","props":{"label":{"key":"actionCard.upgrade.cta","text":{"en":"Upgrade now"}},"emphasis":"primary","action":{"kind":"open","intent":"upgrade_dialog","gate":"history_30d"}}}
+             }}}
+            """.trimIndent()
+        val card = ThreadActionCard(type = PlanUpgradeActionCardType, state = "prepared", presentationCardJson = specJson)
+        val rendered = requireNotNull(card.actionCardSpecToRender(RAFT_APP_ACTION_CARD_CAPABILITIES, offersUpgrade = true))
+
+        val blockedHost =
+            ThreadActionCardSpecHost(
+                viewerUserId = "u-non-owner",
+                evaluateCardAccess = { ThreadActionCardBlockedReason.OwnerOnly },
+            )
+        setContent {
+            Host {
+                CompositionLocalProvider(LocalThreadActionCardSpecHost provides blockedHost) {
+                    ThreadActionCardSpecView(
+                        messageId = "msg-upgrade-blocked",
+                        card = card,
+                        spec = rendered,
+                        commitEnabled = true,
+                        typedPending = false,
+                        executedTimeLabel = null,
+                        onAction = {},
+                    )
+                }
+            }
+        }
+        waitForIdle()
+
+        onNodeWithText("View only", useUnmergedTree = true).assertIsDisplayed()
+        onNodeWithText("Upgrade now", useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test

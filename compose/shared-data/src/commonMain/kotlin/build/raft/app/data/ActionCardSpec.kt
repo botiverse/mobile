@@ -81,14 +81,16 @@ val ACTION_CARD_SPEC_CAPABILITIES: List<String> =
 // AgentMigrationStartDialog preselected to suggestedComputer and marks the card executed once the
 // move starts. intent.migrate_agent_batch (schemaVersion 10, slock #17520, #wg-mobile-sync:#398)
 // opens the native ThreadMigrateAgentBatchActionDialog (Check and confirm / View progress); the
-// server marks the card executed on confirm. Not intent.upgrade_dialog: the App has no native
-// upgrade-card dialog, so that button strips to "Open in web".
+// server marks the card executed on confirm. #proj-mobile:#531: intent.upgrade_dialog opens the
+// native RaftUpgradeDialog on Android/Compose Desktop for `plan:upgrade` cards (iOS keeps its
+// view-only "View your plan" relabeling to Plan & Billing); non-`plan:upgrade` cards strip it to
+// "Open in web" via `actionCardSpecCapabilitiesFor`.
 val RAFT_APP_ACTION_CARD_CAPABILITIES: List<String> =
     listOf(
         "card.v1", "confirm.v1", "form.v1",
         "field.text_input", "field.text_area", "field.select", "field.toggle", "field.member_picker", "field.channel_picker",
         "field.agent_picker", "field.choice",
-        "intent.create_channel", "intent.add_members", "intent.create_agent", "intent.feedback_form",
+        "intent.create_channel", "intent.add_members", "intent.create_agent", "intent.feedback_form", "intent.upgrade_dialog",
         "intent.feedback_ticket", "intent.add_seats", "intent.migrate_agent", "intent.migrate_agent_batch",
     )
 
