@@ -53,10 +53,11 @@ internal fun resolveAgentRuntimeForVoiceCall(
     detail: AgentDetailSnapshot?,
     member: MemberProfile?,
 ): String? {
-    if (detail != null && !detail.fromSeed && detail.summary != null) {
-        return detail.summary.runtime
+    val summary = detail?.summary
+    if (detail != null && !detail.fromSeed && summary != null) {
+        return summary.runtime
     }
-    return detail?.summary?.runtime ?: member?.takeIf { it.kind == MemberKind.Agent }?.roleDescription
+    return summary?.runtime ?: member?.takeIf { it.kind == MemberKind.Agent }?.roleDescription
 }
 
 /**
