@@ -1,5 +1,6 @@
 package build.raft.app.network
 
+import build.raft.app.data.MobileHttp401FailureDeferral
 import build.raft.app.data.MobileHttpAppState
 import build.raft.app.data.MobileHttpRequestLifecycleContext
 import io.ktor.client.HttpClient
@@ -20,6 +21,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.test.Test
@@ -575,6 +577,49 @@ class KtorRaftHttpExecutorTest {
                     "appStateStart=foreground appStateEnd=background bgDuringReq=true osSleepMs=600000" in it
             },
             harness.logs.joinToString("\n"),
+        )
+    }
+
+    @Test
+    fun deferralHolds401TraceUntilFlushedOrDiscardedWithoutAffectingOtherStatusCodes() = runBlocking {
+        val recorded = mutableListOf<Pair<String, Int>>()
+        val harness =
+            Harness(
+                recordHttpFailureTrace = { _, url, _, _, statusCode, _, _, _, _, _ ->
+                    recorded += url to statusCode
+                },
+            ) { request ->
+                if (request.url.encodedPath.endsWith("/500")) {
+                    respond("""{"error":"boom"}""", HttpStatusCode.InternalServerError)
+                } else {
+                    respond("""{"error":"unauthorized"}""", HttpStatusCode.Unauthorized)
+                }
+            }
+
+        // Deferred 401 discarded -> never recorded; non-401 (500) under the same context records immediately.
+        val discarded = MobileHttp401FailureDeferral()
+        withContext(discarded) {
+            harness.executor.execute(RaftRequestPriority.Visible, "https://api.raft.test/api/discarded", "GET", emptyMap(), null, false)
+            harness.executor.execute(RaftRequestPriority.Visible, "https://api.raft.test/api/500", "GET", emptyMap(), null, false)
+        }
+        assertEquals(listOf("https://api.raft.test/api/500" to 500), recorded)
+        discarded.discard()
+        assertEquals(listOf("https://api.raft.test/api/500" to 500), recorded)
+
+        // Deferred 401 flushed -> recorded exactly once.
+        val flushed = MobileHttp401FailureDeferral()
+        withContext(flushed) {
+            harness.executor.execute(RaftRequestPriority.Visible, "https://api.raft.test/api/flushed", "GET", emptyMap(), null, false)
+        }
+        assertEquals(listOf("https://api.raft.test/api/500" to 500), recorded)
+        flushed.flush()
+        flushed.flush()
+        assertEquals(
+            listOf(
+                "https://api.raft.test/api/500" to 500,
+                "https://api.raft.test/api/flushed" to 401,
+            ),
+            recorded,
         )
     }
 
