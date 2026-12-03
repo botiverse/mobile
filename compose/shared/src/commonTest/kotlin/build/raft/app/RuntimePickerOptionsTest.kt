@@ -123,14 +123,14 @@ class RuntimePickerOptionsTest {
     }
 
     @Test
-    fun piSdkIsHiddenForNewAgentsAndShownAsPlainPiWithoutDuplicateWhenCurrent() {
+    fun piSdkIsHiddenForNewAgentsAndShownAsDeprecatedLegacySdkAlongsideExternalPiWhenCurrent() {
         val catalogWithPiSdk =
             catalog.copy(
                 runtimes =
                     catalog.runtimes +
-                        entry("pi-sdk", "Pi", binary = "", deprecated = true)
+                        entry("pi-sdk", "Pi (Legacy SDK)", binary = "", deprecated = true)
             )
-        // New agent: pi-sdk stays hidden (even with showAll) and is never creatable.
+        // New agent: pi-sdk stays hidden (even with showAll) and is never creatable, while external pi is.
         val createPicker =
             runtimePickerRows(
                 catalog = catalogWithPiSdk,
@@ -141,9 +141,10 @@ class RuntimePickerOptionsTest {
         assertTrue(createPicker.rows.none { it.id == "pi-sdk" })
         assertTrue(createPicker.rows.any { it.id == "pi" })
         assertFalse("pi-sdk" in catalogWithPiSdk.creatableRuntimeIds())
+        assertTrue("pi" in catalogWithPiSdk.creatableRuntimeIds())
 
-        // Existing pi-sdk agent (catalog fallback): shown as Current plain "Pi", not deprecated,
-        // no duplicate "pi" row, and capability guidance is preserved.
+        // Existing pi-sdk agent (catalog fallback): shown as Current deprecated "Pi (Legacy SDK)",
+        // and external "Pi" CLI is offered as a Ready switch target (slock #17309).
         val existingPicker =
             runtimePickerRows(
                 catalog = catalogWithPiSdk,
@@ -154,11 +155,16 @@ class RuntimePickerOptionsTest {
             )
         val piSdkRow = existingPicker.rows.single { it.id == "pi-sdk" }
         assertEquals(RuntimePickerGroup.Current, piSdkRow.group)
-        assertEquals("Pi", piSdkRow.name)
+        assertEquals("Pi (Legacy SDK)", piSdkRow.name)
         assertTrue(piSdkRow.enabled)
-        assertFalse(piSdkRow.deprecated)
-        assertEquals(RuntimeCapabilityHint.NoSubagents, piSdkRow.guidance.hint)
-        assertTrue(existingPicker.rows.none { it.id == "pi" }, "duplicate pi row must be hidden pre-Phase-3")
+        assertTrue(piSdkRow.deprecated)
+
+        val piCliRow = existingPicker.rows.single { it.id == "pi" }
+        assertEquals(RuntimePickerGroup.Ready, piCliRow.group)
+        assertEquals("Pi", piCliRow.name)
+        assertTrue(piCliRow.enabled)
+        assertFalse(piCliRow.deprecated)
+        assertEquals(RuntimeCapabilityHint.NoSubagents, piCliRow.guidance.hint)
 
         val copy =
             RuntimePickerCopy(
@@ -177,22 +183,10 @@ class RuntimePickerOptionsTest {
                 limited = "Limited"
             )
         val options = runtimePickerOptions(existingPicker.rows, copy).associateBy { it.value }
-        assertEquals("Pi", options.getValue("pi-sdk").label)
-        assertEquals("Pi", options.getValue("pi-sdk").triggerLabel)
-
-        // Even if a caller directly passes deprecated = true on a pi-sdk row, "(deprecated)" is suppressed,
-        // while a truly deprecated copilot row keeps "Copilot CLI (deprecated)".
-        val directOptions =
-            runtimePickerOptions(
-                listOf(
-                    RuntimePickerRow(id = "pi-sdk", name = "Pi", group = RuntimePickerGroup.Current, enabled = true, deprecated = true),
-                    RuntimePickerRow(id = "copilot", name = "Copilot CLI", group = RuntimePickerGroup.Current, enabled = true, deprecated = true),
-                ),
-                copy,
-            ).associateBy { it.value }
-        assertEquals("Pi", directOptions.getValue("pi-sdk").label)
-        assertEquals("Pi", directOptions.getValue("pi-sdk").triggerLabel)
-        assertEquals("Copilot CLI (deprecated)", directOptions.getValue("copilot").label)
+        assertEquals("Pi (Legacy SDK) (deprecated)", options.getValue("pi-sdk").label)
+        assertEquals("Pi (Legacy SDK) (deprecated)", options.getValue("pi-sdk").triggerLabel)
+        assertEquals("Pi", options.getValue("pi").label)
+        assertEquals("Pi", options.getValue("pi").triggerLabel)
     }
 
     private fun entry(

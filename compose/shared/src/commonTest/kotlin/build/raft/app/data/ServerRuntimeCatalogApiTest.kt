@@ -218,21 +218,26 @@ class ServerRuntimeCatalogApiTest {
     }
 
     @Test
-    fun piSdkDeprecationIsSuppressedBeforeAndAfterServerCatalogLoad() {
-        // Production `/servers/:id/runtimes` includes pi-sdk with `deprecated: true` so machine
-        // chips and new-agent selectors stay hidden, while user-facing labels show plain "Pi"
-        // without "(deprecated)" (slock #17403, runtimeAvailabilityLabel.test.ts).
+    fun piSdkIsDeprecatedLegacySdkWhilePiIsActiveBeforeAndAfterServerCatalogLoad() {
+        // Phase 3 (slock #17309): `pi-sdk` is deprecated "Pi (Legacy SDK)" (hidden from new-agent
+        // selectors and shown as deprecated on user-facing surfaces), while `pi` is active "Pi".
         assertTrue(BundledRuntimeCatalog.entry("pi-sdk")!!.deprecated)
-        assertEquals("Pi", BundledRuntimeCatalog.entry("pi-sdk")!!.displayName)
+        assertEquals("Pi (Legacy SDK)", BundledRuntimeCatalog.entry("pi-sdk")!!.displayName)
         assertFalse(BundledRuntimeCatalog.entry("pi-sdk")!!.creatableHere())
+
+        assertFalse(BundledRuntimeCatalog.entry("pi")!!.deprecated)
+        assertEquals("Pi", BundledRuntimeCatalog.entry("pi")!!.displayName)
+        assertTrue(BundledRuntimeCatalog.entry("pi")!!.creatableHere())
 
         val fullServerCatalog = BundledRuntimeCatalog.copy(catalogVersion = 2, source = RuntimeCatalogSource.Server)
         val catalogWithoutPiSdk =
             fullServerCatalog.copy(runtimes = fullServerCatalog.runtimes.filterNot { it.id == "pi-sdk" })
 
-        assertFalse(isRuntimeDeprecatedOnServer("pi-sdk", fullServerCatalog))
-        assertFalse(isRuntimeDeprecatedOnServer("pi-sdk", catalogWithoutPiSdk))
-        assertFalse(isRuntimeDeprecatedOnServer("pi-sdk", null))
+        assertTrue(isRuntimeDeprecatedOnServer("pi-sdk", fullServerCatalog))
+        assertTrue(isRuntimeDeprecatedOnServer("pi-sdk", catalogWithoutPiSdk))
+        assertTrue(isRuntimeDeprecatedOnServer("pi-sdk", null))
+        assertFalse(isRuntimeDeprecatedOnServer("pi", fullServerCatalog))
+        assertFalse(isRuntimeDeprecatedOnServer("pi", null))
 
         // Truly deprecated runtimes still report deprecated in, omitted from, or without a catalog.
         assertTrue(isRuntimeDeprecatedOnServer("gemini", fullServerCatalog))
@@ -252,14 +257,17 @@ class ServerRuntimeCatalogApiTest {
         // and after server catalog publish.
         RaftRuntimeCatalogNames.clear()
         try {
-            assertFalse(runtimeCatalogIsDeprecated("pi-sdk", "srv-pi"))
-            assertFalse(runtimeCatalogIsDeprecated("pi-sdk", null))
+            assertTrue(runtimeCatalogIsDeprecated("pi-sdk", "srv-pi"))
+            assertTrue(runtimeCatalogIsDeprecated("pi-sdk", null))
+            assertFalse(runtimeCatalogIsDeprecated("pi", "srv-pi"))
             assertTrue(runtimeCatalogIsDeprecated("gemini", "srv-pi"))
 
             RaftRuntimeCatalogNames.publish("srv-pi", fullServerCatalog)
-            assertFalse(runtimeCatalogIsDeprecated("pi-sdk", "srv-pi"))
+            assertTrue(runtimeCatalogIsDeprecated("pi-sdk", "srv-pi"))
+            assertFalse(runtimeCatalogIsDeprecated("pi", "srv-pi"))
             assertTrue(runtimeCatalogIsDeprecated("gemini", "srv-pi"))
-            assertEquals("Pi", runtimeCatalogDisplayName("pi-sdk", "srv-pi"))
+            assertEquals("Pi (Legacy SDK)", runtimeCatalogDisplayName("pi-sdk", "srv-pi"))
+            assertEquals("Pi", runtimeCatalogDisplayName("pi", "srv-pi"))
         } finally {
             RaftRuntimeCatalogNames.clear()
         }

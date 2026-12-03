@@ -79,32 +79,36 @@ class AgentRuntimeConfigTest {
     }
 
     @Test
-    fun piSdkIsDeprecatedInCatalogButSuppressedFromUserFacingDeprecationUi() {
+    fun piSdkIsDeprecatedLegacySdkDistinctFromExternalPiCli() {
+        val pi = RUNTIMES.single { it.id == "pi" }
+        assertEquals("Pi", pi.displayName)
+        assertEquals("PI", pi.abbreviation)
+        assertEquals("pi", pi.binary)
+        assertTrue(pi.supported)
+        assertFalse(pi.deprecated)
+        assertEquals("Pi", getRuntimeDisplayName("pi"))
+
         val piSdk = RUNTIMES.single { it.id == "pi-sdk" }
-        assertEquals("Pi", piSdk.displayName)
+        assertEquals("Pi (Legacy SDK)", piSdk.displayName)
         assertEquals("PS", piSdk.abbreviation)
         assertEquals("", piSdk.binary)
         assertTrue(piSdk.supported)
         assertTrue(piSdk.deprecated)
-        assertEquals("Pi", getRuntimeDisplayName("pi-sdk"))
+        assertEquals("Pi (Legacy SDK)", getRuntimeDisplayName("pi-sdk"))
 
-        // Pre-Phase-3 (slock #17403): pi-sdk stays deprecated in RUNTIMES so new/switch selectors
-        // hide it, while isRuntimeShownAsDeprecated suppresses user-facing deprecation UI.
+        // Phase 3 (slock #17309): `pi-sdk` is deprecated "Pi (Legacy SDK)" (hidden from new/switch
+        // selectors, shown as deprecated for existing migrated agents), while `pi` is external CLI "Pi".
         assertTrue(isRuntimeDeprecated("pi-sdk"))
         assertTrue(isRuntimeDeprecated(" pi-sdk "))
-        assertFalse(isRuntimeShownAsDeprecated("pi-sdk"))
-        assertFalse(isRuntimeShownAsDeprecated(" pi-sdk "))
 
-        for (deprecatedId in listOf("kimi", "gemini", "copilot")) {
+        for (deprecatedId in listOf("kimi", "gemini", "copilot", "pi-sdk")) {
             assertTrue(isRuntimeDeprecated(deprecatedId), deprecatedId)
-            assertTrue(isRuntimeShownAsDeprecated(deprecatedId), deprecatedId)
         }
         for (activeId in listOf("pi", "claude", "codex", "unknown")) {
             assertFalse(isRuntimeDeprecated(activeId), activeId)
-            assertFalse(isRuntimeShownAsDeprecated(activeId), activeId)
         }
 
-        // Reasoning effort, default model, and controlled env scrub keys match pi (slock #17358/#17403).
+        // Reasoning effort, default model, and controlled env scrub keys match pi (slock #17358/#17309).
         assertTrue("pi-sdk" in REASONING_EFFORT_RUNTIMES)
         assertTrue(supportsRuntimeReasoningEffort("pi-sdk"))
         assertEquals("default", getDefaultModel("pi-sdk"))

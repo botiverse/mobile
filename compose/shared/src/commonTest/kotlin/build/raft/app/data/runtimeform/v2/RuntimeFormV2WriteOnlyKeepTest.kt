@@ -38,8 +38,9 @@ class RuntimeFormV2WriteOnlyKeepTest {
     fun theEditFixturesCarryTheBindingByFieldKey() {
         assertEquals(mapOf("apiKey" to listOf("provider", "apiUrl")), claudeEdit.writeOnlyKeepRequiresUnchanged)
         assertEquals(mapOf("apiKey" to listOf("providerId", "baseUrl")), builtinEdit.writeOnlyKeepRequiresUnchanged)
-        assertEquals(mapOf("apiKey" to listOf("provider")), form(PI_V2_EDIT_JSON).writeOnlyKeepRequiresUnchanged)
-        assertEquals(mapOf("apiKey" to listOf("provider")), form(PI_V2_EDIT_CONFIGURED_JSON).writeOnlyKeepRequiresUnchanged)
+        assertEquals(mapOf("apiKey" to listOf("provider")), form(PI_SDK_V2_EDIT_JSON).writeOnlyKeepRequiresUnchanged)
+        assertEquals(emptyMap(), form(PI_V2_EDIT_JSON).writeOnlyKeepRequiresUnchanged, "external pi CLI has no inline apiKey")
+        assertEquals(emptyMap(), form(PI_V2_EDIT_CONFIGURED_JSON).writeOnlyKeepRequiresUnchanged, "external pi CLI has no inline apiKey")
         assertEquals(emptyMap(), form(CLAUDE_V2_FORM_JSON).writeOnlyKeepRequiresUnchanged, "create forms never carry it")
     }
 

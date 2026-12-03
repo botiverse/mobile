@@ -78,13 +78,16 @@ FIXTURES = [
     # slock #9013 deprecated Copilot for new agents: no create form, edit only.
     ("COPILOT_V2_EDIT_JSON", "copilot.edit.json"),
     ("COPILOT_V2_LIVE_SOURCE_JSON", "copilot.option-source.live.json"),
-    # Batch 4 (slock #8647): Pi, "configured" (Computer's own models, typed allowed) or DeepSeek (per-provider list).
+    # Batch 4 (slock #8647, #17967): external Pi CLI (`pi.create.v2`: model, reasoningEffort, envVars;
+    # uses the Computer's own Pi auth.json) and Pi (Legacy SDK) (`pi-sdk.edit.v1`: retains inline
+    # `pi-builtin` providers such as DeepSeek).
     ("PI_V2_FORM_JSON", "pi.form.json"),
     ("PI_V2_EDIT_JSON", "pi.edit.json"),
     ("PI_V2_EDIT_CONFIGURED_JSON", "pi.edit.configured.json"),
-    ("PI_V2_PROVIDER_SOURCE_JSON", "pi.option-source.provider.json"),
-    ("PI_V2_PROVIDER_MODEL_SOURCE_JSON", "pi.option-source.provider-model.json"),
     ("PI_V2_FALLBACK_SOURCE_JSON", "pi.option-source.fallback.json"),
+    ("PI_SDK_V2_EDIT_JSON", "pi-sdk.edit.json"),
+    ("PI_SDK_V2_PROVIDER_SOURCE_JSON", "pi-sdk.option-source.provider.json"),
+    ("PI_SDK_V2_PROVIDER_MODEL_SOURCE_JSON", "pi-sdk.option-source.provider-model.json"),
 ]
 # Protocol v3 (slock #14471, README "Protocol v3"): server-produced v3 bodies and the shared
 # condition conformance table every client runs.
@@ -115,7 +118,8 @@ FIXTURES_V3 = [
     ("PI_V3_FORM_JSON", "pi.form.v3.json"),
     ("PI_V3_EDIT_JSON", "pi.edit.v3.json"),
     ("PI_V3_REASONING_EFFORT_SOURCE_JSON", "pi.option-source.reasoning-effort.v3.json"),
-    ("PI_V3_PROVIDER_REASONING_EFFORT_SOURCE_JSON", "pi.option-source.provider-reasoning-effort.v3.json"),
+    ("PI_SDK_V3_EDIT_JSON", "pi-sdk.edit.v3.json"),
+    ("PI_SDK_V3_PROVIDER_REASONING_EFFORT_SOURCE_JSON", "pi-sdk.option-source.provider-reasoning-effort.v3.json"),
     # Model sources (same body on v2 and v3) the v3 effort sources are keyed by; Claude's carries a
     # disabled model in unavailableOptions on a source that also takes typed values.
     ("CODEX_MODEL_LIVE_SOURCE_JSON", "codex.option-source.live.json"),

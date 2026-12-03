@@ -14,7 +14,6 @@ import build.raft.app.model.RuntimeInfo
 import build.raft.app.model.RuntimeModelInfo
 import build.raft.app.model.ServerId
 import build.raft.app.model.isRuntimeDeprecated
-import build.raft.app.model.isRuntimeShownAsDeprecated
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -404,26 +403,21 @@ private fun RuntimeInfo.toBundledEntry(): RuntimeCatalogEntry =
 
 /**
  * Web `isRuntimeDeprecatedOnServer` (`packages/web/src/hooks/useServerRuntimeCatalog.ts`,
- * slock #17403): whether user-facing surfaces on a server whose catalog is [catalog] should
- * present [runtimeId] as deprecated.
- *
- * #proj-runtime:#124 (pre-Phase-3): `/servers/:id/runtimes` keeps `deprecated: true` on `pi-sdk`
- * so machine chips and new-agent selectors stay hidden, while user-facing surfaces must not label
- * `pi-sdk` deprecated until Phase 3 (slock #17309) ships.
+ * slock #17309): deprecated on this server — the catalog's answer, else (no catalog, or a runtime
+ * it does not list) the bundled table's [isRuntimeDeprecated].
  */
 @RaftCoreInternalApi fun isRuntimeDeprecatedOnServer(
     runtimeId: String,
     catalog: ServerRuntimeCatalog?
 ): Boolean {
     val id = runtimeId.trim()
-    if (isRuntimeDeprecated(id) && !isRuntimeShownAsDeprecated(id)) return false
     val entry = catalog?.entry(id)
-    return entry?.deprecated ?: isRuntimeShownAsDeprecated(id)
+    return entry?.deprecated ?: isRuntimeDeprecated(id)
 }
 
 /**
- * Deprecated on [serverId] for user-facing surfaces (its catalog, else the bundled user-facing
- * answer; pre-Phase-3 `pi-sdk` suppressed per slock #17403).
+ * Deprecated on [serverId] for user-facing surfaces (its catalog, else the bundled table's
+ * [isRuntimeDeprecated]).
  */
 @RaftCoreInternalApi fun runtimeCatalogIsDeprecated(runtimeId: String, serverId: String?): Boolean {
     val server = serverId?.trim()?.takeIf { it.isNotBlank() }

@@ -3141,11 +3141,11 @@ internal const val COPILOT_V2_LIVE_SOURCE_JSON: String = """{
 }
 """
 
-/** fixtures/pi.form.json, sha256 4b0682d84ebcc0a5b33031da08e7e945ac8ee59617175c350de8bf3fb3db6ec0 */
+/** fixtures/pi.form.json, sha256 0c095a9ed057e3530996845e01a707a6474a865a3cb118792910a634fdc7a6e7 */
 internal const val PI_V2_FORM_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "pi",
-  "schemaVersion": "pi.create.v1",
+  "schemaVersion": "pi.create.v2",
   "requiredClientCapabilities": [
     "select.custom_value"
   ],
@@ -3153,22 +3153,9 @@ internal const val PI_V2_FORM_JSON: String = """{
     "type": "object",
     "additionalProperties": false,
     "required": [
-      "provider",
-      "model",
-      "providerModel"
+      "model"
     ],
     "properties": {
-      "provider": {
-        "type": "string",
-        "title": "Provider",
-        "minLength": 1,
-        "x-optionSource": "provider"
-      },
-      "apiKey": {
-        "type": "string",
-        "title": "API Key",
-        "writeOnly": true
-      },
       "model": {
         "type": "string",
         "title": "Model",
@@ -3184,21 +3171,6 @@ internal const val PI_V2_FORM_JSON: String = """{
           "defaultAttribute": "defaultReasoningEffort"
         }
       },
-      "providerModel": {
-        "type": "string",
-        "title": "Model",
-        "minLength": 1,
-        "x-optionSource": "providerModel"
-      },
-      "providerReasoningEffort": {
-        "type": "string",
-        "title": "Reasoning",
-        "x-optionsFrom": {
-          "field": "providerModel",
-          "attribute": "supportedReasoningEfforts",
-          "defaultAttribute": "defaultReasoningEffort"
-        }
-      },
       "envVars": {
         "type": "object",
         "title": "Environment Variables",
@@ -3210,12 +3182,8 @@ internal const val PI_V2_FORM_JSON: String = """{
   },
   "uiSchema": {
     "order": [
-      "provider",
-      "apiKey",
       "model",
       "reasoningEffort",
-      "providerModel",
-      "providerReasoningEffort",
       "envVars"
     ],
     "layout": {
@@ -3223,109 +3191,13 @@ internal const val PI_V2_FORM_JSON: String = """{
         "/envVars"
       ]
     },
-    "visibility": [
-      {
-        "pointer": "/apiKey",
-        "when": {
-          "pointer": "/provider",
-          "in": [
-            "deepseek"
-          ]
-        }
-      },
-      {
-        "pointer": "/model",
-        "when": {
-          "pointer": "/provider",
-          "in": [
-            "configured"
-          ]
-        }
-      },
-      {
-        "pointer": "/reasoningEffort",
-        "when": {
-          "pointer": "/provider",
-          "in": [
-            "configured"
-          ]
-        }
-      },
-      {
-        "pointer": "/providerModel",
-        "when": {
-          "pointer": "/provider",
-          "in": [
-            "deepseek"
-          ]
-        }
-      },
-      {
-        "pointer": "/providerReasoningEffort",
-        "when": {
-          "pointer": "/provider",
-          "in": [
-            "deepseek"
-          ]
-        }
-      }
-    ],
+    "visibility": [],
     "localization": {
-      "provider": {
-        "label": "Provider",
-        "hint": "Configured uses your machine's Pi auth.json. Other options inject the matching API key as an env var so the Pi SDK picks it up — no auth.json edit on your machine."
-      },
-      "apiKey": {
-        "label": "API Key",
-        "placeholder": "sk-..."
-      },
       "model": {
         "label": "Model",
         "hint": "Models available from this computer's Pi configuration. You can also type a model ID."
       },
       "reasoningEffort": {
-        "label": "Reasoning",
-        "hint": "Available values depend on the selected model.",
-        "choices": {
-          "off": {
-            "label": "No reasoning",
-            "description": "Answers directly, without a thinking phase"
-          },
-          "minimal": {
-            "label": "Minimal",
-            "description": "Very light reasoning for the fastest responses"
-          },
-          "low": {
-            "label": "Low",
-            "description": "Fast responses with lighter reasoning"
-          },
-          "medium": {
-            "label": "Medium",
-            "description": "Balances speed and reasoning depth for everyday tasks"
-          },
-          "high": {
-            "label": "High",
-            "description": "Greater reasoning depth for complex problems"
-          },
-          "xhigh": {
-            "label": "Extra high",
-            "description": "Extra high reasoning depth for complex problems"
-          },
-          "max": {
-            "label": "Max",
-            "description": "Maximum reasoning depth for the hardest problems"
-          },
-          "ultra": {
-            "label": "Ultra",
-            "description": "Maximum reasoning with automatic task delegation"
-          }
-        }
-      },
-      "providerModel": {
-        "label": "Model",
-        "hint": "Models the selected provider offers."
-      },
-      "providerReasoningEffort": {
         "label": "Reasoning",
         "hint": "Available values depend on the selected model.",
         "choices": {
@@ -3371,48 +3243,312 @@ internal const val PI_V2_FORM_JSON: String = """{
   },
   "capabilities": {
     "providerKinds": [],
-    "writeOnlyPointers": [
-      "/apiKey"
-    ],
+    "writeOnlyPointers": [],
     "forbiddenPointers": [
       "/hostUserState"
     ]
   },
   "optionSources": {
-    "provider": {
-      "protocolVersion": 1,
-      "runtimeId": "pi",
-      "schemaVersion": "pi.create.v1",
-      "sourceId": "provider",
-      "kind": "select",
-      "pointer": "/provider"
-    },
     "model": {
       "protocolVersion": 1,
       "runtimeId": "pi",
-      "schemaVersion": "pi.create.v1",
+      "schemaVersion": "pi.create.v2",
       "sourceId": "model",
       "kind": "select",
       "pointer": "/model"
-    },
-    "providerModel": {
-      "protocolVersion": 1,
-      "runtimeId": "pi",
-      "schemaVersion": "pi.create.v1",
-      "sourceId": "providerModel",
-      "kind": "dependent_select",
-      "pointer": "/providerModel",
-      "dependsOn": "/provider"
     }
   }
 }
 """
 
-/** fixtures/pi.edit.json, sha256 4c84a3492aac2168bd355055f405c1c73ed4c70a4ceb6dca535ec2afc4b828d1 */
+/** fixtures/pi.edit.json, sha256 88ce9aee959e7458aa46618546ec4e816b691b3c7344e37d89ac2139849d3271 */
 internal const val PI_V2_EDIT_JSON: String = """{
   "protocolVersion": 2,
   "runtimeId": "pi",
-  "schemaVersion": "pi.create.v1",
+  "schemaVersion": "pi.create.v2",
+  "requiredClientCapabilities": [
+    "select.custom_value"
+  ],
+  "dataSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "model"
+    ],
+    "properties": {
+      "model": {
+        "type": "string",
+        "title": "Model",
+        "minLength": 1,
+        "x-optionSource": "model"
+      },
+      "reasoningEffort": {
+        "type": "string",
+        "title": "Reasoning",
+        "x-optionsFrom": {
+          "field": "model",
+          "attribute": "supportedReasoningEfforts",
+          "defaultAttribute": "defaultReasoningEffort"
+        }
+      },
+      "envVars": {
+        "type": "object",
+        "title": "Environment Variables",
+        "additionalProperties": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "uiSchema": {
+    "order": [
+      "model",
+      "reasoningEffort",
+      "envVars"
+    ],
+    "layout": {
+      "advanced": [
+        "/envVars"
+      ]
+    },
+    "visibility": [],
+    "localization": {
+      "model": {
+        "label": "Model",
+        "hint": "Models available from this computer's Pi configuration. You can also type a model ID."
+      },
+      "reasoningEffort": {
+        "label": "Reasoning",
+        "hint": "Available values depend on the selected model.",
+        "choices": {
+          "off": {
+            "label": "No reasoning",
+            "description": "Answers directly, without a thinking phase"
+          },
+          "minimal": {
+            "label": "Minimal",
+            "description": "Very light reasoning for the fastest responses"
+          },
+          "low": {
+            "label": "Low",
+            "description": "Fast responses with lighter reasoning"
+          },
+          "medium": {
+            "label": "Medium",
+            "description": "Balances speed and reasoning depth for everyday tasks"
+          },
+          "high": {
+            "label": "High",
+            "description": "Greater reasoning depth for complex problems"
+          },
+          "xhigh": {
+            "label": "Extra high",
+            "description": "Extra high reasoning depth for complex problems"
+          },
+          "max": {
+            "label": "Max",
+            "description": "Maximum reasoning depth for the hardest problems"
+          },
+          "ultra": {
+            "label": "Ultra",
+            "description": "Maximum reasoning with automatic task delegation"
+          }
+        }
+      },
+      "envVars": {
+        "label": "Environment Variables",
+        "hint": "These will be injected into the runtime command environment."
+      }
+    }
+  },
+  "capabilities": {
+    "providerKinds": [],
+    "writeOnlyPointers": [],
+    "forbiddenPointers": [
+      "/hostUserState"
+    ]
+  },
+  "optionSources": {
+    "model": {
+      "protocolVersion": 1,
+      "runtimeId": "pi",
+      "schemaVersion": "pi.create.v2",
+      "sourceId": "model",
+      "kind": "select",
+      "pointer": "/model"
+    }
+  },
+  "values": {
+    "model": "my-org/pi-custom",
+    "reasoningEffort": "high",
+    "envVars": {
+      "EXAMPLE_FLAG": "1"
+    }
+  }
+}
+"""
+
+/** fixtures/pi.edit.configured.json, sha256 94dc17130d800430bc579d61b88110d185c5b92229787d84b0bc4a62573aa973 */
+internal const val PI_V2_EDIT_CONFIGURED_JSON: String = """{
+  "protocolVersion": 2,
+  "runtimeId": "pi",
+  "schemaVersion": "pi.create.v2",
+  "requiredClientCapabilities": [
+    "select.custom_value"
+  ],
+  "dataSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "model"
+    ],
+    "properties": {
+      "model": {
+        "type": "string",
+        "title": "Model",
+        "minLength": 1,
+        "x-optionSource": "model"
+      },
+      "reasoningEffort": {
+        "type": "string",
+        "title": "Reasoning",
+        "x-optionsFrom": {
+          "field": "model",
+          "attribute": "supportedReasoningEfforts",
+          "defaultAttribute": "defaultReasoningEffort"
+        }
+      },
+      "envVars": {
+        "type": "object",
+        "title": "Environment Variables",
+        "additionalProperties": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "uiSchema": {
+    "order": [
+      "model",
+      "reasoningEffort",
+      "envVars"
+    ],
+    "layout": {
+      "advanced": [
+        "/envVars"
+      ]
+    },
+    "visibility": [],
+    "localization": {
+      "model": {
+        "label": "Model",
+        "hint": "Models available from this computer's Pi configuration. You can also type a model ID."
+      },
+      "reasoningEffort": {
+        "label": "Reasoning",
+        "hint": "Available values depend on the selected model.",
+        "choices": {
+          "off": {
+            "label": "No reasoning",
+            "description": "Answers directly, without a thinking phase"
+          },
+          "minimal": {
+            "label": "Minimal",
+            "description": "Very light reasoning for the fastest responses"
+          },
+          "low": {
+            "label": "Low",
+            "description": "Fast responses with lighter reasoning"
+          },
+          "medium": {
+            "label": "Medium",
+            "description": "Balances speed and reasoning depth for everyday tasks"
+          },
+          "high": {
+            "label": "High",
+            "description": "Greater reasoning depth for complex problems"
+          },
+          "xhigh": {
+            "label": "Extra high",
+            "description": "Extra high reasoning depth for complex problems"
+          },
+          "max": {
+            "label": "Max",
+            "description": "Maximum reasoning depth for the hardest problems"
+          },
+          "ultra": {
+            "label": "Ultra",
+            "description": "Maximum reasoning with automatic task delegation"
+          }
+        }
+      },
+      "envVars": {
+        "label": "Environment Variables",
+        "hint": "These will be injected into the runtime command environment."
+      }
+    }
+  },
+  "capabilities": {
+    "providerKinds": [],
+    "writeOnlyPointers": [],
+    "forbiddenPointers": [
+      "/hostUserState"
+    ]
+  },
+  "optionSources": {
+    "model": {
+      "protocolVersion": 1,
+      "runtimeId": "pi",
+      "schemaVersion": "pi.create.v2",
+      "sourceId": "model",
+      "kind": "select",
+      "pointer": "/model"
+    }
+  },
+  "values": {
+    "model": "my-org/pi-custom",
+    "reasoningEffort": "",
+    "envVars": {}
+  }
+}
+"""
+
+/** fixtures/pi.option-source.fallback.json, sha256 49e0f8d8b94722284fe27d85383f042774c1e9a25928195aeae36f6eafd0c387 */
+internal const val PI_V2_FALLBACK_SOURCE_JSON: String = """{
+  "protocolVersion": 1,
+  "runtimeId": "pi",
+  "schemaVersion": "pi.create.v2",
+  "sourceId": "model",
+  "kind": "select",
+  "pointer": "/model",
+  "options": [
+    {
+      "value": "default",
+      "label": "Configured Default / Auto",
+      "supportedReasoningEfforts": [
+        "off",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    }
+  ],
+  "defaultValue": "default",
+  "customValueAllowed": true,
+  "status": "fallback",
+  "reason": "missing_config",
+  "retryable": false
+}
+"""
+
+/** fixtures/pi-sdk.edit.json, sha256 d92ba29ddc86841d9508c49ca663333500f828d2dd7fb85b26d1710055b54617 */
+internal const val PI_SDK_V2_EDIT_JSON: String = """{
+  "protocolVersion": 2,
+  "runtimeId": "pi-sdk",
+  "schemaVersion": "pi-sdk.edit.v1",
   "requiredClientCapabilities": [
     "select.custom_value"
   ],
@@ -3648,24 +3784,24 @@ internal const val PI_V2_EDIT_JSON: String = """{
   "optionSources": {
     "provider": {
       "protocolVersion": 1,
-      "runtimeId": "pi",
-      "schemaVersion": "pi.create.v1",
+      "runtimeId": "pi-sdk",
+      "schemaVersion": "pi-sdk.edit.v1",
       "sourceId": "provider",
       "kind": "select",
       "pointer": "/provider"
     },
     "model": {
       "protocolVersion": 1,
-      "runtimeId": "pi",
-      "schemaVersion": "pi.create.v1",
+      "runtimeId": "pi-sdk",
+      "schemaVersion": "pi-sdk.edit.v1",
       "sourceId": "model",
       "kind": "select",
       "pointer": "/model"
     },
     "providerModel": {
       "protocolVersion": 1,
-      "runtimeId": "pi",
-      "schemaVersion": "pi.create.v1",
+      "runtimeId": "pi-sdk",
+      "schemaVersion": "pi-sdk.edit.v1",
       "sourceId": "providerModel",
       "kind": "dependent_select",
       "pointer": "/providerModel",
@@ -3688,289 +3824,11 @@ internal const val PI_V2_EDIT_JSON: String = """{
 }
 """
 
-/** fixtures/pi.edit.configured.json, sha256 e4789dabdf71b28202dce6fe4e805dfd0836307cfba46402cd508921da5c7802 */
-internal const val PI_V2_EDIT_CONFIGURED_JSON: String = """{
-  "protocolVersion": 2,
-  "runtimeId": "pi",
-  "schemaVersion": "pi.create.v1",
-  "requiredClientCapabilities": [
-    "select.custom_value"
-  ],
-  "dataSchema": {
-    "type": "object",
-    "additionalProperties": false,
-    "required": [
-      "provider",
-      "model",
-      "providerModel"
-    ],
-    "properties": {
-      "provider": {
-        "type": "string",
-        "title": "Provider",
-        "minLength": 1,
-        "x-optionSource": "provider"
-      },
-      "apiKey": {
-        "type": "string",
-        "title": "API Key",
-        "writeOnly": true
-      },
-      "model": {
-        "type": "string",
-        "title": "Model",
-        "minLength": 1,
-        "x-optionSource": "model"
-      },
-      "reasoningEffort": {
-        "type": "string",
-        "title": "Reasoning",
-        "x-optionsFrom": {
-          "field": "model",
-          "attribute": "supportedReasoningEfforts",
-          "defaultAttribute": "defaultReasoningEffort"
-        }
-      },
-      "providerModel": {
-        "type": "string",
-        "title": "Model",
-        "minLength": 1,
-        "x-optionSource": "providerModel"
-      },
-      "providerReasoningEffort": {
-        "type": "string",
-        "title": "Reasoning",
-        "x-optionsFrom": {
-          "field": "providerModel",
-          "attribute": "supportedReasoningEfforts",
-          "defaultAttribute": "defaultReasoningEffort"
-        }
-      },
-      "envVars": {
-        "type": "object",
-        "title": "Environment Variables",
-        "additionalProperties": {
-          "type": "string"
-        }
-      }
-    }
-  },
-  "uiSchema": {
-    "order": [
-      "provider",
-      "apiKey",
-      "model",
-      "reasoningEffort",
-      "providerModel",
-      "providerReasoningEffort",
-      "envVars"
-    ],
-    "layout": {
-      "advanced": [
-        "/envVars"
-      ]
-    },
-    "visibility": [
-      {
-        "pointer": "/apiKey",
-        "when": {
-          "pointer": "/provider",
-          "in": [
-            "deepseek"
-          ]
-        }
-      },
-      {
-        "pointer": "/model",
-        "when": {
-          "pointer": "/provider",
-          "in": [
-            "configured"
-          ]
-        }
-      },
-      {
-        "pointer": "/reasoningEffort",
-        "when": {
-          "pointer": "/provider",
-          "in": [
-            "configured"
-          ]
-        }
-      },
-      {
-        "pointer": "/providerModel",
-        "when": {
-          "pointer": "/provider",
-          "in": [
-            "deepseek"
-          ]
-        }
-      },
-      {
-        "pointer": "/providerReasoningEffort",
-        "when": {
-          "pointer": "/provider",
-          "in": [
-            "deepseek"
-          ]
-        }
-      }
-    ],
-    "localization": {
-      "provider": {
-        "label": "Provider",
-        "hint": "Configured uses your machine's Pi auth.json. Other options inject the matching API key as an env var so the Pi SDK picks it up — no auth.json edit on your machine."
-      },
-      "apiKey": {
-        "label": "API Key",
-        "placeholder": "sk-..."
-      },
-      "model": {
-        "label": "Model",
-        "hint": "Models available from this computer's Pi configuration. You can also type a model ID."
-      },
-      "reasoningEffort": {
-        "label": "Reasoning",
-        "hint": "Available values depend on the selected model.",
-        "choices": {
-          "off": {
-            "label": "No reasoning",
-            "description": "Answers directly, without a thinking phase"
-          },
-          "minimal": {
-            "label": "Minimal",
-            "description": "Very light reasoning for the fastest responses"
-          },
-          "low": {
-            "label": "Low",
-            "description": "Fast responses with lighter reasoning"
-          },
-          "medium": {
-            "label": "Medium",
-            "description": "Balances speed and reasoning depth for everyday tasks"
-          },
-          "high": {
-            "label": "High",
-            "description": "Greater reasoning depth for complex problems"
-          },
-          "xhigh": {
-            "label": "Extra high",
-            "description": "Extra high reasoning depth for complex problems"
-          },
-          "max": {
-            "label": "Max",
-            "description": "Maximum reasoning depth for the hardest problems"
-          },
-          "ultra": {
-            "label": "Ultra",
-            "description": "Maximum reasoning with automatic task delegation"
-          }
-        }
-      },
-      "providerModel": {
-        "label": "Model",
-        "hint": "Models the selected provider offers."
-      },
-      "providerReasoningEffort": {
-        "label": "Reasoning",
-        "hint": "Available values depend on the selected model.",
-        "choices": {
-          "off": {
-            "label": "No reasoning",
-            "description": "Answers directly, without a thinking phase"
-          },
-          "minimal": {
-            "label": "Minimal",
-            "description": "Very light reasoning for the fastest responses"
-          },
-          "low": {
-            "label": "Low",
-            "description": "Fast responses with lighter reasoning"
-          },
-          "medium": {
-            "label": "Medium",
-            "description": "Balances speed and reasoning depth for everyday tasks"
-          },
-          "high": {
-            "label": "High",
-            "description": "Greater reasoning depth for complex problems"
-          },
-          "xhigh": {
-            "label": "Extra high",
-            "description": "Extra high reasoning depth for complex problems"
-          },
-          "max": {
-            "label": "Max",
-            "description": "Maximum reasoning depth for the hardest problems"
-          },
-          "ultra": {
-            "label": "Ultra",
-            "description": "Maximum reasoning with automatic task delegation"
-          }
-        }
-      },
-      "envVars": {
-        "label": "Environment Variables",
-        "hint": "These will be injected into the runtime command environment."
-      }
-    }
-  },
-  "capabilities": {
-    "providerKinds": [],
-    "writeOnlyPointers": [
-      "/apiKey"
-    ],
-    "forbiddenPointers": [
-      "/hostUserState"
-    ]
-  },
-  "optionSources": {
-    "provider": {
-      "protocolVersion": 1,
-      "runtimeId": "pi",
-      "schemaVersion": "pi.create.v1",
-      "sourceId": "provider",
-      "kind": "select",
-      "pointer": "/provider"
-    },
-    "model": {
-      "protocolVersion": 1,
-      "runtimeId": "pi",
-      "schemaVersion": "pi.create.v1",
-      "sourceId": "model",
-      "kind": "select",
-      "pointer": "/model"
-    },
-    "providerModel": {
-      "protocolVersion": 1,
-      "runtimeId": "pi",
-      "schemaVersion": "pi.create.v1",
-      "sourceId": "providerModel",
-      "kind": "dependent_select",
-      "pointer": "/providerModel",
-      "dependsOn": "/provider"
-    }
-  },
-  "writeOnlyKeepRequiresUnchanged": {
-    "/apiKey": [
-      "/provider"
-    ]
-  },
-  "values": {
-    "provider": "configured",
-    "model": "my-org/pi-custom",
-    "reasoningEffort": "",
-    "envVars": {}
-  }
-}
-"""
-
-/** fixtures/pi.option-source.provider.json, sha256 45fb284b7a3e3c2b880d6ce2aca409ba67ff07681bf00030a0ba536170a336ab */
-internal const val PI_V2_PROVIDER_SOURCE_JSON: String = """{
+/** fixtures/pi-sdk.option-source.provider.json, sha256 1f48bb1132ee2e09235a1dbbaa150503ff7d525365c577c1184cafe88876316e */
+internal const val PI_SDK_V2_PROVIDER_SOURCE_JSON: String = """{
   "protocolVersion": 1,
-  "runtimeId": "pi",
-  "schemaVersion": "pi.create.v1",
+  "runtimeId": "pi-sdk",
+  "schemaVersion": "pi-sdk.edit.v1",
   "sourceId": "provider",
   "kind": "select",
   "pointer": "/provider",
@@ -3989,11 +3847,11 @@ internal const val PI_V2_PROVIDER_SOURCE_JSON: String = """{
 }
 """
 
-/** fixtures/pi.option-source.provider-model.json, sha256 65b22978b415585d83ededf98fad0c12e7fbdc21291dba31da90c11b089dedcb */
-internal const val PI_V2_PROVIDER_MODEL_SOURCE_JSON: String = """{
+/** fixtures/pi-sdk.option-source.provider-model.json, sha256 dc2e2aa59608cc944bee281308249313d4edbd88b65558692867af877913d31a */
+internal const val PI_SDK_V2_PROVIDER_MODEL_SOURCE_JSON: String = """{
   "protocolVersion": 1,
-  "runtimeId": "pi",
-  "schemaVersion": "pi.create.v1",
+  "runtimeId": "pi-sdk",
+  "schemaVersion": "pi-sdk.edit.v1",
   "sourceId": "providerModel",
   "kind": "dependent_select",
   "pointer": "/providerModel",
@@ -4029,41 +3887,10 @@ internal const val PI_V2_PROVIDER_MODEL_SOURCE_JSON: String = """{
     ]
   },
   "defaultValueByValue": {
-    "deepseek": "deepseek/deepseek-v4-pro"
+    "deepseek": "deepseek/deepseek-flash"
   },
   "customValueAllowedByValue": {
     "deepseek": false
   }
-}
-"""
-
-/** fixtures/pi.option-source.fallback.json, sha256 72d60bad15ea8de7ae62e7c6c7520a655317715110d1ae59ffee15dd4acd14a3 */
-internal const val PI_V2_FALLBACK_SOURCE_JSON: String = """{
-  "protocolVersion": 1,
-  "runtimeId": "pi",
-  "schemaVersion": "pi.create.v1",
-  "sourceId": "model",
-  "kind": "select",
-  "pointer": "/model",
-  "options": [
-    {
-      "value": "default",
-      "label": "Configured Default / Auto",
-      "supportedReasoningEfforts": [
-        "off",
-        "minimal",
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max"
-      ]
-    }
-  ],
-  "defaultValue": "default",
-  "customValueAllowed": true,
-  "status": "fallback",
-  "reason": "missing_config",
-  "retryable": false
 }
 """

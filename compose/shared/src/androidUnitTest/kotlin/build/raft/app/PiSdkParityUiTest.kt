@@ -47,12 +47,12 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Robolectric Compose UI parity tests for `botiverse/slock#17403` & `#17358` (`#wg-mobile-sync:#380`):
- * - `pi-sdk` renders as plain "Pi" without "(deprecated)" or deprecation banners across reactive
- *   catalog observers, `runtimeLabelWithStatus`, agent profile rows, and Computer rack cards, both
- *   before and after the server catalog arrives with `deprecated: true`.
- * - Genuinely deprecated runtimes (`gemini`, server-deprecated `antigravity`) continue to show
- *   "(deprecated)" and the warning banner where applicable.
+ * Robolectric Compose UI parity tests for `botiverse/slock#17309` & `#17967` (`#wg-mobile-sync:#430`):
+ * - `pi-sdk` renders as deprecated `"Pi (Legacy SDK) (deprecated)"` with the deprecation warning
+ *   banner across reactive catalog observers, `runtimeLabelWithStatus`, agent profile rows, and
+ *   Computer rack cards, while preserving its `pi-builtin` Provider row.
+ * - External `pi` CLI renders as active `"Pi"` without "(deprecated)" or a warning banner, and
+ *   hides the inline Provider row when configured with the default external CLI provider (`#17967`).
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -73,28 +73,29 @@ class PiSdkParityUiTest {
     }
 
     @Test
-    fun runtimeLabelWithStatusAndCatalogObserverKeepPiSdkPlainPiBeforeAndAfterCatalogPublish() =
+    fun runtimeLabelWithStatusAndCatalogObserverDistinguishPiAndDeprecatedPiLegacySdk() =
         runRobolectricComposeUiTest {
             setContent {
+                val piDeprecated = observeRuntimeCatalogIsDeprecated("pi", "srv-pi")
                 val piSdkDeprecated = observeRuntimeCatalogIsDeprecated("pi-sdk", "srv-pi")
                 val geminiDeprecated = observeRuntimeCatalogIsDeprecated("gemini", "srv-pi")
+                val piLabel = runtimeLabelWithStatus("pi", "srv-pi")
                 val piSdkLabel = runtimeLabelWithStatus("pi-sdk", "srv-pi")
-                val piSdkForcedLabel = runtimeLabelWithStatus("pi-sdk", "srv-pi", deprecated = true)
                 val geminiLabel = runtimeLabelWithStatus("gemini", "srv-pi")
                 Column {
-                    Text("$piSdkDeprecated|$geminiDeprecated", modifier = Modifier.testTag(FLAGS_TAG))
+                    Text("$piDeprecated|$piSdkDeprecated|$geminiDeprecated", modifier = Modifier.testTag(FLAGS_TAG))
+                    Text(piLabel, modifier = Modifier.testTag(PI_LABEL_TAG))
                     Text(piSdkLabel, modifier = Modifier.testTag(PI_SDK_LABEL_TAG))
-                    Text(piSdkForcedLabel, modifier = Modifier.testTag(PI_SDK_FORCED_TAG))
                     Text(geminiLabel, modifier = Modifier.testTag(GEMINI_LABEL_TAG))
                 }
             }
             waitForIdle()
-            onNodeWithTag(FLAGS_TAG).assertTextEquals("false|true")
-            onNodeWithTag(PI_SDK_LABEL_TAG).assertTextEquals("Pi")
-            onNodeWithTag(PI_SDK_FORCED_TAG).assertTextEquals("Pi")
+            onNodeWithTag(FLAGS_TAG).assertTextEquals("false|true|true")
+            onNodeWithTag(PI_LABEL_TAG).assertTextEquals("Pi")
+            onNodeWithTag(PI_SDK_LABEL_TAG).assertTextEquals("Pi (Legacy SDK)\u00A0(deprecated)")
             onNodeWithTag(GEMINI_LABEL_TAG).assertTextEquals("Gemini CLI\u00A0(deprecated)")
 
-            // Publish a server catalog where pi-sdk carries `deprecated = true` (production shape).
+            // Publish a server catalog matching Phase 3 (`pi` active "Pi", `pi-sdk` deprecated "Pi (Legacy SDK)").
             runOnIdle {
                 RaftRuntimeCatalogNames.publish(
                     "srv-pi",
@@ -102,24 +103,16 @@ class PiSdkParityUiTest {
                 )
             }
             waitForIdle()
-            onNodeWithTag(FLAGS_TAG).assertTextEquals("false|true")
-            onNodeWithTag(PI_SDK_LABEL_TAG).assertTextEquals("Pi")
-            onNodeWithTag(PI_SDK_FORCED_TAG).assertTextEquals("Pi")
+            onNodeWithTag(FLAGS_TAG).assertTextEquals("false|true|true")
+            onNodeWithTag(PI_LABEL_TAG).assertTextEquals("Pi")
+            onNodeWithTag(PI_SDK_LABEL_TAG).assertTextEquals("Pi (Legacy SDK)\u00A0(deprecated)")
             onNodeWithTag(GEMINI_LABEL_TAG).assertTextEquals("Gemini CLI\u00A0(deprecated)")
         }
 
     @Test
-    fun agentProfileRowsShowPlainPiWithReasoningAndNoDeprecationBannerWhileServerDeprecatedShowsBanner() =
+    fun agentProfileRowsShowDeprecatedPiLegacySdkWithProviderAndWarningBanner() =
         runRobolectricComposeUiTest {
-            val serverCatalog =
-                BundledRuntimeCatalog.copy(
-                    catalogVersion = 2,
-                    runtimes =
-                        BundledRuntimeCatalog.runtimes.map { entry ->
-                            if (entry.id == "antigravity") entry.copy(deprecated = true) else entry
-                        },
-                    source = RuntimeCatalogSource.Server,
-                )
+            val serverCatalog = BundledRuntimeCatalog.copy(catalogVersion = 2, source = RuntimeCatalogSource.Server)
             RaftRuntimeCatalogNames.publish("srv-pi", serverCatalog)
 
             setContent {
@@ -149,9 +142,46 @@ class PiSdkParityUiTest {
             }
             waitForIdle()
 
+            onNodeWithText("Pi (Legacy SDK)\u00A0(deprecated)").assertIsDisplayed()
+            onNodeWithText("High").assertIsDisplayed()
+            onNodeWithText("Provider").assertIsDisplayed()
+            onNodeWithText("deepseek").assertIsDisplayed()
+            onNodeWithTag(MEMBERS_RUNTIME_DEPRECATED_BANNER_TAG).assertIsDisplayed()
+        }
+
+    @Test
+    fun externalPiCliProfileRowRendersPlainPiWithoutDeprecationOrInlineProvider() =
+        runRobolectricComposeUiTest {
+            val serverCatalog = BundledRuntimeCatalog.copy(catalogVersion = 2, source = RuntimeCatalogSource.Server)
+            RaftRuntimeCatalogNames.publish("srv-pi", serverCatalog)
+
+            setContent {
+                ActivityHost {
+                    RaftDesignSystemTheme {
+                        MembersAgentRuntimeConfigRows(
+                            resolution =
+                                MembersAgentRuntimeConfigResolution.Content(
+                                    RuntimeConfig(
+                                        runtime = "pi",
+                                        provider = RuntimeProviderConfig.Default,
+                                        model = RuntimeModelConfig.Preset("default"),
+                                        mode = RuntimeModeConfig.Default,
+                                        reasoningEffort = "high",
+                                        envVars = null,
+                                    )
+                                ),
+                            runtimeModelsCatalog = null,
+                            machineId = null,
+                            serverId = "srv-pi",
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+
             onNodeWithText("Pi").assertIsDisplayed()
             onNodeWithText("High").assertIsDisplayed()
-            onNodeWithText("deepseek").assertIsDisplayed()
+            onNodeWithText("Provider").assertDoesNotExist()
             onNodeWithText("deprecated", substring = true, ignoreCase = true).assertDoesNotExist()
             onNodeWithTag(MEMBERS_RUNTIME_DEPRECATED_BANNER_TAG).assertDoesNotExist()
         }
@@ -198,7 +228,7 @@ class PiSdkParityUiTest {
         }
 
     @Test
-    fun computerRackOtherRuntimesRendersPiSdkAsPlainPiWhileKeepingGeminiDeprecated() =
+    fun computerRackOtherRuntimesDistinguishesPiAndDeprecatedPiLegacySdk() =
         runRobolectricComposeUiTest {
             RaftAndroidSqlDatabaseContext.init(RuntimeEnvironment.getApplication())
             val serverCatalog = BundledRuntimeCatalog.copy(catalogVersion = 2, source = RuntimeCatalogSource.Server)
@@ -214,7 +244,7 @@ class PiSdkParityUiTest {
                     osRelease = "Ubuntu 26.04",
                     latestComputerVersion = "1.25.19",
                     canManage = true,
-                    runtimes = listOf("pi-sdk", "gemini"),
+                    runtimes = listOf("pi", "pi-sdk", "gemini"),
                 )
 
             setContent {
@@ -236,7 +266,7 @@ class PiSdkParityUiTest {
             waitForIdle()
 
             onNodeWithText("Pi").assertIsDisplayed()
-            onNodeWithText("Pi\u00A0(deprecated)").assertDoesNotExist()
+            onNodeWithText("Pi (Legacy SDK)\u00A0(deprecated)").assertIsDisplayed()
             onNodeWithText("Gemini CLI\u00A0(deprecated)").assertIsDisplayed()
         }
 
@@ -251,8 +281,8 @@ class PiSdkParityUiTest {
 
     private companion object {
         const val FLAGS_TAG = "pi_sdk_flags"
+        const val PI_LABEL_TAG = "pi_label"
         const val PI_SDK_LABEL_TAG = "pi_sdk_label"
-        const val PI_SDK_FORCED_TAG = "pi_sdk_forced_label"
         const val GEMINI_LABEL_TAG = "gemini_label"
     }
 }

@@ -395,7 +395,7 @@ class AgentMigrationTargetListUiTest {
             setContent {
                 MigrationFixtureHost {
                     var selected by remember { mutableStateOf<String?>("m-pi") }
-                    var chosen by remember { mutableStateOf(listOf("pi")) }
+                    var chosen by remember { mutableStateOf(listOf("pi-sdk")) }
                     Box(Modifier.width(240.dp)) {
                         AgentMigrationTargetList(
                             targets = targets,
@@ -407,7 +407,7 @@ class AgentMigrationTargetListUiTest {
                             usage = null,
                             onSelect = { selected = it },
                             runtimeFilter = chosen,
-                            runtimesAreDefault = chosen == listOf("pi"),
+                            runtimesAreDefault = chosen == listOf("pi-sdk"),
                             onToggleRuntime = { rt ->
                                 chosen =
                                     if (rt in chosen) {
@@ -416,8 +416,8 @@ class AgentMigrationTargetListUiTest {
                                         chosen + rt
                                     }
                             },
-                            onResetRuntimes = { chosen = listOf("pi") },
-                            onShowAllRuntimes = { chosen = listOf("pi", "claude", "codex", "gemini", "opencode", "cursor") },
+                            onResetRuntimes = { chosen = listOf("pi-sdk") },
+                            onShowAllRuntimes = { chosen = listOf("pi-sdk", "pi", "claude", "codex", "gemini", "opencode", "cursor") },
                         )
                     }
                 }
@@ -428,14 +428,15 @@ class AgentMigrationTargetListUiTest {
             onNodeWithTag(AgentMigrationTargetTestTags.owner("m-pi"), useUnmergedTree = true).assertTextEquals("Public (no owner)")
             onNodeWithTag(AgentMigrationTargetTestTags.owner("m-both"), useUnmergedTree = true).assertTextEquals("Public (no owner)")
             onNodeWithTag(AgentMigrationTargetTestTags.owner("m-sdk"), useUnmergedTree = true).assertTextEquals("Tao")
-            // Cloud stays listed because pi-sdk maps to chosen "pi".
+            // Cloud stays listed because the default filter keeps the agent's runtime ("pi-sdk").
             onNodeWithText("Cloud").assertExists()
 
-            // Open runtime menu: only one "Pi" entry (count 3, marked "Atlas uses"), no separate "pi-sdk" row.
+            // Phase 3 (slock #17309): runtime menu distinguishes "Pi (Legacy SDK)" (marked "Atlas uses")
+            // from external "Pi" CLI.
             onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
             waitForIdle()
-            onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("pi")).assertExists().assertTextContains("Atlas uses", substring = true)
-            onAllNodesWithTag(AgentMigrationTargetTestTags.runtimeOption("pi-sdk")).assertCountEquals(0)
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("pi-sdk")).assertExists().assertTextContains("Atlas uses", substring = true)
+            onNodeWithTag(AgentMigrationTargetTestTags.runtimeOption("pi")).assertExists().assertTextContains("Pi", substring = true)
 
             // Select 5 more runtimes -> 6 total: chip caps at 2 marks + "+4" and accessible name lists every runtime.
             for (rt in listOf("claude", "codex", "gemini", "opencode", "cursor")) {
@@ -448,7 +449,7 @@ class AgentMigrationTargetListUiTest {
             onNodeWithTag(AgentMigrationTargetTestTags.RuntimeMore, useUnmergedTree = true)
                 .assertIsDisplayed()
             onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton)
-                .assertContentDescriptionEquals("Runtime: Pi, Cursor, Claude Code, Codex CLI, Gemini CLI, and OpenCode")
+                .assertContentDescriptionEquals("Runtime: Pi (Legacy SDK), Cursor, Claude Code, Codex CLI, Gemini CLI, and OpenCode")
 
             // Narrow 240dp width with 2-mark "+4" chip + clear button wraps controls below search.
             val searchBounds = onNodeWithText("Search computers", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
@@ -458,7 +459,7 @@ class AgentMigrationTargetListUiTest {
                 "Narrow toolbar should wrap controls ($controlsBounds) below search ($searchBounds)",
             )
 
-            // Untick down to 2 runtimes (Pi + Cursor): "+N" badge disappears and accessible name updates cleanly.
+            // Untick down to 2 runtimes (Pi (Legacy SDK) + Cursor): "+N" badge disappears and accessible name updates cleanly.
             onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton).performClick()
             waitForIdle()
             for (rt in listOf("claude", "codex", "gemini", "opencode")) {
@@ -471,7 +472,7 @@ class AgentMigrationTargetListUiTest {
             onNodeWithTag(AgentMigrationTargetTestTags.RuntimeMore, useUnmergedTree = true)
                 .assertDoesNotExist()
             onNodeWithTag(AgentMigrationTargetTestTags.RuntimeFilterButton)
-                .assertContentDescriptionEquals("Runtime: Pi and Cursor")
+                .assertContentDescriptionEquals("Runtime: Pi (Legacy SDK) and Cursor")
         }
 
     @Test

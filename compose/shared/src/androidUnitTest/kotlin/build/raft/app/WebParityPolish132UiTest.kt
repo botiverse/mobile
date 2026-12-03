@@ -313,9 +313,8 @@ class WebParityPolish132UiTest {
             }
             waitForIdle()
 
-            onNodeWithText("Pi").assertIsDisplayed()
-            onNodeWithText("deprecated", substring = true, ignoreCase = true).assertDoesNotExist()
-            onNodeWithTag(MEMBERS_RUNTIME_DEPRECATED_BANNER_TAG).assertDoesNotExist()
+            onNodeWithText("Pi (Legacy SDK)\u00A0(deprecated)").assertIsDisplayed()
+            onNodeWithTag(MEMBERS_RUNTIME_DEPRECATED_BANNER_TAG).assertIsDisplayed()
             onNodeWithText("Reasoning").assertIsDisplayed()
             onNodeWithText("No reasoning").assertIsDisplayed()
             onNodeWithText("Provider").assertIsDisplayed()

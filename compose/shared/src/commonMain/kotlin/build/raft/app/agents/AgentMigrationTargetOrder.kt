@@ -123,9 +123,10 @@ internal fun agentMigrationTargetHasRuntime(runtimes: List<String>, chosen: List
 }
 
 /**
- * Web `runtimeFilterKey` (`targetOrder.ts`, slock #17656): collapses runtime IDs that share a
- * display name (`pi` and `pi-sdk` both read "Pi") onto the first catalog ID with that name, so the
- * runtime filter menu shows one "Pi" choice rather than two identical entries.
+ * Web `runtimeFilterKey` (`targetOrder.ts`, slock #17656, #17309): collapses runtime IDs that
+ * share a display name onto the first catalog ID with that name, while runtimes with distinct
+ * names (such as `pi` "Pi" vs deprecated `pi-sdk` "Pi (Legacy SDK)") stay distinct; an id the
+ * catalog doesn't know is its own key.
  */
 internal fun agentMigrationRuntimeFilterKey(runtime: String): String {
     val trimmed = runtime.trim()
@@ -137,7 +138,7 @@ internal fun agentMigrationRuntimeFilterKey(runtime: String): String {
 /** One entry in the Move dialog's runtime filter menu. */
 internal data class AgentMigrationRuntimeChoice(
     val runtime: String,
-    /** All raw runtime IDs represented by this filter choice (e.g. `["pi", "pi-sdk"]` for `"pi"`). */
+    /** All raw runtime IDs represented by this filter choice. */
     val runtimes: List<String>,
     val count: Int,
 )
@@ -153,9 +154,10 @@ internal fun agentMigrationRuntimeFilterIds(
 }
 
 /**
- * Web `targetRuntimeChoices` (`targetOrder.ts`, slock #17635, #17656): groups runtime IDs by
- * [agentMigrationRuntimeFilterKey] (one "Pi" for `pi` + `pi-sdk`, counting each Computer at most
- * once), puts the agent's runtime choice first, and sorts the rest by count descending then key.
+ * Web `targetRuntimeChoices` (`targetOrder.ts`, slock #17635, #17656, #17309): groups runtime IDs
+ * by [agentMigrationRuntimeFilterKey] (counting each Computer at most once per entry, with `pi-sdk`
+ * matching Computers that report either `pi-sdk` or legacy `pi`), puts the agent's runtime choice
+ * first, and sorts the rest by count descending then key.
  */
 internal fun agentMigrationTargetRuntimeChoices(
     agentRuntime: String?,
