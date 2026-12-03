@@ -15,7 +15,7 @@ import build.raft.app.serverSetupGateEnabled
 import build.raft.app.settings.iconName
 import build.raft.app.settings.localizedMessage
 import build.raft.app.settingsComputerRouteIdentity
-import build.raft.app.shell.PreservedOutboxReLoginDialog
+import build.raft.app.shell.PreservedOutboxReLoginHost
 import build.raft.app.shell.settingsWideAttentionRowKeys
 import build.raft.app.shell.settleRaftAdaptiveDetailOpen
 import build.raft.app.sharedActivityStoreDiagnosticsLogger
@@ -1493,50 +1493,14 @@ private fun RaftAppShellReadyContent(
         homeStore = homeStore,
     )
     val homeActivityReplyThreadPrewarmDataSource =
-        remember(
-            shellAuthStore,
-            appShellNetworkClient,
-            conversationRepository,
-            sharedStores.threadMessageStore,
-            sharedStores.threadPayloadStore,
-            sharedStores.threadPendingSendJournal,
-            sharedStores.apiEnvironmentStore
-        ) {
-            SharedThreadDataSource(
-                networkApi = NetworkRaftThreadApi(appShellNetworkClient),
-                sessionStore = shellAuthStore,
-                pendingSendJournal = sharedStores.threadPendingSendJournal,
-                selectedServerStore = selectedServerStore,
-                conversationRepository = conversationRepository,
-                messageStore = sharedStores.threadMessageStore,
-                cacheEnvironmentIdProvider = {
-                    sharedStores.apiEnvironmentStore.current().apiBaseUrl
-                },
-                apiEnvironmentIdProvider = {
-                    sharedStores.apiEnvironmentStore.current().apiBaseUrl
-                },
-                replyCacheIdentityAuthority = {
-                    sharedStores.captureThreadReplyCacheIdentity(storeScope)
-                },
-                replyCacheIdentityTransitionWaiter = { transitionAnchor ->
-                    sharedStores.awaitThreadReplyCacheIdentityTransition(storeScope, transitionAnchor)
-                },
-                payloadStore = sharedStores.threadPayloadStore,
-                durableLastKnownReader = sharedStores.threadDurableLastKnownReader,
-                enteredScopeSnapshotLoader = sharedStores.threadEnteredScopeSnapshotLoader,
-                durablePageExtender = sharedStores.threadDurablePageExtender,
-                readReceiptCoordinator = sharedStores.processReadReceiptCoordinator(),
-                readReceiptOwnerFactory = sharedStores::readReceiptOwner,
-                threadPageSizeProvider = { serverId ->
-                    sharedStores.serverFeatureFlags.snapshotFor(serverId).mobileThreadPageSize()
-                },
-                diagnosticsLogger = raftLogger("SlockHomeActivity", "shared_home_activity_thread_prewarm"),
-                isUnifiedMessageStoreEnabled = sharedStores::isUnifiedMessageStoreEnabled,
-                isDurableReadBlockedByReLoginReconcile = sharedStores::isDurableReadBlockedByReLoginReconcile,
-                onIngestChannelSummaries = sharedStores::ingestChannelSummaryPreviewsAsync,
-                onReplyThreadMaterialized = sharedStores::clearStaleThreadPreviewsOnMaterializedIdAsync,
-            )
-        }
+        rememberHomeActivityReplyThreadPrewarmDataSource(
+            shellAuthStore = shellAuthStore,
+            appShellNetworkClient = appShellNetworkClient,
+            selectedServerStore = selectedServerStore,
+            conversationRepository = conversationRepository,
+            sharedStores = sharedStores,
+            storeScope = storeScope,
+        )
     val homeActivityStore =
         remember(
             storeScope,
@@ -8491,19 +8455,13 @@ private fun RaftAppShellReadyContent(
                         }
                     )
                 }
-                val preservedOutboxPrompt by sharedStores.preservedOutboxReLoginCoordinator.prompt.collectAsState()
-                preservedOutboxPrompt?.let { outboxPrompt ->
-                    PreservedOutboxReLoginDialog(
-                        prompt = outboxPrompt,
-                        onConfirmSend = { sharedStores.preservedOutboxReLoginCoordinator.confirmSendAll() },
-                        onDiscard = { sharedStores.preservedOutboxReLoginCoordinator.discardAll() },
-                    )
-                }
+                val preservedOutboxPromptActive =
+                    PreservedOutboxReLoginHost(sharedStores.preservedOutboxReLoginCoordinator)
                 val minBuildGateDecision by RaftMinBuildGate.decision.collectAsState()
                 val announcementPromptSlot =
                     arbitrateRaftAppModalPrompt(
                         minBuildGateBlocking = minBuildGateDecision is RaftMinBuildGateDecision.Block,
-                        userDialogActive = createChannelDialogOpen || sendPromptHostState.activeRequest != null || preservedOutboxPrompt != null,
+                        userDialogActive = createChannelDialogOpen || sendPromptHostState.activeRequest != null || preservedOutboxPromptActive,
                         announcementReady = true,
                         appUpdateStrongPromptReady = false,
                     )
@@ -9383,3 +9341,57 @@ private fun rememberAppShellAuxRepositories(
         )
     }
 }
+
+@Composable
+private fun rememberHomeActivityReplyThreadPrewarmDataSource(
+    shellAuthStore: RaftAuthSessionStore,
+    appShellNetworkClient: RaftNetworkClient,
+    selectedServerStore: SelectedServerStore,
+    conversationRepository: ConversationRepository,
+    sharedStores: RaftSharedStoreProvider,
+    storeScope: RaftShellStoreScope,
+): SharedThreadDataSource =
+    remember(
+        shellAuthStore,
+        appShellNetworkClient,
+        conversationRepository,
+        sharedStores.threadMessageStore,
+        sharedStores.threadPayloadStore,
+        sharedStores.threadPendingSendJournal,
+        sharedStores.apiEnvironmentStore,
+    ) {
+        SharedThreadDataSource(
+            networkApi = NetworkRaftThreadApi(appShellNetworkClient),
+            sessionStore = shellAuthStore,
+            pendingSendJournal = sharedStores.threadPendingSendJournal,
+            selectedServerStore = selectedServerStore,
+            conversationRepository = conversationRepository,
+            messageStore = sharedStores.threadMessageStore,
+            cacheEnvironmentIdProvider = {
+                sharedStores.apiEnvironmentStore.current().apiBaseUrl
+            },
+            apiEnvironmentIdProvider = {
+                sharedStores.apiEnvironmentStore.current().apiBaseUrl
+            },
+            replyCacheIdentityAuthority = {
+                sharedStores.captureThreadReplyCacheIdentity(storeScope)
+            },
+            replyCacheIdentityTransitionWaiter = { transitionAnchor ->
+                sharedStores.awaitThreadReplyCacheIdentityTransition(storeScope, transitionAnchor)
+            },
+            payloadStore = sharedStores.threadPayloadStore,
+            durableLastKnownReader = sharedStores.threadDurableLastKnownReader,
+            enteredScopeSnapshotLoader = sharedStores.threadEnteredScopeSnapshotLoader,
+            durablePageExtender = sharedStores.threadDurablePageExtender,
+            readReceiptCoordinator = sharedStores.processReadReceiptCoordinator(),
+            readReceiptOwnerFactory = sharedStores::readReceiptOwner,
+            threadPageSizeProvider = { serverId ->
+                sharedStores.serverFeatureFlags.snapshotFor(serverId).mobileThreadPageSize()
+            },
+            diagnosticsLogger = raftLogger("SlockHomeActivity", "shared_home_activity_thread_prewarm"),
+            isUnifiedMessageStoreEnabled = sharedStores::isUnifiedMessageStoreEnabled,
+            isDurableReadBlockedByReLoginReconcile = sharedStores::isDurableReadBlockedByReLoginReconcile,
+            onIngestChannelSummaries = sharedStores::ingestChannelSummaryPreviewsAsync,
+            onReplyThreadMaterialized = sharedStores::clearStaleThreadPreviewsOnMaterializedIdAsync,
+        )
+    }

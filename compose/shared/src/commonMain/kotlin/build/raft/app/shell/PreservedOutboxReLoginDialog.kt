@@ -1,8 +1,11 @@
 package build.raft.app.shell
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import build.raft.app.data.PreservedOutboxReLoginCoordinator
 import build.raft.app.data.PreservedOutboxReLoginPrompt
 import build.raft.app.resources.Res
 import build.raft.app.resources.common_close
@@ -66,4 +69,23 @@ internal fun PreservedOutboxReLoginDialog(
             color = RaftTheme.colors.foregroundMuted,
         )
     }
+}
+
+/**
+ * Self-contained shell host for [PreservedOutboxReLoginDialog]; returns true while the prompt is
+ * active so outer modal arbitration can yield to it without bloating `RaftAppShellReadyContent`.
+ */
+@Composable
+internal fun PreservedOutboxReLoginHost(
+    coordinator: PreservedOutboxReLoginCoordinator,
+): Boolean {
+    val prompt by coordinator.prompt.collectAsState()
+    prompt?.let { activePrompt ->
+        PreservedOutboxReLoginDialog(
+            prompt = activePrompt,
+            onConfirmSend = { coordinator.confirmSendAll() },
+            onDiscard = { coordinator.discardAll() },
+        )
+    }
+    return prompt != null
 }

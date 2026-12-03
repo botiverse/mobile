@@ -210,7 +210,7 @@ class MessageSyncEnginePhase1bTest {
             olderLoading = false,
             newerLoading = false,
         )
-        assertEquals(2, flagOffLoadingDecision.visiblePlaceholderCount, "legacy flag-OFF path shows 2 stacked loaders")
+        assertEquals(2, flagOffLoadingDecision.visibleLoadingPlaceholderCount, "legacy flag-OFF path shows 2 stacked loaders")
 
         // Flag ON: ingest Activity previews -> instant parent + 1 reply with 0 visible loaders!
         val ingested = coordinator.ingestActivityItems(
@@ -248,7 +248,7 @@ class MessageSyncEnginePhase1bTest {
             olderLoading = false,
             newerLoading = false,
         )
-        assertEquals(0, flagOnLoadingDecision.visiblePlaceholderCount, "flag ON 1-reply thread opens with 0 visible loaders")
+        assertEquals(0, flagOnLoadingDecision.visibleLoadingPlaceholderCount, "flag ON 1-reply thread opens with 0 visible loaders")
         assertNull(flagOnLoadingDecision.activeSlot)
 
         // Verify ThreadOpenTraceSession records first_content_ms (TTFC) and visible_loading_placeholder_count = 0.
@@ -263,13 +263,23 @@ class MessageSyncEnginePhase1bTest {
             nowEpochMs = { 1_700_000_000_000L + traceClock },
         )
         traceClock = 1_012L
+        val emptyRows = object : ThreadOpenFrameRows {
+            override val count: Int = 0
+            override val totalItems: Int = 0
+            override val viewportWidth: Int = 390
+            override val viewportHeight: Int = 844
+            override val contentPadding: Int = 0
+            override fun key(index: Int): Any = index
+            override fun offset(index: Int): Int = 0
+            override fun size(index: Int): Int = 0
+        }
         session.onFrame(
-            rows = ThreadOpenFrameRows(),
+            rows = emptyRows,
             inputs = ThreadOpenFrameInputs().apply {
                 status = "content"
                 messageRows = flagOnOpened.messages.size
                 durableLastKnown = true
-                visibleLoadingPlaceholderCount = flagOnLoadingDecision.visiblePlaceholderCount
+                visibleLoadingPlaceholderCount = flagOnLoadingDecision.visibleLoadingPlaceholderCount
                 hasOriginContent = flagOnOpened.originMessage != null
             },
         )
@@ -356,9 +366,9 @@ class MessageSyncEnginePhase1bTest {
             olderLoading = true,
             newerLoading = false,
         )
-        assertEquals(1, coldMiss.visiblePlaceholderCount)
+        assertEquals(1, coldMiss.visibleLoadingPlaceholderCount)
         assertEquals(ThreadUnifiedLoadingSlot.ReplySkeleton, coldMiss.activeSlot)
-        assertFalse(coldMiss.showOriginLoadingIndicator)
+        assertFalse(coldMiss.showOriginLoadingPlaceholder)
         assertTrue(coldMiss.showReplyLoadingSkeleton)
         assertFalse(coldMiss.showOlderLoadingIndicator)
     }
@@ -424,7 +434,7 @@ class MessageSyncEnginePhase1bTest {
                 MessagePreviewRecord(
                     id = "m-1",
                     content = "Stale fallback preview",
-                    source = MessagePreviewSource.ActivityInbox,
+                    source = MessagePreviewSource.ActivityReply,
                     writtenAtMs = 5_000L,
                 ),
             ),
@@ -437,7 +447,7 @@ class MessageSyncEnginePhase1bTest {
                 MessagePreviewRecord(
                     id = "m-1",
                     content = "Materialized local preview",
-                    source = MessagePreviewSource.ActivityInbox,
+                    source = MessagePreviewSource.ActivityReply,
                     writtenAtMs = 5_001L,
                 ),
             ),
@@ -597,12 +607,12 @@ class MessageSyncEnginePhase1bTest {
             val genB1 = engine.partitionGeneration(partUserB)
             engine.upsertPreviews(
                 scope = SyncScopeKey(partUserA, "th-a", "thread"),
-                previews = listOf(MessagePreviewRecord("m-a", "User A preview", source = MessagePreviewSource.ActivityInbox, writtenAtMs = 50_000L)),
+                previews = listOf(MessagePreviewRecord("m-a", "User A preview", source = MessagePreviewSource.ActivityReply, writtenAtMs = 50_000L)),
                 expectedPartitionGeneration = genA1,
             )
             engine.upsertPreviews(
                 scope = SyncScopeKey(partUserB, "th-b", "thread"),
-                previews = listOf(MessagePreviewRecord("m-b", "User B preview", source = MessagePreviewSource.ActivityInbox, writtenAtMs = 50_000L)),
+                previews = listOf(MessagePreviewRecord("m-b", "User B preview", source = MessagePreviewSource.ActivityReply, writtenAtMs = 50_000L)),
                 expectedPartitionGeneration = genB1,
             )
 
@@ -644,7 +654,7 @@ class MessageSyncEnginePhase1bTest {
             val genA2 = engine.partitionGeneration(partUserA)
             engine.upsertPreviews(
                 scope = SyncScopeKey(partUserA, "th-a", "thread"),
-                previews = listOf(MessagePreviewRecord("m-a2", "User A preview 2", source = MessagePreviewSource.ActivityInbox, writtenAtMs = 50_001L)),
+                previews = listOf(MessagePreviewRecord("m-a2", "User A preview 2", source = MessagePreviewSource.ActivityReply, writtenAtMs = 50_001L)),
                 expectedPartitionGeneration = genA2,
             )
 
@@ -689,7 +699,7 @@ class MessageSyncEnginePhase1bTest {
             // while disk row m-a2 stays preserved on disk!
             val lateWrite = engine.upsertPreviews(
                 scope = SyncScopeKey(partUserA, "th-a", "thread"),
-                previews = listOf(MessagePreviewRecord("m-late", "Late write after sign-out", source = MessagePreviewSource.ActivityInbox, writtenAtMs = 50_002L)),
+                previews = listOf(MessagePreviewRecord("m-late", "Late write after sign-out", source = MessagePreviewSource.ActivityReply, writtenAtMs = 50_002L)),
                 expectedPartitionGeneration = genA2,
             )
             assertEquals(CanonicalMessageV2PreviewCommitResult.PartitionRevoked, lateWrite)
