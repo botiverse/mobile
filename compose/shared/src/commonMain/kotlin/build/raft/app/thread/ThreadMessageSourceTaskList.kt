@@ -97,9 +97,10 @@ internal fun foldCompletedTasks(
  * `boxed`): one row per task with its number, title, conversation size, assignee (avatar and
  * name, an agent's avatar with its presence light, the reader as "You") and status. Status and
  * assignee follow the shared task projection, so `task:*` frames update the rows live. Tapping a
- * row opens the task ([onOpenTask] with its id). When [foldDone] is true (a thread's first
- * message and its pull-down), Done and Closed tasks fold behind one expandable row while any
- * task remains open.
+ * row opens the task ([onOpenTask] with its id). When [foldDone] is true (the list under a
+ * message in any timeline — channel, DM, or reply thread — and the thread head's pull-down), Done
+ * and Closed tasks fold behind one expandable row while any task remains open (web `slock#18027`,
+ * `#triage:#659`, `#761`).
  */
 @Composable
 internal fun ThreadMessageSourceTaskList(
@@ -108,7 +109,7 @@ internal fun ThreadMessageSourceTaskList(
     agentStatusResolver: RaftAgentStatusResolver,
     onOpenTask: (String) -> Unit,
     modifier: Modifier = Modifier,
-    foldDone: Boolean = false,
+    foldDone: Boolean = true,
 ) {
     if (tasks.isEmpty()) return
     var doneOpen by remember(foldDone) { mutableStateOf(false) }
@@ -184,7 +185,7 @@ private fun ThreadMessageSourceTaskListRow(
     }
 }
 
-/** Expandable row holding completed (Done / Closed) tasks in a thread's source task list (web `TaskDoneFoldRow`). */
+/** Expandable row holding completed (Done / Closed) tasks in a message's source task list (web `TaskDoneFoldRow`). */
 @Composable
 private fun ThreadMessageSourceTaskDoneFoldRow(
     count: Int,

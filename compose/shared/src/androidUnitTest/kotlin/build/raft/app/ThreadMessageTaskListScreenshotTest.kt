@@ -29,7 +29,8 @@ import org.robolectric.annotation.GraphicsMode
  * Task v2 message rows, light and dark, on a 390dp phone (slock web MessageItem + `TaskChipList`):
  * - `thread.message-task-list`: a message with one task under it (artin's #11, a long title, so
  *   the assignee and the In Review status wrap to the second line), then a message with several
- *   (one with replies, one unassigned, one assigned to the reader, a done one).
+ *   (one with replies, one unassigned, one assigned to the reader, plus a done one folded behind
+ *   "1 completed" while open tasks remain).
  * - `thread.message-task-chip`: the same first message with task v2 off — the single footer chip
  *   it keeps (unchanged from before task v2).
  * Reports land in `build/reports/home-screenshots/`; verify / record as [RaftRobolectricScreenshot].
