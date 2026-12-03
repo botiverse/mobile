@@ -1151,8 +1151,15 @@ fun CanonicalMessageV2ScopePoisoned.diagnosticsLabel(): String = "fact=${factId.
                 ),
             )
         }
+        val hasAuthoritativeVersionComparison =
+            stored != null && (
+                (stored.envelope.fact.bodyRevision != null && incoming.fact.bodyRevision != null) ||
+                    (stored.envelope.fact.editedAt != null && incoming.fact.editedAt != null) ||
+                    stored.envelope.fact.deletedAt != null
+                )
         val incomingBodyRejectedAsStale =
             stored != null &&
+                hasAuthoritativeVersionComparison &&
                 versionDecision is MessageVersionMergeDecision.KeepStored &&
                 stored.envelope.fact.deletedAt == null
         val (merged, unknown) = when {

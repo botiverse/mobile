@@ -585,7 +585,7 @@ class MessageSyncEnginePhase1aStoreTest {
                 canRenderTimelineCandidates = true,
             )
             val pendingItemA = RaftThreadMessageItem(
-                id = "local-1",
+                id = "local-send-1",
                 authorId = "principal-a",
                 authorName = "Alice",
                 authorKind = "user",
@@ -632,7 +632,7 @@ class MessageSyncEnginePhase1aStoreTest {
 
             // Persist a separate pending send for principal B and confirm each account only sees its own.
             val pendingItemB = pendingItemA.copy(
-                id = "local-b-1",
+                id = "local-send-b-1",
                 authorId = "principal-b",
                 body = "Principal B unsent",
                 randomId = "rand-b-1",
