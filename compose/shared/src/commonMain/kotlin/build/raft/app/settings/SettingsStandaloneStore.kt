@@ -170,6 +170,13 @@ internal fun rememberStandaloneSettingsEnvironment(
                         onComposerSendKeyUpdated = RaftComposerSendKeyRuntime::setSendKey,
                         onPreferredTranslationDisplayUpdated =
                             sharedStores.messageTranslationStore::updatePreferredTranslationDisplay,
+                        onServerTranslationSettingsUpdated = { serverId, snapshot ->
+                            sharedStores.messageTranslationStore.updateServerTranslationSettings(
+                                serverId = serverId,
+                                translationEnabled = snapshot.translationEnabled,
+                                providerAvailable = snapshot.translationAvailable,
+                            )
+                        },
                     ),
                 serverMembersStore = serverMembersStore,
                 // Data-layer plan step 5: the shell's owner-fenced, durable machine cache.

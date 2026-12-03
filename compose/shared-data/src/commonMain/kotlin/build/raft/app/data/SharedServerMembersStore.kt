@@ -1374,15 +1374,27 @@ class SharedServerMembersStore @RaftCoreInternalApi constructor(
     fun deletedAgentIds(serverId: ServerId): Set<String> =
         deletedAgentIdsByServerId.value[serverId.value.trim()].orEmpty()
 
+    /**
+     * Presence-free member directory entry for [serverId]. Use this for callers that only read
+     * handles, display names, or roles (e.g. mention/read-receipt directories or DM context
+     * resolution) so agent activity/presence ticks do not recompose them.
+     */
+    fun currentServerDirectoryEntry(serverId: ServerId): SharedServerMembersEntry =
+        state.value.entryFor(serverId)
+            ?.visibleDirectoryEntry()
+            ?: SharedServerMembersEntry(serverId = serverId.value.trim())
+
+    fun serverDirectoryEntryFlow(serverId: ServerId): Flow<SharedServerMembersEntry> =
+        state
+            .map { current ->
+                current.entryFor(serverId)
+                    ?.visibleDirectoryEntry()
+                    ?: SharedServerMembersEntry(serverId = serverId.value.trim())
+            }
+            .distinctUntilChanged()
+
     fun serverMembersEntryFlow(serverId: ServerId): Flow<SharedServerMembersEntry> {
-        val entryFlow =
-            state
-                .map { current ->
-                    current.entryFor(serverId)
-                        ?.visibleDirectoryEntry()
-                        ?: SharedServerMembersEntry(serverId = serverId.value.trim())
-                }
-                .distinctUntilChanged()
+        val entryFlow = serverDirectoryEntryFlow(serverId)
         val factsFlow =
             presenceOwnerFlow(serverId).flatMapLatest { owner ->
                 owner?.let { presenceRegistry.factsFlow(it) } ?: flowOf(emptyMap())

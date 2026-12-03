@@ -2343,8 +2343,8 @@ private fun SharedThreadRouteContentContent(
         remember(currentSession?.user?.id, sharedStores.apiEnvironmentStore.current().apiBaseUrl) {
             threadMessageBodyOwnerKey(sharedStores.apiEnvironmentStore.current().apiBaseUrl, currentSession?.user?.id)
         }
-    LaunchedEffect(messageBodyOwnerKey, messageBodySettingsRepository) {
-        val ownerKey = messageBodyOwnerKey ?: return@LaunchedEffect
+    ThreadAfterMotionEffect(messageBodyOwnerKey, messageBodySettingsRepository) {
+        val ownerKey = messageBodyOwnerKey ?: return@ThreadAfterMotionEffect
         sharedStores.messageBodyFontSizeStore.ensureLoaded(ownerKey) {
             messageBodySettingsRepository.getAppearanceSettings()
         }
@@ -4271,6 +4271,7 @@ private fun SharedThreadRouteContentContent(
 
     @Composable
     fun ThreadTaskOpenSurfaceSection() {
+        if (taskOpenSurfaceFlow.surface == null) return
         val taskOpenDirectory by remember(conversationIdentityProvider, currentServerId) {
             val provider = conversationIdentityProvider
             val server = currentServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)
@@ -5542,7 +5543,7 @@ private fun rememberThreadComposerMentionScope(
                 build.raft.app.model.ChannelViewerAuthorityView.Loading
             }
         )
-    LaunchedEffect(usesAuthorityStore, channelAuthorityStore, serverId, scopeChannelId, viewerAuthority) {
+    ThreadAfterMotionEffect(usesAuthorityStore, channelAuthorityStore, serverId, scopeChannelId, viewerAuthority) {
         if (usesAuthorityStore && viewerAuthority is build.raft.app.model.ChannelViewerAuthorityView.Loading) {
             channelAuthorityStore!!.requestChannelAuthority(serverId!!.value, scopeChannelId!!)
         }

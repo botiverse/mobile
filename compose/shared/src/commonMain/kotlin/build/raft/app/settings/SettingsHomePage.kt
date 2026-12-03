@@ -1584,6 +1584,13 @@ private fun RaftAppShellReadyContent(
                 onComposerSendKeyUpdated = RaftComposerSendKeyRuntime::setSendKey,
                 onPreferredTranslationDisplayUpdated =
                     sharedStores.messageTranslationStore::updatePreferredTranslationDisplay,
+                onServerTranslationSettingsUpdated = { serverId, snapshot ->
+                    sharedStores.messageTranslationStore.updateServerTranslationSettings(
+                        serverId = serverId,
+                        translationEnabled = snapshot.translationEnabled,
+                        providerAvailable = snapshot.translationAvailable,
+                    )
+                },
             )
         }
     val myMessageAlignmentState = remember { mutableStateOf(MyMessageAlignmentPreference.Default) }

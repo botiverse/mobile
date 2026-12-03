@@ -10,6 +10,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /**
  * Global message-translation store, aligned with the React `translationStore`:
@@ -73,6 +77,7 @@ data class SharedMessageTranslationState(
 
 @RaftCoreInternalApi const val MESSAGE_TRANSLATION_PENDING_TIMEOUT_MS = 30_000L
 private const val MESSAGE_TRANSLATION_PENDING_TIMEOUT_SLACK_MS = 250L
+private val MESSAGE_TRANSLATION_SETTINGS_REFRESH_TTL: Duration = 60.seconds
 
 class SharedMessageTranslationStore @RaftCoreInternalApi constructor(
     private val authStore: RaftAuthSessionStore,
@@ -84,11 +89,14 @@ class SharedMessageTranslationStore @RaftCoreInternalApi constructor(
     private val displayLanguage: () -> String? = { null },
     private val diagnosticsLogger: (String) -> Unit = {},
     private val pendingTimeoutMs: Long = MESSAGE_TRANSLATION_PENDING_TIMEOUT_MS,
+    private val settingsRefreshTtl: Duration = MESSAGE_TRANSLATION_SETTINGS_REFRESH_TTL,
+    private val timeSource: TimeSource = TimeSource.Monotonic,
 ) {
     private val _state = raftStoreState(SharedMessageTranslationState(), "SharedMessageTranslationStore")
     val state: StateFlow<SharedMessageTranslationState> = _state.asStateFlow()
 
     private var settingsJob: Job? = null
+    private var lastSettingsLoadedMark: TimeMark? = null
     private val inFlightBatchKeys = mutableSetOf<String>()
 
     fun ensureSettingsLoaded(force: Boolean = false) {
@@ -97,10 +105,26 @@ class SharedMessageTranslationStore @RaftCoreInternalApi constructor(
             val session = readSessionOrNull() ?: return@launch
             val serverId = session.currentServerId?.takeIf { it.isNotBlank() } ?: return@launch
             val current = _state.value.settings
-            if (!force && current.loaded && current.serverId == serverId) return@launch
+            if (!force && current.loaded && current.serverId == serverId) {
+                val syncedLocal =
+                    current.copy(
+                        translationMode = translationMode(),
+                        effectiveLanguage = normalizedTargetLanguage(),
+                    )
+                if (syncedLocal != current) {
+                    updateState { state ->
+                        if (state.settings == syncedLocal) state else state.copy(settings = syncedLocal)
+                    }
+                }
+                val lastMark = lastSettingsLoadedMark
+                if (lastMark != null && lastMark.elapsedNow() < settingsRefreshTtl) {
+                    return@launch
+                }
+            }
             if (current.serverId != null && current.serverId != serverId) {
                 // Server switch: cached entries belong to the previous server, but
                 // preferredTranslationDisplay is an account-level preference.
+                lastSettingsLoadedMark = null
                 _state.value =
                     SharedMessageTranslationState(
                         settings =
@@ -139,6 +163,7 @@ class SharedMessageTranslationStore @RaftCoreInternalApi constructor(
                     effectiveLanguage = normalizedTargetLanguage(),
                     preferredTranslationDisplay = loadedDisplay ?: _state.value.settings.preferredTranslationDisplay,
                 )
+            lastSettingsLoadedMark = timeSource.markNow()
             updateState { state ->
                 if (state.settings == nextSettings) state else state.copy(settings = nextSettings)
             }
@@ -191,10 +216,48 @@ class SharedMessageTranslationStore @RaftCoreInternalApi constructor(
         }
     }
 
+    fun updateServerTranslationSettings(
+        serverId: String,
+        translationEnabled: Boolean,
+        providerAvailable: Boolean,
+    ) {
+        val normalizedServerId = serverId.trim()
+        if (normalizedServerId.isEmpty()) return
+        scope.launch {
+            val current = _state.value.settings
+            if (current.serverId == normalizedServerId) {
+                updateState { state ->
+                    val settings = state.settings
+                    if (
+                        settings.serverId != normalizedServerId ||
+                            (settings.serverTranslationEnabled == translationEnabled &&
+                                settings.providerAvailable == providerAvailable)
+                    ) {
+                        state
+                    } else {
+                        state.copy(
+                            settings =
+                                settings.copy(
+                                    serverTranslationEnabled = translationEnabled,
+                                    providerAvailable = providerAvailable,
+                                )
+                        )
+                    }
+                }
+                if (current.loaded) {
+                    lastSettingsLoadedMark = timeSource.markNow()
+                }
+            } else {
+                lastSettingsLoadedMark = null
+            }
+        }
+    }
+
     fun reset() {
         settingsJob?.cancel()
         settingsJob = null
         scope.launch {
+            lastSettingsLoadedMark = null
             inFlightBatchKeys.clear()
             _state.value = SharedMessageTranslationState()
         }

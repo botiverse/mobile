@@ -1342,6 +1342,7 @@ internal class SharedThreadStore(
             immediateFirstFrameCandidate != null &&
                 immediateSourceMemory != null &&
                 immediateFirstFrameCandidate.messages.size > immediateSourceMemory.messages.size
+        val initialHighlightedMentions = session.threadSelfMentionNames()
         var publishedImmediateFrame: RaftThreadScreenPayload? = null
         var immediateFrameKeptAccess = false
         if (immediateFirstFrameCandidate != null && producerContext != null) {
@@ -1381,7 +1382,7 @@ internal class SharedThreadStore(
                         reduceState {
                             SharedThreadState(
                                 payload = immediateVisiblePayload,
-                                highlightedMentions = emptySet(),
+                                highlightedMentions = initialHighlightedMentions,
                                 accessResolution =
                                     if (keptAccess) ThreadAccessResolution.Resolved else ThreadAccessResolution.Loading,
                                 canonicalAccessResolved = false,
@@ -1765,7 +1766,7 @@ internal class SharedThreadStore(
                             reduceState {
                                 SharedThreadState(
                                     payload = visiblePayload,
-                                    highlightedMentions = emptySet(),
+                                    highlightedMentions = initialHighlightedMentions,
                                     accessResolution =
                                         when {
                                             rememberedAccessFailure != null -> ThreadAccessResolution.Error
@@ -1827,9 +1828,12 @@ internal class SharedThreadStore(
             staleTokenStillCurrent(staleToken, "thread_start", "highlight_mentions", routeContextPayload) &&
             producerContext?.provenance?.let(dataSource::isCurrentReplyCacheProvenance) == true
         ) {
-            val mentions = session.threadSelfMentionNames()
+            val mentions = initialHighlightedMentions
             reduceState { current ->
-                if (threadId == null || current.payload.sourceThreadId == threadId) {
+                if (
+                    (threadId == null || current.payload.sourceThreadId == threadId) &&
+                    current.highlightedMentions != mentions
+                ) {
                     current.copy(highlightedMentions = mentions)
                 } else {
                     current

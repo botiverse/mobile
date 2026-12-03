@@ -43,6 +43,7 @@ import build.raft.app.data.SharedServerMembersStore
 import build.raft.app.model.MemberKind
 import build.raft.app.model.MemberProfile
 import build.raft.app.model.MessageMention
+import kotlinx.coroutines.flow.flowOf
 import build.raft.app.model.ScopeReadUpdated
 import build.raft.app.model.ServerId
 import build.raft.app.raftArgbHex
@@ -223,25 +224,33 @@ internal fun rememberThreadPeerReadReceipts(
     }
     val state by store.state.collectAsState()
     val scope = if (owner != null && state.owner == owner && scopeId != null) state.scopes[scopeId] else null
+    if (scope == null) return null
     val dmSurface = payload.isPeerReadReceiptDmSurface()
-    val membersState = serverMembersStore?.state?.collectAsState()?.value
-    val serverMembers =
-        remember(membersState, owner) {
-            owner?.let { serverMembersStore?.currentServerMembers(ServerId(it.serverId)) }.orEmpty()
+    val scopedServerId = remember(owner) { owner?.let { ServerId(it.serverId) } }
+    val initialServerMembersEntry =
+        remember(serverMembersStore, scopedServerId) {
+            scopedServerId?.let { serverMembersStore?.currentServerDirectoryEntry(it) }
         }
+    val serverMembersEntry by
+        remember(serverMembersStore, scopedServerId) {
+            if (serverMembersStore == null || scopedServerId == null) {
+                flowOf(null)
+            } else {
+                serverMembersStore.serverDirectoryEntryFlow(scopedServerId)
+            }
+        }.collectAsState(initialServerMembersEntry)
+    val serverMembers = serverMembersEntry?.members.orEmpty()
     val directory = remember(serverMembers, payload.members, payload.memberCandidates) {
         threadMentionDirectory(serverMembers, payload.members + payload.memberCandidates)
     }
     val managedAgentIds = remember(serverMembers) { threadManagedAgentIds(serverMembers) }
     return remember(scope, dmSurface, directory, managedAgentIds) {
-        scope?.let {
-            ThreadPeerReadReceiptsUi(
-                scope = it,
-                dmSurface = dmSurface,
-                directoryMentions = directory,
-                managedAgentIds = managedAgentIds,
-            )
-        }
+        ThreadPeerReadReceiptsUi(
+            scope = scope,
+            dmSurface = dmSurface,
+            directoryMentions = directory,
+            managedAgentIds = managedAgentIds,
+        )
     }
 }
 

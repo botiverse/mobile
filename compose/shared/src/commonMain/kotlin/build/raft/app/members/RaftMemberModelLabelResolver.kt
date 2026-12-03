@@ -178,9 +178,13 @@ internal fun build.raft.app.model.MemberProfile.modelLabel(
 @Composable
 internal fun rememberRaftMemberModelLabel(
     modelLabelResolver: RaftMemberModelLabelResolver,
-    memberId: String?
+    memberId: String?,
+    hoistedShowAgentModelName: Boolean? = null,
+    ensureCatalog: Boolean = true,
 ): String? {
-    EnsureServerModelLabelCatalog(modelLabelResolver.serverId)
+    if (ensureCatalog) {
+        EnsureServerModelLabelCatalog(modelLabelResolver.serverId)
+    }
     val labelFlowValue = remember(modelLabelResolver, memberId) { modelLabelResolver(memberId) }
     val initialLabel =
         remember(modelLabelResolver, memberId) {
@@ -188,7 +192,7 @@ internal fun rememberRaftMemberModelLabel(
         }
     val label by labelFlowValue.collectAsState(initialLabel)
     // Settings > Appearance "Show agent model" (Web MessageItem `showAgentModelName`).
-    val showAgentModelName = RaftDisplayPreferenceRuntime.observeShowAgentModelName()
+    val showAgentModelName = hoistedShowAgentModelName ?: RaftDisplayPreferenceRuntime.observeShowAgentModelName()
     return label.takeIf { showAgentModelName }
 }
 

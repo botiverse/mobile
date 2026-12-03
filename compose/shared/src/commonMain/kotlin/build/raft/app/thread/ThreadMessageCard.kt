@@ -64,6 +64,7 @@ import build.raft.app.markdown.ThreadMarkdownTag
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -155,6 +156,19 @@ internal data class ThreadMessageMetadataSlotLayout(
     val heightDp: Float,
     val timestampVisible: Boolean
 )
+
+/**
+ * Display preferences hoisted once per message list so individual message cards avoid launching
+ * duplicate StateFlow collectors and model-catalog effects on every visible row during Frame 1.
+ */
+@Immutable
+internal data class ThreadMessageDisplayPreferences(
+    val showAgentModelName: Boolean,
+    val showSenderDescription: Boolean,
+)
+
+internal val LocalThreadMessageDisplayPreferences =
+    compositionLocalOf<ThreadMessageDisplayPreferences?> { null }
 
 /** raft-ui MessageItemHeader `mb-px`: the gap between the header and the body. */
 internal val ThreadMessageHeaderBodyGap = 1.dp
@@ -961,9 +975,15 @@ private fun ThreadMessageCardContent(
     // task #392 (port of Web PR #7545): agent model label, resolved live from
     // the members directory — the message wire carries no model. `null` for
     // humans, agents without a model, and while the roster is still loading.
+    val hoistedDisplayPreferences = LocalThreadMessageDisplayPreferences.current
     val authorModelLabel =
         if (message.isThreadAgentAuthor()) {
-            rememberRaftMemberModelLabel(memberModelLabelResolver, message.authorId)
+            rememberRaftMemberModelLabel(
+                modelLabelResolver = memberModelLabelResolver,
+                memberId = message.authorId,
+                hoistedShowAgentModelName = hoistedDisplayPreferences?.showAgentModelName,
+                ensureCatalog = hoistedDisplayPreferences == null,
+            )
         } else {
             null
         }
@@ -978,7 +998,8 @@ private fun ThreadMessageCardContent(
             message.authorId.takeIf { message.externalAuthor == null && !message.authorKind.equals("system", ignoreCase = true) },
         )
     // Settings > Appearance "Show member descriptions" (web #14653): off, no description here.
-    val showSenderDescription = RaftDisplayPreferenceRuntime.observeShowSenderDescription()
+    val showSenderDescription =
+        hoistedDisplayPreferences?.showSenderDescription ?: RaftDisplayPreferenceRuntime.observeShowSenderDescription()
     val authorDescription =
         threadAuthorRowDescription(message, authorFacts, showDescription = showSenderDescription)
     val authorGuestLabel =
